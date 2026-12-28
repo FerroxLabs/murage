@@ -171,10 +171,14 @@ export async function startFixture(onCloud: boolean, wordForget = false) {
       return patchTask.call(this, botId, threadId, patch);
     };
     const { LimitApplications } = await import(pathToFileURL(join(process.cwd(),"server/owner-limit-continuation.ts")).href);
+    function crash(point) {
+      writeFileSync(join(dir,"fixture-crash-hit"),point + ":" + process.pid);
+      process.kill(process.pid,"SIGKILL");
+    }
     const claimBusy = LimitApplications.prototype.claimBusy;
     if (claimBusy) LimitApplications.prototype.claimBusy = function (...args) {
       const claimed = claimBusy.apply(this,args);
-      if (claimed && existsSync(join(dir,"cut-after-claim"))) process.kill(process.pid,"SIGKILL");
+      if (claimed && existsSync(join(dir,"cut-after-claim"))) crash("cut-after-claim");
       if (claimed && existsSync(join(dir,"cut-unknown-commit"))) throw new Error("Unobserved fixture commit");
       return claimed;
     };
@@ -182,18 +186,18 @@ export async function startFixture(onCloud: boolean, wordForget = false) {
     // b6core1 store.ts: the sender context comes before the fork callback
     Store.prototype.branchMessage = function (threadId, source, text, origin, sendId, senderSubject, within) {
       const automatic = sendId?.startsWith("busy:") || (sendId === undefined && text === "Please answer this fixture.");
-      if (automatic && existsSync(join(dir,"crash-before-fork"))) process.kill(process.pid, "SIGKILL");
+      if (automatic && existsSync(join(dir,"crash-before-fork"))) crash("crash-before-fork");
       const failCommit = automatic && existsSync(join(dir,"cut-rollback-fork"));
       const fork = branch.call(this, threadId, source, text, origin, sendId, senderSubject, failCommit ? row => {
         within?.(row);
         writeFileSync(join(dir,"fixture-rollback"),"");
         throw new Error("Rollback fixture fork");
       } : within);
-      if (fork && automatic && existsSync(join(dir,"crash-after-fork"))) process.kill(process.pid,"SIGKILL");
+      if (fork && automatic && existsSync(join(dir,"crash-after-fork"))) crash("crash-after-fork");
       if (fork && automatic && existsSync(join(dir,"crash-after-chip"))) {
         this.appendMessage(threadId, { role:"bot", kind:"activity", actorKind:"murage", murage:{kind:"status"},
           tool:{name:"Waiting for a fixture tool"} });
-        process.kill(process.pid, "SIGKILL");
+        crash("crash-after-chip");
       }
       return fork;
     };

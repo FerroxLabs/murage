@@ -28,7 +28,7 @@ import { DATA_DIR } from "../config.ts";
 import { diskSpaceError, freeDiskBytes } from "../disk-space.ts";
 import { FLOOR_BYTES } from "../read-only-start.ts";
 import { forgetNotebookLines, workspacesDiskEmpty } from "../workspace.ts";
-import { forgottenLineKey } from "./line-keys.ts";
+import { recordLines } from "./word-sequence.ts";
 import { botLinesCleaned, holdsHeldLine, owedBotLines } from "./restore.ts";
 import { memcoreEpochsReload, memcoreOn, MEMCORE_OWNER_ACTIONS, memcoreOwnerDoor, memcoreOwnerPhraseForget, memcoreOwnerPhraseStep0, memcoreRemember, openMemcore, type ChatPhraseForget } from "../memcore/door.ts";
 import { holdUnkeyedLegacyNotes } from "../memcore/legacy-v14.ts";
@@ -396,7 +396,7 @@ interface TableFigures {counts:Record<"candidate"|"active"|"archived"|"supersede
  * upgrade runs read them afresh. */
 let lastFigures:{db:object;figures:TableFigures}|null=null;
 /** `status.learning.ceiling` (r3.4): this server-local month's ledger against the stored ceiling; `paused` is derived on every read, never stored.
- *  Paused also when two paid replies this month came back without usage (their cost is unknown, see UNSEEN_EXCESS_CALLS). */
+ *  Fully reserved interruptions alone do not pause learning. */
 export function learningCeilingStatus(db:ReturnType<typeof database>,ceiling:{input:number;output:number},at=Date.now()):LearningCeilingStatus{
   const month=learningSpendMonth(at),row=db.prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(learningSpendLedgerId(month));
   const spend=row?JSON.parse(String(row.intent)):{};
@@ -554,7 +554,7 @@ function notebookRoom(){const free=freeDiskBytes(DATA_DIR);if(free===null||free<
 function forgetInNotebooks(db:ReturnType<typeof database>,roster:Pick<MemoryRoster,"bots">){
   const keys=new Set(db.prepare("SELECT content_hash AS h FROM memory_tombstones WHERE target_type='import' AND reason='notebook-pending'").all().map(row=>String(row.h)));
   if(!keys.size)return;
-  const pass=forgetNotebookLines(roster.bots.map(bot=>bot.id),[],{match:line=>keys.has(forgottenLineKey(line)??"")});
+  const pass=forgetNotebookLines(roster.bots.map(bot=>bot.id),[],{match:recordLines(keys).edit});
   if(pass.failed!==undefined||!pass.complete||workspacesDiskEmpty())throw Object.assign(new Error("MEMORY_NOTEBOOK_NOT_CLEANED"),{status:503});
   db.exec("UPDATE memory_tombstones SET reason='notebook-complete' WHERE target_type='import' AND reason='notebook-pending'");
 }
@@ -788,7 +788,21 @@ async function memoryOwnerRouteInner(path:string,body:unknown,ticket:object,rost
     // MAIN-RULING :32584 (Sean's sentence :16940, ":17234 (1)" withdrawn on this point): the forgotten words also leave every bot's notebook
     // files, in one pass right after the commit; a second press runs the pass again, so it also finishes what a failed or cut-short pass left
     if(input.kind==="record")notebookRoom();
-    if(input.kind==="record"&&input.expectedHead===undefined&&db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='record' AND target_id=? AND revision IS ? LIMIT 1").get(input.id,input.revision??null)){checkUpgradeCopies(DATA_DIR);forgetInNotebooks(db,roster);return {status:"excluded" as const,already:true as const};}
+    if(input.kind==="record"&&input.expectedHead===undefined){
+      const prior=db.prepare("SELECT id,content_hash FROM memory_tombstones WHERE target_type='record' AND target_id=? AND revision IS ? LIMIT 1").get(input.id,input.revision??null);
+      if(prior){
+        checkUpgradeCopies(DATA_DIR);
+        // Only the first explicit press on a separately saved copy owes another pass.
+        if(typeof prior.content_hash==="string"&&/^(?:text|line):/.test(prior.content_hash))transaction(()=>{
+          db.exec("UPDATE memory_meta SET deletion_epoch=deletion_epoch+1 WHERE id=1");
+          db.prepare(`INSERT INTO memory_tombstones SELECT ?,'import',scope_id,NULL,?,deletion_epoch,'notebook-pending',?
+            FROM memory_records,memory_meta WHERE memory_records.id=? AND version=? AND memory_meta.id=1`).run(randomUUID(),prior.content_hash,Date.now(),input.id,input.revision??null);
+          db.prepare("UPDATE memory_tombstones SET content_hash=NULL WHERE id=?").run(prior.id);
+        });
+        forgetInNotebooks(db,roster);
+        return {status:"excluded" as const,already:true as const};
+      }
+    }
     // FORGET-DESIGN-1222 A15 + B8 (W16): a source Forget names the records its words became, as exact (id, version) pairs (evidence on the
     // forgotten revision and on the bring-in copies that cite it, the same copy rule as forget.ts's place step, then derivation children version by version; a chunk id is shared across source revisions, import.ts:267), read
     // before the commit blanks them. A pin the core bring-over made of one (`legacy:<id>:<v>`, legacy-v14.ts) leaves every bot right before the

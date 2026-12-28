@@ -6,6 +6,7 @@
 // Remembers, Suggestions, Results, and a More fold for the rest. It shows only
 // what the harness stored; every change reads the lists again; nothing here
 // interrupts the task. The words all come from t(), never from the harness.
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api, useStore, type Bot } from "@/state/store";
@@ -23,6 +24,7 @@ import { learningEventLabel } from "@/lib/memory-learning-text";
 import { Switch } from "./SettingsPrimitives";
 import { Disclosure } from "./MemoryLearningControls";
 import { allHeldTasks } from "@/lib/task-window";
+import { escapeCancels } from "@/lib/composer-enter";
 
 const FOCUS = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 const ACTION = `min-h-11 rounded-lg px-3 text-[13px] text-ink hover:bg-raised disabled:opacity-50 ${FOCUS}`;
@@ -80,7 +82,7 @@ export interface LearningHandlers {
 }
 
 type Notice = { tone: "ok" | "error"; text: string } | null;
-type Editing = { kind: "lesson" | "memory" | "suggestion"; id: string } | null;
+type Editing = { kind: "lesson" | "memory" | "suggestion"; id: string; original: string } | null;
 
 export interface LearningViewProps {
   botName: string;
@@ -103,6 +105,7 @@ export function LearningView({ botName, data, handlers, now: fixedNow, defaultMo
   const [editing, setEditing] = useState<Editing>(null);
   const [draft, setDraft] = useState("");
   const [tell, setTell] = useState("");
+  useFrameDraft(Boolean(tell || (editing && draft !== editing.original)));
   const [tellNote, setTellNote] = useState<string | null>(null);
   /** Bots the owner switched off on a share suggestion, by suggestion id. */
   const [skipped, setSkipped] = useState<Record<string, string[]>>({});
@@ -168,12 +171,12 @@ export function LearningView({ botName, data, handlers, now: fixedNow, defaultMo
   const editForm = (max: number, label: string, onSave: (text: string) => Promise<unknown>, focusAfter: string, saveLabel = s("save")) => (
     <form className="flex min-w-0 flex-1 basis-full flex-wrap items-center gap-2" onSubmit={event => { event.preventDefault(); const text = draft.trim(); if (!text) return; void run(async () => { await onSave(text); setEditing(null); }, focusAfter); }}>
       <input ref={field} value={draft} maxLength={max} disabled={busy} aria-label={label} onChange={event => setDraft(event.target.value)}
-        onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setEditing(null); setFocusNext(focusAfter); } }} className={FIELD} />
+        onKeyDown={event => { if (escapeCancels(event)) { event.stopPropagation(); setEditing(null); setFocusNext(focusAfter); } }} className={FIELD} />
       <button type="submit" disabled={busy || !draft.trim()} className={ACTION}>{saveLabel}</button>
       <button type="button" disabled={busy} className={ACTION} onClick={() => { setEditing(null); setFocusNext(focusAfter); }}>{s("cancel")}</button>
     </form>
   );
-  const startEdit = (kind: "lesson" | "memory" | "suggestion", id: string, text: string) => { setDraft(text); setEditing({ kind, id }); };
+  const startEdit = (kind: "lesson" | "memory" | "suggestion", id: string, text: string) => { setDraft(text); setEditing({ kind, id, original: text }); };
   const isEditing = (kind: string, id: string) => editing?.kind === kind && editing.id === id;
 
   return (

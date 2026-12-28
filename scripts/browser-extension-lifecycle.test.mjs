@@ -158,6 +158,11 @@ describe('T44 service worker lifecycle wiring', () => {
     await f.ev.tabsReplaced.fire(7, 1); await f.ev.tabsUpdated.fire(1, { discarded: true }); await f.ev.tabsUpdated.fire(1, { status: 'loading' }); await settle();
     expect(replaced).toHaveBeenCalledWith(7, 1); expect(discarded).toHaveBeenCalledTimes(1);
   });
+  it('a page title is passed on, also when loading ends without a title of its own', async () => {
+    const f = await swFixture(), titled = vi.spyOn(f.rt, 'titled');
+    await f.ev.tabsUpdated.fire(1, { title: 'Orders' }, { title: 'Orders' }); await f.ev.tabsUpdated.fire(1, { status: 'loading' }, { title: 'Orders' }); await f.ev.tabsUpdated.fire(1, { status: 'complete' }, { title: 'Basket' }); await settle();
+    expect(titled.mock.calls).toEqual([[1, 'Orders'], [1, 'Basket']]);
+  });
   it('posts the hello first on connect', async () => {
     const f = await swFixture(); expect(f.ports[0].messages[0].type).toBe('hello');
   });

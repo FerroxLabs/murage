@@ -84,8 +84,9 @@ posixOnly("q1026-forgetscope rev 6: a Forget takes the matched lines only, and t
     // the bare heading first, then the plain words, each through the running server's route (POST /api/memory/action)
     await api("POST", "/api/memory/action", { action: "forget", kind: "record", id: copyH.id });
     await expect.poll(idle, { timeout: 30_000 }).toBe(true);
-    // precondition, not the witness: the owner's plain memory is still there for its own Forget
-    expect(kept(copyP.id, "orrinsby"), "the owner's plain memory left with the bare heading").toBe(true);
+    // from 1.0.28 on the same whole line leaves every other saved memory at once, as a heading or plain (docs/memory.md, Forget); the owner's
+    // plain memory keeps its own line, for its own Forget
+    expect({ words: kept(copyP.id, "orrinsby"), own: kept(copyP.id, "jessamyn"), ...held() }, "after the Forget of the bare heading").toEqual({ words: false, own: true, editB: false, copyB: false });
     await api("POST", "/api/memory/action", { action: "forget", kind: "record", id: copyP.id });
     await expect.poll(idle, { timeout: 30_000 }).toBe(true);
     // WITNESS (live): the owner's edit and the copy hold the forgotten words (as a heading): they leave

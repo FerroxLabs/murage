@@ -10,7 +10,7 @@ import { useState } from "react";
 import { api, useStoreIfAny, type Bot, type Message } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { useDesktopSurface } from "@/lib/use-surface";
-import { PRIMARY_BUTTON, offersFuigo, runFuigoTap } from "./UseFuigoInstead";
+import { PRIMARY_BUTTON, fuigoCredit, offersFuigo, runFuigoTap } from "./UseFuigoInstead";
 
 type SwitchBot = Pick<Bot, "id" | "threadId" | "engineRev">;
 
@@ -37,7 +37,7 @@ export function OutsideEngineNote({ card, bot }: { card: Message["card"] | undef
       <p className="text-[12.5px] leading-relaxed text-ink-secondary">{t("noLimits.v1.engineAsks", { engine: engine.name })}</p>
       {offer && (
         <button type="button" data-switch-fuigo className={`mt-2 ${PRIMARY_BUTTON}`} disabled={busy} onClick={() => void press()}>
-          {t("noLimits.v1.switchToFuigo")}
+          {t("noLimits.v1.switchToFuigo")}{fuigoCredit(instances)}
         </button>
       )}
       {note ? <p role="status" className="mt-2 text-[12px] text-ink-secondary">{note}</p> : null}

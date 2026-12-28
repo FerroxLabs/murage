@@ -80,6 +80,7 @@ describe("the first run on a real server whose engine never answers", () => {
     const peek = await api("GET", "/api/setup?peek=1", undefined, desktop);
     expect(peek.status).toBe(200);
     expect(peek.body.firstRun).toBe(true);
+    expect(peek.body.conversationLive).toBe(true);
     const bots = await api("GET", "/api/bots", undefined, desktop);
     expect(bots.body.bots).toHaveLength(1);
     expect(bots.body.bots[0].chiefOfStaff).toBeFalsy();
@@ -580,6 +581,35 @@ describe("the opening moments, on a workspace nobody has touched", () => {
   it("marks the answered card settled, so it is not left looking live", async () => {
     const welcome = (await chiefMessages()).find((m) => m.card?.setup?.key === setupCardKey("hello", "welcome"));
     expect(welcome?.card.setup.settled).toBe(true);
+  });
+
+  it("B4 setup rerun with a saved profile skips the name even after reopening hello", async () => {
+    const saved = await call("PUT", "/api/config", { profile: { name: "Example" } }, keys);
+    expect(saved.body.profile.name).toBe("Example");
+    expect((await call("POST", "/api/setup/reopen", { step: "hello" }, keys)).status).toBe(200);
+    const view = (await call("GET", "/api/setup", undefined, keys)).body as SetupView;
+    expect(step(view, "hello").done).toBe(true);
+    expect(view.next).not.toBe("hello");
+    expect((await chiefMessages()).filter(m => m.card?.setup?.variant === "welcome" && !m.card.setup.settled)).toEqual([]);
+  });
+
+  it.each([["Plan the launch", false], ["", true], ["   ", true]] as const)("B3 hire with description %j keeps the greeting and asks only when blank", async (description, ask) => {
+    const hired = await call("POST", "/api/bots", { name: "Helper", description }, keys);
+    expect(hired.status).toBe(201);
+    const messages = hired.body.bot.messages;
+    expect(messages[0]).toMatchObject({ role: "bot", kind: "text", text: expect.stringMatching(/\S/) });
+    expect(messages.map((m: any) => m.card?.intake?.step)).toEqual(ask ? [undefined, "open"] : [undefined]);
+  });
+
+  it("A14 the default notice sets no spending limit and respects a saved or cleared amount", async () => {
+    const spend = async () => (await call("GET", "/api/config", undefined, keys)).body.spend;
+    expect(await spend()).toMatchObject({ monthlyLimitUsd: null, monthlyNoticeUsd: 50 });
+    for (const monthlyLimitUsd of [85, null]) {
+      expect((await call("PUT", "/api/spend/limit", { monthlyLimitUsd }, keys)).status).toBe(200);
+      const current = await spend();
+      expect(current.monthlyLimitUsd).toBe(monthlyLimitUsd);
+      expect(current.monthlyNoticeUsd).toBeUndefined();
+    }
   });
 
   // THE FIRST THING IN THE THREAD IS THE FIRST THING THE FLOW SAYS.

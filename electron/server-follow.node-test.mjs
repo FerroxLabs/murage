@@ -66,6 +66,7 @@ function packagedMain({ held }) {
     slog: (line) => logs.push(line),
     publishServerLifecycle: (state) => logs.push(`lifecycle ${state.state}`),
     attentionWiring: null, attentionMain: null, attentionSurfaces: null,
+    startupSplash: null, lastBootStepLine: "",
     mcpServers: { resume: async () => {} },
     assertDesktopStartupActive: () => {},
     app: { isPackaged: true },

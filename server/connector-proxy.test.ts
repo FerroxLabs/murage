@@ -394,9 +394,45 @@ describe("connector MCP bridge", () => {
     expect(reply.id).toBe(4);
     // The service's tools, then the bridge's own outcome check.
     expect(reply.result.tools.map((tool: { name: string }) => tool.name)).toEqual(["APPS_SEARCH_TOOLS", "CHECK_CONNECTED_APP_ACTION"]);
-    expect(reply.result.tools[0]).toEqual({ name: "APPS_SEARCH_TOOLS", inputSchema: { type: "object" } });
+    expect(reply.result.tools[0]).toEqual({ name: "APPS_SEARCH_TOOLS", inputSchema: { type: "object", properties: {} } });
     expect(upstreamAuthorization).toBe("Bearer upstream-secret");
     expect(JSON.stringify(reply)).not.toContain("upstream-secret");
+  });
+
+  it.each([200, 500])("lets go of an oversized answer about a connection card (HTTP %i)", async status => {
+    let sent = 0;
+    const harness = await listen((request, response) => {
+      if (!request.url?.includes("/connectors/request")) { response.writeHead(200, { "content-type": "application/json" }); response.end("{}"); return; }
+      const piece = Buffer.alloc(1024 * 1024, 32);
+      response.writeHead(status, { "content-type": "application/json" });
+      const push = () => {
+        while (!response.destroyed && sent < 80) { sent += 1; if (!response.write(piece)) { response.once("drain", push); return; } }
+        if (!response.destroyed) response.end("{}");
+      };
+      push();
+    });
+    const lines = await start({ MURAGE_HARNESS_URL: harness, MURAGE_CONNECTORS_TOKEN: "fixture-secret" });
+    child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "WAIT_FOR_CONNECTIONS", arguments: {} } })}\n`);
+    await nextJson(lines).then(() => "answered", () => "closed");
+    expect(sent).toBeGreaterThan(5);
+    expect(sent).toBeLessThan(50);
+  });
+
+  it("lets go of an upstream answer larger than any the server sends", async () => {
+    let sent = 0;
+    const upstream = await listen((_request, response) => {
+      const piece = Buffer.alloc(1024 * 1024, 32);
+      response.writeHead(200, { "content-type": "application/json" });
+      const push = () => {
+        while (!response.destroyed && sent < 80) { sent += 1; if (!response.write(piece)) { response.once("drain", push); return; } }
+        if (!response.destroyed) response.end(JSON.stringify({ jsonrpc: "2.0", id: 4, result: { tools: [] } }));
+      };
+      push();
+    });
+    const lines = await start({ MURAGE_CONNECTOR_UPSTREAM_URL: upstream });
+    child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/list", params: {} })}\n`);
+    expect(await nextJson(lines).then(() => "answered", () => "closed")).toBe("closed");
+    expect(sent).toBeLessThan(50);
   });
 
   it("returns a JSON-RPC error, not a tools result, when a non-call relay fails", async () => {

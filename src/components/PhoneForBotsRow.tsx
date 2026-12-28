@@ -1,5 +1,5 @@
 // 1.0.9 phone tools N3-web: the "Phone for your bots" row in bot settings. It shows only inside the phone app, when this build lists
-// `openPhoneForBots`, and when the host offers phone tools (GET /api/phones/offered `flag`). Everywhere else it renders nothing.
+// `openPhoneForBots`, and when the host offers phone tools (GET /healthz reports phoneJobs: 1). Everywhere else it renders nothing.
 // The click asks the app to open its own native screen; there are no arguments and nothing comes back.
 import { useEffect, useState } from "react";
 import { api } from "@/state/store";
@@ -35,9 +35,9 @@ export function PhoneForBotsRow() {
       try {
         const has = await nativeAvailable("openPhoneForBots");
         if (!active || !has) return;
-        const answer = await api("/api/phones/offered");
+        const answer = await api("/healthz");
         if (!active) return;
-        setOffered(answer?.flag === true);
+        setOffered(answer?.phoneJobs === 1);
         setMethod(true);
       } catch { /* stays hidden */ }
     })();

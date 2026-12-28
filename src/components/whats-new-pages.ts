@@ -23,7 +23,8 @@ export type WhatsNewAction =
   | "teams" | "rooms" | "blocks" | "packs" | "shapes" | "gemini" | "longwork"
   | "memory" | "routing" | "engines" | "chrome" | "speed" | "desktops" | "library"
   | "allChats" | "draftOnly" | "venues" | "ownWords" | "fuigo" | "backups"
-  | "needsYou" | "health" | "skills" | "storage";
+  | "needsYou" | "health" | "skills" | "storage"
+  | "general" | "computer" | "routines" | "claudeCode";
 
 /** The pictures in src/assets/whats-new, by file name. */
 export type WhatsNewArt =
@@ -372,6 +373,26 @@ export const WHATS_NEW_MORE_1027: string[] = [
   "Settings can get your data ready for going back to 1.0.26",
 ];
 
+/** The 1.0.28 tiles, each opening a real place in the app. */
+export const WHATS_NEW_TILES_1028: WhatsNewTile[] = [
+  { action: "engines", art: "tile-engines", alt: "A glowing blue sphere resting among three differently shaped glass cradles", dot: "bg-[var(--wn-dot-blue)]", title: "See who pays", body: "The model picker lists your accounts by name: Flux credit, your subscription or your own key." },
+  { action: "computer", art: "tile-chrome", alt: "Two matching gold glass rings, one set inside the other", dot: "bg-[var(--wn-dot-gold)]", title: "Press Continue", body: "When a bot needs your Chrome, a card says what to do. Once it is connected, press Continue." },
+  { action: "allChats", art: "tile-speed", alt: "One calm ribbon of mint light running smoothly across a dark plane", dot: "bg-[var(--wn-dot-mint)]", title: "Steps in plain words", body: "Read what a bot did in a chat, and open a step for its details." },
+  { action: "routines", art: "tile-rooms", alt: "Three glowing orange glass pebbles sharing one pool of light", dot: "bg-[var(--wn-accent)]", title: "Chat while a routine works", body: "Your bot answers you too. If both need the same folder, browser or computer, your message waits in line." },
+];
+
+export const WHATS_NEW_MORE_1028: string[] = [
+  "The access level Automatic is now called Full access",
+  "Today, cards and approvals have a new look, and so does the startup screen",
+  "Retry on a failed routine starts one new run with its current instructions",
+  "Long routine answers go to Slack and WhatsApp in several messages",
+  "If the model list says a model can't read pictures, Murage leaves them out and tells you",
+  "A message that waits its turn keeps its picture, also after a restart",
+  "The model lists include newer models",
+  "Backups made by 1.0.27 or older stay until you delete them",
+  "Settings can get your data ready for going back to 1.0.27",
+];
+
 const PAGE_0161: WhatsNewPageContent = {
   hero: { art: "team-hero", alt: "A constellation of orange orbs of light, each joined to every other by fine threads", fit: "object-cover", title: "Your team, in step.", body: "Every bot in a room sees what its teammates said, on every engine. Images get saved looks and reference packs, and long work runs until it is done.", action: "teams", button: "Open Teams" },
   tiles: WHATS_NEW_TILES,
@@ -440,6 +461,11 @@ export const WHATS_NEW_PAGES: Readonly<Record<string, WhatsNewPageContent>> = {
     hero: { art: "team-hero", alt: "A constellation of orange orbs of light, each joined to every other by fine threads", fit: "object-cover", title: "Your new Today page", body: "What needs you, what's working now, your day and what's done sit side by side when the window is wide enough. Answered requests stay put, marked Answered, while your pointer is on the list.", action: "needsYou", button: "Open Needs you" },
     tiles: WHATS_NEW_TILES_1027,
     more: WHATS_NEW_MORE_1027,
+  },
+  "1.0.28": {
+    hero: { art: "tile-one-place", alt: "Thin threads of orange light gathering into one small glowing glass dish", fit: SQUARE_HERO, title: "A clearer Murage", body: "Search sits at the top of the new sidebar, and the bar above a chat opens your bot's settings beside it. Choose how much the sidebar shows: names, names and last message, or pictures only.", action: "general", button: "Choose your sidebar" },
+    tiles: WHATS_NEW_TILES_1028,
+    more: WHATS_NEW_MORE_1028,
   },
 };
 

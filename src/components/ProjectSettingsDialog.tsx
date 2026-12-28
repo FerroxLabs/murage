@@ -24,6 +24,7 @@ import { memorySource, useProjectMemories } from "@/lib/project-memory-ui";
 import { leadOf, type ProjectSettingsTab } from "./ProjectPage";
 import { Switch } from "./SettingsPrimitives";
 import { suggestsNextSteps } from "../../shared/suggested-next";
+import { enterSaves } from "@/lib/composer-enter";
 
 const TABS: ProjectSettingsTab[] = ["general", "members", "memory", "usage", "advanced"];
 const BTN = "min-h-9 rounded-lg border border-hairline px-3 text-[13px] text-ink hover:bg-raised disabled:opacity-50";
@@ -62,12 +63,30 @@ export default function ProjectSettingsDialog({ group, members, project, initial
   </div></LayerSurface>;
 }
 
+/** Typed and not yet saved, per project. Outside the component: changing tab or closing the dialog must not lose it. */
+type GeneralDraft = { name: string | null; nameWas: string; instructions: { text: string; was: string } | null; conflict: string | null };
+const generalDrafts = new Map<string, GeneralDraft>();
+
 function General({ group, project, onClose, onContext, onDelete }: { group: Group; project: ProjectRead | null; onClose: () => void; onContext: () => void; onDelete: () => void }) {
   const { dispatch } = useStore();
   // A field nobody typed in shows the project as it is now and is never sent. `was` is what the instructions said when
   // typing began: the server refuses the write if they changed elsewhere since.
-  const [nameEdit, setName] = useState<string | null>(null);
-  const [instructionsEdit, setInstructions] = useState<{ text: string; was: string } | null>(null);
+  const [kept] = useState(() => generalDrafts.get(group.id));
+  // A name kept from before the project was renamed elsewhere is not offered again: a later save would undo that rename.
+  const [nameEdit, setName] = useState<string | null>(kept?.nameWas === group.name ? kept.name : null);
+  const [nameWas, setNameWas] = useState(group.name);
+  // The same when the rename arrives after opening again: only a name typed in since then stays.
+  const [nameKept, setNameKept] = useState(nameEdit !== null);
+  if (nameKept && nameEdit !== null && nameWas !== group.name) setName(null);
+  // "Changed somewhere else, save again to replace" is said until the next save, on every tab and after closing.
+  const [saveError, setSaveError] = useState<string | null>(kept?.conflict ?? null);
+  const [conflict, setConflict] = useState<string | null>(kept?.conflict ?? null);
+  const [instructionsEdit, setInstructions] = useState<GeneralDraft["instructions"]>(kept?.instructions ?? null);
+  useEffect(() => {
+    if (nameEdit === null && instructionsEdit === null) generalDrafts.delete(group.id);
+    else generalDrafts.set(group.id, { name: nameEdit, nameWas, instructions: instructionsEdit, conflict });
+  }, [group.id, nameEdit, nameWas, instructionsEdit, conflict]);
+  const unsaved = (nameEdit !== null && nameEdit.trim() !== group.name) || (instructionsEdit !== null && instructionsEdit.text !== group.bulletin);
   const name = nameEdit ?? group.name;
   const instructions = instructionsEdit?.text ?? group.bulletin;
   const [saved, setSaved] = useState(false);
@@ -93,15 +112,15 @@ function General({ group, project, onClose, onContext, onDelete }: { group: Grou
     }
     setArchiving(false);
   };
-  const [saveError, setSaveError] = useState<string | null>(null);
   const pending = useInstructionsSave(group.id);
   const hearRef = useRef<(answer: InstructionsAnswer) => void>(() => {});
   hearRef.current = ({ text, refused }) => {
     if (refused) {
       // The typed name and instructions stay. Changed elsewhere: saving again writes them over what is there now.
       const now = (refused.cause as { body?: { instructionsNow?: unknown } } | null)?.body?.instructionsNow;
-      if (typeof now === "string") setInstructions({ text, was: now });
-      setSaveError(refused.cause instanceof Error ? refused.cause.message : String(refused.cause));
+      const said = refused.cause instanceof Error ? refused.cause.message : String(refused.cause);
+      if (typeof now === "string") { setInstructions({ text, was: now }); setConflict(said); }
+      setSaveError(said);
     } else {
       setName(null);
       setInstructions(null);
@@ -110,24 +129,29 @@ function General({ group, project, onClose, onContext, onDelete }: { group: Grou
   };
   const hear = useCallback((answer: InstructionsAnswer) => hearRef.current(answer), []);
   useEffect(() => {
-    if (!pending) return;
+    // The room's pinned line saves through the same slot: its answer says nothing about what was typed here.
+    if (!pending?.settings) return;
     pending.hear = hear;
     return () => { if (pending.hear === hear) pending.hear = undefined; };
   }, [pending, hear]);
   const save = () => {
     if (pending) return;
     setSaveError(null);
+    setConflict(null);
     const newName = name.trim() !== group.name && name.trim() ? name.trim() : undefined;
     const edit = instructionsEdit && instructionsEdit.text !== group.bulletin ? instructionsEdit : undefined;
     if (newName === undefined && !edit) { setName(null); setInstructions(null); setSaved(true); return; }
     const write = saveChannelInstructions(dispatch, group.id, edit?.text, newName, edit?.was);
     if (!write) return;
+    write.settings = true;
     write.hear = hear;
+    // Also when nobody is looking any more: what the server keeps is no longer a draft.
+    write.kept = () => generalDrafts.delete(group.id);
     setSaved(false);
   };
   return <>
     <label className="mb-1 block text-[13px] font-semibold text-ink" htmlFor="project-settings-name">{t("projects.settings.name")}</label>
-    <input id="project-settings-name" readOnly={Boolean(pending)} className={`${FIELD} mb-3`} value={name} onChange={(event) => { setName(event.target.value); setSaved(false); }} />
+    <input id="project-settings-name" readOnly={Boolean(pending)} className={`${FIELD} mb-3`} value={name} onChange={(event) => { if (nameEdit === null) setNameWas(group.name); setNameKept(false); setName(event.target.value); setSaved(false); }} />
     <label className="mb-1 block text-[13px] font-semibold text-ink" htmlFor="project-settings-instructions">{t("projects.settings.instructions")}</label>
     <textarea id="project-settings-instructions" rows={7} readOnly={Boolean(pending)} className={FIELD} value={instructions} onChange={(event) => { const text = event.target.value; setInstructions((edit) => ({ text, was: edit?.was ?? group.bulletin })); setSaved(false); }} />
     <p className="mb-3 mt-1 text-[12px] text-ink-secondary">{t("projects.settings.instructionsHelp")}</p>
@@ -138,6 +162,7 @@ function General({ group, project, onClose, onContext, onDelete }: { group: Grou
     {canArchive && <p id={archiveEffectsId} className="mb-2 text-[12px] text-ink-secondary">{t("projects.settings.archiveEffects")}</p>}
     <div className="flex flex-wrap items-center gap-2">
       <button type="button" className={PRI} disabled={Boolean(pending)} onClick={save}>{t("projects.settings.save")}</button>
+      {unsaved && !pending && !saveError && <span className="text-[12px] text-ink-secondary">{t("markdownEditor.status.dirty")}</span>}
       {saveError && <p role="alert" className="text-[12px] text-ink">{saveError}</p>}
       {saved && <span role="status" className="text-[12px] text-ink-secondary">{t("projects.settings.saved")}</span>}
       <span className="flex-1" />
@@ -232,7 +257,7 @@ function Memory({ group }: { group: Group }) {
     <p className="mb-3 text-[12px] text-ink-secondary">{t("projects.settings.memoryIntro")}</p>
     <label className="mb-1 block text-[13px] font-semibold text-ink" htmlFor="project-memory-add">{t("projects.settings.addMemory")}</label>
     <div className="mb-3 flex gap-2"><input id="project-memory-add" autoFocus className={FIELD} placeholder={t("projects.settings.addMemoryPlaceholder")} value={adding} maxLength={4096}
-      onChange={(event) => setAdding(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && adding.trim() && !memory.busy && memory.records !== null) void add(); }} />
+      onChange={(event) => setAdding(event.target.value)} onKeyDown={(event) => { if (enterSaves(event) && adding.trim() && !memory.busy && memory.records !== null) void add(); }} />
       <button type="button" className={BTN} disabled={memory.busy || memory.records === null || !adding.trim()} onClick={() => void add()}>{t("projects.settings.add")}</button></div>
     <input aria-label={t("projects.settings.searchMemory")} placeholder={t("projects.settings.searchMemory")} className={`${FIELD} mb-3`} value={query} onChange={(event) => setQuery(event.target.value)} />
     {notice && <p role="status" className="mb-2 text-[12px] text-ink-secondary">{notice}</p>}
@@ -247,7 +272,7 @@ function Memory({ group }: { group: Group }) {
           <span className="block">{record.text}</span>
           <small className="block text-ink-secondary">{[memorySource(record, you), record.createdAt ? new Date(record.createdAt).toLocaleDateString() : null].filter(Boolean).join(" · ")}</small>
           <div className="mt-1.5 flex gap-2"><button type="button" className={BTN} onClick={() => { setEditing(record.id); setDraft(record.text); }}>{t("projects.settings.edit")}</button>
-            <button type="button" className={BTN} disabled={memory.busy} onClick={async () => { setNotice(null); if (await memory.forget(record)) setNotice(t("projects.settings.forgotten")); }}>{t("projects.settings.forget")}</button></div>
+            <button type="button" className={BTN} disabled={memory.busy} onClick={async () => { setNotice(null); if (await memory.forget(record)) setNotice(t("memoryReview.forgotten")); }}>{t("projects.settings.forget")}</button></div>
         </>}
       </li>)}</ul>}
   </>;
@@ -292,7 +317,8 @@ function Advanced({ group, project, onEndProject }: { group: Group; project: Pro
     const result = await projectClient.control(group.id, "stop");
     if (result.ok) dismissStop();
     else setStopConfirmation("asking");
-    await done(result, t("projects.settings.stopped"));
+    const { turns = 0, unconfirmed = 0 } = result.ok ? result.data.stopped : {};
+    await done(result, unconfirmed > 0 ? t("projects.settings.stoppedSome", { stopped: turns, unconfirmed }) : `${t("projects.settings.stopped")}${turns > 0 ? ` (${turns})` : ""}`);
   };
   const row = (label: string, help: string | null, control: ReactNode) => <div className="flex items-center gap-3 border-b border-hairline/40 py-3 text-[13px] text-ink"><span className="min-w-0 flex-1">{label}{help && <small className="block text-ink-secondary">{help}</small>}</span>{control}</div>;
   return <>

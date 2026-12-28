@@ -156,7 +156,9 @@ describe("pending OAuth recovery", () => {
     expect(confirmed).toEqual(["work"]);
     expect(invalid).toEqual(["Enter a label for the account, such as work or personal."]);
     let stopped = false;
-    findElement(form("work"), (el) => el.type === "input")!.props.onKeyDown({ key: "Escape", preventDefault() {}, stopPropagation() { stopped = true; } });
+    for (const nativeEvent of [{ isComposing: true }, { keyCode: 229 }]) findElement(form("work"), (el) => el.type === "input")!.props.onKeyDown({ key: "Escape", nativeEvent, preventDefault() {}, stopPropagation() { stopped = true; } });
+    expect([cancelled, stopped], "an input method's Escape drops its candidate, not the form").toEqual([0, false]);
+    findElement(form("work"), (el) => el.type === "input")!.props.onKeyDown({ key: "Escape", nativeEvent: {}, preventDefault() {}, stopPropagation() { stopped = true; } });
     expect(cancelled).toBe(1);
     expect(stopped).toBe(true);
     // The dialog's type size, field length and wording.
@@ -305,7 +307,7 @@ describe("the connected-apps call to action", () => {
 
   it("says 'not reachable', not 'not set up', when FluxRouter is connected but down", () => {
     const [line] = notices({ configured: false }, fields({ fluxBrokerEnabled: true, fluxConfigured: true }));
-    expect(texts([line])).toBe(en["connectedApps.flux.unreachable"]);
+    expect(texts([line])).toBe("Connected apps can't be reached right now");
   });
 
   it("offers Try again on the unreachable line, so nobody waits on a timer", () => {
@@ -323,8 +325,8 @@ describe("the connected-apps call to action", () => {
   });
 
   it("stays quiet while the panel is showing a remembered inventory", () => {
-    // The stale banner above already explains this launch; a second notice
-    // about the same fact is one too many.
+    // No key is reported and nobody has said whether the saved keys could be
+    // read: the page does not blame a missing key (murage #29).
     expect(notices({ configured: false, stale: true }, fields({ fluxBrokerEnabled: true }))).toEqual([]);
   });
 
@@ -559,9 +561,10 @@ describe("the connected-apps lock", () => {
     // against the live catalogue, so the copy names apps instead of a number.
     expect(en["connectedApps.lock.title"]).toBe("Connect your apps");
     expect(en["connectedApps.lock.body"]).toBe(
-      "Your bots can use hundreds of apps, including Gmail, Slack, Notion and GitHub. Add your Flux Router key to unlock them, with a daily allowance included.",
+      "Your bots can use hundreds of apps, including Gmail, Slack, Notion and GitHub. Add your Flux Router key to unlock them.",
     );
     expect(Object.values(en).some(value => /\d+\+ (?:more |)apps|and \d+\+ more/.test(value))).toBe(false);
+    expect(en["connectedApps.lock.body"]).not.toMatch(/daily allowance/i);
     expect(en["connectedApps.lock.button"]).toBe("Add Flux Router key");
     expect(Object.hasOwn(en, "connectedApps.lock.ownKey")).toBe(false);
     expect(Object.hasOwn(en, "connectedApps.flux.ctaByok")).toBe(false);
@@ -588,7 +591,7 @@ describe("the connected-apps lock", () => {
     expect(html).not.toContain("Loading catalog");
     expect(html).not.toContain("Search apps");
     expect(html).not.toContain("Marketplace");
-    expect(html).not.toContain("Refresh connection status");
+    expect(html).not.toContain("Refresh connections");
   });
 
   it("is the normal panel once a Flux key exists", () => {
@@ -596,7 +599,7 @@ describe("the connected-apps lock", () => {
       const html = render(config);
       expect(html).not.toContain("data-connected-apps-lock");
       expect(html).toContain("Search apps");
-      expect(html).toContain("Refresh connection status");
+      expect(html).toContain("Refresh connections");
     }
   });
 
@@ -699,7 +702,7 @@ describe("when Murage's original connected-apps service has retired", () => {
 
   it("says the old service has ended, not only that FluxRouter is unreachable", () => {
     const list = notices({ configured: false }, fields({ fluxBrokerEnabled: true, fluxConfigured: true, migration: retired }));
-    expect(texts(list)).toBe(`${en["connectedApps.flux.legacyRetired"]} | ${en["connectedApps.flux.unreachable"]}`);
+    expect(texts(list)).toBe(`${en["connectedApps.flux.legacyRetired"]} | Connected apps can't be reached right now`);
   });
 
   it("puts the retirement on the lock when there is no FluxRouter key yet", () => {

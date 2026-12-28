@@ -1,15 +1,17 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// @vitest-environment jsdom
+import { URL as NodeURL } from "node:url";
 import { readFileSync } from "node:fs";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { act, createElement } from "react";
+import { mount, cleanup, installDOMHarness } from "../testing/dom-harness";
 import { describe, expect, it, vi } from "vitest";
 import { APP_VERSION, WHATS_NEW_BY_VERSION, changelogUrl, recordWhatsNewSeen, shouldOpenWhatsNew, whatsNewPage, whatsNewTarget } from "./whats-new";
 import { SidebarYouMenuPanel } from "@/components/SidebarYouMenuPanel";
 import { WHATS_NEW_PAGES, whatsNewCards, whatsNewContent } from "@/components/whats-new-pages";
 
-const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
-const sidebar = readFileSync(new URL("../components/Sidebar.tsx", import.meta.url), "utf8");
+const pkg = JSON.parse(readFileSync(new NodeURL("../../package.json", import.meta.url), "utf8")) as { version: string };
+const sidebar = readFileSync(new NodeURL("../components/Sidebar.tsx", import.meta.url), "utf8");
 
 describe("what's new pages", () => {
   // The release gate (ci/gate-tests.txt): every release ships its own page.
@@ -35,8 +37,8 @@ describe("what's new pages", () => {
   // (env-path.ts; W3b secrets-parent-port.e2e.test.ts). The update card, the site changelog and the What's new page all say it.
   it("tells 1.0.26's readers that an earlier version's saved shell environment loses its provider keys, in Sean's words", () => {
     const line = "Removes provider keys that an earlier version could leave in its saved copy of your shell environment.";
-    const notes = readFileSync(new URL("../../release-notes/1.0.26.md", import.meta.url), "utf8").split("\n");
-    const site = readFileSync(new URL("../../apps/docs/content/docs/changelog/v1-0-26.mdx", import.meta.url), "utf8").split("\n");
+    const notes = readFileSync(new NodeURL("../../release-notes/1.0.26.md", import.meta.url), "utf8").split("\n");
+    const site = readFileSync(new NodeURL("../../apps/docs/content/docs/changelog/v1-0-26.mdx", import.meta.url), "utf8").split("\n");
     expect({ notes: notes.includes(`- ${line}`), site: site.includes(`- ${line}`), page: WHATS_NEW_PAGES["1.0.26"]!.more.includes(`1.0.26: ${line}`) })
       .toEqual({ notes: true, site: true, page: true });
   });
@@ -95,8 +97,8 @@ describe("what the menu item opens", () => {
     expect(whatsNewTarget("1.0.5")).toMatchObject({ kind: "page", version: "1.0.2" });
     expect(whatsNewTarget("1.0.7")).toMatchObject({ kind: "page", version: "1.0.6" });
     expect(whatsNewTarget("1.0.13")).toMatchObject({ kind: "page", version: "1.0.6" });
-    // MAIN RULING: a later minor resolves to the newest page on its major line, now 1.0.27.
-    expect(whatsNewTarget("1.1.0")).toMatchObject({ kind: "page", version: "1.0.27" });
+    // MAIN RULING: a later minor resolves to the newest page on its major line, now 1.0.28.
+    expect(whatsNewTarget("1.1.0")).toMatchObject({ kind: "page", version: "1.0.28" });
     expect(whatsNewTarget("1.0.25")).toMatchObject({ kind: "page", version: "1.0.19" });
     expect(whatsNewTarget("0.1.62")).toMatchObject({ kind: "page", version: "0.1.61" });
   });
@@ -112,16 +114,16 @@ describe("what the menu item opens", () => {
     const notNewer = (v: string) => { const a = v.split(".").map(Number), b = pkg.version.split(".").map(Number); for (let i = 0; i < 3; i += 1) if (a[i] !== b[i]) return a[i]! < b[i]!; return true; };
     for (const version of Object.keys(WHATS_NEW_BY_VERSION).filter((v) => v.startsWith("1.") && notNewer(v))) {
       const slug = changelogUrl(version).split("/").pop()!;
-      expect(() => readFileSync(new URL(`../../apps/docs/content/docs/changelog/${slug}.mdx`, import.meta.url)), slug).not.toThrow();
+      expect(() => readFileSync(new NodeURL(`../../apps/docs/content/docs/changelog/${slug}.mdx`, import.meta.url)), slug).not.toThrow();
     }
   });
 
   it("is in the menu and in Settings for every desktop version, none included", () => {
     expect(sidebar).toContain("...(whatsNew.available ? [{ key: \"whats-new\"");
-    const hook = readFileSync(new URL("./whats-new.ts", import.meta.url), "utf8");
+    const hook = readFileSync(new NodeURL("./whats-new.ts", import.meta.url), "utf8");
     expect(hook).toContain("available: desktop === true }");
     expect(hook).not.toMatch(/available: [^}]*whatsNewPage/);
-    const settings = readFileSync(new URL("../components/settings/pages/about-rows.tsx", import.meta.url), "utf8");
+    const settings = readFileSync(new NodeURL("../components/settings/pages/about-rows.tsx", import.meta.url), "utf8");
     const row = settings.slice(settings.indexOf("export function WhatsNewRow()"), settings.indexOf("export function SourceCodeRow()"));
     expect(row).toContain("openWhatsNew();");
     expect(row).toContain("href={changelogUrl()}");
@@ -168,10 +170,20 @@ describe("reopening from the You menu", () => {
   it("offers What's new in the You menu and reopens the page from it", () => {
     expect(sidebar).toContain(`{ key: "whats-new", label: t("settings.about.whatsNewTitle"), icon: <Megaphone size={17} />, onSelect: whatsNew.reopen }`);
     expect(sidebar).toContain("const whatsNew = useWhatsNew(desktop, api);");
-    expect(sidebar).toContain(`<WhatsNewHost whatsNew={whatsNew} onNavigate={onNavigate} />`);
+    expect(sidebar).toContain(`<WhatsNewHost.Component whatsNew={whatsNew} onNavigate={onNavigate} />`);
     const onSelect = vi.fn();
-    const html = renderToStaticMarkup(createElement(SidebarYouMenuPanel, { items: [{ key: "whats-new", label: "What's new", icon: null, onSelect }] }));
-    expect(html).toContain('role="menuitem"');
-    expect(html).toContain("What&#x27;s new");
+    const restore = installDOMHarness();
+    try {
+      const opener = document.createElement("button");
+      const items = [{ key: "whats-new", label: "What's new", icon: null, onSelect }];
+      const { container } = mount(createElement(SidebarYouMenuPanel, { items, name: "Alex", opener }));
+      const item = (label: string) => [...container.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(row => row.textContent === label)!;
+      act(() => item("More").click());
+      act(() => item("What's new").click());
+      expect(onSelect).toHaveBeenCalledOnce();
+    } finally {
+      cleanup();
+      restore();
+    }
   });
 });

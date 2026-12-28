@@ -449,9 +449,9 @@ it.runIf(LOCAL_MOUNTS).each(["windows", "apps"])("W5c list_%s of a bot without a
 }, 60_000);
 
 // C4 (MAIN r416): the real driver answers a list as one plain sentence that names every window title, plus the list in
-// structuredContent. The bot gets the filtered list, and as text the same list, never the sentence. Recorded from 0.73.7.
+// structuredContent. The bot gets the filtered list, and as text the same list, never the sentence. Recorded from 0.84.1.
 it.runIf(LOCAL_MOUNTS).each(["windows", "apps"])("C4 the real driver's list_%s answer reaches a bot without a browser as the list alone, nameless windows left out", async key => {
-  const recorded = JSON.parse(readFileSync(new URL("./testing/cua-lists-0.73.7.json", import.meta.url), "utf8"));
+  const recorded = JSON.parse(readFileSync(new URL("./testing/cua-lists-0.84.1.json", import.meta.url), "utf8"));
   const lists = join(fixture.info.dataDir, "lists.json");
   writeFileSync(lists, JSON.stringify(recorded));
   const { bot, second, token } = await secondThreadOnScreen(`real-list-${key}`);

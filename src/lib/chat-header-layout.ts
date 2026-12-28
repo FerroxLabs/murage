@@ -1,71 +1,24 @@
-// Chat header priority layout (U0-T1).
+// Chat header layout (U0-T1; the 1.0.28 bar).
 //
-// The header answers to the CHAT CONTAINER's width, never the window's: the
-// sidebar, the computer/inspector panel and (from F4-T3) the workspace pane
-// all shrink the chat column while the window stays wide. The shipped header
-// made every control `shrink-0`, so the identity cluster paid for the whole
-// shortage and the bot's name reached 0px long before any container
-// breakpoint fired.
+// The header answers to the CHAT COLUMN's width, never the window's: the
+// sidebar and a side panel shrink the column while the window stays wide.
+// It is one row, 56 high. The steps, richest first:
 //
-// Rather than guess pixel breakpoints, the header MEASURES itself. Layouts
-// are tried from richest to leanest and the first one that fits wins:
+//   0  everything worded                                    1000 px or more
+//   1  Files, Browser and Computer are icons, the title is short   800 or more
+//   2  the settings button is its icon                        below 800
+//   3  the model button is its mark
+//   4  Files, Browser and Computer move into the "..." menu
+//   5  the title is its count
+//   6  the phone form: back, name, chats, call, "..."
 //
-//   one row, every control inline, chips with their labels
-//   one row, the role label folded to its icon
-//   one row, usage folded into the More menu
-//   one row, the Inspector toggle folded in too
-//   one row, chips trimmed to icons except the task, which keeps its title
-//   one row, chips folded to icons (task count, provider mark, folder icon)
-//   TWO ROWS (identity + Stop + More above, everything else below), labels back
-//   two rows, chips trimmed except the task title
-//   two rows, chips folded to icons
-//   … then one more control relocated per step, lowest priority first …
-//
-// That is the design's order: fold metadata, then compact the task/model
-// context, then take an intentional second row, and only then move real
-// controls into the menu. The ladder never un-relocates a control and never
-// returns to one row, so it cannot oscillate between two candidates that
-// both fit; the chip fold is the one thing that comes back, because the
-// second row exists precisely to give the task and model their names.
-//
-// "Fits" means no horizontal escape from the header AND a bot name that keeps
-// a usable track (`nameTrackMinimum`). Relocating never unmounts a control's
-// state holder: the memory dialog stays mounted and only its trigger moves,
-// and the task/model pickers change flex line by class, not by re-parenting.
+// The width gives the first step to try; from there the header MEASURES
+// itself and takes the next step while something does not fit, so a long
+// name, long German words or 200% text fold earlier instead of overlapping.
+// "Fits" means nothing escapes the row AND the bot's name keeps a usable
+// track (`nameTrackMinimum`). Moving a control never unmounts its state
+// holder: the memory dialog and both pickers stay in the same place.
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
-
-/** Lowest priority first: each step moves the next one into the More menu.
- *
- * Bot identity, Stop, the task/model context, the call button and More itself
- * never move. Call is left in place deliberately: its availability, label and
- * voice-setup fallback live inside `CallTargetButton`, and a menu copy would
- * be a second implementation of that logic rather than the same control. It
- * is already a single icon at these widths. Memory never moves on the
- * desktop/tablet row either (Sean 2026-11-22, TEACH-ENTRY D7a): its trigger
- * only folds its word with the chips. Teach goes after the metadata and the
- * chips have given way, before the real controls. */
-export const HEADER_RELOCATION_ORDER = [
-  "roleLabel",
-  "usage",
-  "inspector",
-  "teach",
-  "computer",
-  "find",
-  "folder",
-] as const;
-
-/** The phone ••• menu holds every slot, Memory in today's place before Folder (D7a). */
-export const PHONE_MENU_SLOTS = [
-  "roleLabel",
-  "usage",
-  "inspector",
-  "teach",
-  "computer",
-  "find",
-  "memory",
-  "folder",
-] as const;
-export type HeaderSlot = (typeof HEADER_RELOCATION_ORDER)[number] | (typeof PHONE_MENU_SLOTS)[number];
 
 /** Growth restarts the ladder only this far past the width at which a layout last failed to fit (D7c), so a
  *  width wobbling on a boundary cannot move an icon in and out. About half an icon box. */
@@ -74,72 +27,55 @@ export function headerRestartsOnGrowth(width: number, retryAbove: number | null)
   return retryAbove === null || width >= retryAbove;
 }
 
-/** Below this content width even the two-row never-move set cannot fit, so the header takes the phone form (D7d). */
-export const HEADER_FLOOR_PX = 240;
-export function headerNeedsPhoneForm(contentWidth: number): boolean {
-  return contentWidth > 0 && contentWidth < HEADER_FLOOR_PX;
+/** Everything that changes what the header has to fit, as one key. */
+export function chatHeaderContentKey(parts: readonly string[]): string {
+  return parts.join("\u0001");
 }
 
-/** Everything that changes what the header has to fit, as one key. Includes whether Teach shows (D1), so the ladder
- *  re-fits once when the config loads and the button appears. */
-export function chatHeaderContentKey(parts: readonly string[], teach: boolean): string {
-  return [...parts, `teach:${teach ? 1 : 0}`].join("\u0001");
-}
-
-/** How many steps of pure metadata/diagnostics are folded away before the
- * chips are compacted or the header takes a second row. Role label, usage
- * and Inspector are exactly the three the design folds "before sacrificing
- * the name". */
-export const METADATA_STEPS = 3;
-
-/** `full`: every chip shows its label. `titled`: the task keeps its title,
- * the rest (model, folder, usage, Stop, Memory) fold to their icon/mark —
- * the one compact task/model control the design asks for at compact widths.
- * `compact`: the task folds to its count too; every label rides the tooltip. */
+/** `full`: the model button shows its name. `titled`: it is its mark. `compact`: the chat title is its count
+ *  too. The chips read it through `data-chat-header-chips` (`chip-trim:`, `chip-fold:` in src/styles.css). */
 export type HeaderChips = "full" | "titled" | "compact";
 
 export interface HeaderLayout {
-  twoRow: boolean;
   chips: HeaderChips;
-  /** How many of HEADER_RELOCATION_ORDER live in the More menu. */
-  relocated: number;
+  /** Files, Browser and Computer show their words. */
+  toolWords: boolean;
+  /** "{name}'s settings" shows its words. */
+  settingsWords: boolean;
+  /** Files, Browser and Computer are in the "..." menu. */
+  toolsInMenu: boolean;
+  phone: boolean;
 }
 
+const layout = (chips: HeaderChips, toolWords: boolean, settingsWords: boolean, toolsInMenu: boolean, phone = false): HeaderLayout => ({ chips, toolWords, settingsWords, toolsInMenu, phone });
 /** Every layout, richest first, each one leaner than the last. */
 export const HEADER_LAYOUTS: readonly HeaderLayout[] = [
-  ...Array.from({ length: METADATA_STEPS + 1 }, (_, relocated) => ({
-    twoRow: false,
-    chips: "full" as const,
-    relocated,
-  })),
-  { twoRow: false, chips: "titled", relocated: METADATA_STEPS },
-  { twoRow: false, chips: "compact", relocated: METADATA_STEPS },
-  { twoRow: true, chips: "full", relocated: METADATA_STEPS },
-  { twoRow: true, chips: "titled", relocated: METADATA_STEPS },
-  ...Array.from({ length: HEADER_RELOCATION_ORDER.length - METADATA_STEPS + 1 }, (_, step) => ({
-    twoRow: true,
-    chips: "compact" as const,
-    relocated: METADATA_STEPS + step,
-  })),
+  layout("full", true, true, false),
+  layout("full", false, true, false),
+  layout("full", false, false, false),
+  layout("titled", false, false, false),
+  layout("titled", false, false, true),
+  layout("compact", false, false, true),
+  layout("compact", false, false, true, true),
 ];
 
-export function relocatedSlots(layout: HeaderLayout): Set<HeaderSlot> {
-  return new Set<HeaderSlot>(HEADER_RELOCATION_ORDER.slice(0, layout.relocated));
+/** The column widths of the drawing: below the first the tools are icons, below the second the settings button is too. */
+export const TOOLS_WORDED_PX = 1000;
+export const SETTINGS_WORDED_PX = 800;
+/** The first layout to try at a column width. 0 (not measured yet) tries the richest. */
+export function firstLayoutAt(width: number): number {
+  return width <= 0 || width >= TOOLS_WORDED_PX ? 0 : width >= SETTINGS_WORDED_PX ? 1 : 2;
 }
 
-/** The smallest name track a layout may leave. A short name only needs its
- * own width; a long one is guaranteed a quarter of the header, between 96px
- * (about ten characters at the header's 15px semibold) and 200px, before any
- * control gets to keep its place. */
+/** The smallest name track a layout may leave: a short name's own width, a long one's first ten characters or so. */
 export const NAME_TRACK_MIN_PX = 96;
-export const NAME_TRACK_MAX_PX = 200;
-export function nameTrackMinimum(contentWidth: number, naturalWidth: number): number {
-  const target = Math.min(NAME_TRACK_MAX_PX, Math.max(NAME_TRACK_MIN_PX, contentWidth * 0.25));
-  return Math.min(naturalWidth, target);
+export function nameTrackMinimum(naturalWidth: number): number {
+  return Math.min(naturalWidth, NAME_TRACK_MIN_PX);
 }
 
 export interface HeaderMeasurement {
-  contentWidth: number;
+  /** the header's own width: the chat column's */
+  width: number;
   /** How far anything escapes the header's content box, in px: its own
    * scrollable overflow, or a control in the secondary track that has run
    * past either edge. Leftward escape is the case `scrollWidth` alone cannot
@@ -153,16 +89,13 @@ export interface HeaderMeasurement {
 
 export function headerFits(m: HeaderMeasurement): boolean {
   if (m.overflow > 1) return false;
-  return m.nameWidth + 0.5 >= nameTrackMinimum(m.contentWidth, m.nameNatural);
+  return m.nameWidth + 0.5 >= nameTrackMinimum(m.nameNatural);
 }
 
-/** Read the live header. The name is the first button (or the rename input)
- * inside `[data-chat-header-name]`, or the plain name a phone header shows. */
+/** Read the live header. */
 export function measureHeader(header: HTMLElement): HeaderMeasurement {
   const style = getComputedStyle(header);
-  const contentWidth =
-    header.clientWidth - parseFloat(style.paddingLeft || "0") - parseFloat(style.paddingRight || "0");
-  const name = header.querySelector<HTMLElement>("[data-chat-header-name] :is(button, input, [role=button])");
+  const name = header.querySelector<HTMLElement>("[data-chat-header-name]");
   const box = header.getBoundingClientRect();
   const left = box.left + parseFloat(style.borderLeftWidth || "0") + parseFloat(style.paddingLeft || "0");
   const right = box.right - parseFloat(style.borderRightWidth || "0") - parseFloat(style.paddingRight || "0");
@@ -180,7 +113,7 @@ export function measureHeader(header: HTMLElement): HeaderMeasurement {
     escape = Math.max(escape, left - rect.left, rect.right - right);
   }
   return {
-    contentWidth,
+    width: header.clientWidth,
     overflow: escape,
     nameWidth: name ? name.getBoundingClientRect().width : 0,
     nameNatural: name ? Math.max(name.scrollWidth, name.getBoundingClientRect().width) : 0,
@@ -193,9 +126,10 @@ export function measureHeader(header: HTMLElement): HeaderMeasurement {
 export function useChatHeaderLayout(
   headerRef: RefObject<HTMLElement | null>,
   contentKey: string,
-): { layout: HeaderLayout; slots: Set<HeaderSlot>; contentWidth: number } {
+): { layout: HeaderLayout; step: number; hidePayer: boolean } {
+  const [hidePayer, setHidePayer] = useState(false);
   const [index, setIndex] = useState(0);
-  const [contentWidth, setContentWidth] = useState(0);
+  const [width, setWidth] = useState(0);
   const [fontsTick, setFontsTick] = useState(0);
   const lastKey = useRef(contentKey);
   const lastWidth = useRef(0);
@@ -209,14 +143,20 @@ export function useChatHeaderLayout(
     const header = headerRef.current;
     if (!header) return;
     const read = () => {
-      const width = measureHeader(header).contentWidth;
+      const width = header.clientWidth;
       if (Math.abs(width - lastWidth.current) < 0.5) return;
       if (width > lastWidth.current && headerRestartsOnGrowth(width, retryAbove.current)) {
         retryAbove.current = null;
-        setIndex(0);
+        setHidePayer(false);
+        setIndex(firstLayoutAt(width));
+      } else {
+        // The drawing's own two widths have the same band: a column wobbling on 1000 must not flash its words.
+        const first = firstLayoutAt(width);
+        if (first > firstLayoutAt(lastWidth.current)) retryAbove.current = (first === 1 ? TOOLS_WORDED_PX : SETTINGS_WORDED_PX) + HEADER_HYSTERESIS_PX;
+        setIndex((now) => Math.max(now, first));
       }
       lastWidth.current = width;
-      setContentWidth(width);
+      setWidth(width);
     };
     read();
     if (typeof ResizeObserver === "undefined") return;
@@ -239,7 +179,8 @@ export function useChatHeaderLayout(
   if (lastKey.current !== contentKey) {
     lastKey.current = contentKey;
     retryAbove.current = null;
-    if (index !== 0) setIndex(0);
+    setHidePayer(false);
+    setIndex(firstLayoutAt(lastWidth.current));
   }
 
   // The name itself is watched too. Windows customer pass, 0.1.60 (D10): the
@@ -258,17 +199,23 @@ export function useChatHeaderLayout(
     });
     observer.observe(name);
     return () => observer.disconnect();
-  }, [headerRef, contentKey]);
+    // The phone form draws another name element.
+  }, [headerRef, contentKey, index]);
 
   useLayoutEffect(() => {
     const header = headerRef.current;
     if (!header) return;
     const measured = measureHeader(header);
     if (!headerFits(measured) && index < HEADER_LAYOUTS.length - 1) {
-      retryAbove.current = measured.contentWidth + HEADER_HYSTERESIS_PX;
-      setIndex(index + 1);
+      retryAbove.current = measured.width + HEADER_HYSTERESIS_PX;
+      // Try the same bar without the payer before folding any of its controls.
+      if (!hidePayer && header.querySelector("[data-chip-payer]")) setHidePayer(true);
+      else {
+        setHidePayer(false);
+        setIndex(index + 1);
+      }
     }
-  }, [headerRef, index, contentWidth, contentKey, fontsTick, nameTick]);
+  }, [headerRef, index, width, contentKey, fontsTick, nameTick, hidePayer]);
 
   // A font change restarts from the richest layout (the first `fonts.ready`
   // resolution is the initial one and changes nothing).
@@ -279,9 +226,9 @@ export function useChatHeaderLayout(
       return;
     }
     retryAbove.current = null;
-    setIndex(0);
+    setHidePayer(false);
+    setIndex(firstLayoutAt(lastWidth.current));
   }, [fontsTick]);
 
-  const layout = HEADER_LAYOUTS[index] ?? HEADER_LAYOUTS[0]!;
-  return { layout, slots: relocatedSlots(layout), contentWidth };
+  return { layout: HEADER_LAYOUTS[index] ?? HEADER_LAYOUTS[0]!, step: index, hidePayer };
 }

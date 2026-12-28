@@ -1,11 +1,12 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { leaveSettingsPage } from "@/lib/settings-leave";
 import { useChatResource, type HitsPage } from "@/lib/chat-previews";
 // ⌘K switcher: bots and rooms from local state, transcript hits from
 // /api/search, and (0.1.62) the Settings pages whose words match, so
 // "images" jumps straight to Settings > Images. The host owns each request.
 import { useEffect, useRef, useState } from "react";
-import { Bot as BotIcon, MessageSquare, Search, Settings as SettingsIcon, Users } from "lucide-react";
+import { Hash, MessageSquare, Search, Settings as SettingsIcon } from "lucide-react";
 import { useStore, type AppSettingsSection, type Bot, type Group } from "@/state/store";
 import type { PaletteRequest } from "./CommandPaletteHost";
 import { useLayerContainer } from "./LayerSlot";
@@ -15,7 +16,10 @@ import { useDesktopSurface } from "@/lib/use-surface";
 import { t } from "@/lib/i18n";
 import { rankByName } from "@/lib/palette-rank";
 import { cn } from "@/lib/cn";
-import { BOX_FRAME, BoxBody, BoxHead } from "./ui/BoxShell";
+import { BotAvatar } from "./Avatar";
+import { SearchMatch } from "./ui/Field";
+import "./ui/look-more.css";
+import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "./ui/BoxShell";
 import type { SearchHit } from "@/lib/search-hit";
 import { landOnSearchHit } from "@/lib/focus-message";
 import { imeComposing } from "@/lib/composer-enter";
@@ -90,9 +94,13 @@ export function CommandPalette({ request, isCurrent, onClose }: CommandPalettePr
   // hits arriving or rows filtering away can strand the cursor past the end
   const selected = entries.length ? Math.min(cursor, entries.length - 1) : 0;
 
-  const activate = async (entry: PaletteEntry) => {
+  const activate = (entry: PaletteEntry) => {
     if (!isCurrent() || !layer?.active) return;
     const originatingLayer = layer;
+    // Landing on a message is several steps and a request: settings are left before the first one.
+    if (entry.kind === "message") leaveSettingsPage(() => void go(entry, originatingLayer)); else void go(entry, originatingLayer);
+  };
+  const go = async (entry: PaletteEntry, originatingLayer: NonNullable<typeof layer>) => {
     if (entry.kind === "all-chats") {
       dispatch({ type: "showAllChats" });
     } else if (entry.kind === "all-results") {
@@ -132,18 +140,25 @@ export function CommandPalette({ request, isCurrent, onClose }: CommandPalettePr
   const settingOffset = lead + bots.length + rooms.length;
   const messageOffset = lead + bots.length + rooms.length + settings.length;
 
-  const row = (key: string, index: number, onPick: () => void, children: React.ReactNode, twoLine = false) => (
+  const listId = `palette-${request.token}`;
+  const group = "px-2.5 pb-1 pt-2 text-[12px] leading-4 font-semibold text-ink-secondary";
+  const keyMark = "rounded-[5px] bg-[var(--tile-h)] px-1.5 py-0.5 font-sans text-[11px] font-medium text-ink-secondary";
+  const row = (key: string, index: number, onPick: () => void, children: React.ReactNode) => (
     <button
       key={key}
+      id={`${listId}-${index}`}
+      role="option"
+      aria-selected={index === selected}
+      tabIndex={-1}
+      type="button"
       ref={index === selected ? selectedRef : undefined}
       onClick={onPick}
       // mousemove, not mouseenter: rows shifting under a resting pointer
       // (hits arriving) must not steal the keyboard selection
       onMouseMove={() => setCursor(index)}
       className={cn(
-        "flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left",
-        twoLine && "flex-col items-stretch gap-0.5",
-        index === selected ? "bg-raised" : "hover:bg-raised/50",
+        "lk-menu-row min-h-9",
+        index === selected && "bg-[var(--sel)]",
       )}
     >
       {children}
@@ -152,7 +167,7 @@ export function CommandPalette({ request, isCurrent, onClose }: CommandPalettePr
 
   return (
     <LayerSurface><div
-      className="overlay-inset fixed inset-x-0 top-0 flex h-[var(--vvh,100dvh)] items-start justify-center bg-black/50 p-6 pt-[calc(0.14*var(--vvh,100dvh))]"
+      className="overlay-inset fixed inset-x-0 top-0 flex h-[var(--vvh,100dvh)] items-start justify-center bg-black/50 p-2 pt-[min(96px,14dvh)]"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
       onKeyDown={onKeyDown}
     >
@@ -160,56 +175,47 @@ export function CommandPalette({ request, isCurrent, onClose }: CommandPalettePr
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label="Command palette"
-        className={`${BOX_FRAME} max-h-[min(480px,calc(0.7*var(--vvh,100dvh)))] w-full max-w-[560px] rounded-xl border border-hairline/50 bg-card shadow-2xl shadow-black/60`}
+        aria-label={t("ux.face-g5.palette.title")}
+        className={`${BOX_FRAME} max-h-[min(480px,calc(0.7*var(--vvh,100dvh)))] w-full max-w-[560px] rounded-[16px] border border-[var(--lk-line)] bg-panel text-ink shadow-2xl`}
       >
-        <BoxHead className="justify-start border-b border-hairline/40 px-4 py-3">
+        <BoxHead className="h-[52px] justify-start border-b border-[var(--lk-line-soft)] px-4">
           <Search size={16} className="shrink-0 text-ink-secondary" />
           <input
+            role="combobox" aria-expanded="true" aria-controls={listId} aria-autocomplete="list"
+            aria-activedescendant={entries.length ? `${listId}-${selected}` : undefined}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t("palette.placeholder")}
             aria-label={t("palette.searchLabel")}
-            className="w-full bg-transparent text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none"
+            className="w-full min-w-0 bg-transparent text-[15px] text-ink placeholder:text-ink-secondary focus:outline-none"
           />
-          <kbd className="shrink-0 rounded-md border border-hairline/40 px-1.5 py-0.5 text-[11px] text-ink-secondary">
-            esc
-          </kbd>
+          <kbd className={keyMark}>Esc</kbd>
         </BoxHead>
-        <BoxBody className="p-2">
+        <BoxBody id={listId} role="listbox" aria-label={t("palette.searchLabel")} className="p-1.5">
           {!q &&
             row("all-chats", 0, () => void activate({ kind: "all-chats" }), <>
               <MessageSquare size={16} className="shrink-0 text-ink-secondary" />
-              <span className="truncate text-[14px] text-ink">All chats</span>
+              <span className="truncate text-[13px] font-medium text-ink">{t("ux.face-g5.palette.all")}</span>
             </>)}
           {found === 0 && state.hydrated && (
             <div className="px-3 py-6 text-center text-[13px] text-ink-secondary">
-              {q ? `Nothing matches “${query}”` : "Nothing to switch to yet"}
+              {q ? t("ux.face-g5.palette.none", { query }) : t("ux.face-g5.palette.empty")}
             </div>
           )}
-          {bots.length > 0 && (
-            <div className="px-3 pb-1 pt-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
-              Bots
-            </div>
-          )}
+          {(bots.length > 0 || rooms.length > 0) && <div className={group}>{t("ux.face-g5.search.names")}</div>}
           {bots.map((bot, i) =>
             row(
               `bot:${bot.id}`,
               lead + i,
               () => void activate({ kind: "bot", bot }),
               <>
-                <BotIcon size={16} className="shrink-0 text-ink-secondary" />
-                <span className="truncate text-[14px] text-ink">{bot.name}</span>
+                <BotAvatar bot={bot} state="idle" size={20} animated={false} />
+                <span className="truncate text-[13px] font-medium text-ink">{bot.name}</span>
                 {bot.title && (
-                  <span className="min-w-0 truncate text-[12.5px] text-ink-secondary">{bot.title}</span>
+                  <span className="ml-auto min-w-0 truncate text-[12.5px] text-ink-secondary">{bot.title}</span>
                 )}
               </>,
             ),
-          )}
-          {rooms.length > 0 && (
-            <div className="px-3 pb-1 pt-2 text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
-              Channels
-            </div>
           )}
           {rooms.map((group, i) =>
             row(
@@ -217,13 +223,14 @@ export function CommandPalette({ request, isCurrent, onClose }: CommandPalettePr
               roomOffset + i,
               () => void activate({ kind: "room", group }),
               <>
-                <Users size={16} className="shrink-0 text-ink-secondary" />
-                <span className="truncate text-[14px] text-ink">{group.name}</span>
+                <Hash size={16} className="shrink-0 text-ink-secondary" />
+                <span className="truncate text-[13px] font-medium text-ink">{group.name}</span>
+                <span className="lk-meta ml-auto">{t("ux.face-g5.palette.channel")}</span>
               </>,
             ),
           )}
           {settings.length > 0 && (
-            <div className="px-3 pb-1 pt-2 text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
+            <div className={group}>
               {t("settings.title")}
             </div>
           )}
@@ -234,14 +241,14 @@ export function CommandPalette({ request, isCurrent, onClose }: CommandPalettePr
               () => void activate({ kind: "setting", section: entry.id }),
               <>
                 <SettingsIcon size={16} className="shrink-0 text-ink-secondary" />
-                <span className="truncate text-[14px] text-ink">{settingsSectionLabel(entry.id)}</span>
-                <span className="min-w-0 truncate text-[12.5px] text-ink-secondary">{settingsGroupLabel(entry.group)}</span>
+                <span className="truncate text-[13px] font-medium text-ink">{settingsSectionLabel(entry.id)}</span>
+                <span className="ml-auto min-w-0 truncate text-[12.5px] text-ink-secondary">{settingsGroupLabel(entry.group)}</span>
               </>,
             ),
           )}
           {q && messageHits.length > 0 && (
-            <div className="px-3 pb-1 pt-2 text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
-              Messages
+            <div className={group}>
+              {t("ux.face-g5.search.messages")}
             </div>
           )}
           {q &&
@@ -254,24 +261,22 @@ export function CommandPalette({ request, isCurrent, onClose }: CommandPalettePr
                 messageOffset + i,
                 () => void activate({ kind: "message", hit }),
                 <>
-                  <span className="flex items-center gap-2 truncate text-[13px] font-medium text-ink">
-                    <MessageSquare size={13} className="shrink-0 text-ink-secondary" />
-                    {hit.name}
-                    {hit.task ? <span className="font-normal text-ink-secondary"> · {hit.task}</span> : null}
-                  </span>
-                  <span className="line-clamp-2 text-[12.5px] text-ink-secondary">
-                    {before}<mark className="rounded-sm bg-accent/25 px-0.5 text-ink">{match}</mark>{after}
-                  </span>
+                  <MessageSquare size={16} className="shrink-0 text-ink-secondary" />
+                  <span dir="auto" className="min-w-0 flex-1 truncate">{before}<SearchMatch>{match}</SearchMatch>{after}</span>
+                  <span className="lk-meta max-w-[42%] truncate">{hit.name}{hit.task ? ` · ${hit.task}` : ""}</span>
                 </>,
-                true,
               );
             })}
           {q &&
             row("all-results", found, () => void activate({ kind: "all-results", query: query.trim() }), <>
               <Search size={16} className="shrink-0 text-ink-secondary" />
-              <span className="truncate text-[14px] text-ink">{`See all results for “${query.trim()}”`}</span>
+              <span className="truncate text-[13px] font-medium text-ink">{t("ux.face-g5.palette.results", { query: query.trim() })}</span>
             </>)}
         </BoxBody>
+        <BoxFoot className="lk-meta min-h-9 justify-start gap-4 border-t border-[var(--lk-line-soft)] px-4">
+          <span><kbd className={keyMark}>↑</kbd> <kbd className={keyMark}>↓</kbd> {t("ux.face-g5.palette.move")}</span>
+          <span><kbd className={keyMark}>Enter</kbd> {t("ux.face-g5.palette.open")}</span>
+        </BoxFoot>
       </div>
     </div></LayerSurface>
   );

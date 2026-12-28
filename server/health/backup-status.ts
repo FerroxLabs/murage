@@ -20,7 +20,7 @@ import {
   type BackupFailureCode, type BackupPhase, type BackupResult, type BackupStatus, type CoverageValue,
 } from "../../shared/health-protocol.mjs";
 import type { BackupCommittedState } from "../backup-coordinator.ts";
-import { latestBackupOccurrence } from "../../shared/backup-schedule.ts";
+import { latestBackupOccurrence, nextBackupOccurrence } from "../../shared/backup-schedule.ts";
 import { recordCounter } from "./counters.ts";
 import type { HealthPublisher } from "./publisher.ts";
 
@@ -74,18 +74,8 @@ function phaseOf(state: BackupCommittedState): BackupPhase {
   return "other";
 }
 
-/** The next daily time strictly after `now` in the schedule's own time zone, or null. Bounded: at most 60 minute steps
- *  to align the minute, then at most 48 hour steps (DST gaps skip a day). */
 export function nextDailyOccurrence(schedule: BackupCommittedState["schedule"], now: number): number | null {
-  if (!schedule.enabled || !schedule.timezone || !schedule.time) return null;
-  let format: Intl.DateTimeFormat;
-  try { format = new Intl.DateTimeFormat("en-CA", { timeZone: schedule.timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }); } catch { return null; }
-  const local = (at: number) => { const parts = Object.fromEntries(format.formatToParts(at).map(part => [part.type, part.value])); return `${parts.hour}:${parts.minute}`; };
-  const target = schedule.time;
-  let at = Math.floor(now / MINUTE) * MINUTE + MINUTE;
-  for (let step = 0; step < 60 && local(at).slice(3) !== target.slice(3); step++) at += MINUTE;
-  for (let step = 0; step < 48; step++, at += HOUR) if (local(at) === target) return at;
-  return null;
+  try { return schedule.enabled ? nextBackupOccurrence(schedule, now) : null; } catch { return null; }
 }
 
 export interface BackupStatusInput {

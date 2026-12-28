@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { IndependentThreadRuns } from '../independent-thread-runs.ts';
-import { turnSucceeded } from '../turn-outcome.ts';
+import { turnSucceeded, turnWorkWhole } from '../turn-outcome.ts';
 import { completeDecisionGeneration } from './generation-retirement.ts';
 import { fixture, d, card, baseCard } from './fixture.ts';
 
@@ -66,7 +66,7 @@ for (const path of ['direct', 'room'] as const) for (const end of ['success', 'f
           const release = calls('directRuns.release', releaseDirect);
           const releaseBlock = select(n => ts.isIfStatement(n) && n.expression.getText(ast) === 'directRun', releaseDirect);
           expect(releaseBlock.getText(ast)).toContain(release.getText(ast));
-          evaluate(releaseBlock.getText(ast), { directRuns: runs, directRun: run, event, turnSucceeded, stoppedTurn: end === 'stop', successfulDecisionGenerations, replySpeakerTurns: { ended: noop }, finishDirectAttemptEffects: noop });
+          evaluate(releaseBlock.getText(ast), { directRuns: runs, directRun: run, event, turnSucceeded, turnWorkWhole, stoppedTurn: end === 'stop', successfulDecisionGenerations, replySpeakerTurns: { ended: noop }, finishDirectAttemptEffects: noop });
         }
       } else {
         const revoke = evaluate(named('revokeInternalGeneration').getText(ast) + '; return revokeInternalGeneration;', {
@@ -80,7 +80,7 @@ for (const path of ['direct', 'room'] as const) for (const end of ['success', 'f
         // Run the terminal success assignment only when a terminal event exists;
         // setup exits must keep the default false through the unconditional finally.
         const finalCall = source.slice(source.indexOf('memoryCause = "unknown"; // terminal success')).match(/revokeInternalGeneration\([^;]+;/)![0];
-        evaluate(`let decisionCompleted = false; ${end === 'setup' ? '' : assignments.join('\n')} ${finalCall}`, { threadId: 't', internalGeneration: 'g', revokeInternalGeneration: revoke, e: event, turnSucceeded, done: false, isCancelled: () => false });
+        evaluate(`let decisionCompleted = false; ${end === 'setup' ? '' : assignments.join('\n')} ${finalCall}`, { threadId: 't', internalGeneration: 'g', revokeInternalGeneration: revoke, e: event, turnSucceeded, turnWorkWhole, done: false, isCancelled: () => false });
       }
       await Promise.all(ports.pending);
       expect(d.readApproval(q.ref.approvalId)?.state).toBe(end === 'success' ? 'open' : 'cancelled');

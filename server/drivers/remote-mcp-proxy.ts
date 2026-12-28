@@ -109,7 +109,7 @@ async function gatedFetch(url: string, init: RequestInit & { signal: AbortSignal
   const signal = init.signal;
   let response: Response;
   try {
-    response = await ports.fetch(url, init);
+    response = await NotModelRequest("MCP tool/control traffic to the harness or tool server; this adapter does not submit model inference", ports.fetch(url, init));
   } catch (error) {
     if (!callerCancelled(signal, error) && sealGate()) { logSwallowedConsumingError("proxy.fetch", error); ports.lost(`fetch:${fetchErrorWord(error)}`); }
     throw error;
@@ -515,7 +515,7 @@ export function createProxySession(deps: ProxySessionDeps): { handle(message: Js
       session.handshake = "done";
       if (gone) close(failure);
       else if (failure === null) m.unanswered = 0;
-      else if (session.origin === "auto" && !["server-error", "wrong-address", "session-gone"].includes(relayCode(failure)) && m.unanswered++ === 0) close(failure);
+      else if (session.origin === "auto" && !["server-error", "wrong-address", "refused", "session-gone"].includes(relayCode(failure)) && m.unanswered++ === 0) close(failure);
       wake();
     });
   }
@@ -879,13 +879,13 @@ function main(): void {
     for (let attempt = 0; attempt < 2; attempt++) {
       try { await publishMcpWipeTools(NAME, tools, replace); return frame; } catch { /* once more, then the fixed error */ }
     }
-    process.stderr.write("[remote-mcp-proxy] effect hints could not be recorded; this tools/list is answered with an error\n");
+    NotModelRequest("Local proxy diagnostic to stderr.", process.stderr.write("[remote-mcp-proxy] effect hints could not be recorded; this tools/list is answered with an error\n"));
     return failureFrame(method, frame.id, "Murage could not record this server's tools. Try again in a moment.");
   }
 
   const session = createProxySession({
     ...relayDeps(`${HARNESS}/api/internal/mcp-remote/${encodeURIComponent(NAME)}`, token, {
-      fetch: (url, init) => fetch(url, init),
+      fetch: (url, init) => NotModelRequest("MCP tool/control traffic to the harness or tool server; this adapter does not submit model inference", fetch(url, init)),
       reserve: (bytes) => reserveProxyUpstream("remoteMcp", bytes),
       lost: (reason) => proxyTransportLost("remoteMcp", reason),
     }),
@@ -893,7 +893,7 @@ function main(): void {
     hints: hintsRecorded,
     deadline: callDeadline,
     replySignal: (ms) => AbortSignal.timeout(ms),
-    log: (line) => { process.stderr.write(line); },
+    log: (line) => { NotModelRequest("Local proxy diagnostic to stderr.", process.stderr.write(line)); },
   });
 
   const input = readline.createInterface({ input: process.stdin, terminal: false });

@@ -380,10 +380,11 @@ describe("1.0.15 Astra M8: every selection writer in server/ is inventoried", ()
       return out;
     };
     // Direct writes of a selection: patch builders that feed patchBot/patchTask (bot-management, two index routes), followBotModel's
-    // publish (store), and the one-time boot cleanup that drops a chat pin equal to its bot's (thread-follow-model: no engine changes).
+    // publish (store), index.ts takeModelEffort (the request's own body, an effort laid over the saved pick; it then goes through the
+    // same checked patch as a sent pick), and the one-time boot cleanup that drops a chat pin equal to its bot's (thread-follow-model: no engine changes).
     // 1.0.15 BIRTH-FUIGO: store.ts also has preparePackageAddition's born stamp (a package bot with no owner pick, in the staged commit).
     expect(count(/\.modelSelection\s*=[^=]|delete [\w.!]+\.modelSelection\b/g)).toEqual({
-      "server/bot-management.ts": 1, "server/bot-outside-writes.ts": 2, "server/index.ts": 2, "server/store.ts": 3, "server/thread-follow-model.ts": 1,
+      "server/bot-management.ts": 1, "server/bot-outside-writes.ts": 2, "server/index.ts": 3, "server/store.ts": 3, "server/thread-follow-model.ts": 1,
     });
     // Staged-bot creation saves the intended pick; activation publishes it only after revision and authority validation.
     // Cloud home only (0c845256b): the two movers in cloud-home/engine-repick.ts. The move onto an engine a bot just signed in to (12cdbeb6b) is a casEngineMove now, not a patchBot.

@@ -10,6 +10,7 @@ import json
 import pathlib
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = pathlib.Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("murage_turn_launch", str(HERE / "murage-turn-launch.py"))
@@ -178,6 +179,18 @@ class FuigoBaseCheck(unittest.TestCase):
 
     def test_the_repo_list_is_the_prod_list(self):
         self.assertEqual(launcher.fuigo_flux_host(str(HERE / "egress-allow.json")), "api.fluxrouter.ai")
+
+
+class FuigoLaunchModel(unittest.TestCase):
+    def test_picked_default_comes_from_checked_argv(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(launcher, "manifest_command", return_value="fuigo"):
+            (pathlib.Path(root) / "fuigoAgent").mkdir()
+            args = ["--permission-mode", "default", "--no-memory", "agent", "--no-leader"]
+            for model in (None, "flux-pinned-gpt-5"):
+                request = {"engine": "fuigoAgent", "bot": "fixture", "env": {"FUIGO_DEFAULT_MODEL": "other"},
+                           "args": args + (["-m", model] if model else []) + ["stdio"]}
+                env = launcher.validate_request(request, engine_root=root)[5]
+                self.assertEqual(env.get("FUIGO_DEFAULT_MODEL"), model)
 
 
 class FuigoTelemetryOffPins(unittest.TestCase):

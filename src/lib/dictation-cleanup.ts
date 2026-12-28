@@ -8,7 +8,6 @@ import { desktopCallerHeaders } from "./live-events";
 
 export const CLEANUP_PREF_KEY = "murage.cleanUpDictation";
 export const CLEANUP_NOTICE_KEY = "murage.dictationCleanupNoticeShown";
-export const CLEANUP_NOTICE = "Dictation is tidied by your AI model (Flux or your connected account) before you send. Turn this off in Settings > Search, images and dictation.";
 
 const cleanupNoticeListeners = new Set<() => void>();
 let cleanupNoticeState: string | null = null;
@@ -31,20 +30,32 @@ function storageOf(storage?: PrefStorage | null): PrefStorage | null {
   }
 }
 
-/** On unless the person turned it off. Unreadable storage counts as on. */
+// A failed write must win over stale device data for the rest of this window.
+let cleanupChoice = true;
+let cleanupUnpersisted = false;
+
 export function cleanupEnabled(storage?: PrefStorage | null): boolean {
+  if (cleanupUnpersisted) return cleanupChoice;
   try {
-    return storageOf(storage)?.getItem(CLEANUP_PREF_KEY) !== "off";
+    const store = storageOf(storage);
+    if (store) return store.getItem(CLEANUP_PREF_KEY) !== "off";
   } catch {
-    return true;
+    // Use this window's choice while device storage is unreadable.
   }
+  return cleanupChoice;
 }
 
 export function setCleanupEnabled(on: boolean, storage?: PrefStorage | null): void {
+  cleanupChoice = on;
+  cleanupUnpersisted = true;
   try {
-    storageOf(storage)?.setItem?.(CLEANUP_PREF_KEY, on ? "on" : "off");
+    const store = storageOf(storage);
+    if (!store?.setItem) return;
+    const value = on ? "on" : "off";
+    store.setItem(CLEANUP_PREF_KEY, value);
+    cleanupUnpersisted = store.getItem(CLEANUP_PREF_KEY) !== value;
   } catch {
-    // a blocked store only means the choice is not remembered
+    // The recorder and the switch still share this window's choice.
   }
 }
 

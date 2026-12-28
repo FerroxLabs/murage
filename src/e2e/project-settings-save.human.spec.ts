@@ -29,7 +29,7 @@ async function general(page: Page, purpose: string, workFolder: string) {
   // The shared browser fixture's home is inside the app data directory.
   const sidebar = await openSidebar(page);
   await button(sidebar, "New or share").click();
-  await sidebar.getByRole("button", { name: /^New Project/i }).click();
+  await sidebar.getByRole("menuitem", { name: /^New project/i }).click();
   const create = page.getByRole("dialog", { name: "New project", exact: true });
   await create.getByLabel("What's it for?").fill(purpose);
   await page.route("**/api/projects", async route => {
@@ -106,7 +106,10 @@ test("project Settings shows the closed-project refusal without claiming a save"
   expect((await reply).status()).toBe(409);
   await expect(dialog.getByRole("alert")).toHaveText("This project is closed.");
   await expect(saved(dialog)).toBeHidden();
-  await expect(name).toHaveValue(previousName);
-  await expect(instructions).toHaveValue(previousInstructions);
+  await expect(name).toHaveValue("Unaccepted fixture title");
+  await expect(instructions).toHaveValue("Unaccepted fixture instructions.");
+  const { groups } = await (await app.request.get("/api/bots?messages=0", { headers })).json();
+  expect(groups.find((group: { id: string }) => `/api/groups/${group.id}` === path))
+    .toMatchObject({ name: previousName, bulletin: previousInstructions });
   await app.screenshot({ path: info.outputPath("general-save-refused.png"), animations: "disabled" });
 });

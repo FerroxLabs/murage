@@ -77,6 +77,19 @@ describe("the Memory page, first screen", () => {
     expect(off).not.toContain("Raise it");
   });
 
+  it("shows capture only as on and pauses it without enabling recall", () => {
+    const p = props();
+    const capture = { ...p, status: { ...p.status, mode: "capture" as const } };
+    const out = renderToStaticMarkup(createElement(MemorySectionContent, capture));
+    expect(out).toMatch(/aria-labelledby="memory-on-label"[^>]*aria-checked="true"/);
+    const toggle = find(nodes(MemorySectionContent(capture)), "Memory on");
+    expect(toggle.hint).toBe("Capture only keeps saving what happens, and bots do not use memory yet.");
+    expect(p.onAction).not.toHaveBeenCalled();
+    (toggle.run as () => void)();
+    expect(p.onAction.mock.calls).toEqual([[{ action: "configure", mode: "paused" }]]);
+    expect(toggle.success).toBe("Memory is paused for new messages. What is saved stays saved.");
+  });
+
   it("writes nothing on load", () => {
     const p = props(); html(p); tree(p);
     expect(p.onAction).not.toHaveBeenCalled();

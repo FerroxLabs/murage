@@ -13,8 +13,8 @@
 //  - An INSTANCE mark, for engines with their own login or their own key
 //    handling (OpenCode, the ACP engines, Claude, Codex): set when a turn on
 //    that engine fails with an authentication-class error, ended by the next
-//    successful turn on it or after a short while, so a sign-in done in a
-//    terminal heals without a restart.
+//    successful turn on it. A rejected sign-in needs proof of recovery.
+//    Other instance marks expire after a short while.
 import { createHash } from "node:crypto";
 
 import { providerErrorFields } from "./drivers/provider-error-body.ts";
@@ -144,7 +144,7 @@ export function noteInstanceTurnOk(instanceId: string): void {
 export function instanceAuthFailed(instanceId: string, now = Date.now()): boolean {
   const at = instanceMarks.get(instanceId);
   if (at === undefined) return false;
-  if (now - at > INSTANCE_MARK_TTL_MS) { instanceMarks.delete(instanceId); signInMarks.delete(instanceId); return false; }
+  if (!signInMarks.has(instanceId) && now - at > INSTANCE_MARK_TTL_MS) { instanceMarks.delete(instanceId); return false; }
   return true;
 }
 

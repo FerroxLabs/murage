@@ -15,7 +15,8 @@
 // 0.1.62 added botDefaults, images, webSearch, voice and about; 1.0.3 added storage.
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
-import { SETTINGS_PAGE_GROUPS, type SettingsPage, type SettingsPageGroup } from "./settings-pages";
+import { newSettingsNames } from "./settings-new-pages";
+import { NEW_GROUP_NAMES, SETTINGS_PAGE_GROUPS, type SettingsPage, type SettingsPageGroup } from "./settings-pages";
 
 /** The groups the sidebar draws (lib/settings-pages.ts): Keys & engines, Tools & access, Phone & messaging, Bots, This app. */
 export type AppSettingsGroup = SettingsPageGroup;
@@ -129,23 +130,35 @@ const V10_ENGLISH: Readonly<Record<string, { label: string; note: string }>> = {
 };
 const v10Word = (kind: "section" | "page" | "pageNote", id: string): string => V10_ENGLISH[id]![kind === "pageNote" ? "note" : "label"];
 
+/** The full Settings page has these three in every language, and its own line under six titles (settings-page-2 DESIGN.md). */
+const NEW_LABELS: Partial<Record<AppSettingsSection, string>> = { overview: "projects.tabs.overview", bots: "settings.menu.bots", tools: "settings.claudeCode.toolsHeading" };
+const NEW_NOTES = new Set<AppSettingsSection>(["overview", "models", "about", "companion", "bots", "tools"]);
+/** A word of the full Settings page; null while that is not shown, or until the Settings pack that holds it has loaded. */
+function newWord(key: string | undefined): string | null {
+  if (!key || !newSettingsNames()) return null;
+  const word = t(key as LocaleKey);
+  return word === key ? null : word;
+}
+
 export function settingsSectionLabel(id: AppSettingsSection): string {
-  if (NEW_V10.has(id)) return v10Word("section", id);
+  if (NEW_V10.has(id)) return newWord(NEW_LABELS[id]) ?? v10Word("section", id);
   return t(`settings.section.${WORDS_OF[id] ?? id}` as LocaleKey);
 }
 
 /** The sidebar's label for a page ("Tools" for webSearch, "Devices" for companion). */
 export function settingsPageLabel(id: SettingsPage): string {
-  if (NEW_V10.has(id)) return v10Word("page", id);
+  if (NEW_V10.has(id)) return newWord(NEW_LABELS[id]) ?? v10Word("page", id);
   return t(`settings.page.${WORDS_OF[id] ?? id}` as LocaleKey);
 }
 
 export function settingsGroupLabel(group: AppSettingsGroup): string {
-  return t(`settings.menu.${group}` as LocaleKey);
+  return newWord(NEW_GROUP_NAMES[group]) ?? t(`settings.menu.${group}` as LocaleKey);
 }
 
 /** One plain line under a page's title: what the page is for. */
 export function settingsSectionNote(id: AppSettingsSection): string {
+  const note = NEW_NOTES.has(id) ? newWord(`settings.names.note.${id}`) : null;
+  if (note) return note;
   if (NEW_V10.has(id)) return v10Word("pageNote", id);
   return t(`settings.pageNote.${WORDS_OF[id] ?? id}` as LocaleKey);
 }

@@ -171,8 +171,8 @@ async function measure(page: Page): Promise<Measurement> {
       })
       .sort((a, b) => b.box - a.box);
 
-    const chipEl = document.querySelector('[data-testid="tool-chip"]') as HTMLElement | null;
-    const nameEl = chipEl?.querySelector('[data-testid="tool-chip-name"]') as HTMLElement | null;
+    const chipEl = document.querySelector('[data-testid="steps"]') as HTMLElement | null;
+    const nameEl = chipEl?.querySelector('.steps-words') as HTMLElement | null;
 
     // The right edge content is allowed to reach. Anything past it is either
     // clipped by the scroller's overflow-x-hidden or would scroll the page.
@@ -273,7 +273,7 @@ async function openSeeded(page: Page, target: "chat" | "channel"): Promise<void>
   }
   await sidebar.getByText(target === "chat" ? FIXTURES.blank.name : ROOM_NAME, { exact: true }).click();
 
-  await expect(page.getByTestId("tool-chip")).toBeVisible();
+  await expect(page.getByTestId("steps")).toBeVisible();
   // Scoped to the transcript: the sidebar renders a preview of the same text.
   await expect(
     page.getByTestId("chat-scroll").getByText("three calendars", { exact: false }),

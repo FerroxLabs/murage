@@ -24,7 +24,7 @@ import { clearMemorySearchCache, type MemorySearchBridge } from "./search.ts";
 import { openTestIndex, put } from "./testing/open-index.ts";
 import { accessFor, captureAndPublish, freshDataDir, indexPendingRecords } from "./testing/recall-fixture.ts";
 import { answerQuery } from "./worker-query.ts";
-import type { MemorySearchInput } from "./worker-protocol.ts";
+import { queryClockMs, type MemorySearchInput } from "./worker-protocol.ts";
 
 afterEach(() => { index?.close(); index = undefined; closeMemoryIndexReader(); });
 
@@ -42,8 +42,9 @@ it("W-HYD the owner's own turn keeps a found hit when the thread was held 2.8 s 
   const row = database().prepare("SELECT id,version FROM memory_records WHERE text LIKE '%blue flowerpot%'").get()!;
   // The helper has its answer at once; the thread is held while it hands it back, so hydration starts 2.8 s after the search did.
   const busyHelper: MemorySearchBridge = { search: async () => {
+    const sentAtMs = queryClockMs();
     holdThread(2800);
-    return { hits: [{ id: String(row.id), version: Number(row.version), score: 0.9, similarity: 0.9 }], vectorRows: 1, coverageComplete: true };
+    return { sentAtMs, hits: [{ id: String(row.id), version: Number(row.version), score: 0.9, similarity: 0.9 }], vectorRows: 1, coverageComplete: true };
   } };
   const bundle = await buildMemoryBundle("where is the spare house key", accessFor().access, busyHelper, { allowance: recallBudget(), ownerTurn: true });
   expect(bundle.evidence.map(record => record.text), "the hit the search found is in the owner's turn frame").toContain(FACT);

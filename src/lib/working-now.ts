@@ -18,7 +18,7 @@
 import { t } from "@/lib/i18n";
 import type { Bot } from "@/state/store";
 
-/** Ten quiet minutes: the chat header offers Stop and "Ask what is taking long". */
+/** Ten quiet minutes: the chat header offers "Ask what is taking long". */
 export const STILL_WORKING_MS = 10 * 60_000;
 
 export interface WorkingItem {
@@ -33,7 +33,8 @@ export interface WorkingItem {
 
 type WorkingSource = Pick<Bot, "id" | "name" | "threadId" | "busy" | "activity" | "turnStartedAt" | "tasks">;
 
-function running(entry: { busy?: boolean; activity?: Bot["activity"] }): boolean {
+/** Whether this bot or conversation runs a turn, by the rule above. */
+export function running(entry: { busy?: boolean; activity?: Bot["activity"] }): boolean {
   if (entry.activity) return entry.activity === "working";
   return entry.busy === true;
 }
@@ -48,9 +49,10 @@ export function workingNow(bots: readonly WorkingSource[]): WorkingItem[] {
       seen.add(task.threadId);
       items.push({ botId: bot.id, botName: bot.name, threadId: task.threadId, what: (task.title ?? "").trim(), since: finite(task.turnStartedAt) });
     }
-    // The bot's own fields describe its open conversation; count it once.
-    if (!seen.has(bot.threadId) && running(bot)) {
-      const open = bot.tasks?.find((task) => task.threadId === bot.threadId);
+    // The bot's own fields sum up all it does. They stand for its open conversation, counted once, unless that one is known to
+    // be idle and another is what runs. Work in a room is in no task: the bot is still listed for it.
+    const open = bot.tasks?.find((task) => task.threadId === bot.threadId);
+    if (!seen.has(bot.threadId) && running(bot) && !(seen.size && open && !running(open))) {
       items.push({ botId: bot.id, botName: bot.name, threadId: bot.threadId, what: (open?.title ?? "").trim(), since: finite(bot.turnStartedAt) });
     }
   }

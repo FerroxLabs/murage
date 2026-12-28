@@ -6,6 +6,8 @@ export interface HeldBotWork {
   fromBotId: string; fromThreadId: string; text: string; ref?: string;
   /** whether the turn that asked did the owner's own work (automation-ancestry.ts turnLevelAt); beside `peer`, whose record is strict. Absent: held by 1.0.26. */
   ownWork?: boolean;
+  /** the level that turn had, taken when it asked */
+  sourceLevel?: import('./store.ts').CardLevel;
 }
 export interface StagedBot {
   rev: number; at: number; generation: string; reason: WriteReason; source?: string; byThreadId: string; byBotId: string;

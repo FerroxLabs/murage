@@ -11,7 +11,7 @@ import tailwindcss from "./scoped-tailwind";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LOOK_WIDTHS, noSidewaysScroll, noUnderlinedActions, onePrimary, touchTargets } from "./look-rules.ts";
+import { LOOK_WIDTHS, noSidewaysScroll, noUnderlinedActions, onePrimary, answersApart, touchTargets } from "./look-rules.ts";
 
 let fixture: { info: { url: string; dataDir: string }; close(): Promise<void> }, vite: ViteDevServer, origin: string;
 const bots = new Map<string, string>();
@@ -48,12 +48,15 @@ const BUSY: Ask[] = [...NORMAL,
 
 interface World { asks: Ask[]; read: "answers" | "waits" | "fails"; answered: Array<Record<string, unknown>>; hold?: Promise<void>;
   /** Approve all: who asks, and what the server answers */
-  surface: { app: "desktop" | "phone"; cautionDismissed: boolean }; preview: "answers" | "fails" | "moved"; apply?: Promise<void> }
+  surface: { app: "desktop" | "phone"; cautionDismissed: boolean }; preview: "answers" | "fails" | "moved"; apply?: Promise<void>; expired?: boolean;
+  /** what the list itself, and the requests in it, wait for */
+  list?: Promise<void>; cards?: Promise<void> }
 
 async function open(page: Page, width: number, given: Partial<World> = {}, look: { skin?: "dark" | "light"; language?: string } = {}) {
   const world: World = { asks: [...NORMAL], read: "answers", answered: [], surface: { app: "desktop", cautionDismissed: false }, preview: "answers", ...given };
   const t0 = Date.now();
   await page.route(/\/api\/inbox\?/, async route => {
+    await world.list;
     if (world.read === "waits") return;
     if (world.read === "fails") return route.fulfill({ status: 500, json: { error: "The list could not be read." } });
     const view = new URL(route.request().url()).searchParams.get("view");
@@ -72,9 +75,11 @@ async function open(page: Page, width: number, given: Partial<World> = {}, look:
   await page.route(/\/api\/inbox\/approve-all\/apply/, async route => {
     const { requestIds } = route.request().postDataJSON() as { requestIds: string[] };
     await world.apply;
+    if (world.expired) return route.fulfill({ status: 409, json: { error: "This list is out of date.", code: "batch_unknown" } });
     return route.fulfill({ json: { approved: requestIds.length, results: requestIds.map(id => ({ threadId: id.replace("req-", "thread-"), requestId: id, result: "approved" })) } });
   });
-  await page.route(/\/api\/threads\/thread-[^/]+\/messages/, route => {
+  await page.route(/\/api\/threads\/thread-[^/]+\/messages/, async route => {
+    await world.cards;
     const ask = world.asks.find(entry => route.request().url().includes(`/thread-${entry.id}/`));
     const card = ask && { requestId: `req-${ask.id}`, ...(ask.question
       ? { title: "Question needs an answer", subtitle: ask.question.text, options: ask.question.options, questions: [{ id: "q1", question: ask.question.text, options: ask.question.options.map(label => ({ label })), multiSelect: false, allowOther: true }] }
@@ -187,6 +192,7 @@ for (const width of [320, ...LOOK_WIDTHS]) {
     const { main } = await open(page, width, { asks: BUSY.slice(0, 5) }, { language: "de" });
     await expect(rows(main)).toHaveCount(5);
     await expect(main.getByText("Hier passiert nichts, bis du es sagst.")).toBeVisible();
+    await answersApart(rows(main).first().getByRole("group").filter({ has: page.locator("[data-needs-quick]") }), width >= 900);
     await checkLook(page, main);
     await noCutText(main);
     await main.locator("[data-box-body]").evaluate(el => el.scrollTo(0, 0));
@@ -278,6 +284,35 @@ for (const width of [320, 390]) for (const language of ["en", "de"]) {
   });
 }
 
+for (const [width, y] of [[390, 360], [1280, 280]] as const) {
+  test(`at ${width}px a list that comes up under a resting pointer holds still from the pointer's first movement, also within one row`, async ({ page }) => {
+    let list = () => {}, cards = () => {};
+    const pressed: string[] = [];
+    page.on("request", request => { if (request.method() === "POST" && /approve-all\/apply|\/respond/.test(request.url())) pressed.push(request.url()); });
+    const { main, world } = await open(page, width, { asks: [{ ...NORMAL[0]! }, { ...NORMAL[1]!, bot: "Orion" }], list: new Promise(done => { list = done; }), cards: new Promise(done => { cards = done; }) });
+    const x = Math.round(width * 0.6), under = () => page.evaluate(([x, y]) => { const at = document.elementFromPoint(x!, y!)!; return { row: at.closest("[data-needs-row]")?.getAttribute("data-needs-row"), button: at.closest("button")?.outerHTML }; }, [x, y] as const);
+    await page.mouse.move(x, y);
+    list();
+    await expect(rows(main)).toHaveCount(2);
+    await expect(main.locator("[data-approve-all]")).toBeVisible(); // the page's own, in its head
+    const before = await under();
+    expect(before.row, "the pointer rests on a row").toBeTruthy();
+    await page.waitForTimeout(300); // the browser tells a page about a pointer at rest a moment after it drew
+    await page.mouse.move(x + 2, y + 1);
+    const places = () => rows(main).evaluateAll(all => all.map(row => { const { x, y, width, height } = row.getBoundingClientRect(); return [x, y, width, height]; }));
+    const stood = await places(), read = page.waitForResponse(/\/api\/threads\/thread-b\/messages/);
+    cards();
+    await read;
+    await page.waitForTimeout(500);
+    expect(await places()).toEqual(stood);
+    await expect(main.locator("[data-needs-door]").getByRole("button", { name: /Approve/ })).toHaveCount(0);
+    expect(await under()).toEqual(before);
+    await page.mouse.down(); await page.mouse.up();
+    await page.waitForTimeout(300);
+    expect([pressed, world.answered], "nothing is approved").toEqual([[], []]);
+  });
+}
+
 for (const width of [320, 390, 900, 1440]) {
   test(`at ${width}px Refresh stays where it is when the pointer comes to it from a held list`, async ({ page }) => {
     const { main, world } = await open(page, width);
@@ -349,6 +384,132 @@ test("on a computer in a scrolled list, the review, its result and a failure com
   await toTheEnd(main);
   settle();
   await expect(main.locator("[data-approve-all-line]")).toBeInViewport({ ratio: 1 });
+});
+
+// A finger or a pointer that rests on a row holds the list: a result that comes then moves nothing under it.
+for (const { width, how } of [{ width: 320, how: "finger" }, { width: 390, how: "finger" }, { width: 1440, how: "pointer" }] as const) {
+  test(`at ${width}px a ${how} on a row of a scrolled list: the result stands in the head and no row moves`, async ({ page }) => {
+    let settle!: () => void;
+    const { main } = await open(page, width, { asks: [...BUSY], ...(how === "finger" ? { surface: PHONE } : {}), apply: new Promise<void>(done => { settle = done; }) });
+    await expect(rows(main)).toHaveCount(14);
+    if (how === "pointer") await page.setViewportSize({ width, height: 420 });
+    await main.locator("[data-approve-all]").click();
+    if (how === "finger") await main.locator("[aria-labelledby=approve-all-sheet]").getByRole("button", { name: "Approve 13" }).click();
+    else await main.locator("[data-review-approve]").click();
+    await expect(main.locator("[data-approve-all]")).toBeDisabled();
+    await toTheEnd(main);
+    const row = rows(main).last(), at = (await row.boundingBox())!, x = at.x + 40, y = at.y + 12;
+    if (how === "finger") await (await page.context().newCDPSession(page)).send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    else await page.mouse.move(x, y);
+    // a browser that does not keep a scrolled list in place by itself (iPhone) shows the same
+    await main.locator("[data-box-body]").evaluate(el => { (el as HTMLElement).style.overflowAnchor = "none"; });
+    const seen = () => main.evaluate(el => [...el.querySelectorAll("li[data-needs-row]")].map(one => Math.round(one.getBoundingClientRect().top)));
+    const before = await seen();
+    settle();
+    const line = main.locator("[data-approve-all-line]");
+    await expect(line).toBeInViewport({ ratio: 1 });
+    // not shot(): it moves the pointer and the list
+    if (process.env.LOOK_NEEDS_SHOTS) await page.screenshot({ path: join(process.env.LOOK_NEEDS_SHOTS, `held-result-${width}.png`) });
+    expect(await seen()).toEqual(before);
+    await noSidewaysScroll(page, main);
+    // let go by a press elsewhere: the line stays, now with its own room
+    await main.locator("#inbox-title").click();
+    await expect(line).toBeInViewport({ ratio: 1 });
+  });
+}
+
+// The line lies over the rows while they are held: a press on it, also on its very edge, is a press on nothing.
+for (const { width, how } of [{ width: 320, how: "finger" }, { width: 390, how: "finger" }, { width: 1440, how: "pointer" }] as const) {
+  test(`at ${width}px a ${how} on the result line answers no card under it`, async ({ page }) => {
+    let settle!: () => void;
+    const { main, world } = await open(page, width, { asks: [...BUSY], ...(how === "finger" ? { surface: PHONE } : {}), apply: new Promise<void>(done => { settle = done; }) });
+    await expect(rows(main)).toHaveCount(14);
+    if (how === "pointer") await page.setViewportSize({ width, height: 420 });
+    await main.locator("[data-approve-all]").click();
+    if (how === "finger") await main.locator("[aria-labelledby=approve-all-sheet]").getByRole("button", { name: "Approve 13" }).click();
+    else await main.locator("[data-review-approve]").click();
+    await expect(main.locator("[data-approve-all]")).toBeDisabled();
+    await toTheEnd(main);
+    const cdp = await page.context().newCDPSession(page);
+    if (how === "finger") await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+    const press = async (x: number, y: number) => {
+      if (how === "pointer") { await page.mouse.move(x, y, { steps: 4 }); await page.mouse.down(); await page.mouse.up(); return; }
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    const rest = (await rows(main).last().boundingBox())!;
+    if (how === "pointer") await page.mouse.move(rest.x + 40, rest.y + 12);
+    else {
+      // a finger that rests and slides off: it holds the list and presses nothing
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: rest.x + 40, y: rest.y + 12 }] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+    }
+    settle();
+    const line = main.locator("[data-approve-all-line]");
+    await expect(line).toBeInViewport({ ratio: 1 });
+    const over = () => line.evaluate(el => { const at = el.getBoundingClientRect(), list = document.querySelector("[data-box-body]")!.getBoundingClientRect(); return at.bottom - 2 > list.top; });
+    expect(await over(), "the line lies over the held rows").toBe(true);
+    // each time an answer button is scrolled to lie under that spot of the line
+    const under = async (y: number) => main.evaluate((el, at) => {
+      const list = el.querySelector("[data-box-body]")!;
+      const button = [...el.querySelectorAll<HTMLElement>("li[data-needs-row]")].at(6)!.querySelector<HTMLElement>("[data-needs-quick]")!;
+      const box = () => button.getBoundingClientRect();
+      list.scrollTop += box().top + box().height / 2 - at;
+      return { x: box().left + box().width / 2, y: box().top + box().height / 2 };
+    }, y);
+    const box = (await line.boundingBox())!;
+    for (const y of [box.y + box.height / 2, box.y + box.height - 2]) {
+      const at = await under(y);
+      expect(Math.abs(at.y - y), "the button lies under that spot").toBeLessThan(2);
+      await press(at.x, y);
+      await page.waitForTimeout(400);
+      expect(world.answered, "a press on the line answers nothing").toEqual([]);
+    }
+    // the same press beside the line answers the card: the presses above were real ones
+    const free = await under(box.y + box.height + 120);
+    await press(free.x, free.y);
+    await expect.poll(() => world.answered.length).toBe(1);
+  });
+}
+
+test("a list that is out of date says so in the head while a pointer rests on a scrolled list, and no row moves", async ({ page }) => {
+  let settle!: () => void;
+  const { main } = await open(page, 1440, { asks: [...BUSY], expired: true, apply: new Promise<void>(done => { settle = done; }) });
+  await expect(rows(main)).toHaveCount(14);
+  await page.setViewportSize({ width: 1440, height: 420 });
+  await main.locator("[data-approve-all]").click();
+  await main.locator("[data-review-approve]").click();
+  await expect(main.locator("[data-approve-all]")).toBeDisabled();
+  await toTheEnd(main);
+  const row = (await rows(main).last().boundingBox())!;
+  await page.mouse.move(row.x + 40, row.y + 12);
+  await main.locator("[data-box-body]").evaluate(el => { (el as HTMLElement).style.overflowAnchor = "none"; });
+  const seen = () => main.evaluate(el => [...el.querySelectorAll("li[data-needs-row]")].map(one => Math.round(one.getBoundingClientRect().top)));
+  const before = await seen();
+  settle();
+  await expect(main.getByRole("button", { name: "Refresh list" })).toBeAttached();
+  const line = main.getByText("This list is out of date. Nothing was approved.");
+  await page.waitForTimeout(400);
+  expect(await seen(), "no row moves under the pointer").toEqual(before);
+  await expect(line).toHaveCount(1);
+  await expect(line).toBeInViewport({ ratio: 1 });
+});
+
+test("answering the lowest row on screen scrolls nothing under the pointer", async ({ page }) => {
+  const { main, world } = await open(page, 1440, { asks: [...BUSY] });
+  await expect(rows(main)).toHaveCount(14);
+  await page.setViewportSize({ width: 1440, height: 420 });
+  const low = rows(main).nth(8), button = low.locator("[data-needs-quick]").first();
+  await main.locator("[data-box-body]").evaluate((el, row) => { el.scrollTop += row!.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom; }, await low.elementHandle());
+  const at = (await button.boundingBox())!;
+  await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+  const top = () => main.locator("[data-box-body]").evaluate(el => Math.round(el.scrollTop));
+  const before = await top();
+  await page.mouse.down(); await page.mouse.up();
+  await expect.poll(() => world.answered.length).toBe(1);
+  await expect(main.locator("[data-needs-resolved]")).toHaveCount(1);
+  await page.waitForTimeout(300);
+  expect(await top()).toBe(before);
 });
 
 // GitHub #46: a press that lands a little off, or a row that moves by a line, must never turn a yes into a no.

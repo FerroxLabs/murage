@@ -1,3 +1,4 @@
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ExternalLink, Route } from "lucide-react";
 import { opensPurchasePages } from "@/lib/native-shell";
@@ -68,6 +69,8 @@ export function fluxActionError(kind: "save" | "test" | "disconnect" | "select",
 export function fluxSigninError(cause: unknown): string {
   return keyringRefusal(cause) ? FLUX_KEYRING_NOTICE : serverSentence(cause) || "Sign-in did not finish. Try again, or paste your key instead.";
 }
+export const fluxDeletesWaitingLine = (count: number): string =>
+  `Flux Router has not confirmed ${count === 1 ? "1 delete" : `${count.toLocaleString("en-US")} deletes`} you made in Murage, so it may still keep that content. Murage asks again if you connect the Flux key you used before.`;
 export interface FluxRouterConnectionProps {
   configured: boolean | null;
   conflict?: boolean;
@@ -81,16 +84,19 @@ export interface FluxRouterConnectionProps {
   onDisconnect: () => Promise<void>;
   /** The desktop found no unlocked keyring at launch: no key can be saved here. */
   saveBlocked?: "keyring";
+  /** Deletes Flux has not accepted that need the key saved before. */
+  deletesWaiting?: number;
   children?: ReactNode;
 }
 
 const focus = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent";
 const button = `min-h-11 rounded-lg bg-control px-3 py-2 text-[13px] text-ink hover:bg-raised-hover disabled:opacity-50 ${focus}`;
 
-export function FluxRouterConnection({ configured, conflict = false, choices = [], onSelect, onSave, onSignin, onCancelSignin, onTest, onDisconnect, saveBlocked, children }: FluxRouterConnectionProps) {
+export function FluxRouterConnection({ configured, conflict = false, choices = [], onSelect, onSave, onSignin, onCancelSignin, onTest, onDisconnect, saveBlocked, deletesWaiting = 0, children }: FluxRouterConnectionProps) {
   const selectionRequired = conflict || configured === false && choices.length > 0;
   const showSavedChoices = selectionRequired || choices.length > 1;
   const input = useRef<HTMLInputElement>(null);
+  useFrameDraft(() => Boolean(input.current?.value));
   const running = useRef(false);
   const [editing, setEditing] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
@@ -143,7 +149,7 @@ export function FluxRouterConnection({ configured, conflict = false, choices = [
       <div className="flex min-w-0 items-center gap-2"><Route size={20} className="shrink-0 text-accent" aria-hidden="true" /><h3 id="flux-router-heading" className="text-[16px] font-semibold text-ink">Flux Router</h3></div>
       <span className="text-[12px] text-ink-secondary">{configured === null ? "Loading connection…" : selectionRequired ? "Choose a saved connection" : configured ? "Connected · key saved" : "Not connected"}</span>
     </div>
-    <p className="mt-2 text-[13px] leading-relaxed text-ink-secondary">One key for Flux Router models. Choose a Flux model when you want to use it; model requests use your Flux Router balance.</p>
+    <p className="mt-2 text-[13px] leading-relaxed text-ink-secondary">One key for Flux Router models. Choose a Flux model when you want to use it; model requests use your Flux Router balance. Connected apps, such as mail and calendar, also run through Flux Router, whichever model your bots use.</p>
     {saveBlocked === "keyring" && <div id="flux-router-keyring" role="note" className="mt-3 space-y-2 rounded-lg bg-card p-3 text-[13px] leading-relaxed text-ink"><p>{FLUX_KEYRING_NOTICE}</p>{choices.some(choice => choice.id === "legacy-flux-environment") && <p>{FLUX_KEYRING_ENVIRONMENT_LINE}</p>}</div>}
     {showSavedChoices && <div className="mt-4 space-y-3 text-[13px] text-ink"><p>{conflict ? "Different Flux Router keys are saved. Choose the connection to use for Flux models. Saved keys are never displayed." : "Choose a saved connection to use for Flux models. You do not need to enter its key again."}</p><div className="flex flex-wrap gap-2">{choices.map(choice => <button key={choice.id} type="button" className={`${button} break-words text-left`} disabled={Boolean(busy) || !onSelect} onClick={() => void selectExisting(choice.id)}>Use {choice.label}{choice.enabled ? "" : " (currently disabled)"}</button>)}</div></div>}
     {!selectionRequired && (!configured || editing) && <form className="mt-4 space-y-3" onSubmit={event => { event.preventDefault(); void act("save"); }}>
@@ -156,7 +162,7 @@ export function FluxRouterConnection({ configured, conflict = false, choices = [
       <button type="button" className={button} disabled={Boolean(busy) || disconnecting} onClick={() => void act("test")}>{busy === "test" ? "Testing catalog…" : "Test connection"}</button>
       <button type="button" className={button} disabled={Boolean(busy) || disconnecting} onClick={() => { setDisconnecting(true); setNotice(""); setError(""); }}>Disconnect</button>
     </div>}
-    {disconnecting && <div className="mt-3 rounded-lg bg-card p-3 text-[13px] text-ink"><p>Disconnect Flux Router? Bots using Flux models will need another model connection.</p><div className="mt-3 flex flex-wrap gap-2"><button type="button" className={button} disabled={Boolean(busy)} onClick={() => void act("disconnect")}>{busy === "disconnect" ? "Disconnecting…" : "Disconnect Flux Router"}</button><button type="button" className={button} disabled={Boolean(busy)} onClick={() => setDisconnecting(false)}>Keep connected</button></div></div>}
+    {disconnecting && <div className="mt-3 rounded-lg bg-card p-3 text-[13px] text-ink"><p>Disconnect Flux Router? Connected apps, such as mail and calendar, stop until you connect it again. Bots using Flux models will need another model connection.</p><div className="mt-3 flex flex-wrap gap-2"><button type="button" className={button} disabled={Boolean(busy)} onClick={() => void act("disconnect")}>{busy === "disconnect" ? "Disconnecting…" : "Disconnect Flux Router"}</button><button type="button" className={button} disabled={Boolean(busy)} onClick={() => setDisconnecting(false)}>Keep connected</button></div></div>}
     <p className="mt-3 text-[12px] leading-relaxed text-ink-secondary">Test connection checks the model catalog only. It does not send a model request or verify that a model can answer.</p>
     {/* THE LINK HAS TO KNOW WHETHER THEY ALREADY DID THIS.
         The card says "Connected · key saved" and offers Replace, Test and
@@ -166,6 +172,7 @@ export function FluxRouterConnection({ configured, conflict = false, choices = [
         card already knows. */}
     {opensPurchasePages() && <a href={configured ? FLUX_ACCOUNT_URL : FLUX_SIGNUP_URL} target="_blank" rel="noopener noreferrer" className={`mt-2 inline-flex min-h-11 items-center gap-1.5 rounded-lg text-[13px] font-medium text-accent hover:underline ${focus}`}>{configured ? "Check your Flux Router usage" : "Sign up for Flux Router"}<ExternalLink size={13} aria-hidden="true" /></a>}
     {notice && <p role="status" className="mt-2 text-[12px] leading-relaxed text-success">{notice}</p>}
+    {deletesWaiting > 0 && <p role="status" data-testid="flux-deletes-waiting" className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{fluxDeletesWaitingLine(deletesWaiting)}</p>}
     {/* The server's sentence can be long and can carry a bot's name, so it
         wraps rather than stretching the card or being clipped by it. */}
     {error && <p id="flux-router-error" role="alert" className="mt-2 break-words text-[12px] leading-relaxed text-danger">{error}</p>}

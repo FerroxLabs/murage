@@ -1,53 +1,38 @@
-// PARKED, PENDING THE OWNER'S DECISION (W16, 0.1.58).
-//
-// The closing card it rode on is not a step any more, so neither is this.
-// THIS ONE MATTERS MOST OF THE FIVE: there is a standing rule that setup must
-// end VERIFIED, because configured is not protected and a backup has to
-// actually run and verify before setup is done. Dropping it quietly weakens
-// that rule, so it is not being dropped quietly. It is parked, in the open,
-// on the morning list.
-//
-// Nothing renders this today: server/setup-conversation.ts never emits the
-// `next` variant that holds it, and `setup-conversation.test.ts` proves no
-// parked variant is planned from any state this flow can reach. It stays in
-// the tree, compiling and untouched otherwise, and its step calls point at
-// PARKED_CARD_STEP rather than at a step that no longer exists. Whether it moves to another surface, returns later in the
-// flow, or goes, is the owner's call and it has not been taken. Deleting
-// tested work on a guess is how you lose a week.
-//
-// The backups line on the closing card, and the press behind it.
-//
-// This exists because the line above it used to be a lie. The closing card
-// said backups were already running quietly in the background; nothing in the
-// first run had turned them on, and nothing could have, because turning them
-// on chooses a folder on this computer and writes a recovery key, and Murage
-// asks before it does either. That consent is not red tape: a backup nobody
-// agreed to, in a folder nobody chose, with a key nobody kept, is not a
-// backup. It is a surprise.
-//
-// So the smart default stands, and the honesty stands with it. The whole
-// thing is ONE press. Everything after the press is the same sequence
-// Settings runs, `completeBackupSetup`, which chooses the folder, writes the
-// key, turns the daily schedule on at the default time AND TAKES THE FIRST
-// BACKUP. That last step is the release's rule in miniature: configured is
-// not protected, and this row must never say "backed up" about a schedule
-// with nothing behind it.
-//
-// 1.0.3 (Settings L5): a local backup is ON BY DEFAULT from the first run.
-// There is no longer a button to press: the row sets backups up by itself,
-// takes the first one and reports "verified" only when that backup has been
-// checked (ensureFirstRunBackup). The recovery key note stays on screen with
-// it. Off-site copies stay a choice, made in Settings under Backups.
-//
-// Settings L5 fix: the desktop decides whether this data folder may set
-// backups up without asking, and it records how this step ended. A card
-// reopened after "Keep backups off", or after a checked backup, shows that
-// ending and touches nothing.
-
-import { FIRST_RUN_BACKUP_COPY } from "./backups-section-ui";
+import { useEffect, useState } from "react";
+import { backupHeadline, backupSetupVerified, firstRunBackupReady, FIRST_RUN_BACKUP_COPY } from "./backups-section-ui";
 import { FIRST_RUN_CHIP, FIRST_RUN_FOCUS, FirstRunFailure, FirstRunLine } from "./FirstRunChrome";
-import type { FirstRunBackupRun } from "./first-run-backup-run";
+import { firstRunBackupBridge, type FirstRunBackupRun } from "./first-run-backup-run";
+import { useStore } from "@/state/store";
 import { t } from "@/lib/i18n";
+
+function ScheduledBackup({ scheduled }: { scheduled: boolean }) {
+  const { dispatch } = useStore();
+  const [status, setStatus] = useState<BackupScheduleStatus | null>();
+  useEffect(() => {
+    // The schedule may have changed while this row was loading.
+    let live = true;
+    void firstRunBackupBridge()?.status().then(
+      next => { if (live) setStatus(next); },
+      () => { if (live) setStatus(null); },
+    );
+    return () => { live = false; };
+  }, []);
+  if (status === undefined) return scheduled ? <FirstRunLine quiet>{t("settings.backups.idleRestart")}</FirstRunLine> : null;
+  if (!status || !firstRunBackupReady(status) || !status.schedule.time) {
+    const message = status?.phase === "needs-review" && !status.pending && status.retryAt === undefined
+      ? t("settings.l5.firstRun.paused")
+      : backupHeadline(status, Date.now(), { stale: !status }).title;
+    return <>
+      <FirstRunLine quiet>{message}</FirstRunLine>
+      <button type="button" className={`${FIRST_RUN_CHIP} ${FIRST_RUN_FOCUS}`}
+        onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "backups" })}>{t("ux.l2b.health.go.backups")}</button>
+    </>;
+  }
+  if (backupSetupVerified(status)) return <FirstRunLine quiet>{FIRST_RUN_BACKUP_COPY.verified}</FirstRunLine>;
+  const time = status.schedule.time, timezone = status.schedule.timezone;
+  const when = timezone && timezone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? `${time} (${timezone})` : time;
+  return <FirstRunLine quiet>{status.firstIdle ? t("settings.backups.firstIdle", { time: when }) : FIRST_RUN_BACKUP_COPY.scheduled.replace("{time}", when)}</FirstRunLine>;
+}
 
 /** What the step reports. The step itself runs in useFirstRunBackupRun
  *  (first-run-backup-run.ts), started by the closing card, so this row can
@@ -69,6 +54,7 @@ export function FirstRunBackupsRow({ backup }: { backup: FirstRunBackupRun }) {
   return (
     <div className="mt-3">
       {result === "working" && <FirstRunLine quiet>{FIRST_RUN_BACKUP_COPY.working}</FirstRunLine>}
+      {(result === "scheduled" || result === "attention") && <ScheduledBackup scheduled={result === "scheduled"} />}
       {result === "verified" && <FirstRunLine quiet>{FIRST_RUN_BACKUP_COPY.verified}</FirstRunLine>}
       {result === "unverified" && <><FirstRunFailure message={why || FIRST_RUN_BACKUP_COPY.unverified} />{tryAgain}</>}
       {result === "cancelled" && <><FirstRunLine quiet>{FIRST_RUN_BACKUP_COPY.cancelled}</FirstRunLine>{tryAgain}</>}

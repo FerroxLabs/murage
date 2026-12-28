@@ -838,3 +838,14 @@ for(const path of ['install','resumeInstall'])test(`F3 ${path} blocks Return whi
  await entered.promise;const pendingObserved=pending;held.reject(Error('cleanup rejected'));await outcome;
  assert.equal(pendingObserved,true);assert.equal(pending,false);assert.equal(launched,false);assert.equal(h.calls(),0);
 });
+
+test("a resolved partial file without a completion event cannot install", async () => {
+  const h = harness();
+  let installs = 0;
+  h.updater.quitAndInstall = () => installs++;
+  h.updater.downloadUpdate = async () => ["unfinished.zip"];
+  await h.coordinator.download();
+  await h.coordinator.install();
+  assert.equal(installs, 0);
+  assert.equal(h.getState().status, "error");
+});

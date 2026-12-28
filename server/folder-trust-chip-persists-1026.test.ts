@@ -134,12 +134,12 @@ describe("1.0.26 Trust this folder on the left-out notice is remembered (owner t
     mkdirSync(oldNo, { recursive: true });
     writeFileSync(join(home, ".murage", "folder-trust.json"), JSON.stringify({ version: 1, folders: {
       [oldNo]: { decision: "reject", decidedAt: Date.now(), source: "card", folder: oldNo, consent: 2 } } }));
-    const engine = (version: string) => ({ driver: "fuigoAgent", config: { cli: FAKE_ACP, fullAuto: false },
+    const engine = (version: string, extra: Record<string, string> = {}) => ({ driver: "fuigoAgent", config: { cli: FAKE_ACP, fullAuto: false },
       environment: { FAKE_ACP_MODE: "folder-trust", FAKE_ACP_TRUST_V: "2", FAKE_ACP_MCP_READY: "1", FAKE_ACP_TRUST_LOG: trustLog, FAKE_ACP_RAW_IN_LOG: join(home, "engine-in.log"),
-        FAKE_ACP_VERSION: version, FAKE_ACP_TRUST_FORCE_REQUEST: "1", FAKE_ACP_TRUST_KINDS: "skills" } });
+        FAKE_ACP_VERSION: version, FAKE_ACP_TRUST_FORCE_REQUEST: "1", FAKE_ACP_TRUST_KINDS: "skills", ...extra } });
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({
       defaultModel: { instanceId: "fuigo", model: "fake-acp-model" },
-      instances: {
+      instances: {"fuigo-own-models": engine("1.0.38", { FAKE_ACP_SESSION_MODELS: "flux-auto,chatgpt/own-gateway,xai/own-provider" }), 
         fuigo: engine("1.0.37"),
         current: engine("1.0.38"),
         working: { ...engine("1.0.37"), environment: { ...engine("1.0.37").environment, FAKE_ACP_MODE: "cancel-ack" } },
@@ -346,6 +346,32 @@ describe("1.0.26 Trust this folder on the left-out notice is remembered (owner t
     expect((await send(ask)).status, "a retry of the accepted message gets its own answer, never a refusal").toBe(202);
     expect(await words(ask)).toBe(1);
   }, 60_000);
+
+  it("the owner's own gateway model may be named chatgpt/... or xai/...: a No limits message for it is sent, and only a real sign-in is refused", async () => {
+    const config = join(home, ".fuigo", "config.toml");
+    writeFileSync(config, [
+      '[model."chatgpt/own-gateway"]', 'model = "chatgpt/own-gateway"', 'base_url = "http://127.0.0.1:9/v1"', 'env_key = "OWN_GATEWAY_KEY"',
+      '[model_providers.desk]', 'base_url = "http://127.0.0.1:9/v1"', '[model."xai/own-provider"]', 'model = "xai/own-provider"', 'model_provider = "desk"',
+      '[model."chatgpt/only-renamed"]', 'name = "My name for it"',
+      '[auth_provider.plan]', 'subscription = "chatgpt"', '[model.pinned-by-hand]', 'model = "gpt"', 'base_url = "https://chatgpt.com/backend-api/codex"', 'auth_provider = "plan"', "",
+    ].join("\n"));
+    try {
+      expect((await request("POST", "/api/no-limits/terms", { acknowledgeNoLimits: true })).status).toBe(200);
+      const results: Record<string, number> = {}, threads: Record<string, string> = {};
+      for (const model of ["chatgpt/own-gateway", "xai/own-provider", "chatgpt/only-renamed", "pinned-by-hand"]) {
+        const bot = (await request("POST", "/api/bots", { name: `Alias ${model}`, modelSelection: { instanceId: "fuigo-own-models", model } })).body.bot as { id: string; threadId: string };
+        expect((await raise(bot, "no-limits", { fullAccess: true, acknowledgeFullAccess: true, noLimits: true, acknowledgeNoLimits: true })).status).toBe(200);
+        threads[model] = bot.threadId;
+        results[model] = (await request("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `for ${model}`, sendId: `alias-${bot.id}` })).status;
+      }
+      expect(results).toEqual({ "chatgpt/own-gateway": 202, "xai/own-provider": 202, "chatgpt/only-renamed": 409, "pinned-by-hand": 202 });
+      // the driver lets the owner's own models through too
+      for (const model of ["chatgpt/own-gateway", "xai/own-provider"]) await expect.poll(engineInput, { timeout: 30_000 }).toContain(`for ${model}`);
+      // a sign-in's model under another name: the driver says why, and Fuigo is sent nothing
+      await expect.poll(async () => (await messages(threads["pinned-by-hand"]!)).some(m => String(m.tool?.name).includes(FUIGO_SIGN_IN_SENTENCES.chatgpt)), { timeout: 30_000 }).toBe(true);
+      expect(engineInput()).not.toContain("for pinned-by-hand");
+    } finally { rmSync(config, { force: true }); }
+  }, 120_000);
 
   it.each([["ChatGPT", "chatgpt/fixture", "chatgpt"], ["xAI", "xai/fixture", "xai"]] as const)("Ask, after Forget of the folder's Trust: a message for a %s sign-in model is accepted, its turn is refused with the sentence, and it can be sent again once the folder is trusted", async (name, model, key) => {
     const { bot, folder } = await savedFolder(`Forgotten-${name}`, false);

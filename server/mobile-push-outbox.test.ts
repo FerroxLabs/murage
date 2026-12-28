@@ -41,7 +41,7 @@ describe("connector sign-in alerts", () => {
 });
 
 describe("PushOutbox device-job", () => {
-  const job = { bindingId: B2, botId: "scout", threadId: "t1", operationId: "00000000-0000-4000-8000-000000000001", expiresAt: 1_000_000 + 120_000 };
+  const job = { bindingId: B2, botId: "scout", threadId: "t1", operationId: "00000000-0000-4000-8000-000000000001", eventRef: "e".repeat(64), expiresAt: 1_000_000 + 120_000 };
   it("inserts exactly one row, for that binding only, with no hold even at the desk", () => {
     const t = setup({ present: () => true });
     expect(t.outbox.enqueueDeviceJob(job)).toBe(1);
@@ -82,6 +82,26 @@ describe("PushOutbox device-job", () => {
     expect(u.outbox.resolve("t1", job.operationId, "elsewhere")).toBe(1);
     expect(u.store.latestForRequest(B2, job.operationId)).toMatchObject({ category: "resolved", state: "pending" });
   });
+  it.each([true, false])("sends a fresh resolved revision after the phone deadline, flush first %s", async flushFirst => {
+    const t = setup();
+    t.outbox.enqueueDeviceJob(job);
+    await t.outbox.flush();
+    t.tick(120001);
+    if (flushFirst) await t.outbox.flush();
+    t.outbox.resolve("t1", job.operationId, "elsewhere");
+    await t.outbox.flush();
+    const [original, replacement] = t.sender.publish.mock.calls.map(([, event]) => event);
+    expect(replacement).toMatchObject({ category: "resolved", revision: original.revision + 1,
+      collapseKey: original.collapseKey, expiresAt: t.now() + 120000 });
+    expect(parseRelayEvent(replacement)).toEqual(replacement);
+  });
+  it("does not send a queued phone request left behind by a restart", async () => {
+    const t = setup({ stillPending: () => false });
+    t.outbox.enqueueDeviceJob(job);
+    await t.outbox.flush();
+    expect(t.sender.publish).not.toHaveBeenCalled();
+    expect(t.outbox.pending(B2).items).toEqual([]);
+  });
   it("is not offered as a push the phone can answer", () => {
     const t = setup();
     t.outbox.enqueueDeviceJob(job);
@@ -110,7 +130,7 @@ describe("PushOutbox phoneUsed (X1)", () => {
   });
   it("a device-job row is flagged from the same mark", () => {
     const t = setup({ phoneMarked: () => true });
-    t.outbox.enqueueDeviceJob({ bindingId: B2, botId: "scout", threadId: "t1", operationId: "00000000-0000-4000-8000-000000000001", expiresAt: 1_000_000 + 120_000 });
+    t.outbox.enqueueDeviceJob({ bindingId: B2, botId: "scout", threadId: "t1", operationId: "00000000-0000-4000-8000-000000000001", eventRef: "e".repeat(64), expiresAt: 1_000_000 + 120_000 });
     expect(t.store.latestForRequest(B2, "00000000-0000-4000-8000-000000000001")!.phoneUsed).toBe(true);
   });
   it("resolve copies the flag onto the replacement row", async () => {

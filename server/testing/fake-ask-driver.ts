@@ -27,7 +27,7 @@
 //                    tools instance, before any phone call can mark the thread) a claude-shaped `in` frame calling a phone tool with args.
 //   tool-event.txt   written by the test (tools instances): the held turn, once released, first emits a started and a completed phoneJobs tool item
 //                    whose input and result are this text (it is removed), so the event log's phone-tool withholding can be read from disk.
-//   tool-event.json  written by the test (tools instances): {title, summary, error?}; the held turn, once released, first emits a started and a completed
+//   tool-event.json  written by the test (tools instances): {title, summary, input?, result?, error?}; the held turn, once released, first emits a started and a completed
 //                    plain engine tool item with that title and summary (it is removed), so the chat keeps a tool row of the test's words; with
 //                    `error` the item fails with that detail (the row's errorDetails).
 //                    question.json     written by the test (held turns): {questions}; the held turn asks it as an engine question (request.opened,
@@ -170,11 +170,11 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
               }
               const plainToolPath = join(dir, "tool-event.json");
               if (tools && !gone() && existsSync(plainToolPath)) {
-                const { title, summary, error } = JSON.parse(readFileSync(plainToolPath, "utf8")) as { title: string; summary: string; error?: string };
+                const { title, summary, input, result, error } = JSON.parse(readFileSync(plainToolPath, "utf8")) as { title: string; summary: string; input?: unknown; result?: string; error?: string };
                 rmSync(plainToolPath, { force: true });
                 const itemId = `ask-plain-tool-${turnId}`;
-                emit({ type: "item.started", itemType: "tool", origin: "engine", title, summary, threadId: turn.threadId, turnId, itemId } as unknown as EmittedEvent);
-                emit({ type: "item.completed", itemType: "tool", ok: error === undefined, ...(error === undefined ? {} : { detail: error }), threadId: turn.threadId, turnId, itemId } as unknown as EmittedEvent);
+                emit({ type: "item.started", itemType: "tool", origin: "engine", title, summary, input, threadId: turn.threadId, turnId, itemId } as unknown as EmittedEvent);
+                emit({ type: "item.completed", itemType: "tool", ok: error === undefined, result, ...(error === undefined ? {} : { detail: error }), threadId: turn.threadId, turnId, itemId } as unknown as EmittedEvent);
               }
             } else {
               await new Promise((resolve) => setTimeout(resolve, 25));

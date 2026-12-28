@@ -5,7 +5,7 @@
 // The owner's four actions at server/memcore/door.ts MEMCORE_OWNER_ACTIONS, through POST /api/memory/action (memory/settings.ts
 // memoryOwnerRoute, which proves the owner first). Owners: this client and MemoryNotesCard = lane q1026-memsettings; the door and
 // its route = lane q1025-memcore / q1025-memraw-cutover.
-import { t } from "./i18n";
+import { t } from "./review-words-pack";
 
 type Request = (path: string, init: RequestInit) => Promise<unknown>;
 
@@ -19,8 +19,9 @@ export function rescueText(copies: RescueCopy[]): string {
   return copies.map(({ place, date }) => date ? t("memoryNotes.rescueFolder", { date, place }) : t("memoryNotes.rescueFile", { place })).join("\n");
 }
 export function rescueNotice(answer: unknown): string | undefined {
-  const copies = (answer as { rescueCopies?: RescueCopy[] } | null)?.rescueCopies;
-  return copies ? [t("memorySettings.forgetHeld.title"), rescueText(copies)].join("\n") : undefined;
+  const result = answer as { rescueCopies?: RescueCopy[]; derivedCleanup?: string } | null;
+  if (result?.rescueCopies) return [t("memorySettings.forgetHeld.title"), rescueText(result.rescueCopies)].join("\n");
+  if (result?.derivedCleanup === "pending") return t("memorySettings.forgetHeld.title");
 }
 export interface ForgetAnswer { rescueCopies?: RescueCopy[]; notes: number; entries: number; stored: boolean; done: boolean; pending: string[]; also?: AlsoLine[] }
 export interface HeldResult { heldId: string; noteId?: string; declined?: true; error?: string }

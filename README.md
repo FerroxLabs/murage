@@ -44,7 +44,7 @@ You brief your Chief of Staff the way you would brief a person. It works out who
 Two rules shape everything we build:
 
 - **Easy to start.** Download it, connect the AI you already have (Claude Code, Codex, Gemini, Hermes, a local model or your own API key) and tell your Chief of Staff what needs doing.
-- **Grows with you.** Start with one bot clearing an inbox. Grow into teams that run whole parts of a business, with routines on a schedule, shared projects, connected apps, your phone and your chat apps.
+- **Grows with you.** Start with one bot clearing an inbox. Grow into teams that run whole parts of a business, with routines on a schedule, shared projects, connected apps, your phone and your chat apps. If a scheduled run starts while its tools are loading, Murage retries the tool check before sending the task. Choosing Retry on a failed routine in chat queues one new run with its saved instructions. Pressing Retry again shows that run.
 
 AI changes every month, so Murage changes with it. New engines, tools and abilities land in each release, and the [changelog](https://murage.ai/changelog) lists every one.
 
@@ -190,7 +190,7 @@ Murage also includes a local MCP server for other clients to list the team, send
 | Windows browser | See [release notes](https://github.com/FerroxLabs/murage-releases/releases/latest) for Windows verification and known limitations. |
 | Ubuntu desktop control | The app runs on GNOME Xorg and Wayland; local computer control is restricted to Xorg. Linux dictation and ARM64 installers are unavailable. |
 | Intel Mac memory | Smart search uses the same bundled model, run on ONNX Runtime WebAssembly because the native runtime has no Intel Mac build. Building the index is slower and runs in the background, so a turn does not wait for it. Intel builds do not include the GEPA learning worker. |
-| Background work | Murage's host must remain available for routines and Telegram. This release is not an always-on hosted service. |
+| Background work | Murage's host must remain available for routines and Telegram. This release is not an always-on hosted service. Pausing, deleting or stopping a routine while its tools load prevents the task from being sent. |
 | Memory scale | Tested for ordinary interactive use. It has not been tuned for sustained high-volume ingestion or constant searching. |
 | Cross-device memory | No automatic memory synchronization between separate installations or profiles. |
 

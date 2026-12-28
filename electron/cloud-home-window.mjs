@@ -9,6 +9,7 @@
 // The Cloud preload has its own classified bridge. Its top frame may load
 // murage-home asar paths only; browser pop-outs share this session but not its IPC authority.
 
+import { windowStyles, mark } from "./look.mjs";
 import { createCloudBrowserPopouts } from "./browser-popout.mjs";
 import { readFileSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
@@ -76,10 +77,18 @@ const DEFAULT_TIMERS = {
 export function cloudOfflinePage(homeId) {
   const entry = cloudHomeEntryUrl(homeId).replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
   return "data:text/html;charset=utf-8," + encodeURIComponent(`<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="dark light"><title>Murage Cloud</title>
-<body style="margin:0;display:grid;place-items:center;height:100vh;background:#070707;color:#f5f5f5;font:14px -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">
-<main style="max-width:420px;padding:32px;text-align:center"><h2 style="margin:0 0 10px;font-size:18px">Can't reach your Cloud right now</h2>
-<p style="margin:0 0 20px;color:#a1a1aa;line-height:1.5">Murage keeps trying by itself. ${CLIENT_COPY.myCloudPointer}</p>
-<a href="${entry}" style="display:inline-block;border-radius:9px;background:#fff;color:#111;padding:9px 14px;text-decoration:none;font-weight:600">Try again</a></main></body>`);
+<meta name="viewport" content="width=device-width,initial-scale=1"><style>${windowStyles()}
+.window{min-height:100vh;display:grid;place-items:center;padding:16px}
+.window .center{box-sizing:border-box;width:min(440px,100%);min-height:auto;padding:16px;border:1px solid var(--line);border-radius:14px;background:var(--card)}
+.window .actions a{border-radius:9px}
+</style>
+<body class="window"><main class="center">
+${mark("", '<path d="m2 2 20 20M5.8 5.8A7 7 0 0 0 7 19h10M10 4a7 7 0 0 1 7 6h1a5 5 0 0 1 3.8 8"/>')}
+<h1>Can't reach your Cloud right now</h1>
+<p>Murage keeps trying by itself. ${CLIENT_COPY.myCloudPointer}</p>
+<small>Trying again in ${CLOUD_RETRY_MS / 1000} s</small>
+<div class="actions"><a href="${entry}" class="primary">Try again<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="order:-1"><path d="M3 11a9 9 0 0 1 16-5l2 3m0-6v6h-6M21 13a9 9 0 0 1-16 5l-2-3m0 6v-6h6"/></svg></a></div>
+</main></body>`);
 }
 
 /** Block anything the cloud partition would fetch outside the scheme (devtools/data/blob excepted). */
@@ -217,6 +226,7 @@ export function installCloudHome({ liveGate = null, packaged = true, protocol, s
   const readAsset = createDistReader(distDir);
   const windows = new Map();
   const downloadSessions = new WeakSet();
+  const servedPartitions = new Set();
   const refusedResponse = () => new Response(null, { status: 403, headers: { "cache-control": "no-store" } });
   const activeListeners = new Set();
   /** True while this home's Cloud window is open. Going not-live never closes one: it may be in the middle of a task. */
@@ -268,8 +278,12 @@ export function installCloudHome({ liveGate = null, packaged = true, protocol, s
         onStepUp: client ? (id, request, sessionId) => client.stepUpRetry(id, request.path, request, sessionId) : undefined,
         warn,
       });
+      // Registered once per home: the session outlives its window and refuses a second handler for a scheme it already serves.
       // Served while Cloud is on, or while THIS window is still open (a task in it keeps working after Cloud goes not-live).
-      ses.protocol.handle(CLOUD_HOME_SCHEME, (request) => (active() || windowOpen(homeId) ? handler(request) : refusedResponse()));
+      if (!servedPartitions.has(partition)) {
+        ses.protocol.handle(CLOUD_HOME_SCHEME, (request) => (active() || windowOpen(homeId) ? handler(request) : refusedResponse()));
+        servedPartitions.add(partition);
+      }
       // E5: microphone (audio only) and notifications for THIS home's own Cloud window, top frame only. Pop-outs share
       // this session but are never the owned window, so they are refused.
       let ownedContents = null;

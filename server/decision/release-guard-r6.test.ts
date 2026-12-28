@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // No destructive commands execute. Only isolated inert files and aliases change.
 import { afterEach, expect, it } from 'vitest';
-import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { removeTempDir } from '../testing/cleanup.ts';
@@ -29,10 +29,14 @@ it('R6 H1 review dd follows branch symlink before parent and cards', () => {
   const cwd = scratch(), command = 'dd if=/dev/zero of=out/branch/../disk', f = fixture();
   symlinkSync('/dev/sda', join(cwd, 'nested/disk'));
   try {
-    expect(noLimitsWipe(command, { cwd })).toBeNull(); // MAIN RULING: REDESIGN-WIPE-NARROW §0 (Sean, 2026-11-13).
+    // /dev/sda is a disk on some runners and a dangling target on others.
+    const disk = statSync(join(cwd, 'nested/disk'), { throwIfNoEntry: false })?.isBlockDevice();
+    const wipe = noLimitsWipe(command, { cwd });
+    if (disk) expect(wipe).toMatchObject({ rule: 'disk-erase' });
+    else expect(wipe).toBeNull();
     const input = { command, cwd };
     const h = f.open('physical-dd', input, { tool: 'Bash', toolCall: { name: 'Bash', input } });
-    expect(d.decide(h, baseCard).kind).toBe('run'); // MAIN RULING: REDESIGN-WIPE-NARROW §0 (Sean, 2026-11-13).
+    expect(d.decide(h, baseCard).kind).toBe(disk ? 'card' : 'run');
   } finally { f.dispose(); }
 });
 it('R6 H1 physical dd identity releases unchanged and holds retarget', () => {

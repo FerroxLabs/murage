@@ -67,11 +67,11 @@ async function readyRuntime({ exitOn = "stdin", exitDelayMs = 0 } = {}) {
     env: { HOME: home, PATH: "/usr/bin", DISPLAY: ":0", XDG_SESSION_TYPE: "x11", XDG_RUNTIME_DIR: runtimeRoot },
     inspect: async () => ({
       status: "ready", path: binary, fileIdentity: validateDriverCandidate(binary).fileIdentity, source: "environment",
-      driverVersion: "0.73.7", manifestSchema: "1", mcp: { command: binary, args: ["mcp"] }, doctor: { ok: true, probes: [], warnings: [] }, session: "x11",
+      driverVersion: "0.84.1", manifestSchema: "1", mcp: { command: binary, args: ["mcp"] }, doctor: { ok: true, probes: [], warnings: [] }, session: "x11",
     }),
     spawnProcess,
     probe: async (_socket, { childPid }) => ({
-      metadata: { driver_version: "0.73.7", contract_version: "0.9.0", tools_list_schema_version: "1", capability_version: "1", mcp_protocol_version: "2025-06-18", pid: childPid, embedded: true, host_bundle_id: "com.murage.app" },
+      metadata: { driver_version: "0.84.1", contract_version: "0.9.0", tools_list_schema_version: "1", capability_version: "1", mcp_protocol_version: "2025-06-18", pid: childPid, embedded: true, host_bundle_id: "com.murage.app" },
       tools: ["click", "get_window_state", "list_apps", "type_text"],
     }),
     healthCheckIntervalMs: 0,

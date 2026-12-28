@@ -5,7 +5,7 @@
 // A project hand-off uses a live engine token and writes a real workspace file. Its modern workspace must stay outside the legacy copy.
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { raiseLevel } from "./testing/raise-level.ts";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
@@ -22,7 +22,7 @@ const groups = () => JSON.parse(readFileSync(join(fixture.info.dataDir, "groups.
 const room = () => groups().find(g => g.id === roomId);
 /** Every entry under a folder with its bytes, sorted. */
 const tree = (root: string): string[] => !existsSync(root) ? [] : readdirSync(root, { recursive: true, encoding: "utf8" })
-  .map(rel => lstatSync(join(root, rel)).isFile() ? `${rel} = ${readFileSync(join(root, rel), "utf8")}` : `${rel}/`).sort();
+  .map(rel => lstatSync(join(root, rel)).isFile() ? `${rel.replaceAll(sep, "/")} = ${readFileSync(join(root, rel), "utf8")}` : `${rel.replaceAll(sep, "/")}/`).sort();
 const deskOf = (threadId: string) => join(fixture.info.dataDir, "workspaces", botId, "threads", threadId);
 const until = async (ok: () => Promise<boolean> | boolean) => { for (let i = 0; i < 150 && !(await ok()); i++) await new Promise(r => setTimeout(r, 100)); };
 const snap: Record<string, string[]> = {};

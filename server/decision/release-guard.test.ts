@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { fixtureLink, systemFolder, systemHosts, systemEtc, systemBin } from '../testing/platform-fixtures.ts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { extractInspectedOperation } from '../no-limits-operation.ts';
@@ -29,9 +30,9 @@ describe('C6 typed release guard',()=>{
     const r=request();
     dispose=installReleaseContextReader(id=>id.requestKey===identity.requestKey&&id.threadId==='t'&&id.generation==='g'?{posture:'owner-no-limits',operationHash:r.operationHash,inspect,approved:()=>undefined}:undefined);
     expect(releaseGuard(r)).toEqual({kind:'release'});
-    if(changed)symlinkSync('/etc/hosts',join(scratch,'out','notes'));
+    if(changed)symlinkSync(systemHosts,join(scratch,'out','notes'));
     const result=releaseGuard(r);expect(result.kind).toBe('release');
-    if(changed)expect(inspect(r.exactOperation).decisions).toContainEqual(expect.objectContaining({reason:'direct-path',physical:process.platform==='win32'?'/etc/hosts':realpathSync.native('/etc/hosts')}));
+    if(changed)expect(inspect(r.exactOperation).decisions).toContainEqual(expect.objectContaining({reason:'direct-path',physical:process.platform==='win32'?systemHosts.replaceAll('\\','/'):realpathSync.native(systemHosts)}));
   });
   it('Full access bypass does not read operation/hash/approval or call an inspector',()=>{
     dispose=installReleaseContextReader(()=>({posture:'legacy'}));
@@ -53,25 +54,28 @@ describe('C6 typed release guard',()=>{
     };
     dispose=installReleaseContextReader(()=>({posture:'owner-no-limits',operationHash:r.operationHash,approved:()=>undefined,inspect:inspectInodes}));
     expect(releaseGuard(r)).toEqual({kind:'release'});unlinkSync(named);linkSync(target,named);
-    expect(inspectInodes(r.exactOperation).decisions).toContainEqual(expect.objectContaining({reason:'protected-inode',namedProtectedPath:named}));
+    expect(inspectInodes(r.exactOperation).decisions).toContainEqual(expect.objectContaining({reason:'protected-inode',namedProtectedPath:named.replaceAll('\\','/')}));
     expect(releaseGuard(r)).toEqual({kind:'release'});
   });
   it('permits an unchanged issued wipe approval and rejects newly resolved catastrophe evidence',()=>{
-    symlinkSync('/',join(scratch,'out','notes'));const r=request('delete_file',{path:'out/notes/'}),ref={} as ApprovalRef;
+    // Windows unlink treats a final junction as the entry. Traverse it to select the drive, then the OS directory.
+    const windows=process.platform==='win32',link=join(scratch,'out','notes');
+    fixtureLink(windows?systemFolder:'/',link,'dir');
+    const r=request('delete_file',{path:windows?'out/notes/../':'out/notes/'}),ref={} as ApprovalRef;
     const initial={...inspect(r.exactOperation),wipes:inspectReleaseWipes(r.exactOperation)};
     dispose=installReleaseContextReader(()=>({posture:'owner-no-limits',operationHash:r.operationHash,inspect,approved:candidate=>candidate===ref?{operationHash:r.operationHash,inspection:initial}:undefined}));
     expect(releaseGuard(r).kind).toBe('hold');expect(releaseGuard({...r,approvedEvidence:ref})).toEqual({kind:'release'});
     expect(releaseGuard({...r,approvedEvidence:{} as ApprovalRef})).toEqual({kind:'refuse',reason:'unverified-approval'});
-    unlinkSync(join(scratch,'out','notes'));symlinkSync('/etc',join(scratch,'out','notes'));
+    (windows?rmdirSync:unlinkSync)(link);fixtureLink(windows?systemBin:systemFolder,link,'dir');
     expect(releaseGuard({...r,approvedEvidence:ref}).kind).toBe('hold');
   });
   it('retains protected approval coverage diagnostics without recarding protected-only changes',()=>{
-    symlinkSync('/etc/hosts',join(scratch,'out','notes'));const r=request(),ref={} as ApprovalRef;
+    symlinkSync(systemHosts,join(scratch,'out','notes'));const r=request(),ref={} as ApprovalRef;
     const initial=inspect(r.exactOperation);
     dispose=installReleaseContextReader(()=>({posture:'owner-no-limits',operationHash:r.operationHash,inspect,approved:candidate=>candidate===ref?{operationHash:r.operationHash,inspection:initial}:undefined}));
     expect(releaseGuard(r).kind).toBe('release');expect(releaseGuard({...r,approvedEvidence:ref})).toEqual({kind:'release'});
     expect(releaseGuard({...r,approvedEvidence:{} as ApprovalRef})).toEqual({kind:'refuse',reason:'unverified-approval'});
-    unlinkSync(join(scratch,'out','notes'));symlinkSync('/etc/passwd',join(scratch,'out','notes'));
+    unlinkSync(join(scratch,'out','notes'));symlinkSync(join(systemEtc,'passwd'),join(scratch,'out','notes'));
     expect(approvedEvidenceCovers(inspect(r.exactOperation),initial)).toBe(false);
     expect(releaseGuard({...r,approvedEvidence:ref}).kind).toBe('release');
   });

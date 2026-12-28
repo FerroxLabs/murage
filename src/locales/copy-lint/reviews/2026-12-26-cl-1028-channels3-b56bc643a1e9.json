@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl1028channels3-copyrev",
+    "account": "claude opus subagent, independent read-only copy review of the Telegram waiting line in 8 languages; wrote none of the original lines; proposed the pt-br fix, then passed the corrected text"
+  },
+  "author": "cl-1028-channels3",
+  "date": "2026-12-26",
+  "base": "c4618ad4b8",
+  "scope": "one line a Telegram sender gets while a message waits for a free task place",
+  "strings": {
+    "en:channelReply.messageWaits": {
+      "text": "Murage has not finished your earlier messages yet. New ones wait and start when one of those is done.",
+      "en": "Murage has not finished your earlier messages yet. New ones wait and start when one of those is done.",
+      "verdict": "pass",
+      "note": "Plain and accurate; also true while an earlier task waits for approval."
+    },
+    "de:channelReply.messageWaits": {
+      "text": "Murage ist mit deinen früheren Nachrichten noch nicht fertig. Neue Nachrichten warten und starten, sobald eine der früheren erledigt ist.",
+      "en": "Murage has not finished your earlier messages yet. New ones wait and start when one of those is done.",
+      "verdict": "pass",
+      "note": "Correct grammar, informal du as in the other channelReply strings."
+    },
+    "es:channelReply.messageWaits": {
+      "text": "Murage aún no ha terminado con tus mensajes anteriores. Los nuevos esperarán y empezarán cuando termine uno de los anteriores.",
+      "en": "Murage has not finished your earlier messages yet. New ones wait and start when one of those is done.",
+      "verdict": "pass",
+      "note": "Correct and clear, informal tú as in the other strings."
+    },
+    "fr:channelReply.messageWaits": {
+      "text": "Murage n’a pas encore fini de traiter tes messages précédents. Les nouveaux attendent et démarrent dès que l’un des précédents est terminé.",
+      "en": "Murage has not finished your earlier messages yet. New ones wait and start when one of those is done.",
+      "verdict": "pass",
+      "note": "Correct agreement, informal tu as in the other strings."
+    },
+    "hi:channelReply.messageWaits": {
+      "text": "Murage ने अभी आपके पहले के संदेशों का काम पूरा नहीं किया है। नए संदेश इंतज़ार करेंगे और पहले के किसी एक संदेश का काम पूरा होने पर शुरू होंगे।",
+      "en": "Murage has not finished your earlier messages yet. New ones wait and start when one of those is done.",
+      "verdict": "pass",
+      "note": "Correct and clear, polite aap as in the other strings."
+    },
+    "ja:channelReply.messageWaits": {
+      "text": "Murage は以前のメッセージの処理をまだ終えていません。新しいメッセージは順番を待ち、以前のメッセージが 1 件完了すると開始されます。",
+      "en": "Murage has not finished your earlier messages yet. New ones wait and start when one of those is done.",
+      "verdict": "pass",
+      "note": "Natural and accurate, polite desu/masu as in the other strings."
+    },
+    "zh:channelReply.messageWaits": {
+      "text": "Murage 还没有处理完你之前的消息。新消息会先等待，之前的消息有一条处理完后再开始。",
+      "en": "Murage has not finished your earlier messages yet. New ones wait and start when one of those is done.",
+      "verdict": "pass",
+      "note": "Natural and accurate, informal 你 as in the other strings."
+    }
+  },
+  "files": {}
+}

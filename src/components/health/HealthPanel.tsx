@@ -12,6 +12,7 @@ import type { LocaleKey } from "@/locales";
 import { useDesktopSurface } from "@/lib/use-surface";
 import { Badge, type Tone } from "@/components/ui/Badge";
 import { Card, CardSubhead } from "@/components/ui/Card";
+import { Button } from "@/components/ui/Button";
 import { Lead, Row, Rows } from "@/components/ui/Row";
 import type { EngineHealthAnswer, EngineHealthRow } from "@/components/shell/shell-contract";
 import { strongestHealthLevel, type HealthFold } from "../../../shared/health-levels";
@@ -91,9 +92,9 @@ export function HealthPanel({ answer, folds, backup, fresh, covered, checksOff, 
   };
   const areaBadge = (area: number): ReactNode => {
     const open = openBadge(area);
-    if (open || lastRead) return open;
+    if (open || lastRead || checksOff) return open;
     if (covered) return folds.some((fold) => checkArea(fold.titleKey) === area) ? undefined : word("ok", t("ux.l2a.health.word.normal"));
-    return checksOff ? word(undefined, t("ux.l2a.health.notHere")) : undefined;
+    return undefined;
   };
   const backupRow = (): ReactNode => {
     const open = openBadge(4);
@@ -103,7 +104,8 @@ export function HealthPanel({ answer, folds, backup, fresh, covered, checksOff, 
     const hold = backup?.state === "look" || backup?.state === "paused";
     const known = open ? hold ? backup.line : undefined : backup?.state === "look" ? undefined : backup?.line;
     const badge = open ?? (backup?.state === "look" ? word("warn", t("ux.l2a.health.area.watch")) : backup?.state === "onTime" ? word("ok", t("ux.l2a.health.word.onTime")) : undefined);
-    return <Row key="backups" wrap lead={<Lead icon={DatabaseBackup} />} title={t("ux.l2a.health.area.backups")} meta={known} trail={badge} />;
+    return <Row key="backups" wrap lead={<Lead icon={DatabaseBackup} />} title={t("ux.l2a.health.area.backups")} meta={known} trail={badge}
+      actions={backup?.state === "off" && settingsPagesHere(desktop) && <Button className="lk-small" onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "backups" })}>{t("ux.face-g6c.health.turnOn")}</Button>} />;
   };
   const problems = state.routineRuns.filter(isUnseenRoutineProblem).length;
 

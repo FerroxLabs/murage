@@ -105,7 +105,7 @@ export interface OutsideStore extends RegistryRows {
 
 /** `carried` (memory only, MAIN-RULING n4:13577 (2)): every "source\u0000site" that tainted the session, for the ladder's judgement of its
  *  `earlier turn` mark. Absent when the taint's origin is unknown (a restart, a recovered or adopted session): the ladder reads that as foreign. */
-type SessionState = { sessionKey?: string; gen?: number; birthRunId?: string; tainted: boolean; wrote: boolean; edits: Set<string>; startedAt?: number; carried?: Set<string> };
+type SessionState = { sessionKey?: string; gen?: number; birthRunId?: string; tainted: boolean; wrote: boolean; edits: Set<string>; startedAt?: number; carried?: Set<string>; foreignMemory?: boolean };
 const outsideMarks = new Map<string, OutsideMarkRow>();
 /** 1.0.19 A3 (askcardpay3): per thread, the engine call id of the running turn's first mark (`by`) and whether a mark by
  *  anything else came after it. Cleared with the mark at the next turn start. */
@@ -433,9 +433,12 @@ export function markTurnOutside(threadId: string, source: OutsideSource, by?: st
   const running = runningTurns.get(threadId);
   const row: OutsideMarkRow = { threadId, source, at: clock(), site: safeMarkSite(site), ...(why ? { why } : {}), ...(provenance ? { provenance } : {}), ...(running?.turnId ? { turnId: running.turnId } : {}) };
   outsideMarks.set(threadId, row);
-  console.info(`outside: first-mark thread=${threadId} source=${source} site=${safeMarkSite(site)}${why ? ` why=${why}` : ""}`);
+  // Only the live session needs the distinction. Keep the existing first-mark log and disk format.
+  const savedSite = source === "memory" && site === BUNDLE_MEMORY_SITE ? "unlabelled"
+    : source === "memory" && site === BUNDLE_OWN_THREAD_SITE ? MEMORY_OWN_THREAD_SITE : row.site;
+  console.info(`outside: first-mark thread=${threadId} source=${source} site=${savedSite}${why ? ` why=${why}` : ""}`);
   if (by !== undefined && by !== "") callExemptions.set(threadId, { by, contested: false });
-  durableWrite((store) => store.setMark(row));
+  durableWrite((store) => store.setMark(savedSite === row.site ? row : { ...row, site: savedSite }));
   // v1 V9: always a markedTurns row (a synthetic turn id when the turn has none), with the turn's start
   const turn: MarkedTurnRow = { ...(running ? { instanceId: running.instanceId, ...bindingOf(sessions.get(sessionKey(threadId, running.instanceId))) } : {}), threadId, turnId: running?.turnId ?? `${threadId}#${row.at}`, at: row.at, begunAt: running?.begunAt ?? row.at };
   if (addMarkedTurnInMemory(turn)) durableWrite((store) => store.addMarkedTurn(turn));
@@ -647,6 +650,18 @@ export function recallRowsOutside(readerThreadId: string, rows: ReadonlyArray<{ 
  *  from the reading conversation itself carries this site. The mark is still made (the pay floor still sees a marked turn); only the
  *  ladder's owner steer may accept it, and only while that conversation's own-chain record exists with a line (browser-floor-lift.ts). */
 export const MEMORY_OWN_THREAD_SITE = "memory:own-thread";
+export const BUNDLE_MEMORY_SITE = "turn-start:memory";
+export const BUNDLE_OWN_THREAD_SITE = "turn-start:memory:own-thread";
+
+// Even a thread with no marked turn can hold someone else's words. Keep that fact separate from the browser's marks.
+export function noteForeignMemory(threadId: string): void {
+  const running = runningTurns.get(threadId);
+  if (running) sessionState(threadId, running.instanceId).foreignMemory = true;
+}
+export function sessionHasForeignMemory(threadId: string): boolean {
+  const running = runningTurns.get(threadId);
+  return !!running && sessions.get(sessionKey(threadId, running.instanceId))?.foreignMemory === true;
+}
 
 /** A carried row as V3 reads it (a store Message has every field). */
 export interface CarriedRow {

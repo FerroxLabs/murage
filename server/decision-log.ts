@@ -299,13 +299,15 @@ export async function redactDecisionsForThreads(dataDir: string, threadIds: read
   if (!gone.size) return 0;
   await flushDecisionLog(dataDir);
   let changed = 0;
+  const failed: unknown[] = [];
   const file = join(dataDir, FILE_NAME);
-  for (const path of [file, `${file}.1`]) {
+  for (const path of [file, `${file}.1`]) try {
     let text: string;
     try {
       text = readFileSync(path, "utf8");
-    } catch {
-      continue;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
     }
     let touched = false;
     const lines = text.split("\n").map((line) => {
@@ -324,6 +326,8 @@ export async function redactDecisionsForThreads(dataDir: string, threadIds: read
       }
     });
     if (touched) writeFileAtomic(path, lines.join("\n"), { mode: 0o600 });
-  }
+  } catch (error) { failed.push(error); }
+  // a file that is there and could not be read or written still says what was said: never counted as clean
+  if (failed.length) throw failed[0];
   return changed;
 }

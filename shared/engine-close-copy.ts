@@ -16,6 +16,8 @@ export const engineNotClosedSentence = (engine: string): string => `${engine} ha
 /** W4: a send refused because an earlier engine of this chat has not closed. */
 export const sendRefusedNotClosedSentence = (engine: string): string => `${engine} has not finished closing in this chat, so this message was not sent. Try again in a moment, or continue in a new chat. If anything else has to wait for this chat, restart Murage.`;
 
+export const localTimeoutLine = (engine: string) => `${engine} did not answer in time. Try again in a moment.`;
+
 /** The version check before a Claude Code turn ran out of time (server/drivers/claude-guards.ts). Approved by the owner word for word. */
 export const CLAUDE_NO_ANSWER_SENTENCE = "Claude Code didn't answer in time. Send your message again.";
 

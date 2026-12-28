@@ -24,8 +24,8 @@ it('binds terminal receipts to the exact send and owned fixture thread', async (
 // The actual server owns cards, identity, transcript, steer and Stop. Only the
 // provider is fake; no model, external service or user's data is reachable.
 // steer: the engine takes words into its running turn. queue: it cannot, so the server keeps them for a turn of their own (MAIN-RULING r267 (3)).
-it.each(['steer', 'queue'])('drives public execution cards, words sent mid-turn (%s), Stop and a bot recovery reply', async (mode) => {
-  const queue = mode === 'queue';
+it.each(['steer', 'queue', 'queue-bold'])('drives public execution cards, words sent mid-turn (%s), Stop and a bot recovery reply', async (mode) => {
+  const queue = mode !== 'steer', done = mode === 'queue-bold' ? '**DONE**' : 'DONE';
   const instrumentationSource = `
     const fs = await import('node:fs'); const path = await import('node:path');
     const {BUILT_IN_DRIVERS} = await import(${JSON.stringify(new URL('../../server/drivers/builtIn.ts', import.meta.url).href)});
@@ -40,7 +40,7 @@ it.each(['steer', 'queue'])('drives public execution cards, words sent mid-turn 
         async sendTurn(turn) {
           current=turn; const attempt=turn.beforeSubmit?.();turn.attemptWritten?.(attempt); const turnId='probe-turn-'+(++count); current.turnId=turnId;
           const reply=text=>{emit({type:'item.completed',itemType:'assistant_text',origin:'engine',text,threadId:turn.threadId,turnId});emit({type:'turn.completed',ok:true,threadId:turn.threadId,turnId});};
-          finishCommand=()=>reply('DONE');
+          finishCommand=()=>reply(${JSON.stringify(done)});
           setTimeout(()=>{
             emit({type:'turn.started',threadId:turn.threadId,turnId});
             if(${queue}&&count!==3&&count!==1) reply(count===2?'QUEUE_ACK':'RECOVERED');

@@ -48,7 +48,7 @@ const connect = async () => {
 const envelope = (deviceId: string): Record<string, string> => ({ "x-test-bare-loopback": "1", "x-murage-door-token": DOOR, "x-murage-phone-device": deviceId, "x-murage-phone-scope": "jobs" });
 const companion = { "x-test-bare-loopback": "1", "x-murage-companion": "1", "x-murage-companion-token": DOOR };
 /** A send the phone app made, as the door forwards it: it names the phone, and only the phone that asked gets the phone tools (q1026-askphone). */
-const phoneSend = { ...companion, "x-murage-send-device": DEVICE, "x-murage-send-device-class": "app" };
+const phoneSend = { ...companion, "x-murage-door-token": DOOR, "x-murage-paired-profile": DOOR, "x-murage-send-device": DEVICE, "x-murage-send-device-class": "app" };
 const phone = (method: string, path: string, body?: unknown, deviceId = DEVICE) => api(method, path, body, envelope(deviceId));
 const quiet = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const botState = async (id: string) => (await api("GET", "/api/bots?messages=0")).body.bots.find((bot: any) => bot.id === id);
@@ -369,6 +369,73 @@ posixOnly("phone tools flag-on end to end (S23)", () => {
     expect(mayHaveRun.text).toBe(PHONE_COPY.mayHaveRun);
     release(); await idle(late.id);
     await mintAndRegister();
+  }, 240000);
+
+  it("a card left open for five seconds of polling: Not now declines it and Allow runs it", async () => {
+    const bot = await createBot("E2E slow tap", "tools");
+    const token = await holdTurn(bot, "turn open while the card waits");
+    const slow = async () => {
+      const card = await offerOf();
+      for (let i = 0; i < 5; i++) { await quiet(1000); expect((await offerOf()).operationId).toBe(card.operationId); }
+      return card;
+    };
+    const no = deviceCall(token, CAL);
+    const declined = await slow();
+    expect((await phone("POST", `/api/phones/self/jobs/${declined.operationId}/decline`, { offerId: declined.offerId })).status).toBe(200);
+    expect((await no).body).toMatchObject({ ok: false, text: PHONE_COPY.declined });
+    const yes = deviceCall(token, CAL);
+    const allowed = await slow();
+    const taken = await lease(allowed);
+    expect(taken.active).toBe(true);
+    expect((await phone("POST", `/api/phones/self/jobs/${allowed.operationId}/result`, answer(taken.leaseToken))).status).toBe(200);
+    expect((await yes).body.ok).toBe(true);
+    release(); await idle(bot.id);
+  }, 240000);
+
+  it("the notification of a waiting request opens that request", async () => {
+    const bot = await createBot("E2E notification", "tools");
+    const token = await holdTurn(bot, "turn open while the phone is locked");
+    const call = deviceCall(token, CAL);
+    const rows = () => pushRows(bot.threadId).filter((row) => row.category === "device-job");
+    await expect.poll(() => rows().length, { timeout: 30000 }).toBe(1);
+    const ref = rows()[0]!.event_ref;
+    expect((await detail(ref)).status).toBe(200);
+    const opened = (await phone("GET", `/api/phones/self/jobs?eventRef=${ref}`)).body;
+    expect(opened).toMatchObject({ jobs: [{ action: "calendar.read", bot: { id: bot.id } }] });
+    const taken = await lease(opened.jobs[0]);
+    expect((await phone("POST", `/api/phones/self/jobs/${opened.jobs[0].operationId}/result`, answer(taken.leaseToken))).status).toBe(200);
+    expect((await call).body.ok).toBe(true);
+    release(); await idle(bot.id);
+  }, 240000);
+
+  it("two requests handed over at once, the first from its card and the second from its notification: each runs once, for its own bot", async () => {
+    const one = await createBot("E2E both one", "tools"), two = await createBot("E2E both two", "tools");
+    const tokenOne = await holdTurn(one, "turn open with the first request");
+    const callOne = deviceCall(tokenOne, CAL);
+    const cardOne = await offerOf();
+    expect(cardOne.bot.id).toBe(one.id);
+    const tokenTwo = await holdTurn(two, "turn open with the second request");
+    const callTwo = deviceCall(tokenTwo, CAL);
+    const rows = () => pushRows(two.threadId).filter((row) => row.category === "device-job");
+    await expect.poll(() => rows().length, { timeout: 30000 }).toBe(1);
+    // the notification shows its own request, though the first one's card is still open
+    const cardTwo = (await phone("GET", `/api/phones/self/jobs?eventRef=${rows()[0]!.event_ref}`)).body.jobs[0];
+    expect(cardTwo.bot.id).toBe(two.id);
+    const takenOne = await lease(cardOne), takenTwo = await lease(cardTwo);
+    expect([takenOne.active, takenTwo.active]).toEqual([true, true]);
+    expect((await phone("GET", `/api/phones/self/jobs/${cardOne.operationId}`)).body).toMatchObject({ leased: true });
+    expect((await phone("GET", `/api/phones/self/jobs/${cardTwo.operationId}`)).body).toMatchObject({ leased: true });
+    for (const card of [cardOne, cardTwo]) expect((await lease(card)).active).not.toBe(true);
+    const send = (card: any, body: unknown) => phone("POST", `/api/phones/self/jobs/${card.operationId}/result`, body).then((r) => r.status);
+    const titled = (leaseToken: string, title: string) => ({ leaseToken, ok: true, result: { events: [{ ...EVENT, title }], truncated: false } });
+    expect(await send(cardOne, titled(takenTwo.leaseToken, "FOR-NOBODY"))).toBe(409);
+    expect(await send(cardTwo, titled(takenTwo.leaseToken, "FOR-TWO"))).toBe(200);
+    expect(await send(cardOne, titled(takenOne.leaseToken, "FOR-ONE"))).toBe(200);
+    const [heardOne, heardTwo] = [JSON.stringify((await callOne).body), JSON.stringify((await callTwo).body)];
+    expect([heardOne.includes("FOR-ONE"), heardOne.includes("FOR-TWO"), heardTwo.includes("FOR-TWO"), heardTwo.includes("FOR-ONE")]).toEqual([true, false, true, false]);
+    expect([await send(cardOne, titled(takenOne.leaseToken, "FOR-ONE")), await send(cardTwo, titled(takenTwo.leaseToken, "FOR-TWO"))]).toEqual([409, 409]);
+    // two turns are held and a release ends either one: one more for whichever is still held
+    await expect.poll(async () => { const left = (await api("GET", "/api/bots?messages=0")).body.bots.filter((bot: any) => [one.id, two.id].includes(bot.id) && bot.busy).length; if (left > 0) release(); return left; }, { timeout: 30000, interval: 1000 }).toBe(0);
   }, 240000);
 
   it("D12: a restart with a parked job fails it offline, and it is never offered again", async () => {

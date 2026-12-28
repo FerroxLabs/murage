@@ -144,7 +144,8 @@ async function clickAction(page:Page,label:string,action:string,within?:Locator)
 async function inspectActive(page:Page,id:string) {
   await openWorkspaceMemoryBrowser(page);
   await page.getByRole("combobox",{name:"Audience",exact:true}).selectOption(botScope);
-  await page.getByRole("combobox",{name:"Show",exact:true}).selectOption("active");
+  // 1.0.28: what is remembered now is the list's plain state.
+  await page.getByRole("combobox",{name:"Show",exact:true}).selectOption({label:"Current"});
   await clickAction(page,"Search","list");
   await page.locator(`[data-memory-id="${id}"]`).getByRole("button",{name:"Inspect memory",exact:true}).click();
   await expect(page.getByRole("region",{name:"Memory details",exact:true})).toHaveAttribute("data-memory-detail-id",id);
@@ -340,6 +341,9 @@ test("owner imports full notebooks, tracks changes, and selects existing Flux ex
   // The owner finds the changed notebook text on the Memory page's own search.
   await appSettings.getByRole("textbox",{name:"Search memory",exact:true}).fill("CHANGED_NOTEBOOK_CANARY");
   await clickAction(page,"Search","list",appSettings);
+  // 1.0.28: plain memories come first; words from a notebook are one press away, and the page offers that press.
+  await expect(appSettings.getByText("No memories match these filters.",{exact:true})).toBeVisible();
+  await clickAction(page,"Search everything","list",appSettings);
   await expect(appSettings.getByText("CHANGED_NOTEBOOK_CANARY").first()).toBeVisible();
   await clickAction(page,"Find existing notebooks","import-inventory");
   const tracked=page.getByRole("group",{name:"Tracked notebook: Memory browser fixture · MEMORY.md",exact:true});
@@ -364,9 +368,7 @@ test("paged bot memory handles 3000 records in both skins without accumulating c
   if(await invitation.count())await invitation.getByRole("button",{name:"Not now",exact:true}).last().click();
   const sidebar=await openSidebar(page);
   await sidebar.getByText("Memory browser fixture",{exact:true}).click();
-  // The header's memory button; a phone keeps it in the "..." menu.
-  if(await phoneLayout(page))await chooseFromHeaderMenu(page,"Memory");
-  else await page.getByRole("button",{name:"Open memory for Memory browser fixture",exact:true}).first().click();
+  await chooseFromHeaderMenu(page,"Memory");
   const panel=page.getByRole("region",{name:"Bot memory",exact:true});
   await expect(panel).toBeVisible();
   // The bot-specific launcher above opens these records directly, including paging and review.

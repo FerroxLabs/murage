@@ -1,3 +1,5 @@
+import { leaveSettingsPage } from "@/lib/settings-leave";
+import { settingsCover } from "@/lib/settings-frame";
 import { useEffect, useRef, useState } from "react";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { skillBody } from "@/lib/skills-api";
@@ -98,10 +100,11 @@ export function StarterProfiles({ initialProfileId, modelSelection, onFirstTask 
       if (owner && !currentDraft(owner, at)) return;
       if (!kept) throw new Error("Draft did not persist");
       dispatch({ type: "select", id: bot.id });
-      dispatch({ type: "toggleAppSettings", open: false });
+      if (!settingsCover(state)) dispatch({ type: "toggleAppSettings", open: false });
       onFirstTask?.();
     } catch {
-      setError("The first-task draft could not be saved. Your bots are imported. Open the bot from the sidebar and add your notes in the normal composer.");
+      const message = "The first-task draft could not be saved. Your bots are imported. Open the bot from the sidebar and add your notes in the normal composer.";
+      if (settingsCover(state)) dispatch({ type: "error", message }); else setError(message);
     }
   };
   return <section aria-labelledby="starter-profiles-title" className="rounded-xl border border-hairline/40 bg-card p-4">
@@ -151,7 +154,7 @@ export function StarterProfiles({ initialProfileId, modelSelection, onFirstTask 
     {imported && <div role="status" className="mt-3 rounded-lg bg-inset p-3 text-[12px]">
       <p className="font-semibold text-ink">{imported.bots.length} bots imported. No task has been sent.</p>
       <p className="mt-1 leading-relaxed text-ink-secondary">Open the first task, add your own notes in the normal composer, review the draft, then press Send. Existing drafts and attachments are kept. Engine setup may still be needed.</p>
-      <button type="button" onClick={openFirstTask} disabled={!imported.bots.length} className={"mt-3 min-h-11 rounded-lg bg-control px-3 font-medium text-ink disabled:opacity-50 " + focus}>Open first task</button>
+      <button type="button" onClick={() => leaveSettingsPage(openFirstTask)} disabled={!imported.bots.length} className={"mt-3 min-h-11 rounded-lg bg-control px-3 font-medium text-ink disabled:opacity-50 " + focus}>Open first task</button>
     </div>}
     {error && <p role="alert" className="mt-3 text-[12px] text-danger">{error}</p>}
     {!profiles && !busy && <button type="button" onClick={() => void load()} className={"mt-3 min-h-11 rounded-lg bg-control px-3 text-[12px] text-ink " + focus}>Retry loading profiles</button>}

@@ -87,9 +87,9 @@ test("registered MCP task output appears once in Chat, Inbox and Files with a by
   // protected frame Files uses; the card offers no Preview that leaves the chat.
   await expect(card.frameLocator('iframe[title="Preview Registered task report"]').getByText("FILES_INTEGRATED_RESULT: three verified findings.", { exact: true })).toBeVisible();
   await expect(card.getByRole("button", { name: "Preview", exact: true })).toHaveCount(0);
-  // With a bot open, the folder chip opens the workspace pane beside the chat
-  // (40d9027d) and its saved copies are one click further, in the same pane.
-  await page.locator('[data-header-labelled="folder"]').click();
+  // With a bot open, the bar's Files button opens the workspace pane beside the
+  // chat (40d9027d) and its saved copies are one click further, in the same pane.
+  await page.locator("[data-chat-header-tools]").getByRole("button", { name: /^Open (files|this (bot|task)'s files)/ }).click();
   const dialog = page.getByRole("region", { name: "Workspace pane", exact: true });
   await expect(dialog).toBeVisible();
   await dialog.getByRole("button", { name: "Saved versions", exact: true }).click();

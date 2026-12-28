@@ -9,6 +9,7 @@
 // Same modal contract as ChannelDetailsPanel: focus lands on the field the
 // person asked for, Escape closes, Tab stays inside, and focus goes back to
 // whatever opened it. Delete asks inline, never with a browser confirm().
+import { leaveSettingsPage } from "@/lib/settings-leave";
 import { imeComposing } from "@/lib/composer-enter";
 import { useFocusTrap } from "@/lib/focus-trap";
 import { LayerSurface } from "@/components/LayerSurface";
@@ -528,11 +529,11 @@ export function TeamSettingsDialog({ layerLifecycle,
             window.setTimeout(() => layer?.active && dialogRef.current?.querySelector<HTMLElement>('[data-team-focus="delete-ask"]')?.focus(), 0);
           }}
           onClose={onClose}
-          onOpenShared={(botId) => {
+          onOpenShared={(botId) => leaveSettingsPage(() => {
             dispatch({ type: "select", id: botId });
             dispatch({ type: "toggleSettings", open: true, intent: { section: "teams" } });
             onClose();
-          }}
+          })}
         />
       ) : (
         <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Team settings" className={cn(BOX_FRAME, "max-h-[calc(var(--vvh,100dvh)-1.5rem)] rounded-2xl border border-hairline/50 bg-card shadow-2xl")}>

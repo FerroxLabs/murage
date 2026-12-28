@@ -36,13 +36,13 @@ describe.skipIf(!ADDON)("engines an earlier run left", () => {
   const startOf = (pid: number) => exclOps.processes().find(proc => proc.pid === pid)?.start;
   const other = async () => { const child = spawn(process.execPath, ["-e", "setInterval(()=>{},1000);console.log('up')"], { detached: !win, stdio: ["ignore", "pipe", "ignore"] }); strays.push(child); await new Promise(resolve => child.stdout!.once("data", resolve)); return child; };
   /** A server that starts this program through spawnCli, and what kills it while that runs. The program ignores a polite signal and a closed input when `stubborn`. */
-  const runningServer = async (name: string, stubborn: boolean, contained = false) => {
+  const runningServer = async (name: string, stubborn: boolean, contained = false, stubbornHelper = false) => {
     const cli = join(dir, name), told = join(dir, `${name}.json`);
     writeFileSync(cli, `#!/usr/bin/env node
 const {spawn}=require("node:child_process"),fs=require("node:fs");
-const helper=spawn(process.execPath,["-e","setInterval(()=>{},1000)"],{stdio:"ignore"});
+const helper=spawn(process.execPath,["-e",${JSON.stringify(`${stubbornHelper ? 'process.on("SIGTERM",()=>{});' : ""}setInterval(()=>{},1000);console.log("up")`)}],{stdio:["ignore","pipe","ignore"]});
 ${stubborn ? `process.on("SIGTERM",()=>{});` : ""}process.stdin.resume();setInterval(()=>{},1000);
-fs.writeFileSync(${JSON.stringify(told)},JSON.stringify([process.pid,helper.pid]));
+helper.stdout.once("data",()=>fs.writeFileSync(${JSON.stringify(told)},JSON.stringify([process.pid,helper.pid])));
 `); chmodSync(cli, 0o755);
     const from = (file: string) => JSON.stringify(pathToFileURL(join(import.meta.dirname, file)).href);
     const script = join(dir, "server.mjs");
@@ -70,6 +70,14 @@ openEngineRecord(${JSON.stringify(dir)});spawnCli(${JSON.stringify(cli)},[],{cwd
     expect(ending).toBeDefined(); await ending;
     expect(alive(engine)).toBe(false); expect(Date.now() - at).toBeLessThan(10_000);
     expect(alive(helper)).toBe(false);
+    expect(record()).toEqual([]);
+  }, 40_000);
+
+  it.skipIf(win)("a launcher that ends when it is asked, with a program of its own that does not: the start waits until that one is ended too", async () => {
+    const { engine, helper } = await killedServer("launcher", false, false, true);
+    await openEngineRecord(dir);
+    expect(alive(engine)).toBe(false);
+    await expect.poll(() => alive(helper), { timeout: 1_000 }).toBe(false);
     expect(record()).toEqual([]);
   }, 40_000);
 

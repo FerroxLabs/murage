@@ -82,7 +82,7 @@ const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.str
 export const producerBase = (ask: boolean): AutoVerdict => ({approve: ask ? null : 'existing permission', source: ask ? 'no-grant' : 'always-allow'});
 /** These cards deliver into a process-local waiting call or review (a room share asks on its own card, and every start discards its drafts). Persistent proposals on the same queue keep their own owner. */
 export function requiresLiveApprovalRecipient(item: PendingQueueApproval): boolean {
-  return item.kind === 'room-share' || item.kind === 'image' && item.call.tool === 'generate_image'
+  return item.kind === 'phone' || item.kind === 'room-share' || item.kind === 'image' && item.call.tool === 'generate_image'
     || item.kind === 'publish' && (item.call.tool === 'publish_site' || item.call.tool === 'take_down_site')
     || item.kind === 'bot-access' && item.ref.startsWith('highlevel-');
 }
@@ -518,7 +518,9 @@ export class ProducerApprovalQueue {
   async cancel(item: PendingQueueApproval, _reason: QueueCancellationReason): Promise<void> {
     const entry = this.exact(item); if (entry.state==='cancelled') return;
     if (item.call.tool==='switch_skill' && this.receipt(item)) return;
-    if (entry.state==='accepted' || this.respondingNow.has(item.ref) || this.flights.has(item.ref) || entry.state==='pending') throw new Error('approval-queue-conflict');
+    if (entry.state==='accepted' || this.respondingNow.has(item.ref) || this.flights.has(item.ref)) throw new Error('approval-queue-conflict');
+    // A restart can leave a pending write, but phone jobs never survive it.
+    if (entry.state==='pending' && !(this.kind==='phone' && _reason==='expired' && !this.accepts.has(item.ref))) throw new Error('approval-queue-conflict');
     if (_reason === 'expired' && requiresLiveApprovalRecipient(item) && !this.accepts.has(item.ref)) {
       this.replace({...entry,state:'cancelled'});
       return;

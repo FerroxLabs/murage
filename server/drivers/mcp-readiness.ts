@@ -52,6 +52,7 @@ export const MCP_RECONNECT_WAIT_MS = 15_000;
 export const MCP_WAIT_CHIP_AFTER_MS = 1_500;
 /** A reconnect is only started with at least this much of the deadline left. */
 const MIN_RECONNECT_WINDOW_MS = 1_000;
+export const ROUTINE_MCP_RETRY_MS = 1_000;
 /** How soon a required server still pending is asked about again. Not a bound: every wait above stays as it is. At 250 ms
  * the prompt of a cold turn went out up to 250 ms after its server connected (1.0.26 G04m, MAIN r141(4)). A status answer
  * costs the CLI a few milliseconds, so 50 ms adds at most 300 asks to a full 15 s wait. */
@@ -162,6 +163,11 @@ export function toolsStillLoadingNotice(names: string[]): string {
   return `[Murage: the tools for ${list} were still loading when this turn started. If they are there when you need them, use them as usual. If you need them and they are not there, tell the user once that ${list} ${names.length > 1 ? "are" : "is"} still loading, and do the rest of the task.]`;
 }
 
+/** The owner's own servers that this turn goes without, each with its reason. Murage starts every server anew for each turn. */
+export function ownerServersDownNotice(down: ReadonlyArray<{ name: string; why: string }>): string {
+  return `[Murage: the tools for ${joinLabels(down.map(({ name, why }) => `${name} (${why})`))} are missing from this turn, and Murage tries again with the next message. If this task needs them, tell the user which one is missing and why. If it does not, do it as usual.]`;
+}
+
 /** The routine outcome for a run whose task needed tools that were not there. */
 export function toolsUnavailableRunError(labels: string[]): string {
   if (!labels.length) return "The tools this run needed were not ready when it started.";
@@ -225,7 +231,7 @@ export interface McpGateResult {
 export async function awaitRequiredMcp(
   servers: { required: string[]; optional: string[] },
   io: McpGateIo,
-  budgets: { requiredMs?: number; recoveryMs?: number; firstAnswerMs?: number } = {},
+  budgets: { requiredMs?: number; recoveryMs?: number; firstAnswerMs?: number; routine?: boolean } = {},
 ): Promise<McpGateResult> {
   const now = io.now ?? Date.now;
   const sleep = io.sleep ?? ((ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms).unref?.(); }));
@@ -233,6 +239,23 @@ export async function awaitRequiredMcp(
   const requiredMs = Math.min(budgets.requiredMs ?? mcpRequiredWaitMs(), recoveryMs);
   const started = now();
   const deadline = started + recoveryMs;
+  // Retry startup, never the prompt. A "Not done" reply can follow successful tool calls.
+  if (budgets.routine && servers.required.length) {
+    const attempt = { ...budgets, routine: false };
+    let first = await awaitRequiredMcp(servers, io, attempt);
+    // A cold CLI can miss the first status request before it even starts the servers.
+    for (const stage of ["status", "servers"]) {
+      if (stage === "status" ? first.uncheckedReason !== "no-answer" : !first.missing.length) continue;
+      if (io.stopped() || deadline - now() <= ROUTINE_MCP_RETRY_MS) break;
+      await sleep(ROUTINE_MCP_RETRY_MS);
+      const left = deadline - now();
+      if (io.stopped() || left <= 0) break;
+      const next = await awaitRequiredMcp(servers, io, { ...attempt, recoveryMs: left });
+      if (next.unchecked && first.missing.length) break;
+      first = { ...next, reconnected: [...new Set([...first.reconnected, ...next.reconnected])] };
+    }
+    return { ...first, waitedMs: now() - started };
+  }
   const result = (fields: Partial<McpGateResult> & { missing: string[] }): McpGateResult => {
     const unchecked = fields.unchecked ?? false;
     return {

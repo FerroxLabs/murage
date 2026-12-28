@@ -9,6 +9,8 @@
 // Technical details. Only text that is plainly a raw API response is
 // rewritten; Murage's own sentences are left as written.
 
+export const FUIGO_MODEL_STOP = "Fuigo stopped because it could not use ";
+
 /** Looks like a provider's HTTP response rather than a sentence Murage wrote. */
 const RAW_API = /\bAPI error\b|\bstatus(?: code)?:?\s*[45]\d\d\b|\bHTTP\/?[\d.]*\s*[45]\d\d\b|^\s*[45]\d\d\b|invalid_request_error|\bapi_error\b|^\s*\{\s*"(?:type|error)"/i;
 
@@ -59,4 +61,9 @@ export function plainEngineError(message: string, botName: string, options: { de
 export function withoutProviderSentence(message: string): string {
   const at = message.indexOf(" The provider says: ");
   return at < 0 ? message : message.slice(0, at);
+}
+
+// Older runs stored only the failure text. A 401 alone can also come from a connected app.
+export function routineNeedsCodexLogin(error?: string): boolean {
+  return !!error && /^(?:unexpected status )?401 Unauthorized: Missing bearer (?:or basic )?authentication in header, url: https:\/\/api\.openai\.com\/v1\/responses\b/i.test(error.trim());
 }

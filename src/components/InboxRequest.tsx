@@ -1,3 +1,4 @@
+import { PHONE_COPY } from "../../shared/phone-copy";
 // What a waiting request says, and how it is answered, from inside the Inbox.
 //
 // The Inbox projection (server/inbox.ts) deliberately carries no card text:
@@ -48,7 +49,7 @@ export function isOwnWriteCard(card: OptionCardData | undefined | null): boolean
  * folder-trust card is a decision about a folder — those keep their review
  * surface in the conversation and are only opened, never answered here. */
 export function inlineAnswerKind(card: OptionCardData | undefined | null): "question" | "approval" | null {
-  if (!requestOpen(card)) return null;
+  if (!requestOpen(card) || card?.held === PHONE_COPY.notOnScreen) return null;
   if (isOwnWriteCard(card)) return null;
   if (card!.routineRequest || card!.skillRequest || card!.intake || card!.folderTrust) return null;
   if (isQuestionCard(card)) return "question";
@@ -63,6 +64,7 @@ export function inlineAnswerKind(card: OptionCardData | undefined | null): "ques
  * already does, and its subtitle is the command — that belongs in the
  * conversation, not in a list. Those rows keep the projection's heading. */
 export function requestHeadline(card: OptionCardData | undefined | null): string {
+  if (card?.held === PHONE_COPY.notOnScreen) return card.held;
   if (!card || isOwnWriteCard(card) || !isQuestionCard(card)) return "";
   return questionsForCard(card)[0]?.question.trim() ?? "";
 }
@@ -223,6 +225,7 @@ function useRequestAnswer(threadId: string, card: OptionCardData, botName: strin
   const kind = inlineAnswerKind(card);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [closed, setClosed] = useState(false);
   // Allow once, Allow for this task and Deny: the tapped one works, the rest are held until it settles.
   const feedback = useDecisionFeedback();
   const desktop = useDesktopSurface();
@@ -258,7 +261,11 @@ function useRequestAnswer(threadId: string, card: OptionCardData, botName: strin
         botName,
         onDevicePrompt: hooks?.devicePrompt,
       },
-      { onError: (message, code) => { failed = true; failure = code === "cancelled" ? "" : message || "This answer could not be sent. Open the request instead."; }, showError: () => {} },
+      { onError: (message, code) => {
+        failed = true;
+        if (code === "delivery_failed_terminal" && (!hooks || hooks.live())) setClosed(true);
+        failure = code === "cancelled" ? "" : message || "This answer could not be sent. Open the request instead.";
+      }, showError: () => {} },
     );
     if (!failed) {
       // Accepted: the buttons stay held until the refetch replaces this row.
@@ -277,7 +284,7 @@ function useRequestAnswer(threadId: string, card: OptionCardData, botName: strin
     feedback.run(choice, (hooks) => respond(body, hooks), choice === "deny" ? { preempt: true } : undefined);
   // A Deny is never held by an Allow in flight; it goes out at once and takes over the card.
   const btn = (choice: string, classes: string) => approvalButton(feedback, choice, classes, choice === "deny");
-  return { kind, busy, error, setError, feedback, computerOnly, reviewFirst, respond, decide, btn };
+  return { kind, closed, busy, error, setError, feedback, computerOnly, reviewFirst, respond, decide, btn };
 }
 
 /** Answer a waiting request without leaving the Inbox. `onSettled` lets the
@@ -299,8 +306,9 @@ export function InboxRequestAnswer({
   /** q1022-cards (#19): while this card's answer is out (useAnsweringReport) */
   onAnswering?: (out: boolean) => void;
 }) {
-  const { kind, busy, error, setError, feedback, computerOnly, reviewFirst, respond, decide, btn } = useRequestAnswer(threadId, card, botName, onSettled);
+  const { kind, closed, busy, error, setError, feedback, computerOnly, reviewFirst, respond, decide, btn } = useRequestAnswer(threadId, card, botName, onSettled);
   useAnsweringReport(busy, onAnswering);
+  if (closed) return <p role="status">{error}</p>;
   if (!kind) return null;
 
   if (kind === "question") {
@@ -426,7 +434,7 @@ export function InboxQuickAnswer({
 }) {
   const answer = useRequestAnswer(threadId, card, botName, onSettled);
   useAnsweringReport(answer.busy, onAnswering);
-  const quick = quickAnswerOf(card, answer);
+  const quick = answer.closed ? null : quickAnswerOf(card, answer);
   const { feedback, busy, error, btn, decide, respond } = answer;
   // The Approve button's own press (decide("allow", ALLOW_ONCE_BODY)), resolved when its answer settles.
   const approvePress = useRef<(() => Promise<void>) | null>(null);
@@ -471,7 +479,7 @@ export function InboxQuickAnswer({
   // (so all of it is seen); the command is one press away under Show details.
   return (
     <div className="flex min-w-0 flex-col items-end gap-1">
-      <div role="group" aria-labelledby={labelledBy} aria-busy={feedback.busy !== null || busy} className="flex flex-wrap justify-end gap-2">
+      <div role="group" aria-labelledby={labelledBy} aria-busy={feedback.busy !== null || busy} className={`flex flex-wrap justify-end ${ANSWERS_APART}`}>
         {choices.map((entry, at) => entry.choice === "answer"
           ? (
             <button key={entry.key} type="button" data-needs-quick className={`${at === 0 ? buttonPrimary : buttonQuiet} ${quickButton}`} aria-disabled={busy || undefined}

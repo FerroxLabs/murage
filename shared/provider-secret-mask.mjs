@@ -27,6 +27,7 @@ export const KEY_PREFIXES = Object.freeze([
   /\bwhsec_[A-Za-z0-9_-]{20,}/g, // webhook secrets, alone or in an automation's address
   /\bbak_[A-Za-z0-9_-]{20,}/g, // Bot API keys
   /\bsk_[a-f0-9]{32,}(?![A-Za-z0-9_-])/g, // elevenlabs api keys (lowercase hex; stripe's sk_live_ and sk_test_ are above)
+  /\bya29\.(?:[A-Za-z0-9]{1,2}\.)?[A-Za-z0-9_-]{20,}/g, // google oauth access tokens (service accounts carry a short part first)
 ]);
 
 // The strict turn scanner accepts folded SendGrid and short/folded PyPI forms

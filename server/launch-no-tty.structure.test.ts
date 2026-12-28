@@ -60,6 +60,8 @@ const ALLOWLIST: Record<string, string> = {
   "static-ui-setup-page.ts": "bounded Windows tasklist probe of installer presence, never an engine",
 
   "procs.ts": "the shared launcher itself (spawnCli, execCli) and its taskkill stop route",
+  "engine-writers.ts": "macOS open-file writer lookup in a Node child with ignored stdio",
+  "memory/open-set-aside.ts": "copy-on-write clone in a Node child to preserve database locks, ignored stdio",
   "job-launcher.ts": "the Windows job launcher procs.ts starts (U24): it starts the engine CLI itself, inside the engine's job, with the stdio pipes it inherited from spawnCli",
   "env-path.ts": "the owner's own login capture (Rule 74a, Murage's process, stdin closed); its Fuigo --version read is an engine probe and starts a session of its own (asserted below)",
   "drivers/process-tree.ts": "non-engine helper: ps and PowerShell process listing",
@@ -210,6 +212,7 @@ describe("engine processes have no controlling terminal (Rule 74c launch clause)
       if (uses.length === 0) continue;
       const name = relative(server, file).split("\\").join("/");
       seen.add(name);
+      if (name === "engine-writers.ts" || name === "memory/open-set-aside.ts") expect(uses, name).toEqual(["spawnSync"]);
       if (!(name in ALLOWLIST)) strays.push(`${name}: ${uses.join(", ")}`);
     }
     expect(strays).toEqual([]);

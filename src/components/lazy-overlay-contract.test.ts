@@ -290,7 +290,7 @@ describe('S8/S9 and R24-AUDIT exact inventories', () => {
     const helper = source('lib/native-dialog-layer.ts'); expect(helper.indexOf('node.showModal()')).toBeLessThan(helper.indexOf('const handle = openLayer(')); expect(helper).toContain("kind: 'native'"); expect(helper).toContain('skipReturnFocus: true'); expect(files).toHaveLength(5);
   });
   it('all nine calendar adapters have page ownership, with both RoutineSheet callers leased', () => {
-    const calendar = source('components/RoutineCalendarPage.tsx');
+    const calendar = sourceFiles(join(SRC, 'components/routines')).map(file => readFileSync(file, 'utf8')).join('\n');
     const names = ['routine-editor', 'routine-quick-create', 'routine-event-details', 'routine-paused-list', 'routine-editor-unavailable'];
     for (const name of names) expect(calendar).toContain(`"${name}"`);
     expect(calendar).not.toContain('useModalDialog('); expect(calendar).not.toContain('autoFocus');

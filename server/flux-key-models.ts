@@ -51,6 +51,16 @@ export function fluxKeyMayCall(key: string, model: string): "yes" | "no" | "unkn
   return ids.includes(model) ? "yes" : "no";
 }
 
+/** The key's list holds other pins but not this one, and Flux has not refused it lately: Flux may have ended it, or the key's allowlist
+ *  leaves it out. Only Flux's own answer tells the two apart. A free key's list holds no pin, so it never counts. */
+export function fluxPinLeftOut(key: string, model: string): boolean {
+  const until = refused.get(fingerprint(key, model));
+  if (until !== undefined && until > clock()) return false;
+  let ids: readonly string[] | null;
+  try { ids = readCatalog(key); } catch { ids = null; }
+  return Boolean(ids?.some(id => id.startsWith("flux-pinned-")) && !ids.includes(model));
+}
+
 /** fluxKeyMayCall after asking for the key's catalog once more, waiting at most FLUX_CATALOG_REFRESH_WAIT_MS. A failed or slow refresh
  *  leaves the record as it was. */
 export async function fluxKeyMayCallFresh(key: string, model: string): Promise<"yes" | "no" | "unknown"> {

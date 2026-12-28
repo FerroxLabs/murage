@@ -20,7 +20,7 @@ import { recordMemoryRetrieval } from "./health.ts";
 import { noteMemorySearch } from "./turn-stats.ts";
 const queryCache=new MemoryQueryCache<MemorySearchResult>();
 
-import { SEARCH_LIST_DEPTH, VECTOR_LIST_DEPTH, type MemorySearchInput, type MemorySearchResult, type RankedRef } from "./worker-protocol.ts";
+import { queryClockMs, queryReplyMs, SEARCH_LIST_DEPTH, VECTOR_LIST_DEPTH, type MemorySearchInput, type MemorySearchResult, type RankedRef } from "./worker-protocol.ts";
 import { openMemoryCursor, sealMemoryCursor } from "./cursor.ts";
 import { maskFinancialIdentifiers } from "../../shared/financial-ids.ts";
 import { maskStoredAttachmentTags } from "./stored-attachment-mask.ts";
@@ -95,7 +95,7 @@ export async function searchMemory(query:string,access:MemoryAccess,bridge:Memor
   const serviceStarted=performance.now();
   const caller:RecallCaller=options.caller??"turn";
   const budgetMs=TOOL_SEARCH_BUDGET_MS;
-  const semanticCutoffMs=TOOL_SEMANTIC_CUTOFF_MS;
+  const semanticDeadline=queryClockMs()+TOOL_SEMANTIC_CUTOFF_MS;
   const hydrationLimitMs=recallHydrationLimitMs(caller);
   // q1025-recall-owner: the owner turn's hydration limit is read on recall's own work from here (overTime below)
   const ownerClock=caller==="turn"&&options.ownerTurn===true?recallWorkClock(hydrationLimitMs):null;
@@ -122,10 +122,13 @@ export async function searchMemory(query:string,access:MemoryAccess,bridge:Memor
   // index cannot be read the helper keeps the whole budget.
   const helperAbort=new AbortController();
   const helperSignal=AbortSignal.any([signal,helperAbort.signal]);
+  let answeredAt=Infinity;
   const askHelper=()=>{const asked=cached?null:(()=>{
     try{
       scopeSetOf(access.view);
-      return withinDeadline(bridge.search({query,scopeIds:[],view:access.view,reader:{botId:access.botId,threadId:access.threadId,humanPrincipal:access.humanPrincipal,notOwnerAudience:memoryAccessNotOwnerAudience(access)},policyRevision:access.policyRevision,deletionEpoch:access.deletionEpoch,historical:options.historical??false,cursor:rawCursor,limit,semantic:true,deadlineAt,...options.profile?{profile:true}:{}},helperSignal),helperSignal);
+      const requestedAt=queryClockMs();
+      return withinDeadline(bridge.search({query,scopeIds:[],view:access.view,reader:{botId:access.botId,threadId:access.threadId,humanPrincipal:access.humanPrincipal,notOwnerAudience:memoryAccessNotOwnerAudience(access)},policyRevision:access.policyRevision,deletionEpoch:access.deletionEpoch,historical:options.historical??false,cursor:rawCursor,limit,semantic:true,deadlineAt,...options.profile?{profile:true}:{}},helperSignal),helperSignal)
+        .then(result=>{answeredAt=queryReplyMs(result.sentAtMs,requestedAt);return result;});
     }
     catch(error){return Promise.reject(error);}
   })();asked?.catch(()=>{});return asked;};
@@ -153,7 +156,9 @@ export async function searchMemory(query:string,access:MemoryAccess,bridge:Memor
   let scanCut=Boolean(direct?.partial)||Date.now()>=deadlineAt;
   // The words were common and only the newest matches were read: the answer is honest about it (coverage, and a note to tools).
   let boundedScan=Boolean(direct?.bounded);
-  const cutoff=lexicalReady&&helper?setTimeout(()=>helperAbort.abort(),Math.max(0,semanticCutoffMs-(performance.now()-serviceStarted))):undefined;
+  // The cutoff judges the helper, not this process: while the event loop is held by other work an answer already sent stands unread in the
+  // channel, and timers run before it is read. So the loop reads what has arrived (one pass, no timer) before the wait is ended.
+  const cutoff=lexicalReady&&helper?setTimeout(()=>setImmediate(()=>helperAbort.abort()),Math.max(0,semanticDeadline-queryClockMs())):undefined;
   let result:MemorySearchResult;
   let helperAnswered=true;
   // Why the meaning search did not answer, as a code: its own error, or SEMANTIC_CUTOFF when this search stopped waiting
@@ -161,6 +166,8 @@ export async function searchMemory(query:string,access:MemoryAccess,bridge:Memor
   let helperCause:string|undefined;
   let keyword:IndexHit[]=[];
   try{result=cached??await helper!;
+    // The extra read can also find a reply sent after the cutoff while this process was stalled.
+    if(lexicalReady&&!cached&&answeredAt>=semanticDeadline)throw new Error("SEMANTIC_CUTOFF");
     // The scan stopped at its budget with records left: the owner is told (memory status semantic.capacityHitAt).
     if(result.resumeAfter!==undefined)noteSemanticCapacityHit();}
   catch(error){
@@ -318,17 +325,19 @@ export async function searchMemory(query:string,access:MemoryAccess,bridge:Memor
       const seen=new Set<string>();
       let listDone=false;
       if(direct){
-        let batch=direct.hits,more=direct.more,offset=0;
+        let batch=direct.hits,more=direct.more,wide=RECALL_FIRST_PAGE;
         for(;;){
           for(const hit of batch){seen.add(`${hit.id}:${hit.version}`);yield [hit.id,hit.version];}
-          offset+=batch.length;
           if(!more){listDone=true;break;}
           await yieldTurn();
-          const next=lexicalSource?await lexicalSource(query,[],WORD_PAGE,offset):null;
+          // From the top each time, skipping what was seen: a wider read ranks more records, so one it adds may stand before the last page's end,
+          // where a read from a position on would never look (M02p).
+          wide=wide<WORD_PAGE?WORD_PAGE:wide*2;
+          const next=lexicalSource?await lexicalSource(query,[],wide,0):null;
           if(!next)break;
           if(next.partial)scanCut=true;
           if(next.bounded)boundedScan=true;
-          batch=next.hits;more=next.more;
+          batch=next.hits.filter(hit=>!seen.has(`${hit.id}:${hit.version}`));more=next.more;
         }
       }
       for(const ref of candidates.lexical)if(!seen.has(`${ref[0]}:${ref[1]}`))yield ref;
@@ -541,7 +550,7 @@ export async function searchMemory(query:string,access:MemoryAccess,bridge:Memor
   const isPartial=keywordOnly&&!lexicalReady||partial||scanCut||lists.paged;
   if(caller==="turn")noteTurnRecallHealth({at:Date.now(),smart:!keywordOnly,hits:selected.length,cut:degradedReason==="MEMORY_RECALL_UNAVAILABLE"?"unavailable":degradedReason==="MEMORY_RECALL_PARTIAL"?"partial":null});
   const cause=partial?"MEMORY_RECALL_HYDRATION_LIMIT":scanCut||lists.paged?"MEMORY_RECALL_SCAN_LIMIT":helperCause??result.degradedReason;
-  if(cause)noteRecallDegraded(caller,cause,{hits:selected.length,ms:totalMs,index:lexicalReady?"ready":memoryIndexReaderDiag(),outcome:!selected.length&&!lists.paged?"empty":isPartial?"partial":"full"});
+  if(cause)noteRecallDegraded(caller,cause,{hits:selected.length,ms:totalMs,index:lexicalReady?"ready":memoryIndexReaderDiag(),outcome:!selected.length&&!lists.paged?"empty":isPartial?"partial":result.degradedReason==="semantic-skipped"?"words":"full"});
   const note=caller==="tool"&&isPartial?(selected.length||degradedReason==="MEMORY_RECALL_PARTIAL"?PARTIAL_NOTE:degradedReason==="MEMORY_RECALL_UNAVAILABLE"?UNAVAILABLE_NOTE:undefined):caller==="tool"&&boundedScan?BOUNDED_NOTE:undefined;
   // The recent scan is a FALLBACK only when the word index did not answer; then it is reported when it found a record this reader may read.
   const recentFallback=!lexicalReady&&lists.recentReadable>0;

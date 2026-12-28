@@ -128,18 +128,26 @@ describe("control-murage isolated verification loop", () => {
     const deep = join(tmpdir(), "p".repeat(Math.max(1, 39 - Buffer.byteLength(tmpdir()))));
     mkdirSync(deep);
     vi.stubEnv("TMPDIR", deep);
+    let physicalTemp: string | undefined;
     let fixture: Awaited<ReturnType<typeof launchVerificationServer>> | undefined;
     try {
       fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
         const { writeFileSync } = await import("node:fs"); const { join } = await import("node:path"); const { tmpdir } = await import("node:os");
         writeFileSync(join(tmpdir(), "server-temp"), tmpdir());
+        if (process.platform === "win32") {
+          const { ioMeterSqlDeadline } = await import(${JSON.stringify(new URL("./io-meter.ts", import.meta.url).href)});
+          writeFileSync(join(tmpdir(), "meter-ready"), String(ioMeterSqlDeadline()));
+        }
       ` });
       // read where the tests read the server's temp files: <data>/tmp
       const serverTemp = readFileSync(join(fixture.info.dataDir, "tmp", "server-temp"), "utf8");
-      expect(realpathSync(serverTemp)).toBe(realpathSync(join(fixture.info.dataDir, "tmp")));
+      physicalTemp = realpathSync(serverTemp);
+      expect(physicalTemp).toBe(realpathSync(join(fixture.info.dataDir, "tmp")));
+      if (process.platform === "win32") expect(readFileSync(join(physicalTemp, "meter-ready"), "utf8")).toBe("true");
       // wipe-guard/server.ts refuses a No limits turn when this path has 104 bytes or more
       if (process.platform !== "win32") expect(Buffer.byteLength(join(serverTemp, "murage-exec-XXXXXX", "wg-XXXXXX", "s.sock"))).toBeLessThan(104);
     } finally { await fixture?.close(); vi.unstubAllEnvs(); }
+    expect(existsSync(physicalTemp!)).toBe(false);
   }, 60_000);
 
   it("launches, drives a real fake-engine turn, and removes only its test data", async () => {

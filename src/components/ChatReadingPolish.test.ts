@@ -25,6 +25,6 @@ describe("Enter that picks an input-method candidate", () => {
   // Upstream 49db3dd1a: Japanese/Chinese/Korean typists press Enter to choose
   // a candidate. That Enter must not also save the form.
   it("does not save a new calendar event", () => {
-    expect(read("./RoutineCalendarPage.tsx")).toContain('event.key === "Enter" && valid && !imeComposing({ isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode })');
+    expect(read("./routines/RoutineEditor.tsx")).toContain('event.key === "Enter" && valid && !imeComposing({ isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode })');
   });
 });

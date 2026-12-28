@@ -3,7 +3,7 @@
 import type { GoalState, ProjectActivityRow, ProjectCard, ProjectGoal, ProjectRead } from "./project-client";
 import { stateName, stateNames } from "./project-board";
 import { goalStateLabel, goalStateNames } from "./project-goal-view";
-import { t } from "./i18n";
+import { t } from "./project-words-pack";
 const knownState = (value: unknown): value is ProjectCard["state"] => typeof value === "string" && Object.hasOwn(stateNames, value);
 const knownGoalState = (value: unknown): value is GoalState => typeof value === "string" && Object.hasOwn(goalStateNames, value);
 const otherKinds = ["criteria", "decision_opened", "decision_closed", "budget_warned", "budget_paused", "budget_raised", "member_error", "routine_run", "settings", "work_roots", "restore", "close", "reopen", "deadline"] as const;

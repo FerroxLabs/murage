@@ -939,11 +939,18 @@ describe("TS-SURFACES sender-bound previews, titles and queue copies", () => {
     expect((await api(desktop, "PATCH", "/api/config", { features: { phoneShareAsk: true } })).status).toBe(200);
     const shown = await Promise.all((["owner", "demo"] as const).map(async reader => {
       const res = await fetch(`${browserUrl}/api/phones/self/targets`, { headers: { authorization: `Bearer ${ASK_TOKEN[reader]}` } });
+      if (reader === "demo") {
+        expect(res.status).toBe(403);
+        const refusal = await res.json();
+        expect(refusal).toEqual({ code: "unproven", error: expect.any(String) });
+        expect(JSON.stringify(refusal)).not.toContain(title);
+        return null;
+      }
       expect(res.status).toBe(200);
       const row = (await res.json() as any).recent.find((t: any) => t.threadId === bot.threadId);
       return row?.title;
     }));
-    expect(shown).toEqual(["New task", title]);
+    expect(shown).toEqual(["New task", null]);
   });
   it("TS-CANCEL a cancelled request keeps its original sender", async () => {
     const shown = await Promise.all(readers.map(async r => {
@@ -1063,7 +1070,7 @@ describe("TS-EXPIRED", () => {
 
 describe("TS-DETAIL", () => {
   afterAll(closeDoors);
-  it("TS-DETAIL the paired phone reconstructs its own preview and a generic notice for the unsigned question; a phone paired with the demo code gets the generic notice for both", async () => {
+  it("TS-DETAIL the owner's phone previews only its own question. A demo phone opens a prior notice as generic and gets no owner notice", async () => {
     const { DatabaseSync } = await import("node:sqlite");
     const { randomUUID } = await import("node:crypto");
     const { GENERIC_TEXT } = await import("../shared/mobile-push.ts");
@@ -1071,30 +1078,36 @@ describe("TS-DETAIL", () => {
     const bot = await boot(questions.map(question => [["text", "Choose.\n\n```murage-question\n" + JSON.stringify({
       questions: [{ question, options: [{ label: "Blue" }, { label: "Green" }] }],
     }) + "\n```\n"]]), join(WS, "push-turn"));
-    const device = randomUUID(), binding = randomUUID();
+    const owner = { deviceId: randomUUID(), bindingId: randomUUID() };
+    const demo = { deviceId: randomUUID(), bindingId: randomUUID(), demo: true as const };
+    const phones = [owner, demo];
     const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
     try {
-      // As in phone-thread-mark-api, supply only the existing device binding. The turn creates the card and the push event.
       db.exec("PRAGMA busy_timeout=10000");
-      db.prepare("INSERT INTO push_bindings (binding_id, device_id, publisher_token, created_at, preview_content) VALUES (?,?,?,?,1)").run(binding, device, randomUUID(), Date.now());
-      const shown = [];
-      const devices = { ...browserStore(), authenticatePush: (value: string | undefined) => value === device || value === binding
-        ? { bindingId: binding, deviceId: device, ...(value === device ? { demo: true as const } : {}) } : null };
+      const bind = db.prepare("INSERT INTO push_bindings (binding_id, device_id, publisher_token, created_at, preview_content) VALUES (?,?,?,?,1)");
+      for (const phone of phones) bind.run(phone.bindingId, phone.deviceId, randomUUID(), Date.now());
+      const devices = { ...browserStore(), authenticatePush: (value: string | undefined) => phones.find(phone => phone.bindingId === value) ?? null };
       const { handlePushBearer } = await import("../companion/src/push-door.ts");
+      const read = (phone: typeof owner, ref: string) => handlePushBearer({ method: "GET", path: `/api/mobile/push/${ref}`, authorization: `Bearer ${phone.bindingId}`, body: null }, {
+        devices, companionToken: token(), harness: request => api(request.headers, "GET", request.path),
+      });
+      // These existing bindings first report their pairing when opening the unsigned question's notices.
+      const events = db.prepare("SELECT event_ref FROM push_events WHERE binding_id=? AND thread_id=? AND kind='question'");
       for (const [i, headers] of [unsigned(), signed()].entries()) {
         const target = i === 0 ? bot : (await api(desktop, "POST", "/api/bots", { name: "Orchard", modelSelection: { instanceId: "help", model: "claude-sonnet-5" } })).body.bot;
         expect((await api(headers, "POST", `/api/bots/${target.id}/messages`, { text: "Ask about the park" })).status).toBe(202);
-        const row = await poll(() => db.prepare("SELECT event_ref FROM push_events WHERE binding_id=? AND thread_id=? AND kind='question'").get(binding, target.threadId) as { event_ref: string } | undefined, 30000);
+        const event = (phone: typeof owner) => events.get(phone.bindingId, target.threadId) as { event_ref: string } | undefined;
+        const row = await poll(() => event(owner), 30000);
         expect(row).toBeTruthy();
-        for (const reader of [binding, device]) {
-          const response = await handlePushBearer({ method: "GET", path: `/api/mobile/push/${row!.event_ref}`, authorization: `Bearer ${reader}`, body: null }, {
-            devices, companionToken: token(), harness: request => api(request.headers, "GET", request.path),
-          });
-          expect(response.status).toBe(200);
-          shown.push((response.body as { body: string }).body);
-        }
+        expect(await read(owner, row!.event_ref)).toMatchObject({ status: 200, body: { body: i === 0 ? GENERIC_TEXT.question.body : questions[1] } });
+        const other = event(demo);
+        if (i === 0) {
+          expect(other).toBeTruthy();
+          expect(await read(demo, other!.event_ref)).toMatchObject({ status: 200, body: { body: GENERIC_TEXT.question.body } });
+          expect(await read(owner, other!.event_ref)).toMatchObject({ status: 404, body: { code: "unavailable" } });
+        } else expect(other).toBeUndefined();
+        expect(await read(demo, row!.event_ref)).toMatchObject({ status: 404, body: { code: "unavailable" } });
       }
-      expect(shown).toEqual([GENERIC_TEXT.question.body, GENERIC_TEXT.question.body, questions[1], GENERIC_TEXT.question.body]);
     } finally { db.close(); }
   }, 120000);
 });
@@ -1240,7 +1253,7 @@ describe("TS-ROOM-COPY", () => {
 
 describe("TS-INBOX", () => {
   afterAll(closeDoors);
-  it("TS-INBOX keeps the first prompt with its sender", async () => {
+  it("TS-INBOX the owner's devices list every chat with its title, a reader without the owner's proof gets no list", async () => {
     const title = "BlueHarbour";
     const question = "Which notebook is open?";
     const fence = { questions: [{ question, options: [{ label: "Blue" }, { label: "Green" }] }] };
@@ -1251,7 +1264,7 @@ describe("TS-INBOX", () => {
     expect((await api(signed(), "POST", `/api/bots/${paired.id}/messages`, { text: pairedTitle })).status).toBe(202);
     const shown = async (headers: Record<string, string>) => {
       const result = await api(headers, "GET", "/api/inbox");
-      const items = JSON.stringify(result.body.items);
+      const items = JSON.stringify(result.body.items ?? []);
       const body = JSON.stringify(result.body);
       return [result.status, items.includes(title), items.includes(pairedTitle),
         body.includes(title), body.includes(pairedTitle), body.includes(question)];
@@ -1259,8 +1272,8 @@ describe("TS-INBOX", () => {
     expect(await poll(async () => (await shown(desktop)).slice(1, 3).every(Boolean), 40000)).toBe(true);
     expect([await shown(desktop), await shown(unsigned()), await shown(signed())]).toEqual([
       [200, true, true, true, true, false],
-      [200, true, false, true, false, false],
-      [200, false, true, false, true, false],
+      [404, false, false, false, false, false],
+      [200, true, true, true, true, false],
     ]);
   }, 90000);
 });

@@ -285,8 +285,8 @@ export function windowRuntimeEvent(event: RuntimeEvent): RuntimeEvent {
     if (event.usage) out.usage = usageOut(event.usage);
     return out as unknown as RuntimeEvent;
   }
-  if (event.type === "item.started") return { ...withoutCallKey(event), input: undefined };
-  if (event.type === "item.completed" && event.itemType === "tool") return { ...event, result: undefined };
+  if (event.type === "item.started") return { ...withoutCallKey(event), input: undefined, ...("stepKind" in event ? { stepKind: undefined } : {}) };
+  if (event.type === "item.completed" && event.itemType === "tool") return { ...event, result: undefined, ...("stepKind" in event ? { stepKind: undefined } : {}), ...("refused" in event ? { refused: undefined } : {}) };
   if (event.type === "request.opened") return requestOpenedOut(event);
   return event;
 }

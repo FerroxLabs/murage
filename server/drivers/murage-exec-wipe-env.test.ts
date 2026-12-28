@@ -3,6 +3,7 @@
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { guardRoot } from '../testing/guard-root.ts';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { RuntimeEvent, RuntimeEventListener, SendTurnInput } from '../contracts.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
@@ -33,7 +34,7 @@ it.each(['Claude', 'Codex', 'ACP', 'Antigravity', 'Muse'])('%s turn env contract
   expect(f.start).toHaveBeenCalledOnce();
   // MAIN RULING 1114-WIPE-FIXTURE-DIRECTION item 5: the callback reads the actual engine env.
   expect(f.options().context().env).toEqual(env);
-  expect(f.options().roots).toContain('/fixture/project');
+  expect(f.options().roots).toContain(guardRoot('/fixture/project'));
   // MAIN RULING SEAN 1114-WIPE-HYBRID: Git Bash uses absolute Windows paths with forward slashes.
   expect(f.options().client[0]).toBe(process.platform === 'win32' ? process.execPath.replaceAll('\\', '/') : process.execPath);
   expect(f.options().signal.aborted).toBe(false);
@@ -189,8 +190,8 @@ it('a root the real probe worker cannot read (a link loop) keeps its lexical for
   const { systemPathPort } = await import('../wipe/roots.ts');
   expect(() => systemPathPort.realpath(loop)).toThrow('wipe-path-probe-failed');
   const roots = wipeGuardRootPaths({ project: '/fixture/project' }, [loop]);
-  expect(roots).toContain(loop);
-  expect(roots).toContain('/');
+  expect(roots).toContain(guardRoot(loop));
+  expect(roots).toContain(guardRoot('/'));
 });
 
 it('Windows: a not-ready drive (UNKNOWN) stays a protected lexical root beside the readable drives', () => {
@@ -209,7 +210,7 @@ it('an owner No limits turn starts its guard with an unreadable root instead of 
   const f = fixture();
   const env = await wipeGuardTurnEnvironment({ ...f.input, turn: { ...turn(), addDirs: [loop] } });
   expect(env.MURAGE_WIPE_GUARD).toBe('/fixture/turn-guard');
-  expect(f.options().roots).toContain(loop);
+  expect(f.options().roots).toContain(guardRoot(loop));
   f.stop.abort();
 });
 

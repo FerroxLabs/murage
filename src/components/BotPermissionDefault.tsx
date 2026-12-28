@@ -9,33 +9,26 @@ import { LevelConfirmCard } from "./approval/LevelConfirmCard";
 import { LevelStatusLine } from "./approval/LevelStatusLine";
 import type { LevelChange } from "./approval/use-level-change";
 import { fromWire, type ChangedThread, type LevelPreview } from "@/lib/level-change";
+import { levelName } from "@/lib/fold-words";
 import { ApproveAllReminderReset } from "./ApproveAll";
 
-export const FULL_ACCESS_CHANNEL_OPTION = "Also skip approvals for my messages from Telegram, Slack and Discord. Reading keys still asks.";
+export const FULL_ACCESS_CHANNEL_OPTION = "Also skip approvals for my messages from Telegram, Slack and Discord";
 export const NO_LIMITS_TERMS_NOTE = "No limits terms changed. Review the current terms.";
 export const FULL_ACCESS_SETUP_OPTION = "Also approve setup requests: installing skills, proposing routines and trusting folders";
 
 type FullAccessOption = "fullAccessChannelMessages" | "fullAccessSetupRequests";
 
-/** F33 (Sean 2026-11-27): two choices in view, Automatic (Full access, the default) and Ask first. Auto and No limits stay
- * reachable under Advanced. The stored levels are the same four; only the names and the fold are new. */
-const MODES: ReadonlyArray<{ mode: PermissionMode; label: string }> = [
-  { mode: "full", label: "Automatic" },
-  { mode: "ask", label: "Ask first" },
-];
-const ADVANCED_MODES: ReadonlyArray<{ mode: PermissionMode; label: string }> = [
-  { mode: "auto", label: "Auto" },
-  { mode: "unlimited", label: "No limits" },
-];
-export const ADVANCED_LEVELS_LABEL = "Advanced";
+/** The four levels, all in view (SETTINGSLEVELS-1028). Names are levelName's. */
+const MODES: readonly PermissionMode[] = ["ask", "auto", "full", "unlimited"];
 
-function modeDetail(mode: PermissionMode, onThisComputer: boolean): string {
+function modeDetail(mode: PermissionMode, onThisComputer: boolean, chosen: boolean): string {
   // UX-TRUST-MOMENTS-1012 section 8 rows 16, 17 and 10: what each level
   // still asks about, and routines keep their own level (T10)
   if (mode === "unlimited") {
     return t("ux.l1.level.unlimitedSummary");
   }
   if (mode === "full") {
+    if (!chosen) return t("ux.lcopyb.level.fullShort");
     return onThisComputer
       ? t("ux.lcopyb.level.fullHere")
       : t("ux.lcopyb.level.full");
@@ -45,9 +38,7 @@ function modeDetail(mode: PermissionMode, onThisComputer: boolean): string {
       ? `Keeps going on this computer. ${t("ux.l1.level.autoDetail")}`
       : `Keeps going on its own. ${t("ux.l1.level.autoDetail")}`;
   }
-  return onThisComputer
-    ? "Approve each action on this computer yourself."
-    : "Approve each action yourself.";
+  return t("ux.lcopyb.level.askDetail");
 }
 
 /** Bot Settings' approval default: the level new conversations start at, and
@@ -86,25 +77,29 @@ export function BotPermissionDefault({
   const full = current === "full" || current === "unlimited";
   const remote = desktop === false;
   const card = change?.card;
-  const modeButton = (mode: PermissionMode, label: string) => {
+  const levelRow = (mode: PermissionMode) => {
     // Not offered where the server would refuse it (server/full-access.ts).
     const unavailable = remote && isDesktopOnlyMode(mode);
+    const chosen = current === mode;
     return (
       <button
-        key={mode}
         type="button"
         role="radio"
-        aria-checked={current === mode}
+        aria-checked={chosen}
+        aria-label={levelName(mode)}
+        aria-describedby={`level-${botId ?? "bot"}-${mode}`}
         data-level-option={mode}
         disabled={unavailable || change?.busy}
         title={unavailable ? FULL_ACCESS_DESKTOP_ONLY : undefined}
         onClick={() => current !== mode && onChoose(mode)}
         className={cn(
-          "min-h-11 flex-1 rounded-md px-2.5 py-1.5 text-[13px] font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed",
-          current === mode ? "bg-raised text-ink" : "text-ink-secondary hover:text-ink disabled:hover:text-ink-secondary",
+          "relative block min-h-11 w-full py-2.5 pl-10 pr-3 text-left text-[13px] font-medium text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed",
+          chosen ? "bg-raised" : "hover:bg-raised disabled:hover:bg-transparent",
         )}
       >
-        {label}
+        {levelName(mode)}
+        <span id={`level-${botId ?? "bot"}-${mode}`} className="mt-0.5 block text-[12.5px] font-normal text-ink-secondary">{modeDetail(mode, onThisComputer, chosen)}</span>
+        <span aria-hidden className={cn("absolute left-3 top-1/2 -mt-2 size-4 rounded-full border", chosen ? "border-[5px] border-ink" : "border-ink-secondary")} />
       </button>
     );
   };
@@ -112,73 +107,83 @@ export function BotPermissionDefault({
     { key: "fullAccessChannelMessages", label: current === "unlimited" ? t("ux.l1.level.channelNoLimits") : FULL_ACCESS_CHANNEL_OPTION, hint: t("ux.lcopyb.level.channelHint") },
     { key: "fullAccessSetupRequests", label: current === "unlimited" ? t("ux.l1.level.setupNoLimits") : FULL_ACCESS_SETUP_OPTION, hint: current === "unlimited" ? t("ux.l1.level.setupIncluded") : "Connecting an app still asks, because you sign in to it yourself." },
   ];
+  const extras = (
+    <div className="border-t border-hairline/20 bg-inset py-1 pl-10 pr-3">
+      {!full && <div className="py-1 text-[12px] text-ink-secondary">{t("ux.lcopyb.level.extrasOnly")}</div>}
+      {options.map(({ key, label, hint }) => (
+        <div key={key} className="flex items-center justify-between gap-4 py-1.5">
+          <div className="min-w-0">
+            <div className={cn("text-[13px]", full ? "text-ink" : "text-ink-secondary")}>{label}</div>
+            <div className="mt-0.5 text-[11.5px] text-ink-secondary">{hint}</div>
+          </div>
+          <Switch
+            checked={key === "fullAccessChannelMessages" ? bot[key] !== false : current === "unlimited" || bot[key] === true}
+            disabled={!full || remote || current === "unlimited" && key === "fullAccessSetupRequests"}
+            aria-label={label}
+            onClick={() => onOption(key, key === "fullAccessChannelMessages" ? bot[key] === false : bot[key] !== true)}
+          />
+        </div>
+      ))}
+    </div>
+  );
   return (
     <div className="rounded-xl bg-card p-4">
-      <div className="text-[15px] font-medium text-ink">Approvals</div>
+      <div className="text-[15px] font-medium text-ink">{t("ux.lcopyb.level.newChats")}</div>
       <div className="mt-0.5 text-[13px] text-ink-secondary">
         New conversations start at this level. You can change it for one conversation from the message box.
       </div>
       <ApproveAllReminderReset />
-      <div className="mt-3" role="radiogroup" aria-label="Default approval level">
-        <div className="flex gap-1 rounded-lg bg-inset p-0.5">
-          {MODES.map(({ mode, label }) => modeButton(mode, label))}
-        </div>
-        {/* Open by itself when the bot is already on one of them, so the pressed level is never hidden. */}
-        <details className="mt-2" data-level-advanced open={current === "auto" || current === "unlimited" || undefined}>
-          <summary className="flex min-h-11 cursor-pointer items-center text-[13px] text-ink-secondary hover:text-ink">{ADVANCED_LEVELS_LABEL}</summary>
-          <div className="flex gap-1 rounded-lg bg-inset p-0.5">
-            {ADVANCED_MODES.map(({ mode, label }) => modeButton(mode, label))}
-          </div>
-        </details>
-      </div>
-      <div className="mt-2 text-[12.5px] text-ink-secondary">{modeDetail(current, onThisComputer)}</div>
-      {change?.line && <LevelStatusLine line={change.line} undoing={change.undoing} onUndo={() => void change.undo()} onReview={change.review} />}
-      {card && change
-        ? <div className="mt-3 rounded-lg bg-inset px-3 py-2">
-            <LevelConfirmCard
-              bot={botName ?? ""}
-              target={card.target}
-              keep={fromWire(card.preview.botLevel)}
-              effect={{ kind: "default", conversations: card.preview.eligible.length, routines: card.preview.routines }}
-              onThisComputer={change.drivesComputer}
-              notice={card.notice}
-              error={card.error}
-              busy={change.busy}
-              onKeep={change.keep}
-              onUse={() => void change.use(true)}
-              onOnlyNew={() => void change.use(false)}
-            />
-          </div>
-        : <LevelExamples current={current} only={remote ? current : undefined} className="mt-3 rounded-lg bg-inset px-3 py-2" />}
-      {desktop === true && botId && <OpenConversationPermissions key={botId} botId={botId} mode={current} reviewAsk={change?.reviewAsk ?? 0}
-        acknowledged={current === "unlimited" ? bot.noLimitsAcknowledgedAt !== undefined : current !== "full" || bot.fullAccessAcknowledgedAt !== undefined || bot.noLimitsAcknowledgedAt !== undefined}
-        onConfirmLevel={() => onChoose(current)} />}
-      {remote && <div className="mt-1 text-[12.5px] text-ink-secondary">{FULL_ACCESS_DESKTOP_ONLY}</div>}
-      {desktop === true && termsPending && current === "unlimited" && (
-        <div className="mt-2 flex items-center justify-between gap-3 text-[12.5px] text-ink-secondary">
-          <span>{t("ux.l1.level.termsNote")}</span>
-          <button type="button" onClick={onReviewTerms} className="shrink-0 rounded-md px-2 py-1 font-medium text-ink hover:bg-raised">Review</button>
-        </div>
-      )}
-      <div className="mt-3 flex flex-col gap-2">
-        {!full && <div className="text-[12px] text-ink-secondary">Only used when the default is Automatic or No limits.</div>}
-        {options.map(({ key, label, hint }) => (
-          <div key={key} className="flex items-center justify-between gap-4 rounded-lg bg-inset px-3 py-2.5">
-            <div className="min-w-0">
-              <div className={cn("text-[13px]", full ? "text-ink" : "text-ink-secondary")}>{label}</div>
-              <div className="mt-0.5 text-[11.5px] text-ink-secondary">{hint}</div>
-            </div>
-            <Switch
-              checked={key === "fullAccessChannelMessages" ? bot[key] !== false : current === "unlimited" || bot[key] === true}
-              disabled={!full || remote || current === "unlimited" && key === "fullAccessSetupRequests"}
-              aria-label={label}
-              onClick={() => onOption(key, key === "fullAccessChannelMessages" ? bot[key] === false : bot[key] !== true)}
-            />
+      <div className="mt-3 divide-y divide-hairline/20 overflow-hidden rounded-lg border border-hairline/20" role="radiogroup" aria-label={t("ux.lcopyb.level.newChats")}>
+        {MODES.map((mode) => (
+          <div key={mode}>
+            {levelRow(mode)}
+            {mode === "full" && extras}
+            {mode === "unlimited" && desktop === true && termsPending && current === "unlimited" && (
+              <div className="flex items-center justify-between gap-3 bg-inset py-1.5 pl-10 pr-3 text-[12.5px] text-ink-secondary">
+                <span>{t("ux.l1.level.termsNote")}</span>
+                <button type="button" onClick={onReviewTerms} className="shrink-0 rounded-md px-2 py-1 font-medium text-ink hover:bg-raised">Review</button>
+              </div>
+            )}
           </div>
         ))}
       </div>
+      {change?.line && <LevelStatusLine line={change.line} undoing={change.undoing} onUndo={() => void change.undo()} onReview={change.review} />}
+      {card && change && <div className="mt-3 rounded-lg bg-inset px-3 py-2">
+        <LevelConfirmCard
+          bot={botName ?? ""}
+          target={card.target}
+          keep={fromWire(card.preview.botLevel)}
+          effect={{ kind: "default", conversations: card.preview.eligible.length, routines: card.preview.routines }}
+          onThisComputer={change.drivesComputer}
+          notice={card.notice}
+          error={card.error}
+          busy={change.busy}
+          onKeep={change.keep}
+          onUse={() => void change.use(true)}
+          onOnlyNew={() => void change.use(false)}
+        />
+      </div>}
+      {desktop === true && botId && <OpenConversationPermissions key={botId} botId={botId} mode={current} reviewAsk={change?.reviewAsk ?? 0}
+        acknowledged={current === "unlimited" ? bot.noLimitsAcknowledgedAt !== undefined : current !== "full" || bot.fullAccessAcknowledgedAt !== undefined || bot.noLimitsAcknowledgedAt !== undefined}
+        onConfirmLevel={() => onChoose(current)} />}
+      {!(card && change) && <LevelExamples current={current} only={remote ? current : undefined} className="mt-3 rounded-lg bg-inset px-3 py-2" />}
+      {remote && <div className="mt-1 text-[12.5px] text-ink-secondary">{FULL_ACCESS_DESKTOP_ONLY}</div>}
     </div>
   );
+}
+
+/** The line beside "Apply to my open chats": how many open chats would change,
+ * and the level they are on now (the preview's own rows). Toward No limits the
+ * line names no level: a chat that never chose one already runs at the bot's
+ * No limits (server/store.ts projectBotForTask) while its row keeps the older
+ * stored level. */
+export function openChatsTitle(eligible: ReadonlyArray<Pick<ChangedThread, "from">>, target?: LevelPreview["targetLevel"]): string {
+  const levels = new Set(eligible.map((chat) => chat.from));
+  const count = eligible.length;
+  if (target === "no-limits") return t("ux.lcopyb.level.openSet", { count });
+  if (levels.size !== 1) return t(count === 1 ? "ux.lcopyb.level.openLowerOne" : "ux.lcopyb.level.openLowerMany", { count });
+  const level = levelName(fromWire([...levels][0] as LevelPreview["botLevel"]));
+  return t(count === 1 ? "ux.lcopyb.level.openOne" : "ux.lcopyb.level.openMany", { count, level });
 }
 
 type BulkPreview = Pick<LevelPreview, "rosterId" | "targetLevel" | "botRev" | "eligible" | "skipped">;
@@ -233,9 +238,15 @@ export function OpenConversationPermissions({ botId, mode, acknowledged, reviewA
       finally { setBusy(false); }
     });
   };
-  const label = preview && ({ ask: "Ask first", auto: "Auto", full: "Automatic", "no-limits": "No limits" }[preview.targetLevel]);
+  const label = preview && levelName(fromWire(preview.targetLevel));
   return <div className="mt-3 text-[13px]">
-    {!!preview?.eligible.length && !confirm && <button type="button" disabled={busy} onClick={() => void review()}>Apply to my open conversations</button>}
+    {!!preview?.eligible.length && !confirm && <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-inset px-3 py-2.5">
+      <div className="min-w-0 flex-1">
+        <div className="text-ink">{openChatsTitle(preview.eligible, preview.targetLevel)}</div>
+        <div className="mt-0.5 text-[11.5px] text-ink-secondary">{t("ux.lcopyb.level.higherKeep")}</div>
+      </div>
+      <button type="button" disabled={busy} onClick={() => void review()} className="min-h-11 shrink-0 rounded-lg border border-hairline/40 px-3 font-medium text-ink hover:bg-raised">{t("ux.lcopyb.level.apply")}</button>
+    </div>}
     {confirm && preview && <div role="dialog" data-box-exempt="inline confirm inside a section" aria-label="Apply approval level">
       <p>Raise {preview.eligible.length} conversations to {label}. Conversations already at a higher level keep it.</p>
       <p>{preview.skipped.length} conversations keep their current level. Busy conversations can be reviewed again later.</p>

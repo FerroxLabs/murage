@@ -144,6 +144,88 @@ describe("StreamMic", () => {
     expect(mic.pending()).toBe(false);
   });
 
+  it("says when a line's speech began, partial and final, and does not give a newer utterance's start to an older turn", async () => {
+    const { source, uplink, lines } = await setup();
+    source.push(0, 40);
+    const began = performance.now();
+    source.push(0.2, 10);
+    uplink().emit({ type: "transcript.partial", turn: 0, text: "yes", audio_start_ms: 2_560, audio_end_ms: 2_900 });
+    expect(lines.at(-1)).toMatchObject({ text: "yes", partial: true, beganAt: began });
+    // "ja" ended 2 s before this utterance: the provider is late with it
+    uplink().emit({ type: "turn.end", turn: 0, text: "ja", reason: "endpoint", confidence: 1, audio_start_ms: 0, audio_end_ms: 500, received_audio_ms: 3_200 });
+    expect(finals(lines)[0]).toMatchObject({ text: "ja" });
+    expect(finals(lines)[0]).not.toHaveProperty("beganAt");
+  });
+
+  it("words too short to open an utterance keep their own start when a cough follows them", async () => {
+    const { source, uplink, lines } = await setup();
+    source.push(0, 40);
+    const began = performance.now();
+    source.push(0.2, 2); // "ja": two frames, no utterance of its own
+    source.push(0, 9);
+    source.push(0.2, 8); // the cough opens one 0.7 s later
+    uplink().emit({ type: "transcript.partial", turn: 0, text: "ja", audio_start_ms: 2_560, audio_end_ms: 2_700 });
+    expect(lines.at(-1)).toMatchObject({ text: "ja", partial: true, beganAt: began });
+    uplink().emit({ type: "turn.end", turn: 0, text: "ja", reason: "endpoint", confidence: 1, audio_start_ms: 2_560, audio_end_ms: 2_700, received_audio_ms: 3_700 });
+    expect(finals(lines)[0]).toMatchObject({ text: "ja", beganAt: began });
+  });
+
+  it("a final whose words ended before any sound heard here has no known start, however near the next sound is", async () => {
+    const { source, uplink, lines } = await setup();
+    source.push(0, 40);
+    source.push(0.2, 10); // the first sound heard here is at 2 560 ms
+    source.push(0, 3);
+    uplink().emit({ type: "turn.end", turn: 0, text: "yes", reason: "endpoint", confidence: 1, audio_start_ms: 2_300, audio_end_ms: 2_500, received_audio_ms: 3_400 });
+    expect(finals(lines)[0]).toMatchObject({ text: "yes" });
+    expect(finals(lines)[0]).not.toHaveProperty("beganAt");
+  });
+
+  it("a final carries the earliest start the provider or this device gives it", async () => {
+    const { source, uplink, lines } = await setup();
+    source.push(0, 40);
+    const began = performance.now();
+    source.push(0.2, 10);
+    source.push(0, 3);
+    uplink().emit({ type: "turn.end", turn: 0, text: "yes", reason: "endpoint", confidence: 1, audio_start_ms: 2_368, audio_end_ms: 3_000, received_audio_ms: 3_400 });
+    expect(finals(lines)[0]).toMatchObject({ text: "yes", beganAt: began - 192 });
+  });
+
+  it("speech of which the server dropped a part has no known start", async () => {
+    const { source, uplink, lines } = await setup();
+    source.push(0, 40);
+    source.push(0.2, 10);
+    source.push(0, 3);
+    uplink().emit({ type: "warning", code: "audio_dropped", dropped_ms: 192, ranges: [{ at_audio_ms: 2_560, dropped_ms: 192 }] } as never);
+    uplink().emit({ type: "turn.end", turn: 0, text: "do it", reason: "endpoint", confidence: 1, audio_start_ms: 2_560, audio_end_ms: 3_000, received_audio_ms: 3_200 });
+    expect(finals(lines)[0]).toMatchObject({ text: "do it" });
+    expect(finals(lines)[0]).not.toHaveProperty("beganAt");
+  });
+
+  it("speech begun on an earlier stream has no known start on the next one", async () => {
+    const { source, uplink, uplinks, lines } = await setup();
+    source.push(0, 40);
+    uplink().emit({ type: "session.expiring", closes_in_ms: 2_500 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(uplinks).toHaveLength(2);
+    source.push(0.2, 20); // still speaking when the switch is forced
+    uplinks[1].emit({ type: "turn.end", turn: 0, text: "do it", reason: "endpoint", confidence: 1, audio_start_ms: 0, audio_end_ms: 500, received_audio_ms: 700 });
+    expect(finals(lines)[0]).toMatchObject({ text: "do it" });
+    expect(finals(lines)[0]).not.toHaveProperty("beganAt");
+  });
+
+  it("a sentence handed to batch keeps its start", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ text: "yes" }))));
+    const { source, uplink, lines } = await setup();
+    source.push(0, 40);
+    const began = performance.now();
+    source.push(0.2, 10);
+    uplink().drop(1011);
+    source.push(0, 20);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(finals(lines)[0]).toMatchObject({ text: "yes", beganAt: began - 64 }); // with its clip, one frame before the speech
+    vi.unstubAllGlobals();
+  });
+
   it("keeps pending() true for the long endpoint (2.8 s) after a line ending in a comma or an ellipsis", async () => {
     const { source, uplink, mic } = await setup();
     source.push(0.2, 10);

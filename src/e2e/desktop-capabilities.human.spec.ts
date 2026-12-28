@@ -456,10 +456,10 @@ test("remote calendar preserves Run now while hiding schedule administration", a
     const words = "Every weekday at 8, send me a fixture brief";
     await page.getByRole("button", { name: "New routine", exact: true }).click();
     const sheet = page.getByRole("dialog", { name: "New routine", exact: true });
-    await sheet.getByRole("textbox", { name: "Say what to do and when" }).fill(words);
-    await expect(sheet.getByRole("button", { name: "Pick a time", exact: true })).toHaveCount(0);
+    await sheet.getByRole("textbox", { name: "What should happen, and when?" }).fill(words);
+    await expect(sheet.getByRole("button", { name: "Pick a time yourself", exact: true })).toHaveCount(0);
     await expect(page.getByPlaceholder("Add title")).toHaveCount(0);
-    await sheet.getByRole("button", { name: "Ask Fixture bot to set it up", exact: true }).click();
+    await sheet.getByRole("button", { name: "Continue in chat", exact: true }).click();
     await expect(sheet).toHaveCount(0);
     await expect(page.getByPlaceholder("Add title")).toHaveCount(0);
     const key = `murage-dr2:${profile.subject}:bot:bot-a:thread-a`;
@@ -468,7 +468,7 @@ test("remote calendar preserves Run now while hiding schedule administration", a
   }
   // A phone lists routines by day instead of the grid, so it opens one from its row.
   await (phone ? page.locator("[data-phone-routine-row]").first() : page.locator("[data-event-card]").first()).click();
-  const details = page.getByRole("dialog", { name: "Fixture routine", exact: true });
+  const details = page.getByRole("complementary", { name: "Fixture routine", exact: true });
   await expect(details.getByRole("button", { name: "Run now", exact: true })).toBeVisible();
   await expect(details.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
   await expect(details.getByRole("button", { name: "Pause", exact: true })).toHaveCount(0);
@@ -525,7 +525,7 @@ test("confirmed desktop retains persistent approvals, MCP and routine editing", 
   // header's New routine shows beside it from sm up (UX L5B).
   await expect(page.getByRole("button", { name: /^(?:Create(?: event)?|New routine)$/ }).first()).toBeVisible();
   await page.locator("[data-event-card]").first().click();
-  const details = page.getByRole("dialog", { name: "Fixture routine", exact: true });
+  const details = page.getByRole("complementary", { name: "Fixture routine", exact: true });
   await expect(details.getByRole("button", { name: "Edit", exact: true })).toBeVisible();
   await expect(details.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
   await expect(details.getByRole("button", { name: "Delete", exact: true })).toBeVisible();
@@ -546,7 +546,7 @@ test("desktop profile rejects malformed success payloads", async ({ page }) => {
 test("desktop routine pause reports API failure and retains the event", async ({ page }) => {
   await mount(page, "calendar", true);
   await page.locator("[data-event-card]").first().click();
-  const details = page.getByRole("dialog", { name: "Fixture routine", exact: true });
+  const details = page.getByRole("complementary", { name: "Fixture routine", exact: true });
   await page.route("**/api/routines/routine-a", (route) => route.fulfill({ status: 503, json: { error: "Fixture pause unavailable" } }));
   await details.getByRole("button", { name: "Pause", exact: true }).click();
   await expect(details.getByRole("alert")).toHaveText("Fixture pause unavailable");

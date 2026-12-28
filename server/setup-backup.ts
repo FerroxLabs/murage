@@ -72,6 +72,7 @@ export const setupBackupRequestSchema = z.union([z.object({}).strict(), z.object
 
 type HostFacts = {
   /** The desktop recorded the person's choice to keep backups off. */
+  enabled?: boolean;
   off: boolean;
   /** The receipt was taken of the schedule's current folder and key, and backups are on. */
   receiptCurrent: boolean;
@@ -88,6 +89,7 @@ function hostFacts(controlDirectory: string | undefined): HostFacts {
   try { status = coordinator.status(); } catch { return { off: record !== "unreadable" && record?.state === "off", receiptCurrent: false, fresh: false }; }
   const r = status.lastVerified, schedule = status.schedule;
   return {
+    enabled: status.enabled,
     off: record !== "unreadable" && record?.state === "off",
     receiptCurrent: Boolean(status.enabled && r && schedule.installationRef && schedule.destinationRef && schedule.recoveryRef
       && r.installationRef === schedule.installationRef && r.destinationRef === schedule.destinationRef),
@@ -153,7 +155,7 @@ export function initializeSetupBackup(setupFresh: boolean, sources: SetupBackupS
   if (readSetupBackupRecord(sources.dataDir).kind === "missing") write(sources.dataDir, { owed: true, ending: null }, now);
 }
 
-/** Where the step stands, derived now. "off" stands wherever it was
+/** Where the step stands, derived now. While disabled, "off" stands wherever it was
  * recorded; "verified" only while a receipt of the current folder and key
  * exists; "pending" while this folder owes the step (or its record cannot be
  * read); null where it was never owed. An ending is kept in this harness's
@@ -168,7 +170,7 @@ export function deriveSetupBackup(sources: SetupBackupSources = defaultSetupBack
   // A checked backup of the folder and key in use now outranks an earlier
   // "off": backups turned on later and proven are protected.
   const reading: SetupBackupReading | null = facts?.receiptCurrent ? "verified"
-    : kept?.ending === "off" || facts?.off ? "off"
+    : !facts?.enabled && (kept?.ending === "off" || facts?.off) ? "off"
     : owed ? "pending" : null;
   if ((reading === "off" || reading === "verified") && kept?.ending !== reading && owed) {
     try { write(sources.dataDir, { owed: true, ending: reading }, sources.now?.() ?? Date.now()); } catch { /* derived again at the next read */ }
@@ -186,7 +188,7 @@ export function peekSetupBackup(sources: SetupBackupSources = defaultSetupBackup
   const facts = hostFacts(sources.controlDirectory);
   const kept = own.kind === "record" ? own.record : null;
   const owed = own.kind === "unreadable" || Boolean(kept?.owed) || (own.kind === "missing" && checklistOwed(sources));
-  return facts?.receiptCurrent ? "verified" : kept?.ending === "off" || facts?.off ? "off" : owed ? "pending" : null;
+  return facts?.receiptCurrent ? "verified" : !facts?.enabled && (kept?.ending === "off" || facts?.off) ? "off" : owed ? "pending" : null;
 }
 
 /** POST /api/setup/backup: asks for the derivation to run now. */

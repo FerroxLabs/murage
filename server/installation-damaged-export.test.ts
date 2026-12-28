@@ -127,6 +127,7 @@ it("preserves a used bot folder: hard links, colon names and node_modules do not
   const f = fixture();
   const desk = join(f.data, "workspaces", "bot");
   mkdirSync(join(desk, "site", "node_modules", "dep"), { recursive: true });
+  writeFileSync(join(desk, "site", "package.json"), JSON.stringify({ dependencies: { dep: "1" } }));
   writeFileSync(join(desk, "site", "node_modules", "dep", "index.js"), "x");
   writeFileSync(join(desk, "a.js"), "shared\n");
   const { linkSync } = await import("node:fs");
@@ -170,4 +171,12 @@ it("T-COPY-DAMAGED: damaged export sanitizes retired postings in its private dat
   const copy = new DatabaseSync(file,{readOnly:true});
   try { expect(copy.prepare("SELECT * FROM search_intents").all()).toEqual([]); expect(copy.prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'messages_fts_retired%'").all()).toEqual([]); } finally { copy.close(); }
   expect(readFileSync(file).includes(Buffer.from("qzx"))).toBe(false);
+});
+
+it("preserves unmarked tool folders in a damaged installation", async () => {
+  const f = fixture();
+  const file = "workspaces/bot/venv/notes.md";
+  f.put(file, "keep");
+  const saved = await writeInstallationDamagedExport(f.data, f.target);
+  expect(saved.manifest.files.map(item => item.path)).toContain(file);
 });

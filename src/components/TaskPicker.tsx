@@ -22,7 +22,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as Reac
 import { BellOff, Check, ChevronDown, ChevronRight, Clock, CornerDownRight, Download, Link2Off, Loader2, Maximize2, PanelRight, Pencil, Pin, Plus, Search, Trash2, X } from "lucide-react";
 import { api, useStore, type Bot, type Group, type Task } from "@/state/store";
 import { deletionConsequenceLines } from "@/lib/deletion-notes";
-import { useDeletionCounts } from "./ConfirmDelete";
+import { useDeletionCounts } from "@/lib/use-deletion-preview";
 import type { RoutineRun } from "@/lib/routines";
 import { cn } from "@/lib/cn";
 import { COMPACT_BUBBLE_LAST } from "@/lib/compact-chip";
@@ -51,11 +51,13 @@ import { formatSnoozedUntil, threadIsQuiet } from "@/lib/thread-snooze";
 import { changeThreadSnooze, useThreadAttention } from "@/lib/thread-attention";
 import { useRelativeNow } from "@/lib/relative-now";
 import { useDesktopSurface } from "@/lib/use-surface";
-import { QuestionBadge, SnoozeChoices } from "./ConversationSnooze";
+import { QuestionBadge } from "./ConversationSnooze";
+import { SnoozeChoices } from "./SnoozeChoices";
 import { startConversationPrefetch } from "@/lib/conversation-cache-host";
 import { MESSAGE_PAGE_SIZE } from "@/lib/scrollback";
 import { modShortcut } from "@/lib/mod-shortcut";
 import { chatSnippet, chatTitle } from "@/lib/all-chats";
+import { enterSaves, escapeCancels, imeComposing } from "@/lib/composer-enter";
 
 /** Click-to-switch used to close this menu immediately, which unmounted the
  * row before a double-click (or right-click) could start a rename. Linger
@@ -437,11 +439,16 @@ export function ConversationTaskPicker({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dockable, dockState.docked, dockState.slot]);
 
-  const openMenu = () => {
-    if (dockable && dockState.mode === "wide" && dockState.slot && paneFits()) { dock(); return; }
+  /** The list hangs from the chip's right edge, moved as far as it takes to stay in the window. */
+  const placeMenu = () => {
     const right = ref.current?.getBoundingClientRect().right ?? CHAT_LIST_WIDTH;
     const width = Math.min(CHAT_LIST_WIDTH, window.innerWidth - 16);
     setMenuOffset(Math.max(8, Math.min(right - width, window.innerWidth - width - 8)) - (right - width));
+  };
+
+  const openMenu = () => {
+    if (dockable && dockState.mode === "wide" && dockState.slot && paneFits()) { dock(); return; }
+    placeMenu();
     const fold = openFoldFor(threadId);
     if (fold) setExpanded((before) => (before.has(fold) ? before : new Set([...before, fold])));
     setOpen(true);
@@ -452,6 +459,7 @@ export function ConversationTaskPicker({
   useEffect(() => {
     if (!open) return;
     const measure = () => {
+      placeMenu();
       const view = window.visualViewport;
       const bottom = view ? view.offsetTop + view.height : window.innerHeight;
       // the chrome is everything in the pop-up but the list (plus its 1 px borders), measured live
@@ -468,12 +476,16 @@ export function ConversationTaskPicker({
       frame = requestAnimationFrame(() => { frame = 0; measure(); });
     };
     measure();
+    // The chip also moves without the window: a bot list or a panel that opens, a bar that folds.
+    const moved = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;
+    for (const box of [ref.current, chatPane()]) if (box) moved?.observe(box);
     const view = window.visualViewport;
     window.addEventListener("resize", schedule);
     view?.addEventListener("resize", schedule);
     view?.addEventListener("scroll", schedule);
     return () => {
       if (frame) cancelAnimationFrame(frame);
+      moved?.disconnect();
       window.removeEventListener("resize", schedule);
       view?.removeEventListener("resize", schedule);
       view?.removeEventListener("scroll", schedule);
@@ -488,7 +500,7 @@ export function ConversationTaskPicker({
     if (!shortcuts) return;
     const onKey = (event: KeyboardEvent) => {
       const action = chatListShortcut(event);
-      if (!action || event.defaultPrevented || event.isComposing || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
+      if (!action || event.defaultPrevented || event.isComposing || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"], [data-settings-covered]')) return;
       const current = shortcutState.current;
       event.preventDefault();
       if (action === "toggle") {
@@ -548,7 +560,7 @@ export function ConversationTaskPicker({
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || imeComposing(e)) return;
       if (renaming) return;
       if (dismissTimer.current) {
         clearTimeout(dismissTimer.current);
@@ -591,7 +603,9 @@ export function ConversationTaskPicker({
   // the picker button stays as-is — a token count next to a truncated title
   // and count would crowd it; the open task's tally rides the hover title
   const currentTokens = formatTaskTokenLabel(current?.usage ? { ...current.usage, costUsd: null } : undefined, locale);
-  const switchTitle = currentTokens ? `Switch chat · ${currentTokens.detail}` : `Switch chat${shortcuts ? ` (${modShortcut("J")})` : ""}`;
+  const chatTotal = total ?? tasks.length;
+  const chatCount = t(chatTotal === 1 ? "chatHeader.chatCountOne" : "chatHeader.chatCount", { n: chatTotal });
+  const switchTitle = currentTokens ? `${chatCount} · ${currentTokens.detail}` : `${chatCount}${shortcuts ? ` (${modShortcut("J")})` : ""}`;
   const looking = query.trim();
   const clock = { timeZone, locale };
   // One shared 30-second clock keeps "5 min ago" honest (lib/relative-now).
@@ -710,12 +724,12 @@ export function ConversationTaskPicker({
             onMouseDown={(e) => e.stopPropagation()}
             onBlur={() => commitRename(task.threadId, true)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              if (enterSaves(e)) {
                 e.preventDefault();
                 e.stopPropagation();
                 commitRename(task.threadId, true);
               }
-              if (e.key === "Escape") {
+              if (escapeCancels(e)) {
                 e.preventDefault();
                 e.stopPropagation();
                 commitRename(task.threadId, false);
@@ -926,14 +940,15 @@ export function ConversationTaskPicker({
           // `w-full`: a button is shrink-to-fit, so on the chat header's
           // labelled second row it must follow its root down to the floor
           // the header sets, truncating the title, rather than run past it.
-          "flex w-full max-w-[220px] items-center gap-1.5 rounded-full border border-hairline/40 px-2.5 py-1 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink",
+          "flex h-8 w-full max-w-[220px] items-center gap-1.5 rounded-[10px] px-3 text-[13px] font-medium text-ink transition-[background-color] duration-[120ms] [box-shadow:inset_0_0_0_1px_var(--lk-line)] hover:bg-(--tile) motion-reduce:transition-none in-data-[chat-header-short]:max-w-[118px] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus",
+          (open || wide) && "bg-(--sel) [box-shadow:inset_0_0_0_1px_var(--sel-line)] hover:bg-(--sel)",
           COMPACT_BUBBLE_LAST,
         )}
       >
         <span className="truncate chip-fold:hidden">{current ? chatTitle(current.title, Boolean(routineOf(current.threadId))) : "Chat"}</span>
-        {/* folded: just the count in the bubble — the title rides the tooltip */}
-        <span className="shrink-0 tabular-nums opacity-60 chip-fold:opacity-100">{total ?? tasks.length}</span>
-        <ChevronDown size={12} className="shrink-0 chip-fold:hidden" />
+        {/* folded (a phone): just the count in the bubble; everywhere else the count is the tooltip's */}
+        <span className="hidden shrink-0 tabular-nums chip-fold:inline">{total ?? tasks.length}</span>
+        <ChevronDown size={14} className="shrink-0 text-ink-secondary chip-fold:hidden" />
       </button>
 
       {(open || wide) && placePanel(
@@ -989,7 +1004,7 @@ export function ConversationTaskPicker({
                 onClick={(e) => e.stopPropagation()}
                 onMouseDown={(e) => e.stopPropagation()}
                 onKeyDown={(e) => {
-                  if (e.key === "Escape") {
+                  if (escapeCancels(e)) {
                     e.preventDefault();
                     e.stopPropagation();
                     if (looking) setQuery("");
@@ -1002,7 +1017,7 @@ export function ConversationTaskPicker({
                     list.current?.querySelector<HTMLElement>("[data-task-nav]")?.focus();
                     return;
                   }
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  if (enterSaves(e)) {
                     e.preventDefault();
                     const first = view.navigable[0];
                     if (!first) return;
@@ -1323,7 +1338,7 @@ export function ConfirmTaskDelete({ name, preview, onCancel, onConfirm, savedFil
   return (
     <div role="group" aria-label={`Delete ${name}?`} className="border-y border-hairline/40 bg-inset/40 px-2 py-2 text-[12.5px] text-ink">
       <p className="font-medium">Delete this conversation?</p>
-      <p className="mt-0.5 text-ink-secondary">Its messages, files and history are removed from this computer.</p>
+      <p className="mt-0.5 text-ink-secondary">Its messages, files and history are removed from this computer. What a bot repeated from it in another chat stays in that chat.</p>
       {deletionConsequenceLines(savedFiles, messages, fetched?.engines).map((line) => <p key={line} className="mt-0.5 text-ink-secondary">{line}</p>)}
       <div className="mt-1.5 flex justify-end gap-1.5">
         <button type="button" onClick={onCancel} className="rounded px-2 py-1 text-ink-secondary hover:bg-raised hover:text-ink">Cancel</button>

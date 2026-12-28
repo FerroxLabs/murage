@@ -6,6 +6,7 @@
 // first paint. The owner reads a block, saves a new version of it, adds a
 // workspace block, and deletes blocks and packs (soft: past renders keep the
 // version they used).
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { useEffect, useRef, useState } from "react";
 import { sw } from "@/lib/settings-words";
 import { api } from "@/state/store";
@@ -32,8 +33,9 @@ export function libraryPackLine(pack: LibraryPack): string {
 
 export default function ImageLibrary() {
   const [snapshot, setSnapshot] = useState<LibrarySnapshot | null>(null);
-  const [open, setOpen] = useState<{ id: string; text: string } | null>(null);
+  const [open, setOpen] = useState<{ id: string; text: string; saved: string } | null>(null);
   const [draft, setDraft] = useState({ name: "", text: "" });
+  useFrameDraft(Boolean(draft.name || draft.text || (open && open.text !== open.saved)));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -51,11 +53,11 @@ export default function ImageLibrary() {
   };
   useEffect(() => { mounted.current = true; void run(async () => {}); return () => { mounted.current = false; }; }, []);
   const view = async (block: LibraryBlock) => {
-    await run(async () => { const read: { block: { text: string } } = await api(`/api/images/prompt-blocks/${block.id}${block.botId ? `?botId=${encodeURIComponent(block.botId)}` : ""}`); if (mounted.current) setOpen({ id: block.id, text: read.block.text }); });
+    await run(async () => { const read: { block: { text: string } } = await api(`/api/images/prompt-blocks/${block.id}${block.botId ? `?botId=${encodeURIComponent(block.botId)}` : ""}`); if (mounted.current) setOpen({ id: block.id, text: read.block.text, saved: read.block.text }); });
   };
   const saveVersion = (block: LibraryBlock, text: string) => run(async () => {
     const saved: { block: { id: string; version: number; text: string } } = await api("/api/images/prompt-blocks", { method: "POST", body: JSON.stringify({ name: block.name, text, ...(block.botId ? { botId: block.botId } : {}) }) });
-    if (mounted.current) setOpen({ id: saved.block.id, text: saved.block.text });
+    if (mounted.current) setOpen({ id: saved.block.id, text: saved.block.text, saved: saved.block.text });
     return sw("imageLibrary.block.saved", { name: block.name, version: saved.block.version });
   });
   const addBlock = () => run(async () => {

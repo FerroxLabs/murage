@@ -31,9 +31,8 @@ const FAKE_FLUX_KEY = ["sk", "flux", "fixture-only-not-a-secret"].join("-");
 
 // ── the words the screens are made of, quoted from FIRST_RUN_COPY ──────
 
-/** The Chief's opening when a key is routing. Only `chiefState === "connected"`
- *  is allowed to say something is running. */
-const CONNECTED_STATUS = "Connected. Smart routing on, and your apps are a click away when a job needs them.";
+/** Saving a key does not switch the verification chat's selected engine. */
+const CHAT_STATUS = "This chat uses Verification fixture · Claude Sonnet 5.5.";
 
 /** The heading that exists ONLY on the connect screen, so "is this job asking
  *  for a connection" can be answered without scoping past the jobs card that is
@@ -144,7 +143,7 @@ async function connectFlux(app: Page): Promise<void> {
 async function reachTheJobs(app: Page, flux: "connected" | "none"): Promise<void> {
   await app.getByRole("textbox", { name: "Your name", exact: true }).fill("Fixture Owner");
   await app.getByRole("button", { name: "Continue", exact: true }).click();
-  await app.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(app.getByRole("button", { name: "Next", exact: true })).toHaveCount(0);
   if (flux === "connected") await connectFlux(app);
   else await app.getByRole("button", { name: "Not now", exact: true }).click();
   // The browser has no native notification chooser; that card settles itself.
@@ -243,7 +242,18 @@ async function screams(what: () => Promise<unknown>, why: string): Promise<void>
 // The isolated launcher owns the server and removes its temporary data on teardown.
 test.use({
   app: async ({ page }, use) => {
-    const fixture = await launchVerificationServer();
+    // Both setup and the window's connection check must see the same external catalogue.
+    const fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.hostname !== "api.fluxrouter.ai") return originalFetch(input, init);
+        const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+        if (headers.get("authorization") !== "Bearer " + ${JSON.stringify(FAKE_FLUX_KEY)}) return new Response(null, { status: 401 });
+        if (url.pathname === "/key/info") return Response.json({ info: { blocked: false } });
+        if (url.pathname === "/v1/models") return Response.json({ data: [{ id: "flux-auto" }] });
+        return new Response(null, { status: 404 });
+      };` });
     let vite: ViteDevServer | undefined;
     try {
       harnessUrl = fixture.info.url;
@@ -259,6 +269,8 @@ test.use({
       if (!address || typeof address === "string") throw new Error("fixture UI did not bind");
       await page.exposeFunction("fixtureMutateFluxConnection", (body: unknown) => harness("POST", "/api/flux-connection/mutate", body));
       await page.addInitScript(() => {
+        // The catalogue is reachable even in an offline test container.
+        Object.defineProperty(navigator, "onLine", { get: () => true });
         localStorage.setItem("murage-email-gate", "skipped");
         localStorage.setItem("help.seen.chat.level-chip", "1");
         (window as any).muragebox = {
@@ -266,8 +278,6 @@ test.use({
           openExternal: async () => undefined,
         };
       });
-      // External catalogue boundary only: no real key, network proof or paid model call.
-      await page.route("**/api/flux-connection/test", route => route.fulfill({ json: { modelCount: 1 } }));
       await page.goto(`http://127.0.0.1:${address.port}`);
       // Every child is fresh: await the real welcome, including a late first setup read.
       await dismissFirstRunWelcome(page);
@@ -279,7 +289,7 @@ test.use({
 });
 
 test.describe("the first run with Flux Router connected", () => {
-  test("the Chief says a key is routing, and every row is tagged for what that job still needs", async ({ app }) => {
+  test("the Chief names this chat after connecting Flux, and every row is tagged for what that job still needs", async ({ app }) => {
     await chiefHasSpoken(app);
     await reachTheJobs(app, "connected");
     const view = await expectConnectedWorld();
@@ -294,7 +304,7 @@ test.describe("the first run with Flux Router connected", () => {
     );
     await app.reload();
 
-    await expect(app.getByText(CONNECTED_STATUS), "the connected opening is the only one allowed to say something is running").toBeVisible();
+    await expect(app.getByText(CHAT_STATUS, { exact: true }), "a saved key must not replace the chat selection").toBeVisible();
     await assertConnectedWorldTags(app);
     await screenIsUsable(app, "Flux connected · the Chief's question");
   });

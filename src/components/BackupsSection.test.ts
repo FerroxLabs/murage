@@ -119,7 +119,7 @@ describe("backup summary", () => {
       [{ schedule: { ...s, pending: true } }, /backup is running/],
       [{ schedule: { ...s, phase: "needs-review" } }, /didn't finish; backups are paused until you clear it/],
       [{ schedule: { ...s, schedule: { ...enabledSchedule, preUpgrade: true } } }, /Pre-upgrade backups are unavailable/],
-      [{ schedule: { ...s, lastClosedResult: { status: "needs-review", at: 1, revision: 1 } } }, /closed needs review/],
+      [{ schedule: { ...s, lastAttempt: "closed", lastClosedResult: { status: "needs-review", at: s.lastVerified!.verifiedAt + 1, revision: 1 } } }, /closed needs review/],
       [{ closedStale: true }, /Background job status couldn't be refreshed/],
       [{ closed: { supported: true, state: "disabled-removal-pending", closedApp: false } }, /Removing the background job/],
       [{ schedule: { ...s, schedule: { ...enabledSchedule, closedApp: true } }, closed: { supported: true, state: "staged", closedApp: true } }, /isn't set up yet/],
@@ -140,11 +140,14 @@ describe("backup summary", () => {
     }
   });
   it("says a closed-app backup could not start without a desktop session, until a newer backup lands", () => {
-    const s = healthy.schedule!, verifiedAt = s.lastVerified!.verifiedAt;
-    const noDesktop = (at: number) => backupSummary({ ...healthy, schedule: { ...s, lastClosedResult: { status: "unavailable", reason: "capability-unavailable", at, revision: 1 } } }).attention.join(" ");
-    expect(noDesktop(verifiedAt + 1)).toMatch(/couldn't start because you weren't signed in to your desktop/);
-    expect(noDesktop(verifiedAt)).not.toMatch(/signed in to your desktop/);
-    expect(backupSummary({ ...healthy, schedule: { ...s, lastClosedResult: { status: "needs-review", reason: "capture-unconfirmed", at: verifiedAt + 1, revision: 1 } } }).attention.join(" ")).toMatch(/closed needs review/);
+    const s = healthy.schedule!;
+    const said = (lastAttempt: BackupScheduleStatus["lastAttempt"], lastClosedResult: BackupScheduleStatus["lastClosedResult"]) => backupSummary({ ...healthy, schedule: { ...s, lastAttempt, lastClosedResult } }).attention.join(" ");
+    const noDesktop = { status: "unavailable", reason: "capability-unavailable", at: 1, revision: 1 } as const;
+    expect(said("closed", noDesktop)).toMatch(/couldn't start because you weren't signed in to your desktop/);
+    expect(said("succeeded", noDesktop)).not.toMatch(/signed in to your desktop/);
+    // A closed-app run that failed is over once a newer backup was checked.
+    expect(said("succeeded", { status: "needs-review", at: 1, revision: 1 })).not.toMatch(/closed needs review/);
+    expect(said("closed", { status: "needs-review", reason: "capture-unconfirmed", at: 1, revision: 1 })).toMatch(/closed needs review/);
   });
   it("says why a backup stopped, in plain words, and never prints a path", () => {
     const s = healthy.schedule!;
@@ -242,7 +245,7 @@ describe("optional recovery-key and back-up-now bridges", () => {
     expect(backupSummary({ ...healthy, schedule: { ...off, relaunchBlocked: "BACKUP_RELAUNCH_BLOCKED" } }).attention).toContain(blocked);
     // not said twice when the status error is the same refusal
     expect(backupSummary({ ...healthy, schedule: { ...off, error: "BACKUP_RELAUNCH_BLOCKED", relaunchBlocked: "BACKUP_RELAUNCH_BLOCKED" } }).attention.filter(line => line === blocked)).toHaveLength(1);
-    expect(runNowError(Error("BACKUP_REFERENCE_CHANGED"))).toContain("backup folder or recovery key has moved or changed");
+    expect(runNowError(Error("BACKUP_REFERENCE_CHANGED"))).toContain("Murage's data folder is not what it was when backups were set up");
     expect(runNowError(Error("BACKUP_REVIEW_REQUIRED"))).toContain("daily backups are paused");
     expect(runNowError(Error("BACKUP_UNAVAILABLE"))).toContain("aren't available in this copy");
     expect(runNowError(Error("BACKUP_SCHEDULE_CHANGED"))).toContain("Settings changed");
@@ -263,7 +266,7 @@ describe("optional recovery-key and back-up-now bridges", () => {
 function controller(patch: Partial<ScheduleController> & { status: BackupScheduleStatus }): ScheduleController {
   const noop = () => {};
   return { bridge: { status: noop, selectReferences: noop, configure: noop }, closedBridge: undefined, draft: { time: "22:15", timezone: "Asia/Bangkok", catchup: "2", size: "1", duration: "10", preUpgrade: false, closedApp: false },
-    consent: false, setConsent: noop, busy: false, stale: false, error: null, notice: null, area: "schedule", closed: null, closedStale: false, closedAction: null, createdKey: null, confirmRun: false, setConfirmRun: noop,
+    busy: false, stale: false, error: null, notice: null, area: "schedule", closed: null, closedStale: false, closedAction: null, createdKey: null, confirmRun: false, setConfirmRun: noop,
     unavailable: false, locked: false, editingLocked: false, closedRegistered: false, closedAllowed: false, choices: null, lastClosed: null, edit: noop, closedOperation: noop, setClosedApp: noop, selectReferences: noop, setUp: noop, saveKeyCopy: noop, keyCopy: null,
     enable: noop, disable: noop, canRunNow: false, runNow: noop, refreshNow: noop, ...patch } as unknown as ScheduleController;
 }
@@ -306,7 +309,7 @@ describe("Backups headline card", () => {
   const summary = { last: "L", schedule: "S", offsite: "O", attention: ["A backup is running. Settings are locked until it finishes."] };
   it("shows Back up now only when the desktop app provides it, with the attention list", () => {
     const without = renderToStaticMarkup(createElement(BackupHeadline, { summary, s: controller({ status: on }) }));
-    expect(without).not.toContain("Back up now"); expect(without).toContain("To be sure a restore works, try one from Restore."); expect(without).toMatch(/role="status"[^>]*>.*Needs attention.*A backup is running/);
+    expect(without).not.toContain("Back up now"); expect(without).not.toContain("try one from Restore"); expect(without).toMatch(/role="status"[^>]*>.*Needs attention.*A backup is running/);
     const withRun = renderToStaticMarkup(createElement(BackupHeadline, { summary, s: controller({ status: on, bridge: { runNow: () => {} } as unknown as ScheduleController["bridge"], canRunNow: true }) }));
     expect(withRun).toMatch(/<button[^>]*>Back up now</); expect(withRun).not.toMatch(/disabled=""[^>]*>Back up now</);
     const confirm = renderToStaticMarkup(createElement(BackupHeadline, { summary, s: controller({ status: on, bridge: { runNow: () => {} } as unknown as ScheduleController["bridge"], canRunNow: true, confirmRun: true }) }));
@@ -426,7 +429,7 @@ describe("customer findings: plain words and reasons where the control is", () =
       const lastVerified = healthy.schedule!.lastVerified;
     const card = renderToStaticMarkup(createElement(BackupHeadline, { summary, s: controller({ status: { ...on, lastVerified } }) }));
     expect(card).not.toContain("restore-drill");
-    expect(card).toContain("checked and complete."); expect(card).toContain("To be sure a restore works, try one from Restore.");
+    expect(card).toContain("Last checked on 1"); expect(card).not.toContain("checked and complete");
     expect(schedulePhase("returned")).not.toContain("Backup mode returned");
     expect(schedulePhase("returned")).toBe("The last backup finished and Murage reopened");
   });
@@ -510,10 +513,10 @@ describe("a scheduled backup held back by an open restore is visible", () => {
 describe("a schedule with no backup behind it says so, and says what to do", () => {
   it("names the gap the owner's screenshot showed", () => {
     const summary = backupSummary({ ...healthy, schedule: { ...healthy.schedule!, enabled: true, lastVerified: undefined } });
-    expect(summary.attention).toContain("Daily backups are on, but no backup has been taken yet. Use Back up now to take the first one.");
+    expect(summary.attention).toContain("Daily backups are on, but Murage has no checked backup on record. Use Back up now to make one.");
   });
   it("and stays quiet once one has been verified", () => {
-    expect(backupSummary(healthy).attention).not.toContain("Daily backups are on, but no backup has been taken yet. Use Back up now to take the first one.");
+    expect(backupSummary(healthy).attention).not.toContain("Daily backups are on, but Murage has no checked backup on record. Use Back up now to make one.");
   });
 });
 
@@ -611,7 +614,7 @@ describe("setup ends with a verified backup, not a to-do", () => {
       // still names the gap rather than implying a backup exists.
       expect(shown!.enabled).toBe(true);
       expect(summaryFor(shown!).last).toBe("No verified backup on this computer yet");
-      expect(summaryFor(shown!).attention).toContain("Daily backups are on, but no backup has been taken yet. Use Back up now to take the first one.");
+      expect(summaryFor(shown!).attention).toContain("Daily backups are on, but Murage has no checked backup on record. Use Back up now to make one.");
     }
   });
 

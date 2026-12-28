@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SQL writer inventory producer and witness consumer owner: new3-g5.
 import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { join } from "node:path/posix";
 import { expect, it } from "vitest";
 
 // Ordered per source file. An additional writer always needs its own entry.
@@ -25,7 +25,7 @@ const writers: Record<string, readonly string[]> = {
   "server/memory/testing/root-set-fixture.ts": ["test fixture only: isolated test connection"],
   "server/memory/testing/perf-fixture.ts": ["test fixture only: isolated test connection"],
   "server/memory/testing/captured-message.ts": ["test fixture only: isolated test connection"],
-  "server/transcript-backfill.ts": ["seq only; row/json/copyOf/exclusions unchanged"],
+  "server/transcript-backfill.ts": ["dropStepNamesChunk takes the name of a step's file or folder out of tool metadata only; row existence, validity and copyOf unchanged", "seq only; row/json/copyOf/exclusions unchanged"],
   "server/send-attempt-compat.ts": ["exportSendAttemptCompat -> bumpCompatReplayEpochs", "importSendAttemptCompat -> bumpCompatReplayEpochs"],
   "server/send-attempt-state.ts": ["link(fromLine) hands a terminal holder's exclusion row to the new attempt (attempt_id only, row existence and reason unchanged; H201 f9ef63725a4); setEligibility of the new attempt follows in the same transaction", "setEligibility -> send_replay_epochs", "setEligibility -> send_replay_epochs", "retireThread -> send_replay_epochs"],
   "server/decision/records.ts": ["pre-serving migration, no ReplaySession can exist: initializeDecisionRecords", "pre-serving migration, no ReplaySession can exist: initializeDecisionRecords", "cancelOpenRecords changes card metadata only"],
@@ -42,8 +42,10 @@ const writers: Record<string, readonly string[]> = {
     "setAsideUnreadableRows removes a row only in the staged archive copy",
     "setAsideUnreadableRows pins a surviving parent only in the staged archive copy",
     "setAsideUnreadableRows rejoins a branch only in the staged archive copy",
+    "snapshot removes null card fields only on the staged backup connection",
     "sanitizeStagedEmailRows edits card fields only in the staged archive copy",
   ],
+  "server/installation-restore-preparation.ts": ["linkOmittedApprovals rejoins a branch only in the extracted restore copy before activation"],
   "server/own-write-holds.ts": ["pre-serving migration, no ReplaySession can exist: sanitizeOwnWriteHoldsForRestore"],
   // forgetSpansInMessages writes no messages row since 9b79240d3f2 (Forget records rows by id in forget-refs.ts, never rewrites them): its two rows left with it
   "server/message-db.ts": [

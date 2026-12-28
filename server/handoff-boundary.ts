@@ -44,7 +44,7 @@ import { type HumanPrincipal } from "./human-principals.ts";
 import { type ProjectCard } from "./project-records.ts";
 import { APP_CHILD_NOT_ALLOWED, assertNotAppChild, refuseAppChild } from "./app-trigger-zero.ts";
 import { readDoneWhen } from "./done-when.ts";
-import { hopAutomationAncestry, recordRequestAncestry, turnLevelAt } from "./automation-ancestry.ts";
+import { hopAutomationAncestry, isOwnersWork, recordRequestAncestry, turnLevelAt } from "./automation-ancestry.ts";
 import type { PackAuthority } from "./delegation-pack/types.ts";
 
 export type EventReply = { status: number; body: unknown };
@@ -919,7 +919,9 @@ export async function askBotRoute(bx: AskBotRouteContext, release: (write: () =>
     comms.murageLine(channel, status("peer_could_not_start", { name: botName(currentTarget), why: outcome.startCode ?? "setup" }), { kind: "failure" }, askRequestId ? { requestId: askRequestId } : {});
     // C08 (MAIN-RULING 2026-12-10): the asking chat carries the reason and its Diagnostic ID, the same details as the asked bot's chat
     if (outcome.details !== undefined) writeActivityRow(rows, fromThreadId, {}, status("peer_could_not_start", { name: botName(currentTarget), why: outcome.startCode ?? "setup" }), false, undefined, outcome.details);
-    return botReply(200, { botName: botName(currentTarget), text: status("could_not_start", { why: outcome.startCode ?? "setup" }) });
+    return botReply(200, { botName: botName(currentTarget), text: outcome.startCode === "working_folder_missing"
+      ? status("peer_could_not_start", { name: botName(currentTarget), why: outcome.startCode })
+      : status("could_not_start", { why: outcome.startCode ?? "setup" }) });
   }
   // the answer, the copy mirrored into the pair room and the reply the asking bot reads all come from one release of the stored reply
   const answer = releaseReply(outcome.text);
@@ -1166,16 +1168,19 @@ export async function delegateBotRoute(bx: DelegateBotRouteContext): Promise<voi
     const again = repeatedHandoffReply(repeated, botName(target));
     return sendBot(res, 200, botBody({ queued: true, taskId: again.taskId, message: again.message, ...(again.done ? { done: true, status: again.status } : {}) }));
   }
+  // Both staging and project publication outlive the sender. Refuse an unavailable destination before either acknowledges it.
+  const projectRequest = body.destination === "new" ? roomAskParent(fromBotId, fromThreadId) : null;
+  if (projectRequest && store.group(projectRequest.groupId)?.channelProject) {
+    if (!packAuthorityOf(bx, fromBotId, fromThreadId)) return sendBot(res, 200, botBody({ error: status("fresh_in_project") }));
+    if (target.partitionedAt !== undefined) return sendBot(res, 200, botBody({ error: status("fresh_shared") }));
+  }
   if (target.staged && serviceNoLimits(internalClaim.generation, fromThreadId, fromBotId) && bx.activateBot) bx.activateBot(target.id);
   if (store.bot(target.id)?.staged && bx.holdBotWork) {
-    const held = await holdPeerWork(bx, from, target, message, 'delegate');
+    const fresh = body.destination === "new" ? packAuthorityOf(bx, fromBotId, fromThreadId) : undefined;
+    if (body.destination === "new" && !fresh) return sendBot(res, 200, botBody({ error: status("fresh_needs_owner") }));
+    const held = await holdPeerWork(bx, from, target, message, 'delegate', fresh);
     return sendBot(res, held.status, held.body);
   }
-  // A project's hand-off is written only after its sender's reply (deferProjectDelegation), too late to refuse a new chat: the owner would
-  // already have been told it is queued. So it is refused here, before anything is charged, and the bot hands it over the ordinary way.
-  // The owner's own chat has no such request and may still open a new chat.
-  const projectRequest = body.destination === "new" ? roomAskParent(fromBotId, fromThreadId) : null;
-  if (projectRequest && store.group(projectRequest.groupId)?.channelProject) return sendBot(res, 200, botBody({ error: status("fresh_in_project") }));
   // The same hand-off, asked again anywhere in an event run (another turn, a restart, at the same time), is the same
   // action: the run's ledger answers with the first task and nothing is charged or queued twice.
   const delegated = await eventAction<BotReply>({
@@ -1268,7 +1273,7 @@ function captureHeldPeerAuthority(bx: DelegateBotRouteContext | AskBotRouteConte
 }
 
 /** Held work spends the same per-turn/root/event allowance as an immediate handoff, before acknowledging it. */
-async function holdPeerWork(bx: DelegateBotRouteContext | AskBotRouteContext, from: BotRecord, target: BotRecord, message: string, kind: 'ask' | 'delegate'): Promise<BotReply> {
+async function holdPeerWork(bx: DelegateBotRouteContext | AskBotRouteContext, from: BotRecord, target: BotRecord, message: string, kind: 'ask' | 'delegate', fresh?: PackAuthority): Promise<BotReply> {
   const claim = bx.internalClaim;
   const receipt = () => botReply(200, { held: true, startsWhen: target.staged?.reason === 'turn-open' ? 'reply-ends' : 'owner-review' });
   return bx.eventAction<BotReply>({
@@ -1288,8 +1293,9 @@ async function holdPeerWork(bx: DelegateBotRouteContext | AskBotRouteContext, fr
       await charge();
       const peer = captureHeldPeerAuthority(bx, target.id);
       if (peer.depth >= bx.MAX_COMMS_DEPTH) { unrun(); return botReply(200, { error: status('depth_exhausted') }); }
+      if (fresh) peer.newChat = { inputMessageId: fresh.inputMessageId, toBotId: target.id };
       const ref = peer.handoffId;
-      if (!bx.holdBotWork?.(target.id, { kind, fromBotId: claim.botId, fromThreadId: claim.threadId, text: message, peer, ref, ownWork: turnLevelAt(claim.threadId) === "own" })) {
+      if (!bx.holdBotWork?.(target.id, { kind, fromBotId: claim.botId, fromThreadId: claim.threadId, text: message, peer, ref, ownWork: isOwnersWork(turnLevelAt(claim.threadId)), sourceLevel: turnLevelAt(claim.threadId) })) {
         unrun(); return botReply(409, { error: status('no_such_bot') });
       }
       slot.commit(); record(`held-bot:${ref}`);

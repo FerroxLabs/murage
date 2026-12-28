@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { ChevronDown, ChevronRight, Search } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { useFocusTrap } from "@/lib/focus-trap";
 import { plainText } from "@/lib/plain-text";
@@ -199,6 +200,8 @@ export function SkillsBrowser({ bots, compact }: SkillsBrowserProps) {
   };
 
   const topic = topics.topics.find(item => item.term === browse.term);
+  const topicSearch = t("ux.face-g2.library.findTopic");
+  const skillSearch = topics.totalSkills ? t("ux.face-g2.library.findCount", { n: topics.totalSkills.toLocaleString() }) : t("ux.face-g2.library.findSkills");
   const topicName = browse.term ? topic?.label ?? browse.term : FILTERS.find(item => item.filter === browse.filter)!.label;
   const topicCount = browse.term ? topic?.count : browse.filter === "all" ? topics.totalSkills : counts[browse.filter];
   const az = [...topics.topics].sort((a, b) => a.label.localeCompare(b.label));
@@ -238,10 +241,10 @@ export function SkillsBrowser({ bots, compact }: SkillsBrowserProps) {
         <h2 className="text-[12px] font-medium text-ink-secondary">Browse by topic</h2>
         {compact && <button type="button" onClick={closeTopics} className={cn(SOFT, "rounded-full text-[12px]")}>Close</button>}
       </BoxHead>
-      <label className="mx-3 mb-2 flex min-h-[34px] shrink-0 items-center gap-2 rounded-lg border border-hairline/50 bg-inset px-2.5">
-        <Search size={14} aria-hidden="true" className="shrink-0 text-ink-secondary" />
-        <span className="sr-only">Find a topic</span>
-        <input value={topicQuery} onChange={event => setTopicQuery(event.target.value)} placeholder="Find a topic" className={cn("min-h-8 min-w-0 flex-1 bg-transparent text-[13px] placeholder:text-ink-secondary", FOCUS)} />
+      <label className="lk-field mx-3 mb-2 w-auto! shrink-0">
+        <Search size={16} aria-hidden="true" className="lk-ico" />
+        <span className="sr-only">{topicSearch}</span>
+        <input value={topicQuery} onChange={event => setTopicQuery(event.target.value)} placeholder={topicSearch} />
       </label>
       <BoxBody className="thin-scroll px-2 pb-3">
         {!topicQuery.trim() && <>
@@ -258,12 +261,11 @@ export function SkillsBrowser({ bots, compact }: SkillsBrowserProps) {
     </nav>}
     <section aria-label="Skills" className={cn("flex min-h-0 min-w-0 shrink-0 flex-col border-r border-hairline/50", compact ? "w-[256px] max-w-[45%]" : "w-[320px]")}>
       <div className="flex shrink-0 flex-col gap-2 px-3.5 pt-3.5 pb-2.5">
-        <div className="flex min-h-10 items-center gap-2 rounded-xl bg-raised/60 px-3">
-          <Search size={16} aria-hidden="true" className="shrink-0 text-ink-secondary" />
-          <label className="min-w-0 flex-1">
-            <span className="sr-only">{topics.totalSkills ? `Search all ${topics.totalSkills.toLocaleString()} skills` : "Search all skills"}</span>
-            <input value={query} onChange={event => changeQuery(event.target.value)} placeholder={topics.totalSkills ? `Search all ${topics.totalSkills.toLocaleString()} skills` : "Search all skills"}
-              className={cn("min-h-9 w-full min-w-0 bg-transparent text-[14px] placeholder:text-ink-secondary", FOCUS)} />
+        <div className="flex items-center gap-1">
+          <label className="lk-field min-w-0 flex-1">
+            <Search size={16} aria-hidden="true" className="lk-ico" />
+            <span className="sr-only">{skillSearch}</span>
+            <input value={query} onChange={event => changeQuery(event.target.value)} placeholder={skillSearch} />
           </label>
           {query && <button type="button" onClick={() => changeQuery("")} className={cn("rounded-md px-1.5 py-1 text-[12px] text-ink-secondary hover:bg-raised-hover", FOCUS)}>Clear</button>}
         </div>
@@ -278,7 +280,7 @@ export function SkillsBrowser({ bots, compact }: SkillsBrowserProps) {
       <ul ref={rowsRef} aria-label="Skill results" aria-busy={loading || loadingMore} className="thin-scroll m-0 min-h-0 flex-1 list-none overflow-y-auto overscroll-contain pr-1 pb-2.5 pl-2">
         {items.map((item, index) => <li key={item.id} className="border-t border-hairline/25">
           <button type="button" data-skill-index={index} aria-current={selected === item.id ? "true" : undefined} tabIndex={selected === item.id ? 0 : -1} onClick={() => selectRow(item.id)} onKeyDown={event => rowKey(event, index)}
-            className={cn("flex w-full items-center gap-2.5 rounded-lg py-[11px] pr-2 pl-2.5 text-left hover:bg-raised/60", FOCUS, selected === item.id && "bg-raised")}>
+            className={cn("flex w-full items-center gap-2.5 rounded-lg py-[11px] pr-2 pl-2.5 text-left hover:bg-raised/60", FOCUS, selected === item.id && "bg-[var(--sel)]")}>
             <span className="flex min-w-0 flex-1 flex-col gap-[3px]">
               <span className="truncate text-[14px] font-medium">{item.name}</span>
               <span className="truncate text-[12.5px] leading-[1.45] text-ink-secondary">{plainText(item.description)}</span>

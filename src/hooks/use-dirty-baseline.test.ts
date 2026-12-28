@@ -18,7 +18,8 @@ describe("fieldsChanged", () => {
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 describe("the routine editors ask before a backdrop click closes unsaved edits", () => {
-  const source = readFileSync(fileURLToPath(new URL("../components/RoutineCalendarPage.tsx", import.meta.url)), "utf8");
+  const source = ["RoutineEditor", "CalendarPage"]
+    .map(file => readFileSync(fileURLToPath(new URL(`../components/routines/${file}.tsx`, import.meta.url)), "utf8")).join("\n");
   it("routes the editor and quick composer backdrops through closeWithAsk", () => {
     expect(source).toContain("editorDirty.closeWithAsk(onClose)");
     expect(source).toContain("quickDirty.closeWithAsk(onClose)");

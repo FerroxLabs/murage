@@ -89,7 +89,7 @@ async function openNew(page:Page){
   await current.press('Enter');
   await expect(page.getByRole('textbox',{name:`Message ${member.name}`,exact:true})).toBeVisible();
   const sidebar=await openSidebar(page);await sidebar.getByRole('button',{name:'New or share',exact:true}).click();
-  await sidebar.getByRole('button',{name:/^New Project/}).click();
+  await sidebar.getByRole('menuitem',{name:/^New project/}).click();
   return page.getByRole('dialog',{name:'New project',exact:true});
 }
 async function inspect(page:Page,dialog:Locator,name:string){
@@ -238,11 +238,11 @@ for(const width of widths){
     // (src/lib/return-focus.ts). Either way focus lands on a visible, usable opener, never the page.
     const returned={toBeFocused:async()=>expect.poll(()=>page.evaluate(()=>{const a=document.activeElement as HTMLElement|null;
       if(!a||a===document.body||a.closest('[inert]')||!a.checkVisibility())return 'lost';return a.getAttribute('aria-label')??a.textContent?.trim();})).toMatch(width===390?/^(New or share|Open bot list)$/:/^New or share$/)};
-    await tabTo(page,trigger);await page.keyboard.press('Enter');await tabTo(page,sidebar.getByRole('button',{name:/^New Project/}));await page.keyboard.press('Enter');
+    await tabTo(page,trigger);await page.keyboard.press('Enter');await tabTo(page,sidebar.getByRole('menuitem',{name:/^New project/}));await page.keyboard.press('Enter');
     let dialog=page.getByRole('dialog',{name:'New project',exact:true});await expect(dialog).toBeVisible();
     const purpose=dialog.getByLabel(purposeField,{exact:true});await expect(purpose).toBeVisible();await tabTo(page,purpose);
     await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);await returned.toBeFocused();
-    if(width===390)await openSidebar(page);await trigger.click();await sidebar.getByRole('button',{name:/^New Project/}).click();
+    if(width===390)await openSidebar(page);await trigger.click();await sidebar.getByRole('menuitem',{name:/^New project/}).click();
     dialog=page.getByRole('dialog',{name:'New project',exact:true});await dialog.getByRole('button',{name:'Close New project',exact:true}).click();await expect(dialog).toHaveCount(0);await returned.toBeFocused();
   });
   test(`Archive consent keyboard Tab Enter Escape and focus return at ${width}`,async({page})=>{

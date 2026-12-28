@@ -29,6 +29,7 @@
 // NOTHING IS SAVED BY SCANNING. Extraction produces suggestions. Each row is
 // confirmed on its own, one key at a time, and a row whose provider is
 // ambiguous cannot be confirmed until the person says which provider it is.
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { useEffect, useRef, useState } from "react";
 import { Check, Loader2, TriangleAlert, X } from "lucide-react";
 
@@ -131,6 +132,7 @@ export function PasteKeysBody({
   simple,
 }: PasteKeysBodyProps) {
   const box = useRef<HTMLTextAreaElement>(null);
+  useFrameDraft(() => Boolean(box.current?.value) || rows.some(row => row.status !== "saved" && row.status !== "dismissed"));
 
   const scan = () => {
     const el = box.current;

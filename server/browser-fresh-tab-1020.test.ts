@@ -101,7 +101,7 @@ describe("a bot whose page is protected gets a new blank tab, and the owner is n
     // The next step: the bot is in a new blank tab, told so, and the step meant for the protected page did not run.
     const moved = await refusal(f.call("agent_browser_snapshot"));
     expect(moved.code).toBe("browser_fresh_tab");
-    expect(moved.message).not.toMatch(/Reopen blank page|Take control|ask the owner/i);
+    expect(moved.message).not.toMatch(/Reopen blank page|Take over|ask the owner/i);
     expect(f.controller.status("bot-tab")).toMatchObject({ protectedDocument: false, protectedReason: null });
     expect(f.reached).toEqual([{ tool: "agent_browser_tab_new", tab: "tab-new-1" }]);
     // Privacy: since the lock, only the new tab was looked at; the protected tab was never attached again.

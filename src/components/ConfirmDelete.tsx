@@ -11,26 +11,24 @@
 import { useFocusTrap } from "@/lib/focus-trap";
 import { LayerSurface } from "@/components/LayerSurface";
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle } from "lucide-react";
+import { Loader2, X } from "lucide-react";
 
-import { deletionConsequenceLines } from "@/lib/deletion-notes";
-import { api } from "@/state/store";
+import { t } from "@/lib/i18n";
+import { Button, IconButton } from "./ui/Button";
+import { Field } from "./ui/Field";
+import { FormRow } from "./ui/FormRow";
+import { useDeletionPreview } from "@/lib/use-deletion-preview";
 import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "./ui/BoxShell";
+import { enterSaves } from "@/lib/composer-enter";
 
-export function ConfirmDelete({
-  name,
-  kind,
-  detail,
-  title,
-  items,
-  preview,
-  extraLine,
-  onCancel,
-  onConfirm,
-}: {
+type DeleteProps = {
+  lead?: string;
+  facts?: { label: string; value: string }[];
+  canArchive?: boolean;
+
   name: string;
   kind: string;
-  detail: string;
+  detail?: string;
   /** Heading override for a delete that is not one named thing (a bulk
    * delete names its count instead). Default: Delete {kind} "{name}"? */
   title?: string;
@@ -46,25 +44,44 @@ export function ConfirmDelete({
   onCancel: () => void;
   /** A parked inbox's confirm token rides along only when the preview offered one. */
   onConfirm: (options?: { emailConfirm: string }) => void;
-}) {
-  // What is being deleted. The typed words, the preview and the one-shot guard all belong to it: a dialog that is handed another
-  // target (even one with the same name) starts again from nothing.
-  const target = preview ? JSON.stringify([preview.botId ?? "", preview.groupId ?? "", preview.threadId ?? ""]) : "";
-  // Render-time adjustment: when the target changes (including a return to an earlier one) the typed value is dropped and a new
-  // activation number starts, before anything is shown, so an old value is never exposed for even one render.
-  const [act, setAct] = useState({ target, seq: 0, value: "" });
-  if (act.target !== target) setAct({ target, seq: act.seq + 1, value: "" });
-  const typed = act.target === target ? act.value : "";
-  const setTyped = (value: string) => setAct({ target, seq: act.seq, value });
-  const inputRef = useRef<HTMLInputElement>(null);
+};
+
+export function ConfirmDelete(props: DeleteProps) {
+  const [attempt, retry] = useState(0);
+  const target = JSON.stringify([props.preview, props.name, props.items, attempt]);
+  return <DeleteDialog key={target} {...props} onRetry={() => retry(attempt + 1)} />;
+}
+
+function DeleteDialog({
+  lead, facts, canArchive, onRetry,
+  name,
+  kind,
+  detail,
+  title,
+  items,
+  preview,
+  extraLine,
+  onCancel,
+  onConfirm,
+}: DeleteProps & { onRetry: () => void }) {
+  // Remount for each target or retry so late answers and old typed words cannot authorise another delete.
+  const [typed, setTyped] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const [failed, setFailed] = useState(false);
   const matches = typed.trim().toLowerCase() === name.trim().toLowerCase();
   const gated = Boolean(preview?.botId) && !preview?.threadId;
   const { counts, email, ready } = useDeletionPreview(preview);
-  const canConfirm = matches && (!gated || ready);
-  const sentFor = useRef<number | null>(null);
+  const waiting = !!facts && gated && !counts;
+  useEffect(() => {
+    if (!waiting) return;
+    const timeout = setTimeout(() => setFailed(true), 10000);
+    return () => clearTimeout(timeout);
+  }, [waiting]);
+  const canConfirm = matches && (!gated || ready) && !waiting;
+  const sentFor = useRef(false);
   const confirm = () => {
-    if (sentFor.current === act.seq) return; // a double click or Enter plus a click sends one Delete per activation
-    sentFor.current = act.seq;
+    if (!canConfirm || sentFor.current) return; // a double click or Enter plus a click sends one Delete per activation
+    sentFor.current = true;
     // Presence matters: forward any string token offered by the preview.
     if (gated && email && typeof email.confirm === "string") onConfirm({ emailConfirm: email.confirm });
     else onConfirm();
@@ -73,128 +90,56 @@ export function ConfirmDelete({
   const dialogRef = useRef<HTMLDivElement>(null);
   const layer = useFocusTrap(dialogRef, true, { name: "confirm-delete", kind: "dialog", initialFocus: "input", onEscape: onCancel });
 
-  return <LayerSurface handle={layer}><div
-      // C5: this dialog autofocuses its "type the name to confirm" field, so a
-      // software keyboard is always up while it is open. `inset-0` resolves
-      // against the layout viewport, which iOS does not shrink, and would centre
-      // the dialog in the full pre-keyboard height with the confirm button
-      // behind the keys. See the overlay convention in styles.css.
-      className="overlay-inset fixed inset-x-0 top-0 flex h-[var(--vvh,100dvh)] items-center justify-center bg-black/60 p-6"
-      onClick={onCancel}
-      role="presentation"
-    >
-      <div
-        className={`${BOX_FRAME} max-h-[calc(var(--vvh,100dvh)-3rem)] w-full max-w-[420px] rounded-2xl border border-hairline/40 bg-panel`}
-        onClick={(e) => e.stopPropagation()}
-        ref={dialogRef}
-        tabIndex={-1}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="confirm-delete-title"
-      >
-        <BoxHead className="items-start justify-start px-6 pt-6">
-          <AlertTriangle size={20} className="mt-0.5 shrink-0 text-danger" />
-            <h2 id="confirm-delete-title" className="min-w-0 text-[15px] font-semibold text-ink">
-              {title ?? <>Delete {kind} “{name}”?</>}
-            </h2>
+  const messages = counts?.messages == null ? "" : t(counts.messages === 1 ? "ux.face-g2.delete.msg" : "ux.face-g2.delete.msgs", { n: counts.messages });
+  const files = counts?.savedFiles ? t(counts.savedFiles === 1 ? "ux.face-g2.delete.file" : "ux.face-g2.delete.files", { n: counts.savedFiles }) : "";
+  const typeLabel = t("ux.face-g2.delete.type", { name });
+  const [before, after] = t("ux.face-g2.delete.type").split("{name}");
+  return <LayerSurface handle={layer}>
+    <div className="overlay-inset fixed inset-x-0 top-0 flex h-[var(--vvh,100dvh)] items-center justify-center bg-black/50 p-2 max-[519px]:items-end"
+      onClick={onCancel} role="presentation">
+      <div className={`${BOX_FRAME} lk-dialog w-full max-w-[440px] max-h-[calc(var(--vvh,100dvh)-16px)]`} data-size="440"
+        onClick={event => event.stopPropagation()} ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="confirm-delete-title">
+        <BoxHead className="lk-dialog-head">
+          <h2 id="confirm-delete-title" className="lk-dialog-title min-w-0 break-words">{title ?? t("ux.face-g2.delete.title", { name })}</h2>
+          <IconButton icon={X} name={t("projects.dialog.close")} onClick={onCancel} />
         </BoxHead>
-        <BoxBody className="pl-14 pr-6">
-            <p className="mt-1.5 text-[13px] leading-relaxed text-ink-secondary">{detail}</p>
-            {preview && deletionConsequenceLines(counts?.savedFiles, counts?.messages, counts?.engines).map((line) => (
-              <p key={line} className="mt-1 text-[13px] leading-relaxed text-ink-secondary">{line}</p>
-            ))}
-            {gated && email && (
-              <p data-testid="confirm-delete-email" className="mt-1 text-[13px] leading-relaxed text-ink-secondary">{`This also removes ${email.address}.`}</p>
-            )}
-            {extraLine && <p className="mt-1 text-[13px] leading-relaxed text-ink-secondary">{extraLine}</p>}
-            {items && items.length > 0 && (
-              <ul
-                aria-label="What will be deleted"
-                className="mt-2 rounded-lg border border-hairline/40 bg-app px-3 py-2 text-[12.5px] leading-relaxed text-ink"
-              >
-                {items.map((item, index) => (
-                  <li key={`${index}-${item}`} className="truncate">{item}</li>
-                ))}
-              </ul>
-            )}
+        <BoxBody className="lk-dialog-body break-words text-[13.5px] leading-5">
+          <p>{lead ? <><strong>{lead}</strong> <span className="text-ink-secondary">{t("ux.face-g2.delete.noUndo")}</span></> : detail}</p>
+          {waiting ? failed
+            ? <div role="alert">{t("ux.face-g2.delete.countFailed")} <Button onClick={onRetry}>{t("ux.face-g2.delete.retry")}</Button></div>
+            : <div role="status" className="flex items-center gap-2"><Loader2 size={16} className="animate-spin" />{t("ux.face-g2.delete.counting")}</div>
+            : <dl>
+              {facts?.map(({ label, value }) => <FormRow key={label} label={label} readOnly>
+                {[value, label === t("ux.face-g2.delete.chats") && messages, label === t("ux.face-g2.delete.also") && files].filter(Boolean).join(", ")}
+              </FormRow>)}
+              {!facts && (messages || files) && <FormRow label={t("ux.face-g2.delete.also")} readOnly>{[messages, files].filter(Boolean).join(", ")}</FormRow>}
+              {gated && email && <FormRow label={t("ux.face-g2.delete.email")} readOnly>
+                <p data-testid="confirm-delete-email">{t("ux.face-g2.delete.address", { address: email.address })}</p>
+              </FormRow>}
+            </dl>}
+          {items && <ul aria-label={t("ux.face-g2.delete.list")} className="max-h-[148px] overflow-auto rounded-lg bg-inset px-3 py-2 text-[13px] leading-[22px]">
+            {items.map((item, index) => <li key={index}>{item}</li>)}
+          </ul>}
+          {extraLine && <p>{extraLine}</p>}
+          {canArchive && <p>{t("ux.face-g2.delete.archiveInstead", { name })}</p>}
+          {preview && <div className="text-[12.5px] leading-[18px] text-ink-secondary">
+            {t("ux.face-g2.delete.backups")} <button type="button" className="min-h-8 font-medium text-ink underline max-[519px]:min-h-11"
+              aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{t(expanded ? "ux.face-g2.delete.less" : "ux.face-g2.delete.whatStays")}</button>
+            {expanded && <p>{t("ux.face-g2.delete.engines")}</p>}
+          </div>}
         </BoxBody>
-
-        {/* The name field stays by the Delete button, so its focus never scrolls the list away. */}
-        <BoxFoot className="block px-6 pb-6 pt-4">
-        <label className="block text-[12.5px] text-ink-secondary">
-          Type <span className="font-medium text-ink">{name}</span> to confirm
-          <input
-            ref={inputRef}
-            value={typed}
-            onChange={(e) => setTyped(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter" && canConfirm) confirm(); }}
-            className="mt-1.5 w-full rounded-lg border border-hairline/50 bg-app px-3 py-2 text-[13px] text-ink outline-none focus:border-accent"
-            placeholder={name}
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
-
-        <div className="mt-5 flex justify-end gap-2">
-          <button
-            onClick={onCancel}
-            className="rounded-lg px-3.5 py-2 text-[13px] text-ink-secondary hover:bg-raised hover:text-ink"
-          >
-            Cancel
-          </button>
-          <button
-            onClick={confirm}
-            disabled={!canConfirm}
-            className="rounded-lg bg-danger px-3.5 py-2 text-[13px] font-medium text-white disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            Delete {kind}
-          </button>
-        </div>
+        <BoxFoot className="lk-dialog-foot block! pt-3.5! pb-4!">
+          <div className="mb-1.5 break-words text-[12.5px] text-ink-secondary">{before}<strong className="text-ink">{name}</strong>{after}</div>
+          <Field label={typeLabel} value={typed} onChange={event => setTyped(event.target.value)} placeholder={name}
+            onKeyDown={event => { if (enterSaves(event)) confirm(); }} autoComplete="off" spellCheck={false} />
+          <div className="mt-3.5 flex flex-wrap justify-end gap-2">
+            <Button kind="quiet" onClick={onCancel}>{t("ux.face-g2.cancel")}</Button>
+            <Button kind="danger" onClick={confirm} disabled={!canConfirm}>{t("ux.face-g2.delete.action", { kind })}</Button>
+          </div>
         </BoxFoot>
       </div>
-    </div></LayerSurface>;
+    </div>
+  </LayerSurface>;
 }
 
-type DeletionCounts = { savedFiles: number; messages: number | null; engines: string[] };
-type DeletionEmail = { address: string; confirm?: string };
-/** How long a Delete waits for its preview before it goes ahead without the email line. */
-export const DELETION_PREVIEW_WAIT_MS = 3000;
-
-type PreviewSnap = { key: string; counts: DeletionCounts | null; email: DeletionEmail | null; ready: boolean };
-const NO_PREVIEW: PreviewSnap = { key: "", counts: null, email: null, ready: false };
-
-/** The preview of a Delete: counts, plus the bot's email address when it has one. `ready` is true once the preview answered or
- * DELETION_PREVIEW_WAIT_MS passed; an answer after that never adds an address or a token. The result is stored with the query it
- * answered, and read only while the query is the same: asked about another target, it is empty and not ready at once. */
-export function useDeletionPreview(preview: { botId?: string; groupId?: string; threadId?: string } | undefined): { counts: DeletionCounts | null; email: DeletionEmail | null; ready: boolean } {
-  const query = preview ? new URLSearchParams(Object.entries(preview).filter((entry): entry is [string, string] => Boolean(entry[1]))).toString() : "";
-  const [snap, setSnap] = useState<PreviewSnap>({ ...NO_PREVIEW, key: query });
-  // Render-time adjustment: a new query (including a return to an earlier one) drops the stored answer before anything is shown.
-  if (snap.key !== query) setSnap({ ...NO_PREVIEW, key: query });
-  useEffect(() => {
-    if (!query) return;
-    let live = true;
-    let waiting = true;
-    const update = (patch: Partial<PreviewSnap>) => setSnap((prev) => ({ ...(prev.key === query ? prev : { ...NO_PREVIEW, key: query }), ...patch }));
-    const timer = setTimeout(() => { waiting = false; if (live) update({ ready: true }); }, DELETION_PREVIEW_WAIT_MS);
-    api(`/api/deletion-preview?${query}`).then((body: { savedFiles?: unknown; messages?: unknown; engines?: unknown; email?: unknown }) => {
-      if (!live) return;
-      const patch: Partial<PreviewSnap> = {};
-      if (typeof body?.savedFiles === "number") patch.counts = { savedFiles: body.savedFiles, messages: typeof body.messages === "number" ? body.messages : null, engines: Array.isArray(body.engines) ? body.engines.filter((item): item is string => typeof item === "string") : [] };
-      const found = body?.email as { address?: unknown; confirm?: unknown } | null | undefined;
-      if (waiting && typeof found?.address === "string" && found.address) patch.email = { address: found.address, ...(typeof found.confirm === "string" ? { confirm: found.confirm } : {}) };
-      if (waiting) { waiting = false; clearTimeout(timer); patch.ready = true; }
-      update(patch);
-    }).catch(() => {
-      if (waiting) { waiting = false; clearTimeout(timer); if (live) update({ ready: true }); }
-    });
-    return () => { live = false; clearTimeout(timer); };
-  }, [query]);
-  if (!query) return { counts: null, email: null, ready: true };
-  return snap.key === query ? { counts: snap.counts, email: snap.email, ready: snap.ready } : { counts: null, email: null, ready: false };
-}
-
-/** How many messages and saved files a Delete takes with it; null until known. */
-export function useDeletionCounts(preview: { botId?: string; groupId?: string; threadId?: string } | undefined): DeletionCounts | null {
-  return useDeletionPreview(preview).counts;
-}
+export { useDeletionPreview };

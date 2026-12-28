@@ -12,9 +12,14 @@
 // (designs/FIRST-ENGINE-DESKTOP-REPICK-1014-R3b.md section 6).
 import type { ReactNode } from "react";
 
+import { isCloudHome } from "@/lib/cloud-workspace";
+import { EngineChoice, useEngineHome } from "./EngineChoice";
+import { useDesktopSurface } from "@/lib/use-surface";
 import { t } from "@/lib/i18n";
 import type { LocalEngineLoginBridge } from "@/lib/local-engine-login";
 import type { SignedOutEngineRow } from "@/lib/signed-out-engines";
+import { useStoreIfAny } from "@/state/store";
+import { fuigoCredit } from "./engine/UseFuigoInstead";
 import { EngineSignInButton, primary } from "./EngineSignInButton";
 
 /** "Scout", "Scout and Ember", "Scout, Ember and Ada", "Scout, Ember and 2 more". */
@@ -49,6 +54,27 @@ export function InboxEngineSignInRow({ engine, fuigoReady, busy = false, onUseFu
   bridge?: LocalEngineLoginBridge | null;
   children?: ReactNode;
 }) {
+  const store = useStoreIfAny();
+  const owner = useDesktopSurface();
+  const cloud = isCloudHome();
+  const home = useEngineHome(!!store && cloud && owner === true, engine.id, engine.usedBy);
+  const instances = store?.state.instances ?? [];
+  if (store) {
+    const instance = instances.find(i => i.instanceId === engine.id);
+    if (!instance || !owner) return null;
+    let users = engine.usedBy.length ? engine.usedBy : store.state.bots.filter(b => b.modelSelection.instanceId === instance.instanceId).map(({ id, name }) => ({ id, name, threadId: undefined }));
+    if (cloud) {
+      users = users.filter(user => {
+        const status = home?.bots?.find(b => b.id === user.id);
+        return status && (status.engine === instance.driverKind ? status.signedIn === false : status.signedInEngines?.includes(instance.driverKind) === false);
+      });
+      if (!users.length) return null;
+    } else if (users.length && instance.snapshot.authenticated === true) return null;
+    if (users.length) return <li>{users.map(user => {
+      const bot = store.state.bots.find(b => b.id === user.id);
+      return bot && <EngineChoice key={JSON.stringify([bot.id, user.threadId])} bot={bot} inbox={{ threadId: user.threadId, home }} instance={instance} onDone={onDone} />;
+    })}{children}</li>;
+  }
   const names = [...new Set(engine.usedBy.map((user) => user.name))];
   return (
     <li className="rounded-xl border border-warning/30 bg-warning/[0.06] p-4 text-[13px]">
@@ -56,7 +82,7 @@ export function InboxEngineSignInRow({ engine, fuigoReady, busy = false, onUseFu
       <p className="mt-1 text-ink-secondary">{engineUsersLine(names, engine.name, fuigoReady)}</p>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         {fuigoReady
-          ? <button type="button" data-primary className={primary} disabled={busy} onClick={onUseFuigo}>Use Fuigo instead</button>
+          ? <button type="button" data-primary className={primary} disabled={busy} onClick={onUseFuigo}>Use Fuigo instead{fuigoCredit(instances)}</button>
           : <button type="button" data-primary className={primary} onClick={onOpenModels}>{t("ux.l2b.health.go.flux")}</button>}
         <EngineSignInButton secondary instanceId={engine.id} name={engine.name} command={engine.signInCommand} onDone={onDone} {...(bridge !== undefined ? { bridge } : {})} />
       </div>

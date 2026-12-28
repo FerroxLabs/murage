@@ -5,7 +5,8 @@ import { cleanup, installDOMHarness, mount, settle } from "../testing/dom-harnes
 import { BrowserSetupList } from "./BrowserSetupList";
 import { BotReviewSheet } from "./BotReviewSheet";
 
-const fixture = vi.hoisted(() => ({ api: vi.fn(), dispatch: vi.fn() }));
+const fixture = vi.hoisted(() => ({ api: vi.fn(), dispatch: vi.fn(), desktop: true as boolean | undefined }));
+vi.mock("@/lib/use-surface", () => ({ useDesktopSurface: () => fixture.desktop }));
 vi.mock("@/state/store", () => ({ api: fixture.api, useStore: () => ({ dispatch: fixture.dispatch }) }));
 vi.mock("./BrowserApprovalMode", () => ({ useBrowserApprovalMode: () => ({ known: true, mode: "step", view: () => null }) }));
 vi.mock("./BrowserApprovedSites", () => ({ BrowserApprovedSites: () => null }));
@@ -14,7 +15,22 @@ vi.mock("./BrowserPreflight", () => ({ BrowserPreflight: () => null }));
 let restore: () => void;
 beforeAll(() => { restore = installDOMHarness(); });
 afterAll(() => restore());
-afterEach(() => { cleanup(); vi.useRealTimers(); fixture.api.mockReset(); fixture.dispatch.mockReset(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); fixture.api.mockReset(); fixture.dispatch.mockReset(); fixture.desktop = true; });
+
+it.each([false, undefined])("skips browser setup until desktop is confirmed (desktop: %s)", async desktop => {
+  fixture.desktop = desktop;
+  fixture.api.mockResolvedValue({ bots: [{ id: "bot", name: "Fixture" }] });
+  const { container, rerender } = mount(h(BrowserSetupList, { botId: "bot" }));
+  await settle();
+  expect(fixture.api).not.toHaveBeenCalled();
+  expect(container.textContent).toBe("");
+
+  fixture.desktop = true;
+  rerender(h(BrowserSetupList, { botId: "bot" }));
+  await settle();
+  expect(fixture.api).toHaveBeenCalledWith("/api/browser-choice/setup-list");
+  expect(container.querySelector("button")).not.toBeNull();
+});
 
 it("shows a setup-list failure even before any bots were loaded", async () => {
   fixture.api.mockRejectedValue(new Error("Setup list unavailable"));

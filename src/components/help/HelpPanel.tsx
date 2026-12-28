@@ -6,7 +6,7 @@
 // modal-window watch.
 //
 // A side panel on the right, 360 px by default (drag or arrow keys to resize,
-// remembered on this device), a sheet from the bottom under 600 px. Never a
+// remembered on this device), full width under 520 px. Never a
 // modal: no backdrop, the screen underneath keeps working. Opens with the "?"
 // tab, the "?" key when no box has focus, and Cmd/Ctrl+/ always (even in the
 // composer). Esc inside it closes it; focus goes in on open and back to where
@@ -20,9 +20,10 @@
 // language, that language's Help pack on this device,
 // src/lib/help-pack-search.ts); links; and the feedback
 // form, last, so asking for help always comes first.
+import { leaveSettingsPage } from "@/lib/settings-leave";
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useRegisterHelpDock } from "@/lib/help-dock";
-import { HelpCircle, X } from "lucide-react";
+import { Keyboard, Loader2, Megaphone, MessageCircle, Plug, Search, Sparkles, X } from "lucide-react";
 import { api, useStore } from "@/state/store";
 import { openKeyboardShortcuts, openWhatsNew } from "@/lib/app-events";
 import type { HelpResult } from "../../../shared/help-search";
@@ -31,7 +32,12 @@ import { resolveSettingsSection } from "@/lib/settings-pages";
 import { shortcutPlatformIsMac } from "@/lib/mod-shortcut";
 import { botRole } from "@/lib/bot-role";
 import { askChiefAboutScreen, chiefFor } from "@/lib/help-ask-chief";
+import type { HelpAskProps } from "./HelpAsk";
 import { AskAboutScreen } from "./HelpAskChief";
+import { Button } from "../ui/Button";
+import { Field } from "../ui/Field";
+import { Notice } from "../ui/Notice";
+import { Lead, Row, Rows } from "../ui/Row";
 import { Tip } from "@/components/ui/Tip";
 import { screenEntry, type ScreenIndexEntry } from "@/lib/screens-index";
 import { canonicalCode, ensureHelp, useHelpCopy } from "@/lib/help-copy-store";
@@ -87,22 +93,20 @@ export function helpSearchMode(code: string): "route" | "pack" {
 }
 
 /** Search in a language other than English: the ready Help pack only, never the route. */
-function PackResults({ query, params, onOpenScreen }: { query: string; params: Record<string, string>; onOpenScreen: (key: string) => void }) {
+function PackResults({ query, params, onOpenScreen, empty }: { query: string; params: Record<string, string>; onOpenScreen: (key: string) => void; empty: ReactNode }) {
   const words = query.trim();
   const { code } = useHelpCopy();
   // The results are the active pack's words, so a language change searches again.
   const results = useMemo(() => (words ? searchHelpPack(words, hx, params) : []), [words, params, code]);
   if (!words) return null;
-  if (!results.length) return <p className="text-[13px] text-ink-secondary">{hx("ux.l4a.panel.noResults")}</p>;
+  if (!results.length) return empty;
   return (
-    <ul className="flex flex-col gap-3" data-help-pack-results>
+    <ul className="divide-y divide-[var(--lk-line-soft)]" data-help-pack-results>
       {results.map((result) => (
-        <li key={result.key} className="rounded-lg border border-hairline/40 px-3 py-2.5">
-          <div className="text-[14px] font-semibold text-ink">{result.title}</div>
-          <p className="mt-1 line-clamp-4 text-[13px] leading-5 text-ink-secondary">{result.line}</p>
-          <button type="button" onClick={() => onOpenScreen(result.key)} className="mt-1 inline-flex min-h-9 items-center text-[13px] font-semibold text-accent hover:underline focus-visible:ring-2 focus-visible:ring-accent-border">
-            {hx("ux.l4a.panel.openScreenHelp")}
-          </button>
+        <li key={result.key} className="py-2.5">
+          <div className="text-[14px] font-medium text-ink">{result.title}</div>
+          <p className="mt-1 line-clamp-2 text-[12.5px] leading-[18px] text-ink-secondary">{result.line}</p>
+          <Button kind="quiet" onClick={() => onOpenScreen(result.key)}>{hx("ux.l4a.panel.openScreenHelp")}</Button>
         </li>
       ))}
     </ul>
@@ -114,9 +118,9 @@ export function visibleSearchState(mode: ReturnType<typeof helpSearchMode>, stat
   return mode === "route" ? state : { phase: "idle" };
 }
 
-function HelpSearch({ search, code, params, onOpenScreen, initialQuery = "" }: { search: SearchHelp; code: string; params: Record<string, string>; onOpenScreen: (key: string) => void; initialQuery?: string }) {
+function HelpSearch({ search, code, params, onOpenScreen, query, setQuery, reset }: { search: SearchHelp; code: string; params: Record<string, string>; onOpenScreen: (key: string) => void; query: string; setQuery: (value: string) => void; reset: () => void }) {
   const ids = useId();
-  const [query, setQuery] = useState(initialQuery);
+
   const [state, setState] = useState<SearchState>({ phase: "idle" });
   const [attempt, setAttempt] = useState(0);
   const mode = helpSearchMode(code);
@@ -135,39 +139,38 @@ function HelpSearch({ search, code, params, onOpenScreen, initialQuery = "" }: {
     // state.phase is read only to skip a no-op reset; as a dependency it would abort the search it just started.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query, search, attempt, mode]);
-  const shown = visibleSearchState(mode, state);
+  const shown = visibleSearchState(mode, query.trim() ? state : { phase: "idle" });
+  const empty = (
+    <div className="space-y-2">
+      <p className="text-[13.5px] leading-5 text-ink-secondary">{hx("ux.l4a.panel.noResults")}</p>
+      <Button onClick={reset}>{hx("ux.l4a.panel.openScreenHelp")}</Button>
+    </div>
+  );
   return (
-    <section aria-labelledby={`${ids}-h`} className="border-b border-hairline/40 px-5 py-4">
-      <h3 id={`${ids}-h`} className="mb-2.5 text-[12px] font-semibold uppercase tracking-[0.05em] text-ink-secondary">{hx("ux.l4a.panel.searchHeading")}</h3>
-      <input
-        type="search"
-        aria-label={hx("ux.l4a.panel.searchLabel")}
-        placeholder={hx("ux.l4a.panel.searchPlaceholder")}
-        value={query}
-        onChange={(event) => setQuery(event.target.value)}
-        className="min-h-11 w-full rounded-lg border border-hairline/60 bg-app px-3 text-[14px] text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border"
-      />
-      <div aria-live="polite" className="mt-3">
-        {mode === "pack" && <PackResults query={query} params={params} onOpenScreen={onOpenScreen} />}
-        {shown.phase === "loading" && <p className="text-[13px] text-ink-secondary">{hx("ux.l4a.panel.searching")}</p>}
-        {shown.phase === "failed" && (
-          <div className="flex items-center gap-3">
-            <p className="min-w-0 flex-1 text-[13px] text-ink">{hx("ux.l4a.panel.searchFailed")}</p>
-            <button type="button" onClick={() => setAttempt((n) => n + 1)} className="min-h-11 rounded-lg border border-hairline/60 px-3 text-[13px] font-medium text-ink hover:bg-app focus-visible:ring-2 focus-visible:ring-accent-border">
-              {hx("ux.l4a.panel.searchRetry")}
-            </button>
-          </div>
-        )}
-        {shown.phase === "done" && shown.results.length === 0 && <p className="text-[13px] text-ink-secondary">{hx("ux.l4a.panel.noResults")}</p>}
+    <section aria-labelledby={`${ids}-h`} className="border-b border-[var(--lk-line-soft)] px-5 py-4">
+      <h3 id={`${ids}-h`} className={heading}>{hx("ux.l4a.panel.searchHeading")}</h3>
+      <Field type="search" icon={Search} label={hx("ux.l4a.panel.searchLabel")} placeholder={hx("ux.l4a.panel.searchPlaceholder")}
+        value={query} onChange={(event) => {
+          const value = event.target.value;
+          setQuery(value);
+          setState(value.trim() && mode === "route" ? { phase: "loading" } : { phase: "idle" });
+        }} />
+      <div aria-live="polite" className={query.trim() ? "mt-3" : undefined}>
+        {mode === "pack" && <PackResults query={query} params={params} onOpenScreen={onOpenScreen} empty={empty} />}
+        {shown.phase === "loading" && <p className="lk-meta flex items-center gap-2"><Loader2 size={16} aria-hidden className="animate-spin" />{hx("ux.l4a.panel.searching")}</p>}
+        {shown.phase === "failed" && <Notice tone="bad" title={hx("ux.l4a.panel.searchFailed")}
+          action={<Button onClick={() => setAttempt((n) => n + 1)}>{hx("ux.l4a.panel.searchRetry")}</Button>} />}
+        {shown.phase === "done" && shown.results.length === 0 && empty}
         {shown.phase === "done" && shown.results.length > 0 && (
-          <ul className="flex flex-col gap-3">
+          <ul className="divide-y divide-[var(--lk-line-soft)]">
             {shown.results.map((result) => (
-              <li key={result.id} className="rounded-lg border border-hairline/40 px-3 py-2.5">
-                <div className="text-[14px] font-semibold text-ink">{result.heading ? `${result.title} · ${result.heading}` : result.title}</div>
-                <p className="mt-1 line-clamp-4 text-[13px] leading-5 text-ink-secondary">{result.text}</p>
-                {result.where && <p className="mt-1 text-[12px] text-ink-secondary">{hx("ux.l4a.panel.where", { where: result.where })}</p>}
+              <li key={result.id} className="py-2.5">
+                <div className="text-[14px] font-medium text-ink">{result.heading ? `${result.title} · ${result.heading}` : result.title}</div>
+                <p className="mt-1 line-clamp-2 text-[12.5px] leading-[18px] text-ink-secondary">{result.text}</p>
+                {result.where && <p className="lk-meta inline">{hx("ux.l4a.panel.where", { where: result.where })}</p>}
+                {result.where && result.url.startsWith("https://") && " · "}
                 {result.url.startsWith("https://") && (
-                  <a href={result.url} target="_blank" rel="noopener noreferrer" className="mt-1 inline-flex min-h-9 items-center text-[13px] font-semibold text-accent hover:underline focus-visible:ring-2 focus-visible:ring-accent-border">
+                  <a href={result.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-9 items-center text-[12.5px] font-medium text-ink hover:underline focus-visible:outline-2 focus-visible:outline-focus">
                     {hx("ux.l4a.panel.readMore")}
                   </a>
                 )}
@@ -183,7 +186,7 @@ function HelpSearch({ search, code, params, onOpenScreen, initialQuery = "" }: {
 
 // ── the panel ────────────────────────────────────────────────────────────
 
-const linkButton = "min-h-11 text-[13px] font-semibold text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border";
+const heading = "mb-2 text-[12px] leading-4 font-semibold text-ink-secondary";
 
 export interface HelpPanelProps {
   entry: ScreenIndexEntry | undefined;
@@ -202,6 +205,7 @@ export interface HelpPanelProps {
   onAskChief?: (question: string, screenTitle: string) => void;
   /** Replaces Ask about this screen (the full in-panel answer, a later version). Above the feedback form. */
   askSlot?: ReactNode;
+  onOpenChat?: HelpAskProps["onOpenChat"];
   search?: SearchHelp;
   sendFeedback?: SendFeedback;
   /** Tests open the form straight away; the app never passes this. */
@@ -218,16 +222,20 @@ export function HelpPanel(props: HelpPanelProps) {
   const title = picked ? hx(picked.title, params) : props.title;
   const { code } = useHelpCopy();
   const headingRef = useRef<HTMLHeadingElement>(null);
-  const openScreen = useCallback((key: string) => {
-    const next = screenEntry(key);
-    if (!next) return;
-    setPicked(next);
+  const [query, setQuery] = useState(initialSearch ?? "");
+  const openScreen = useCallback((key?: string) => {
+    setPicked(key ? screenEntry(key) ?? null : null);
+    setQuery("");
     headingRef.current?.focus();
-    headingRef.current?.closest("aside")?.querySelector<HTMLElement>(".overflow-y-auto")?.scrollTo({ top: 0 });
+    headingRef.current?.closest("aside")?.querySelector<HTMLElement>(".overflow-y-auto")?.scrollTo?.({ top: 0 });
   }, []);
   const asideRef = useRef<HTMLElement>(null);
   const [width, setWidth] = useState(readWidth);
   const [feedbackOpen, setFeedbackOpen] = useState(initialFeedbackOpen);
+  const feedbackRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (feedbackOpen) feedbackRef.current?.focus();
+  }, [feedbackOpen]);
   const showHints = useHintsReset();
   useEffect(() => {
     // The opt-in Ask fixture opens at its question box. On a warm reopen its
@@ -237,7 +245,7 @@ export function HelpPanel(props: HelpPanelProps) {
       ? asideRef.current?.querySelector<HTMLTextAreaElement>("[data-help-ask] textarea") : null;
     (question ?? headingRef.current)?.focus();
   }, []);
-  // The desktop width rides a property the stylesheet reads at 600 px and up; the phone sheet ignores it.
+  // The desktop width rides a property the stylesheet reads at 520 px and up; the phone sheet ignores it.
   useLayoutEffect(() => { asideRef.current?.style.setProperty("--help-w", `${width}px`); }, [width]);
   useRegisterHelpDock(asideRef);
   const resizeTo = useCallback((next: number) => { const clamped = clampHelpWidth(next); setWidth(clamped); rememberWidth(clamped); }, []);
@@ -262,7 +270,7 @@ export function HelpPanel(props: HelpPanelProps) {
       data-help-panel
       tabIndex={-1}
       ref={asideRef}
-      className="help-panel-in fixed inset-x-0 top-[calc(var(--vvt,0px)+0.15*var(--vvh,100dvh))] z-[80] flex h-[calc(0.85*var(--vvh,100dvh))] flex-col rounded-t-2xl border-t border-hairline/50 bg-panel text-ink shadow-2xl min-[600px]:inset-x-auto min-[600px]:right-0 min-[600px]:top-0 min-[600px]:h-[var(--vvh,100%)] min-[600px]:w-[var(--help-w)] min-[600px]:rounded-none min-[600px]:border-l min-[600px]:border-t-0"
+      className="help-panel-in fixed right-0 top-[var(--vvt,0px)] z-[80] flex h-[var(--vvh,100dvh)] w-full max-w-full flex-col border-l border-[var(--lk-line)] bg-panel text-ink shadow-2xl min-[520px]:w-[var(--help-w)]"
     >
       <div
         role="separator"
@@ -277,46 +285,48 @@ export function HelpPanel(props: HelpPanelProps) {
           if (event.key === "ArrowLeft") { event.preventDefault(); resizeTo(width + HELP_WIDTH.step); }
           else if (event.key === "ArrowRight") { event.preventDefault(); resizeTo(width - HELP_WIDTH.step); }
         }}
-        className="absolute inset-y-0 left-0 hidden w-2 -translate-x-1 cursor-col-resize focus-visible:bg-accent/40 focus-visible:outline-none min-[600px]:block"
+        className="absolute inset-y-0 left-0 hidden w-2 -translate-x-1 cursor-col-resize focus-visible:bg-accent/40 focus-visible:outline-none min-[520px]:block"
       />
-      <div className="flex min-h-14 items-center gap-2 border-b border-hairline/40 px-5">
-        <HelpCircle size={18} aria-hidden className="shrink-0 text-accent" />
-        <h2 ref={headingRef} tabIndex={-1} className="min-w-0 flex-1 truncate text-[15px] font-semibold outline-none">
+      <div className="flex h-14 shrink-0 items-center gap-2 border-b border-[var(--lk-line-soft)] px-5">
+        <h2 ref={headingRef} tabIndex={-1} className="min-w-0 flex-1 truncate text-[14.5px] leading-5 font-semibold outline-none">
           {hx("ux.l4a.panel.heading", { title })}
         </h2>
         <Tip text={hx("ux.l4a.panel.close")} keys="Esc">
           <button type="button" onClick={onClose}
-            className="flex size-11 items-center justify-center rounded-lg text-ink-secondary hover:bg-app focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border">
+            aria-label={hx("ux.l4a.panel.close")} className="lk-btn" data-icon-only="" data-kind="quiet">
             <X size={16} aria-hidden />
           </button>
         </Tip>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <HelpTips entry={entry} params={params} />
-        {askSlot ?? (!noEngine && chiefName && onAskChief ? <AskAboutScreen chiefName={chiefName} onAsk={(question) => onAskChief(question, title)} /> : noEngine && (
-          <section className="flex items-center gap-3 border-b border-hairline/40 px-5 py-4">
-            <p className="min-w-0 flex-1 text-[14px] leading-5 text-ink">{hx("ux.l4a.panel.noEngine")}</p>
-            <button type="button" onClick={onOpenEngines} className="min-h-11 shrink-0 rounded-lg bg-accent px-4 text-[14px] font-medium text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border">
-              {hx("ux.l4a.panel.openEngines")}
-            </button>
-          </section>
-        ))}
-        <HelpSearch search={search} code={code} params={params} onOpenScreen={openScreen} initialQuery={initialSearch} />
-        <nav aria-label={hx("ux.l4a.panel.linksHeading")} className="flex flex-wrap gap-x-4 border-b border-hairline/40 px-5 py-2">
-          <button type="button" className={linkButton} onClick={openKeyboardShortcuts}>{hx("ux.l4a.panel.shortcuts")}</button>
-          <button type="button" className={linkButton} onClick={openWhatsNew}>{hx("ux.l4a.panel.whatsNew")}</button>
-          {showHints && <button type="button" className={linkButton} onClick={showHints}>{hx("ux.l4a.panel.showHints")}</button>}
-        </nav>
-        <section className="px-5 py-4" data-help-feedback>
-          {feedbackOpen ? (
-            <FeedbackForm envelope={picked ? feedbackEnvelopeForPicked(picked) : envelope} surface={surface} onCancel={() => setFeedbackOpen(false)} onAskBot={onAskBot} send={sendFeedback} name={params.name} />
-          ) : (
-            <button type="button" onClick={() => setFeedbackOpen(true)}
-              className="min-h-11 w-full rounded-lg border border-hairline/60 px-4 text-left text-[14px] font-medium text-ink hover:bg-app focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border">
-              {hx("ux.l4a.feedback.open")}
-            </button>
+        {/* Keep the draft and the delivery listener mounted while searching. */}
+        <div hidden={!!query.trim()}>
+          <HelpTips entry={entry} params={params} />
+          {noEngine && (
+            <section className="border-b border-[var(--lk-line-soft)] px-5 py-4">
+              <Notice icon={Plug} title={t("ux.face-g5.help.connect")} text={t("ux.face-g5.help.then")}
+                action={<Button onClick={onOpenEngines}>{hx("ux.l4a.panel.openEngines")}</Button>} />
+            </section>
           )}
-        </section>
+          {props.onOpenChat && !askSlot ? (
+            <Suspense fallback={null}><HelpAsk noEngine={noEngine} screenTitle={envelope.title} onOpenChat={props.onOpenChat} /></Suspense>
+          ) : !noEngine && (askSlot ?? (chiefName && onAskChief && <AskAboutScreen chiefName={chiefName} onAsk={(question) => onAskChief(question, title)} />))}
+        </div>
+        <HelpSearch search={search} code={code} params={params} onOpenScreen={openScreen} query={query} setQuery={setQuery} reset={() => openScreen()} />
+        <nav aria-label={hx("ux.l4a.panel.linksHeading")} className="px-5 py-4">
+          <h3 className={heading}>{hx("ux.l4a.panel.linksHeading")}</h3>
+          <div className="-mx-2 [&_.lk-row-lead]:w-9 [&_.lk-lead]:size-9 [&_.lk-lead]:rounded-[10px] [&_.lk-lead]:bg-[var(--tile-h)] [&_.lk-row]:py-1 [&_.lk-row-hit]:text-[14px]">
+            <Rows>
+              <Row title={hx("ux.l4a.panel.shortcuts")} lead={<Lead icon={Keyboard} />} onOpen={openKeyboardShortcuts} />
+              <Row title={hx("ux.l4a.panel.whatsNew")} lead={<Lead icon={Megaphone} />} onOpen={openWhatsNew} />
+              {showHints && <Row title={hx("ux.l4a.panel.showHints")} lead={<Lead icon={Sparkles} />} onOpen={showHints} />}
+              {!feedbackOpen && <Row title={hx("ux.l4a.feedback.open")} lead={<Lead icon={MessageCircle} />} onOpen={() => setFeedbackOpen(true)} wrap />}
+            </Rows>
+          </div>
+        </nav>
+        {feedbackOpen && <section ref={feedbackRef} tabIndex={-1} aria-label={hx("ux.l4a.feedback.open")} className="border-t border-[var(--lk-line-soft)] px-5 py-4" data-help-feedback>
+          <FeedbackForm envelope={picked ? feedbackEnvelopeForPicked(picked) : envelope} surface={surface} onCancel={() => setFeedbackOpen(false)} onAskBot={onAskBot} send={sendFeedback} name={params.name} />
+        </section>}
       </div>
     </aside>
   );
@@ -354,12 +364,9 @@ export function HelpReady({ onClose, children }: { onClose: () => void; children
   if (status === "failed") {
     return (
       <HelpFrame onClose={onClose}>
-        <div role="alert" data-help-failed className="flex flex-col items-start gap-3">
-          <p className="text-ink">{t("ux.l4a.panel.loadFailed")}</p>
-          <button type="button" onClick={() => ensureHelp(code)}
-            className="min-h-11 rounded-lg border border-hairline/60 px-4 text-[14px] font-medium text-ink hover:bg-app focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border">
-            {t("ux.l4a.panel.retry")}
-          </button>
+        <div role="alert" data-help-failed>
+          <Notice tone="bad" title={t("ux.l4a.panel.loadFailed")}
+            action={<Button onClick={() => ensureHelp(code)}>{t("ux.l4a.panel.retry")}</Button>} />
         </div>
       </HelpFrame>
     );
@@ -400,25 +407,27 @@ function HelpOpenBody({ surface, noEngines, enginesOff, firstRun, askSlot, onClo
   const askBot = useCallback(() => {
     const visible = state.bots.filter((b) => !b.hidden);
     const target = (state.activeView === "chat" && !group ? bot : undefined) ?? visible.find((b) => botRole(b) === "chief") ?? visible[0];
-    if (state.appSettingsOpen) dispatch({ type: "toggleAppSettings", open: false });
-    if (state.settingsOpen) dispatch({ type: "toggleSettings", open: false });
-    if (state.pluginsOpen) dispatch({ type: "togglePlugins", open: false });
-    if (target) dispatch({ type: "select", id: target.id });
-    onDismiss();
-    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("[data-composer] textarea")?.focus());
+    leaveSettingsPage(() => {
+      if (state.appSettingsOpen) dispatch({ type: "toggleAppSettings", open: false });
+      if (state.settingsOpen) dispatch({ type: "toggleSettings", open: false });
+      if (state.pluginsOpen) dispatch({ type: "togglePlugins", open: false });
+      if (target) dispatch({ type: "select", id: target.id });
+      onDismiss();
+      requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("[data-composer] textarea")?.focus());
+    });
   }, [bot, dispatch, group, state.activeView, state.appSettingsOpen, state.bots, state.pluginsOpen, state.settingsOpen, onDismiss]);
 
   // Ask about this screen: always the Chief of Staff's chat (else the first bot), with the screen named and the
   // question in its composer, not sent. The panel and any window over the chat close so the chat is what shows.
   const chief = chiefFor(state.bots);
-  const askChief = useCallback((question: string, screenTitle?: string) => {
+  const askChief = useCallback((question: string, screenTitle?: string) => leaveSettingsPage(() => {
     if (state.appSettingsOpen) dispatch({ type: "toggleAppSettings", open: false });
     if (state.settingsOpen) dispatch({ type: "toggleSettings", open: false });
     if (state.pluginsOpen) dispatch({ type: "togglePlugins", open: false });
     if (state.computerOpen) dispatch({ type: "toggleComputer", open: false });
     if (state.inspectorOpen) dispatch({ type: "toggleInspector", open: false });
     if (askChiefAboutScreen(state.bots, screenTitle ?? title, question, { select: (id) => dispatch({ type: "select", id }) })) onDismiss();
-  }, [dispatch, onDismiss, state.appSettingsOpen, state.bots, state.computerOpen, state.inspectorOpen, state.pluginsOpen, state.settingsOpen, title]);
+  }), [dispatch, onDismiss, state.appSettingsOpen, state.bots, state.computerOpen, state.inspectorOpen, state.pluginsOpen, state.settingsOpen, title]);
 
   return (
     <HelpPanel
@@ -434,7 +443,8 @@ function HelpOpenBody({ surface, noEngines, enginesOff, firstRun, askSlot, onClo
       // Engines switched off: no ask, since nothing could answer it (the gate line says why).
       chiefName={enginesOff ? undefined : chief?.name}
       onAskChief={askChief}
-      askSlot={askSlot ?? <Suspense fallback={null}><HelpAsk screenTitle={feedbackEnvelopeForScreen(screen).title} onOpenChat={(botId: string, threadId?: string, messageId?: string) => {
+      askSlot={askSlot}
+      onOpenChat={(botId: string, threadId?: string, messageId?: string) => leaveSettingsPage(() => {
         dispatch({ type: "toggleAppSettings", open: false });
         dispatch({ type: "toggleSettings", open: false });
         dispatch({ type: "togglePlugins", open: false });
@@ -445,7 +455,7 @@ function HelpOpenBody({ surface, noEngines, enginesOff, firstRun, askSlot, onClo
         if (threadId && held?.threadId !== threadId) dispatch({ type: "switchTask", botId, threadId });
         if (threadId && messageId) dispatch({ type: "focusMessage", threadId, messageId });
         onDismiss();
-      }} /></Suspense>}
+      })}
     />
   );
 }

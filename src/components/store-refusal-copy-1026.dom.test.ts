@@ -81,12 +81,14 @@ it.each(REASONS.map(reason => [CLEAN_ON_BASE.has(reason) ? 'control' : 'witness'
   const text = shown.textContent ?? '';
   expect([...shown.querySelectorAll('a[href]')].map(a => a.getAttribute('href')), reason).toEqual([]);
   expect(text, reason).not.toMatch(BUYING);
-  const title = (shown.querySelector('p') ?? shown).textContent!;
+  const heading = reason === 'planLocked' ? text : shown.querySelector('h3')!.textContent!;
+  const body = shown.querySelector('.lk-error-text')?.textContent ?? '';
+  const title = reason === 'hourly' ? heading + '. ' + body : heading;
   expect(sentences(title).filter(s => !known(s)), reason).toEqual([]);
   // What still works is said in the card's own lines; a Send again button counts only for the existing titles that say
   // nothing more (busy, which hold draws in the store app, and unresolved; r2 Medium: every card carries the button, so
   // it proved nothing for the rest).
-  const lines = [...shown.querySelectorAll('p')].map(p => p.textContent ?? '').join(' ');
+  const lines = [heading, body].join(' ');
   // H145 requires the plan refusal alone, without a second sentence suggesting a retry or a switch.
   if (reason === 'planLocked') expect(text).toBe("That model isn't on your plan");
   else if (['busy', 'hold', 'unresolved'].includes(reason)) expect(shown.querySelector('[data-gateway-send-again]'), reason).not.toBeNull();
@@ -98,7 +100,7 @@ it('store app on a Cloud home: a refusal with no reason shows the Cloud line, no
   document.head.append(meta);
   try {
     const shown = await card(true, 'keyRefused');
-    expect(shown.querySelector('p')!.textContent).toBe(CLOUD_REFUSED_LINE);
+    expect(shown.querySelector('h3')!.textContent).toBe(CLOUD_REFUSED_LINE);
     expect([...shown.querySelectorAll('a[href]')]).toEqual([]);
     expect(shown.textContent).not.toMatch(BUYING);
   } finally { meta.remove(); }
@@ -107,12 +109,12 @@ it('store app on a Cloud home: a refusal with no reason shows the Cloud line, no
 // Desktop draws every cause's own Flux line unchanged (r2 Low: the row below covered 4 of them).
 it.each(Object.keys(FLUX_REFUSAL_LINES) as GatewayBusyReason[])('desktop, %s: the Flux line is drawn as it was', async reason => {
   const shown = await card(false, reason);
-  expect((shown.querySelector('p') ?? shown).textContent, reason).toBe(FLUX_REFUSAL_LINES[reason as keyof typeof FLUX_REFUSAL_LINES]);
+  expect(reason === 'planLocked' ? shown.textContent : shown.querySelector('h3')!.textContent, reason).toBe(FLUX_REFUSAL_LINES[reason as keyof typeof FLUX_REFUSAL_LINES]);
 });
 
 it('desktop keeps the Flux lines and their Flux links as they were', async () => {
   const freeCap = await card(false, 'freeCap');
-  expect(freeCap.querySelector('p')!.textContent).toBe(FLUX_REFUSAL_LINES.freeCap);
+  expect(freeCap.querySelector('h3')!.textContent).toBe(FLUX_REFUSAL_LINES.freeCap);
   expect(freeCap.querySelector('[data-gateway-plan]')?.getAttribute('href')).toBe('https://fluxrouter.ai/pricing');
   cleanup();
   expect((await card(false, 'keyBudget')).querySelector('[data-gateway-account]')?.textContent).toContain('Open Flux keys');

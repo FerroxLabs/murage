@@ -142,6 +142,12 @@ export function hasNativeUserAgent(userAgent: string = globalThis.navigator?.use
   return userAgent.includes(NATIVE_UA_TOKEN);
 }
 
+/** The page's camera input opens a camera everywhere except in the Android app
+ *  before 1.0.12, whose file chooser ignored `capture` and opened a file list. */
+export function cameraInputOpensCamera(userAgent: string = globalThis.navigator?.userAgent ?? ""): boolean {
+  return !/ MurageApp\/(?:0\.\d+\.\d+|1\.0\.(?:\d|1[01])) \(android\)$/.test(userAgent);
+}
+
 /** Inside the phone app at all, whatever it can do. Synchronous, for the
  * first render. */
 export function inNativeShell(): boolean {

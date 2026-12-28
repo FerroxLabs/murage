@@ -1,4 +1,5 @@
 import { isSkillSwitchAction } from "../../shared/skill-request";
+import { PHONE_COPY } from "../../shared/phone-copy";
 import { BotReviewSheet } from './BotReviewSheet';
 import { BotCallFields } from './BotCallFields';
 // The approval box: what the bot wants to do, and three ways to answer.
@@ -9,14 +10,13 @@ import { BotCallFields } from './BotCallFields';
 // own behavior instead of being matched by their label text.
 import { useState } from "react";
 import { Check, Undo2, X } from "lucide-react";
-import { api, type Bot, type Message } from "@/state/store";
+import { api, useStore, type Bot, type Message } from "@/state/store";
 import { AUTOMATION_UNDO_WINDOW_MS, automationActionUndoable } from "../../shared/routine-request";
 import { cn } from "@/lib/cn";
 import { SkillRequestPreview } from "@/components/SkillRequestPreview";
 import { ApprovalDetailBody } from "@/components/ApprovalDetailBody";
 import { CollapsibleText } from "@/components/CollapsibleText";
-import { approvalTitle, isAcpPermissionKind, isPendingApprovalMessage, knownToolAction, pendingOf, toolLabel, whyLine } from "@/lib/pending-approval";
-import { focusApprovalPanel } from "@/lib/approval-focus";
+import { isAcpPermissionKind, isPendingApprovalMessage, knownToolAction, toolLabel, whyLine } from "@/lib/pending-approval";
 import { plainApproval, usePlainApprovalReady } from "@/lib/plain-approval";
 import { delegationToolKind } from "../../shared/delegation-tool";
 import { t } from "@/lib/i18n";
@@ -103,6 +103,17 @@ const KIND_SPEC: Record<BrowserCardKind, KindSpec> = {
   link: { title: "browserExt.l3.link.title", body: "browserExt.l3.link.body", footer: "l3",
     buttons: [["allow", "browserExt.l3.link.confirm"], ["deny", "browserExt.l3.deny"]] },
 };
+
+/** A permission the composer's panel holds: the chat keeps no row for it, unless there is no composer (ApprovalWaitingRow). A
+ * Murage for Chrome card stays in the chat. */
+export function heldAtComposer(message: Message): boolean {
+  return isPendingApprovalMessage(message) && !browserCardData(message.card);
+}
+/** The request whose box a jump to `messageId` lands on, if that message is one the composer holds. */
+export function heldRequestOf(messages: readonly Message[], messageId: string | null | undefined): string | undefined {
+  const message = messageId ? messages.find((one) => one.id === messageId) : undefined;
+  return message && heldAtComposer(message) ? message.card?.requestId : undefined;
+}
 
 /** The `browser` object when a card carries a well-formed one. Anything else is today's generic card. */
 export function browserCardData(card: unknown): BrowserCardData | undefined {
@@ -288,6 +299,18 @@ const SKILL_SETTLED_LABEL = {
 /** Kept here for the callers that import it from the card. */
 export { isAcpPermissionKind };
 
+function PhoneWait({ threadId, card }: { threadId: string; card: NonNullable<Message["card"]> }) {
+  const { dispatch } = useStore();
+  const [busy, setBusy] = useState(false), [closed, setClosed] = useState("");
+  if (closed) return <p role="status">{closed}</p>;
+  const cancel = () => {
+    setBusy(true);
+    dispatch({ type: "decideRequest", threadId, requestId: card.requestId!, behavior: "deny", card,
+      onError: (message, code) => code === "delivery_failed_terminal" ? setClosed(message) : setBusy(false) });
+  };
+  return <p>{card.held} <button type="button" disabled={busy} onClick={cancel} className="min-h-11 px-3 text-danger underline">Cancel</button></p>;
+}
+
 export function ApprovalCard({
   bot,
   message,
@@ -304,12 +327,15 @@ export function ApprovalCard({
   const card = message.card;
   const grantAdded = useGrantAdded(card?.requestId);
   if (!card) return null;
+  if (card.answered === "unavailable" && card.held && card.options?.[0] === "Cancel") return <p role="status">{card.held}</p>;
+  if (card.held === PHONE_COPY.notOnScreen && !card.answered)
+    return bot && card.requestId && !card.dismissed && !card.expired ? <PhoneWait threadId={bot.threadId} card={card} /> : <p>{PHONE_COPY.expired}</p>;
   if (card.botReviewId) return card.answered ? <p>Bot review complete.</p> : <BotReviewSheet botIds={[card.botReviewId]} />;
   const browser = browserCardData(card);
   if (browser) return <BrowserApprovalBody message={message} data={browser} onAnswer={onAnswer} />;
-  // APPROVAL-ONE-CARD: while the composer panel holds the card, the chat
-  // keeps one line. The panel is the one place to answer it.
-  if (isPendingApprovalMessage(message)) return <ApprovalWaitingRow bot={bot} message={message} />;
+  // One box (spec/STEPS.md): while the composer panel holds the card the chat draws nothing of it. The steps line, or the working
+  // row before the first step, says "Waiting for you"; the settled card is the record.
+  if (heldAtComposer(message)) return null;
   if (card.libraryAdd) return (
     <div className="w-full max-w-[840px] rounded-2xl border border-hairline/30 bg-card p-4">
       <h3 className="text-[15px] font-semibold text-ink">{card.title}</h3>
@@ -426,13 +452,17 @@ export function ApprovalCard({
             <Check size={14} className="text-success" />
             {grantAdded && card.requestId ? <GrantAddedLine requestId={card.requestId} bot={bot?.name ?? t("ux.l1.outcome.botFallback")} /> : t("ux.l1.outcome.approved")}
           </>
-        ) : settled === "unavailable" || (card.dismissed === true && settled?.startsWith("Cancelled") === true) ? (
+        ) : settled === PHONE_COPY.waiting ? settled
+        : settled === "unavailable" || (card.dismissed === true && settled?.startsWith("Cancelled") === true) ? (
           // closed by nobody: the turn stopped, the request was revoked, or
           // the wait ran out — never the owner's own decision (H08). A Stop closes it as "Cancelled": the same words,
           // never "Denied" (q1022-approvefix: the owner denied nothing).
           <>
             <X size={14} /> {isRoutineRequest || isSkillRequest ? "Not answered" : t("ux.l1.outcome.stopped", { bot: bot?.name ?? t("ux.l1.outcome.botFallback") })}
           </>
+        ) : settled === "Allowed, not run (restart)" ? (
+          // recover() in server/decision/implementation.ts: the owner allowed it, and a restart cut its confirmation
+          t("ux.l1.outcome.unconfirmed")
         ) : settled ? (
           <>
             <X size={14} /> {switching ? t("approval.skillNotChanged") : isRoutineRequest || isSkillRequest ? "Cancelled" : isHostConsent ? "Not allowed" : t("ux.l1.outcome.denied")}
@@ -444,30 +474,6 @@ export function ApprovalCard({
           </>
         ) : null}
       </div>
-    </div>
-  );
-}
-
-/** The chat's one line while a card waits: who is waiting, and Answer, which
- * moves focus to the composer panel's region (never to a button, so Enter can
- * never approve by accident). The button names the card's title. */
-function ApprovalWaitingRow({ bot, message }: { bot?: Bot; message: Message }) {
-  usePlainApprovalReady();
-  const who = bot?.name ?? message.from?.name ?? t("ux.l1.outcome.botFallback");
-  const title = approvalTitle(pendingOf(message), who);
-  return (
-    <div data-approval-waiting={message.card?.requestId} className="flex w-full max-w-[840px] items-center gap-2.5 rounded-xl border border-accent/40 bg-card py-1.5 pl-3.5 pr-1.5 text-[14px]">
-      <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-accent" />
-      <span role="status" className="min-w-0 flex-1 text-ink">{t("ux.l1.card.waiting", { bot: who })}</span>
-      <button
-        type="button"
-        data-approval-answer
-        aria-label={t("ux.l1.card.answerLabel", { title })}
-        onClick={() => focusApprovalPanel(message.card?.requestId)}
-        className="inline-flex min-h-11 shrink-0 items-center rounded-lg border border-accent/40 px-3 text-[14px] text-accent hover:bg-accent/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-      >
-        {t("ux.l1.card.answer")}
-      </button>
     </div>
   );
 }

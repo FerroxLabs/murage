@@ -4,7 +4,7 @@
 // 1.0.26 projects D9 "Suggested next", through the real server with the fake
 // Claude CLI: GET /api/threads/:id/suggested-next answers 2-4 next steps made
 // from the newest settled reply by the local rule (shared/suggested-next.ts),
-// per bot ("Suggest next steps", PATCH /api/bots/:id suggestNextSteps), off by
+// per bot ("Suggest next steps", PATCH /api/bots/:id suggestNextSteps), on by
 // default in a project and in a plain chat (P08). Reading them asks
 // no model and sends nothing; while the owner's message is the newest row (a
 // turn is running) there are none.
@@ -73,11 +73,16 @@ posixOnly("1.0.26 D9 suggested next steps, through GET /api/threads/:id/suggeste
   }, 60000);
   afterAll(async () => { await fixture?.close(); });
 
-  it("a plain chat: off by default; once turned on, the reply's own offer, sent only by a tap, with no model call", async () => {
+  it("A11 untouched plain chat and saved choices show the reply's own offer, sent only by a tap, with no model call", async () => {
     const plain = (await roster()).bots.find(bot => bot.id === plainId);
     expect((await api("POST", `/api/bots/${plainId}/messages`, { threadId: plain.threadId, text: "Fix the parser" })).status).toBe(202);
     await settledReply(plain.threadId, REPLIES[0]!);
     await expect.poll(async () => (await roster()).bots.find(bot => bot.id === plainId).busy, { timeout: 20000 }).toBe(false);
+    const initial = { rows: (await rows(plain.threadId)).length, calls: oneShots(), turns: readFileSync(tmp("reply-state"), "utf8") };
+    const defaults = await suggested(plain.threadId);
+    expect(defaults.suggestions).toEqual(expect.arrayContaining(["Yes, add tests for my parser", "Not now"]));
+    expect({ rows: (await rows(plain.threadId)).length, calls: oneShots(), turns: readFileSync(tmp("reply-state"), "utf8") }).toEqual(initial);
+    expect((await api("PATCH", `/api/bots/${plainId}`, { suggestNextSteps: false })).status).toBe(200);
     const off = await suggested(plain.threadId);
     expect(off.status).toBe(200);
     expect(off.suggestions).toEqual([]);
@@ -105,13 +110,15 @@ posixOnly("1.0.26 D9 suggested next steps, through GET /api/threads/:id/suggeste
     expect(after.suggestions).toEqual(["The cover brief", "The blurb"]);
   });
 
-  it("a project: off by default for its bot (P08); that bot's setting turns it on and back off", async () => {
+  it("a project room follows its speaker setting off, on and off again", async () => {
     const group = (await roster()).groups.find(item => item.id === "sug-project");
     expect((await api("POST", "/api/groups/sug-project/messages", { text: "Where are we?" })).status).toBeLessThan(300);
     await settledReply(group.threadId, REPLIES[2]!);
-    const offByDefault = await suggested(group.threadId);
-    expect(offByDefault.status).toBe(200);
-    expect(offByDefault.suggestions).toEqual([]);
+    const byDefault = await suggested(group.threadId);
+    expect(byDefault.status).toBe(200);
+    expect(byDefault.suggestions).toEqual(["Yes, email the sample chapter to the editor", "Not now"]);
+    expect((await api("PATCH", `/api/bots/${leadId}`, { suggestNextSteps: false })).status).toBe(200);
+    expect((await suggested(group.threadId)).suggestions).toEqual([]);
     expect((await api("PATCH", `/api/bots/${leadId}`, { suggestNextSteps: true })).status).toBe(200);
     const turnedOn = await suggested(group.threadId);
     expect(turnedOn.suggestions).toEqual(["Yes, email the sample chapter to the editor", "Not now"]);

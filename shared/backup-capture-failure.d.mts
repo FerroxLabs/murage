@@ -7,7 +7,7 @@ export function normalizeCaptureFailure(input: unknown): BackupCaptureFailure | 
 export type BackupTranslate = { lookup(key: string, params?: Record<string, string | number>): string }["lookup"];
 export const BACKUP_SENTENCE_KEYS: {
   readonly capture: Readonly<Record<"BACKUP_STARTED_AS_ADMINISTRATOR", "backup.stopped.administrator">>;
-  readonly wait: Readonly<Record<"space" | "data" | "dataUnknown" | "spaceUnknown" | "drive" | "busy" | "interrupted", string>>;
+  readonly wait: Readonly<Record<"space" | "data" | "dataUnknown" | "recovery" | "spaceUnknown" | "drive" | "busy" | "interrupted", string>>;
 };
 export const BACKUP_WHOLE_SENTENCE_CODES: readonly string[];
 export function backupSentenceKey(code: unknown): string | null;
@@ -39,7 +39,7 @@ export function backupFailureClass(code: unknown): "wait" | "review";
 export const BACKUP_WAIT_TRIGGERS: Readonly<Record<BackupWaitCause, string>>;
 export function backupWaitDelayMs(attempts: number): number;
 export function backupSizeWords(bytes: unknown): string | null;
-export const BACKUP_WAIT_SENTENCES: Readonly<Record<BackupWaitCause | "spaceUnknown" | "data" | "dataUnknown", string>>;
+export const BACKUP_WAIT_SENTENCES: Readonly<Record<BackupWaitCause | "recovery" | "spaceUnknown" | "data" | "dataUnknown", string>>;
 export function backupWaitSentence(wait: unknown, translate?: BackupTranslate): string;
 
 export function delayForStops(stops: number): number;

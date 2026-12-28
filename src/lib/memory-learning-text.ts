@@ -5,7 +5,7 @@
 // They live apart from memory-learning.ts because that file is read by server tests, which cannot
 // reach the renderer's language catalogue.
 import { canRaiseCeiling } from "@/lib/learning-limit";
-import { t } from "@/lib/i18n";
+import { t } from "@/lib/review-words-pack";
 import type { LocaleKey } from "@/locales";
 import { ceilingState, formatTokens, learningConnectionLabel, type LearningCeilingStatus, type MemoryLearning, type SemanticIndexStatus } from "@/lib/memory-learning";
 

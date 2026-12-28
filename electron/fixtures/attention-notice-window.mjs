@@ -16,16 +16,6 @@ app.setPath("userData", root); app.setPath("sessionData", root);
 app.disableHardwareAcceleration();
 const step = name => console.log(`step:${name}`);
 
-// The OS `failed` event is reported, never hidden. MURAGE_V1_SUPPRESS_FAILED=1 stops the headless box's missing-daemon `failed` from
-// reaching the router's listener; the test says so in its output.
-const failedSeen = [];
-const suppress = process.env.MURAGE_V1_SUPPRESS_FAILED === "1";
-const realOn = Notification.prototype.on;
-Notification.prototype.on = function (event, listener) {
-  if (event === "failed" && suppress) return this;
-  return realOn.call(this, event, listener);
-};
-
 const server = http.createServer((req, res) => { res.setHeader("content-type", "text/html"); res.end("<!doctype html><title>v1</title><p>v1</p>"); });
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
@@ -41,6 +31,7 @@ app.whenReady().then(async () => {
   sessions.track(contents);
 
   const notices = [];
+  const lateFailures = [];
   const quiet = { locked: false, sharing: false, fullscreen: false, focus: false };
   const presence = { rev: 0, quiet: () => quiet, watch: () => () => {}, markConservative() {}, async refresh() { return { ...quiet, rev: 0 }; } };
   const prefs = { origin: "new", surfaces: { notify: true, receipt: true, pill: false, bubble: false }, hideFullscreen: false, respectFocus: false, quietSummary: false, nudgeMinutes: 0 };
@@ -52,11 +43,18 @@ app.whenReady().then(async () => {
     sendToSession(home, session, message) { messages.push(message); return true; },
     createNotice(options) {
       const notice = new Notification(options); // the REAL Electron Notification
-      const spy = { shown: 0, closed: 0, notice };
+      const spy = { shown: 0, closed: 0, failed: 0, notice };
+      notice.on("failed", () => { spy.failed++; });
+      // Only after a real refusal, exercise the opposite ordering on a new card: settle before delivery failure.
+      if (notices[0]?.failed) {
+        const on = notice.on.bind(notice);
+        notice.on = (event, listener) => event === "failed"
+          ? on(event, (...args) => lateFailures.push(() => listener(...args)))
+          : on(event, listener);
+      }
       const show = notice.show.bind(notice), close = notice.close.bind(notice);
       notice.show = () => { spy.shown++; return show(); };
       notice.close = () => { spy.closed++; return close(); };
-      realOn.call(notice, "failed", () => failedSeen.push(spy));
       notices.push(spy); return notice;
     },
   });
@@ -68,19 +66,33 @@ app.whenReady().then(async () => {
   assert.equal(main.hello(owner).ok, true);
   step("session-bound");
 
-  const offered = await main.offer(owner, { kind: "approval", ref: "ref1", requestId: "q1", threadId: "t1", messageId: "m1", botId: "b1", session: nonce });
-  assert.equal(offered.ok, true, JSON.stringify(offered));
-  const shown = messages.findLast(m => m.type === "show" && m.ref === "ref1");
-  assert.ok(shown, `main asked the renderer to show: decision=${offered.decision}`);
-  const presented = await main.present(owner, { title: "Ada", body: "Please review", privatePreview: false, silent: false, session: nonce, ref: "ref1", gen: shown.gen });
-  assert.equal(presented.ok, true, JSON.stringify(presented));
-  const record = [...main.records.values()][0];
-  assert.equal(record?.state, "SHOWN"); assert.match(record.handle, /^m:/);
-  assert.equal(notices.length, 1); const spy = notices[0];
-  assert.equal(spy.shown, 1); assert.ok(spy.notice instanceof Notification);
-  step(`notice-shown-real-notification failedSeen=${failedSeen.length} suppress=${suppress}`);
-  await new Promise(resolve => setTimeout(resolve, 500)); // give a missing notification daemon time to emit `failed`
-  console.log(`info:failed-events-after-show=${failedSeen.length} state=${record.state} records=${main.records.size}`);
+  async function present(index) {
+    const ref = `ref${index}`, requestId = `q${index}`;
+    const offered = await main.offer(owner, { kind: "approval", ref, requestId, threadId: "t1", messageId: "m1", botId: "b1", session: nonce });
+    assert.equal(offered.ok, true, JSON.stringify(offered));
+    const shown = messages.findLast(m => m.type === "show" && m.ref === ref);
+    assert.ok(shown, `main asked the renderer to show: decision=${offered.decision}`);
+    const presented = await main.present(owner, { title: "Ada", body: "Please review", privatePreview: false, silent: false, session: nonce, ref, gen: shown.gen });
+    assert.equal(presented.ok, true, JSON.stringify(presented));
+    const record = [...main.records.values()][0];
+    assert.equal(record?.state, "SHOWN"); assert.match(record.handle, /^m:/);
+    assert.equal(notices.length, index); const spy = notices.at(-1);
+    assert.equal(spy.shown, 1); assert.ok(spy.notice instanceof Notification);
+    step(`notice-shown-real-notification failedSeen=${spy.failed}`);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    console.log(`info:failed-events-after-show=${spy.failed} state=${record.state} records=${main.records.size}`);
+    return { record, spy, requestId };
+  }
+  let { record, spy, requestId } = await present(1);
+  if (spy.failed) {
+    assert.equal(record.retired, true);
+    assert.equal(record.outcome, "counted");
+    assert.equal(record.notice, null);
+    assert.equal(main.records.size, 0);
+    assert.equal(main.settled("local", "t1", requestId), true);
+    step("failed-notice-retired");
+    ({ record, spy, requestId } = await present(2));
+  }
 
   const stillShown = label => {
     assert.equal(main.records.size, 1, `${label}: record kept`);
@@ -104,9 +116,12 @@ app.whenReady().then(async () => {
   stillShown("after crash"); step("survives-crash");
 
   // (3) settle from another surface.
-  assert.equal(main.settled("local", "t1", "q1"), true);
+  assert.equal(main.settled("local", "t1", requestId), true);
   assert.equal(spy.closed, 1, "close() called exactly once on the same Notification");
   assert.equal(main.records.size, 0, "record gone"); assert.equal(record.retired, true);
+  assert.equal(lateFailures.length, spy.failed);
+  for (const deliver of lateFailures) deliver();
+  assert.equal(main.records.size, 0, "late failure cannot revive a settled notice");
   await new Promise(resolve => setTimeout(resolve, 200));
   assert.equal(spy.closed, 1, "still exactly once"); step("settle-closes-same-notice-once");
   console.log("attention-notice-passed");

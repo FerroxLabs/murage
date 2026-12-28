@@ -2,10 +2,10 @@
 // Copyright 2026 Ferrox Labs
 // A bot's helpers (sub agents), on any engine. Live: one quiet line under the
 // working indicator ("3 helpers working") that opens an inline list. Settled:
-// the same rows inside the turn's "Worked for" summary. No modal, nothing
+// the same rows inside the turn's steps line. No modal, nothing
 // added to the conversation text.
 import { useId, useState } from "react";
-import { Check, ChevronRight } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { WorkingTimer } from "@/components/WorkingIndicator";
@@ -50,30 +50,6 @@ export function HelpersLine({ helpers, defaultOpen = false }: { helpers: Subtask
       </button>
       {/* Spoken when the line changes (a helper starts or finishes), never on a timer tick. */}
       <span role="status" aria-live="polite" className="sr-only">{line}</span>
-      {open && <HelperRows helpers={helpers} id={listId} />}
-    </div>
-  );
-}
-
-/** A settled turn with helpers but no narration to fold: the same "Worked for"
- * pill, opening onto the rows. */
-export function HelpersSummary({ label, helpers, defaultOpen = false }: { label: string; helpers: Subtask[]; defaultOpen?: boolean }) {
-  const [open, setOpen] = useState(defaultOpen);
-  const listId = useId();
-  return (
-    <div data-testid="helpers-summary" className="flex flex-col items-start gap-2">
-      <button
-        type="button"
-        onClick={() => setOpen((value) => !value)}
-        aria-expanded={open}
-        aria-controls={open ? listId : undefined}
-        data-run-toggle
-        className="flex items-center gap-2 rounded-full border border-hairline/40 bg-panel px-3 py-1.5 text-[13px] text-ink-secondary hover:bg-control focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-      >
-        <Check size={13} className="text-success" aria-hidden="true" />
-        <span>{label}</span>
-        <ChevronRight size={13} className={open ? "rotate-90" : undefined} aria-hidden="true" />
-      </button>
       {open && <HelperRows helpers={helpers} id={listId} />}
     </div>
   );

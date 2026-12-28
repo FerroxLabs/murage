@@ -6,8 +6,8 @@ const path = require("node:path");
 const STAGE_PREFIX = "murage-cua-linux-x64-";
 const LEGACY_STAGE_GRACE_MS = 10 * 60 * 1000;
 const FILES = Object.freeze({
-  "cua-driver": "e27a60e854946d242adb176f249929ba142d81dfbfeb434aee0248927b50cd25",
-  "cua-cursor-theme": "6f4e6ca429c83a14c4ca8354566eb3a0bd8562339167779ef552977b895da574",
+  "cua-driver": "a2c1c2de1b92851b8a90d68b5a36c6731638a1ce0b6b6557e81b4b77a7112e23",
+  "cua-cursor-theme": "833c6c4f51995e54a232c71776222f938da0681ad952c32dd3f83cc7ddb81b29",
 });
 
 function sha256(file, fileSystem = fs) {
