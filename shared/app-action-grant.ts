@@ -186,6 +186,9 @@ function unwrapped(input: unknown, mounts: readonly McpMountRecord[] | undefined
   return { kind: "unproven", why: `a call wrapped more than ${WRAP_DEPTH} deep` };
 }
 
+/** The why of a call whose engine names no tool at all (no kind, or a kind that names nothing): not a stamp that failed its check. */
+export const isUnnamedCallWhy = (why: string): boolean => /^an engine tool (?:with no kind|of kind "[^]*" names nothing it runs)$/.test(why);
+
 /** The tool an ask runs, from the engine's own facts and this turn's mounts
  * (Rules 4, 8..11, 30). */
 export function resolveCall(call: GrantCall | undefined): ResolvedCall {

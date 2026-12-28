@@ -25,14 +25,13 @@ const workspace = readFileSync(join(root, "pnpm-workspace.yaml"), "utf8");
 const manifestPath = join(root, "dist-server", "whatsapp-runtime-manifest.json");
 const staged = existsSync(manifestPath);
 
-/** Licences a staged package may declare. GPL-3.0 is allowed for libsignal only. */
+/** Licences a staged package may declare. */
 export const LICENSE_ALLOWLIST = new Set(["MIT", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "0BSD", "BlueOak-1.0.0", "Zlib"]);
-const GPL_ONLY_FOR = new Map([["libsignal", new Set(["GPL-3.0", "GPL-3.0-only", "GPL-3.0-or-later"])]]);
 
-/** True when an SPDX expression ("A OR B", "A AND B", parentheses) is allowed for `name`. */
-export function licenseAllowed(name: string, expression: string | null): boolean {
+/** True when an SPDX expression ("A OR B", "A AND B", parentheses) is allowed. */
+export function licenseAllowed(expression: string | null): boolean {
   if (!expression) return false;
-  const ok = (id: string) => LICENSE_ALLOWLIST.has(id) || (GPL_ONLY_FOR.get(name)?.has(id) ?? false);
+  const ok = (id: string) => LICENSE_ALLOWLIST.has(id);
   return expression
     .replace(/[()]/g, " ")
     .split(/\s+AND\s+/)
@@ -50,7 +49,7 @@ describe("WhatsApp runtime pin (committed sources)", () => {
   });
 
   it("pins baileys and jimp exactly in package.json", () => {
-    expect(pkg.dependencies.baileys).toBe("7.0.0-rc14");
+    expect(pkg.dependencies.baileys).toBe("7.3.0");
     expect(pkg.dependencies.baileys).toBe(pin.packages.baileys.version);
     expect(pkg.dependencies.jimp).toBe(pin.packages.jimp.version);
     expect(pkg.dependencies.jimp).toMatch(/^\d+\.\d+\.\d+$/);
@@ -62,9 +61,10 @@ describe("WhatsApp runtime pin (committed sources)", () => {
     }
   });
 
-  it("is at or past the CVE-2026-48063 fix (7.0.0-rc12)", () => {
-    const rc = Number(/^7\.0\.0-rc(\d+)$/.exec(pin.packages.baileys.version)?.[1]);
-    expect(rc).toBeGreaterThanOrEqual(12);
+  it("is at or past the last published advisory fix (7.2.2; before it 7.0.2 and 7.0.0-rc12)", () => {
+    const [major, minor, patch] = /^(\d+)\.(\d+)\.(\d+)$/.exec(pin.packages.baileys.version)!.slice(1).map(Number);
+    expect(major).toBe(7);
+    expect(minor * 1000 + patch).toBeGreaterThanOrEqual(2002);
   });
 
   it.each(Object.entries(pin.packages))("pnpm-lock.yaml resolves %s at the pinned version and integrity", (name, expected) => {
@@ -72,18 +72,17 @@ describe("WhatsApp runtime pin (committed sources)", () => {
   });
 
   it("marks baileys's sharp peer optional so it is never installed on its behalf", () => {
-    expect(workspace).toMatch(/packageExtensions:\s*\n\s+baileys@7\.0\.0-rc14:\s*\n\s+peerDependenciesMeta:\s*\n\s+sharp:\s*\n\s+optional: true/);
+    expect(workspace).toMatch(/packageExtensions:\s*\n\s+baileys@7\.3\.0:\s*\n\s+peerDependenciesMeta:\s*\n\s+sharp:\s*\n\s+optional: true/);
   });
 
-  it("licence allowlist accepts SPDX expressions and confines GPL-3.0 to libsignal", () => {
-    expect(licenseAllowed("x", "MIT")).toBe(true);
-    expect(licenseAllowed("x", "(MIT OR GPL-3.0)")).toBe(true);
-    expect(licenseAllowed("x", "MIT AND ISC")).toBe(true);
-    expect(licenseAllowed("x", "GPL-3.0")).toBe(false);
-    expect(licenseAllowed("x", "MIT AND GPL-3.0")).toBe(false);
-    expect(licenseAllowed("libsignal", "GPL-3.0")).toBe(true);
-    expect(licenseAllowed("x", null)).toBe(false);
-    expect(licenseAllowed("x", "UNLICENSED")).toBe(false);
+  it("licence allowlist accepts SPDX expressions and refuses GPL-3.0", () => {
+    expect(licenseAllowed("MIT")).toBe(true);
+    expect(licenseAllowed("(MIT OR GPL-3.0)")).toBe(true);
+    expect(licenseAllowed("MIT AND ISC")).toBe(true);
+    expect(licenseAllowed("GPL-3.0")).toBe(false);
+    expect(licenseAllowed("MIT AND GPL-3.0")).toBe(false);
+    expect(licenseAllowed(null)).toBe(false);
+    expect(licenseAllowed("UNLICENSED")).toBe(false);
   });
 });
 
@@ -137,7 +136,7 @@ describe.skipIf(!staged)("staged WhatsApp runtime (needs pnpm build:server)", ()
   });
 
   it("every staged package declares an allowed licence", () => {
-    const bad = manifest.packages.filter((p) => !licenseAllowed(p.name, p.license)).map((p) => `${p.name}@${p.version}: ${p.license}`);
+    const bad = manifest.packages.filter((p) => !licenseAllowed(p.license)).map((p) => `${p.name}@${p.version}: ${p.license}`);
     expect(bad).toEqual([]);
   });
 

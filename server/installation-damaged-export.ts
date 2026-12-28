@@ -9,7 +9,7 @@ import { dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
 import { portableArchivePath, type ArchiveLimits } from "./installation-archive.ts";
 import { InstallationSnapshotError, withOfflineInstallation } from "./installation-database-snapshot.ts";
 import { classifyDataDirEntry, DATA_DIR_RECORDS } from "./data-dir-inventory.ts";
-import { REBUILDABLE_FOLDERS } from "./installation-state-snapshot.ts";
+import { rebuildableFolder } from "./installation-state-snapshot.ts";
 import { publishNoReplace } from "./publish-file.ts";
 import { claimCopyScratch, removeCopy, SettleCopySpaceError, settleFtsCopy, sweepStaleCopyScratch } from "./settle-copy.ts";
 
@@ -95,7 +95,7 @@ export async function writeInstallationDamagedExport(dataDir: string, destinatio
         // What a bot ordinarily makes in its folder never stops this either
         // (0.1.60 audit A-01): rebuildable folders and names a zip can't hold
         // are left in place and listed as omitted.
-        if (path.startsWith("workspaces/") && REBUILDABLE_FOLDERS.has(basename(source))) { manifest.omitted.push({ path, reason: "Rebuildable dependency or cache folder left in place" }); return; }
+        if (path.startsWith("workspaces/") && rebuildableFolder(source, path)) { manifest.omitted.push({ path, reason: "Rebuildable dependency or cache folder left in place" }); return; }
         const folded = new Set<string>();
         for (const name of readdirSync(source).sort()) {
           const child = `${path}/${name}`;

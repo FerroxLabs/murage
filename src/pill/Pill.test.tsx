@@ -477,8 +477,8 @@ it("r170: a refused home Dictate shows the refusal inside the capsule, in place 
   expect([...container.querySelectorAll(".pill-home button")].map(node => node.getAttribute("aria-label"))).toEqual([t("pill.dictate"), t("pill.call"), t("pill.chat")]);
 });
 
-// Notify me v2 item 6 (MAIN r197): the black pill's states. One bot: "Aria needs you" + count chip; several: faces (up to 3),
-// "Aria, Max and 1 more" and the total; 99+ past 99; the finished line names the bot for its 6 s; black in both skins.
+// Notify me v2 item 6 (MAIN r197): the pill's states. One bot: "Aria needs you" + count chip; several: faces (up to 3),
+// "Aria, Max and 1 more" and the total; 99+ past 99; the finished line names the bot for its 6 s.
 describe("v2 pill states", () => {
   const card = (cardId: string, botName: string) => ({ cardId, display: { botName, title: `${botName} task`, willRun: "echo" }, level: "quick", openToken: `open-${cardId}` });
   const capsule = () => ({ label: container.querySelector(".pill-label")?.textContent, count: container.querySelector(".pill-count")?.textContent ?? null,
@@ -523,10 +523,25 @@ describe("v2 pill states", () => {
       await toggle(); expect(fitHeight).toHaveBeenCalledTimes(2);
     } finally { box.mockRestore(); }
   });
-  it("is drawn on the dark skin in both OS skins", async () => {
-    document.documentElement.dataset.skin = "light"; await mount();
-    expect(container.querySelector("main")!.dataset.skin).toBe("dark");
-    delete document.documentElement.dataset.skin;
+  it("follows the window skin when the OS changes appearance", async () => {
+    await mount();
+    try {
+      for (const skin of ["light", "dark"]) {
+        document.documentElement.dataset.skin = skin;
+        expect(container.querySelector("main")!.closest<HTMLElement>("[data-skin]")?.dataset.skin).toBe(skin);
+      }
+    } finally { delete document.documentElement.dataset.skin; }
+  });
+  it("keeps decisions separate when the pill shows several requests", async () => {
+    const first = { ...card("a", "Aria"), actionToken: "first" };
+    const second = { ...card("b", "Sam"), actionToken: "second" };
+    data = { ...data, items: [first, second], pill: { ...data.pill!, state: "stacked", count: 2 } };
+    await mount();
+    expect(container.querySelector(".attention-primary")).toBeNull();
+    const request = [...container.querySelectorAll("article")].find(node => node.textContent?.includes("Sam task"))!;
+    const allow = [...request.querySelectorAll("button")].find(node => node.textContent === t("trayPanel.allow"))!;
+    await act(async () => allow.click());
+    expect(bridge.act).toHaveBeenCalledExactlyOnceWith("second", "allow", undefined);
   });
 });
 

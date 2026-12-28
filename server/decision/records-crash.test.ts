@@ -33,3 +33,18 @@ it('A4a A4c orphaned queue re-decided RUN persists one answerId before transport
  const dispose=d.installQueueSources([{kind:'email',pendingApprovals:()=>pending?[item]:[],reopen:()=>({kind:'service',service:'email',claim:f.claim,call}),base:baseCard,renew:async()=>item,cancel:async()=>{throw new Error('fixture-crash');},respond:async(_item,_answer,options)=>{observed.push(readQueueDelivery(f.db,item.approvalId));ids.push(options!.answerId);if(fail)throw new Error('fixture-crash');pending=false;return {state:'accepted'};}}]);
  try{await expect(d.recover()).rejects.toThrow('fixture-crash');fail=false;await d.recover();for(const receipt of observed)expect(receipt).toMatchObject({answerId:ids[0],delivery:'pending'});expect(new Set(ids).size).toBe(1);expect(pending).toBe(false);expect(d.openApprovals()).toHaveLength(0);expect(f.db.prepare("SELECT COUNT(*) n FROM messages WHERE kind='options'").get()!.n).toBe(0);}finally{dispose();}
 });
+
+it('a lost server receipt from a replaced engine does not interrupt the new engine',async()=>{
+ const f=fixture();
+ const ref=card(d.decide(f.open('server',{}, {requestType:'question',tool:'mcp_approval',ambient:true,
+  questions:[{id:'q1',question:'Notes changed',options:[{label:'Approve'}],multiSelect:false,allowOther:false}]}),baseCard));
+ await d.presentApproval(ref,{title:'Question',subtitle:'Notes changed'});
+ f.respond.mockImplementationOnce(async()=>{
+  f.publish({type:'request.resolved',threadId:'t',turnId:'turn',providerInstanceId:'p',requestId:'server',
+   source:'system',behavior:'deny',settlement:'superseded'});
+  return {state:'failed'};
+ });
+ await d.answerApproval(ref,{behavior:'answer',answers:[{id:'q1',selected:['Approve']}]});
+ expect(f.respond).toHaveBeenCalledOnce();
+ expect(f.interrupt).not.toHaveBeenCalled();
+});

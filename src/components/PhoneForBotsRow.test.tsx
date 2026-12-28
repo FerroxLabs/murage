@@ -1,9 +1,41 @@
-// 1.0.9 phone tools N3-web: the "Phone for your bots" row. Pure show/hide rule, a presentational view, and the one click.
+// @vitest-environment jsdom
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
-import { openPhoneForBotsScreen, PhoneForBotsView, phoneForBotsVisible } from "./PhoneForBotsRow";
+import { resetNativeShellForTest } from "@/lib/native-shell";
+import { cleanup, installDOMHarness, mount, settle } from "../testing/dom-harness";
+import { openPhoneForBotsScreen, PhoneForBotsRow, PhoneForBotsView, phoneForBotsVisible } from "./PhoneForBotsRow";
+
+describe("the paired phone", () => {
+  let restore: () => void;
+  beforeAll(() => { restore = installDOMHarness(); });
+  afterAll(() => restore());
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); resetNativeShellForTest(); });
+
+  it.each([
+    ["offered", () => Response.json({ ok: true, phoneJobs: 1 }), true],
+    ["missing", () => Response.json({ ok: true }), false],
+    ["wrong type", () => Response.json({ phoneJobs: true }), false],
+    ["500", () => Response.json({ phoneJobs: 1 }, { status: 500 }), false],
+    ["rejected", () => { throw new TypeError("offline"); }, false],
+  ] as const)("health check %s", async (_, health, visible) => {
+    vi.stubGlobal("murageNative", { hello: () => ({ version: 1, methods: ["openPhoneForBots"] }), openPhoneForBots: vi.fn() });
+    vi.stubGlobal("fetch", async (path: string) => path === "/healthz" ? health() : Response.json({ error: "no route: GET " + path }, { status: 404 }));
+    const { container } = mount(<PhoneForBotsRow />);
+    await settle();
+    expect(!!container.querySelector('[data-testid="phone-for-bots-row"]')).toBe(visible);
+  });
+
+  it.each(["outside the app", "method not listed"])("stays hidden without a request when %s", async reason => {
+    if (reason === "method not listed") vi.stubGlobal("murageNative", { hello: () => ({ version: 1, methods: [] }), openPhoneForBots: vi.fn() });
+    vi.stubGlobal("fetch", vi.fn());
+    const { container } = mount(<PhoneForBotsRow />);
+    await settle();
+    expect(container.textContent).toBe("");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
 
 describe("when the row shows", () => {
   it("shows only inside the app, with the method listed, and with phones offered", () => {

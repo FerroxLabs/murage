@@ -18,8 +18,8 @@ const level = (bot: { autoApprove?: boolean; fullAccess?: boolean; noLimits?: bo
 const PROFILE = "fixtureprofile";
 const instrumentation = `
 const fs = await import('node:fs'), path = await import('node:path');
-fs.mkdirSync(path.join(process.env.MURAGE_DATA_DIR, 'browser-extension'), { recursive: true, mode: 0o700 });
-if (!fs.existsSync(path.join(process.env.MURAGE_DATA_DIR, 'browser-extension', 'approvals.json'))) fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR, 'browser-extension', 'approvals.json'), '{}', { mode: 0o600 });
+const { seedBrowserApprovals } = await import(${JSON.stringify(new URL('./testing/private-test-dir.ts', import.meta.url).href)});
+seedBrowserApprovals(process.env.MURAGE_DATA_DIR);
 const { registerHooks } = await import('node:module');
 registerHooks({ load(url, context, next) {
   if (url.endsWith('/browser-extension-integration.ts')) return { format: 'module', shortCircuit: true, source: \`export class BrowserExtensionIntegration{constructor(){this.approvals={resolve:()=>false,drain:async()=>{}};}async start(){return this;}status(){return {profiles:[{profileId:'${PROFILE}',browser:'chrome',name:'Fixture profile'}],bindings:[]};}hostConfigPath(){return 'fixture-helper';}async dispatch(){return {tools:[]};}cancelThread(){}async ownerAction(){}async close(){}}export function routineThreadSignal(){return ()=>false;}export function delegatedTurnUnattended(){return false;}\` };

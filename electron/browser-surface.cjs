@@ -872,7 +872,7 @@ function createBrowserSurfaceManager({
     contents.on("login", (event, _details, _authInfo, callback) => {
       event.preventDefault();
       callback();
-      pushBounded(entry.notices, "Blocked an HTTP authentication prompt; take control and use a normal web sign-in instead");
+      pushBounded(entry.notices, "Blocked an HTTP authentication prompt; press Take over and use a normal web sign-in instead");
     });
     contents.on("select-client-certificate", (event, _url, _certificates, callback) => {
       event.preventDefault();
@@ -1260,7 +1260,7 @@ function createBrowserSurfaceManager({
     }
     const privacy = await capturePrivacy(entry, lease);
     if (privacy.hasProtectedValue) {
-      throw new Error("browser_screenshot is unavailable while a protected field contains a value; use browser_snapshot or browser_read, or take control to inspect it yourself");
+      throw new Error("browser_screenshot is unavailable while a protected field contains a value; use browser_snapshot or browser_read, or ask the owner to press Take over and look at it");
     }
   };
 
@@ -1270,12 +1270,12 @@ function createBrowserSurfaceManager({
     }
     const privacy = await capturePrivacy(entry, lease);
     if (privacy.hasProtectedValue) {
-      throw new Error("a protected credential, verification, payment, or identity field contains a value — take control to complete or clear that step first");
+      throw new Error("a protected credential, verification, payment, or identity field contains a value; the owner must press Take over and complete or clear that step first");
     }
   };
 
   const protectedReadError = () => new Error(
-    "browser_read is unavailable while a protected field contains a value; take control to complete or clear that step first",
+    "browser_read is unavailable while a protected field contains a value; the owner must press Take over and complete or clear that step first",
   );
 
   const redactPrivacyStrings = (value, privacies) => {
@@ -1314,7 +1314,7 @@ function createBrowserSurfaceManager({
     // cleared: URLs and other text could themselves be a mirrored secret.
     entry.dialogs.splice(0);
     entry.notices.splice(0);
-    const message = "Protected page content is hidden while a credential, verification, payment, or identity field contains a value. Take control to complete or clear that step first.";
+    const message = "Protected page content is hidden while a credential, verification, payment, or identity field contains a value. Take over to complete or clear that step first.";
     return {
       url: "",
       title: "Protected content hidden",

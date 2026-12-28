@@ -13,6 +13,11 @@ describe("thread links", () => {
     expect(threadLinkUrl(`https://example.com/${"é".repeat(1_000)}`)).toBeNull();
   });
 
+  it("refuses an address with a sign-in in it, which everyone who sees the conversation could read", () => {
+    for (const url of ["https://user:pass@github.com/o/r/pull/12", "https://token@github.com/o/r/pull/12", "http://:pass@example.com/"]) expect(threadLinkUrl(url), url).toBeNull();
+    expect(threadLinkUrl("https://example.com/@user:pass/x?mail=a@b.example")).toBe("https://example.com/@user:pass/x?mail=a@b.example");
+  });
+
   it("labels pull requests, issues, merge requests (self-hosted too) and nothing else", () => {
     expect(threadLinkLabel("https://github.com/o/r/pull/123")).toBe("#123");
     expect(threadLinkLabel("https://github.com/o/r/pull/123/files")).toBe("#123");

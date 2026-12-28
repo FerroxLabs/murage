@@ -1,3 +1,4 @@
+import { classifyLocalHostname } from "../../shared/local-models";
 import {
   useCallback,
   useEffect,
@@ -7,18 +8,13 @@ import {
   useRef,
   useState,
 } from "react";
-import {
-  ArrowLeft,
-  Check,
-  Globe,
-  Loader2,
-  Mail,
-  QrCode,
-  RefreshCw,
-  ShieldCheck,
-  Smartphone,
-  Wifi,
-} from "lucide-react";
+import { ArrowLeft, Check, Loader2, RefreshCw, ShieldCheck, Wifi } from "lucide-react";
+import { Button } from "./ui/Button";
+import { Card } from "./ui/Card";
+import { Dialog } from "./ui/Dialog";
+import { EmptyState } from "./ui/EmptyState";
+import { Field } from "./ui/Field";
+import { Notice } from "./ui/Notice";
 import { QRCodeSVG } from "qrcode.react";
 import {
   companionPairingAddressText,
@@ -69,6 +65,7 @@ import { KeepAwakeOffer } from "./KeepAwakeOffer";
 import { LanPairing } from "./LanPairing";
 import { ReplaceOldDevice } from "./ReplaceOldDevice";
 import { TailnetHttpsHelpCard } from "./TailnetHttpsHelp";
+import { enterSaves } from "@/lib/composer-enter";
 
 export interface PhoneDevice {
   id: string;
@@ -235,6 +232,16 @@ export function companionDoorUrl(door: CompanionBrowserDoor | null | undefined):
   return `${door.scheme}://${dialable}${port}`;
 }
 
+/** A loopback link opened on another device would point back to that device. */
+export function phonePageDoor(door: CompanionBrowserDoor | null | undefined): CompanionBrowserDoor | null {
+  const url = companionDoorUrl(door);
+  if (!url || !door) return null;
+  try {
+    const name = new URL(url).hostname.replace(/^\[|\]$/g, "");
+    return classifyLocalHostname(name) === "loopback" ? null : door;
+  } catch { return null; }
+}
+
 /** The second way in, said in the order a person needs it: where to go, then
  * what to type.
  *
@@ -257,8 +264,8 @@ export function typedCodeInstruction(doorUrl: string | null): {
   // No address to give yet — the door is still coming up, or this is the
   // local-network fallback. Still say the code can be typed, because the
   // alternative is the old dead end where the only named route was a camera.
-  if (!doorUrl) return { lead: "No camera? Open Murage's address on that computer and type this code.", url: null, tail: "" };
-  return { lead: "No camera? Open ", url: doorUrl, tail: " on that computer and type this code." };
+  if (!doorUrl) return { lead: t("ux.face-g6b.pair.noCamera"), url: null, tail: "" };
+  return { lead: t("ux.face-g6b.pair.open") + " ", url: doorUrl, tail: " " + t("ux.face-g6b.pair.type") };
 }
 
 export type CompanionBridge = {
@@ -424,6 +431,7 @@ export interface PhoneSetupController {
   changeEmail: () => void;
   start: () => void;
   useLocal: () => void;
+  askWifi: () => void;
   /** The warning that Wi-Fi pairing is not encrypted is showing. */
   lanPrompt: boolean;
   /** Turn Wi-Fi pairing on, then carry on with the pairing that asked for it. */
@@ -783,18 +791,18 @@ export function usePhoneSetupController(profileEmail = ""): PhoneSetupController
 
   // The local network is plain HTTP, so the door is not there until the person
   // says so (audit C6): ask first, with the warning, then pair.
-  const [lanPrompt, setLanPrompt] = useState(false);
+  const [lanPrompt, setLanPrompt] = useState<"pair" | "enable" | null>(null);
   const lanOff = state?.lanPairing ? !state.lanPairing.on : false;
   const useLocal = useCallback(() => {
-    if (lanOff) { setLanPrompt(true); return; }
+    if (lanOff) { setLanPrompt("pair"); return; }
     startLocal();
   }, [lanOff, startLocal]);
   const confirmLan = useCallback(() => {
-    const carryOn = lanPrompt;
-    setLanPrompt(false);
+    const carryOn = lanPrompt === "pair";
+    setLanPrompt(null);
     void act((companion) => companion.lanPairing(true)).then(() => { if (carryOn) startLocal(); });
   }, [act, lanPrompt, startLocal]);
-  const dismissLan = useCallback(() => setLanPrompt(false), []);
+  const dismissLan = useCallback(() => setLanPrompt(null), []);
 
   const useTailscale = useCallback(() => {
     const baseline = phoneSetupBaseline(state?.devices ?? null);
@@ -1124,7 +1132,8 @@ export function usePhoneSetupController(profileEmail = ""): PhoneSetupController
     },
     start,
     useLocal,
-    lanPrompt,
+    askWifi: () => setLanPrompt("enable"),
+    lanPrompt: lanPrompt !== null,
     confirmLan,
     dismissLan,
     useTailscale,
@@ -1308,52 +1317,17 @@ function WebUiReadinessPanel({
   if (desktop === false) return null;
   const rows = webUiReadinessRows(readiness, desktop);
   return (
-    <div className="mt-4 w-full max-w-[420px] rounded-xl border border-hairline/50 px-3 py-2.5 text-left">
+    <Card pad>
       {rows.map((row) => (
-        <div key={row.label} className="flex items-baseline justify-between gap-3 py-1">
-          <span className="text-[12px] text-ink-secondary">{row.label}</span>
-          <span
-            className={`truncate text-[12px] ${row.good ? "text-ink" : "text-ink-secondary"}`}
-            title={row.value}
-          >
-            {row.value}
-          </span>
+        <div key={row.label} className="lk-meta flex flex-wrap items-baseline justify-between gap-2 py-1">
+          <span>{row.label}</span>
+          <span className={row.good ? "text-ink [overflow-wrap:anywhere]" : "[overflow-wrap:anywhere]"}>{row.value}</span>
         </div>
       ))}
       {readiness.canRecheck && !readiness.ready && (
-        // Tailscale is routinely installed or signed into after Murage has
-        // already started, and the sidecar read the tailnet once, at boot. So
-        // this is not a refresh button in the decorative sense: without it a
-        // working tailnet reads as permanently absent until somebody restarts
-        // the app, and nobody would think to.
-        <button
-          disabled={busy}
-          onClick={onRecheck}
-          className="mt-1.5 flex items-center gap-1.5 text-[12px] text-accent hover:opacity-80 disabled:opacity-40"
-        >
-          <RefreshCw size={12} /> Check for Tailscale again
-        </button>
+        <Button disabled={busy} onClick={onRecheck} icon={RefreshCw}>{t("ux.face-g6b.pair.check")}</Button>
       )}
-    </div>
-  );
-}
-
-function ValuePoints() {
-  const points: Array<{ Icon: typeof Smartphone; title: string; detail: string }> = [
-    { Icon: Smartphone, title: "Any device", detail: "A phone, a tablet, another laptop. Just a browser." },
-    { Icon: Check, title: "Nothing to install", detail: "No app store, no account. Scan and you are in." },
-    { Icon: ShieldCheck, title: "Your tailnet only", detail: "Not the internet. Only devices you approve." },
-  ];
-  return (
-    <div className="mt-5 grid w-full gap-2 sm:grid-cols-3">
-      {points.map(({ Icon, title, detail }) => (
-        <div key={title} className="rounded-xl bg-inset px-3 py-3 text-left">
-          <Icon size={16} className="text-accent" />
-          <div className="mt-2 text-[13px] font-medium text-ink">{title}</div>
-          <div className="mt-0.5 text-[11.5px] leading-relaxed text-ink-secondary">{detail}</div>
-        </div>
-      ))}
-    </div>
+    </Card>
   );
 }
 
@@ -1394,312 +1368,151 @@ export function PhoneSetupFlowView({
   if (c.phase === "intro") {
     const readiness = webUiReadiness(c);
     const httpsHelp = tailnetHttpsHelp(c.remoteAccess);
+    const leave = () => {
+      if (variant === "settings") return c.cancel();
+      c.skip();
+      onSkip?.();
+    };
     return (
-      <div className="flex flex-col items-center text-center">
-        <div className="flex size-14 items-center justify-center rounded-2xl bg-accent/12 text-accent">
-          <Globe size={26} />
-        </div>
-        <h2 className="mt-4 text-[19px] font-semibold text-ink">{WEB_UI_TITLE}</h2>
-        <p className="mt-1.5 max-w-[460px] text-[13.5px] leading-relaxed text-ink-secondary">
-          {WEB_UI_SUBTITLE}
-        </p>
-        <ValuePoints />
-        <WebUiReadinessPanel
-          readiness={readiness}
-          busy={c.busy || c.accountBusy}
-          onRecheck={c.refreshTailscale}
-          desktop={desktop}
-        />
-        {httpsHelp && <TailnetHttpsHelpCard help={httpsHelp} className="mt-3 w-full max-w-[420px]" />}
-        <button
-          onClick={c.start}
-          disabled={!c.state || c.busy || c.accountBusy || !readiness.ready}
-          className="mt-4 w-full max-w-[320px] rounded-lg bg-accent py-2.5 text-[14px] font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          {variant === "settings"
-            ? c.state?.devices.length
-              ? "Add another device"
-              : "Show me the code"
-            : "Show me the code"}
-        </button>
-        {!readiness.ready && (
-          // The reason lives here rather than in a tooltip: a disabled button
-          // with no explanation is the failure this screen was already making
-          // in a different way.
-          <p className="mt-2 max-w-[390px] text-[11.5px] leading-relaxed text-ink-secondary">
-            {readiness.blocker}
-          </p>
-        )}
-        {c.error && <p role="alert" className="mt-3 max-w-[390px] text-[12.5px] text-danger">{c.error}</p>}
-        {c.pairingCloseFailed && <button type="button" onClick={c.retryPairingClose} className="mt-2 rounded-lg border border-hairline/60 px-3 py-1.5 text-[12.5px] text-ink hover:bg-inset">Retry closing the code</button>}
-        {variant === "onboarding" && (
-          <>
-            <button
-              onClick={() => {
-                c.skip();
-                onSkip?.();
-              }}
-              className="mt-2.5 text-[12.5px] text-ink-secondary hover:text-ink"
-            >
-              Not now
-            </button>
-            <p className="mt-2 text-[11.5px] text-ink-secondary">
-              You can resume anytime from Settings → Phone and other devices.
-            </p>
-          </>
-        )}
-      </div>
+      <Dialog size={560} title={WEB_UI_TITLE} text={WEB_UI_SUBTITLE} onClose={leave} actions={
+        <>
+          {variant === "onboarding" && <Button kind="quiet" onClick={leave}>{t("phone.lan.notNow")}</Button>}
+          <Button kind="primary" onClick={c.start} disabled={!c.state || c.busy || c.accountBusy || !readiness.ready}>
+            {variant === "settings" && c.state?.devices.length ? t("ux.face-g6b.pair.another") : t("ux.face-g6b.pair.show")}
+          </Button>
+        </>
+      }>
+        <WebUiReadinessPanel readiness={readiness} busy={c.busy || c.accountBusy} onRecheck={c.refreshTailscale} desktop={desktop} />
+        {httpsHelp && <TailnetHttpsHelpCard help={httpsHelp} />}
+        {!readiness.ready && <p className="lk-meta">{readiness.blocker}</p>}
+        {c.error && <div role="alert"><Notice tone="bad" title={c.error} /></div>}
+        {c.pairingCloseFailed && <Button onClick={c.retryPairingClose}>{t("ux.face-g6b.pair.again")}</Button>}
+        {variant === "onboarding" && <p className="lk-meta">{t("ux.face-g6b.pair.later")}</p>}
+      </Dialog>
     );
   }
 
   if (c.phase === "sign-in") {
     const unavailable = !c.account?.available;
     const failed = c.account?.status === "error" || c.setupTimedOut;
+    const message = unavailable ? t("ux.face-g6b.pair.off")
+      : c.setupTimedOut ? t("ux.face-g6b.pair.slow")
+      : failed ? c.account?.message ?? t("ux.face-g6b.pair.failed")
+      : t("ux.face-g6b.pair.once");
     return (
-      <div className="mx-auto flex w-full max-w-[430px] flex-col">
-        <button onClick={c.cancel} className="mb-4 flex w-fit items-center gap-1.5 text-[12px] text-ink-secondary hover:text-ink">
-          <ArrowLeft size={13} /> Back
-        </button>
-        <div className="flex size-11 items-center justify-center rounded-xl bg-accent/12 text-accent">
-          <Mail size={20} />
-        </div>
-        <h2 className="mt-3 text-[18px] font-semibold text-ink">
-          {unavailable || failed ? "Secure access needs attention" : "Sign in to pair securely"}
-        </h2>
-        <p
-          role={c.setupTimedOut ? "alert" : undefined}
-          className="mt-1 text-[13px] leading-relaxed text-ink-secondary"
-        >
-          {unavailable
-            ? "Online phone access is not available right now. You can still pair directly on the same Wi-Fi."
-            : c.setupTimedOut
-              ? "Secure access is taking longer than expected. You can try again or pair directly on this Wi-Fi."
-            : failed
-              ? c.account?.message ?? "We could not finish creating your private connection."
-              : "We’ll email you a one-time code. No password needed."}
-        </p>
+      <Dialog size={560} title={unavailable || failed ? t("ux.face-g6b.pair.attention") : t("ux.face-g6b.pair.signin")}
+        text={<span role={c.setupTimedOut ? "alert" : undefined}>{message}</span>} onClose={c.cancel} actions={
+          <>
+            <Button kind="quiet" className="mr-auto" disabled={c.busy || c.accountBusy} onClick={c.useLocal} icon={Wifi}>
+              {t("ux.face-g6b.pair.wifi")}
+            </Button>
+            {unavailable || failed ? (
+              <Button disabled={c.accountBusy} onClick={c.retryAccount}>
+                {c.accountBusy ? t("ux.face-g6b.pair.trying") : t("ux.face-g6b.pair.retry")}
+              </Button>
+            ) : (
+              <Button kind="primary" disabled={c.accountBusy || (c.codeSent ? c.code.length !== 8 : !canSubmitEmail)}
+                onClick={c.codeSent ? c.verifyCode : c.requestCode}>
+                {c.accountBusy ? t("ux.face-g6b.pair.working") : c.codeSent ? t("ux.face-g6b.pair.verify") : t("ux.face-g6b.pair.send")}
+              </Button>
+            )}
+          </>
+        }>
+        <Button kind="quiet" icon={ArrowLeft} onClick={c.cancel}>{t("publish.connect.back")}</Button>
         {failed && c.account?.computerLimit && <ComputerLimitList bridge={companionAccountBridge()} onFreed={c.retryAccount} />}
-
         {!unavailable && !failed && (
-          <div className="mt-5 flex flex-col gap-3">
-            <label className="flex flex-col gap-1.5">
-              <span className="text-[12px] font-medium text-ink-secondary">Email</span>
-              <input
-                autoFocus
-                autoComplete="email"
-                inputMode="email"
-                value={c.email}
-                disabled={c.accountBusy || c.codeSent}
-                onChange={(event) => c.setEmail(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && !c.codeSent && canSubmitEmail) c.requestCode();
-                }}
-                placeholder="you@example.com"
-                className="rounded-lg border border-hairline/50 bg-inset px-3 py-2.5 text-[14px] text-ink outline-none placeholder:text-ink-secondary/60 focus:border-accent disabled:opacity-50"
-              />
-            </label>
+          <div className="flex flex-col gap-2">
+            <label htmlFor="pair-email" className="lk-sub">{t("ux.face-g6b.pair.email")}</label>
+            <Field label={t("ux.face-g6b.pair.email")} id="pair-email" autoFocus autoComplete="email" inputMode="email"
+              value={c.email} disabled={c.accountBusy || c.codeSent} onChange={(event) => c.setEmail(event.target.value)}
+              onKeyDown={(event) => {
+                if (enterSaves(event) && !c.codeSent && canSubmitEmail) c.requestCode();
+              }} placeholder="you@example.com" />
             {c.codeSent && (
-              <label className="flex flex-col gap-1.5">
-                <span className="text-[12px] font-medium text-ink-secondary">8-digit code</span>
-                <input
-                  autoFocus
-                  autoComplete="one-time-code"
-                  inputMode="numeric"
-                  value={c.code}
-                  disabled={c.accountBusy}
-                  onChange={(event) => c.setCode(event.target.value)}
+              <>
+                <label htmlFor="pair-code" className="lk-sub">{t("ux.face-g6b.pair.digits")}</label>
+                <Field id="pair-code" label={t("ux.face-g6b.pair.digits")} autoFocus autoComplete="one-time-code" inputMode="numeric"
+                  value={c.code} disabled={c.accountBusy} onChange={(event) => c.setCode(event.target.value)}
                   onKeyDown={(event) => {
-                    if (event.key === "Enter" && c.code.length === 8) c.verifyCode();
-                  }}
-                  placeholder="12345678"
-                  className="rounded-lg border border-hairline/50 bg-inset px-3 py-2.5 font-mono text-[16px] tracking-[0.18em] text-ink outline-none placeholder:tracking-normal placeholder:text-ink-secondary/60 focus:border-accent disabled:opacity-50"
-                />
-              </label>
-            )}
-            <button
-              disabled={c.accountBusy || (!c.codeSent && !canSubmitEmail) || (c.codeSent && c.code.length !== 8)}
-              onClick={c.codeSent ? c.verifyCode : c.requestCode}
-              className="rounded-lg bg-accent py-2.5 text-[14px] font-medium text-white hover:opacity-90 disabled:opacity-40"
-            >
-              {c.accountBusy ? "Working…" : c.codeSent ? "Verify and continue" : "Email me a code"}
-            </button>
-            {c.codeSent && (
-              <button
-                disabled={c.accountBusy}
-                onClick={c.changeEmail}
-                className="text-[12px] text-ink-secondary hover:text-ink disabled:opacity-40"
-              >
-                Use another email
-              </button>
-            )}
-            {c.codeSent && !actionError && (
-              <p className="text-[11.5px] text-ink-secondary">The code expires in 10 minutes.</p>
+                    if (enterSaves(event) && c.code.length === 8) c.verifyCode();
+                  }} placeholder="12345678" />
+                {!actionError && <p className="lk-meta">{t("ux.face-g6b.pair.ten")}</p>}
+                <Button className="self-start" kind="quiet" disabled={c.accountBusy} onClick={c.changeEmail}>{t("ux.face-g6b.pair.change")}</Button>
+              </>
             )}
           </div>
         )}
-
-        {(unavailable || failed) && (
-          <button
-            disabled={c.accountBusy}
-            onClick={c.retryAccount}
-            className="mt-5 rounded-lg bg-accent py-2.5 text-[14px] font-medium text-white disabled:opacity-40"
-          >
-            {c.accountBusy ? "Trying again…" : "Try secure access again"}
-          </button>
-        )}
-        {actionError && <p role="alert" className="mt-3 text-[12.5px] text-danger">{actionError}</p>}
-        <div className="my-4 flex items-center gap-3 text-[11px] text-ink-secondary">
-          <span className="h-px flex-1 bg-hairline/40" /> or <span className="h-px flex-1 bg-hairline/40" />
-        </div>
+        {actionError && <div role="alert"><Notice tone="bad" title={actionError} /></div>}
         {c.tailscaleAvailable ? (
           <>
-            <button
-              disabled={c.busy || c.accountBusy}
-              onClick={c.useTailscale}
-              className="flex items-center justify-center gap-2 rounded-lg border border-hairline/50 py-2.5 text-[13px] text-ink hover:bg-control disabled:opacity-40"
-            >
-              <ShieldCheck size={15} /> Pair over Tailscale
-            </button>
-            <p className="mt-2 text-center text-[11px] leading-relaxed text-ink-secondary">
-              That device must be signed in to the same tailnet.
-            </p>
+            <Button disabled={c.busy || c.accountBusy} onClick={c.useTailscale} icon={ShieldCheck}>{t("ux.face-g6b.pair.tailscale")}</Button>
+            <p className="lk-meta">{t("ux.face-g6b.pair.tailnet")}</p>
           </>
         ) : (
-          // The tailnet is the route this product leads with, and the sidecar
-          // reads it once, at boot. Somebody who installs Tailscale while
-          // this screen is open — which is exactly when they would — sees
-          // "no Tailscale route" until they restart the whole app. This is
-          // the way back, and it is a plain text button on purpose: it is a
-          // re-probe, not a route to choose.
-          <button
-            disabled={c.busy || c.accountBusy}
-            onClick={c.refreshTailscale}
-            className="flex items-center justify-center gap-1.5 text-[12.5px] text-accent hover:opacity-80 disabled:opacity-40"
-          >
-            <RefreshCw size={13} /> Check for Tailscale again
-          </button>
+          <Button disabled={c.busy || c.accountBusy} onClick={c.refreshTailscale} icon={RefreshCw}>{t("ux.face-g6b.pair.check")}</Button>
         )}
-        <button
-          disabled={c.busy || c.accountBusy}
-          onClick={c.useLocal}
-          className={`${c.tailscaleAvailable ? "mt-3" : ""} flex items-center justify-center gap-2 rounded-lg border border-hairline/50 py-2.5 text-[13px] text-ink hover:bg-control disabled:opacity-40`}
-        >
-          <Wifi size={15} /> Pair on this Wi-Fi instead
-        </button>
-        <LanPairing c={c} className="mt-3" />
-        <p className="mt-2 text-center text-[11px] leading-relaxed text-ink-secondary">
-          Both devices must be on a network that lets them see each other.
-        </p>
-      </div>
+        <LanPairing c={c} />
+        <p className="lk-meta">{t("ux.face-g6b.pair.network")}</p>
+      </Dialog>
     );
   }
 
+  const cancel = <Button kind="quiet" onClick={c.cancel}>{t("projects.common.cancel")}</Button>;
   if (c.phase === "verifying") {
     return (
-      <div className="flex flex-col items-center py-8 text-center">
-        <div className="flex size-14 items-center justify-center rounded-2xl bg-accent/12 text-accent">
-          <Loader2 size={25} className="animate-spin" />
+      <Dialog size={560} onClose={c.cancel} actions={cancel} title={c.localFallback ? t("ux.face-g6b.pair.preparing")
+        : c.tailscaleFallback ? t("ux.face-g6b.pair.preparingTail") : t("ux.face-g6b.pair.creating")}>
+        <div role="status" className="lk-meta flex items-center gap-2">
+          <Loader2 aria-hidden="true" size={16} className="shrink-0 animate-spin" />
+          {c.localFallback ? t("ux.face-g6b.pair.wait") : c.tailscaleFallback ? t("ux.face-g6b.pair.private") : t("ux.face-g6b.pair.away")}
         </div>
-        <h2 className="mt-4 text-[18px] font-semibold text-ink">
-          {c.localFallback
-            ? "Preparing your pairing code"
-            : c.tailscaleFallback
-              ? "Preparing Tailscale pairing"
-              : "Creating secure phone access"}
-        </h2>
-        <p className="mt-1.5 max-w-[360px] text-[13px] leading-relaxed text-ink-secondary">
-          {c.localFallback
-            ? "This should only take a moment."
-            : c.tailscaleFallback
-              ? "Your pairing code will use your private tailnet connection."
-            : "We’re giving this computer a private connection that works even when your phone is away from this Wi-Fi."}
-        </p>
-        {(c.error || c.accountError) && (
-          <p role="alert" className="mt-3 max-w-[380px] text-[12.5px] text-danger">{c.error ?? c.accountError}</p>
-        )}
-        <button onClick={c.cancel} className="mt-5 text-[12px] text-ink-secondary hover:text-ink">Cancel</button>
-      </div>
+        {(c.error || c.accountError) && <div role="alert"><Notice tone="bad" title={c.error ?? c.accountError} /></div>}
+      </Dialog>
     );
   }
 
   if (c.phase === "success") {
+    const finish = () => { c.finish(); onComplete?.(); };
     return (
-      <div className="flex flex-col items-center py-6 text-center">
-        <div className="flex size-14 items-center justify-center rounded-full bg-success/15 text-success">
-          <Check size={28} />
-        </div>
-        <h2 className="mt-4 text-[19px] font-semibold text-ink">That device is ready</h2>
-        <p className="mt-1.5 text-[13px] text-ink-secondary">
-          It can now open chats, answer approvals, and send new work.
-        </p>
-        <KeepAwakeOffer c={c} className="mt-5 w-full max-w-[420px] rounded-xl border border-hairline/50 px-3 py-3" />
-        <button
-          onClick={() => {
-            c.finish();
-            onComplete?.();
-          }}
-          className="mt-5 w-full max-w-[280px] rounded-lg bg-accent py-2.5 text-[14px] font-medium text-white"
-        >
-          {variant === "onboarding" ? "Start using Murage" : "Done"}
-        </button>
-      </div>
+      <Dialog size={560} title={t("ux.face-g6b.pair.ready")} onClose={finish} actions={
+        <Button kind="primary" onClick={finish}>{variant === "onboarding" ? t("ux.face-g6b.pair.begin") : t("projects.sheet.action.done")}</Button>
+      }>
+        <EmptyState icon={Check} title={t("ux.face-g6b.pair.access")} text={t("ux.face-g6b.pair.limits")} />
+        <p className="lk-meta">{t("ux.face-g6b.pair.alerts")}</p>
+        <KeepAwakeOffer c={c} />
+      </Dialog>
     );
   }
 
+  const link = c.browserLink ?? c.pairingLink;
+  const showCode = phonePairingCodeVisible({ pairingOpen: Boolean(c.state?.pairing), expired: c.pairingExpired, pairingLink: c.pairingLink, browserLink: c.browserLink });
   return (
-    <div className="flex flex-col items-center text-center">
-      <div className="flex size-12 items-center justify-center rounded-xl bg-white text-black">
-        <QrCode size={23} />
-      </div>
-      <h2 className="mt-3 text-[18px] font-semibold text-ink">
-        {c.pairingExpired ? "That code expired" : "Scan it, or type the code"}
-      </h2>
-      <p className="mt-1 text-[13px] text-ink-secondary">
-        {c.pairingExpired
-          ? "Create a fresh code when the device you are pairing is ready."
-          : "Point a phone camera at it. On a computer with no camera, type the code instead."}
-      </p>
-      {/* The browser door first, the `murage://` link only as a fallback.
-        * The fallback addresses an app this repository no longer contains, so
-        * scanning it opens nothing — it stays only because a phone that
-        * paired against an older build may still have one installed, and
-        * "delete nothing until its replacement ships" is the rule. The
-        * replacement is `c.browserLink`, which every camera app can open. */}
-      {!c.pairingExpired && (c.browserLink ?? c.pairingLink) && (
-        <div className="mt-4 rounded-2xl bg-white p-3.5" aria-label="Phone pairing QR code">
-          <QRCodeSVG
-            value={(c.browserLink ?? c.pairingLink)!}
-            size={180}
-            level="M"
-            bgColor="#ffffff"
-            fgColor="#111111"
-          />
-        </div>
-      )}
-      {!c.pairingExpired && c.browserLink && c.browserDoor && (
-        <p className="mt-2.5 max-w-[390px] text-[11.5px] leading-relaxed text-ink-secondary">
-          Opens <span className="text-ink">{doorAddressLabel(c.browserDoor)}</span> in the browser on
-          whichever device scans it: a phone, a tablet, a laptop. That device has to be signed into
-          the same tailnet.
-        </p>
-      )}
-      {/* The digits, on screen, whenever there is a code — never again behind
-        * "Having trouble?". They used to hide there whenever a QR link could
-        * be built, which is exactly the case a laptop hits: a code nobody can
-        * read is a code nobody can type, and the only route left on screen
-        * was one a machine without a camera cannot take. */}
-      {phonePairingCodeVisible({ pairingOpen: Boolean(c.state?.pairing), expired: c.pairingExpired, pairingLink: c.pairingLink, browserLink: c.browserLink }) && c.state?.pairing && (
-        <div className="mt-4 w-full max-w-[390px] rounded-xl bg-inset px-4 py-3 text-left text-[12px] leading-relaxed text-ink-secondary">
-          <div>
-            {typed.lead}
-            {typed.url && <span className="font-mono text-ink">{typed.url}</span>}
-            {typed.tail}
+    <Dialog size={560} onClose={c.cancel}
+      title={c.pairingExpired ? t("ux.face-g6b.pair.expired") : c.tailscaleFallback ? t("ux.face-g6b.pair.tailscale") : t("ux.face-g6b.pair.scan")}
+      text={c.pairingExpired ? t("ux.face-g6b.pair.fresh") : t("ux.face-g6b.pair.camera")}
+      actions={<>{cancel}{c.pairingExpired && <Button kind="primary" onClick={c.refreshCode}>{t("ux.face-g6b.pair.new")}</Button>}</>}>
+      {!c.pairingExpired && link && (
+        <Card pad className="text-center [overflow-wrap:anywhere]">
+          <div className="mx-auto w-fit rounded-xl bg-white p-3.5" aria-label="Phone pairing QR code">
+            <QRCodeSVG value={link} size={180} level="M" bgColor="#ffffff" fgColor="#111111" />
           </div>
-          <div className="mt-1.5 font-mono text-[22px] tracking-[0.25em] text-ink">
-            {c.state.pairing.code}
-          </div>
-          <div className="mt-1.5">Signs in one device, then it is spent. Expires in {c.secondsLeft}s.</div>
-        </div>
+          {c.browserLink && c.browserDoor && <p className="lk-meta mt-2">{doorAddressLabel(c.browserDoor)} · {t("ux.face-g6b.pair.tailnet")}</p>}
+          {showCode && c.state?.pairing && (
+            <>
+              <p className="lk-meta mt-2">
+                {typed.lead}{typed.url && <span className="font-mono text-ink">{typed.url}</span>}{typed.tail}
+              </p>
+              <p className="mt-1.5 font-mono text-[22px] tracking-[0.25em] text-ink">{c.state.pairing.code}</p>
+              <p className="lk-meta">{t("ux.face-g6b.pair.expires", { seconds: c.secondsLeft })}</p>
+            </>
+          )}
+        </Card>
+      )}
+      {!c.pairingExpired && c.state?.pairing && c.address && c.addressText && !c.routeHosted && (
+        <details className="max-[520px]:[&_button]:min-h-11 max-[520px]:[&_button]:min-w-11">
+          <summary className="flex min-h-11 cursor-pointer items-center text-[13px] underline underline-offset-2">{t("ux.face-g6b.pair.trouble")}</summary>
+          <ConnectionDetail label={t("phoneSetup.pairingAddress")} value={c.addressText} />
+        </details>
       )}
       {!c.pairingExpired && c.state?.pairing && (
         <ReplaceOldDevice
@@ -1709,25 +1522,7 @@ export function PhoneSetupFlowView({
           onReplace={(id) => void c.act((companion) => companion.revoke(id))}
         />
       )}
-      {c.pairingExpired && (
-        <button onClick={c.refreshCode} className="mt-5 rounded-lg bg-accent px-5 py-2.5 text-[14px] font-medium text-white">
-          Create a new code
-        </button>
-      )}
-      {!c.pairingExpired && c.state?.pairing && c.address && c.addressText && !c.routeHosted && (
-        <details className="mt-4 w-full max-w-[390px] rounded-lg border border-hairline/40 px-3 py-2 text-left">
-          <summary className="cursor-pointer text-[12px] text-ink-secondary">Having trouble?</summary>
-          <div className="mt-3 text-[12px] text-ink-secondary">
-            {/* The code itself is above now. What is left here is the direct
-              * pairing address, which only the local-network route uses — and
-              * with nothing else in the block, an empty "Having trouble?" is
-              * worse than none, so the whole disclosure waits on it. */}
-            <ConnectionDetail label={t("phoneSetup.pairingAddress")} value={c.addressText} />
-          </div>
-        </details>
-      )}
-      <button onClick={c.cancel} className="mt-4 text-[12px] text-ink-secondary hover:text-ink">Cancel</button>
-    </div>
+    </Dialog>
   );
 }
 

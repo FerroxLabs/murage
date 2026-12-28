@@ -88,7 +88,7 @@ async function createProject(page: Page, name: string, folder?: string) {
   if (folder) await usePicker(page, folder);
   const sidebar = await openSidebar(page);
   await button(sidebar, "New or share").click();
-  await sidebar.getByRole("button", { name: /^New Project/i }).click();
+  await sidebar.getByRole("menuitem", { name: /^New project/i }).click();
   const dialog = page.getByRole("dialog", { name: "New project", ...exact });
   await dialog.getByLabel("What's it for?").fill(name);
   if (folder) await dialog.getByRole("button", { name: /Add folder/ }).click();

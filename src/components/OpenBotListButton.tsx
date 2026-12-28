@@ -15,6 +15,8 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ChevronLeft, Menu } from "lucide-react";
 
+import { createPortal } from "react-dom";
+import { drawerOpener } from "./SidebarWindow";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { UpdateDot } from "./UpdateDot";
@@ -55,7 +57,7 @@ const FOCUS_RETURN_WINDOW_MS = 1000;
  *   the pick that keeps the same view (bot to bot), where nothing remounts.
  *
  * The flag also drops after FOCUS_RETURN_WINDOW_MS or at the person's next
- * pointer or key press. Opening the drawer never moves focus.
+ * pointer or key press. Opening the drawer moves focus only out of a text field.
  *
  * `enabled: false` (the calendar focus view) provides no control, so no
  * button is drawn. */
@@ -66,6 +68,9 @@ export function useBotListDrawer(enabled: boolean) {
   const [closeTick, setCloseTick] = useState(0);
   const openDrawer = useCallback(() => {
     returnFocus.current = false;
+    // An iPhone leaves the focus in the box somebody types in when a button is tapped, and the keyboard over the list.
+    const box = document.activeElement;
+    if (box instanceof HTMLElement && box.matches("input, textarea, [contenteditable]")) box.blur();
     setDrawerOpen(true);
   }, []);
   /** Close and send focus back to the bot-list button (a pick, or Escape). */
@@ -156,7 +161,9 @@ function MountedBotListButton({ control, className, circle }: { control: BotList
   useLayoutEffect(() => {
     if (takeFocusReturn()) buttonRef.current?.focus();
   }, [buttonRef, takeFocusReturn]);
-  return <BotListButton control={control} className={className} circle={circle} />;
+  const slot = drawerOpener.use();
+  return slot ? createPortal(<BotListButton control={control} className="grid size-[44px] place-items-center" />, slot)
+    : <BotListButton control={control} className={className} circle={circle} />;
 }
 
 export function OpenBotListButton({ className, circle }: { className?: string; circle?: boolean }) {

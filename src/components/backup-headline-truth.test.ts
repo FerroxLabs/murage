@@ -4,50 +4,63 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { backupHeadline, BACKUP_STALE_MS } from "./backups-section-ui";
+import { backupHeadline } from "./backups-section-ui";
 
 const DAY = 24 * 60 * 60_000;
 const NOW = 30 * DAY;
 const refs = { installationRef: "i", destinationRef: "d", recoveryRef: "r" };
 const status = (over: Record<string, unknown>) => ({
-  supported: true, pending: false, enabled: true, revision: 1, phase: "returned", refs,
-  schedule: { enabled: true, preUpgrade: false, time: "02:00" }, ...over,
+  supported: true, pending: false, enabled: true, revision: 1, phase: "returned", refs, binding: "current", file: "there", lastAttempt: "succeeded", dueBy: NOW, lastSkipped: { count: 0, items: [], bots: {} },
+  schedule: { enabled: true, preUpgrade: false, time: "02:00", ...refs }, ...over,
+  ...(over.lastVerified ? { lastVerified: { installationRef: "i", destinationRef: "d", ...over.lastVerified } } : {}),
 }) as never;
-const fmt = (ms: number) => `day ${Math.round(ms / DAY)}`;
 
 describe("Backups headline tells the truth", () => {
-  it("on, backed up within two days: green, no action", () => {
-    const head = backupHeadline(status({ lastVerified: { verifiedAt: NOW - 3 * 3_600_000, bytes: 1 } }), NOW, fmt);
+  it("on, and no daily one missed since: green, no action", () => {
+    const head = backupHeadline(status({ lastVerified: { verifiedAt: NOW - 3 * 3_600_000, bytes: 1 } }), NOW);
     expect(head.tone).toBe("ok");
     expect(head.verified).toBe(true);
   });
   it("off with an old checked backup: warning, never green", () => {
-    const head = backupHeadline(status({ enabled: false, schedule: { enabled: false, preUpgrade: false }, lastVerified: { verifiedAt: NOW - 15 * DAY, bytes: 1 } }), NOW, fmt);
-    expect(head.title).toBe("Backups off");
-    expect(head.tone).toBe("warning");
+    const head = backupHeadline(status({ enabled: false, schedule: { enabled: false, preUpgrade: false }, lastVerified: { verifiedAt: NOW - 15 * DAY, bytes: 1 } }), NOW);
+    expect(head.title).toBe("Daily backups are off. Nothing new is being backed up.");
+    expect(head.tone).toBe("need");
     expect(head.verified).toBe(false);
-    expect(head.lines[0]).toBe("Daily backups are off, so nothing new is being backed up.");
-    expect(head.lines.join(" ")).toContain("Last backup day 15");
+    expect(head.lines.join(" ")).toMatch(/^Last checked on \d+ January 1970 at .* Murage can't tell whether that copy is still there\.$/);
   });
   it("off with a fresh backup is still a warning: the schedule is what keeps you covered", () => {
-    const head = backupHeadline(status({ enabled: false, schedule: { enabled: false, preUpgrade: false }, lastVerified: { verifiedAt: NOW - 60_000, bytes: 1 } }), NOW, fmt);
-    expect(head.tone).toBe("warning");
+    const head = backupHeadline(status({ enabled: false, schedule: { enabled: false, preUpgrade: false }, lastVerified: { verifiedAt: NOW - 60_000, bytes: 1 } }), NOW);
+    expect(head.tone).toBe("need");
     expect(head.verified).toBe(false);
   });
-  it("on, but the last backup is older than two days: warning", () => {
-    const head = backupHeadline(status({ lastVerified: { verifiedAt: NOW - BACKUP_STALE_MS - 60_000, bytes: 1 } }), NOW, fmt);
-    expect(head.tone).toBe("warning");
+  it("on, but daily ones were missed for more than two days: warning", () => {
+    const head = backupHeadline(status({ dueBy: NOW - DAY, lastVerified: { verifiedAt: NOW - 2 * DAY - 60_000, bytes: 1 } }), NOW);
+    expect(head.tone).toBe("need");
     expect(head.verified).toBe(false);
-    expect(head.lines[0]).toBe("The last backup is more than 2 days old. Check that this computer is on at the backup time, or use Back up now.");
+    expect(head.title).toBe("No checked backup for 2 days.");
+    expect(head.lines).toContain("Check that this computer is on at 02:00.");
+  });
+  it("on, but the last backup is older than two days: warning, also with days left to catch up", () => {
+    const head = backupHeadline(status({ dueBy: NOW + 5 * DAY, lastVerified: { verifiedAt: NOW - 2 * DAY - 60_000, bytes: 1 } }), NOW);
+    expect(head.tone).toBe("need");
+    expect(head.verified).toBe(false);
+    expect(head.title).toBe("No checked backup for 2 days.");
+    expect(head.lines).toContain("Check that this computer is on at 02:00.");
   });
   it("exactly two days old is still fine; the boundary is strict", () => {
-    const head = backupHeadline(status({ lastVerified: { verifiedAt: NOW - BACKUP_STALE_MS, bytes: 1 } }), NOW, fmt);
-    expect(head.tone).toBe("ok");
+    const tone = (age: number) => backupHeadline(status({ dueBy: NOW + 5 * DAY, lastVerified: { verifiedAt: NOW - age, bytes: 1 } }), NOW).tone;
+    expect(tone(2 * DAY)).toBe("ok"); expect(tone(2 * DAY + 1)).toBe("need");
   });
-  it("the card paints the dot from tone, and the page offers exactly one Turn on daily backups", () => {
+  it("until the end of the catch-up time is still fine, a moment later it is not; the boundary is strict", () => {
+    const tone = (dueBy: number) => backupHeadline(status({ dueBy, lastVerified: { verifiedAt: NOW - DAY, bytes: 1 } }), NOW).tone;
+    expect(tone(NOW)).toBe("ok"); expect(tone(NOW - 1)).toBe("warning");
+  });
+  it("the card paints the sign from tone, and the page offers exactly one Turn on daily backups", () => {
     const page = readFileSync(fileURLToPath(new URL("./BackupSettings.tsx", import.meta.url)), "utf8");
     const body = page.slice(page.indexOf("export function BackupHeadline("), page.indexOf("export function LocalRestore("));
-    expect(body).toMatch(/head\.tone==="warning"\?"text-warning":"text-success"/);
+    expect(body).toContain("const look=headLook[head.tone]");
+    expect(page.match(/sign: "text-success"/g)?.length).toBe(1);
+    expect(page).toMatch(/ok: \{[^}]*sign: "text-success"/);
     expect(body).not.toMatch(/head\.verified&&<span[^>]*text-success/);
     // The headline adds no second button; the Set up card (shown while off) holds the one.
     expect(body).not.toContain("Turn on daily backups");

@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readlinkSync } from "node:fs";
 import { win32, posix } from "node:path";
-import { ALWAYS_ASK_NO_LIMITS, normalizePath, protectedPathClass, type AlwaysAskRule, type ProtectedClass } from "./upstream.ts";
+import { ALWAYS_ASK_NO_LIMITS, normalizePath, protectedPathClass, resolveNoLimitsPath, type AlwaysAskRule, type ProtectedClass } from "./upstream.ts";
 
 export interface DenySpec {
   version: 2;
@@ -43,6 +43,11 @@ function exactPath(raw: string): string {
  * Missing components remain available for new files. Loops/budget failures throw. */
 export function pathAliases(raw: string): string[] {
   const lexical = exactPath(raw);
+  if (process.platform === "win32" && /^[a-z]:\//i.test(lexical)) {
+    const resolved = resolveNoLimitsPath(raw, { windows: true });
+    if (resolved.kind !== "known") throw Error("unexpressible-path");
+    return [...new Set([lexical, exactPath(resolved.physical)])];
+  }
   if (!posix.isAbsolute(lexical) || lexical.startsWith("//")) return [lexical];
   let current = "/", links = 0, steps = 0;
   const pending = raw.split("/").reverse();

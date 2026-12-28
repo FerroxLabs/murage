@@ -10,7 +10,7 @@ import knownModels from "../../shared/known-models.json" with { type: "json" };
 import { catalogModelLabel, setKnownModelIds } from "../../shared/catalog-model-label";
 import { FLUX_SHIPPED_MODELS, isShippedFluxModel } from "../../shared/flux-models";
 import type { ProviderModel, PublicProviderConnection } from "../../shared/provider-connections";
-import { backupModelOptions } from "../components/ThreadFollowControls";
+import { backupModelOptions } from "../components/BotModelRows";
 import { preloadModelMetadata } from "./model-metadata";
 import { pickerModels, unavailableSelectionLabel, type PickerEngine } from "./provider-model-picker";
 

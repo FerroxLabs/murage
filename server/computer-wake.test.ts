@@ -58,7 +58,7 @@ describe("first computer tool call wakes the box (fake archived box)", () => {
     box?.close();
   });
 
-  async function start(wakes: boolean, budgetMs: number) {
+  async function start(wakes: boolean, budgetMs: number, refuses?: { status: number; body: unknown }) {
     const state = { awake: false, resumes: 0, commands: 0 };
     box = createServer((req, res) => {
       const url = new URL(req.url ?? "/", "http://x");
@@ -66,8 +66,9 @@ describe("first computer tool call wakes the box (fake archived box)", () => {
       req.on("end", () => {
         const json = { "content-type": "application/json" };
         if (url.pathname.endsWith("/resume")) {
-          res.writeHead(200, json);
           state.resumes += 1;
+          if (refuses) { res.writeHead(refuses.status, json); return res.end(JSON.stringify(refuses.body)); }
+          res.writeHead(200, json);
           if (wakes) state.awake = true;
           return res.end("{}");
         }
@@ -151,5 +152,17 @@ describe("first computer tool call wakes the box (fake archived box)", () => {
     expect(Date.now() - t0).toBeLessThan(10_000);
     expect(JSON.stringify(result.result)).toMatch(/asleep and did not wake in time/);
     expect(state.commands).toBe(0);
+  }, 30_000);
+
+  it.each([
+    [{ status: 402, body: { message: "The balance is used up." } }, /did not start: its provider refused \(HTTP 402: The balance is used up\.\)/],
+    [{ status: 403, body: {} }, /did not start: its provider refused \(HTTP 403\)/],
+  ])("a box whose provider refuses to start it says so, not that it was slow: %j", async (refuses, reason) => {
+    const { state, rpc, waitFor } = await start(false, 1_500, refuses);
+    rpc(call(2));
+    const said = JSON.stringify((await waitFor(2)).result);
+    expect(said).toMatch(reason);
+    expect(said).not.toMatch(/in time/);
+    expect(state).toMatchObject({ resumes: 1, commands: 0 });
   }, 30_000);
 });

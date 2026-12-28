@@ -222,7 +222,7 @@ describe("Today slice 1.0.18: head and Done today", () => {
     expect(tag(0, { stale: false, lines: 0, reads: true })).toMatchObject({ tone: "ok", text: "Nothing needs you" });
   });
 
-  it("puts Fuigo first when any visible bot runs on Fuigo, and says Fuigo on Flux Router", () => {
+  it("puts Fuigo first when any visible bot runs on Fuigo, and says Flux connected only when it is", () => {
     const engines = [
       { instanceId: "claude", displayName: "Claude", snapshot: { state: "available" as const, authenticated: true } },
       { instanceId: "fuigo", displayName: "Fuigo", driverKind: "fuigoAgent", snapshot: { state: "available" as const, authenticated: false } },
@@ -231,8 +231,10 @@ describe("Today slice 1.0.18: head and Done today", () => {
     expect(most).toMatchObject({ id: "claude" });
     const engine = todayEngine(most, engines, ["claude", "claude", "fuigo"]);
     expect(engine).toMatchObject({ id: "fuigo", state: "ready", fuigo: true });
-    const tags = todayModel(base({ engine })).tags;
-    expect(tags[0]).toMatchObject({ key: "engine", tone: "ok", text: "Fuigo on Flux Router", action: "engines" });
+    const tags = todayModel(base({ engine, flux: "ok" })).tags;
+    expect(tags[0]).toMatchObject({ key: "engine", tone: "ok", text: "Flux connected", action: "engines" });
+    // A Fuigo that starts proves nothing about Flux: no Flux key, no word about it.
+    expect(engineTag({ engine: engine!, flux: "none", connectivity: "online" })).toBeNull();
     // The server's own row keeps the server's state.
     expect(todayEngine({ id: "claude", label: "Claude", state: "ready", line: "" }, engines, ["fuigo"], [{ id: "fuigo", label: "Fuigo", state: "missing", line: "Not found" }])).toMatchObject({ id: "fuigo", state: "missing", fuigo: true });
     expect(engineTag({ engine: { id: "fuigo", label: "Fuigo", state: "missing", line: "", fuigo: true }, flux: "ok", connectivity: "online" })?.text).toBe("Fuigo is not on this computer");
@@ -336,4 +338,8 @@ describe("Today slice 1.0.18: head and Done today", () => {
     expect(line("2 ** 3 = 8")).toEqual({ raw: "2 ** 3 = 8" });
     expect(line("2 * 3 * 4 = 24")).toEqual({ raw: "2 * 3 * 4 = 24" });
   });
+});
+
+it("DAYFIX13c the fallback health reading names Claude", () => {
+  expect(primaryEngine([{ instanceId: "a", driverKind: "claudeAgent", displayName: "claudeAgent", snapshot: { state: "available" } }], [])?.label).toBe("Claude");
 });

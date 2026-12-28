@@ -1,6 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useEffect, useRef, useState } from "react";
+import { MenuRow } from "./ui/Menu";
 import { Pin } from "lucide-react";
 import { t } from "@/lib/i18n";
 import { notifySurfacesBridge, type NotifyCapabilities } from "@/lib/notify-surfaces";
@@ -21,9 +22,8 @@ export function PinToEdgeMenuItem({ botId, onPinned, onError }: { botId: string;
     return () => { alive = false; };
   }, []);
   if (!available) return null;
-  return <button type="button" role="menuitem" disabled={busy}
-    className="flex w-full items-center gap-3 px-3.5 py-2 text-left text-[14px] text-ink hover:bg-raised/70"
-    onClick={async () => {
+  return <MenuRow icon={Pin} label={t("float.pin")} keepOpen off={busy}
+    onSelect={async () => {
       const bridge = notifySurfacesBridge();
       if (!bridge || saving.current) return;
       saving.current = true; setBusy(true);
@@ -36,5 +36,5 @@ export function PinToEdgeMenuItem({ botId, onPinned, onError }: { botId: string;
         onPinned();
       } catch { onError(t("float.pinError")); }
       finally { saving.current = false; setBusy(false); }
-    }}><Pin size={16} aria-hidden="true" />{t("float.pin")}</button>;
+    }} />;
 }

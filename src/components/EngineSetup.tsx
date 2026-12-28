@@ -9,7 +9,10 @@ import { probeInstances } from "@/lib/instances-probe";
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy, Download, ExternalLink, LogIn, TerminalSquare } from "lucide-react";
 import { api, useStore, type EngineInstall, type InstanceInfo } from "@/state/store";
+import type { ListOrder } from "@/state/hydrate-bodies";
 import { cn } from "@/lib/cn";
+import { EngineChoice } from "./LazyChatCards";
+import type { FuigoWall } from "./engine/SignInWall";
 import { EngineManagement } from "./EngineManagement";
 import { FluxKeyCard } from "./FluxKeyCard";
 import { LOCAL_MODELS_TITLE, OPEN_LOCAL_MODELS_EVENT } from "@/lib/local-models-view";
@@ -189,6 +192,7 @@ function CommandRow({ command, actionLabel, instanceId, action, onTerminalOpened
 }
 
 export function EngineSetup({
+  choiceBot, messageId,
   instance,
   className,
   intent = "cloud",
@@ -199,6 +203,8 @@ export function EngineSetup({
   onReady,
 }: {
   instance: InstanceInfo;
+  choiceBot?: FuigoWall["bot"];
+  messageId?: string;
   className?: string;
   /** `inject` installs the CLI but deliberately skips cloud sign-in. */
   intent?: "cloud" | "inject";
@@ -230,10 +236,10 @@ export function EngineSetup({
     checkGate.current = true;
     setChecking(true); setCheckError(null); setCheckMessage(null);
     try {
-      const { instances }: { instances: InstanceInfo[] } = await probeInstances("/api/instances?fresh=1", api);
+      const { instances, listed }: { instances: InstanceInfo[]; listed?: ListOrder } = await probeInstances("/api/instances?fresh=1", api);
       const current = instances.find((item) => item.instanceId === instance.instanceId);
       if (!current) throw new Error("This engine was not returned. Refresh Settings and try again.");
-      dispatch({ type: "instances", instances });
+      dispatch({ type: "instances", instances, listed });
       if (current.snapshot.state === "available" && (!authRequired || current.snapshot.authenticated === true)) onReady?.();
       setCheckMessage(checkAgainMessage(current, { signInOnly: current.snapshot.state === "available" && needsSignIn(current), installStarted: installStarted.current, cloudIntent: intent === "cloud" }));
     } catch (error) {
@@ -290,6 +296,18 @@ export function EngineSetup({
     </div>;
   }
 
+  const desktop = canOpenSetupTerminal(window.muragebox, typeof document === "undefined" ? undefined : document);
+  if (choiceBot && instance.driverKind !== "fuigoAgent" && (signInOnly || needsCli(instance) || authRequired)) {
+    const installHere = !isCloudHome() && needsCli(instance) && !routeLine && install !== undefined;
+    return <EngineChoice bot={choiceBot} messageId={messageId} instance={instance} onDone={() => void checkAgain()}>
+      {installHere && <>
+        {!install.native && installCommand && <p>{t("engineChoice.terminal")}</p>}
+        <EngineSetup instance={instance} intent={intent} onReady={onReady} />
+      </>}
+      {desktop && instance.snapshot.signInAnswerIsLocalHint && instance.snapshot.reason && <SetUpCheck instance={instance} onReady={onReady} replyCheckOnly />}
+    </EngineChoice>;
+  }
+
   // A Cloud customer has no terminal and nothing to install: the home brings its engines. A signed-out one gets the same
   // button as the Inbox row; an install or a repair is not theirs to do, so nothing is drawn for it.
   if (isCloudHome()) {
@@ -327,7 +345,6 @@ export function EngineSetup({
     </div>;
   }
 
-  const desktop = canOpenSetupTerminal(window.muragebox, typeof document === "undefined" ? undefined : document);
   if (setUp && desktop && intent === "cloud" && setupStep(instance, { authRequired }) === "check") return <SetUpCheck instance={instance} className={className} onReady={onReady} />;
 
   // A local hint leaves a rejection in place. Offer the existing real-reply

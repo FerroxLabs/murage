@@ -3093,9 +3093,9 @@
     {
       "tag": "P10",
       "file": "server/drivers/muse-code.ts",
-      "line": 1121,
-      "source": "        summary: redactSecretsInText(oneLine(shell ?? subject.path ?? subject.host ?? subject.target ?? approval.toolName ?? `${ENGINE} asks to continue`, 500)),",
-      "hash": "5079f1221ef1b7d27e8dfb6ef8103190e231f6769365c4e178a26942509d6925",
+      "line": 1158,
+      "source": "        summary: redactSecretsInText(target ?? approval.toolName ?? `${ENGINE} asks to continue`),",
+      "hash": "10643b9472527eba0040a0ebb363e6c144d6b816268110147cd99526bcf03215",
       "disposition": "S5 migration: native engine envelope or policy routing; route identity through the shared constructor; arguments remain payload."
     },
     {
@@ -4053,9 +4053,9 @@
     {
       "tag": "P4",
       "file": "server/drivers/pi.ts",
-      "line": 727,
-      "source": "    return { tool: name, summary: phoneAskLine(name, input, phoneTurn) ?? `${mcpTool.slice(0, 300)}${note}`, ...(boundedToolInput(input) ? { toolInput: boundedToolInput(input) } : {}), toolCal",
-      "hash": "b9c2bc43fe01192c5982a07ae69dbdff3dec54b9fdbecc01286c0918cb69af41",
+      "line": 757,
+      "source": "    return { tool: name, summary: phoneAskLine(name, input, phoneTurn) ?? `${mcpTool}${note}`, ...(boundedToolInput(input) ? { toolInput: boundedToolInput(input) } : {}), toolCall: { name, inp",
+      "hash": "32c1bbd570b427571cd9bb9afda65bd99a154120c10520d2e20beb6d86f0b312",
       "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): Pi gate ask for a mounted MCP tool: identity mcp/<mount>__<tool>. The mount must match exactly one F4 record by exact engineName (pi.ts:719-721), else unproven. The diff only adds phoneTurn to the summary"
     },
     {
@@ -4153,6 +4153,86 @@
       "source": "    if (call?.engine !== \"acp\" || resolved.kind !== \"engine\" || !resolved.byKind || commandArgument(resolved.input) !== undefined) return false;",
       "hash": "6c4097458cc377a5657dd684a4a46b5f16ffa5f6e42709c47b24cecf18a0e3ba",
       "disposition": "Read q1026-linuxnew4 (57d578ddeb8, project folder approvals on ACP drivers): projectFileApproval refuses the project folder allow when the ask is not a plain ACP file tool or carries a command. Only narrows: every outcome of this check returns false (the file asks as before) or falls through to the folder checks below it, and a turn that is not the owner's returned false before it (project-work-profile.ts:59)."
+    },
+    {
+      "tag": "P10",
+      "file": "server/step-facts.ts",
+      "line": 57,
+      "source": "  if (typeof (input.tool_name ?? input.toolName) === \"string\") return undefined;",
+      "hash": "1aef6a7ebca9879f3dcfc6de67912d6f7db04fbfc12c0510aa9d3e978815a09c",
+      "disposition": "Display only: what a stored step row names (file or folder). A call that wraps another tool names nothing; no approval, grant or routing reads the result."
+    },
+    {
+      "tag": "P10",
+      "file": "server/drivers/antigravity.ts",
+      "line": 1204,
+      "source": "                const uncertain = hookSaidNo || (!relay && askStop() && !(ANTIGRAVITY_ASK_READS as readonly string[]).includes(payload.tool_name));",
+      "hash": "47fdbf1deba8c441ddd80a4c4ff0398062d8dae2cdf8fb0c70d41f82fc93544c",
+      "disposition": "A failed step without a confirmed relay denial may show an unknown outcome. This cannot permit a call."
+    },
+    {
+      "tag": "P10",
+      "file": "server/drivers/antigravity.ts",
+      "line": 1188,
+      "source": "                stepCalled({ threadId, turnId, itemId }, { tool: payload.tool_name, input: payload.tool_info?.parameters });",
+      "hash": "7b0032dd3712b0a9c1053995554a20dfad95b66b60fac28009cc57b1af52480b",
+      "disposition": "The active step supplies its name and parameters for the owner’s detail view only."
+    },
+    {
+      "tag": "P10",
+      "file": "server/drivers/pi.ts",
+      "line": 1525,
+      "source": "            stepCalled({ threadId, turnId, itemId: evt.toolCallId }, { tool: evt.toolName, input: evt.args });",
+      "hash": "47c829d27fb8f4242a5c583eda13744e6e8657624e5ee0f6b266cb4272c95c91",
+      "disposition": "An execution start supplies its name and arguments for step detail only."
+    },
+    {
+      "tag": "P10",
+      "file": "server/step-detail-fields.ts",
+      "line": 73,
+      "source": "  return typeof wrapped?.tool_name === \"string\" ? { tool: wrapped.tool_name, input: wrapped.tool_input } : undefined;",
+      "hash": "1ff6fb4532753a6b5212e17326a55f63d12733cb04a2c6080cb1038f68008c0e",
+      "disposition": "Unwrap a stamped ACP call for step detail only. This name confers no authority."
+    },
+    {
+      "tag": "P16",
+      "file": "server/drivers/codex.ts",
+      "line": 171,
+      "source": "const codexStepKind = (item: any) => item.type === \"commandExecution\" ? commandKind(item.commandActions) : item.type === \"webSearch\" ? \"search\" as const : undefined;",
+      "hash": "4f7639f578c5c50e5e1752edc6261f2b726a937e3932795b5392c82a0782fdc5",
+      "disposition": "Choose a display kind for the step from the reported command or search."
+    },
+    {
+      "tag": "P16",
+      "file": "server/drivers/codex.ts",
+      "line": 2603,
+      "source": "            stepCalled({ threadId, turnId, itemId: item.id }, item.type === \"commandExecution\" ? { tool: \"shell\", input: { command: item.command, cwd: item.cwd } }",
+      "hash": "b6df2fd12373320e55bab8f804f90f1e71e344638d3a31c899804af37f608f81",
+      "disposition": "Capture the reported command and working directory for step detail only."
+    },
+    {
+      "tag": "P16",
+      "file": "server/drivers/codex.ts",
+      "line": 2604,
+      "source": "              : item.type === \"fileChange\" ? { tool: \"edit\", input: { changes: item.changes } }",
+      "hash": "af0d0788046b484f09a5eebabfb5408738b4818a52a139d128bff744aa3b37cd",
+      "disposition": "Capture reported edits for step detail only."
+    },
+    {
+      "tag": "P16",
+      "file": "server/drivers/codex.ts",
+      "line": 2606,
+      "source": "                  : item.type === \"mcpToolCall\" && typeof item.server === \"string\" && item.server ? { tool: `${item.server}__${item.tool ?? item.name}`, input: item.arguments } : undefine",
+      "hash": "9af74bcc68c49cf5602a561cc60597f0b74604fd158e63a13c82be679fc354c0",
+      "disposition": "Name the reported MCP call for step detail only. This name confers no authority."
+    },
+    {
+      "tag": "P16",
+      "file": "server/drivers/codex.ts",
+      "line": 2686,
+      "source": "              stepReturned({ threadId, turnId, itemId: item.id }, item.type === \"commandExecution\" ? item.aggregatedOutput : item.result);",
+      "hash": "8d118a9c45a74af887d2bed3ffbc264aabd721622a3ba3a88322fef638b1439c",
+      "disposition": "Choose the reported command output or tool result for the completed step detail only."
     }
   ]
 }

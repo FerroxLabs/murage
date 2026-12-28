@@ -31,9 +31,9 @@ it("mounts the browser in Skills with visible bots and leaves the other tabs usa
   expect(document.querySelector('[data-skills-browser]')).toBeTruthy();
   expect(fixture.detail).toHaveBeenLastCalledWith(expect.objectContaining({ skillId: "test-skill", bots: [{ id: "visible", name: "Growth" }], compact: false }));
   expect(document.querySelectorAll('input[placeholder^="Search"]')).toHaveLength(1);
-  const teams = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(node => node.textContent === "Teams")!;
+  const teams = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(node => node.textContent?.startsWith("Teams"))!;
   act(() => teams.click()); await settle(); expect(document.querySelector('[data-skills-browser]')).toBeNull();
-  const skills = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(node => node.textContent === "Skills")!;
+  const skills = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(node => node.textContent?.startsWith("Skills"))!;
   act(() => skills.click()); await settle(); expect(document.querySelector('[data-skills-browser]')).toBeTruthy();
 });
 it("uses compact mode below 860px of panel width and reacts to resizing", async () => {

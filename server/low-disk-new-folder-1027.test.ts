@@ -5,7 +5,7 @@
 // Nothing of the owner's exists yet, so the start ends and says that the disk is full, and the next start with room works. A folder that holds
 // the owner's messages opens read-only instead, whatever tables it lacks.
 // The rows on a really full disk run only where /strict is a real mount (it-remote IT_DOCKER_EXTRA="--tmpfs /strict:size=1024m").
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -65,23 +65,35 @@ describe.skipIf(process.platform === "win32")("a new data folder on a disk that 
     // the file is there now, half made: still nobody's
     await endsNamingTheDisk(port, begin(home, port, { FULL_AT: fullAt }));
     const again = begin(home, port); await opens(port, again); await stop(again);
+    const db = new DatabaseSync(join(home, ".murage", "messages.db"), { readOnly: true });
+    try { expect(db.prepare("SELECT mode FROM memory_meta").get(), "memory is on, as in any new folder").toEqual({ mode: "active" }); } finally { db.close(); }
   });
 
-  // each row keeps ONE of the two things that make a file without the last table the owner's
-  it.each([["messages", 21_291], ["an older memory version", 21_351]] as const)("a folder with %s that lacks a newer table is not taken for a new one: it opens read-only", { timeout: 180_000 }, async (owner, base) => {
+  // each row keeps ONE of the things that make a file without the last table the owner's
+  it.each([["messages", 21_291], ["an older memory version", 21_351], ["bots, made before Murage had memory", 21_371], ["messages and nothing else", 21_391]] as const)("a folder with %s that lacks a newer table is not taken for a new one: it opens read-only", { timeout: 180_000 }, async (owner, base) => {
     const port = await freePortBlock([0, 1], base, 200), home = join(root, String(base)), data = folder(home);
     const first = begin(home, port); await opens(port, first); await stop(first);
     const db = new DatabaseSync(join(data, "messages.db"));
     db.exec("DROP TABLE room_shares; DELETE FROM messages");
-    if (owner === "messages") db.exec(`INSERT INTO messages(id,thread_id,role,kind,at,json) VALUES('m-fixture','t-fixture','user','text',1,'{"id":"m-fixture","role":"user","kind":"text","text":"mine","at":1}')`);
-    else downgradeMemorySchema(db, 15);
+    if (owner.startsWith("messages")) db.exec(`INSERT INTO messages(id,thread_id,role,kind,at,json) VALUES('m-fixture','t-fixture','user','text',1,'{"id":"m-fixture","role":"user","kind":"text","text":"mine","at":1}')`);
+    else if (owner === "an older memory version") downgradeMemorySchema(db, 15);
+    else {
+      // DISKOLDFOLDER-1028: no messages and no memory tables at all; what says it is the owner's stands beside it
+      db.exec("PRAGMA foreign_keys=OFF");
+      for (const type of ["trigger", "view", "table"]) for (const { name } of db.prepare("SELECT name FROM sqlite_schema WHERE type=? AND (name LIKE 'memory%' OR tbl_name LIKE 'memory%') AND name NOT LIKE '%\\_fts\\_%' ESCAPE '\\'").all(type) as Array<{ name: string }>) db.exec(`DROP ${type} IF EXISTS "${name}"`);
+      expect(existsSync(join(data, "bots.json")), "setup: the folder has its bots").toBe(true);
+    }
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); db.close();
+    // only messages.db says whose folder it is: no bots.json, nor any other file of the first start beside it
+    const alone = owner === "messages and nothing else";
+    if (alone) for (const name of readdirSync(data)) if (name !== "messages.db" && name !== "config.json") rmSync(join(data, name), { recursive: true });
     const run = begin(home, port, { FULL_AT: LAST });
     expect(await healthOk(port, run), run.out().slice(-2500)).toBe(true);
     expect(run.out()).toMatch(/low disk during start at (database\.open|start-write): read-only for this run/);
+    if (!alone) expect((await (await fetch(`http://127.0.0.1:${port}/api/bots`, { headers: await desktopHeaders(port) })).json() as { bots: Array<{ name: string }> }).bots.map(bot => bot.name), "the owner's bots are there").toContain("Fixture One");
     await stop(run);
     const kept = new DatabaseSync(join(data, "messages.db"), { readOnly: true });
-    try { expect(kept.prepare("SELECT count(*) AS n FROM messages WHERE id='m-fixture'").get()).toEqual({ n: owner === "messages" ? 1 : 0 }); } finally { kept.close(); }
+    try { expect(kept.prepare("SELECT count(*) AS n FROM messages WHERE id='m-fixture'").get()).toEqual({ n: owner.startsWith("messages") ? 1 : 0 }); } finally { kept.close(); }
   });
 
   it.skipIf(!onStrictMount).each([["chat", CHAT, 21_311], ["inbox", INBOX, 21_331]] as const)("on a really full disk, at the %s tables: the start names the disk, and the next start with room works", { timeout: 180_000 }, async (name, fullAt, base) => {

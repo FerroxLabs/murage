@@ -17,6 +17,8 @@
 // adds only the app version, the system and an install number, and the fold
 // says so.
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Button } from "../ui/Button";
+import { RadioRows } from "../ui/RadioRow";
 import { api } from "@/state/store";
 import {
   buildFeedbackRequest,
@@ -108,8 +110,6 @@ export function previewFields(request: FeedbackRequest, choice: FeedbackChoice, 
   return fields;
 }
 
-const button = "min-h-11 rounded-lg px-4 text-[14px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border";
-
 export interface FeedbackFormProps {
   envelope: ScreenEnvelope;
   surface: FeedbackSurface;
@@ -155,10 +155,7 @@ export function FeedbackForm({ envelope, surface, onCancel, onAskBot, send = pos
     return (
       <div className="flex flex-col items-start gap-3">
         <p ref={status} tabIndex={-1} role="status" className="text-[14px] leading-5 text-ink outline-none">{hx("ux.l4a.feedback.sent")}</p>
-        <button type="button" className={`${button} border border-hairline/60 text-ink hover:bg-app`}
-          onClick={() => setPhase("editing")}>
-          {hx("ux.l4a.feedback.sendAnother")}
-        </button>
+        <Button onClick={() => setPhase("editing")}>{hx("ux.l4a.feedback.sendAnother")}</Button>
       </div>
     );
   }
@@ -168,29 +165,17 @@ export function FeedbackForm({ envelope, surface, onCancel, onAskBot, send = pos
     <form className="flex flex-col gap-3" aria-labelledby={`${ids}-title`} onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <h3 id={`${ids}-title`} className="text-[15px] font-semibold text-ink">{hx("ux.l4a.feedback.open")}</h3>
       <div className="flex items-start gap-3">
-        <p className="min-w-0 flex-1 text-[13px] leading-5 text-ink-secondary">{hx("ux.l4a.feedback.notSupport")}</p>
-        <button type="button" onClick={onAskBot} className={`${button} shrink-0 border border-hairline/60 text-ink hover:bg-app`}>
-          {hx("ux.l4a.feedback.askBot")}
-        </button>
+        <p className="min-w-0 flex-1 text-[12.5px] leading-[18px] text-ink-secondary">{hx("ux.l4a.feedback.notSupport")}</p>
+        <Button onClick={onAskBot}>{hx("ux.l4a.feedback.askBot")}</Button>
       </div>
       <fieldset className="flex flex-col gap-1" disabled={phase === "sending"} aria-describedby={nudge ? `${ids}-nudge` : undefined}>
         <legend className="mb-1 text-[14px] font-medium leading-5 text-ink">{hx("ux.l4a.feedback.wordsLabel")}</legend>
-        {FEEDBACK_CHOICES.map((value) => (
-          <label key={value} className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-2 text-[14px] leading-5 text-ink hover:bg-app">
-            <input
-              type="radio"
-              name={`${ids}-choice`}
-              value={value}
-              checked={choice === value}
-              onChange={() => { setChoice(value); setNudge(false); }}
-              className="size-4 shrink-0 accent-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border"
-            />
-            {hx(FEEDBACK_CHOICE_LABEL[value])}
-          </label>
-        ))}
+        <RadioRows label={hx("ux.l4a.feedback.wordsLabel")} value={choice ?? ""}
+          options={FEEDBACK_CHOICES.map(value => ({ value, title: hx(FEEDBACK_CHOICE_LABEL[value]) }))}
+          onPick={value => { if (value) { setChoice(value); setNudge(false); } }} />
       </fieldset>
       {nudge && <p id={`${ids}-nudge`} role="alert" className="text-[13px] text-ink">{hx("ux.l4a.feedback.needChoice")}</p>}
-      <details className="rounded-lg border border-hairline/40 bg-inset px-3 py-2">
+      <details className="rounded-[10px] border border-[var(--lk-line-soft)] bg-inset px-3 py-2">
         <summary className="min-h-9 cursor-pointer py-1.5 text-[13px] font-medium text-ink">{hx("ux.l4a.feedback.whatWeSend")}</summary>
         {code === "en" || !preview ? (
           <pre data-feedback-preview className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-words text-[12px] leading-4 text-ink">
@@ -206,16 +191,12 @@ export function FeedbackForm({ envelope, surface, onCancel, onAskBot, send = pos
         )}
         <p className="mt-2 text-[12px] leading-4 text-ink-secondary">{hx("ux.l4a.feedback.added")}</p>
       </details>
-      <p className="text-[13px] leading-5 text-ink-secondary">{hx("ux.l4a.feedback.privacy")}</p>
+      <p className="text-[12.5px] leading-[18px] text-ink-secondary">{hx("ux.l4a.feedback.privacy")}</p>
       {phase === "sending" && <p ref={status} tabIndex={-1} role="status" className="text-[13px] text-ink outline-none">{hx("ux.l4a.feedback.sending")}</p>}
       {failedLine && <p ref={status} tabIndex={-1} role="alert" className="text-[13px] text-ink outline-none">{failedLine}</p>}
       <div className="flex justify-end gap-2">
-        <button type="button" onClick={onCancel} disabled={phase === "sending"} className={`${button} text-ink-secondary hover:bg-app`}>
-          {hx("ux.l4a.feedback.cancel")}
-        </button>
-        <button type="submit" disabled={phase === "sending"} className={`${button} bg-accent text-white disabled:opacity-60`}>
-          {hx("ux.l4a.feedback.send")}
-        </button>
+        <Button kind="quiet" onClick={onCancel} disabled={phase === "sending"}>{hx("ux.l4a.feedback.cancel")}</Button>
+        <Button type="submit" disabled={phase === "sending"}>{hx("ux.l4a.feedback.send")}</Button>
       </div>
     </form>
   );

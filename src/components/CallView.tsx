@@ -29,12 +29,14 @@ import { isSkillSwitchAction } from "../../shared/skill-request";
 // ask how it is going or talk about something else; a soft pulse fills the
 // silence instead of narration. When the host is unavailable the call is
 // the engine-only call it always was.
+import { Button } from "./ui/Button";
+import { CallColumn, type CallStripState } from "./CallControls";
 import { CallEngineLimits } from "./EngineLimitRow";
 import { callSpeechReply, holdCallSession, sayOpener, takeBotCallOpener } from "@/lib/bot-call-session";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { keepWordsAtCallSource } from "@/lib/drafts";
 import { createPortal } from "react-dom";
-import { Loader2, Mic, MicOff, PhoneOff, X } from "lucide-react";
+import { Mic, MicOff, Phone } from "lucide-react";
 
 import { olderOpenCards, useStore, visibleMessages, type Bot, type OptionCardData } from "@/state/store";
 import { currentCall, deferCallCleanup, endCall } from "@/lib/call";
@@ -55,11 +57,11 @@ import { callMicKind, createFallbackMic, type CallMic, type MicLine } from "@/li
 import { CallAudio, micFor, offerResumeWhenHeld, type CallAudioPath } from "@/lib/call-audio";
 import type { CallAudioEvent } from "@/lib/native-shell";
 import type { NativeClipPlayer } from "@/lib/tts/native-player";
-import { approvalAnswer } from "@/lib/call-answers";
+import { ANSWER_NEEDS_BUTTON, answersRequest, approvalAnswer, askAgain, isMarkedQuestion, promptSaid, remind, speechStarted, type AskedAloud } from "@/lib/call-answers";
 import { answerCallQuestion, CALL_ENDPOINT_LONG_MS, CALL_ENDPOINT_MS, HeldLine, LONG_ENDPOINT_HOLD_MS, holdsOn, joinsTurn, micEndStep, turnTiming, VAD_ENDPOINT_LONG_MS, VAD_ENDPOINT_MS, MIN_SPEECH_SHARE, talkOverVerdict, UtteranceWords } from "@/lib/call-turns";
 import { callTrace, wordCount } from "@/lib/call-trace";
+import { newSendId } from "@/lib/send-id";
 import { freshAuthCodeOf, freshAuthSpoken, type DeliveryCode, type FreshAuthCode } from "@/lib/fresh-auth";
-import { coveredForCall, FOR_CALL_OFFER, FOR_CALL_SPOKEN } from "@/lib/call-grant";
 import { useSpeech } from "@/lib/tts/useSpeech";
 import { dropOldAckCues } from "@/lib/tts/ack-cue";
 import { Inhale } from "@/lib/tts/inhale";
@@ -72,11 +74,12 @@ import { callStatusText } from "@/lib/call-status";
 import { auraPhaseFor } from "@/lib/call-aura";
 import { useKeyboardHints } from "@/lib/use-keyboard-hints";
 import { CallCaption } from "./CallCaption";
-import { isHostConsentApproval, isRoutineApproval, isSkillApproval, callQuestions, pendingApprovals, spokenApprovalPrompt, spokenQueueList, spokenToolAction, QUEUE_OFFER, QUEUE_ONE_AT_A_TIME, QUEUE_WHICH, type Pending } from "@/lib/pending-approval";
-import { followingRequest, nextSelection, queueCommand, reachesPastOneRequest, requestsWaiting, selectRequest, type QueueSelection } from "@/lib/approval-queue";
+import { isHostConsentApproval, isRoutineApproval, isSkillApproval, callQuestions, namedAloud, pendingApprovals, spokenApprovalPrompt, spokenQueueItem, spokenQueueList, QUEUE_OFFER, QUEUE_WHICH, type Pending } from "@/lib/pending-approval";
+import { followingRequest, nextSelection, queueCommand, requestsWaiting, selectRequest, type QueueSelection } from "@/lib/approval-queue";
 import { holdForPlainWords, usePlainApprovalSettled } from "@/lib/plain-approval";
 import { cn } from "@/lib/cn";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
+import { useScreenAwake } from "@/lib/screen-awake";
 
 /** Spoken answers to a permission card. Anything else is read as a reply
  * to the bot, not as consent — an approval must never be granted by a
@@ -144,6 +147,7 @@ export function Call({
   /** Tap the bar: bring the full call screen back. */
   onExpand?: () => void;
 }) {
+  useScreenAwake();
   const { state, dispatch } = useStore();
   const { capabilities } = useDesktopCapabilities();
   // One microphone for the whole call (src/lib/call-mic.ts): Apple's
@@ -290,7 +294,7 @@ export function Call({
   /** The host is looking something up on the web right now. */
   const [lookingUp, setLookingUp] = useState(false);
   /** What happened to each thing the owner said: the call note's source. */
-  const callLog = useRef<Array<{ said: string; outcome: "answered" | "looked_up" | "handed_down" | "engine" | "decision" | "not_started"; detail?: string }>>([]);
+  const callLog = useRef<Array<{ said: string; outcome: "answered" | "looked_up" | "handed_down" | "engine" | "decision" | "not_started"; detail?: string; /** the work it sent; left out of the note */ id?: string }>>([]);
   /** Sends the server refused, by what the owner said: the log records them
    *  as not started even when the refusal beats the log entry. */
   const refusedSends = useRef(new Map<string, string>());
@@ -368,14 +372,6 @@ export function Call({
   }, []);
   // the plain words an approval is spoken in (loaded after the first paint)
   const approvalWordsSettled = usePlainApprovalSettled();
-  /** Kinds of request the owner said yes to for the rest of this call. Held
-   *  only here: never saved, gone when the call ends. Not the permanent
-   *  "Always allow" the trust design rules out. */
-  /** "Yes for the rest of the call": everyday lookups until hang-up
-   *  (src/lib/call-grant.ts lists them). Anything else, including messages,
-   *  payments, deletes, commands, file changes, routines, skills and the
-   *  computer, always shows its own card and gets its own yes. */
-  const allowedForCall = useRef(false);
   /** When the owner last cut the bot off. */
   const interruptedAt = useRef(0);
   /** When the owner last really cut a reply off: a barge-in or "stop". A
@@ -443,7 +439,6 @@ export function Call({
   /** A partial of the utterance now being heard over the bot was turned away
    *  on its speech share (TV, echo): its final cannot overturn that. */
   const utteranceRejected = useRef(false);
-  const offeredForCall = useRef(false);
   const approvalRef = useRef(approval);
   approvalRef.current = approval;
   // Includes the questions held beside the page: a call must ask one that is
@@ -463,15 +458,22 @@ export function Call({
 
   // the approval we last asked about aloud, so a card that stays open
   // while the user thinks is not re-read every render
-  const askedApproval = useRef<{
+  const askedApproval = useRef<(AskedAloud & {
     requestId: string;
     /** The card as read aloud: the proof is checked against exactly this. */
     card?: OptionCardData;
     routine: boolean;
     skill: boolean;
+    /** Its Allow is remembered for the bot, or its prompt cannot name it:
+     *  only the button gives it. */
+    needsButton: boolean;
     submitted: boolean;
-  } | null>(null);
+  }) | null>(null);
   const askedQuestion = useRef<{ requestId: string; messageId: string } | null>(null);
+  useEffect(() => speaker.onStart((text) => speechStarted(askedApproval.current, text)), []);
+  /** A request or question waits for the owner, asked aloud yet or not. */
+  const waitingRef = useRef(false);
+  waitingRef.current = Boolean(approval) || callQuestions(olderOpenCards(bot, messages)).length > 0;
   const phaseRef = useRef<Phase>(initialPhase);
   const alive = useRef(true);
   const sayGeneration = useRef(0);
@@ -522,6 +524,13 @@ export function Call({
     if (budgetStopped.current || !alive.current || currentCall() !== bot.id) return;
     // held: resume picks the call up again (resumeFromHold)
     if (heldRef.current) return;
+    // The helper's own microphone never tells when speech began, so no yes can
+    // count there: the owner hears that first, once for a request.
+    const asked = askedApproval.current;
+    if (micRef.current?.duplex === false && asked && !asked.submitted && asked.remindedAt === undefined && !askedQuestion.current && !owed.current.length) {
+      const reminder = askAgain(asked, false, approvalsRef.current.length === 1);
+      if (reminder) return void sayThenListenRef.current(reminder);
+    }
     move("listening");
     setHeard("");
     heardRef.current = "";
@@ -676,8 +685,11 @@ export function Call({
       // never observe an old "listening" phase and reopen the mic.
       move("speaking");
       if (!duplex()) hush();
-      await speaker.speak(text, { botId: bot.id, voiceId: voiceRef.current, call: true, onBudget: stopForBudget, ...(onPlaying ? { onPlaying } : {}) });
-      return alive.current && currentCall() === bot.id && sayGeneration.current === mine;
+      const asked = askedApproval.current;
+      const full = await speaker.speak(text, { botId: bot.id, voiceId: voiceRef.current, call: true, onBudget: stopForBudget, ...(onPlaying ? { onPlaying } : {}) });
+      const stillMine = alive.current && currentCall() === bot.id && sayGeneration.current === mine;
+      promptSaid(asked, text, stillMine && full);
+      return stillMine;
     },
     [bot.id, hush, move, stopForBudget],
   );
@@ -876,8 +888,10 @@ export function Call({
     micRef.current?.suspend?.();
     audioRef.current?.pulse(false);
     // An approval or question not yet answered is asked again, once, when
-    // the call is back: the hold may have cut its prompt off.
+    // the call is back: the hold may have cut its prompt off. No yes counts
+    // until it has been.
     const open = askedApproval.current;
+    if (open) open.promptEndedAt = undefined;
     for (const requestId of [open && !open.submitted ? open.requestId : null, askedQuestion.current?.requestId ?? null]) {
       const text = requestId ? prompts.current.get(requestId) : undefined;
       if (requestId && text && !owed.current.some((p) => p.requestId === requestId)) owed.current.push({ requestId, text });
@@ -957,14 +971,16 @@ export function Call({
    *  Without this a refused send (no model connected, a full queue) died
    *  quietly while the call went on saying it was on it. */
   const sendFromCall = useCallback(
-    (text: string, said: string, handDownId?: string) => {
+    (text: string, said: string, id: string) => {
       // the key's budget is used up and the call is ending: no fresh turn
       if (budgetStopped.current) return;
-      const record = handDownId ? handDowns.current.find((h) => h.id === handDownId) : undefined;
+      const record = handDowns.current.find((h) => h.id === id);
       dispatch({
         type: "send",
         botId: bot.id,
         text,
+        // the hand-down finds its own message by it, not by its words
+        ...(record?.sendId ? { sendId: record.sendId } : {}),
         threadId: threadRef.current,
         keep: { draftId: `bot:${bot.id}:${threadRef.current ?? ""}`, text: said },
         onSent: () => {
@@ -980,9 +996,9 @@ export function Call({
             record.state = "refused";
             record.reason = reason;
           }
-          refusedSends.current.set(said, reason);
+          refusedSends.current.set(id, reason);
           for (const entry of callLog.current) {
-            if (entry.said === said && (entry.outcome === "handed_down" || entry.outcome === "engine")) {
+            if (entry.id === id && (entry.outcome === "handed_down" || entry.outcome === "engine")) {
               entry.outcome = "not_started";
               entry.detail = reason;
             }
@@ -1000,9 +1016,9 @@ export function Call({
     [bot.id, dispatch, stopForBudget], // threadRef is a ref; see tellReply's comment above
   );
   /** A log entry for work sent from the call, unless the send was refused. */
-  const sentEntry = (said: string, outcome: "handed_down" | "engine", detail?: string) => {
-    const refused = refusedSends.current.get(said);
-    return refused ? { said, outcome: "not_started" as const, detail: refused } : { said, outcome, detail };
+  const sentEntry = (said: string, id: string, outcome: "handed_down" | "engine", detail?: string) => {
+    const refused = refusedSends.current.get(id);
+    return refused ? { said, id, outcome: "not_started" as const, detail: refused } : { said, id, outcome, detail };
   };
 
   /** One spoken turn through the voice host. Its sentences are voiced as
@@ -1140,7 +1156,7 @@ export function Call({
               turn.acted = true;
               handedRequest = event.request;
               handedId = event.id;
-              handDowns.current = [...handDowns.current, { id: handedId, request: event.request, at: Date.now(), state: "sending" as const }].slice(-12);
+              handDowns.current = [...handDowns.current, { id: handedId, request: event.request, sendId: newSendId(), at: Date.now(), state: "sending" as const }].slice(-12);
               sendFromCall(event.request, said, handedId);
             } else if (event.type === "cancel") {
               turn.acted = true;
@@ -1181,9 +1197,10 @@ export function Call({
           turnOver = true;
           gate.slow("engine");
           (stream as ReturnType<typeof speaker.stream> | null)?.end();
-          callLog.current.push(sentEntry(said, "engine"));
+          const workId = newSendId();
+          callLog.current.push(sentEntry(said, workId, "engine"));
           if (timing) engineTurn.current = { ...timing, sentAt: turn.sentAt };
-          sendFromCall(said, said);
+          sendFromCall(said, said, workId);
           // a prompt owed while the host was asked is asked now, as it would
           // have been on the engine path
           // with the host on the owner talks to it while the engine works
@@ -1193,7 +1210,7 @@ export function Call({
         // the host has finished: nothing real is still to come that a cue could beat
         gate.cancel();
         const logEntry: (typeof callLog.current)[number] = handed
-          ? sentEntry(said, "handed_down", handedRequest)
+          ? sentEntry(said, handedId, "handed_down", handedRequest)
           : lookedUp
             ? { said, outcome: "looked_up", detail: spoken.trim() }
             : { said, outcome: "answered", detail: spoken.trim() };
@@ -1312,9 +1329,10 @@ export function Call({
         return;
       }
       move("sending");
-      callLog.current.push(sentEntry(said, "engine"));
+      const workId = newSendId();
+      callLog.current.push(sentEntry(said, workId, "engine"));
       if (timing) engineTurn.current = { ...timing, sentAt: Date.now() };
-      sendFromCall(said, said);
+      sendFromCall(said, said, workId);
     },
     [bot.id, hostReply, move, sendFromCall],
   );
@@ -1344,6 +1362,8 @@ export function Call({
       }
       const now = Date.now();
       if (!busySince) busySince = now;
+      // the call waits for the owner, not they for the work
+      if (waitingRef.current || askedApproval.current || askedQuestion.current) return;
       const idle = phaseRef.current === "listening" && !heardRef.current && !hostSpeaking.current && !speaker.isSpeaking();
       if (!idle || now - lastSpeechAt.current < STILL_ON_IT_AFTER_MS) return;
       const steps = messagesRef.current.filter((m) => m.kind === "activity" && m.tool?.spoken).map((m) => m.tool!.spoken!);
@@ -1394,7 +1414,7 @@ export function Call({
       audioRef.current?.close();
       // Leave the call's record in the conversation. Only when the host took
       // part: an engine-only call is already fully in the transcript.
-      const log = callLog.current;
+      const log = callLog.current.map(({ id: _id, ...entry }) => entry);
       callLog.current = [];
       if (log.some((entry) => entry.outcome === "answered" || entry.outcome === "looked_up" || entry.outcome === "not_started")) {
         void fetch(`/api/bots/${bot.id}/call-note`, {
@@ -1674,25 +1694,28 @@ export function Call({
           presentAnother();
           return;
         }
-        const answer = approvalAnswer(said);
+        const answer = approvalAnswer(said, bot.name);
         // After the list was read, a yes or no does not say which request it is for.
         if (answer && choosingRequest.current && queue.length > 1) {
           setHeard("");
           void sayThenListen(QUEUE_WHICH);
           return;
         }
-        // No implicit approve-all: a yes for everything, or for the rest of the
-        // call, would reach the other waiting requests.
-        if (answer && queue.length > 1 && (answer === "allow-for-call" || reachesPastOneRequest(said))) {
-          setHeard("");
-          void sayThenListen(QUEUE_ONE_AT_A_TIME);
-          return;
-        }
-        if (answer) {
-          const allow = answer !== "deny";
+        // A plain no to the only thing waiting counts whenever it was said: a wrong no costs nothing.
+        const alone = queue.length === 1 && !askedQuestion.current;
+        const plainNo = answer === "deny" && alone && !open.waiting;
+        if (answer && (plainNo || answersRequest(open, line.beganAt))) {
+          const allow = answer === "allow";
+          // with more than one thing waiting, a yes does not say which it is for
+          if (allow && (open.needsButton || queue.length > 1 || askedQuestion.current)) {
+            setHeard("");
+            const card = queue.find((pending) => pending.requestId === open.requestId)!;
+            void sayThenListen(remind(open, open.needsButton ? ANSWER_NEEDS_BUTTON : `${spokenQueueItem(card, bot.name, queueRoutineName(card))}. ${ANSWER_NEEDS_BUTTON}`));
+            return;
+          }
           if (allow && open.skill) {
             setHeard("");
-            void sayThenListen("Open this chat to review the complete skill before enabling it. You can say no now to deny it.");
+            void sayThenListen(remind(open, "Open this chat to review the complete skill before enabling it. You can say no now to deny it."));
             return;
           }
           // Keep this request claimed until the server's durable card patch
@@ -1700,9 +1723,6 @@ export function Call({
           // and submit the same approval again.
           open.submitted = true;
           callLog.current.push({ said, outcome: "decision" });
-          // Rule 83b: the request this answer is for, by its own id, never the first in the list.
-          const pending = queue.find((candidate) => candidate.requestId === open.requestId);
-          const forCall = answer === "allow-for-call" && pending && !open.routine && !open.skill && !isHostConsentApproval(pending);
           move("working");
           hush();
           setHeard("");
@@ -1714,13 +1734,6 @@ export function Call({
             message: allow ? undefined : "Denied by the user, on a call.",
             card: open.card,
             botName: bot.name,
-            // The rest-of-the-call yes counts, and is said, only once the
-            // decision has gone through (after the phone prompt, when there is one).
-            onSuccess: () => {
-              if (!forCall || !alive.current || currentCall() !== bot.id) return;
-              allowedForCall.current = true;
-              void sayThenListen(FOR_CALL_SPOKEN);
-            },
             onError: (error: string, answerCode?: FreshAuthCode | DeliveryCode) => {
               const code = freshAuthCodeOf(answerCode);
               const pending = askedApproval.current;
@@ -1732,9 +1745,7 @@ export function Call({
               ) return;
               pending.submitted = false;
               // A refused or cancelled phone prompt (SEC-006 Decision 7): say it plainly, leave the
-              // card pending, keep the call going. A yes for the call is not kept if it was not confirmed,
-              // whatever the failure was.
-              if (forCall) allowedForCall.current = false;
+              // card pending, keep the call going.
               if (code) {
                 void sayThenListen(freshAuthSpoken(code));
                 return;
@@ -1748,15 +1759,17 @@ export function Call({
           });
           return;
         }
-        // Not a decision: never guess consent from it. With the host on, a
-        // question about the request ("what is it searching for?") gets an
-        // answer from the host, which knows the card and ends by asking for
-        // a yes or no; the card stays open either way.
-        if (hostOn.current && approvalRef.current) {
+        // Not a decision: the card stays open. With the host on, a question
+        // about the request ("what is it searching for?") gets an answer from
+        // the host, which knows the card, cannot decide it, and ends by asking
+        // for a yes or no.
+        if (hostOn.current && approvalRef.current && isMarkedQuestion(said)) {
           void hostReply(said, spokenApprovalPrompt(approvalRef.current, bot.name, true));
           return;
         }
-        void sayThenListen("Sorry, is that a yes or a no?");
+        const again = askAgain(open, answer !== null, alone && micRef.current?.duplex === false);
+        if (!again) return listen();
+        void sayThenListen(again);
         return;
       }
 
@@ -2125,42 +2138,6 @@ export function Call({
     // A new approval is asked in plain words ("Can I search the web?"): wait
     // for them (they load after the first paint) before anything is said.
     if (holdForPlainWords(approval?.requestId, askedApproval.current?.requestId, approvalWordsSettled)) return;
-    if (
-      approval &&
-      askedApproval.current?.requestId !== approval.requestId &&
-      !isRoutineApproval(approval) &&
-      !isSkillApproval(approval) &&
-      allowedForCall.current &&
-      coveredForCall(approval)
-    ) {
-      // allowed for the rest of this call: answered without asking again
-      askedApproval.current = { requestId: approval.requestId, routine: false, skill: false, submitted: true, card: approval.message.card };
-      spokenIds.current.add(approval.message.id);
-      callLog.current.push({ said: `(${spokenToolAction(approval.tool, approval.detail)}, allowed for this call)`, outcome: "decision" });
-      const requestId = approval.requestId;
-      const asked = spokenApprovalPrompt(approval, bot.name, true);
-      dispatch({
-        type: "decideRequest",
-        threadId: bot.threadId,
-        requestId,
-        behavior: "allow",
-        card: approval.message.card,
-        botName: bot.name,
-        // not saved: ask aloud rather than leave the work waiting on a card
-        // nobody mentions
-        onError: (_error: string, answerCode?: FreshAuthCode | DeliveryCode) => {
-          const code = freshAuthCodeOf(answerCode);
-          const pending = askedApproval.current;
-          if (!alive.current || currentCall() !== bot.id || pending?.requestId !== requestId) return;
-          pending.submitted = false;
-          // a prompt: owed while the call may not speak, never a reply. A refused phone prompt is
-          // said plainly first.
-          const lead = code && code !== "cancelled" ? `${freshAuthSpoken(code)} ` : "I couldn't allow that on my own. ";
-          askPrompt(requestId, `${lead}${asked}`);
-        },
-      });
-      return;
-    }
     // held: asked (owed) now, heard when the call is back
     if (approval && askedApproval.current?.requestId !== approval.requestId && (phase !== "speaking" || held)) {
       askedApproval.current = {
@@ -2168,6 +2145,7 @@ export function Call({
         card: approval.message.card,
         routine: isRoutineApproval(approval),
         skill: isSkillApproval(approval),
+        needsButton: isHostConsentApproval(approval) || !namedAloud(approval),
         submitted: false,
       };
       spokenIds.current.add(approval.message.id);
@@ -2177,24 +2155,16 @@ export function Call({
         ? `${bot.name} wants to update a learned skill. Open this chat to review the complete skill before replacing the current version. You can say no to deny it.`
         : `${bot.name} wants to enable a new learned skill. Open this chat to review the complete skill before enabling it. You can say no to deny it.`;
       // Rule 83c: with more than one waiting the count leads and the owner is
-      // offered every request; a yes for the rest of the call is not offered then.
+      // offered every request.
       const waiting = approvalsRef.current.length;
       const lead = announceCount.current
         ? `That request was answered elsewhere. ${requestsWaiting(waiting)}. `
         : waiting > 1 ? `${requestsWaiting(waiting)}. ` : "";
       announceCount.current = false;
       choosingRequest.current = false;
-      const offerForCall = waiting === 1 && !offeredForCall.current && !isRoutineApproval(approval) && !isHostConsentApproval(approval);
-      if (offerForCall) offeredForCall.current = true;
-      const ask = spokenApprovalPrompt(approval, bot.name, true);
-      askPrompt(
-        approval.requestId,
-        `${lead}${isSkillApproval(approval)
-          ? skillPrompt
-          : offerForCall
-            ? `${ask.replace(/ Yes or no\.$/, "")} ${FOR_CALL_OFFER}`
-            : ask}${waiting > 1 ? ` ${QUEUE_OFFER}` : ""}`,
-      );
+      const prompt = `${lead}${isSkillApproval(approval) ? skillPrompt : spokenApprovalPrompt(approval, bot.name, true)}${waiting > 1 ? ` ${QUEUE_OFFER}` : ""}`;
+      askedApproval.current.prompt = prompt;
+      askPrompt(approval.requestId, prompt);
       return;
     }
     if (
@@ -2380,8 +2350,9 @@ export function Call({
     // The call's own (frozen) thread, never the bot's live one — so the
     // strip hides only on the call's own thread, and its tap can bring
     // that exact thread back (callbar-rereview.md N3).
-    publishCallBarState({ targetId: bot.id, threadId: threadRef.current, name: bot.name, status: barStatus, kind: "bot" });
-  }, [bot.id, bot.name, barStatus]);
+    const bar: CallStripState = { label: status, targetId: bot.id, threadId: threadRef.current, name: bot.name, status: barStatus, kind: "bot" };
+    publishCallBarState(bar);
+  }, [bot.id, bot.name, barStatus, status]);
   useEffect(() => () => publishCallBarState(null), []);
 
   // Where the full screen portals to: the chat or room column currently on
@@ -2427,121 +2398,74 @@ export function Call({
   // whole call screen would silently stop taking clicks.
   const fullScreen = (
     <div className="pointer-events-auto absolute inset-0 isolate z-30 flex flex-col items-center justify-center gap-6 bg-app/95 backdrop-blur-sm">
-      <CallEngineLimits messages={messages} />
       <CallMood phase={auraPhase} color={avatarAura.mood} signals={signals} />
-      <button
-        onClick={() => endCall(bot.id)}
-        aria-label="Hang up"
-        className="absolute right-5 top-[calc(1.25rem+env(safe-area-inset-top))] rounded-md p-2 text-ink-secondary hover:bg-raised hover:text-ink"
-      >
-        <X size={18} />
-      </button>
-
-      <CallAvatar bot={bot} phase={phase} held={held} inhale={inhale} connecting={connecting} muted={muted} lost={lost} signals={signals} />
-
-      <div className="flex flex-col items-center gap-1.5 text-center">
-        <div className="text-[20px] font-medium text-ink">{bot.name}</div>
-        <div className="flex items-center gap-2 text-[13.5px] text-ink-secondary">
-          {!held && (phase === "working" || phase === "sending") && <Loader2 size={13} className="animate-spin" />}
-          {status}
-        </div>
-        {activity && !held && (lookingUp || phase === "working" || (hostOn.current && phase === "listening")) && (
-          <div className="flex items-center gap-1.5 text-[12.5px] text-ink-secondary/80">
-            <Loader2 size={11} className="animate-spin" />
-            {activity.charAt(0).toUpperCase() + activity.slice(1)}
+      <CallColumn name={bot.name} status={status}
+        waiting={!held && (connecting || (!muted && (phase === "working" || phase === "sending")))}
+        faces={<>
+          <CallEngineLimits messages={messages} />
+          <div className={cn("grid size-[168px] place-content-center max-[520px]:size-[104px]", (connecting || muted || held || lost) && "[&_[data-call-aura]]:grayscale")}>
+            <div className="[scale:calc(104/220)] max-[520px]:[scale:calc(64/220)]">
+              <CallAvatar bot={bot} phase={phase} held={held} inhale={inhale} connecting={connecting} muted={muted} lost={lost} signals={signals} />
+            </div>
+          </div>
+        </>}
+        activity={activity && !held && (lookingUp || phase === "working" || (hostOn.current && phase === "listening"))
+          ? activity.charAt(0).toUpperCase() + activity.slice(1) : undefined}
+        caption={(heard || speech.caption || (phase === "listening" && !connecting && !muted && !held && !note)) && (
+          <div className="w-full max-w-[520px] text-[16px]/6 max-[520px]:text-[14px]/5 [&>div]:px-0 [&_[data-caption-you]:empty]:hidden [&_[data-caption-slot]]:h-auto [&_[data-caption-slot]]:max-h-[9.5rem] [&_[data-caption-slot]]:[font:inherit] [&_[data-read-along=queued]]:text-ink-secondary">
+            {(phase === "listening" || speech.caption) && <p className="mb-0.5 text-[12px]/4 font-semibold text-ink-secondary">{phase === "listening" ? t("nav.you") : bot.name}</p>}
+            <CallCaption phase={phase} heard={heard} caption={speech.caption} spoken={speech.spoken} queued={speech.queued} progress={readAlongProgress} pushToTalk={pushToTalk} />
           </div>
         )}
-      </div>
-
-      <CallCaption phase={phase} heard={heard} caption={speech.caption} spoken={speech.spoken} queued={speech.queued} progress={readAlongProgress} pushToTalk={pushToTalk} />
-
-      {(lost || heldLong) && (
-        <button
-          onClick={() => void resumeCall()}
-          className="rounded-full bg-accent px-5 py-2.5 text-[14px] font-medium text-white hover:brightness-110"
-        >
-          Resume call
-        </button>
-      )}
-
-      {note && (
-        <div className="flex max-w-[460px] flex-col items-center gap-2 text-center text-[12.5px] text-warning">
-          <span>{note}</span>
-          {noteRetry !== "none" && (
-            <button
-              onClick={noteRetry === "open" ? () => retryOpen.current() : listen}
-              className="rounded-full border border-warning/40 px-3 py-1.5 text-[12px] hover:bg-warning/10"
-            >
-              {noteRetry === "open" ? "Try again" : "Try microphone again"}
+        note={note} connecting={noteRetry === "open"} error={speech.error}
+        retry={noteRetry === "none" ? undefined : noteRetry === "open" ? () => retryOpen.current() : listen}
+        controls={<>
+          {(lost || heldLong) && (
+            <button onClick={() => void resumeCall()} type="button" className="lk-btn gap-2" data-kind="primary">
+              <Phone size={16} aria-hidden="true" />{t("ux.face-g6b.call.resume")}
             </button>
           )}
-        </div>
-      )}
-      {speech.error && <div className="max-w-[420px] text-center text-[12.5px] text-danger">{speech.error}</div>}
-
-      <div className="flex items-center gap-3">
-        {speaker.isSpeaking() && (
-          <button
-            onClick={() => {
+          {speaker.isSpeaking() && (
+            <Button onClick={() => {
               sayGeneration.current += 1;
               dropMaybeOwner();
               speaker.stop();
               listen();
-            }}
-            className="rounded-full border border-hairline/50 px-4 py-2 text-[13.5px] text-ink hover:bg-raised"
-          >
-            Interrupt
-          </button>
-        )}
-        {micRef.current && (
-          <button
-            onClick={() => {
-              const next = !muted;
-              // Through the call, not the microphone directly: a native open
-              // or a Capture fallback still in flight replaces micRef with a
-              // fresh, unmuted CallMic once it lands, and audio.setMuted
-              // reapplies the call's own mute to whichever one that is
-              // (callbar-rereview3.md A1).
-              audioRef.current?.setMuted(next);
-              mutedRef.current = next;
-              // muting drops a half-heard utterance: its start goes with it
-              utteranceBegan.current = 0;
-              lastWordsRef.current.clear();
-              utteranceRejected.current = false;
-              // the helper's own mic (no echo cancellation) only runs when
-              // started: unmuting starts it again, muting stopped it
-              if (!next && micRef.current && !micRef.current.duplex && phaseRef.current === "listening") {
-                micLive.current = false;
-                listen();
-              }
-              setMuted(next);
-            }}
-            aria-label={muted ? "Unmute microphone" : "Mute microphone"}
-            aria-pressed={muted}
-            className={cn(
-              "flex items-center gap-2 rounded-full border px-4 py-2.5 text-[13.5px] hover:bg-raised",
-              muted ? "border-warning/60 text-warning" : "border-hairline/50 text-ink",
-            )}
-          >
-            {muted ? <MicOff size={16} /> : <Mic size={16} />}
-            {muted ? "Unmute" : "Mute"}
-          </button>
-        )}
-        <button
-          onClick={() => endCall(bot.id)}
-          className="flex items-center gap-2 rounded-full bg-danger px-5 py-2.5 text-[14px] font-medium text-white hover:brightness-110"
-        >
-          <PhoneOff size={16} /> Hang up
-        </button>
-      </div>
-
-      {keyboardHints && (
-        <div className="text-[11.5px] text-ink-secondary/70" data-call-keyboard-hints>
-          {micRef.current?.duplex
-            ? "Talk over me to interrupt · Space interrupts · Esc hangs up"
-            : "Hold Control + Option to talk · Space interrupts · Esc hangs up"}
-        </div>
-      )}
+            }}>{t("ux.face-g6b.call.interrupt")}</Button>
+          )}
+          {micRef.current && (
+            <Button icon={muted ? MicOff : Mic}
+              onClick={() => {
+                const next = !muted;
+                // Through the call, not the microphone directly: a native open
+                // or a Capture fallback still in flight replaces micRef with a
+                // fresh, unmuted CallMic once it lands, and audio.setMuted
+                // reapplies the call's own mute to whichever one that is
+                // (callbar-rereview3.md A1).
+                audioRef.current?.setMuted(next);
+                mutedRef.current = next;
+                // muting drops a half-heard utterance: its start goes with it
+                utteranceBegan.current = 0;
+                lastWordsRef.current.clear();
+                utteranceRejected.current = false;
+                // the helper's own mic (no echo cancellation) only runs when
+                // started: unmuting starts it again, muting stopped it
+                if (!next && micRef.current && !micRef.current.duplex && phaseRef.current === "listening") {
+                  micLive.current = false;
+                  listen();
+                }
+                setMuted(next);
+              }}
+              aria-label={muted ? t("ux.face-g6b.call.unmuteMic") : t("ux.face-g6b.call.muteMic")}
+              aria-pressed={muted}
+            >
+              {muted ? t("ux.face-g6b.call.unmute") : t("ux.face-g6b.call.mute")}
+            </Button>
+          )}
+        </>}
+        onHangUp={() => endCall(bot.id)}
+        hint={keyboardHints && (micRef.current?.duplex ? t("ux.face-g6b.call.talk") : t("ux.face-g6b.call.push"))}
+      />
     </div>
   );
 

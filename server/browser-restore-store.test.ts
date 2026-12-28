@@ -5,11 +5,13 @@
 // with many origins ran past the 20 s command bound. The store is now split: the engine
 // restores cookies at launch, and each origin's storage goes back on the bot's first visit.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
-import { decryptEngineData, encryptEngineData, prepareBrowserRestore, restoreScript } from "./browser-restore-store.ts";
+import { decryptEngineData, encryptEngineData, markBrowserRestoreVisited, newestEngineState, prepareBrowserRestore, restoreScript } from "./browser-restore-store.ts";
+import { runBrowserRestoreStep } from "./browser-restore-cli.ts";
+import { browserSessionId, userChromeSessionId } from "./browser-engine.ts";
 import { ownedCloseCli } from "./browser-owned-close.ts";
 import { createNativeBrowser } from "./browser-native-relay.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
@@ -19,10 +21,36 @@ import { removeTempDirSync } from "./testing/cleanup.ts";
 // cloud-home/browser-restore.test.ts. Linux and macOS already pass it for a fixture.
 vi.mock("./browser-sandbox.ts", async (importOriginal) => ({ ...await importOriginal<typeof import("./browser-sandbox.ts")>(), ensureBrowserSandboxAccess: async () => {} }));
 
+// The Linux launcher sees this mount point even when the fixture lives on a Windows drive.
+const cloud = vi.hoisted(() => ({ home: "/data/browser/bot-1", dir: "" }));
+vi.mock("node:path", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:path")>();
+  const join = (...parts: string[]) => {
+    if (cloud.dir && parts[0] === cloud.home) parts[0] = cloud.dir;
+    return actual.join(...parts);
+  };
+  return { ...actual, join };
+});
+
+// One short refusal of the real file system, by path: what a virus scan, a full handle table or a bad sector answers.
+const fault = vi.hoisted(() => ({ open: undefined as ((path: string) => string | undefined) | undefined, readdir: undefined as ((path: string) => string | undefined) | undefined }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const refuse = (code: string | undefined) => { if (code) throw Object.assign(new Error(`${code}: fixture`), { code }); };
+  const openSync = (...args: Parameters<typeof actual.openSync>) => { refuse(fault.open?.(String(args[0]))); return actual.openSync(...args); };
+  const readdirSync = (...args: unknown[]) => { refuse(fault.readdir?.(String(args[0]))); return (actual.readdirSync as (...all: unknown[]) => unknown)(...args); };
+  const realpathSync = (...args: Parameters<typeof actual.realpathSync>) => {
+    if (!cloud.dir || args[0] !== cloud.home) return actual.realpathSync(...args);
+    const dir = actual.realpathSync(cloud.dir);
+    return dir === cloud.dir ? cloud.home : dir;
+  };
+  return { ...actual, openSync, readdirSync, realpathSync, default: { ...actual, openSync, readdirSync } };
+});
+
 const KEY = "a".repeat(64);
 const SESSION = "s-restore";
 const directories: string[] = [];
-afterEach(() => { vi.restoreAllMocks(); for (const dir of directories.splice(0)) removeTempDirSync(dir); });
+afterEach(() => { cloud.dir = ""; fault.open = fault.readdir = undefined; vi.restoreAllMocks(); for (const dir of directories.splice(0)) removeTempDirSync(dir); });
 const temp = () => { const dir = mkdtempSync(join(tmpdir(), "murage-restore-")); directories.push(dir); return dir; };
 const spec = (home: string, extra: Record<string, string> = {}) => ({ command: "engine", args: [], env: {
   HOME: home, USERPROFILE: home, AGENT_BROWSER_SOCKET_DIR: home, AGENT_BROWSER_SESSION: SESSION, AGENT_BROWSER_RESTORE: SESSION,
@@ -31,10 +59,10 @@ const sessions = (home: string) => join(home, ".agent-browser", "sessions");
 const origin = (i: number) => `http://o${i}.localhost:4100`;
 let saves = 0;
 const COOKIE = { name: "sid", value: "signed-in", domain: "o0.localhost", path: "/", expires: -1, size: 0, httpOnly: true, secure: false, session: true, sameSite: "Lax" };
-function writeEngineState(home: string, origins: Array<{ origin: string; localStorage: Array<{ name: string; value: string }> }>, name = `${SESSION}-run1.json.enc`) {
+function writeEngineState(home: string, origins: Array<{ origin: string; localStorage: Array<{ name: string; value: string }> }>, name = `${SESSION}-run1.json.enc`, murageSession?: string) {
   mkdirSync(sessions(home), { recursive: true });
   const path = join(sessions(home), name);
-  writeFileSync(path, encryptEngineData(Buffer.from(JSON.stringify({ cookies: [COOKIE], origins: origins.map(o => ({ ...o, sessionStorage: [] })) })), KEY));
+  writeFileSync(path, encryptEngineData(Buffer.from(JSON.stringify({ murageSession, cookies: [COOKIE], origins: origins.map(o => ({ ...o, sessionStorage: [] })) })), KEY));
   // Each save is newer than the last, as the engine's are.
   const at = new Date(Date.now() + 1000 * ++saves);
   utimesSync(path, at, at);
@@ -49,6 +77,20 @@ describe("the saved session is split before the engine starts", () => {
     expect(sealed.length).toBe(12 + 5 + 16);
     expect(decryptEngineData(sealed, KEY).toString()).toBe("hello");
     expect(() => decryptEngineData(sealed, "b".repeat(64))).toThrow();
+  });
+
+  // Both engines name the file `<session>-<session>` (0.45.1 through
+  // third_party/browser/patches/murage-session-file-name.v0451.patch).
+  it("no session Murage names finds another one's file", () => {
+    const names = ["a", "b"].flatMap(realm => ["bot-1", "bot-1-2", "guest"].flatMap(id => [
+      browserSessionId(id, "", realm), browserSessionId(id, "work", `${realm}${id}`), browserSessionId(id, "guest", realm), userChromeSessionId(id, realm)]));
+    names.push("guest-ui-canary");
+    expect(new Set(names).size).toBe(names.length);
+    for (const name of names) expect(name).toMatch(/^(?:murage-[0-9a-f]{32}|murage-uc-[0-9a-f]{32}|guest-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|guest-ui-canary)$/u);
+    for (const owner of names) {
+      const home = temp(), file = writeEngineState(home, many(1), `${owner}-${owner}.json.enc`);
+      for (const name of names) expect(newestEngineState(sessions(home), name)).toBe(name === owner ? file : undefined);
+    }
   });
 
   it("leaves the engine only the cookies to restore at launch, and keeps every origin's storage", () => {
@@ -171,6 +213,178 @@ describe("the saved session is split before the engine starts", () => {
     writeEngineState(home, many(2));
     expect(prepareBrowserRestore(spec(home, { AGENT_BROWSER_RESTORE_SAVE: "never" }), () => {})).toBeUndefined();
     expect(prepareBrowserRestore(spec(temp()), () => {})).toBeUndefined();
+  });
+});
+
+const STORE = `${SESSION}.murage-storage.enc`;
+describe("BROWSERSIGNREAD-1028: a storage file that cannot be read is never an empty one", () => {
+  it.each(["EIO", "EBUSY", "EMFILE", "EACCES"])("%s on the storage file leaves it as it is, and the next start has every sign-in again", (code) => {
+    const home = temp();
+    const engine = writeEngineState(home, many(2));
+    prepareBrowserRestore(spec(home), () => {});
+    // The engine's save of that run is still to be taken in.
+    writeEngineState(home, [{ origin: origin(5), localStorage: [{ name: "token", value: "v5" }] }]);
+    const store = join(sessions(home), STORE), before = readFileSync(store), saved = readFileSync(engine);
+    fault.open = path => path === store ? code : undefined;
+    let during: ReturnType<typeof prepareBrowserRestore>;
+    // The relay catches this and starts the browser without the stored part.
+    try { during = prepareBrowserRestore(spec(home), () => {}); } catch { during = undefined; }
+    fault.open = undefined;
+    expect(readFileSync(store)).toEqual(before);
+    expect(readFileSync(engine)).toEqual(saved);
+    expect(during).toBeUndefined();
+    const third = prepareBrowserRestore(spec(home), () => {})!;
+    expect(third.origins).toBe(3);
+    expect(third.pending(origin(1))?.localStorage).toEqual([{ name: "token", value: "v1" }]);
+  });
+
+  it("a visit noted while the storage file cannot be read does not replace it", () => {
+    const home = temp();
+    writeEngineState(home, many(2));
+    prepareBrowserRestore(spec(home), () => {});
+    const store = join(sessions(home), STORE), before = readFileSync(store);
+    let once = true;
+    fault.open = path => path === store && once ? (once = false, "EBUSY") : undefined;
+    try { markBrowserRestoreVisited(spec(home), origin(0)); } catch { /* the caller knows the mark was lost */ }
+    expect(readFileSync(store)).toEqual(before);
+  });
+
+  it("a folder that cannot be listed, whichever time it is asked, is not one without a saved session", () => {
+    const home = temp();
+    writeEngineState(home, many(1));
+    prepareBrowserRestore(spec(home), () => {});
+    let refused = 0;
+    for (let turn = 1; ; turn++) {
+      let asked = 0, hit = false;
+      fault.readdir = path => path === sessions(home) && ++asked === turn ? (hit = true, "EMFILE") : undefined;
+      let error: unknown;
+      try { prepareBrowserRestore(spec(home), () => {}); } catch (caught) { error = caught; }
+      if (!hit) break;
+      expect(error, `listing ${turn}`).toMatchObject({ code: "EMFILE" });
+      refused++;
+    }
+    expect(refused).toBeGreaterThanOrEqual(2);
+    fault.readdir = undefined;
+    expect(prepareBrowserRestore(spec(home), () => {})!.origins).toBe(1);
+  });
+
+  it.each([
+    ["damaged", () => Buffer.from("not a store at all, but someone's sign-ins")],
+    ["from another version", () => encryptEngineData(Buffer.from(JSON.stringify({ version: 2, origins: { kept: true } })), KEY)],
+  ])("a storage file that is %s is kept aside, byte for byte, and the browser goes on", (_name, content) => {
+    const home = temp();
+    const store = join(sessions(home), STORE), odd = content();
+    writeEngineState(home, many(2));
+    writeFileSync(store, odd);
+    const logged: string[] = [];
+    expect(prepareBrowserRestore(spec(home), line => logged.push(line))!.origins).toBe(2);
+    const aside = readdirSync(sessions(home)).filter(name => name.startsWith("unreadable-"));
+    expect(aside).toHaveLength(1);
+    expect(readFileSync(join(sessions(home), aside[0]!))).toEqual(odd);
+    // Still a name Murage's credential rules cover, and never one the engine restores.
+    expect(aside[0]).toMatch(new RegExp(`^unreadable-\\d+-${STORE.replaceAll(".", "\\.")}$`, "u"));
+    expect(logged.join("\n")).toMatch(/could not be understood/u);
+    expect(prepareBrowserRestore(spec(home), () => {})!.origins).toBe(2);
+    expect(readdirSync(sessions(home)).filter(name => name.startsWith("unreadable-"))).toEqual(aside);
+  });
+});
+
+describe("BROWSERSIGNPREV-1028: a save cut between the engine's two renames", () => {
+  const FILE = `${SESSION}-${SESSION}.json.enc`;
+  it.each(["desktop", "cloud"])("%s refuses a previous save written for another partition under the current name", mode => {
+    const home = temp();
+    if (mode === "cloud") cloud.dir = realpathSync(home);
+    const file = writeEngineState(home, many(1), FILE);
+    const run = (session: string) => {
+      const current = spec(mode === "cloud" ? cloud.home : home, { AGENT_BROWSER_RESTORE: session });
+      if (mode === "desktop") prepareBrowserRestore(current, () => {});
+      else expect(() => runBrowserRestoreStep(["prepare", "1".repeat(32)], current.env)).not.toThrow();
+    };
+    run(SESSION);
+    const bytes = readFileSync(file);
+    const other = browserSessionId("any", "other", "realm");
+    const target = join(sessions(home), `${other}-${other}.json.enc.previous`);
+    renameSync(file, target);
+    run(other);
+    expect(newestEngineState(sessions(home), other)).toBeUndefined();
+    expect(readFileSync(target)).toEqual(bytes);
+    renameSync(target, `${file}.previous`);
+    run(SESSION);
+    expect(readEngineState(file).cookies).toEqual([COOKIE]);
+  });
+
+  it("charges a recovered file once against the read budget and keeps undecodable bytes aside", () => {
+    const home = temp();
+    const file = writeEngineState(home, many(1), FILE, SESSION);
+    const previous = `${file}.previous`, bytes = readFileSync(file);
+    renameSync(file, previous);
+    const bounded = { ...spec(home), limits: { fileBytes: bytes.length, totalBytes: bytes.length } };
+    expect(prepareBrowserRestore({ ...bounded, env: { ...bounded.env, AGENT_BROWSER_ENCRYPTION_KEY: "b".repeat(64) } })).toBeUndefined();
+    expect(readFileSync(previous)).toEqual(bytes);
+    expect(prepareBrowserRestore(bounded, () => {})?.origins).toBe(1);
+    expect(readEngineState(file).cookies).toEqual([COOKIE]);
+  });
+
+  it("never promotes a previous save from a shared fallback folder", () => {
+    const home = temp(), shared = temp();
+    const old = writeEngineState(shared, many(1), `${FILE}.previous`, SESSION), before = readFileSync(old);
+    prepareBrowserRestore(spec(home, { USERPROFILE: shared }), () => {});
+    expect(newestEngineState(sessions(shared), SESSION)).toBeUndefined();
+    expect(readFileSync(old)).toEqual(before);
+  });
+
+  it("never promotes a plaintext previous save for rewriting", () => {
+    const home = temp();
+    mkdirSync(sessions(home), { recursive: true });
+    const previous = `${SESSION}-run.json.previous`;
+    const text = JSON.stringify({ murageSession: SESSION, cookies: [COOKIE], origins: many(1) });
+    writeFileSync(join(sessions(home), previous), text);
+    prepareBrowserRestore(spec(home), () => {});
+    expect(newestEngineState(sessions(home), SESSION)).toBeUndefined();
+    expect(readFileSync(join(sessions(home), previous), "utf8")).toBe(text);
+  });
+
+  it("puts the last good file back before the engine starts, still encrypted", () => {
+    const home = temp();
+    writeEngineState(home, many(2), FILE);
+    prepareBrowserRestore(spec(home), () => {});
+    const file = join(sessions(home), FILE), bytes = readFileSync(file);
+    renameSync(file, `${file}.previous`);
+    const restore = prepareBrowserRestore(spec(home), () => {})!;
+    expect(newestEngineState(sessions(home), SESSION)).toBe(file);
+    expect(readdirSync(sessions(home)).sort()).toEqual([FILE, STORE].sort());
+    expect(readEngineState(file).cookies).toEqual([COOKIE]);
+    expect(bytes.includes("signed-in")).toBe(false);
+    expect(readFileSync(file).includes("signed-in")).toBe(false);
+    expect(restore.origins).toBe(2);
+  });
+
+  it("puts it back when nothing else of the session is left", () => {
+    const home = temp();
+    const file = writeEngineState(home, many(1), FILE, SESSION);
+    renameSync(file, `${file}.previous`);
+    expect(prepareBrowserRestore(spec(home), () => {})?.origins).toBe(1);
+    expect(readEngineState(file).cookies).toEqual([COOKIE]);
+  });
+
+  it("never puts it over the newer save", () => {
+    const home = temp();
+    const old = writeEngineState(home, many(1), `${FILE}.previous`, SESSION), before = readFileSync(old);
+    writeEngineState(home, [{ origin: origin(7), localStorage: [{ name: "token", value: "newer" }] }], FILE);
+    const restore = prepareBrowserRestore(spec(home), () => {})!;
+    expect(restore.pending(origin(7))?.localStorage).toEqual([{ name: "token", value: "newer" }]);
+    expect(restore.pending(origin(0))).toBeUndefined();
+    expect(readFileSync(old)).toEqual(before);
+  });
+
+  it("leaves another session's file alone", () => {
+    const home = temp();
+    writeEngineState(home, many(1), FILE);
+    const other = writeEngineState(home, many(1), "s-other-s-other.json.enc.previous", "s-other");
+    prepareBrowserRestore(spec(home), () => {});
+    expect(readdirSync(sessions(home))).toContain("s-other-s-other.json.enc.previous");
+    expect(newestEngineState(sessions(home), "s-other")).toBeUndefined();
+    expect(other).toContain("s-other");
   });
 });
 

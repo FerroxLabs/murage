@@ -18,6 +18,8 @@ export interface SettingsPageProps {
   cloud: boolean;
   /** The card anchor an opener named, or null. The shell scrolls and focuses; a page only needs it to open a closed part of its own. */
   anchor: string | null;
+  /** The desktop frame separates Storage from Backups. The modal still groups both cards. */
+  storageView?: boolean;
 }
 
 /** One card on a page, as data: the shell and the tests can count, filter and find it without rendering anything. */

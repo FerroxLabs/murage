@@ -18,12 +18,13 @@ describe("room sender labels", () => {
   });
 
   it("only a drawn row becomes the previous sender", () => {
-    // Set exactly twice: a drawn run, and a drawn message row. Never before a
+    // Set exactly twice: a drawn steps line, and a drawn message row. Never before a
     // `return null` (hidden run, streaming bubble, quiet step).
     expect(transcript.match(/shownPrev = /g)).toHaveLength(2);
     expect(transcript).toMatch(/shownPrev = item\.messages\.at\(-1\);\s*return \(/);
     expect(transcript).toMatch(/if \(!row\) return null;\s*shownPrev = m;/);
-    expect(transcript).toMatch(/if \(!showToolCalls\) return null;\s*const turnOpens/);
+    // the steps line is drawn with Tool calls on or off; one that holds only helpers names no sender
+    expect(transcript).toMatch(/if \(item\.messages\.length\) shownPrev = item\.messages\.at\(-1\);/);
   });
 
   it("an error row uses Murage presentation, never bot speech", () => {
@@ -40,14 +41,15 @@ describe("room sender labels", () => {
 // a tool-only turn, the live Thinking row), and says what it answers when
 // that is not the row right above.
 describe("room speaker per turn", () => {
-  it("a message row and a tool run both open with the speaker on each new turn", () => {
+  it("a message row and a steps line both open with the speaker on each new turn", () => {
     expect(transcript).toContain("const newTurn = startsBotTurn(prev, m) || newDay;");
-    expect(transcript).toContain("const turnOpens = startsBotTurn(prev, first) || newDay;");
+    expect(transcript).toContain("const turnOpens = from ? startsBotTurn(prev, from) || newDay : false;");
     expect(transcript).not.toContain("newCluster");
   });
 
   it("reply targets come from the full transcript, and the chip hides when the target is the row above", () => {
-    expect(transcript).toContain("sameThreadReply(message, transcript)");
+    expect(transcript).toContain("const replyTargets = useMemo(() => replyTargetsOf(transcript), [transcript]);");
+    expect(transcript).toContain("const target = replyTargets.get(id);");
     expect(transcript).toMatch(/const shownReplyTo = \(id: string, above: Message \| undefined\)/);
     expect(transcript).toContain("target.id === above?.id");
   });

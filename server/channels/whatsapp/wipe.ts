@@ -6,13 +6,14 @@
 // a validated connection id, resolved through the real path of DATA_DIR, and refused if it escapes it or if any
 // ancestor below DATA_DIR is a symbolic link. Production code does not import from server/testing.
 import { lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
+import { asideFile, keepWaiting } from "./aside.ts";
 
 const CONNECTION_ID = /^[a-zA-Z0-9-]{1,100}$/;
 
 export type WipeScope = "auth" | "all";
 
-/** Every path a wipe of `connectionId` removes. Exported so the tests pin the exact set. */
+/** Every path a wipe of `connectionId` removes. Exported so the tests pin the exact set. Scope "auth" (a new link) leaves the messages kept aside. */
 export function wipeTargets(dataDir: string, connectionId: string, scope: WipeScope): string[] {
   if (!CONNECTION_ID.test(connectionId)) throw new Error("Invalid WhatsApp connection id");
   const bridge = join(dataDir, "whatsapp");
@@ -21,7 +22,7 @@ export function wipeTargets(dataDir: string, connectionId: string, scope: WipeSc
     // The journal, its backup and compaction temp files all start with `<connectionId>.`.
     let names: string[] = [];
     try { names = readdirSync(join(bridge, dir)); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
-    for (const name of names) if (name.startsWith(connectionId + ".")) targets.push(join(bridge, dir, name));
+    for (const name of names) if (name.startsWith(connectionId + ".") && (scope === "all" || name !== basename(asideFile(bridge, connectionId)))) targets.push(join(bridge, dir, name));
   }
   if (scope === "all") targets.push(join(dataDir, "channels", "whatsapp", connectionId));
   return targets;
@@ -43,6 +44,13 @@ function assertInside(root: string, target: string): void {
 
 export async function wipeWhatsAppData(dataDir: string, connectionId: string, scope: WipeScope): Promise<void> {
   const root = realpathSync(dataDir);
+  if (scope === "auth") {
+    // First, so that a wipe that stops halfway has lost nothing. Unlink (scope "all") deletes them: that is what the owner confirmed.
+    const bridge = join(root, "whatsapp");
+    wipeTargets(dataDir, connectionId, scope);
+    assertInside(root, asideFile(bridge, connectionId));
+    keepWaiting(bridge, connectionId);
+  }
   for (const target of wipeTargets(dataDir, connectionId, scope)) {
     const real = join(root, relative(dataDir, target));
     assertInside(root, real);

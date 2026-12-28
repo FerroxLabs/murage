@@ -38,6 +38,64 @@ describe("bot patch queue", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
+  describe("says whether an edit was written", () => {
+    const lane = (send: () => Promise<BotAnnouncement>, failFast = false) => createBotPatchQueue({
+      failFast, send, reconcile: async () => bot(), onAuthoritative: vi.fn(), onError: vi.fn(),
+    });
+    /** What the edit was told, or "nothing yet". */
+    const told = (written: Promise<boolean>) => { const box: { answer: boolean | "nothing yet" } = { answer: "nothing yet" }; void written.then((answer) => { box.answer = answer; }); return box; };
+
+    it("only after the server answered; the edits sent together all hear it", async () => {
+      const answer = deferredBot();
+      const queue = lane(() => answer.promise);
+      const first = told(queue.enqueue("bot-1", { name: "A" }, bot())), second = told(queue.enqueue("bot-1", { name: "Ab" }, bot()));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect([first.answer, second.answer]).toEqual(["nothing yet", "nothing yet"]);
+      answer.resolve(bot({ name: "Ab" }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect([first.answer, second.answer]).toEqual([true, true]);
+    });
+
+    it("a refused edit hears false, and a later one its own answer", async () => {
+      const answers = [deferredBot(), deferredBot()];
+      let at = 0;
+      const queue = lane(() => answers[at++]!.promise);
+      const refused = told(queue.enqueue("bot-1", { name: "A" }, bot()));
+      await vi.advanceTimersByTimeAsync(400);
+      const later = told(queue.enqueue("bot-1", { title: "T" }, bot()));
+      answers[0]!.reject(new Error("no"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect([refused.answer, later.answer]).toEqual([false, "nothing yet"]);
+      await vi.advanceTimersByTimeAsync(400);
+      answers[1]!.resolve(bot({ title: "T" }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(later.answer).toBe(true);
+    });
+
+    it("an edit that is never sent hears false: the home is gone, the bot is deleted, the app closes", async () => {
+      const gone = deferredBot();
+      const cloud = lane(() => gone.promise, true);
+      const sent = told(cloud.enqueue("bot-1", { name: "A" }, bot()));
+      await vi.advanceTimersByTimeAsync(0);
+      const waiting = told(cloud.enqueue("bot-1", { title: "T" }, bot()));
+      gone.reject(new Error("offline"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect([sent.answer, waiting.answer]).toEqual([false, false]);
+      for (const end of ["cancel", "dispose"] as const) {
+        const queue = lane(() => new Promise<BotAnnouncement>(() => undefined));
+        const inFlight = told(queue.enqueue("bot-1", { name: "A" }, bot()));
+        await vi.advanceTimersByTimeAsync(400);
+        const pending = told(queue.enqueue("bot-1", { title: "T" }, bot()));
+        if (end === "cancel") queue.cancel("bot-1"); else queue.dispose();
+        await vi.advanceTimersByTimeAsync(0);
+        expect([end, inFlight.answer, pending.answer]).toEqual([end, false, false]);
+      }
+      const nothing = told(lane(async () => bot()).enqueue("bot-1", {}, bot()));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(nothing.answer).toBe(false);
+    });
+  });
+
   it("coalesces upload then remove so an older avatar can never resurrect", async () => {
     const sent: BotUpdatePatch[] = [];
     const authoritative = vi.fn();

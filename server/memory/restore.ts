@@ -5,6 +5,7 @@ import { dropSessionProofSchema, ensureSessionProofSchema } from './session-proo
 import { existsSync, lstatSync, readdirSync, unlinkSync } from "node:fs";
 import { mergeDestinationHighLevelMarks, missingHighLevelMarks } from "../highlevel/thread-marks-restore.ts";
 import { join } from "node:path";
+import { carrySharedMark, missingSharedMark } from "../phones/shared-mark.ts";
 import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
 import { dropRecallViewSchema, ensureRecallViewSchema, ensureExternalRecallEpoch } from './recall-view-schema.ts';
 import { migrateMemorySchema, validateMemorySchema } from "./schema.ts";
@@ -25,7 +26,9 @@ import { InstallationSnapshotError } from "../installation-snapshot-error.ts";
 import { blankKeyedLines, blankLinesNotIn, forgottenLineKey, forgottenLineKeys, lineKeyed, phraseLineKey } from "./line-keys.ts";
 import { forgetForm, forgetNotebookLines as forgetFileLines, notebookFolderBot } from "../workspace.ts";
 import { insertMemoryRecord, writeLineSuccessor } from "./record-write.ts";
-import { foldWords } from "./forget-match.ts";
+import { PIP_ALL_KINDS_SQL } from "./pip-kinds.ts";
+import { recordLines, recordQuoteKeys } from "./word-sequence.ts";
+import { foldWords, matchesInsideLine } from "./forget-match.ts";
 import { containsForgottenPhrase, digestSpans, FORGET_VACUUM_DDL, forgetRows, phraseDigest, putPhrase } from "./forgotten-phrases.ts";
 import { cleanSetAside, setAsidePlaceExists, setAsidePlacePath, setAsideRowsKept, type Span } from "./set-aside.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -41,6 +44,7 @@ export function mergeOriginalMemoryDeletions(original: string, candidate: string
   const review=readRestoreReview(candidate);
   if(review?.version!==1||review.status!=="review-required"||!Array.isArray(review.modifications))throw new Error("INVALID_RESTORE_MEMORY_REVIEW");
   const marksRetained=mergeDestinationHighLevelMarks(original,candidate);
+  const sharedMark=carrySharedMark(original,candidate);
   const result=mergeDestinationMemoryDeletions(original,candidate);
   // the memory core's forgets of the original travel too (memcore/restore-forgets.ts); a carry that cannot finish stops before selection
   let core: ReturnType<typeof carryCoreForgets>;
@@ -51,22 +55,31 @@ export function mergeOriginalMemoryDeletions(original: string, candidate: string
   detachRestoredLedgerAccounts(candidate);
   const modifications=[...review.modifications,{component:"messages.db",action:`Current original memory ledger: ${result.history}; ${result.merged} tombstones retained before selection`},
     ...(marksRetained?[{component:"messages.db",action:`${marksRetained} permanent HighLevel conversation marks retained before selection`}]:[]),
+    ...(sharedMark?[{component:"messages.db",action:"The record that a bot was shared on this computer retained before selection"}]:[]),
     ...(core.phrases||core.owed||core.notes||core.records?[{component:"memcore.db",action:`Memory core: ${core.phrases} forgotten phrases, ${core.owed} unfinished forgets, ${core.notes} forgotten notes and ${core.records} forgotten older memories of the original installation kept forgotten before selection`}]:[]),
     ...(ledger.merged?[{component:"connected-app-ledger.db",action:`${ledger.merged} connected app records from the original installation kept, still marked as possibly sent`}]:[])];
   writeFileAtomic(join(candidate,RESTORE_REVIEW_FILE),JSON.stringify({...review,modifications})+"\n",{mode:0o600});
   return result;
 }
 
+function recordPress(row: Record<string,unknown>) {
+  return row.target_type==="import" && (row.reason==="notebook-pending" || row.reason==="notebook-complete") && /^(?:line|text|words):/.test(String(row.content_hash));
+}
+
 /** Forgotten material leaves memory everywhere it went: records resting on
  * it, records derived from those, and (0.1.61 lane M) a note brought into a
  * project from it (bring-in.ts: its source names what it came from). */
-export function applyMemoryTombstones(db: DatabaseSync) {
+export function applyMemoryTombstones(db: DatabaseSync, fresh: Array<Record<string,unknown>> = []) {
+  const keys = new Set(fresh.filter(recordPress).map(row=>String(row.content_hash)));
+  if (keys.size) {
+    forgetRepetitions(db,keys,Number(db.prepare("SELECT deletion_epoch FROM memory_meta WHERE id=1").get()!.deletion_epoch));
+  }
   // MAIN :18094 (1): a backup made after the kept notebook's import and before a record Forget holds the forgotten line in the notebook's
   // stored text, and the import never reads an unchanged MEMORY.md again: every line a merged line key names is blanked in every notebook
   // revision and each live chunk version holding one is ended and replaced from the blanked revision, the end state the live Forget left
   // (forget.ts). First (DESIGN-FORGETHEADINGS-1026 D4): before the tombstoned versions end below, so it reads V's state and pin from the backup;
   // a backup that already holds the successor has blanked revisions, nothing overlaps and nothing is written.
-  forgetNotebookLines(db,storedLineKeys(db));
+  forgetNotebookLines(db,new Set([...storedLineKeys(db),...keys]));
   // H207c: a backup made before a record Forget holds the record's bytes in the message a sibling keeps and in the records quoting it:
   // they leave as the live Forget's commit left them (forget.ts), before the tombstoned sources are blanked below
   scrubForgottenSpans(db,ownerForgetSpans(db));
@@ -200,13 +213,36 @@ const sha=(text: string)=>createHash("sha256").update(text).digest("hex");
 export function heldLineKeys(text: string): string[] {
   const forms=[...new Set(text.split("\n").map(forgetForm))].filter(form=>form.length>=8);
   return [...phraseDigest(text).folded.map(row=>`text:${row.units}:${row.digest}`),
-    ...forms.map(form=>`${form.length>=20&&form.split(" ").length>=4?"form":"same"}:${form.length}:${sha(form)}`)];
+    ...forms.map(form=>`${matchesInsideLine(form)?"form":"same"}:${form.length}:${sha(form)}`)];
 }
+/** Rebuild independent saves before restore ends their old versions. A later re-telling has no such tombstone. */
+export function forgetRepetitions(db: DatabaseSync, keys: ReadonlySet<string>, epoch: number, selected?: string) {
+  const match = recordLines(keys);
+  // Chat excerpts and working notes follow their source, imported chunks their byte ranges. Owner edits have no such evidence.
+  const copies: Array<[string, number, string, string | undefined]> = [];
+  for (const row of db.prepare(`SELECT id,version,text,owner_pinned FROM memory_records r WHERE state!='deleted' AND text!='' AND id<>?
+    AND kind NOT IN ${PIP_ALL_KINDS_SQL}
+    AND ((id NOT LIKE 'legacy:%' AND kind NOT IN ('source','checkpoint')) OR NOT EXISTS (SELECT 1 FROM memory_evidence e WHERE e.record_id=r.id AND e.record_version=r.version))
+    AND (? OR EXISTS (SELECT 1 FROM memory_tombstones t WHERE t.target_type='record' AND t.target_id=r.id AND t.revision=r.version AND t.reason='forgotten-copy'))`).iterate(selected ?? "",selected ? 1 : 0)) {
+    const text = String(row.text), cut = match.cut(text,row.owner_pinned===1);
+    if (cut === text) continue;
+    // A second explicit press on a separately saved copy owes its own notebook pass (FN8).
+    const line = forgottenLineKey(text);
+    const key = !text.includes("\n") && line && keys.has(line) ? recordQuoteKeys(text.trim())[0] ?? line : undefined;
+    copies.push([String(row.id),Number(row.version),cut,key]);
+  }
+  for (const [record,version,cut,key] of copies) {
+    writeLineSuccessor(db,record,version,cut,epoch);
+    if (key) db.prepare("UPDATE memory_tombstones SET content_hash=? WHERE target_type='record' AND target_id=? AND revision=? AND reason='forgotten-copy' AND epoch=?").run(key,record,version,epoch);
+  }
+}
+
 /** Whether a line is named by one of `keys`: a line key (line-keys.ts) or a heldLineKeys key. */
-export function holdsHeldLine(keys: ReadonlySet<string>): (line: string) => boolean {
+type LineMatch = (line: string, file?: string, index?: number, lines?: string[]) => boolean;
+export function holdsHeldLine(keys: ReadonlySet<string>): LineMatch {
   const rows=[...keys].flatMap(key=>{const [,kind,units,digest]=/^(text|form|same):(\d+):(\w+)$/.exec(key)??[];return digest?[{kind,units:Number(units),digest}]:[];});
   const words=rows.filter(row=>row.kind==="text"),forms=rows.filter(row=>row.kind!=="text");
-  return line=>{
+  const exact=(line:string)=>{
     if(lineKeyed(line,keys)||digestSpans(words,line).length)return true;
     const form=forms.length?forgetForm(line):"";
     return forms.some(row=>{
@@ -214,6 +250,15 @@ export function holdsHeldLine(keys: ReadonlySet<string>): (line: string) => bool
       for(let at=0;at+row.units<=form.length;at++)if(sha(form.slice(at,at+row.units))===row.digest)return true;
       return false;
     });
+  };
+  // The matcher lives for one pass. Repeated short lines across a fleet need only one digest scan.
+  const seen=new Map<string,boolean>();
+  return line=>{
+    const cached=seen.get(line);
+    if(cached!==undefined)return cached;
+    const hit=exact(line);
+    if(line.length<=256 && seen.size<4096)seen.set(line,hit);
+    return hit;
   };
 }
 /** FORGETTOOLKILL: the lines each bot's own Forget still owes that bot's notebook (`owed` above: skipped=1, written in the Forget's commit), by bot. */
@@ -242,12 +287,12 @@ function lineForgetRequesters(db: DatabaseSync): Map<string,number> {
  * Astra r9 High), else as a record Forget keys its lines (a true by-id Forget: forgottenLineKey, so the line renumbered stays out of the next
  * import, MAIN-RULING :44050); applyStoredLineKeysAtStart then takes those lines out of every copy. Every notebook copy, whatever bot it came
  * from (fail closed: a copy is not read for its bot). Answers how many keys it wrote. */
-export function keyNotebookLinesHolding(db: DatabaseSync, holds: (line: string) => boolean, exact: (line: string) => boolean): number {
+export function keyNotebookLinesHolding(db: DatabaseSync, holds: LineMatch, exact: (line: string) => boolean): number {
   if(!db.prepare("SELECT 1 FROM memory_sources WHERE id>='legacy:' AND id<'legacy;' LIMIT 1").get())return 0;
   const epoch=Number((db.prepare("SELECT deletion_epoch FROM memory_meta WHERE id=1").get() as { deletion_epoch?: number } | undefined)?.deletion_epoch ?? 0);
   const have=db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='import' AND target_id=? AND content_hash=? LIMIT 1"),put=db.prepare("INSERT INTO memory_tombstones VALUES(?,'import',?,NULL,?,?,'owner-forget',?)");
   let written=0;
-  const key=(scope:unknown,text:string)=>{for(const k of new Set(text.split("\n").filter(holds).flatMap(line=>keysOf(line,exact))))if(!have.get(String(scope),k)){put.run(randomUUID(),String(scope),k,epoch,Date.now());written++;}};
+  const key=(scope:unknown,text:string)=>{for(const k of new Set(text.split("\n").filter((line,i,lines)=>holds(line,undefined,i,lines)).flatMap(line=>keysOf(line,exact))))if(!have.get(String(scope),k)){put.run(randomUUID(),String(scope),k,epoch,Date.now());written++;}};
   for(const row of db.prepare("SELECT s.scope_id AS scope,v.payload FROM memory_source_versions v JOIN memory_sources s ON s.id=v.source_id WHERE v.source_id>='legacy:' AND v.source_id<'legacy;'").all() as Array<{scope:unknown;payload:unknown}>){
     let text:unknown;try{text=JSON.parse(String(row.payload)).text;}catch{continue;}
     if(typeof text==="string")key(row.scope,text);
@@ -332,14 +377,14 @@ function applyLineKeys(db: DatabaseSync, keyed: ReadonlySet<string>, scopes?: Re
 export function forgetNotebookLines(db: DatabaseSync, keyed: ReadonlySet<string>, epoch = Number((db.prepare("SELECT deletion_epoch FROM memory_meta WHERE id=1").get() as { deletion_epoch?: number } | undefined)?.deletion_epoch ?? 0), scopes?: ReadonlySet<string>): Array<[string, number]> {
   const copies:Array<[string,number]>=[],now=Date.now(),inReach=(scope:unknown)=>!scopes||scopes.has(String(scope));
   if(!keyed.size)return copies;
+  const matchLines=recordLines(keyed);
   const holding=new Map<string,Map<number,Array<[number,number]>>>(),ended=new Map<string,[string,Array<[number,number]>]>();
   // one payload held at a time (D6): the walk reads every stored notebook revision once
   for(const row of db.prepare("SELECT v.source_id AS id,v.revision,v.payload,s.scope_id AS scope FROM memory_source_versions v LEFT JOIN memory_sources s ON s.id=v.source_id WHERE v.source_id>='legacy:' AND v.source_id<'legacy;'").iterate() as Iterable<{id:string;revision:number;payload:unknown;scope:unknown}>){
     if(!inReach(row.scope))continue;
     let text:unknown;try{text=JSON.parse(String(row.payload)).text;}catch{continue;}
     if(typeof text!=="string")continue;
-    const ranges:Array<[number,number]>=[];let at=0;
-    for(const line of text.split("\n")){const stop=at+Buffer.byteLength(line);if(lineKeyed(line,keyed))ranges.push([at,stop]);at=stop+1;}
+    const ranges=matchLines.spans(text);
     if(ranges.length){const id=String(row.id);if(!holding.has(id))holding.set(id,new Map());holding.get(id)!.set(Number(row.revision),ranges);}
   }
   const put=db.prepare("UPDATE memory_source_versions SET payload=? WHERE source_id=? AND revision=?");
@@ -347,8 +392,8 @@ export function forgetNotebookLines(db: DatabaseSync, keyed: ReadonlySet<string>
     const notebook=db.prepare("SELECT revision,state FROM memory_sources WHERE id=?").get(source) as {revision?:number;state?:string}|undefined,current=Number(notebook?.revision??-1);
     const refused=notebook?.state!=="active"||Boolean(db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='source' AND target_id=? AND (revision IS NULL OR revision=?) LIMIT 1").get(source,current));
     let cut:Buffer|undefined;
-    for(const revision of revisions.keys()){
-      const payload=blankKeyedLines(db.prepare("SELECT payload FROM memory_source_versions WHERE source_id=? AND revision=?").get(source,revision)?.payload,keyed);
+    for(const [revision,ranges] of revisions){
+      const payload=blankKeyedLines(db.prepare("SELECT payload FROM memory_source_versions WHERE source_id=? AND revision=?").get(source,revision)?.payload,ranges);
       if(payload===undefined)continue;
       put.run(payload,source,revision);
       if(revision===current)cut=Buffer.from(String(JSON.parse(payload).text));
@@ -582,7 +627,7 @@ export const RECORD_TOMBSTONE_REVOCATION_TAIL = `UPDATE memory_disclosures SET s
 
 
 /** Caller owns the surrounding offline restore transaction. */
-export function pauseRestoredMemory(db: DatabaseSync) {
+export function pauseRestoredMemory(db: DatabaseSync, fresh: Array<Record<string,unknown>> = []) {
   // Recall rows and even an incomplete recall schema in a backup are disposable.
   // Remove only the closed registered derived inventory, before validating authority.
   dropSessionProofSchema(db); dropRecallViewSchema(db);
@@ -594,7 +639,7 @@ export function pauseRestoredMemory(db: DatabaseSync) {
   db.prepare("UPDATE memory_jobs SET status='pending',lease_owner=NULL,lease_until=0,lease_generation=lease_generation+1 WHERE status='leased'").run();
   revokeAllDisclosures(db,"restore");
   db.prepare("UPDATE memory_projection_receipts SET lexical_status=CASE WHEN (SELECT r.state FROM memory_records r WHERE r.id=record_id AND r.version=record_version)='active' THEN 'pending' ELSE 'pending-archive' END,embedding_status='pending' WHERE lexical_status!='delete-pending'").run();
-  applyMemoryTombstones(db);
+  applyMemoryTombstones(db,fresh);
   return true;
 }
 
@@ -637,15 +682,14 @@ function ownerToldAfter(db: DatabaseSync, times: number[]): (line: string, at: n
  * MEMORY_NOTEBOOK_NOT_CLEANED when a notebook cannot be swept: the caller writes nothing. */
 function sweepCarriedNotebookForgets(db: DatabaseSync, fresh: Array<Record<string,unknown>>, ledger: Pick<MemoryLedger,"rows"|"requesters">, dataDir: string): void {
   const later=(keys: Map<string,number>,key: string,at: number)=>keys.set(key,Math.max(at,keys.get(key)??0));
-  const pressed=(row: Record<string,unknown>)=>row.target_type==="import"&&(row.reason==="notebook-pending"||row.reason==="notebook-complete")&&String(row.content_hash).startsWith("line:");
   const fileKeys=new Map<string,number>(),here=new Map<string,number>();
-  for(const row of fresh)if(pressed(row))later(fileKeys,String(row.content_hash),Number(row.created_at));
+  for(const row of fresh)if(recordPress(row))later(fileKeys,String(row.content_hash),Number(row.created_at));
   const known=new Set(ledger.rows.map(row=>String(row.id)));
-  if(fileKeys.size)for(const row of db.prepare("SELECT * FROM memory_tombstones WHERE target_type='import' AND reason='notebook-complete'").all())if(pressed(row)&&!known.has(String(row.id)))later(here,String(row.content_hash),Number(row.created_at));
+  if(fileKeys.size)for(const row of db.prepare("SELECT * FROM memory_tombstones WHERE target_type='import' AND reason='notebook-complete'").all())if(recordPress(row)&&!known.has(String(row.id)))later(here,String(row.content_hash),Number(row.created_at));
   // a line that a later Forget of this home alone (the ledger does not know it) swept, and that is there again, was told again after both
   for(const [key,at] of here)if(at>(fileKeys.get(key)??Infinity))fileKeys.delete(key);
   // MAIN-RULING :33090 (2): a Forget still unfinished in the backup had not swept the backup's notebook files yet, whenever it finished
-  for(const row of db.prepare("SELECT content_hash AS h FROM memory_tombstones WHERE target_type='import' AND reason='notebook-pending' AND content_hash>='line:' AND content_hash<'line;'").all())fileKeys.set(String(row.h),Infinity);
+  for(const row of db.prepare("SELECT content_hash AS h FROM memory_tombstones WHERE target_type='import' AND reason='notebook-pending'").all())fileKeys.set(String(row.h),Infinity);
   // MAIN-RULING :33090 (1): a requester the backup does not hold is a Forget newer than it: the owner's reaches every bot, a bot's that bot only
   const before=lineForgetRequesters(db),botKeys=new Map<string,Map<string,number>>();
   for(const [name,stamp] of ledger.requesters){
@@ -660,7 +704,14 @@ function sweepCarriedNotebookForgets(db: DatabaseSync, fresh: Array<Record<strin
     if(!workspaceStat.isDirectory())throw new Error("MEMORY_NOTEBOOK_NOT_CLEANED");
     const bots=readdirSync(workspaces,{withFileTypes:true}).filter(entry=>entry.isDirectory()||entry.isSymbolicLink()).flatMap(entry=>notebookFolderBot(entry.name)??[]);
     const toldAgain=ownerToldAfter(db,[...fileKeys.values(),...[...botKeys.values()].flatMap(keys=>[...keys.values()])]);
-    if(fileKeys.size&&!forgetFileLines(bots,[],{dataDir,match:line=>{const at=fileKeys.get(forgottenLineKey(line)??"");return at!==undefined&&!toldAgain(line,at);}}).complete)throw new Error("MEMORY_NOTEBOOK_NOT_CLEANED");
+    if(fileKeys.size){
+      const cuts=recordLines(new Set(fileKeys.keys())), first=Math.min(...fileKeys.values());
+      if(!forgetFileLines(bots,[],{dataDir,match:(line,file,i,lines)=>{
+        if(!toldAgain(line,first))return cuts.edit(line,file,i,lines);
+        const owed=[...fileKeys].filter(([,at])=>!toldAgain(line,at)).map(([key])=>key);
+        return recordLines(new Set(owed)).edit(line,file,i,lines);
+      }}).complete)throw new Error("MEMORY_NOTEBOOK_NOT_CLEANED");
+    }
     for(const bot of new Set(bots))for(const at of new Set(botKeys.get(bot)?.values())){
       const held=holdsHeldLine(new Set([...botKeys.get(bot)!].filter(([,stamp])=>stamp===at).map(([key])=>key)));
       if(!forgetFileLines([bot],[],{dataDir,match:line=>held(line)&&!toldAgain(line,at)}).complete)throw new Error("MEMORY_NOTEBOOK_NOT_CLEANED");
@@ -744,7 +795,7 @@ export function mergeDestinationMemoryDeletions(destination: string, candidate: 
     sweepCarriedNotebookForgets(db,fresh,ledger,candidate);
     insertMemoryLedger(db,ledger);
     db.prepare("UPDATE memory_meta SET installation_id=?,deletion_epoch=max(deletion_epoch,?),policy_revision=policy_revision+1 WHERE id=1").run(identity,epoch);
-    pauseRestoredMemory(db);
+    pauseRestoredMemory(db,fresh);
     recommitCarriedForgets(db,fresh);
     restoreForgottenPhrases(original, destination, candidate, db);
     // Scrub the offline candidate before publishing it, including evidence and copies no longer in messages.db. Every record id the ledger
@@ -886,7 +937,7 @@ export function memoryLedgerWatermark(dir: string): string | null {
  * other way (only those the original lacks: with none, the original is not written), and applied there (applyMemoryTombstones: the words leave memory, disclosures citing them are revoked, index entries are
  * owed for removal). Nothing else of the original changes: not its identity, its memory mode or anything it holds that was not forgotten.
  * MC63 (rv-restoreforget1 task 6): the other ledgers a restore carries travel back the same way, so an Undo never re-runs or forgets an
- * outcome: the permanent HighLevel conversation marks (messages.db) and the connected-app actions whose outcome is not known
+ * outcome: the permanent HighLevel conversation marks and the computer's shared mark (messages.db) and the connected-app actions whose outcome is not known
  * (connected-app-ledger.db), again only what the original lacks.
  * Both installations are stopped and held under the restore lease. Refused, with nothing moved, when the ledgers cannot be carried:
  * - RESTORE_ROLLBACK_FAILED (path messages.db or connected-app-ledger.db) for a moment's failure: a file busy for longer than its tries, an
@@ -966,7 +1017,10 @@ export function carryRestoredMemoryDeletions(restored: string, original: string,
     }
     memory=null; marks=0;
   }
-  if(!ledgerRowCount(memory)&&!marks&&!records)return {carried:0,history:unreadable?"original-ledger-unreadable":"original-holds-ledger"};
+  // the computer's shared mark (phones/shared-mark.ts); an original too damaged to read already counts as marked, so it never stops an Undo here
+  let sharedMark=false;
+  try { sharedMark=restoredReadable&&missingSharedMark(restored,original); } catch(error) { refuse(error); }
+  if(!ledgerRowCount(memory)&&!marks&&!records&&!sharedMark)return {carried:0,history:unreadable?"original-ledger-unreadable":"original-holds-ledger"};
   let db: DatabaseSync | undefined, path="messages.db";
   try {
     // an original this start does not hold (the folder a separate installation's Undo hands the next start to) was only read so far; it
@@ -987,7 +1041,7 @@ export function carryRestoredMemoryDeletions(restored: string, original: string,
         sweepCarriedNotebookForgets(db,missing.rows,ledger!,original);
         insertMemoryLedger(db,missing);
         db.prepare("UPDATE memory_meta SET deletion_epoch=max(deletion_epoch,?),policy_revision=policy_revision+1 WHERE id=1").run(ledger!.epoch);
-        applyMemoryTombstones(db);
+        applyMemoryTombstones(db,missing.rows);
         recommitCarriedForgets(db,missing.rows);
         // the original's place holds what the copy's Forget took out of the copy's place (H215 Undo); committed before the carry, so a refusal retries it
         cleanSetAside(() => setAsideForgotten(db!), { dir: original });
@@ -1001,6 +1055,7 @@ export function carryRestoredMemoryDeletions(restored: string, original: string,
     }
     // a conversation HighLevel already handled stays marked, so its backstop never runs for it again
     if(marks)mergeDestinationHighLevelMarks(restored,original);
+    if(sharedMark)carrySharedMark(restored,original);
     // an app action whose outcome is not known keeps blocking its repeat, for whichever account the original has: a record made in the
     // copy after the restore names the copy's account, which the original never had (MC63 notes round 2 task 1)
     path="connected-app-ledger.db";
@@ -1008,7 +1063,7 @@ export function carryRestoredMemoryDeletions(restored: string, original: string,
     return {carried,history:"restored-ledger-carried"};
   } catch(error) {
     if(db?.isTransaction){try{undoWrite(db, "undo_memory_carry");}catch{/* rolled back */}}
-    console.error(`[memory] Undo restore: the Forgets, HighLevel marks or connected-app records made in the restored copy could not be carried into the original (${error instanceof Error ? error.message : String(error)}); nothing was moved. Close anything else using Murage's data folder, then undo again`);
+    console.error(`[memory] Undo restore: the Forgets, permanent marks or connected-app records made in the restored copy could not be carried into the original (${error instanceof Error ? error.message : String(error)}); nothing was moved. Close anything else using Murage's data folder, then undo again`);
     return refuse(error,path);
   } finally {
     try{db?.close();}catch{/* closed */}

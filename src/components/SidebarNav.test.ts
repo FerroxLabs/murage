@@ -1,19 +1,21 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// @vitest-environment jsdom
 //
 // 0.1.62: the Tools pull-up is gone; the rest sits in the You menu in the
 // footer (SidebarYouMenu). NAV-OVERHAUL.md 3.1. UX 1.0.13: the place strip
 // became the four doors (shell/RailDoors.tsx).
-import { createElement } from "react";
+import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, URL as NodeURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 import { SidebarYouMenu, type YouMenuItem } from "./SidebarYouMenu";
+import { installDOMHarness, mount, press } from "../testing/dom-harness";
 import { SidebarYouMenuPanel } from "./SidebarYouMenuPanel";
 
-const sidebar = readFileSync(fileURLToPath(new URL("./Sidebar.tsx", import.meta.url)), "utf8");
+const sidebar = readFileSync(fileURLToPath(new NodeURL("./Sidebar.tsx", import.meta.url)), "utf8");
 
 // UX 1.0.13 (L2A): the place strip and its one-time "Tools moved" note gave way to the four doors
 // (Today, Chats, Needs you, Routines); Files, Connected apps and Team map moved to the You menu.
@@ -22,7 +24,7 @@ const sidebar = readFileSync(fileURLToPath(new URL("./Sidebar.tsx", import.meta.
 describe("the You menu", () => {
   it("gates the recorder menu and page on the local macOS desktop as well as the switch", () => {
     expect(sidebar).toContain("skillRecorderAvailable(state.config, desktop, isCloudOrigin(), capabilities.host.platform)");
-    const app = readFileSync(fileURLToPath(new URL("../App.tsx", import.meta.url)), "utf8");
+    const app = readFileSync(fileURLToPath(new NodeURL("../App.tsx", import.meta.url)), "utf8");
     expect(app).toContain('state.activeView === "skill-recorder" && skillRecorderAvailable(state.config, desktop, isCloudOrigin(), capabilities.host.platform)');
     expect(app).toContain("const { capabilities } = useDesktopCapabilities();");
   });
@@ -48,15 +50,30 @@ describe("the You menu", () => {
     expect(html).not.toContain(">Sean</span>");
   });
 
-  it("lists its items in order, opening upward, with the Settings shortcut shown", () => {
-    const html = renderToStaticMarkup(createElement(SidebarYouMenuPanel, { items }));
-    expect(html).toContain('role="menu"');
-    expect(html).toContain('aria-label="Your menu"');
-    expect(html.match(/role="menuitem"/g)).toHaveLength(4);
-    const order = ["About me", "What&#x27;s new", "Keyboard shortcuts", "Settings"].map((label) => html.indexOf(label));
-    expect(order).toEqual([...order].sort((a, b) => a - b));
-    expect(html).toContain("bottom-full");
-    expect(html).toContain("⌘,");
+  it("opens upward from the footer and keeps both secondary actions and the Settings shortcut reachable", () => {
+    const restore = installDOMHarness();
+    const opener = document.createElement("button");
+    opener.getBoundingClientRect = () => new DOMRect(8, innerHeight - 40, 100, 36);
+    try {
+      const { container } = mount(createElement(SidebarYouMenuPanel, { items, opener, name: "Alex" }));
+      const menu = container.querySelector('[role="menu"][aria-label="Your menu"]')!;
+      expect(parseFloat(menu.parentElement!.style.top)).toBeLessThan(opener.getBoundingClientRect().top);
+      expect(document.activeElement?.textContent).toBe("About me");
+      press("ArrowDown");
+      expect(document.activeElement?.textContent).toBe("More");
+      press("ArrowRight");
+      expect(document.activeElement?.textContent).toBe("What's new");
+      act(() => (document.activeElement as HTMLButtonElement).click());
+      expect(items[1]!.onSelect).toHaveBeenCalledOnce();
+      press("ArrowDown");
+      expect(document.activeElement?.textContent).toBe("Keyboard shortcuts");
+      act(() => (document.activeElement as HTMLButtonElement).click());
+      expect(items[2]!.onSelect).toHaveBeenCalledOnce();
+      press("ArrowLeft");
+      press("End");
+      expect(document.activeElement?.textContent).toContain("Murage settings");
+      expect(document.activeElement?.querySelector("kbd")?.textContent).toBe("⌘,");
+    } finally { restore(); }
   });
 
   it("offers What's new, the shortcuts and Settings from the sidebar", () => {
@@ -72,13 +89,13 @@ describe("the You menu", () => {
 
 describe("reaching Settings and the dialogs Settings opens", () => {
   it("opens Settings on Mod+comma, as the gear's tooltip says", () => {
-    const app = readFileSync(fileURLToPath(new URL("../App.tsx", import.meta.url)), "utf8");
+    const app = readFileSync(fileURLToPath(new NodeURL("../App.tsx", import.meta.url)), "utf8");
     expect(app).toMatch(/e\.key === "," && !e\.shiftKey && !e\.altKey\) \{[\s\S]{0,120}dispatch\(\{ type: "toggleAppSettings", open: true \}\)/);
     expect(sidebar).toContain('title={t("nav.tip.settings", { keys: modShortcut(",") })}');
   });
 
   it("portals What's new and the shortcuts, so a shut phone drawer (inert) cannot swallow them", () => {
-    expect(sidebar).toContain("{whatsNew.open && createPortal(<WhatsNewHost");
+    expect(sidebar).toContain("{whatsNew.open && createPortal(<Loaded part={WhatsNewHost}><WhatsNewHost.Component");
     expect(sidebar).toContain("{shortcutsOpen && createPortal(<LazyOverlay");
     // and the list itself is not in the first paint
     expect(sidebar).not.toMatch(/import \{ KeyboardShortcutsDialog \}/);
@@ -89,7 +106,7 @@ describe("the sidebar search hands a word to the palette", () => {
   it("offers Search Settings for the word typed, on touch too", () => {
     expect(sidebar).toContain('openCommandPalette(query.trim());');
     expect(sidebar).toContain('t("nav.searchSettings", { query: query.trim() })');
-    const palette = readFileSync(fileURLToPath(new URL("./CommandPalette.tsx", import.meta.url)), "utf8");
+    const palette = readFileSync(fileURLToPath(new NodeURL("./CommandPalette.tsx", import.meta.url)), "utf8");
     expect(palette).toContain("useState(request.query)");
   });
 });

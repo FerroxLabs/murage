@@ -321,3 +321,12 @@ describe("the channels", () => {
     expect(await handlers.get(LOCAL_ENGINE_LOGIN_CHANNELS.preview)({ sender: { mainFrame }, senderFrame: {} }, { instanceId: "grok" })).toMatchObject({ ok: false, code: "bad-request" });
   });
 });
+
+it("a card login leaves confirmation to the scoped callback", async () => {
+  const rig = fixture({ signedIn: [false, true] });
+  await rig.runner.start({ sender: rig.sender, instanceId: "grok", scoped: true });
+  rig.child.emit("close", 0);
+  await flush();
+  expect(rig.closed()).toEqual({ id: "session-1", result: "signed-in" });
+  expect(rig.api).not.toHaveBeenCalledWith("/api/engine-signin-probe", { instanceId: "grok", signedIn: true });
+});

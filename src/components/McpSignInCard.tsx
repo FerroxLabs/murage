@@ -10,7 +10,7 @@ import { useState } from "react";
 import { Check, KeyRound, Loader2, X } from "lucide-react";
 
 import { api, type Message } from "@/state/store";
-import { t } from "@/lib/i18n";
+import { t } from "@/lib/apps-words-pack";
 import { canUseOwnMcpApp, mcpBridge } from "@/lib/mcp-bridge";
 import { McpOwnAppForm } from "./McpOwnAppForm";
 

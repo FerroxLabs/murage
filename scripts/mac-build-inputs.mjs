@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { BACKUP_AGE_PINS } from "../shared/backup-age-pins.mjs";
 import { RESTIC_PINS } from "../shared/backup-restic-pin.mjs";
 import { browserBundleSpec } from "../server/browser-bundle-release.ts";
-import { CUA_DRIVER_RELEASE } from "./cua-driver-pin.mjs";
+import { CUA_DRIVER_RELEASE, PREVIOUS_CUA_RELEASE } from "./cua-driver-pin.mjs";
 import { fetchPinned } from "./download-retry.mjs";
 import { BUILD_INPUTS, fetchBuildInput } from "./fetch-build-input.mjs";
 import { CLOUDFLARED_ASSETS, cloudflaredAssetUrl } from "./prepare-cloudflared.mjs";
@@ -48,6 +48,7 @@ export function macBuildInputs() {
         .map(asset => pinned(`browser-archives/${asset.asset}`, asset.url, asset)),
     ]),
     tool(CUA_DRIVER_RELEASE.url, CUA_DRIVER_RELEASE.sha256),
+    tool(PREVIOUS_CUA_RELEASE.url, PREVIOUS_CUA_RELEASE.sha256),
     pinned(`package-tool-cache/${android.sha256}`, android.urls[0], android),
   ];
 }

@@ -1626,7 +1626,7 @@ describe("murage_help answers Automatic mode (1.0.24)", () => {
   ])("ranks the Automatic record first: %s", async (question) => {
     const res = await callTool("murage_help", { question });
     const data = JSON.parse(res.result.content[0].text);
-    expect(data.results[0].title).toBe("Automatic mode and Ask first");
+    expect(data.results[0].title).toBe("Full access and Ask first");
     expect(data.results[0].text).toContain("Ask first");
     expect(data.results[0].text).toContain("keeps every bot's level");
   });
@@ -1635,7 +1635,7 @@ describe("murage_help answers Automatic mode (1.0.24)", () => {
 // Q1024-CONCIERGE round 3: murage_help through the spawned proxy for the five other stale answers.
 describe("murage_help answers the 1.0.24 stale questions", () => {
   it.each([
-    ["Which Fuigo version does Murage bundle?", "Which Fuigo version Murage bundles", "Fuigo 1.0.53"],
+    ["Which Fuigo version does Murage bundle?", "Which Fuigo version Murage bundles", "Fuigo 1.0.54"],
     ["What happens if a bot cannot reach its memory?", "A bot cannot reach its memory", "remembered context left out"],
     ["Where do I find what's new in this version?", "Find What's new", "About & help"],
     ["How do I connect a model provider?", "Connect a model provider", "Sign in with Flux Router"],

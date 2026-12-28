@@ -175,3 +175,12 @@ it.each([["cut off", '[{"id":"'], ["empty", ""], ["of another shape", '{"a":1}']
   expect(w.turns.map(turn => turn.id)).toEqual([waited, fresh]);
   expect(existsSync(removals)).toBe(false);
 });
+
+it.each([["only its closing text was cut off", { closingTextCut: true as const }, 1], ["a step of it was cut off", {}, 0]])("a turn of which %s: the hand-off it queued runs only when it is whole", async (_what, cut, runs) => {
+  const w = world();
+  w.handOver();
+  delete w.live.turn;
+  expect(settleQueuedDelegations(w.bus, w.approvalBus, w.thread, { ok: false, stopReason: "max_tokens", turnId: "one", ...cut }, w.from.id)).toBe(runs ? "drained" : "discarded"); await tick();
+  expect(w.turns).toHaveLength(runs);
+  expect(rows()).toBe(runs);
+});

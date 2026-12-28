@@ -43,7 +43,8 @@ describe("LazyBoundary", () => {
     expect(onRetry).toHaveBeenCalledOnce();
     const html = renderToStaticMarkup(instance.render() as ReactElement);
     expect(LAZY_RETRY_TEXT).toBe("Couldn't open this. Tap to retry.");
-    expect(html).toContain("Couldn&#x27;t open this. Tap to retry.");
+    expect(html).toContain("This page didn&#x27;t open");
+    expect(html).toContain(">Try again</button>");
     expect(html).toContain('role="alert"');
     expect(html).not.toContain("panel");
     // Chromium caches a failed import() in the module map: only a new
@@ -73,6 +74,16 @@ describe("LazyBoundary", () => {
 // SETTINGS-P-LAZY-FAILURE-1019 section 1: an inline load failure the owner can
 // close shows Close beside Retry, as the render-error branch always has; one
 // nobody can close (a card in a list) keeps Retry alone.
+type Button = ReactElement<{ onClick?: () => void; children?: unknown }>;
+const buttons = (node: unknown): Button[] => {
+  if (Array.isArray(node)) return node.flatMap(buttons);
+  if (!isValidElement(node)) return [];
+  const element = node as ReactElement<{ children?: unknown }>;
+  if (typeof element.type === "function") return Object.values(element.props).flatMap(buttons);
+  return [...(element.type === "button" ? [element as Button] : []), ...buttons(element.props.children)];
+};
+const closeButton = (node: unknown) => buttons(node).find((button) => button.props.children === "Close");
+
 describe("an inline load failure", () => {
   const chunk = new TypeError("Failed to fetch dynamically imported module: http://127.0.0.1:8799/assets/ModelPickerDialog-abc.js");
   const failed = (props: Partial<ConstructorParameters<typeof LazyBoundary>[0]> = {}) => {
@@ -80,26 +91,18 @@ describe("an inline load failure", () => {
     instance.state = { ...instance.state, ...LazyBoundary.getDerivedStateFromError(chunk) };
     return instance;
   };
-  type Button = ReactElement<{ onClick?: () => void; children?: unknown }>;
-  const buttons = (node: unknown): Button[] => {
-    if (Array.isArray(node)) return node.flatMap(buttons);
-    if (!isValidElement(node)) return [];
-    const element = node as ReactElement<{ children?: unknown }>;
-    if (typeof element.type === "function") return buttons((element.type as (props: unknown) => unknown)(element.props));
-    return [...(element.type === "button" ? [element as Button] : []), ...buttons(element.props.children)];
-  };
-  const close = (node: unknown) => buttons(node).find((button) => button.props.children === "Close");
 
   it("shows Retry and Close when it can be dismissed, and Close calls onDismiss without a reload", () => {
     const onDismiss = vi.fn(), reload = vi.fn();
     const instance = failed({ onDismiss, reload });
     const tree = instance.render();
     const html = renderToStaticMarkup(tree as ReactElement);
-    expect(html).toContain("Couldn&#x27;t open this. Tap to retry.");
+    expect(html).toContain("This didn&#x27;t open");
+    expect(html).toContain(">Try again</button>");
     expect(html).toContain('role="alert"');
     expect(html).toMatch(/>Close<\/button>/);
     expect(html).not.toContain("fixed inset-0");
-    close(tree)!.props.onClick!();
+    closeButton(tree)!.props.onClick!();
     expect(onDismiss).toHaveBeenCalledOnce();
     expect(reload).not.toHaveBeenCalled();
     instance.retry();
@@ -108,7 +111,8 @@ describe("an inline load failure", () => {
 
   it("keeps Retry alone when nothing can dismiss it", () => {
     const html = renderToStaticMarkup(failed().render() as ReactElement);
-    expect(html).toContain("Couldn&#x27;t open this. Tap to retry.");
+    expect(html).toContain("This didn&#x27;t open");
+    expect(html).toContain(">Try again</button>");
     expect(html).not.toContain("Close");
   });
 
@@ -118,7 +122,7 @@ describe("an inline load failure", () => {
     const html = renderToStaticMarkup(tree as ReactElement);
     expect(html.startsWith("<section data-test-frame")).toBe(true);
     expect(html.indexOf(">Close</button>")).toBeLessThan(html.indexOf("</section>"));
-    close(tree)!.props.onClick!();
+    closeButton(tree)!.props.onClick!();
     expect(onDismiss).toHaveBeenCalledOnce();
   });
 });
@@ -145,7 +149,8 @@ describe("a panel that throws while rendering is not a failed load", () => {
     expect(error).toHaveBeenCalled();
     expect(onRetry).not.toHaveBeenCalled();
     const html = renderToStaticMarkup(instance.render() as ReactElement);
-    expect(html).toContain("Something went wrong while showing this, so it couldn&#x27;t be opened.");
+    expect(html).toContain("This page didn&#x27;t open");
+    expect(html).toContain("Nothing was changed.");
     expect(html).toContain(PANEL_ERROR_RETRY);
     expect(html).toContain("Close");
     expect(html).not.toContain(LAZY_RETRY_TEXT.slice(0, 10));
@@ -182,10 +187,7 @@ it("a failed call screen's Close ends that call, and leaves a newer one alone", 
   call.startCall("bot-1");
   const instance = new LazyBoundary({ children: null, onRetry: vi.fn(), onDismiss: onDismiss("bot-1") });
   instance.state = { failed: true, broken: false };
-  const overlay = instance.render() as ReactElement<{ children: ReactElement[] }>;
-  const close = (overlay.props.children as unknown as ReactElement<{ onClick: () => void; children: string }>[])
-    .find((child) => child && child.props?.children === "Close")!;
-  close.props.onClick();
+  closeButton(instance.render())!.props.onClick!();
   expect(call.currentCall()).toBeNull();
   call.startCall("bot-2");
   onDismiss("bot-1")();

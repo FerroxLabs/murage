@@ -21,6 +21,7 @@
 // recorded as "live proof pending" in the test annotations; nothing is
 // skipped.
 import { test, expect, type Locator, type Page } from "./page-error-guard";
+import { lookAtAccount, modelPickerDialog } from "./chat-controls";
 import { createServer, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "./scoped-tailwind";
@@ -444,28 +445,21 @@ test("07 regression sweep: create bot, fake turn, Claude question card, pane Mar
   const sidebar = await openSidebar(page);
   const before = ((await api("/api/bots?messages=0")).bots as Bot[]).length;
   await sidebar.getByRole("button", { name: "New or share", exact: true }).click();
-  await page.getByRole("button", { name: "New Bot", exact: true }).click();
+  await page.getByRole("menuitem", { name: "New bot", exact: true }).click();
   // New Bot opens the chooser (2274a095); Start blank makes the plain bot.
-  await page.getByRole("button", { name: "Start blank →", exact: true }).click();
+  await page.getByRole("button", { name: "Start blank", exact: true }).click();
   await expect.poll(async () => ((await api("/api/bots?messages=0")).bots as Bot[]).length).toBe(before + 1);
   const created = ((await api("/api/bots?messages=0")).bots as Array<Bot & { createdAt: number }>).sort((a, b) => b.createdAt - a.createdAt)[0]!;
   const bot: Bot = { id: created.id, threadId: created.threadId, name: created.name };
   await expect(composer(page, bot.name)).toBeVisible();
   await settleIntake(page, bot.name);
-  const picker = page.getByRole("dialog", { name: "Choose model", exact: true });
+  const picker = modelPickerDialog(page);
   await page.locator('[data-chat-header] button[aria-haspopup="dialog"]').first().click();
   await expect(picker).toBeVisible();
-  // Was: await picker.getByRole("combobox", { name: "Engine", exact: true }).selectOption({ label: "Fixture Claude" });
-  // The Engine control is no longer a native <select>: an <option> cannot draw
-  // the engine's icon, and the <optgroup> around each single-connection family
-  // repeated that family's only name. It is now the ARIA select-only combobox,
-  // under the same "Engine" name — opened here from the keyboard and chosen
-  // from its listbox, so the smoke covers the replacement end to end.
-  const engineControl = picker.getByRole("combobox", { name: "Engine", exact: true });
-  await engineControl.press("Enter");
-  await picker.getByRole("option", { name: "Fixture Claude", exact: true }).click();
-  await expect(engineControl).toContainText("Fixture Claude");
-  await picker.getByRole("button", { name: /^Claude Sonnet 5 / }).click();
+  // Since 1.0.28 the picker lists accounts, and an account decides the engine: look at that one, then pick its model.
+  await lookAtAccount(picker, "Fixture Claude");
+  await expect(picker.locator("[data-account][data-open]")).toContainText("Fixture Claude");
+  await picker.getByRole("radio", { name: /^Sonnet 5\b/ }).click();
   await expect(picker).toHaveCount(0);
   await say(page, bot.name, "Hello from smoke round two.");
   await expect(transcript(page).getByText("hello from fake claude", { exact: true }).first()).toBeVisible({ timeout: 30_000 });
@@ -554,10 +548,10 @@ test("07 regression sweep: create bot, fake turn, Claude question card, pane Mar
   await expect.poll(() => cliHolds("__fixture_hold_authority__"), { timeout: 30_000, message: "the fake must accept the held turn before the narrow Stop check" }).toBe(true);
   await expect.poll(() => busy(bot), { timeout: 30_000 }).toBe(true);
   await page.setViewportSize({ width: 390, height: 844 });
-  const header = page.locator("[data-chat-header]");
-  await expect(header.getByRole("button", { name: "Stop this turn" })).toBeVisible();
+  const box390 = page.locator("[data-composer-pill]");
+  await expect(box390.getByRole("button", { name: "Stop this turn" })).toBeVisible();
   await expect(pane(page)).toBeHidden();
-  const stop = header.getByRole("button", { name: "Stop this turn" });
+  const stop = box390.getByRole("button", { name: "Stop this turn" });
   const box = await stop.boundingBox();
   expect(box && box.x >= 0 && box.x + box.width <= 390).toBe(true);
   // Visible is not enough: nothing may sit on top of it.
@@ -566,7 +560,7 @@ test("07 regression sweep: create bot, fake turn, Claude question card, pane Mar
   await expect.poll(() => stop.evaluate((el) => { const r = el.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return Boolean(hit && (hit === el || el.contains(hit))); }), { message: "Stop is covered at 390px", timeout: 5_000 }).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   await shot(page, "07g-sweep-narrow-header-stop");
-  await header.getByRole("button", { name: "Stop this turn" }).click();
+  await box390.getByRole("button", { name: "Stop this turn" }).click();
   await expect.poll(() => busy(bot), { timeout: 30_000 }).toBe(false);
 });
 

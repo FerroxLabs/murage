@@ -3,19 +3,19 @@ import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { initializeReplySchema } from "./reply-schema.ts";
 import { ReplyState, speechTransaction } from "./reply-state.ts";
-import { ReplyProvider } from "./reply-provider.ts";
+import { ReplyProvider, type ReplyProviderDeps } from "./reply-provider.ts";
 import { ReplyCoordinator } from "./reply-coordinator.ts";
 import { handleReplyRoute } from "./reply-route.ts";
 import { ReplyFrameReader, type ReplyFrame } from "../../shared/reply-speech.ts";
 const cleanups: (() => void)[] = [];
 afterEach(() => { vi.unstubAllGlobals(); for (const cleanup of cleanups.splice(0).reverse()) cleanup(); });
-async function fixture() {
+async function fixture(voices: Partial<ReplyProviderDeps> = {}) {
   const db = new DatabaseSync(":memory:"); initializeReplySchema(db); cleanups.push(() => { try { db.close(); } catch {} });
   const state = new ReplyState({ db: () => db, transaction: speechTransaction(db) }); state.boot();
   const connection = { id: "stream", principal: "desktop", send: vi.fn(() => true), terminate: vi.fn() };
   const session = state.session(connection, "thread");
   let allowed = true, principal: string | null = "desktop", voice = "marin";
-  const provider = new ReplyProvider({ state, config: () => ({ tts: { provider: "flux" } }), speech: () => [{ via: "flux", label: "Fixture", baseUrl: "https://speech.invalid/v1", key: "sk-flux-route-fixture", model: "flux-voice-speak" }], xai: () => null });
+  const provider = new ReplyProvider({ state, config: () => ({ tts: { provider: "flux" } }), speech: () => [{ via: "flux", label: "Fixture", baseUrl: "https://speech.invalid/v1", key: "sk-flux-route-fixture", model: "flux-voice-speak" }], xai: () => null, ...voices });
   const coordinator = new ReplyCoordinator(state, provider, (threadId, messageId) => ({ threadId, messageId, botId: "bot", eligible: messageId === "message", source: "Hello.\n```\ncode\n```", voice, voiceProvider: "flux" }), 500);
   const server = createServer((req, res) => { void handleReplyRoute(req.url!, res, { principal, coordinator, ownerThread: () => allowed, connection: id => id === connection.id ? connection : undefined, readBody: async () => { let text = ""; for await (const chunk of req) text += chunk; return JSON.parse(text); } }); });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve)); cleanups.push(() => { server.closeAllConnections(); server.close(); });
@@ -102,4 +102,20 @@ it.each(["speech_accounts", "speech_plans", "speech_attempts", "speech_commands"
 it("S-db failed outcome commit cannot send a complete terminal or erase the uncertain reservation", async () => {
   const f = await fixture(); f.db.exec("CREATE TRIGGER fail_outcome BEFORE UPDATE ON speech_attempts WHEN NEW.state='complete' BEGIN SELECT RAISE(ABORT,'fixture'); END");
   await expect(frames(await f.post(f.input()))).rejects.toThrow("speech_incomplete"); expect(f.fetch).toHaveBeenCalledOnce(); expect(f.db.prepare("SELECT state FROM speech_attempts").get()?.state).toBe("reserved");
+});
+
+it.each([true, false])("read aloud from 6 January 2027 on an own OpenAI key alone: nothing goes to OpenAI, and the computer speaks where it can (%s)", async canSpeak => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2027-01-05T12:00:00Z") }); cleanups.push(() => vi.useRealTimers());
+  const said: string[] = [];
+  const f = await fixture({ speech: () => [{ via: "openai", label: "Own", baseUrl: "https://own.invalid/v1", key: "own-fixture", model: "gpt-4o-mini-tts" }],
+    computer: () => canSpeak ? async text => { said.push(text); return { bytes: Uint8Array.of(82, 73, 70, 70), mime: "audio/wav" }; } : null });
+  expect((await frames(await f.post(f.input(1)))).map(frame => frame.type)).toEqual(["start", "audio", "complete"]);
+  expect(f.fetch).toHaveBeenCalledOnce(); expect(said).toEqual([]);
+  vi.setSystemTime(new Date("2027-01-06T00:00:00Z"));
+  const response = await f.post(f.input(2));
+  if (canSpeak) {
+    const seen = await frames(response);
+    expect(seen.map(frame => frame.type)).toEqual(["start", "audio", "complete"]); expect(seen[0]).toMatchObject({ value: { mime: "audio/wav" } }); expect(said).toHaveLength(1);
+  } else { expect(response.status).toBe(409); expect(await response.json()).toMatchObject({ error: "hosted_voice_required" }); } // the app's sentence: "Spoken replies need an online voice service."
+  expect(f.fetch).toHaveBeenCalledOnce();
 });

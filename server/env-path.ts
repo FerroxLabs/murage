@@ -959,6 +959,15 @@ export function bundledFuigoPath(
   return join(directory, fuigoExecutableName(platform));
 }
 
+/** A mounted Murage resource belongs to one AppImage launch, including mounts saved by older releases. */
+export function isAppImageFuigo(cli: string, bundled: string | null | undefined): boolean {
+  if (process.platform !== "linux" || !bundled || !isAbsolute(cli)) return false;
+  const mount = dirname(dirname(dirname(cli)));
+  if (cli !== join(mount, "resources", "fuigo", "fuigo")) return false;
+  if (cli === bundled) return mount === process.env.APPDIR || basename(mount).startsWith(".mount_");
+  return /^\.mount_Murage/i.test(basename(mount)) && !existsSync(cli);
+}
+
 export interface ResolvedEngineBinary {
   /** Absolute path to spawn. */
   command: string;

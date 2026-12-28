@@ -1,4 +1,5 @@
 import { test, expect } from "./page-error-guard";
+import { modelPickerDialog } from "./chat-controls";
 import { createServer, type ViteDevServer } from "vite";
 import tailwindcss from "./scoped-tailwind";
 import { fileURLToPath } from "node:url";
@@ -43,28 +44,43 @@ test.beforeAll(async () => {
 });
 test.afterAll(async()=>{await server?.close();safeWipeSync(cache);});
 
-test("manual catalog refresh discovers current rows while preserving a removed choice and honest metadata",async({page},testInfo)=>{
- let refreshed=0,instanceReads=0,fail=false;const refreshIds:string[]=[];
+for (const mode of ["manual", "reopen"] as const) test(`${mode} refresh discovers current rows while preserving a removed choice and honest metadata`,async({page},testInfo)=>{
+ let refreshed=0,instanceReads=0,fail=false,past=false;const refreshIds:string[]=[];
  const model=(id:string,label:string,chat=true)=>({connectionId:'account-one',preset:'openai',id,label,enabled:true,chatEligible:chat,capabilities:{chat},outputModalities:chat?['text']:['image']});
- const catalog=()=>({connectionId:'account-one',fetchedAt:1234,stale:false,assurance:'catalog-only',models:[model(refreshed?'gpt-provider-new':'gpt-provider-old',refreshed?'Provider discovered':'Provider original'),model('image-only','Excluded image',false)]});
+ const catalog=()=>({connectionId:'account-one',fetchedAt:1234,stale:past,assurance:'catalog-only',models:[model(refreshed?'gpt-provider-new':'gpt-provider-old',refreshed?'Provider discovered':'Provider original'),model('image-only','Excluded image',false)]});
  await page.route('**/api/provider-connections',route=>route.fulfill({json:{connections:[{id:'account-one',preset:'openai',label:'Work OpenAI',enabled:true,revision:'fixture-revision',protocol:'responses',configured:true,state:'catalog-ready',catalog:catalog()},{id:'disabled',preset:'openai',label:'Disabled account',enabled:false,revision:'disabled',protocol:'responses',configured:true,state:'saved',catalog:{...catalog(),models:[]}}]}}));
- await page.route('**/api/provider-connections/*/refresh',route=>{refreshIds.push(route.request().url().split('/').at(-2)!);expect(route.request().method()).toBe('POST');if(fail)return route.fulfill({status:503,json:{error:'Fixture catalog unavailable'}});refreshed++;return route.fulfill({json:catalog()});});
+ await page.route('**/api/provider-connections/*/refresh',route=>{refreshIds.push(route.request().url().split('/').at(-2)!);expect(route.request().method()).toBe('POST');if(fail)return route.fulfill({status:503,json:{error:'Fixture catalog unavailable'}});refreshed++;past=false;return route.fulfill({json:catalog()});});
  await page.route('**/api/instances',route=>{instanceReads++;return route.fulfill({json:{instances:[{instanceId:'codex',driverKind:'codex',displayName:'Codex',enabled:true,snapshot:{state:'available',authenticated:true},models:{default:'gpt-current',options:[{id:'gpt-current',label:'Current native'},...(instanceReads>1?[{id:'gpt-native-new',label:'Native discovered'}]:[])]}}]}});});
  await page.goto(`${origin}/__models`);await page.locator('button[aria-haspopup="dialog"]').click();
- await expect(page.getByRole('dialog').getByRole('button',{name:/^Provider original/})).toBeVisible();expect(refreshed).toBe(0);
+ await expect(page.getByRole('dialog').getByRole('radio',{name:/^Provider original/})).toBeVisible();expect(refreshed).toBe(0);
  const before=await page.evaluate(()=>(window as any).fixtureBot.modelSelection);
- await page.getByRole('button',{name:'Refresh models',exact:true}).click();
- await expect(page.getByRole('dialog').getByRole('button',{name:/^Provider discovered/})).toBeVisible();await expect(page.getByRole('dialog').getByRole('button',{name:/^Native discovered/})).toBeVisible();
- await expect(page.getByText(/your selection is preserved/)).toBeVisible();
+ const refresh=async()=>{
+   if(mode==="manual"){
+     const button=modelPickerDialog(page).getByRole('button',{name:'Refresh',exact:true});
+     await expect(button).toBeEnabled();
+     await button.click();
+     return;
+   }
+   past=true;await page.keyboard.press('Escape');await expect(page.getByRole('dialog')).toHaveCount(0);await page.locator('button[aria-haspopup="dialog"]').click();};
+ await refresh();
+ await expect(page.getByRole('dialog').getByRole('radio',{name:/^Provider discovered/})).toBeVisible();
+ const native=modelPickerDialog(page).locator('[data-section="engine:codex"] > button');
+ if (await native.getAttribute("aria-expanded")==="false") await native.click();
+ await expect(page.getByRole('dialog').getByRole('radio',{name:/^Native discovered/})).toBeVisible();
+ await expect(modelPickerDialog(page).locator('[data-account="connection:account-one"]')).toContainText('Work OpenAI');
+ await expect(page.locator('[data-current-unavailable]')).toBeVisible();
  expect(await page.evaluate(()=>(window as any).fixtureBot.modelSelection)).toEqual(before);
  expect(await page.evaluate(()=>(window as any).fixtureActions)).toEqual([]);
  expect(refreshIds).toEqual(['account-one']);
- await expect(page.getByText('Price unavailable',{exact:true}).first()).toBeVisible();
+ // A rate nobody published: no price mark on the row, and its hover text says so.
+ const unpriced=page.getByRole('dialog').getByRole('radio',{name:/^Provider discovered/});
+ await expect(unpriced).toHaveAttribute('title',/Price unavailable/);await expect(unpriced.locator('[data-cost]')).toHaveCount(0);
  await expect(page.getByText('Excluded image',{exact:true})).toHaveCount(0);await expect(page.getByText('GPT-6 Astra',{exact:true})).toHaveCount(0);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
  await page.screenshot({path:testInfo.outputPath('refreshed-models.png')});
- fail=true;await page.getByRole('button',{name:'Refresh models',exact:true}).click();
+ fail=true;await refresh();
  await expect(page.getByRole('alert')).toContainText('Fixture catalog unavailable');
- await expect(page.getByRole('dialog').getByRole('button',{name:/^Provider discovered/})).toBeVisible();
+ expect(refreshIds).toEqual(['account-one','account-one']);
+ await expect(page.getByRole('dialog').getByRole('radio',{name:/^Provider discovered/})).toBeVisible();
  expect(await page.evaluate(()=>(window as any).fixtureBot.modelSelection)).toEqual(before);
 });

@@ -53,7 +53,7 @@ posixOnly("a routed Fuigo chat's new native sessions keep one id and get the who
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({ engineDiscovery: "explicit", instances: {
       // FAKE_ACP_HOME_SESSION: the engine keeps its sessions in its home, so the emptied routed home holds none and a stored
       // cursor no longer loads; FAKE_ACP_PINNED_SESSIONS: a session/new naming an id opens under it, as Fuigo does.
-      fuigo: { driver: "fuigoAgent", environment: { FAKE_ACP_SESSION_MODELS: "murage_selected", FAKE_ACP_HOME_SESSION: "1", FAKE_ACP_PINNED_SESSIONS: "1", FAKE_ACP_UNIQUE_SESSIONS: "1", FAKE_ACP_RPC_FULL_LOG: rpcLog }, config: { cli: FAKE_ACP, fullAuto: false } },
+      fuigo: { driver: "fuigoAgent", environment: { FAKE_ACP_SESSION_MODELS: "murage_selected", FAKE_ACP_HOME_SESSION: "1", FAKE_ACP_PINNED_SESSIONS: "1", FAKE_ACP_UNIQUE_SESSIONS: "1", FAKE_ACP_RPC_FULL_LOG: rpcLog, FAKE_ACP_DUMP: join(home, "launch.json") }, config: { cli: FAKE_ACP, fullAuto: false } },
     } }));
     const instrumentation = join(home, ".routed-stack-instrumentation.mjs");
     writeFileSync(instrumentation, `
@@ -62,7 +62,7 @@ posixOnly("a routed Fuigo chat's new native sessions keep one id and get the who
         const url = String(input);
         if (url.startsWith("https://api.anthropic.com/v1/models")) {
           if (init?.headers?.["x-api-key"] !== ${JSON.stringify(FIXTURE_KEY)}) throw new Error("Unexpected fixture key");
-          return Promise.resolve(new Response(JSON.stringify({ data: [{ id: "claude-fixture-5", display_name: "Fixture five", type: "model" }], has_more: false })));
+          return Promise.resolve(new Response(JSON.stringify({ data: [{ id: "claude-fixture-5", display_name: "Fixture five", type: "model", context_window: 32768 }], has_more: false })));
         }
         if (url.startsWith("https://")) return Promise.reject(new Error("External network blocked in routed-stack fixture: " + url));
         return originalFetch(input, init);
@@ -140,6 +140,7 @@ posixOnly("a routed Fuigo chat's new native sessions keep one id and get the who
       expect(turn.prompt, `turn ${i + 1}: the new session gets the tool instructions`).toContain("MURAGE CAPABILITIES: this block is from Murage itself and is true.");
       expect(turn.prompt, `turn ${i + 1}: the new session gets the tool notes`).toContain(toolNotes);
     }
+    expect(JSON.parse(readFileSync(join(home, "launch.json"), "utf8")).env.FUIGO_MAX_MCP_OUTPUT_BYTES).toBe("24576");
     const stack = turns[0]!.prompt.slice(0, turns[0]!.prompt.indexOf("\n", turns[0]!.prompt.indexOf(toolNotes)));
     for (const turn of turns.slice(1)) expect(turn.prompt.slice(0, stack.length)).toBe(stack);
   }, 120_000);

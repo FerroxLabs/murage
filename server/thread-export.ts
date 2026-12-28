@@ -10,6 +10,7 @@
 import { neutralAccountHistory } from "./account-history.ts";
 import type { ServerResponse } from "node:http";
 import { browserUnavailableDisplayName } from "../shared/browser-unavailable.ts";
+import { browserNoteDisplayName } from "../shared/browser-note.ts";
 import { folderTrustDisplayName } from "../shared/folder-trust.ts";
 import { hostStoppedDisplayName } from "../shared/host-stop.ts";
 import { imagesLeftOutDisplayName } from "../shared/images-left-out.ts";
@@ -27,7 +28,7 @@ const CHUNK_BYTES = 64 * 1024;
 export function exportSpeakers(userName: string, botName: string | undefined): { who: (msg: Message) => string; activityLine: (msg: Message, who: string) => string } {
   return {
     who: (msg) => msg.role === "user" ? userName : (msg.from?.name ?? botName ?? "Bot"),
-    activityLine: (msg, who) => `> ${hostStoppedDisplayName(msg.tool!.name) ?? sendNoticeDisplayName(msg.tool!.name) ?? loopNoticeDisplayName(msg.tool!.name) ?? folderTrustDisplayName(msg.tool!.name) ?? browserUnavailableDisplayName(msg.tool!.name) ?? imagesLeftOutDisplayName(msg.tool!.name, who) ?? imagesNotSentDisplayName(msg.tool!.name) ?? msg.tool!.name}`,
+    activityLine: (msg, who) => `> ${hostStoppedDisplayName(msg.tool!.name) ?? sendNoticeDisplayName(msg.tool!.name) ?? loopNoticeDisplayName(msg.tool!.name) ?? folderTrustDisplayName(msg.tool!.name) ?? browserUnavailableDisplayName(msg.tool!.name) ?? browserNoteDisplayName(msg, who) ?? imagesLeftOutDisplayName(msg.tool!.name, who) ?? imagesNotSentDisplayName(msg.tool!.name) ?? msg.tool!.name}`,
   };
 }
 
@@ -49,6 +50,8 @@ export function jsonElementFor(msg: Message): string {
   // stored text only, never the owner's own view (ownerText: under S1 it shows labelled values) nor the reply as the bot wrote it (raw)
   // q1026-ownerverb H1: nor the owner's own view of a tool or error row (ownerTool: its fields as written)
   const { png: _png, mime: _mime, ownerText: _ownerText, ownerTool: _ownerTool, ...rest } = msg;
+  // #52: nor the server's own note of which row a delivered report came from
+  if (rest.routineRun?.summaryFrom) rest.routineRun = { ...rest.routineRun, summaryFrom: undefined };
   return JSON.stringify(rest, null, 2).replace(/\n/g, "\n    ");
 }
 

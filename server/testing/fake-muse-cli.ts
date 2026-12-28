@@ -16,8 +16,10 @@
 //                          mcp      = finds the first 'the tool "<tool>" on MCP server "<server>"' in the turn text, starts that
 //                          server from the session's config.mcpServers, calls the tool over MCP stdio and reports the toolCall
 //                          item and the tool's text as the reply ("NO CALLABLE TOOL" when the text names none it mounted)
+//                          items    = each item of FAKE_MUSE_ITEMS (JSON) started and completed, then a reply
 //   FAKE_MUSE_MCP_TOOL     mcp mode: the tool to look for (default the first tool the text names)
 //   FAKE_MUSE_SUBJECT      JSON approval subject (default a shell `rm -rf build`)
+//   FAKE_MUSE_TOOL / FAKE_MUSE_ARGS  the approval's toolName (default shell) and rawArgs (default {})
 //   FAKE_MUSE_CHOICES      JSON choice list (default once, session, policy amendment, deny)
 //   FAKE_MUSE_INTERRUPT    ack (default) | refuse | silent | confirm (ack, then turn/completed cancelled)
 //   FAKE_MUSE_GRANT        comma list of capabilities initialize grants (default none)
@@ -171,7 +173,7 @@ input.on("line", (line) => {
   if (mode === "hang") return;
   if (mode === "approval") {
     notify("approval/requested", {
-      sessionId, turnId, approvalId: "ap-1", itemId: "i-1", toolName: "shell", rawArgs: "{}", currentRequirementId: { sourceIndex: 0 },
+      sessionId, turnId, approvalId: "ap-1", itemId: "i-1", toolName: env.FAKE_MUSE_TOOL ?? "shell", rawArgs: env.FAKE_MUSE_ARGS ?? "{}", currentRequirementId: { sourceIndex: 0 },
       subject: env.FAKE_MUSE_SUBJECT ? JSON.parse(env.FAKE_MUSE_SUBJECT) : { kind: "shell", command: "rm -rf build", workspaceRoot: "/work" },
       availableChoices: env.FAKE_MUSE_CHOICES ? JSON.parse(env.FAKE_MUSE_CHOICES) : DEFAULT_CHOICES,
     });
@@ -180,6 +182,15 @@ input.on("line", (line) => {
   if (mode === "change") {
     notify("item/started", { sessionId, item: { itemId: "t-1", kind: "toolCall", status: "inProgress", turnId, tool: "write_file", args: "{\"path\":\"b.txt\"}" } });
     notify("item/completed", { sessionId, item: { itemId: "t-1", kind: "toolCall", status: "completed", turnId, tool: "write_file", args: "{\"path\":\"b.txt\"}" } });
+    return;
+  }
+  if (mode === "items") {
+    for (const item of JSON.parse(env.FAKE_MUSE_ITEMS ?? "[]") as Array<Record<string, unknown>>) {
+      notify("item/started", { sessionId, item: { ...item, status: "inProgress", visibleOutput: undefined, turnId } });
+      notify("item/completed", { sessionId, item: { status: "completed", ...item, turnId } });
+    }
+    notify("item/completed", { sessionId, item: { itemId: "m1", kind: "agentMessage", status: "completed", turnId, text: "All done." } });
+    complete("completed");
     return;
   }
   if (mode === "question") {

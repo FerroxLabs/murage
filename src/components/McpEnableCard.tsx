@@ -10,7 +10,7 @@ import { useState } from "react";
 import { Check, CirclePower, Loader2, ServerCog, X } from "lucide-react";
 
 import { api, type Message } from "@/state/store";
-import { t } from "@/lib/i18n";
+import { t } from "@/lib/apps-words-pack";
 
 type Post = (path: string, init: { method: string; body: string }) => Promise<unknown>;
 

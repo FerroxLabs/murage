@@ -189,6 +189,8 @@ const INVENTORY: ReadonlyArray<readonly [string, string, number, string]> = [
   ["/^\\/api\\/bots\\/([\\w-]+)\\/warm$/", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "admits"],
   // R15G q1026-gg6 (MAIN-RULING :36845): the sender and reader context of a transcript row and the paired-profile reader
   // (q1026-h122-transcript), as hiddenReplyGate; a Cloud home records no profile subject and profileReader asks cloudIdentity first.
+  // The log line of an owner's Stop press names where it was pressed; it decides nothing.
+  ["functionlogOwnerStop", "requestSurface(req.headers,url.searchParams)", 1, "label"],
   ["functiontranscriptSender", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
   ["functiontranscriptViewer", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
   ["functionprofileReader", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],

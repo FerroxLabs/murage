@@ -4,6 +4,7 @@
 // 1.0.20 T1: the one-time index build before listen must not repeat at every start. A start that ended during the build (the shell's stop at
 // its start-up limit, a quit, a crash) kept nothing, so the next start began the same build again; on a large history no start ever served.
 // The witnesses use a real file, a real server process, a real SIGKILL and the shell's own reader of the start-up note.
+import { selfKillExit } from "./testing/self-kill.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
@@ -234,7 +235,8 @@ describe("a start that died in the build is not repeated; a build that failed st
   it("T1-LOOP-3: a small file whose start was killed in the build: the next start serves without building before listen, reads exactly, and the build after listen ends the state", async () => {
     const checks = smallHistory();
     const died = spawnSync(process.execPath, [DYING_CHILD], { cwd: join(HERE, ".."), env: env(), encoding: "utf8", timeout: 120_000 });
-    expect(died.signal, died.stderr).toBe("SIGKILL");
+    expect(died.stdout, died.stderr).toContain("building messages_turn");
+    expect({ code: died.status, signal: died.signal }).toEqual(selfKillExit);
     expect(died.stdout).not.toContain("NOT_REACHED");
     const left = raw();
     expect(definition(left)).toBe(null);

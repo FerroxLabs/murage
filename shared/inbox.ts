@@ -84,6 +84,8 @@ import type { BackupWaiting } from "./backup-waiting.ts";
 import type { HealthInbox } from "./sentinel-view.ts";
 
 export interface InboxLink { threadId: string; messageId: string; runId?: string; artifactId?: string }
+/** Which message a request is: its chat AND its id, as the messages table keys it (server/message-tables.ts). */
+export const requestKey = (link: Pick<InboxLink, "threadId" | "messageId">): string => `${link.threadId}:${link.messageId}`;
 export interface InboxItem {
   id: string;
   version: string;

@@ -44,6 +44,8 @@ it("describes each link state in plain words", () => {
   expect(whatsappMessage(status({ state: "blocked", blockedReason: "retry-limit" }))).toContain("Resume");
   expect(whatsappMessage(status({ state: "blocked", blockedReason: "credential-store" }))).toContain("Restart Murage");
   expect(whatsappMessage(status({ state: "blocked", blockedReason: "key-missing" }))).toContain("cannot be opened");
+  expect(whatsappMessage(status({ state: "blocked", blockedReason: "identity-mismatch" }))).toContain("different number");
+  expect(whatsappMessage(status({ state: "blocked", blockedReason: "wipe-failed" }))).toContain("could not delete the saved WhatsApp sign-in");
   expect(whatsappMessage(status({ state: "blocked", blockedReason: "raw-secret-canary" }))).not.toContain("canary");
 });
 

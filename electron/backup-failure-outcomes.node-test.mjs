@@ -110,7 +110,7 @@ function desktop(overrides={}){
   start();
   const settle=async()=>{for(let round=0;round<5;round++){for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));await last;}if(postError)throw postError;};
   return{root,keyFile,destination,space,inbox,shown,start,boot,settle,coordinator,host:()=>current,setNow:value=>{now=value;},recovery:value=>{context.desktopRecoveryMode=value;},
-    async enable(){await request("/api/backup-failure-notice",{action:"clear"});const status=await current.selectReferences();await current.configure(0,{...choices,...Object.fromEntries(["installationRef","destinationRef","recoveryRef"].map(key=>[key,status.refs[key]])),allowIdleRestart:true,allowClosedApp:false});current.stopPolling();for(let i=0;i<100&&current.isPreparing();i++)await new Promise(resolve=>setImmediate(resolve));await settle();},
+    async enable(closedApp=false){await request("/api/backup-failure-notice",{action:"clear"});const status=await current.selectReferences();await current.configure(0,{...choices,...Object.fromEntries(["installationRef","destinationRef","recoveryRef"].map(key=>[key,status.refs[key]])),allowIdleRestart:true,closedApp,allowClosedApp:closedApp});current.stopPolling();for(let i=0;i<100&&current.isPreparing();i++)await new Promise(resolve=>setImmediate(resolve));await settle();},
     cleanup(){current?.stopPolling();safeWipeSync(root);}};
 }
 
@@ -144,8 +144,8 @@ const OUTCOMES=[
     assert.equal(d.host().internalStatus().waiting?.code,"BACKUP_FOLDER_MISSING");
     d.setNow(Date.parse("2026-09-14T09:01:00Z"));await d.host().tick();
   },body:MISSED},
-  {name:"destination-unavailable: the recovery key is gone when the daily backup is due (references-unavailable)",code:"destination-unavailable",async drive(d){
-    rmSync(d.keyFile);
+  {name:"destination-unavailable: the recovery key changed when the daily backup is due (references-unavailable)",code:"destination-unavailable",async drive(d){
+    writeFileSync(d.keyFile,"changed");
     d.setNow(Date.parse("2026-09-13T09:01:00Z"));await d.host().tick();
   }},
 ];
@@ -168,22 +168,33 @@ for(const row of OUTCOMES)test(`H10-3 ${row.name} reaches the notice once`,async
   }finally{d.cleanup();}
 });
 
-// MAIN-RULING :20079 (1): a backup that is still waiting, which Murage retries
-// by itself, is not told when the wait starts (nor at the next start), and
-// never with "back on ... choose Back up now" words.
+// BACKUPDUE-1029 restores immediate key notices. Other live waits stay silent (:20079).
 for(const wait of [
+  {name:"its recovery key",code:"BACKUP_RECOVERY_KEY_MISSING",away(d){renameSync(d.keyFile,d.keyFile+"-away");}},
   {name:"its backup folder's drive",code:"BACKUP_FOLDER_MISSING",away(d){renameSync(d.destination,d.destination+"-away");}},
   {name:"space on the backup folder",code:"BACKUP_DISK_FULL",away(d){d.space.free=0;}},
-])test(`H10-3 a daily backup waiting for ${wait.name} is not told while it waits`,async()=>{
+])test(`H10-3 a daily backup waiting for ${wait.name} ${wait.code==="BACKUP_RECOVERY_KEY_MISSING"?"is told once":"is not told while it waits"}`,async()=>{
   const d=desktop();try{
     await d.enable();
     wait.away(d);
     d.setNow(Date.parse("2026-09-13T09:01:00Z"));await d.host().tick();await d.settle();
     // Setup reached a live wait, inside and past its catch-up window.
     assert.equal(d.host().internalStatus().waiting?.code,wait.code);
+    const keyMissing=wait.code==="BACKUP_RECOVERY_KEY_MISSING";
+    if(keyMissing){
+      assert.equal(d.shown.length,1);
+      assert.deepEqual(d.shown,[d.inbox.row.sentence]);
+      assert.match(d.shown[0],/recovery key/);
+    }
     d.setNow(Date.parse("2026-09-13T11:30:00Z"));await d.host().tick();await d.settle();
     d.boot();await d.settle();
     assert.equal(d.host().internalStatus().waiting?.code,wait.code);
+    if(keyMissing){
+      assert.equal(d.shown.length,1);
+      assert.deepEqual(d.inbox.posts.filter(body=>body.notify),[{action:"report",stage:"references",code:wait.code,notify:true,next:"automatic"}]);
+      assert.equal(d.inbox.posts.at(-1).notify,false);
+      return;
+    }
     assert.deepEqual(d.inbox.posts.filter(body=>body.action==="report"),[],`a live wait for ${wait.code} was reported`);
     assert.deepEqual(d.shown,[],`a live wait for ${wait.code} was notified`);
   }finally{d.cleanup();}
@@ -212,7 +223,7 @@ test("H10-3 a backup folder away for 3 daily occurrences is told: an Inbox row a
 });
 
 // GUARD: when the next day's backup then stops for its own reason (here the
-// recovery key is gone), its own note replaces the missed day's, so the Inbox
+// recovery key has changed), its own note replaces the missed day's, so the Inbox
 // and a new notification say that reason, not the missed one.
 test("H10-3 after a replaced day, the next day's own stop is told by its own reason",async(t)=>{
   const d=desktop();try{
@@ -224,12 +235,12 @@ test("H10-3 after a replaced day, the next day's own stop is told by its own rea
     await t.test("the replaced backup shows one notification",()=>assert.equal(shownBefore,1));
     assert.equal(d.host().internalStatus().waiting?.code,"BACKUP_FOLDER_MISSING");
     const from=d.inbox.posts.length;
-    renameSync(d.destination+"-away",d.destination);rmSync(d.keyFile);
+    renameSync(d.destination+"-away",d.destination);writeFileSync(d.keyFile,"changed");
     d.setNow(Date.parse("2026-09-14T09:05:00Z"));await d.host().tick();await d.settle();
     assert.deepEqual(backupOutcome(d.coordinator().committedState()),{result:"failed",code:"destination-unavailable"});
     const told=d.inbox.posts.slice(from).find(body=>body.action==="report");
     await t.test("the later backup announces its own reason",()=>{
-      assert.deepEqual({stage:told?.stage,code:told?.code,notify:told?.notify},{stage:"references",code:"BACKUP_RECOVERY_KEY_MISSING",notify:true},"the 14th's stop was told with the wrong reason");
+      assert.deepEqual({stage:told?.stage,code:told?.code,notify:told?.notify},{stage:"references",code:"BACKUP_REFERENCE_CHANGED",notify:true},"the 14th's stop was told with the wrong reason");
       assert.deepEqual(d.shown.slice(shownBefore),[d.inbox.row?.sentence]);
     });
   }finally{d.cleanup();}
@@ -294,6 +305,139 @@ test("H10-3 a wait that starts during the capture (waitHandoff) is not told, and
     assert.deepEqual(d.shown,[],"a capture-time wait was notified when it started");
     d.setNow(Date.parse("2026-09-14T09:01:00Z"));await d.host().tick();await d.settle();
     assert.deepEqual(d.inbox.posts.find(body=>body.action==="report"),MISSED,"the replaced capture-time wait was not told");
+    assert.equal(d.shown.length,1);
+  }finally{d.cleanup();}
+});
+
+for(const answered of [false,true])test("Daily repair first copy with welcome still open, answered="+answered,async()=>{
+  await request("/api/setup");
+  if(answered)await request("/api/setup/answer",{step:"hello",answer:"Owner"});
+  const setupView=()=>request("/api/setup?peek=1");
+  const view=await setupView();
+  assert.equal(view.firstRun,!answered);
+  assert.equal(view.conversationLive,true);
+  assert.notEqual(view.next,null);
+  const d=desktop({setupView,idleSeconds:()=>180});
+  try{
+    await d.enable();
+    if(!answered){
+      await d.host().tick();
+      assert.equal(d.host().internalStatus().phase,"idle");
+      d.setNow(Date.parse("2026-09-13T10:00Z"));
+    }
+    await d.start().tick();
+    assert.equal(d.host().internalStatus().phase,"handoff-armed");
+  }finally{d.cleanup();}
+});
+
+for(const told of [false,true])test("Daily repair key wait survives rollover once, already shown="+told,async()=>{
+  const d=desktop({assertClosedStartup:async()=>{}});
+  try{
+    await d.enable(true);
+    renameSync(d.keyFile,d.keyFile+"-away");
+    d.setNow(Date.parse("2026-09-13T09:01Z"));
+    d.recovery(true);
+    await d.host().runClosedDue();await d.settle();
+    assert.equal(d.host().internalStatus().waiting.code,"BACKUP_RECOVERY_KEY_MISSING");
+    assert.deepEqual(d.inbox.posts,[]);
+    if(told){d.boot();await d.settle();assert.equal(d.shown.length,1);}
+    d.recovery(true);
+    renameSync(d.destination,d.destination+"-away");
+    d.setNow(Date.parse("2026-09-14T09:01Z"));
+    await d.start().runClosedDue();await d.settle();
+    assert.equal(d.host().internalStatus().waiting.code,"BACKUP_FOLDER_MISSING");
+    d.boot();await d.settle();d.boot();await d.settle();
+    assert.deepEqual([d.inbox.row?.code,d.shown.length],["BACKUP_RECOVERY_KEY_MISSING",1]);
+  }finally{d.cleanup();}
+});
+
+test("Daily repair one pause notice after automatic retry",async()=>{
+  const d=desktop();
+  try{
+    await d.enable();
+    renameSync(d.keyFile,d.keyFile+"-away");
+    d.setNow(Date.parse("2026-09-13T09:01Z"));
+    await d.host().tick();await d.settle();
+    assert.match(d.shown[0],/will try again by itself/);
+    renameSync(d.keyFile+"-away",d.keyFile);
+    await d.host().tick();
+    d.recovery(true);
+    await assert.rejects(d.start({capture:async()=>{throw Error("ENCRYPTED_BACKUP_FAILED");}}).resumeOffline(),/REVIEW_REQUIRED/);
+    d.boot();await d.settle();d.boot();await d.settle();
+    assert.match(d.inbox.row.sentence,/Daily backups are paused/);
+    assert.deepEqual(d.shown.slice(1),[d.inbox.row.sentence]);
+  }finally{d.cleanup();}
+});
+
+test("Daily repair interrupted closed retries survive tomorrow's folder wait",async()=>{
+  const d=desktop({assertClosedStartup:async()=>{},capture:async()=>{throw Error("BACKUP_FILE_IN_USE");}});
+  try{
+    await d.enable(true);d.recovery(true);
+    for(const at of ["09:01","10:01"]){
+      d.setNow(Date.parse("2026-09-13T"+at+"Z"));
+      await d.start().runClosedDue();
+    }
+    assert.equal(d.host().internalStatus().waiting.attempts,2);
+    renameSync(d.destination,d.destination+"-away");
+    d.setNow(Date.parse("2026-09-14T09:01Z"));
+    await d.start().runClosedDue();
+    assert.equal(d.host().internalStatus().waiting.code,"BACKUP_FOLDER_MISSING");
+    d.boot();await d.settle();d.boot();await d.settle();
+    assert.deepEqual([d.inbox.row?.code,d.shown.length],["BACKUP_FILE_IN_USE",1]);
+  }finally{d.cleanup();}
+});
+
+test("Daily repair a key alert followed by low space counts once at rollover",async()=>{
+  const d=desktop();
+  try{
+    await d.enable();
+    renameSync(d.keyFile,d.keyFile+"-away");
+    d.setNow(Date.parse("2026-09-13T09:01Z"));
+    await d.host().tick();await d.settle();
+    assert.equal(d.shown.length,1);
+    renameSync(d.keyFile+"-away",d.keyFile);
+    d.space.free=0;
+    await d.host().tick();await d.settle();
+    assert.equal(d.host().internalStatus().waiting.code,"BACKUP_DISK_FULL");
+    d.setNow(Date.parse("2026-09-14T09:01Z"));
+    await d.host().tick();await d.settle();
+    d.boot();await d.settle();
+    assert.equal(d.shown.length,1);
+  }finally{d.cleanup();}
+});
+
+test("Daily repair respects a missed-day notice acknowledged before upgrade",async()=>{
+  const d=desktop();
+  try{
+    await d.enable();d.recovery(true);
+    renameSync(d.destination,d.destination+"-away");
+    d.setNow(Date.parse("2026-09-13T09:01Z"));await d.host().tick();
+    const missed=d.host().internalStatus().job.id;
+    d.setNow(Date.parse("2026-09-14T09:01Z"));await d.host().tick();
+    const {writeAnnouncedFailure}=await import("./backup-failure-notice.mjs");
+    writeAnnouncedFailure(path.join(d.root,"user-data"),missed+":deadline-passed");
+    d.boot();await d.settle();
+    assert.deepEqual([d.inbox.row?.code,d.shown.length],["UNKNOWN_CAPTURE_FAILURE",0]);
+  }finally{d.cleanup();}
+});
+
+test("Daily repair keeps a power loss visible when the next closed backup waits for its drive",async()=>{
+  const d=desktop({assertClosedStartup:async()=>{}});
+  try{
+    await d.enable(true);d.recovery(true);
+    d.setNow(Date.parse("2026-09-13T09:01Z"));
+    let started;
+    const capturing=new Promise(resolve=>{started=resolve;});
+    void d.start({capture:()=>{started();return new Promise(()=>{});}}).runClosedDue();
+    await capturing;
+    assert.equal(d.coordinator().status().phase,"capturing");
+    renameSync(d.destination,d.destination+"-away");
+    d.setNow(Date.parse("2026-09-14T09:01Z"));
+    await d.start().runClosedDue();
+    const status=d.host().internalStatus();
+    d.boot();await d.settle();d.boot();await d.settle();
+    assert.equal(d.inbox.row?.code,reviewCaptureFailure("interrupted").code);
+    assert.equal(status.waiting?.code,"BACKUP_FOLDER_MISSING");
     assert.equal(d.shown.length,1);
   }finally{d.cleanup();}
 });

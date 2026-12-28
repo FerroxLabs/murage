@@ -31,8 +31,8 @@ import { scopeRow } from "./scope-id.ts";
 import { maskFinancialIdentifiers } from "../../shared/financial-ids.ts";
 import { maskStoredAttachmentTags } from "./stored-attachment-mask.ts";
 import { fenceEmailDerivedLine, recordEmailDerived } from "./email-derived.ts";
-import { markTurnEmailDerived, markTurnOutside } from "../email/external-marks.ts";
-import { MEMORY_OWN_THREAD_SITE, memoryRecordsVerdict } from "./outside-derived.ts";
+import { BUNDLE_MEMORY_SITE, BUNDLE_OWN_THREAD_SITE, markTurnEmailDerived, markTurnOutside } from "../email/external-marks.ts";
+import { memoryRecordsVerdict } from "./outside-derived.ts";
 
 // Moved to checkpoints.ts (replay-lineage.ts reads it without importing this module).
 export { supersededThreadCheckpoint };
@@ -769,8 +769,8 @@ export async function buildMemoryBundle(query: string, access: MemoryAccess, bri
   // bot email (5.4): marks are transitive, so a turn whose frame carries an email-derived memory marks its own replies
   if (selected.some(record => record.emailDerived)) markTurnEmailDerived(access.threadId);
   // NOLIMITS v1 V1: any selected record not proven clean by test T marks the turn memory (one query; a failed lookup marks)
-  const memoryVerdict = selected.length ? memoryRecordsVerdict(database(), selected, access.threadId) : "clean";
-  if (memoryVerdict !== "clean") markTurnOutside(access.threadId, "memory", undefined, undefined, memoryVerdict === "own-thread" ? MEMORY_OWN_THREAD_SITE : undefined);
+  const memoryVerdict = selected.length ? memoryRecordsVerdict(database(), selected, access.threadId, access.botId) : "clean";
+  if (memoryVerdict !== "clean") markTurnOutside(access.threadId, "memory", undefined, undefined, memoryVerdict === "own-thread" ? BUNDLE_OWN_THREAD_SITE : BUNDLE_MEMORY_SITE);
   // Not part of the model text: the owner is told how much of it was brought.
   const continuity = options.continuity && !room ? {brought: identity.filter(record => isPipOwnerKind(record.kind)).length, total: continuityTotal} : undefined;
   const sourceVersions = [...new Map(selected.flatMap(r=>r.evidence).map(e=>[JSON.stringify([e.sourceId,e.revision]),{id:e.sourceId,revision:e.revision}])).values()];

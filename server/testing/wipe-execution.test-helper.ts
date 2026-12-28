@@ -42,6 +42,9 @@ export function executingPermissionFixture(input:{command:string;cwd:string}):st
   const fs=await import('node:fs'),path=await import('node:path');
   const root=process.env.MURAGE_DATA_DIR,wrapper=path.join(root,'executing-permission.mjs');
   fs.writeFileSync(wrapper,${JSON.stringify(wrapper)},{mode:0o755});
+  // No memories to recall or other tools to start. The permission call still opens and awaits its real relay.
+  (await import(${JSON.stringify(new URL('../memory/repository.ts',import.meta.url).href)})).setMemoryMode('capture');
+  process.env.FAKE_CLAUDE_MCP_CATALOG_ONLY='1';
   process.env.FAKE_CLAUDE_PERM_TOOL='Bash';
   process.env.FAKE_CLAUDE_PERM_INPUT=${JSON.stringify(JSON.stringify(input))};
   const file=path.join(root,'config.json'),config=JSON.parse(fs.readFileSync(file,'utf8'));

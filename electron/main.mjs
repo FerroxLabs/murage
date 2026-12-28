@@ -57,7 +57,7 @@ import { createEngineLoginRelay, registerEngineLoginIpc } from "./cloud-home-eng
 import { createNotificationAuthorization } from "./notification-authorization.mjs";
 import { createApprovalNotifications, createWindowsBanners } from "./approval-notification.mjs";
 import { BACKUP_MODE_ARGUMENT, BACKUP_TOOL_STUCK_AFTER, createBackupModeController, createBackupToolCapability, createResticToolCapability, prepareBackupRestart } from "./backup-mode.mjs";
-import { BACKUP_SCHEDULE_BINDINGS_KEY, createBackupScheduleHost, firstRunWithoutHost, setUpBackupsRequest } from "./backup-schedule-host.mjs";
+import { BACKUP_SCHEDULE_BINDINGS_KEY, createBackupScheduleHost, firstRunWithoutHost, setUpBackupsRequest, forgetAttemptOfOlderVersion } from "./backup-schedule-host.mjs";
 import { BACKUP_UNAVAILABLE_SENTENCES, backupUnavailableCode, captureFailureSentence, describeCaptureError } from "../shared/backup-capture-failure.mjs";
 import { pathWithin } from "../shared/path-identity.mjs";
 import { cloudNoticeStore, createRecoveryKeyFlow, defaultRecoveryKeyFolder, hostCloudFolder, recoveryKeyAutomaticExclusions, recoveryKeyFolderStore, settleRecoveryKeyRequest } from "./backup-recovery-key.mjs";
@@ -104,7 +104,6 @@ import { attachLoadFailureRecovery } from "./load-failure-recovery.mjs";
 import { recordedPreviousDataRoots } from "./data-root-history.mjs";
 import { applyLoginProfileArguments, createBackgroundLogin, settleLoginProfile } from "./background-login.mjs";
 import { createStartupSplash, splashPage, splashMode, noteVersionStarted, showBootStep as showStartupBootStep } from "./startup-splash.mjs";
-import { readStartupPicture } from "./startup-picture.mjs";
 import { registerStartupIpc } from "./startup-ipc.mjs";
 import { createRequire } from "node:module";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -134,7 +133,7 @@ import { launchRecipeTerminal } from "./engine-login-terminal.mjs";
 import { attachUpdaterWindow, checkForUpdatesNow, startUpdater, registerUpdaterIpc, reportUpdateNotice, useUpdateLaunchPause } from "./updater.mjs";
 import { hasCustomUpdaterProfile, prepareUpdaterRestart } from "./updater-restart.mjs";
 import { quitAnnouncement } from "./quit-notice.mjs";
-import { prepareBackedUpInstall, resumeBackedUpInstall } from "./preupgrade-continuation.mjs";
+import { prepareBackedUpInstall, recoverBackedUpInstall, resumeBackedUpInstall } from "./preupgrade-continuation.mjs";
 import { createMacInstallerFallback, nativeContractSupported, observeRequestedInstall, decideRequestedInstall, landedArgument, LANDED_ARGUMENT_PREFIX, newer, OFFER_MAX_AGE_MS } from "./mac-install-guard.mjs";
 import { runStartGate, refusal, cleanupRefusal } from "./update-start-gate.mjs";
 import { backupSentenceWords, updateRecoveryWords } from "./update-recovery-copy.mjs";
@@ -200,6 +199,7 @@ import { verifiedArtifactNativePath } from "./artifact-action.mjs";
 import { createWorkspaceFileActionHandler, fetchWorkspaceNativeFile } from "./workspace-file-actions.mjs";
 import { configureWaylandColorManager, linuxGpuDecision } from "./linux-gpu.mjs";
 import { pasteMenuItem } from "./paste-menu-item.mjs";
+import { windowStyles, mark as windowMark } from "./look.mjs";
 import { createServerConnections, openServerPrompt } from "./server-connection.mjs";
 import {
   applyComposioCredentialResult, applyComposioCustodyDelta, readComposioCustody,
@@ -639,7 +639,8 @@ async function sendDirectToBot(who,text,sendId){
       if(typeof botId!=="string"||!botId)return {ok:false};
       const list=await fetch(`${origin}/api/bots?messages=0`,{headers,signal:AbortSignal.timeout(5000),redirect:"error"});
       if(!list.ok)return {ok:false};
-      const bot=(await list.json())?.bots?.find(row=>row?.id===botId);
+      const bots=(await list.json())?.bots,bot=Array.isArray(bots)?bots.find(row=>row?.id===botId):null;
+      if(Array.isArray(bots)&&!bot)return {ok:false,reason:"gone"};
       if(typeof bot?.threadId!=="string"||!bot.threadId)return {ok:false};
       if(owner!==desktopDataOwner||proc!==serverProc||secret!==desktopSurfaceSecret||port!==SERVER_PORT||!serverReady||desktopShutdownStarted||desktopRecoveryMode)return {ok:false};
       target={botId,threadId:bot.threadId};
@@ -647,11 +648,17 @@ async function sendDirectToBot(who,text,sendId){
     draftTargets.set(sendId,target);
     const sent=await fetch(`${origin}/api/bots/${encodeURIComponent(target.botId)}/messages`,{method:"POST",headers,body:JSON.stringify({text:text.trim(),threadId:target.threadId,sendId,mode:"chat"}),signal:AbortSignal.timeout(8000),redirect:"error"});
     if(sent.status>=500)return unknown;
-    if(!sent.ok){if(!earlier)draftTargets.delete(sendId);return notSent;}
+    if(!sent.ok&&!earlier)draftTargets.delete(sendId);
+    // The bot or its chat was deleted. An earlier press of this draft may have run there, so it stays with them and goes to nobody else.
+    if(sent.status===404)return {ok:false,reason:"gone"};
+    if(!sent.ok)return notSent;
     const answer=await sent.json();
     if(answer?.receipt?.state==="unknown")return unknown;
-    // It arrived and is over or on hold (failed, stopped, taken back): the chat shows it, and the draft stays for the owner to decide.
-    if(answer?.cancelled||answer?.held||(answer?.existing&&answer.ok===false))return {ok:false,reason:"arrived"};
+    // It was taken back: the chat shows nothing of it any more.
+    if(answer?.cancelled||answer?.receipt?.state==="removed")return {ok:false,reason:"taken-back"};
+    // It arrived and is on hold or over (failed, stopped): the chat shows it, and the draft stays for the owner to decide.
+    if(answer?.held)return {ok:false,reason:"held"};
+    if(answer?.existing&&answer.ok===false)return {ok:false,reason:"arrived"};
     draftTargets.delete(sendId);
     return {ok:true};
   }catch{return draftTargets.has(sendId)?unknown:{ok:false};}
@@ -750,7 +757,7 @@ async function initializeSentinelHost({closed=false}={}){
   }catch{slog("[sentinel] health checks are waiting: the host did not start");}
 }
 let backupRemoteHost=null;
-let backupProgress=null; // the "Backing up your workspace" window while the offline capture runs
+let backupProgress=null; // the progress window while the offline capture runs
 // The one way back from a backup-mode capture (backup-offline-return.mjs). Defined
 // here because the host's relaunch and the run's own ending both use it.
 const returnAuthority=createReturnAuthority();
@@ -762,7 +769,10 @@ returnAuthority.releasePendingInstall=()=>{if(!updateNativeLaunched)updateReques
 let startupDecisionPending=false;
 let updateRecoveryDescriptor=null;
 const takeBackupProgress=()=>{const progress=backupProgress;backupProgress=null;return progress;};
-const normalArgs=()=>withoutBackupBudgetArgument(process.argv.slice(1)).filter(arg=>arg!==BACKUP_MODE_ARGUMENT&&!arg.startsWith(LANDED_ARGUMENT_PREFIX));
+// The old process destroys the window synchronously on relaunch. Only the reopening process can paint a stopped frame.
+const stoppedIndex=process.argv.findIndex(arg=>/^--murage-backup-stopped=[1-3]$/.test(arg));
+const stoppedStep=stoppedIndex<0 ? 0 : Number(process.argv.splice(stoppedIndex,1)[0].at(-1));
+const normalArgs=()=>[...withoutBackupBudgetArgument(process.argv.slice(1)).filter(arg=>arg!==BACKUP_MODE_ARGUMENT&&!arg.startsWith(LANDED_ARGUMENT_PREFIX)), ...(backupProgress?.returnArgs ?? [])];
 function finishUpdateWait(){startupDecisionPending=false;closeStartupSplash();}
 const presentedCleanupFailures=new WeakSet();
 function cleanupFailed(error){
@@ -881,16 +891,20 @@ function desktopUpdateLaunchPause(){
   }
   return updateLaunchPause;
 }
+const resumedUpdate={cleanup:()=>{noteShutdownCause("automatic");serverStopReason.note("update");return cleanupDesktopForExit("internal").catch(error=>{returnAuthority.releasePendingInstall();cleanupFailed(error);throw cleanupRefusal(desktopCleanupStage,error);});}};
 function ensureDesktopUpdater(scheduleChecks=true){
   const fallback=process.platform==="darwin"?createMacInstallerFallback({execPath:process.execPath,getuid:()=>process.getuid(),offerFile:path.join(app.getPath("userData"),"installer-offer.json"),
     recover:async()=>{if(returnAuthority.userQuitRequested)return {status:"stopped"};if(!cuaCleanedUp){cleanupFailed(refusal("BACKUP_UPGRADE_CLEANUP_FAILED"));return;}return returnToWorkspaceAfterBackup();},log:line=>slog(line)}):null;
   const installerFallback=fallback?{...fallback,
     peekPendingOffer:running=>{const offer=backupScheduleHost?.peekInstallerOffer();if(offer){if(offer.at>Date.now()||Date.now()-offer.at>OFFER_MAX_AGE_MS||!newer(offer.version,running)){backupScheduleHost.acknowledgeInstallerOffer(offer);return fallback.peekPendingOffer(running);}return offer;}return fallback.peekPendingOffer(running);},
     acknowledgePendingOffer:offer=>{if(offer.handoffId){backupScheduleHost.acknowledgeInstallerOffer(offer);if(fallback.peekPendingOffer(app.getVersion())?.version===offer.version)fallback.acknowledgePendingOffer();}else fallback.acknowledgePendingOffer();}}:null;
-  desktopUpdater=startUpdater({scheduleChecks,notificationServices:{Notification,authorization:notificationAuthorization,powerMonitor,ensureWindow:()=>{if(!mainWindow||mainWindow.isDestroyed())backgroundLifecycle?.open();}},installerFallback,returnAuthority,beforeInstall:candidate=>prepareBackedUpInstall(candidate,{
+  desktopUpdater=startUpdater({scheduleChecks,notificationServices:{Notification,authorization:notificationAuthorization,powerMonitor,ensureWindow:()=>{if(!mainWindow||mainWindow.isDestroyed())backgroundLifecycle?.open();}},installerFallback,returnAuthority,beforeInstall:async(candidate,withoutBackup)=>{
+    checkSkillRecording();
+    return prepareBackedUpInstall(candidate,{
+    withoutBackup,
     backup:backupScheduleHost,
     prepareNormal:()=>{return prepareUpdaterRestart({
-      environment:process.env,isClosing:()=>desktopShutdownStarted,isCleanedUp:()=>cuaCleanedUp,
+      checkRestart:checkSkillRecording,environment:process.env,isClosing:()=>desktopShutdownStarted,isCleanedUp:()=>cuaCleanedUp,
       readActivity:async()=>{
         if(backupMode.isPreparing()||backupScheduleHost?.isPreparing()||!serverReady||!desktopSurfaceSecret)throw Error("Updater activity check unavailable");
         const response=await fetch(`http://127.0.0.1:${SERVER_PORT}/api/bots?messages=0`,{
@@ -898,10 +912,16 @@ function ensureDesktopUpdater(scheduleChecks=true){
         if(!response.ok)throw Error("Updater activity check unavailable");return response.json();
       },cleanup:()=>{serverStopReason.note("update");return cleanupDesktopForExit("internal").catch(error=>{returnAuthority.releasePendingInstall();cleanupFailed(error);throw cleanupRefusal(desktopCleanupStage,error);});},
     });},
-  })});
+  });}});
   return desktopUpdater;
 }
+let recordingOwner;
+function checkSkillRecording(){
+  if(process.platform==="darwin"&&(recorderActive()||(recordingOwner&&!recordingOwner.isDestroyed())))
+    throw Object.assign(Error("Save or discard your skill recording before restarting."),{code:"BACKUP_WORK_ACTIVE"});
+}
 async function readBackupActivity(){
+  checkSkillRecording();
   if(backupRemoteOperations.size)throw new Error("BACKUP_WORK_ACTIVE");
   if(speechActive()||recorderActive())throw new Error("BACKUP_WORK_ACTIVE");
   if(!serverReady||!desktopSurfaceSecret||credentialWrites.size||companionStarts.size)throw new Error("BACKUP_ACTIVITY_UNAVAILABLE");
@@ -1010,6 +1030,7 @@ const backupRecoveryKeys=createRecoveryKeyFlow({
   // A key an earlier release left in a folder that syncs (0.1.60 used
   // Documents): the Backups page says so once, and Move takes the backups'
   // own key with it (backup-schedule-host rebindKeyFile).
+  keyForCopy:()=>backupScheduleHost.keyForCopy(),
   boundKeyFile:()=>backupScheduleHost?.boundKeyFile?.()??null,
   rebindKeyFile:file=>backupScheduleHost.rebindKeyFile(file),
   noticeStore:cloudNoticeStore(path.join(app.getPath("userData"),"backup-key-cloud-notice.json")),
@@ -1049,14 +1070,18 @@ ipcMain.handle("backup-schedule:status",(_event,...args)=>{if(args.length)throw 
 /** The status when the backup host could not start: nothing runs, and a
  * first-run step the harness still owes keeps its way out (Settings L5). */
 function hostlessBackupStatus(){return {supported:false,pending:false,enabled:false,revision:0,phase:"idle",schedule:{enabled:false,preUpgrade:false},...(desktopDataDir?{firstRun:firstRunWithoutHost(desktopDataDir)}:{})};}
-ipcMain.handle("backup-schedule:select",(_event,...args)=>{if(args.length||!backupScheduleHost||backupMode.isPreparing())throw new Error("BACKUP_UNAVAILABLE");return backupScheduleHost.selectReferences();});
+ipcMain.handle("backup-schedule:select",(_event,...args)=>{if(args.length||!backupScheduleHost||backupMode.isPreparing()||backupRecoveryKeys.isPending())throw new Error("BACKUP_UNAVAILABLE");return backupScheduleHost.selectReferences();});
 // One act: choose the folder, the key is written here, one confirmation.
 ipcMain.handle("backup-schedule:set-up",(_event,...args)=>{
   if(args.length>1||!backupScheduleHost||backupMode.isPreparing()||backupRecoveryKeys.isPending())throw new Error("BACKUP_UNAVAILABLE");
   const request=setUpBackupsRequest(args);if(!request)throw new Error("INVALID_BACKUP_REQUEST");
   return settleRecoveryKeyRequest(()=>backupScheduleHost.setUpBackups(request));
 });
-ipcMain.handle("backup-schedule:run-now",(_event,...args)=>{if(args.length!==1||!Number.isSafeInteger(args[0])||args[0]<0)throw new Error("INVALID_BACKUP_REQUEST");if(!backupScheduleHost||backupMode.isPreparing()||backupRecoveryKeys.isPending())throw new Error("BACKUP_UNAVAILABLE");return backupScheduleHost.runNow(args[0]);});
+ipcMain.handle("backup-schedule:defer-first",(event,...args)=>{
+  if(event.sender!==mainWindow?.webContents||args.length!==1||typeof args[0]!=="string")throw Error("INVALID_BACKUP_REQUEST");
+  backupScheduleHost?.deferFirst(args[0]);
+});
+ipcMain.handle("backup-schedule:run-now",(_event,...args)=>{if(args.length!==1||!Number.isSafeInteger(args[0])||args[0]<0)throw new Error("INVALID_BACKUP_REQUEST");if(!backupScheduleHost)throw new Error("BACKUP_UNAVAILABLE");return backupScheduleHost.runNow(args[0],backupMode.isPreparing()||backupRecoveryKeys.isPending());});
 ipcMain.handle("backup-schedule:clear-review",async(_event,...args)=>{if(args.length!==1||!Number.isSafeInteger(args[0])||args[0]<0)throw new Error("INVALID_BACKUP_REQUEST");if(!backupScheduleHost||backupMode.isPreparing())throw new Error("BACKUP_UNAVAILABLE");const cleared=await backupScheduleHost.clearReview(args[0]);void announceLastBackupFailure().catch(()=>{});return cleared;});
 // How the first run's backup step ends: "verified" (re-checked here) or "off".
 // Without a backup host only "off" can be chosen, as a request to the harness.
@@ -1066,10 +1091,10 @@ ipcMain.handle("backup-schedule:finish-first-run",async(_event,...args)=>{if(arg
   await harnessJson("/api/setup/backup",{choice:"off"});return hostlessBackupStatus();});
 ipcMain.handle("backup-schedule:configure",(_event,...args)=>{if((args.length!==2&&args.length!==3)||!Number.isSafeInteger(args[0])||args[0]<0||(args.length===3&&typeof args[2]!=="string")||!backupScheduleHost||backupMode.isPreparing())throw new Error("INVALID_BACKUP_REQUEST");return backupScheduleHost.configure(args[0],args[1],args[2]);});
 ipcMain.handle("backup-schedule:changes",(_event,...args)=>{if(args.length!==1||!Number.isSafeInteger(args[0])||args[0]<0||!backupScheduleHost)throw new Error("INVALID_BACKUP_REQUEST");return backupScheduleHost.changeLog(args[0]);});
-for(const action of ["status","stage","install","disable"]){
+for(const action of ["status","stage","install","disable","undoDefault","applyDefault"]){
   ipcMain.handle(`backup-closed:${action}`,(_event,...args)=>{
-    if(args.length||!closedBackupController||closedBackupRequested||backupMode.isPreparing()||backupScheduleHost?.isPreparing())throw Error("BACKUP_CLOSED_UNAVAILABLE");
-    return Promise.resolve().then(()=>closedBackupController[action]()).catch(error=>{throw Error(["BACKUP_CLOSED_VOLUME_UNREADABLE","BACKUP_CLOSED_JOB_WONT_RUN"].includes(error?.message)?error.message:"BACKUP_CLOSED_REVIEW_REQUIRED");});
+    if((action==="undoDefault"||action==="applyDefault"?args.length!==1||!Number.isSafeInteger(args[0])||args[0]<0:args.length)||!closedBackupController||closedBackupRequested||backupMode.isPreparing()||backupScheduleHost?.isPreparing())throw Error("BACKUP_CLOSED_UNAVAILABLE");
+    return Promise.resolve().then(()=>closedBackupController[action](...args)).catch(error=>{throw Error(["BACKUP_CLOSED_VOLUME_UNREADABLE","BACKUP_CLOSED_JOB_WONT_RUN"].includes(error?.message)?error.message:"BACKUP_CLOSED_REVIEW_REQUIRED");});
   });
 }
 for(const [action,arity] of [["status",0],["save",2],["testConnection",2],["trustServer",3],["remove",2],["createRepositoryPassword",2],["saveRepositoryPasswordCopy",2],["selectRepositoryPassword",2],["saveMaintenanceCredentials",3],["connect",2],["uploadLatest",3],["setAutomaticUpload",3],["reconcileLatest",3],["listBackups",2],["downloadBackup",3],["previewRetention",3],["applyRetention",4],["clearRetentionReview",3]]){
@@ -2760,7 +2785,7 @@ function showMemoryUpgradeProgress(status, percent) {
 function showRescueCopyStep(step) {
   if (desktopShutdownStarted) return;
   try {
-    startupSplash = showStartupBootStep(startupSplash, step, () => createStartupSplash({ BrowserWindow, dark: nativeTheme.shouldUseDarkColors, icon: APP_ICON, language: systemLanguage(), onUserClose: requestOwnerQuit, workArea: (w) => screen.getDisplayMatching(w.getBounds()).workArea, mode: "update", grace: 0 }));
+    startupSplash = showStartupBootStep(startupSplash, step, () => createStartupSplash({ BrowserWindow, dark: nativeTheme.shouldUseDarkColors, icon: APP_ICON, language: systemLanguage(), onUserClose: requestOwnerQuit, workArea: (w) => screen.getDisplayMatching(w.getBounds()).workArea, mode: "first", grace: 0 }));
   } catch { /* a screen glitch never blocks the start */ }
 }
 /** The upgrade is over. Keep its splash until the main window paints or
@@ -2777,7 +2802,9 @@ let lastBootStepLine = "";
 function showBootStep(status, { sinceMs } = {}) {
   if (desktopShutdownStarted) return;
   try {
-    const line = bootStepLine(status, { language: systemLanguage(), sinceMs }) ?? "";
+    // The copy owns the same line, even if the following step belongs to the same family.
+    if (status?.step?.startsWith("database.memory-rescue-copy")) { lastBootStepLine = null; return; }
+    const line = bootStepLine(status, { language: systemLanguage(), sinceMs: Math.max(sinceMs ?? 0, (process.uptime?.() ?? 0) * 1000) }) ?? "";
     if (line !== lastBootStepLine && startupSplash?.step(line)) lastBootStepLine = line;
   } catch { /* a screen glitch never blocks startup */ }
 }
@@ -2991,7 +3018,7 @@ async function startServerOn(port) {
         const stage = String(message.stage);
         // the upgrade is over: its window goes on with the start's own milestones, and says the app is opening once the server listens
         if (upgradeScreen && startupSplash?.upgrading) { const view = upgradeScreen.stage(stage); if (view) { lastUpgradeView = JSON.stringify(view); startupSplash.set(view); } }
-        startupSplash?.stage(stage);
+        if (startupSplash?.stage(stage)) lastBootStepLine = "";
         return;
       }
       if (receiveDesktopSurfaceSecret(message)) return;
@@ -3181,6 +3208,10 @@ async function startServerPackaged() {
   for (let attempt = 0; attempt < 2; attempt++) {
     for (const port of [8799, 18799, 28799]) {
       assertDesktopStartupActive();
+      if (attempt || port !== 8799) {
+        startupSplash?.restart();
+        lastBootStepLine = "";
+      }
       const started = await startServerOn(port);
       if (started.proc) {
         serverProc = started.proc;
@@ -3459,12 +3490,13 @@ function desktopViewerErrorPage(message, retryUrl) {
       .replaceAll(">", "&gt;");
   return (
     "data:text/html;charset=utf-8," +
-    encodeURIComponent(`<!doctype html><meta name="color-scheme" content="dark"><title>Desktop unavailable</title>
-      <body style="margin:0;display:grid;place-items:center;height:100vh;background:#070707;color:#f5f5f5;font:14px -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">
-        <main style="max-width:420px;padding:32px;text-align:center"><h2 style="margin:0 0 10px;font-size:18px">Couldn't open the live desktop</h2>
-        <p style="margin:0 0 20px;color:#a1a1aa;line-height:1.5">${escape(message)}</p>
-        <a href="${escape(retryUrl)}" target="_blank" rel="noreferrer" style="display:inline-block;border-radius:9px;background:#fff;color:#111;padding:9px 14px;text-decoration:none;font-weight:600">Open in browser</a></main>
-      </body>`)
+    encodeURIComponent(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+      <title>Desktop unavailable</title><style>${windowStyles()}</style>
+      <body class="window"><main class="center">
+        ${windowMark("warn", '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-5 0h10"/>')}
+        <h1>Couldn't open the live desktop</h1><p>${escape(message)}</p>
+        <div class="actions"><a href="${escape(retryUrl)}" target="_blank" rel="noreferrer" class="primary">Open in browser<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 3h6v6m0-6L10 14m0-9H5q-2 0-2 2v12q0 2 2 2h12q2 0 2-2v-5"/></svg></a></div>
+      </main></body>`)
   );
 }
 
@@ -3903,7 +3935,7 @@ function stepBack1024Done(summary) {
  * "as they were": open this version again (it takes the memory format back up) and prepare again. */
 const STEP_BACK_1025_DETAIL = "Murage will close. Your chats and memories stay. A saved prompt block that came from a reply you forgot leaves the image library. Details that only this version uses are set aside, and the next start of this version brings them up to date again. After Murage closes, install 1.0.25.";
 const STEP_BACK_1025_STOPPED = "The step back may have done part of its work. Open this version of Murage again and prepare again before installing 1.0.25.";
-// 1.0.26 reads this version's data as it is: its step back (--to 16, stepBackTo1026) only finishes a Forget 1.0.26 would leave unfinished and, on Windows, clears answered skill changes 1.0.26 cannot save.
+// 1.0.26 and 1.0.27 read this version's data as it is: their step back (--to 16, stepBackTo1026) only finishes a Forget 1.0.26 would leave unfinished and, on Windows, clears answered skill changes 1.0.26 cannot save.
 async function prepareForPreviousVersion(release) {
   const to = stepBackTarget(release);
   if (!app.isPackaged || prepareForPreviousVersion.running || desktopRecoveryMode || desktopShutdownStarted || !desktopDataOwner || !desktopDataDir) return;
@@ -3912,7 +3944,7 @@ async function prepareForPreviousVersion(release) {
     const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
     // a version with no step back of its own is refused, never prepared as another one
     if (!to) { await dialog.showMessageBox(...(parent ? [parent] : []), { type: "warning", buttons: ["OK"], title: "Murage", message: `Murage can't go back to ${release ?? "the previous version"}.`, detail: "This version of Murage can't prepare your data for it. Nothing was changed." }); return; }
-    const confirm = await dialog.showMessageBox(...(parent ? [parent] : []), { type: "question", buttons: ["Prepare and quit", "Cancel"], defaultId: 0, cancelId: 1, title: `Prepare to reinstall Murage ${release}`, message: `Prepare to reinstall Murage ${release}?`, detail: release === "1.0.24" ? STEP_BACK_1024_DETAIL : release === "1.0.25" ? STEP_BACK_1025_DETAIL : release === "1.0.26" ? "Murage will close. Your chats and memories stay as they are. After Murage closes, install 1.0.26." : `Murage will close. Your chats and memories stay. Details that only this version uses are set aside, and the next start of this version brings them up to date again. After Murage closes, install ${release}.` });
+    const confirm = await dialog.showMessageBox(...(parent ? [parent] : []), { type: "question", buttons: ["Prepare and quit", "Cancel"], defaultId: 0, cancelId: 1, title: `Prepare to reinstall Murage ${release}`, message: `Prepare to reinstall Murage ${release}?`, detail: release === "1.0.24" ? STEP_BACK_1024_DETAIL : release === "1.0.25" ? STEP_BACK_1025_DETAIL : to === "16" ? `Murage will close. Your chats and memories stay as they are. After Murage closes, install ${release}.` : `Murage will close. Your chats and memories stay. Details that only this version uses are set aside, and the next start of this version brings them up to date again. After Murage closes, install ${release}.` });
     if (confirm.response !== 0 || desktopRecoveryMode || desktopShutdownStarted) return;
     desktopRecoveryMode = true;
     let failure = null;
@@ -3923,7 +3955,7 @@ async function prepareForPreviousVersion(release) {
     try { const result = await runDesktopRecovery("memory-downgrade", { to }); phoneCallsPreservedAt = result?.phoneCallsPreservedAt; applicationDataPreservedAt = result?.applicationDataPreservedAt; if (result?.operation === "memory-step-back") stepBack = result; } catch (error) { if (error?.code !== "MEMORY_DATABASE_MISSING" && error?.message !== "MEMORY_DATABASE_MISSING") failure = typeof error?.code === "string" && /^[A-Z][A-Z0-9_]{0,100}$/.test(error.code) ? error.code : "RECOVERY_OPERATION_FAILED"; failureReason = error?.reason; notebooksCleaned = error?.notebooksCleaned === true; }
     // work that is still owed is named in plain words, with nothing to look up
     const language = (() => { try { return desktopStepUpLanguage({ system: systemLanguage(), readDesktopConfig: () => fs.readFileSync(path.join(ownedDesktopDataDir(), "config.json"), "utf8") }); } catch { return "en"; } })();
-    const PREPARE_WAITING = { PHONE_CALLS_PENDING: "Some phone calls are unfinished or their status is unknown. Reopen this version of Murage, finish or cancel them in Phone calls settings, then try again.", PHONE_CALLS_UNREADABLE: "Murage could not read your phone call history. Keep this version installed and repair or restore the data before trying again.", DOWNGRADE_WORK_PENDING: downgradeWorkPendingMessage(language, failureReason), DOWNGRADE_RESTORE_OPEN: "A restore has not finished. Open this version of Murage to finish recovery, then try going back to the earlier version.", DOWNGRADE_CARD_DELIVERY_OWED: "Some card results have not reached their room yet. Reopen this version of Murage to retry delivery, then try again.", DOWNGRADE_MEMORY_CHECKPOINTS: "This version's memory keeps conversation summaries that 1.0.18 and earlier can't read, so Murage can't go back that far. To go back, choose Help > Prepare to reinstall Murage 1.0.24.", MEMORY_STEP_BACK_TO_1024_FIRST: "This version keeps saved notes in a file that earlier versions cannot read. Choose Help > Prepare to reinstall Murage 1.0.24 first and install 1.0.24, then go back further from there.", MEMORY_FORGET_UNFINISHED: "A forget is not finished yet. Open this version of Murage again so it finishes, then try again. If Settings > Memory shows Try again, choose it." + (failureReason === "notebook-unreachable" ? " Murage could not open a bot's notebook. If your workspaces folder is on another disk, connect that disk first." : ""), STEP_BACK_SKILL_CARD_OPEN: "A bot asked to change a skill and is waiting for your answer. Reopen this version of Murage, answer its card, then try again.", STEP_BACK_SKILL_CHANGE_UNCONFIRMED: `Murage could not confirm whether a skill change a bot asked for was made, and Murage ${release} can't keep that record. Nothing was changed.`, STEP_BACK_SKILL_RECORD_UNSAVED: "Murage could not confirm that its record of a skill change is saved on disk. Close other programs that use Murage's data folder, then try again. Nothing was changed.", STEP_BACK_NOT_SENT: `Murage could not make sure that messages shown as Not sent stay unsent in ${release}. Free up some disk space, open this version of Murage again, then try again. Nothing was changed.`, STEP_BACK_MAILBOX_CONNECTED: `A bot mailbox is connected, and Murage ${release} can't keep it. Disconnect each bot's mailbox in this version, then try again.` };
+    const PREPARE_WAITING = { PHONE_CALLS_PENDING: "Some phone calls are unfinished or their status is unknown. Reopen this version of Murage, finish or cancel them in Phone calls settings, then try again.", PHONE_CALLS_UNREADABLE: "Murage could not read your phone call history. Keep this version installed and repair or restore the data before trying again.", DOWNGRADE_WORK_PENDING: downgradeWorkPendingMessage(language, failureReason), DOWNGRADE_RESTORE_OPEN: "A restore has not finished. Open this version of Murage to finish recovery, then try going back to the earlier version.", DOWNGRADE_CARD_DELIVERY_OWED: "Some card results have not reached their room yet. Reopen this version of Murage to retry delivery, then try again.", DOWNGRADE_MEMORY_CHECKPOINTS: "This version's memory keeps conversation summaries that 1.0.18 and earlier can't read, so Murage can't go back that far. To go back, choose Help > Prepare to reinstall Murage 1.0.24.", MEMORY_STEP_BACK_TO_1024_FIRST: "This version keeps saved notes in a file that earlier versions cannot read. Choose Help > Prepare to reinstall Murage 1.0.24 first and install 1.0.24, then go back further from there.", MEMORY_FORGET_UNFINISHED: "A forget is not finished yet. Open this version of Murage again so it finishes, then try again. If Settings > Memory shows Try again, choose it." + (failureReason === "notebook-unreachable" ? " Murage could not open a bot's notebook. If your workspaces folder is on another disk, connect that disk first." : ""), STEP_BACK_SKILL_CARD_OPEN: "A bot asked to change a skill and is waiting for your answer. Reopen this version of Murage, answer its card, then try again.", STEP_BACK_SKILL_CHANGE_UNCONFIRMED: "Murage couldn't confirm the skill change, so preparation stopped.", STEP_BACK_SKILL_RECORD_UNSAVED: "Murage could not confirm that its record of a skill change is saved on disk. Close other programs that use Murage's data folder, then try again. Nothing was changed.", STEP_BACK_NOT_SENT: `Murage could not make sure that messages shown as Not sent stay unsent in ${release}. Free up some disk space, open this version of Murage again, then try again. Nothing was changed.`, STEP_BACK_MAILBOX_CONNECTED: `A bot mailbox is connected, and Murage ${release} can't keep it. Disconnect each bot's mailbox in this version, then try again.` };
     // a refusal no waiting ends: by its code, or a work-pending refusal by its reason (a failover row is kept for good, prepare-work-pending.mjs)
     const PREPARE_NEVER = new Set(["DOWNGRADE_MEMORY_CHECKPOINTS", "STEP_BACK_SKILL_CHANGE_UNCONFIRMED", "limit-failover", "send-record", "send-unknown", "send-forgotten", "send-unsent", "folder-forget"]);
     // a voice reply still finishing: the minutes left, in the app's language (prepare-voice-finishing.mjs)
@@ -4022,9 +4054,23 @@ function showDesktopRecovery(reasonCode = "STARTUP_FAILED", descriptor = {}) {
       ? "Your disk is full. Free some space, then open Murage again."
       : (startupFailure = "unnamed", startupFailedSentence({ code: descriptor.startupCode ?? serverStartFailureCode ?? reasonCode, logPath: path.join(LOG_DIR, "server.log") }));
   const attempt = {};
-  const recovery = openInstallationRecoveryWindow({
+  const recoveryOptions = () => ({
     BrowserWindow, ipcMain: electronIpcMain, dialog, baseDir: __dirname,
     updatePause:()=>descriptor.updatePause===true,returnRevoked:()=>returnAuthority.userQuitRequested||updateRequester,
+    updateBackup:descriptor.backupFailed&&recoveryStatus?.phase==="needs-review"?async proceed=>{
+      const failed=recoveryStatus;
+      try{
+        if(!desktopDataOwner||desktopShutdownStarted)throw refusal("BACKUP_UPGRADE_ACTION_UNAVAILABLE");
+        if(!proceed)await requireDesktopBackupTool();
+        await recoverBackedUpInstall({backup:backupScheduleHost,failed,updater:desktopUpdater,proceed,
+          assertActive:()=>{if(returnAuthority.userQuitRequested||returnAuthority.leaving||recoveryAttempt!==attempt)throw refusal("BACKUP_UPGRADE_ACTION_UNAVAILABLE");},
+          cleanup:()=>resumedUpdate.cleanup()});
+      }catch(error){
+        const next=backupScheduleHost.internalStatus();
+        if(next.phase==="needs-review"&&next.job?.handoff?.upgrade?.candidateId===failed.job?.handoff?.upgrade?.candidateId)recoveryStatus=next;
+        throw error;
+      }
+    }:undefined,
     relaunchAfterRestore:()=>returnToWorkspaceAfterBackup({prepare:()=>{backupScheduleHost?.prepareWorkspaceReturn();return {kind:"normal"};}}),
     context: { reason, returnRevoked:descriptor.returnRevoked===true, updateMessages:words, updatePause:descriptor.updatePause===true, ownership, backupMode: reasonCode === "BACKUP_REQUESTED", oneTimeStep: reasonCode === "MEMORY_UPGRADE_BLOCKED" && memoryUpgradeBlocked?.code === MEMORY_INDEX_STOPPED, startupFailure, dataDirectory: desktopDataDir, skin: readPersistedSkin() ?? (nativeTheme.shouldUseDarkColors ? "dark" : "light") },
     isAvailable: () => Boolean(desktopDataOwner && desktopDataDir && !desktopShutdownStarted),
@@ -4042,6 +4088,15 @@ function showDesktopRecovery(reasonCode = "STARTUP_FAILED", descriptor = {}) {
     runSeparate: runSeparateDesktopRecovery,
     runEncryptedSeparate: runEncryptedSeparateDesktopRecovery,
     retainedDestination: () => retainedSeparateDirectory,
+    // A backup made here counts: from its start the Backups page can't call the older one the newest good answer. Its own coordinator,
+    // because this page also opens after a start that never got as far as the schedule host. It never stops the backup itself.
+    noteBackup: async () => {
+      if (!desktopDataDir) return;
+      try {
+        const { BackupCoordinator } = await import(pathToFileURL(path.join(process.resourcesPath, "server", "backup-coordinator.js")).href);
+        new BackupCoordinator({ stateDirectory: closedControlDirectory(desktopDataDir) }).voidAttempt();
+      } catch (error) { slog(`backup attempt not noted: ${error?.code ?? "unknown"}`); }
+    },
     run: runDesktopRecovery,
     encryptedAvailable: () => Boolean(desktopDataOwner && desktopBackupTool.currentTool()),
     verifyEncrypted: requireDesktopBackupTool,
@@ -4054,27 +4109,47 @@ function showDesktopRecovery(reasonCode = "STARTUP_FAILED", descriptor = {}) {
       }
       backupScheduleHost?.noteStop?.();
       if(backupScheduleHost?.reconcileStartup?.().blocked)throw refusal("BACKUP_STATE_SAVE_FAILED");
-      try { await returnToWorkspaceAfterBackup({retry:true,prepare:()=>prepareUpdateReturn(true)}); }
+      try { await returnToWorkspaceAfterBackup({retry:true,prepare:()=>{
+        if(descriptor.backupFailed&&backupScheduleHost.internalStatus().phase==="needs-review")backupScheduleHost.dismissFailedUpgrade(recoveryStatus);
+        return prepareUpdateReturn(true);
+      }}); }
       catch(error){if(error?.code)throw error;throw cleanupRefusal(desktopCleanupStage,error);}
     },
     openDiagnostics: async () => { const error = await osShell.openPath(LOG_DIR); if (error) throw new Error("DIAGNOSTICS_UNAVAILABLE"); },
     onClosed: () => { if (recoveryAttempt === attempt) { recoveryAttempt = null; recoveryWindow = null; } },
   });
+  function presentRecovery() {
+    deferredStartup.presented();
+    if (recoveryActivateRegistered) return;
+    recoveryActivateRegistered = true;
+    app.on("activate", () => {
+      if (reopenUpdateRecoveryIfNeeded()) return;
+      if (startupSplash?.win && !startupSplash.win.isDestroyed()) return;
+      if (desktopRecoveryMode && !desktopShutdownStarted && !recoveryWindow) showDesktopRecovery(reasonCode);
+    });
+  }
+  if (startupFailure && app.isPackaged && !descriptor.more && startupSplash) {
+    const splash = startupSplash;
+    const more = () => {
+      if (desktopShutdownStarted) return;
+      try { showDesktopRecovery(reasonCode, { ...descriptor, more: true }); }
+      catch (error) { void fallbackDesktopStartup(error, startupSettleDeps).catch(error => terminalDesktopStartup(error, startupSettleDeps)); }
+    };
+    const code = descriptor.startupCode ?? serverStartFailureCode;
+    if (splash.fail(reasonCode, code, () => recoveryOptions().retry(), more)) {
+      presentRecovery();
+      return splash.win;
+    }
+  }
+  const recovery = openInstallationRecoveryWindow(recoveryOptions());
   recoveryAttempt = attempt;
   recoveryWindow = recovery.window;
-  deferredStartup.presented();
+  presentRecovery();
   closeStartupSplash();
   void recovery.loaded.catch(error => {
     if (recoveryAttempt !== attempt || recoveryWindow !== recovery.window) { recordStartupRefusal(error); return; }
     return fallbackDesktopStartup(error, startupSettleDeps);
   }).catch(error => terminalDesktopStartup(error, startupSettleDeps));
-  if (!recoveryActivateRegistered) {
-    recoveryActivateRegistered = true;
-    app.on("activate", () => {
-      if(reopenUpdateRecoveryIfNeeded())return;
-      if (desktopRecoveryMode && !desktopShutdownStarted && !recoveryWindow) showDesktopRecovery(reasonCode);
-    });
-  }
   return recoveryWindow;
 }
 
@@ -4303,9 +4378,14 @@ async function carryUndoneSelectionForgets(selected) {
   return true;
 }
 
-function sendWhenLoaded(channel,...args){
+function sendWhenLoaded(channel,payload,onSent){
   const win=mainWindow;if(!win||win.isDestroyed())return;
-  const send=()=>{if(!win.isDestroyed())win.webContents.send(channel,...args);};
+  const send=()=>{
+    if(win.isDestroyed())return;
+    if(payload===undefined)win.webContents.send(channel);
+    else win.webContents.send(channel,payload);
+    onSent?.();
+  };
   // Tray and inbox events wait, queued, until the window is showing the app (a 503 setup page would swallow them).
   if(appReadiness.ready(win.webContents)&&!win.webContents.isLoadingMainFrame())send();else appReadiness.defer(win.webContents,send);
 }
@@ -4436,6 +4516,18 @@ function ownedMainContents() {
   return mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null;
 }
 
+let lastDesktopInput=0;
+app.on("web-contents-created",(_event,contents)=>{
+  contents.on("before-input-event",()=>{lastDesktopInput=Date.now();});
+  const pageGone=()=>{
+    if(recordingOwner!==contents)return;
+    recordingOwner=undefined;
+    void reportNativeHelperStop("recorder",stopRecorder()).catch(()=>{});
+  };
+  contents.on("did-navigate",pageGone);
+  contents.on("render-process-gone",pageGone);
+  contents.on("destroyed",pageGone);
+});
 function createWindow({quiet=false,url=null}={}) {
   if (app.isPackaged && desktopRecoveryMode) return showDesktopRecovery();
   const primary = screen.getPrimaryDisplay();
@@ -4478,11 +4570,11 @@ function createWindow({quiet=false,url=null}={}) {
   win.webContents.on("did-finish-load", () => startupIpc.deliver());
   desktopMark("window.created");
   win.once("ready-to-show", () => { desktopMark("window.ready-to-show"); noteVersionStarted({ userData: () => app.getPath("userData"), appVersion: () => app.getVersion() }); });
-  // The bar reaches 100% when the real window exists; the window appears, and
-  // the splash goes, once the page can paint. Elapsed time alone cannot
-  // prove that a slow load has content to show.
+  // The fourth segment belongs to the first paint. The upgrade view keeps its own timing.
   if (startupSplash) {
-    startupSplash.stage("ready");
+    if (startupSplash.stoppedFrame) win.once("show", startupSplash.stoppedFrame.destroy);
+    if (startupSplash.upgrading) startupSplash.stage("ready");
+    else win.once("ready-to-show", () => { if (mainWindow === win) startupSplash?.stage("ready"); });
     if (quiet) win.once("ready-to-show", closeStartupSplash);
   }
   if (!quiet) {
@@ -5222,16 +5314,27 @@ ipcMain.handle("skill-recorder:start", (event) => {
   if(backupMode.isPreparing()||backupScheduleHost?.isPreparing())throw new Error("BACKUP_RESTART_PENDING");
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) throw new Error("The recorder window is unavailable");
+  if(desktopShutdownStarted)throw Error("BACKUP_RESTART_PENDING");
+  recordingOwner=event.sender;
   return startRecorder(win);
 });
-ipcMain.handle("skill-recorder:stop", () => reportNativeHelperStop("recorder", stopRecorder()));
+ipcMain.handle("skill-recorder:stop", (event,reason) => {
+  // Stop and review ends the helper, but the only copy is still in the window.
+  if(reason!=="review"&&recordingOwner===event.sender)recordingOwner=undefined;
+  return reportNativeHelperStop("recorder", stopRecorder());
+});
 // B1: the recording lands under the installation this process owns (the
 // selected one after a separate restore), never the env/default original.
-ipcMain.handle("skill-recorder:save", createSkillRecordingSaveHandler({
+const saveReviewedSkill=createSkillRecordingSaveHandler({
   ...ownedMainRenderer,
   activeRoot: activeNativeDataRoot,
   saveRecording: saveSkillRecording,
-}));
+});
+ipcMain.handle("skill-recorder:save", async(event,payload)=>{
+  const result=await saveReviewedSkill(event,payload);
+  if(recordingOwner===event.sender)recordingOwner=undefined;
+  return result;
+});
 
 // ── companion sidecar ──────────────────────────────────────────────────
 // The renderer gets these and nothing else: it can turn the companion on and
@@ -5701,6 +5804,7 @@ async function announceLastBackupResult(){
   if(!backupScheduleHost||desktopShutdownStarted||desktopRecoveryMode||!serverReady)return;
   let folderName;try{folderName=await backupScheduleHost.destinationLabel();}catch{/* the sentence says "your backup folder" */}
   announceBackupResult({status:backupScheduleHost.internalStatus(),folderName,userData:app.getPath("userData"),
+    showFirst:({firstTime,count,recovered},sent)=>sendWhenLoaded("backup-schedule:first",{kind:"done",time:firstTime,count,recovered},sent),
     showNotice:({title,body})=>{
       if(!Notification.isSupported())return;
       const notice=new Notification({title,body});
@@ -5862,6 +5966,7 @@ async function initializeBackupScheduleHost(){
   // Every path into review commits here. Told on the next turn, after any note
   // the same step writes; Backup mode and closed runs are told after they reopen.
   const coordinator=new BackupCoordinator({stateDirectory,restoreWindow:()=>restoreWindowOpenOnDisk(installation),onCommitted:state=>{sentinelHost?.backupCommitted(state);if(backupStopCommitted(state)&&!desktopRecoveryMode)setImmediate(()=>{void announceLastBackupFailure().catch(()=>{});});}});
+  forgetAttemptOfOlderVersion(coordinator,{userData:app.getPath("userData"),appVersion:app.getVersion()});
   closedTrace("coordinator ready");
   const provider=createNativeClosedBackupProvider({home:app.getPath("home")});
   closedBackupController=createClosedBackupController({
@@ -5887,9 +5992,10 @@ async function initializeBackupScheduleHost(){
     coordinator,installation:()=>installation,shutdownStarted:()=>desktopShutdownStarted,
     publishCommitted:()=>sentinelHost?.backupCommitted(coordinator.committedState()),
     assertUpgradeAllowed:()=>{
-      if(!app.isPackaged||hasCustomUpdaterProfile(process.env)||desktopSelectionActive||!desktopUpdater?.supportsInstallContinuation)throw Error("BACKUP_PREUPGRADE_UNAVAILABLE");
+      if(!app.isPackaged||!desktopDataOwner||hasCustomUpdaterProfile(process.env)||desktopSelectionActive||!desktopUpdater?.supportsInstallContinuation)throw Error("BACKUP_PREUPGRADE_UNAVAILABLE");
     },
     assertClosedAllowed:()=>closedBackupController.assertInstalled(),
+    applyClosedDefault:()=>closedBackupController.applyDefault(),
     assertClosedStartup:async()=>{
       if(!closedBackupInvocation||!closedBackupDescriptor||!desktopDataOwner||!desktopRecoveryMode||desktopShutdownStarted||serverProc||ownedServerChildren.size||credentialWrites.size||companionStarts.size||desktopUpdater)throw Error("BACKUP_CLOSED_OWNER_UNAVAILABLE");
       if(installation!==closedBackupDescriptor.installation||desktopRequestedDataDir!==closedBackupDescriptor.requestedRoot||fs.realpathSync.native(app.getPath("userData"))!==closedBackupDescriptor.userData)throw Error("BACKUP_CLOSED_PROFILE_CHANGED");
@@ -5924,7 +6030,8 @@ async function initializeBackupScheduleHost(){
     defaultDestination:()=>path.join(os.homedir(),"Murage Backups"),
     backupFolderRefusal:folder=>backupFolderRefusal(folder),
     // Start where a key was just created here; the user still picks it.
-    chooseKey:()=>choose(["openFile"],"Choose your recovery key file",backupRecoveryKeys.lastFolder()).then(file=>{if(file)backupRecoveryKeys.rememberKeyFile(file);return file;}),
+    chooseKey:()=>choose(["openFile"],"Choose your recovery key file",backupRecoveryKeys.lastFolder()),
+    rememberKeyFile:file=>backupRecoveryKeys.rememberKeyFile(file),
     // Writes the key without a dialog, outside the installation and outside
     // the folder the backups go to.
     createRecoveryKey:destination=>backupRecoveryKeys.createFor(destination),
@@ -5954,6 +6061,18 @@ async function initializeBackupScheduleHost(){
     // A key Murage made or was shown before: the first run then asks first.
     recoveryKeyKnown:()=>Boolean(backupRecoveryKeys.lastKeyFile()),
     firstRunChanged:()=>firstRunBackupChanged(),
+    setupView:()=>harnessJson("/api/setup?peek=1"),
+    hasWindow:()=>BrowserWindow.getAllWindows().some(win=>!win.isDestroyed()&&win.isVisible()),
+    idleSeconds:()=>{try{return powerMonitor.getSystemIdleTime();}catch{return null;}},
+    recentInput:()=>Date.now()-lastDesktopInput<120000,
+    firstNotice:async message=>{
+      if(message.kind==="warning"){
+        const activity=await readBackupActivity();
+        if(activity.bots.some(bot=>bot.busy)||activity.groups.some(group=>group.working))return false;
+      }
+      if(!mainWindow||mainWindow.isDestroyed()||desktopShutdownStarted)return false;
+      mainWindow.webContents.send("backup-schedule:first",message);
+    },
     reportOutcome:line=>slog(line),
     reportProgress:name=>backupProgress?.stage(name),
     reportWorkerProgress:progress=>backupProgress?.worker(progress),
@@ -6037,12 +6156,12 @@ const desktopStartup = app.whenReady().then(async () => {
     try { wasOpenedAtLogin = app.getLoginItemSettings().wasOpenedAtLogin === true; } catch { /* unsupported platform */ }
     if (!wasOpenedAtLogin) {
       const splashUserData = () => app.getPath("userData"), splashVersion = () => app.getVersion();
-      const picture = readStartupPicture({ userData: splashUserData });
-      const mode = splashMode({ userData: splashUserData, appVersion: splashVersion, picture });
+      const picture = null; // No saved faces or tips on the startup page.
+      const mode = splashMode({ userData: splashUserData, appVersion: splashVersion });
       let reducedMotion = false;
       try { reducedMotion = systemPreferences.getAnimationSettings?.().prefersReducedMotion === true; } catch { /* not supported here */ }
-      // created hidden: it is drawn after the grace, and only if the window is not ready by then (splash.shown, splash.fade come from its own clock)
-      startupSplash = createStartupSplash({ BrowserWindow, dark: nativeTheme.shouldUseDarkColors, icon: APP_ICON, language: app.getLocale?.(), onUserClose: requestOwnerQuit, mode, picture, workArea: (w) => screen.getDisplayMatching(w.getBounds()).workArea, version: splashVersion, reducedMotion, sinceLaunchMs: () => process.uptime() * 1000, onWhatsNew: () => startupIpc.requestWhatsNew(), onMark: desktopMark });
+      // created hidden: it is drawn after the grace, and only if the window is not ready by then (splash.shown, splash.line come from its own clock)
+      startupSplash = createStartupSplash({ BrowserWindow, dark: () => (readPersistedSkin() ?? (nativeTheme.shouldUseDarkColors ? "dark" : "light")) === "dark", icon: APP_ICON, language: app.getLocale?.(), onUserClose: requestOwnerQuit, mode, picture, workArea: (w) => screen.getDisplayMatching(w.getBounds()).workArea, version: splashVersion, reducedMotion, sinceLaunchMs: () => process.uptime() * 1000, onWhatsNew: () => startupIpc.requestWhatsNew(), onMark: desktopMark });
       desktopMark("splash.created");
     }
   }
@@ -6081,17 +6200,30 @@ const desktopStartup = app.whenReady().then(async () => {
   desktopMark("backup-host.ready");
   initializeNotifySurfaces();
   initializeAttentionActions();
-  const backupDispatch=backupStartupDispatch({host:backupScheduleHost,backupMode:process.argv.includes(BACKUP_MODE_ARGUMENT),publish:()=>backupScheduleHost?.publishCommitted()});
+  const backupDispatch=backupStartupDispatch({host:backupScheduleHost,runningVersion:app.getVersion(),backupMode:process.argv.includes(BACKUP_MODE_ARGUMENT),publish:()=>backupScheduleHost?.publishCommitted()});
   if(backupDispatch.blocked){showDesktopRecovery("BACKUP_REQUESTED");return;}
   // A settled wait whose installer offer or landed hops were unreadable pauses for review (BW-B9).
   if(backupDispatch.offerInvalid||backupDispatch.hopsInvalid){ensureDesktopUpdater(false);pauseForReview("BACKUP_UPGRADE_REVIEW_REQUIRED");return;}
+  const openProgress=failedStep=>openBackupProgressWindow({BrowserWindow,baseDir:__dirname,failedStep,
+    language:desktopStepUpLanguage({system:systemLanguage(),readDesktopConfig:()=>fs.readFileSync(path.join(ownedDesktopDataDir(),"config.json"),"utf8")}),
+    skin:readPersistedSkin()??(nativeTheme.shouldUseDarkColors?"dark":"light"),kind:backupProgressKind(backupScheduleHost.internalStatus())});
+  if(stoppedStep && backupDispatch.route==="workspace" && startupSplash?.win){
+    try{
+      if(!startupSplash.win.isDestroyed() && backupScheduleHost?.internalStatus().phase==="needs-review"){
+        const frame=startupSplash.stoppedFrame=openProgress(stoppedStep);
+        startupSplash.win.once("show",frame.destroy);
+        startupSplash.win.once("resize",frame.destroy);
+        startupSplash.win.once("closed",frame.destroy);
+      }
+    }catch{ /* A stopped frame must never hold up the workspace. */ }
+  }
   if(backupDispatch.route==="offline"){
     // No normal writers or credential migrations start before this private claim.
     desktopRecoveryMode=true;
     // A slow first check of the backup tool (macOS still assessing the app)
     // must not turn this backup into one that needs review: wait for it.
     // The window would otherwise stay blank while the first backup is taken.
-    try{backupProgress=openBackupProgressWindow({BrowserWindow,baseDir:__dirname,skin:readPersistedSkin()??(nativeTheme.shouldUseDarkColors?"dark":"light"),kind:backupProgressKind(backupScheduleHost.internalStatus())});}catch(error){slog(`backup progress window not shown: ${error?.message??error}`);}
+    try{backupProgress=openProgress();}catch(error){slog(`backup progress window not shown: ${error?.message??error}`);}
     // 1.0.7 RC6: every outcome ends with Murage open again. Success, failure,
     // a thrown error or the ceiling destroy the progress window and relaunch
     // normally (the failure notice follows once it is open); only a run that
@@ -6111,6 +6243,11 @@ const desktopStartup = app.whenReady().then(async () => {
     }).then(result => operation.observe(Promise.resolve(result)), error => operation.fail(error));
     return;
   }
+  if(backupDispatch.route==="upgrade-failed"){
+    ensureDesktopUpdater(false);
+    showDesktopRecovery("backup-failed",{updatePause:true,backupFailed:true});
+    return;
+  }
   // W-D7: say so when the last backup stopped, once the harness is up.
   if(backupScheduleHost)void desktopStartup.then(announceLastBackupFailure).catch(()=>{});
   // 1.0.7: and say so when the Back up now that closed Murage worked.
@@ -6123,17 +6260,17 @@ const desktopStartup = app.whenReady().then(async () => {
     if(upgrade.phase==="install-requested"&&upgrade.candidate.version===app.getVersion()){
       await backupToolCheck;
       await backupScheduleHost.completeUpgrade(app.getVersion());
+    }else if(upgrade.phase==="install-requested"&&process.platform!=="darwin"){
+      // A fresh process is running the old version. Retire this request without replaying the installer.
+      backupScheduleHost.abandonRequestedInstall(app.getVersion(),upgrade);
     }else{
       desktopRecoveryMode=true;
       startupDecisionPending=true;
       startupSplash?.set({title:"Murage",line:updateRecoveryWords(app.getLocale?.())["installer-wait"],controls:{quit:updateRecoveryWords(app.getLocale?.()).quit},keepOpen:true});
-      if(upgrade.phase==="install-requested"&&process.platform!=="darwin"){
-        // SWEEP-1210 SE22: one sentence on the page, with the code and the real next step; no box over it that said otherwise.
-        showDesktopRecovery("BACKUP_REQUESTED",{updateNotApplied:true});
-      }else if(upgrade.phase==="install-requested")void desktopStartup.then(startUpdateGate).catch(()=>pauseForReview("BACKUP_UPGRADE_REVIEW_REQUIRED"));
+      if(upgrade.phase==="install-requested")void desktopStartup.then(startUpdateGate).catch(()=>pauseForReview("BACKUP_UPGRADE_REVIEW_REQUIRED"));
       else{
         const operation = deferredStartup.begin();
-        void desktopStartup.then(()=>resumeBackedUpInstall({backup:backupScheduleHost,updater,currentVersion:app.getVersion(),operation,cleanup:()=>{noteShutdownCause("automatic");serverStopReason.note("update");return cleanupDesktopForExit("internal").catch(error=>{returnAuthority.releasePendingInstall();cleanupFailed(error);throw cleanupRefusal(desktopCleanupStage,error);});}})).then(result => { operation.observe(Promise.resolve(result)); }, error => { if(error?.code==="BACKUP_UPGRADE_CLEANUP_FAILED")operation.terminal();else operation.fail(error); });
+        void desktopStartup.then(()=>resumeBackedUpInstall({backup:backupScheduleHost,updater,currentVersion:app.getVersion(),operation,cleanup:()=>resumedUpdate.cleanup()})).then(result => { operation.observe(Promise.resolve(result)); }, error => { if(error?.code==="BACKUP_UPGRADE_CLEANUP_FAILED")operation.terminal();else operation.fail(error); });
       }
       return;
     }
@@ -6395,7 +6532,7 @@ void androidDevice.reclaimOrphan().catch(() => {});
 });
 // With a main window, its first-paint reveal closes the splash; this is only for paths that never make one.
 function closeSplashWhenNoMainWindow() {
-  if (startupDecisionPending) return;
+  if (startupDecisionPending || startupSplash?.failed) return;
   if (recoveryWindow && !recoveryWindow.isDestroyed()) { closeStartupSplash(); return; }
   if (mainWindow && !mainWindow.isDestroyed()) return; // its reveal owns the splash
   if (desktopStartupFulfilled && deferredStartup.size === 0) closeStartupSplash();

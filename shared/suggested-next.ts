@@ -13,9 +13,9 @@ export const SUGGEST_MAX = 4;
 /** A chip is one short line; a longer step is omitted in full. */
 export const SUGGEST_CHARS = 80;
 
-/** The per-bot "Suggest next steps" setting: off unless the owner turned it on, in projects and plain chats alike (P08). */
+/** The per-bot "Suggest next steps" setting: on unless the owner turned it off, across chats and projects. */
 export function suggestsNextSteps(setting: boolean | undefined, _inProject: boolean): boolean {
-  return setting ?? false;
+  return setting ?? true;
 }
 
 const OFFER = /^(?:do you want me to|would you like me to|want me to|shall i|should i|i can also|i can)\s+(.+?)[?.!]*$/i;

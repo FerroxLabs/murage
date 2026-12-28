@@ -205,6 +205,8 @@ export function openSetAsidePlace(path: string): DatabaseSync {
     return place;
   } catch (error) { place.close(); throw error; }
 }
+/** Whether a cleanSetAside of the server's own folder has anything to match: a place, or the rows of one that is gone. */
+export function setAsideHeld(): boolean { const mirror = mirrorDb(placeDir); return setAsidePlaceExists() || Boolean(mirror && mirrorNames(mirror).length); }
 export function setAsidePlaceExists(dir = placeDir): boolean { const path = setAsidePlacePath(dir); return path !== null && existsSync(path); }
 /** Whether `dir`'s messages.db keeps set-aside rows (SET_ASIDE_KEY): a 1.0.25 restore leaves no place file but these rows make it again at the open.
  *  A file that cannot be read counts as keeping them (fail closed). */

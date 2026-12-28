@@ -28,7 +28,7 @@ afterAll(() => restore());
 afterEach(() => { cleanup(); localStorage.clear(); vi.useRealTimers(); vi.restoreAllMocks(); });
 const card = (slug: string): AppCard => ({ slug, label: "Market Twin US", blurb: "Trade on prediction markets", logo: null, domain: null });
 const cards = [card("market_twin"), card("market_twin_us")];
-const renderedSlugs = () => [...document.querySelectorAll("[data-connector-action]")].map(node => node.getAttribute("data-connector-action")).sort();
+const renderedSlugs = () => [...document.querySelectorAll("[data-connector-slug]")].map(node => node.getAttribute("data-connector-slug")).sort();
 function respond(items: AppCard[]) {
   stub.api.mockImplementation(async (path: string) => {
     if (path === "/api/connectors/catalog/cached") return { held: false };
@@ -43,6 +43,19 @@ const click = async (text: RegExp) => {
   expect(button, String(text)).toBeTruthy();
   act(() => button!.click()); await settle();
 };
+
+it.each(["gmail", "googlecalendar", "slack", "buffer"])("shows on-use sign-in checks for %s", async slug => {
+  const app = { ...card(slug), label: slug };
+  respond([app]);
+  stub.inventory.mockResolvedValue({
+    services: { [slug]: { connected: true, accounts: [{ id: "work", status: "ACTIVE" }] } },
+    apps: { [slug]: app }, authoritative: true,
+  });
+  mount(h<{ embedded?: boolean }>(PluginsPanel, { embedded: true }));
+  await settle();
+  expect(renderedSlugs()).toEqual([slug]);
+  expect(document.body.textContent).toContain("Murage checks this app when it is used.");
+});
 
 describe("rendered marketplace duplicate cards", () => {
   it.each([{ connected: ["market_twin"] }, { connected: ["market_twin", "market_twin_us"] }])("inventory arriving after featured cards restores $connected, including search and All apps", async ({ connected }) => {
@@ -86,4 +99,43 @@ describe("rendered marketplace duplicate cards", () => {
     await click(/Browse all/);
     expect(renderedSlugs()).toEqual(["market_twin_us"]);
   });
+});
+
+it("only affected accounts offer reconnect and require label confirmation", async () => {
+  const app = { ...card("gmail"), label: "Gmail" };
+  respond([app]);
+  stub.inventory.mockResolvedValue({
+    services: { gmail: { connected: true, accounts: [
+      { id: "one", alias: "Home", status: "ACTIVE" },
+      { id: "two", alias: "Work", status: "EXPIRED" },
+      { id: "three", alias: "Team", status: "ACTIVE", needsReconnect: true },
+    ] } }, apps: { gmail: app }, authoritative: true,
+  });
+  mount(h<{ embedded?: boolean }>(PluginsPanel, { embedded: true }));
+  await settle();
+  const reconnect = [...document.querySelectorAll<HTMLButtonElement>("button[data-connector-reconnect]")];
+  expect(reconnect.map(button => button.getAttribute("aria-label"))).toEqual(["Reconnect Work for Gmail", "Reconnect Team for Gmail"]);
+  stub.api.mockClear();
+  act(() => reconnect[0]!.click());
+  await settle();
+  expect(stub.api).not.toHaveBeenCalled();
+  expect(document.querySelector<HTMLInputElement>("form input")?.value).toBe("Work");
+  act(() => document.querySelector<HTMLButtonElement>("form button[type=submit]")!.click());
+  await settle();
+  expect(stub.api).toHaveBeenCalledWith("/api/connectors/gmail/authorize", { method: "POST", body: JSON.stringify({ alias: "Work", reconnect: "two" }) });
+});
+
+it("uses the supplied logo before trying the app's icon and finally its initial", async () => {
+  const app = { ...card("calendar"), label: "Calendar", logo: "https://example.test/calendar.svg", domain: "example.test" };
+  respond([app]);
+  stub.inventory.mockResolvedValue({ services: {}, authoritative: true });
+  const { container } = mount(h<{ embedded?: boolean }>(PluginsPanel, { embedded: true }));
+  await settle();
+  const logo = container.querySelector("img")!;
+  expect(logo.src).toBe(app.logo);
+  act(() => logo.dispatchEvent(new Event("error")));
+  expect(logo.src).toContain("domain=example.test");
+  act(() => logo.dispatchEvent(new Event("error")));
+  expect(container.querySelector("img")).toBeNull();
+  expect(container.querySelector(".lk-row-lead")?.textContent).toBe("C");
 });

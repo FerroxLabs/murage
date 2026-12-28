@@ -38,7 +38,9 @@ test.beforeAll(async () => {
   fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
     import {writeFileSync} from 'node:fs';import {join} from 'node:path';
     const at=Date.now();
-    writeFileSync(join(process.env.MURAGE_DATA_DIR,'bots.json'),JSON.stringify([{id:'${botId}',threadId:'routine-sheet-task',name:'Sheet bot',title:'Briefings',description:'Fixture only',color:'green',notifications:false,unread:false,createdAt:at,modelSelection:{instanceId:'verification',model:'sonnet'},resumeCursors:{},tasks:[{threadId:'routine-sheet-task',title:'Routine task',createdAt:at,resumeCursors:{}}],composio:false,browser:false,computer:'off'}]));
+    const primary = {id:'${botId}',threadId:'routine-sheet-task',name:'Sheet bot',title:'Briefings',description:'Fixture only',color:'green',notifications:false,unread:false,createdAt:at,modelSelection:{instanceId:'verification',model:'sonnet'},resumeCursors:{},tasks:[{threadId:'routine-sheet-task',title:'Routine task',createdAt:at,resumeCursors:{}}],composio:false,browser:false,computer:'off'};
+    const other = {...primary,id:'notes',name:'Notes',threadId:'notes-task',tasks:[{...primary.tasks[0],threadId:'notes-task'}]};
+    writeFileSync(join(process.env.MURAGE_DATA_DIR,'bots.json'),JSON.stringify([primary,other]));
   ` });
   try {
     const proof = await (await fetch(fixture.info.url + "/api/desktop-secret")).json() as { secret: string };
@@ -69,23 +71,23 @@ test("All routines lists the routine, and its sheet runs, pauses and asks before
   test.setTimeout(90_000);
   await openRoutines(page);
 
-  await page.getByRole("button", { name: "All routines", exact: true }).click();
-  const list = page.getByRole("dialog", { name: "All routines", exact: true });
+  await page.getByRole("tab", { name: /List/ }).click();
+  const list = page.locator("[data-routine-list]");
   await expect(list).toBeVisible();
-  const row = list.locator("[data-routine-row]").filter({ hasText: "Weekly numbers" });
+  const row = list.getByRole("listitem").filter({ hasText: "Weekly numbers" });
   await expect(row).toBeVisible();
   await expect(row).toContainText("Sheet bot");
   await page.screenshot({ path: testInfo.outputPath("all-routines.png") });
   await row.click();
-  await expect(list).toHaveCount(0);
+  await expect(list).toBeVisible();
 
-  const sheet = page.getByRole("dialog", { name: "Weekly numbers", exact: true });
+  const sheet = page.getByRole("complementary", { name: "Weekly numbers", exact: true });
   await expect(sheet).toBeVisible();
   await expect(sheet).toContainText("Sheet bot");
   await expect(sheet).toContainText("Every weekday at");
   // L5B-SHEET-DETAILS: the instructions and the run limit are on the sheet.
   await expect(sheet.locator("[data-routine-instructions]")).toHaveText("Summarise the numbers.");
-  await expect(sheet).toContainText("Run limit");
+  await expect(sheet).toContainText("Time limit");
   await expect(sheet.getByRole("button", { name: "Run now", exact: true })).toBeEnabled();
   await page.screenshot({ path: testInfo.outputPath("routine-sheet.png") });
 
@@ -93,13 +95,13 @@ test("All routines lists the routine, and its sheet runs, pauses and asks before
   await sheet.getByRole("button", { name: "Pause", exact: true }).click();
   await expect(sheet.getByRole("status")).toContainText("Weekly numbers is paused");
   await expect.poll(async () => (await routineNamed("Weekly numbers")).enabled, { timeout: 10_000 }).toBe(false);
-  await sheet.getByRole("button", { name: "Resume", exact: true }).click();
+  await sheet.getByRole("button", { name: "Turn on", exact: true }).click();
   await expect(sheet.getByRole("status")).toContainText("Weekly numbers is back on");
   await expect.poll(async () => (await routineNamed("Weekly numbers")).enabled, { timeout: 10_000 }).toBe(true);
 
   // Delete asks first; Keep it keeps it.
   await sheet.getByRole("button", { name: "Delete", exact: true }).click();
-  const ask = sheet.getByRole("alertdialog", { name: "Delete" });
+  const ask = page.getByRole("alertdialog", { name: "Delete" });
   await expect(ask).toContainText("Delete Weekly numbers?");
   await expect(ask.getByRole("button", { name: "Keep it", exact: true })).toBeFocused();
   await page.screenshot({ path: testInfo.outputPath("routine-sheet-delete-ask.png") });
@@ -125,7 +127,7 @@ test("New routine takes one sentence and opens the editor with the words in it",
   await expect(sheet).toContainText("Sheet bot");
   const words = sheet.getByRole("textbox");
   await expect(words).toBeFocused();
-  const pickTime = sheet.getByRole("button", { name: "Pick a time", exact: true });
+  const pickTime = sheet.getByRole("button", { name: "Pick a time yourself", exact: true });
   await expect(pickTime).toBeDisabled();
   await expect(sheet.getByRole("button", { name: "Ask Sheet bot to set it up", exact: true })).toBeDisabled();
   await words.fill("Send me the overnight sales numbers");
@@ -139,4 +141,52 @@ test("New routine takes one sentence and opens the editor with the words in it",
   await expect(editor.getByPlaceholder("Add title")).toHaveValue("Send me the overnight sales numbers");
   await expect(editor.getByRole("textbox", { name: "Instructions" })).toBeInViewport();
   await page.screenshot({ path: testInfo.outputPath("new-routine-editor.png") });
+});
+
+test("Ask sends the routine request with the chosen level without another Send", async ({ page }) => {
+  await openRoutines(page);
+  await page.locator("header").getByRole("button", { name: "New routine" }).click();
+  const sheet = page.getByRole("dialog", { name: "New routine" });
+  const task = "Every Monday at 9 prepare a stock report";
+  await sheet.getByRole("textbox").fill(task);
+  await sheet.getByRole("combobox", { name: "Level" }).selectOption("ask");
+  const sent: { text: string; threadId: string }[] = [];
+  page.on("request", request => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === `/api/bots/${botId}/messages`) sent.push(request.postDataJSON());
+  });
+  await sheet.getByRole("button", { name: "Ask Sheet bot to set it up" }).click();
+  await expect(sheet).toBeHidden();
+  await expect.poll(() => sent.at(0)?.text).toContain(task);
+  expect(sent[0]!.threadId).toBe("routine-sheet-task");
+  expect(sent[0]!.text).toContain("Sheet bot");
+  expect(sent[0]!.text).toContain("Ask");
+});
+
+test("Ask waits for a new recipient when the selected bot is archived", async ({ page }) => {
+  await openRoutines(page);
+  await page.locator("header").getByRole("button", { name: "New routine" }).click();
+  const sheet = page.getByRole("dialog", { name: "New routine" });
+  const who = sheet.getByRole("combobox", { name: "Who does it" });
+  const level = sheet.getByRole("combobox", { name: "Level" });
+  const words = sheet.getByRole("textbox");
+  const task = "Every Monday prepare my private notes";
+  await who.selectOption("notes");
+  await level.selectOption("full");
+  await words.fill(task);
+  await api("/api/bots/notes", "PATCH", { hidden: true });
+  await expect(who.locator('option[value="notes"]')).not.toBeAttached();
+  const sent: string[] = [];
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === "POST" && path.endsWith("/messages") && request.postDataJSON().text.includes(task)) sent.push(path);
+  });
+  await words.press("Enter");
+  await expect.poll(async () => sent.length > 0 || await who.evaluateAll(nodes => nodes.some(el => (el as HTMLSelectElement).value === ""))).toBe(true);
+  expect(sent).toEqual([]);
+  await expect(words).toHaveValue(task);
+  await expect(sheet.getByRole("button", { name: /^Ask / })).not.toBeVisible();
+  await who.selectOption(botId);
+  await expect(level).toHaveValue("inherit");
+  await words.press("Enter");
+  await expect.poll(() => sent).toEqual([`/api/bots/${botId}/messages`]);
 });

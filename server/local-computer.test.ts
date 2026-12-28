@@ -57,7 +57,7 @@ function linuxDescriptor(userData: string, { session = "x11" }: { session?: "x11
     generation: "0123456789ab",
     driver: {
       path: binary,
-      version: "0.73.7",
+      version: "0.84.1",
       source: "environment",
       manifestSchema: "1",
       fileIdentity,
@@ -113,7 +113,7 @@ afterEach(() => {
 
 describe("local computer descriptor", () => {
   it("exports the driver and contract pins the Linux decoder enforces (CONTRACT-REQ C1)", () => {
-    expect([CUA_DRIVER_VERSION, CUA_CONTRACT_VERSION]).toEqual(["0.73.7", "0.9.0"]);
+    expect([CUA_DRIVER_VERSION, CUA_CONTRACT_VERSION]).toEqual(["0.84.1", "0.9.0"]);
     const descriptor = linuxDescriptor(privateUserData("linux-pins"));
     expect(decodeLinuxDescriptor(descriptor)).not.toBeNull();
     expect(decodeLinuxDescriptor({ ...descriptor, driver: { ...descriptor.driver, version: "0.54.0" } })).toBeNull();
@@ -547,8 +547,8 @@ describe("win32 descriptor", () => {
     schemaVersion: 1,
     status: "ready",
     generation: "0123456789ab",
-    driver: { path: driverPath, version: "0.73.7", source: "bundled", sha256: "a".repeat(64), fileIdentity: { dev: "1", ino: "2", size: "3", mtimeNs: "4", ctimeNs: "5" } },
-    daemon: { pipe, pid: 4242, contractVersion: "0.9.0", toolsListSchemaVersion: "1", capabilityVersion: "1", mcpProtocolVersion: "2025-06-18" },
+    driver: { path: driverPath, version: "0.87.0", source: "bundled", sha256: "a".repeat(64), fileIdentity: { dev: "1", ino: "2", size: "3", mtimeNs: "4", ctimeNs: "5" } },
+    daemon: { pipe, pid: 4242, contractVersion: "0.12.0", toolsListSchemaVersion: "1", capabilityVersion: "1", mcpProtocolVersion: "2025-06-18" },
     mcp: { command: driverPath, args: ["mcp", "--embedded", "--socket", pipe], env: { ...WINDOWS_DRIVER_ENV } as Record<string, string> },
   });
   const decode = (value: Record<string, unknown>) => decodeWindowsDescriptor(value, { resourcesPath, pin });
@@ -557,6 +557,26 @@ describe("win32 descriptor", () => {
     const userData = privateUserData("win32-reader");
     writeFileSync(join(userData, "cua-connection.json"), JSON.stringify(valid()));
     expect(readCuaConnection({ platform: "win32", userData, resourcesPath, windowsPin: pin })).toMatchObject({ platform: "win32", command: driverPath, generation: "0123456789ab" });
+  });
+  it("accepts only matching bundled paths, contracts and hashes through the Windows reader", () => {
+    const userData = privateUserData("win32-versions");
+    const file = join(userData, "cua-connection.json");
+    const value = valid();
+    const mounts = () => {
+      writeFileSync(file, JSON.stringify(value));
+      return readCuaConnection({ platform: "win32", userData, resourcesPath })?.command;
+    };
+    value.driver.sha256 = "4b90fd6bd42090d3fe168d0f9831f43144c51302d6c60ddf6b0054be649f9d57";
+    expect(mounts()).toBe(driverPath);
+    value.driver.path = value.mcp.command = driverPath.replace("cua-win32", "cua-previous-win32");
+    expect(mounts()).toBeUndefined();
+    value.driver.sha256 = "343d6e7667e2851e3c914c43bbdc9589220c9369e686665595c49f868e185042";
+    value.driver.version = "0.73.7";
+    expect(mounts()).toBeUndefined();
+    value.daemon.contractVersion = "0.9.0";
+    expect(mounts()).toBe(value.driver.path);
+    value.driver.path = value.mcp.command = driverPath;
+    expect(mounts()).toBeUndefined();
   });
   it("valid decodes to the pinned driver with exactly the D4 env", () => {
     expect(decode(valid())).toMatchObject({ command: driverPath, args: ["mcp", "--embedded", "--socket", pipe], env: WINDOWS_DRIVER_ENV, platform: "win32", generation: "0123456789ab" });

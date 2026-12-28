@@ -3,6 +3,7 @@
 //
 // CHIEF-TRANSFER-1023 D3: the one sheet that moves the workspace Chief role. Every line comes from one server preview; the commit carries that
 // preview's fence, so a sheet that went stale is refused and re-read, never half-applied. Cancel writes nothing.
+import { leaveSettingsPage } from "@/lib/settings-leave";
 import { useEffect, useId, useRef, useState } from "react";
 import { api, useStore } from "@/state/store";
 import { useFocusTrap } from "@/lib/focus-trap";
@@ -156,7 +157,7 @@ function Sheet({ request, initialOutcome, onFinished }: { request: ChiefTransfer
                     <h3 className="font-medium">Permissions</h3>
                     <p>{fromName}: {preview.from.level}. {toName}: {preview.to.level}. Approval levels stay with each bot.</p>
                     {preview.appAccessResets?.map(reset => <p key={reset.id} className="text-warning">{reset.name}'s connected-app access is reset when its role changes{reset.apps.length ? ` (${reset.apps.map(app => CONNECTED_APP_NAME[app] ?? app).join(", ")})` : ""}. You will grant it again.</p>)}
-                    <button type="button" className="mt-1 underline" onClick={() => { const target = preview.to!.id; finish(); dispatch({ type: "select", id: target }); dispatch({ type: "toggleSettings", open: true }); }}>Change {toName}'s permissions</button>
+                    <button type="button" className="mt-1 underline" onClick={() => { const target = preview.to!.id; finish(); leaveSettingsPage(() => { dispatch({ type: "select", id: target }); dispatch({ type: "toggleSettings", open: true }); }); }}>Change {toName}'s permissions</button>
                     {!!warn && warn.length > 0 && <p className="text-warning">Messages from {apps(warn)} will reach {toName}, which works with {preview.to.level}.</p>}
                   </section>
                 )}
@@ -194,7 +195,7 @@ export function ChiefTransferSheet() {
   // D4 "one outcome": a hand-over that finished while the app was closed (boot recovery) or in another window is shown once, here
   useEffect(() => {
     let alive = true;
-    void api("/api/chief-transfer/outcome").then((answer: { outcome?: Outcome | null } | null) => { if (alive && answer?.outcome) setLate(answer.outcome); }).catch(() => undefined);
+    void api("/api/chief-transfer/outcome").then((answer: { outcome?: Outcome | null } | null) => { if (alive && answer?.outcome) setLate(answer.outcome); }).catch(() => { /* a background read: the hand-over is already done, and a read that never reached the server is asked again at the next open */ });
     return () => { alive = false; };
   }, []);
   if (request) return <Sheet key={`${request.from}:${request.to ?? ""}`} request={request} />;

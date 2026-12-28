@@ -18,6 +18,8 @@ export interface BillingFacts {
   driverKind?: string;
   /** the selection's account connection preset, when it names one that exists */
   preset?: string;
+  /** what the engine's own sign-in is billed as, when the engine has said it */
+  billing?: "metered" | "subscription";
 }
 
 const SIGN_IN_PRESETS = new Set(["chatgpt", "supergrok"]);
@@ -34,8 +36,17 @@ export function engineBilling(selection: ModelSelection, facts: BillingFacts): E
   if (fluxIdIsRoutable(selection.model, facts.driverKind)) return "flux";
   // Fuigo signed in is metered Murage/Flux use (default-engine.ts)
   if (facts.driverKind === "fuigoAgent") return "flux";
-  if (SUBSCRIPTION_CLIS.has(facts.driverKind)) return "own-subscription";
+  if (SUBSCRIPTION_CLIS.has(facts.driverKind)) return facts.billing === "metered" ? "own-key" : "own-subscription";
   return "unknown";
+}
+
+/** What pays, once the engine's own sign-in was read (`billing`: engineBilling's answer for this engine's own `model`). The engine's name does
+ * not prove a plan: Codex and Claude run on an API key too, and a model the owner added is paid where it runs. Anything unproven is unknown. */
+export function signInBilling(billing: EngineBilling, engine: { snapshot: ProviderSnapshot; models: ModelCatalog }, model: string): EngineBilling {
+  if (billing !== "own-subscription") return billing;
+  const row = engine.models.options.find(option => option.id === model);
+  if (engine.snapshot.state !== "available" || engine.snapshot.authenticated !== true || !row || row.custom === true) return "unknown";
+  return engine.snapshot.billing === "subscription" ? "own-subscription" : engine.snapshot.billing === "metered" ? "own-key" : "unknown";
 }
 
 /** The subscription a selection draws on, when it is a plan sign-in. */
@@ -53,17 +64,32 @@ export function limitBackupAllowed(from: ModelSelection, fromFacts: BillingFacts
   return !(a && b && a === b);
 }
 
+/** Does this model need the engine's own login? A custom row (a local or own model) does not. */
+export function needsEngineLogin(models: ModelCatalog, model: string): boolean {
+  return models.options.find(option => option.id === model)?.custom !== true;
+}
+
 /** The picker's rule for an engine's own row (src/lib/provider-model-picker.ts pickerModels), asked of the list and sign-in state the picker
  * is given: the engine is there, the model is on its list, and the engine is not signed out. A custom row (a local model) needs no sign-in. */
 export function engineRowUsable(engine: { snapshot: ProviderSnapshot; models: ModelCatalog }, model: string): boolean {
-  const row = engine.models.options.find(option => option.id === model);
-  return engine.snapshot.state === "available" && row !== undefined && (engine.snapshot.authenticated !== false || row.custom === true);
+  return engine.snapshot.state === "available" && engine.models.options.some(option => option.id === model)
+    && (engine.snapshot.authenticated !== false || !needsEngineLogin(engine.models, model));
 }
 
 /** A routine may continue on this backup: "also for routines", and own plan or own key. */
 export function routineBackupBilling(billing: EngineBilling): boolean {
   return billing === "own-subscription" || billing === "own-key";
 }
+
+/** At No limits a chat whose plan ran out goes on by itself only on another plan the owner already pays for. An own key, Flux credit or a billing
+ * nobody can name costs or may cost money per answer, so the owner picks it on the limit card, or saves it as the backup. */
+export function limitSwitchesByItself(billing: EngineBilling): boolean {
+  return billing === "own-subscription";
+}
+
+/** An open limit card's billing as last read, by message id and choice. The stored card is signed and keeps what it was made with; the shown
+ * copy says who pays now (account-history.ts). */
+export const limitBillingRead = new Map<string, EngineBilling[]>();
 
 export function billingLabel(billing: EngineBilling): string {
   return billing === "own-subscription" ? "your plan" : billing === "own-key" ? "your key" : billing === "flux" ? "Flux credit" : "billing unknown";

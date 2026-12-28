@@ -1,4 +1,11 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { installDOMHarness, mount, settle } from "../testing/dom-harness";
+import { setLocale } from "@/lib/i18n";
+import { localeChoices } from "@/locales";
+import { useFirstRunBackupRun } from "./first-run-backup-run";
+import { FirstRunBackupsRow } from "./FirstRunBackupsRow";
+import { describe, expect, it, vi } from "vitest";
 import { backupHeadline, backupSetupVerified, ensureFirstRunBackup, FIRST_RUN_BACKUP_COPY, type BackupScheduleBridge } from "./backups-section-ui";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -142,7 +149,8 @@ describe("first-run backups: the desktop owns the first run (Settings L5)", () =
     expect(w.calls).toEqual([]);
     const legacy = watched(base({ supported: false, firstRun: { eligible: false, completed: null, owed: false } }));
     expect(await ensureFirstRunBackup(legacy.bridge, steps, fast)).toBe("unavailable");
-    const row = readFileSync(fileURLToPath(new URL("./FirstRunBackupsRow.tsx", import.meta.url)), "utf8");
+    const file = "./FirstRunBackupsRow.tsx";
+    const row = readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8");
     expect(row).toMatch(/result === "unsupported" && <><FirstRunFailure message=\{t\("settings\.l5\.firstRun\.unsupported"\)\} \/>\{tryAgain\}/);
   });
 
@@ -165,16 +173,16 @@ describe("first-run backups: the desktop owns the first run (Settings L5)", () =
 });
 
 describe("Backups page headline", () => {
-  it("says on, and when the last backup was checked", () => {
-    const head = backupHeadline(base({ enabled: true, refs, lastVerified: { verifiedAt: 0, bytes: 1 } as never, schedule: { time: "03:00", enabled: true } as never }), 12 * 60_000);
-    expect(head.title).toBe("Backups on");
-    expect(head.lines[0]).toBe("Last backup 12 minutes ago, checked and complete.");
+  it("says when the last backup was made, and that it was checked then", () => {
+    const head = backupHeadline(base({ enabled: true, refs, binding: "current", file: "there", lastAttempt: "succeeded", dueBy: 24 * 3_600_000, lastSkipped: { count: 0, items: [], bots: {} }, lastVerified: { ...receipt, verifiedAt: 0, bytes: 1 }, schedule: { ...onSchedule, time: "03:00" } as never }), 12 * 60_000);
+    expect(head.title).toMatch(/^Backed up today at /);
+    expect(head.lines[0]).toBe("Checked when it was made · 1 bytes");
     expect(head.verified).toBe(true);
   });
   it("does not claim a checked backup that does not exist", () => {
     const head = backupHeadline(base({ enabled: true, refs }));
     expect(head.verified).toBe(false);
-    expect(head.lines.join(" ")).not.toMatch(/checked and complete/);
+    expect(head.lines.join(" ")).not.toMatch(/Checked when it was made|Backed up/);
   });
   it("keeps the recovery key warning and Save a copy on the first screen, and no <details> remains", () => {
     const read = (name: string) => readFileSync(fileURLToPath(new URL(name, import.meta.url)), "utf8");
@@ -193,4 +201,102 @@ describe("Backups page headline", () => {
   it("copy has no em dashes and never says safe or unsafe", () => {
     for (const text of Object.values(FIRST_RUN_BACKUP_COPY)) expect(text).not.toMatch(/—|\bsafe|\bunsafe/i);
   });
+});
+
+function BackupStep() {
+  return createElement(FirstRunBackupsRow, { backup: useFirstRunBackupRun() });
+}
+
+it.each(["fresh", "reopened"])("shows the scheduled first backup time on a %s setup", async (path) => {
+  const restore = installDOMHarness();
+  const h = host(1);
+  const reopened = path === "reopened";
+  const foreign = Intl.DateTimeFormat().resolvedOptions().timeZone === "Asia/Tokyo" ? "UTC" : "Asia/Tokyo";
+  if (reopened) await h.bridge.configure(1, { ...onSchedule, time: "15:45", timezone: foreign } as never);
+  const prior = window.muragebox;
+  window.muragebox = { backupSchedule: h.bridge } as unknown as typeof window.muragebox;
+  try {
+    mount(createElement(BackupStep));
+    await settle();
+    expect(h.calls).not.toContain("runNow");
+    expect(document.body.textContent).toContain(reopened ? `Murage makes the first backup at 15:45 (${foreign}).` : "Murage makes the first backup at 02:00.");
+    expect(document.body.textContent).not.toContain("ran and was checked");
+  } finally { restore(); window.muragebox = prior; }
+});
+
+it("describes setup without claiming an immediate backup in every language", async () => {
+  const restore = installDOMHarness();
+  const prior = window.muragebox;
+  const h = host(1);
+  await h.bridge.configure(1, { ...onSchedule, time: "07:35" } as never);
+  window.muragebox = { backupSchedule: h.bridge } as unknown as typeof window.muragebox;
+  const row = (result: "working" | "scheduled") => createElement(FirstRunBackupsRow, { backup: { result, keyName: "", why: "", run: vi.fn(), keepOff: null } });
+  try {
+    const app = mount(row("working"));
+    expect(document.body.textContent).toBe("Setting up your backups");
+    const working = new Set<string | null>(), planned = new Set<string | null>();
+    for (const { code } of localeChoices) {
+      await act(async () => { await setLocale(code); app.rerender(row("working")); });
+      working.add(document.body.textContent);
+      await act(async () => app.rerender(row("scheduled")));
+      expect(document.body.textContent, code).toContain("07:35");
+      planned.add(document.body.textContent);
+    }
+    expect(working.size).toBe(localeChoices.length);
+    expect(planned.size).toBe(localeChoices.length);
+  } finally { restore(); window.muragebox = prior; await setLocale("en"); }
+});
+
+const dispatch = vi.hoisted(() => vi.fn());
+vi.mock("@/state/store", () => ({ useStore: () => ({ dispatch }) }));
+
+it.each(["reopened", "after setup", "while loading", "older receipt"])("opens Backups instead of promising a paused backup: %s", async path => {
+  const restore = installDOMHarness();
+  const prior = window.muragebox;
+  const h = host(1);
+  if (path !== "after setup") await h.bridge.configure(1, { ...onSchedule, time: "02:00" } as never);
+  const read = h.bridge.status;
+  let reads = 0;
+  h.bridge.status = async () => {
+    const status = await read();
+    if (!status.enabled || (++reads === 1 && path === "while loading")) return status;
+    return { ...status, refs, phase: "needs-review", reviewReason: "interrupted", lastVerified: path === "older receipt" ? receipt : undefined };
+  };
+  window.muragebox = { backupSchedule: h.bridge } as unknown as typeof window.muragebox;
+  try {
+    dispatch.mockClear();
+    mount(createElement(BackupStep));
+    await settle();
+    expect(document.body.textContent).not.toMatch(/02:00|ran and was checked|run every day/);
+    expect(document.body.textContent).toContain("paused");
+    expect(document.body.textContent).toContain("Clear and try again");
+    const open = [...document.querySelectorAll("button")].find(button => button.textContent === "Open Backups");
+    expect(open).toBeDefined();
+    act(() => open!.click());
+    expect(dispatch).toHaveBeenCalledWith({ type: "toggleAppSettings", open: true, section: "backups" });
+    expect(h.calls).not.toContain("runNow");
+  } finally { restore(); window.muragebox = prior; }
+});
+
+it("an enabled schedule wins over an older off answer on the setup card",async()=>{
+  const status=base({enabled:true,refs,schedule:onSchedule,firstRun:{eligible:false,completed:"off"}});
+  expect(await ensureFirstRunBackup({status:async()=>status} as BackupScheduleBridge,{applyStatus:()=>{},createdKey:()=>{}})).toBe("scheduled");
+});
+
+it("shows the first idle backup time separately from the daily time", async () => {
+  const restore = installDOMHarness();
+  const prior = window.muragebox;
+  const h = host(1);
+  await h.bridge.configure(1, { ...onSchedule, time: "07:35" } as never);
+  const read = h.bridge.status;
+  h.bridge.status = async () => ({ ...await read(), firstIdle: true });
+  window.muragebox = { backupSchedule: h.bridge } as unknown as typeof window.muragebox;
+  try {
+    mount(createElement(BackupStep));
+    await settle();
+    expect(document.body.textContent).toContain("When you take a break");
+    expect(document.body.textContent).toContain("07:35");
+    expect(document.body.textContent).not.toContain("first backup at 07:35");
+    expect(h.calls).not.toContain("runNow");
+  } finally { restore(); window.muragebox = prior; }
 });

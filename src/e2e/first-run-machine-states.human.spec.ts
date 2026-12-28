@@ -25,16 +25,9 @@
 //      presented, and the person sees four phases instead of five. This is
 //      the machine the release was written for.
 //
-// THEY RUN IN THAT ORDER AND THE ORDER IS LOAD-BEARING, because one harness
-// serves the whole file and `detect` is the one LATCHED step. The moment it
-// is settled — by a blank machine, or by somebody pressing "Show me the
-// interesting part" on the report — `deriveSetupState` stamps
-// `latched: true` into setup.json and no detection report is ever owed
-// again, on any machine, for the life of that workspace. So the case that
-// only READS a report goes first, the case that ANSWERS one goes second, and
-// the machine that settles the step by being empty goes last. Both orderings
-// have already been got wrong here, and both times it looked like a product
-// defect rather than a spec one.
+// One workspace serves all three machines. A report now completes detection
+// automatically. Reopen it when the rig changes from signed out to runnable.
+// The blank machine still comes last because it latches detection on sight.
 //
 // HOW THE MACHINE IS ARRANGED, AND WHY NOTHING HERE IS STUBBED.
 //
@@ -402,7 +395,8 @@ test.describe("an engine nobody is signed in to", () => {
     await expect(app.getByText("Finish sign-in on the computer running Murage.", { exact: true }), "no sign-in offer").toHaveCount(0);
     await expect(app.getByText("claude auth login", { exact: true }), "no command to paste").toHaveCount(0);
     await expect(app.getByRole("button", { name: /I have done it/i }), "no sign-in recheck").toHaveCount(0);
-    await expect(app.getByRole("button", { name: /^Next$/ }), "and the way on is live").toBeEnabled();
+    await expect(app.getByRole("button", { name: /^Next$/ }), "the report advances automatically").toHaveCount(0);
+    await fluxCardTakesAKey(app, "signed out leads to the key offer");
     await screenIsUsable(app, "a signed-out engine · the detection report");
   });
 
@@ -457,9 +451,6 @@ test.describe("an engine nobody is signed in to", () => {
 });
 
 // ── 2 · a machine with an engine that can answer ───────────────────────
-// SECOND, AND BEFORE THE BLANK MACHINE. This is the case that ANSWERS the
-// detection report, which latches `detect` for good; see the header.
-
 test.describe("a machine with an engine that can answer", () => {
   test("gets five phases, is told what was found, and can change its mind", async ({ app }) => {
     await chiefHasSpoken(app);
@@ -476,6 +467,7 @@ test.describe("a machine with an engine that can answer", () => {
       "the detection phase belongs on the bar of a machine that has something to detect",
     ).toBe(true);
 
+    await harness("POST", "/api/setup/reopen", { step: "detect" });
     await harness("POST", "/api/setup/answer", { step: "hello", answer: OWNER });
     await reloadSettled(app);
     // In the transcript, because that is where a person reads it. The rail's
@@ -488,15 +480,8 @@ test.describe("a machine with an engine that can answer", () => {
     await expect(chat.getByText("What is already here.", { exact: true }), "and shown it").toBeVisible();
     await screenIsUsable(app, "an engine that can answer · the detection report");
 
-    // A WAY ON. The detection report is the one card whose step can ONLY be
-    // settled by a recorded answer on a machine that has something
-    // (`setupStepDone("detect")`), so without this control `nextSetupStep`
-    // returns `detect` for ever and the Flux screen is never shown to anybody
-    // with an engine — which is most installs, and is why
-    // `FirstRunDetectOnward` exists.
-    const onward = app.getByRole("button", { name: "Next", exact: true }).last();
-    await expect(onward, "the detection report must carry its own way out").toBeEnabled();
-    await onward.click();
+    await expect(app.getByRole("button", { name: "Next", exact: true })).toHaveCount(0);
+    await expect.poll(async () => stepOf(await harness("GET", "/api/setup"), "detect").done).toBe(true);
     await fluxCardTakesAKey(app, "reading the report must lead somewhere");
 
     // A WAY BACK, on this machine too. Passing over the Flux step and then
@@ -643,6 +628,17 @@ test.describe("a machine with nothing on it", () => {
 
     const needKey = app.getByRole("button", { name: /I need a key/i });
     await expect(needKey, "and somebody with no key has a way to get one").toBeEnabled();
+    // The test browser has no network. Exercise both sides of the connection change.
+    await app.evaluate(() => {
+      Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+      window.dispatchEvent(new Event("offline"));
+    });
+    await needKey.click();
+    await expect(app.getByText("This needs the internet. I will pick it up the moment you are connected.", { exact: true })).toBeVisible();
+    await app.evaluate(() => {
+      Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+      window.dispatchEvent(new Event("online"));
+    });
     await needKey.click();
     await expect(
       app.getByText("Your browser is open on the sign-up page.", { exact: true }),

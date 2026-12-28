@@ -24,6 +24,22 @@ const controller = (over: Record<string, unknown> = {}) => ({
 const html = (over: Record<string, unknown>) => renderToStaticMarkup(createElement(PhoneSetupFlowView, { controller: controller(over) as never, variant: "settings" }));
 
 describe("P2: the screen never shows a pairing code when no route can work", () => {
+  it("identifies the Tailscale step and keeps the typed code and cancel available in the dialog", () => {
+    const view = html({ tailscaleFallback: true, browserLink: "https://door.example/enter" });
+    expect(view).toContain("Pair over Tailscale");
+    expect(view).toContain('aria-modal="true"');
+    expect(view).toContain(CODE);
+    expect(view).toContain("Cancel");
+  });
+  it("explains approval limits and how to recover refused alerts after pairing", () => {
+    const view = html({ phase: "success" });
+    expect(view).toContain("can’t use Approve all");
+    expect(view).toContain("confirm it’s you in the paired phone app or use this computer");
+    expect(view).toContain("Some engine sign-ins also need this computer");
+    expect(view).toContain("Notifications on this phone");
+    expect(view).toContain("allow notifications for Murage in your phone settings");
+    expect(view).not.toContain(CODE);
+  });
   it("an open window with neither a browser door nor a pairing link shows no code", () => {
     expect(html({ pairingLink: null, browserLink: null })).not.toContain(CODE);
   });

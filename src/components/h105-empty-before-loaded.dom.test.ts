@@ -192,7 +192,7 @@ const go = async (door: string | null) => {
   await act(async () => { button!.click(); });
   await advance(10);
   // the page itself is drawn (not its loading fallback), or a pending frame proves nothing
-  expect(document.querySelector('input[placeholder="Search bots"]'), `the ${door} page`).not.toBeNull();
+  expect(document.querySelector(door === "Routines" ? '[role="tab"][aria-selected="true"]' : 'input[placeholder="Search bots"]'), `the ${door} page`).not.toBeNull();
 };
 
 describe.each(SITES)("H105 an empty line only after its list has loaded once: $site", ({ door, empty, spinner }) => {
@@ -433,6 +433,10 @@ describe("H105 Settings: 'No bots yet. Your Chief arrives...' only once the rost
     await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", ctrlKey: true, metaKey: true, bubbles: true })); });
     await advance(10);
     await advance(10);
+    const chooser = document.querySelector<HTMLButtonElement>("[data-settings-bot-cell]");
+    expect(chooser).not.toBeNull();
+    await act(async () => chooser!.click());
+    expect(chooser!.getAttribute("aria-expanded")).toBe("true");
   };
   it("4 bots answering after 3 s: Settings never says there are no bots", async () => {
     await open([1, 2, 3, 4].map(bot));
@@ -455,6 +459,28 @@ describe("H105 Settings: 'No bots yet. Your Chief arrives...' only once the rost
     await advance(ROSTER_MS + 500);
     expect(text()).not.toContain(CRASH);
     expect(text()).toContain(SETTINGS_EMPTY);
+  }, 60_000);
+});
+
+// #10185: the app-wide keys (App.tsx) changed the screen behind an open dialog.
+describe("app-wide keys while a dialog is open (App.tsx)", () => {
+  const chord = async (key: string) => {
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, cancelable: true })); });
+    await advance(10);
+    await advance(10);
+  };
+  it("Settings waits for the dialog, then opens on the same key", async () => {
+    await open([bot(1)]);
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog"); dialog.setAttribute("aria-modal", "true");
+    document.body.append(dialog);
+    const settings = () => [...document.querySelectorAll('[role="dialog"], [data-settings-frame]')].filter(node => node !== dialog).length;
+    const before = settings();
+    await chord(",");
+    expect(settings(), "behind the dialog").toBe(before);
+    dialog.remove();
+    await chord(",");
+    expect(settings(), "with nothing over the app").toBeGreaterThan(before);
   }, 60_000);
 });
 
@@ -510,7 +536,7 @@ describe("H105 Settings > Browse bots: its 'No bots yet' only once the roster ha
   }, 60_000);
 });
 
-// Routines > All routines (RoutineCalendarPage.tsx:1881 -> routines/RoutineSheet.tsx:219): its empty line is a claim about the routines read.
+// Routines > All routines (routines/CalendarPage.tsx -> routines/RoutineSheet.tsx): its empty line is a claim about the routines read.
 describe("H105 All routines: 'No routines yet' only once /api/routines has answered (RoutineSheet.tsx)", () => {
   const LIST_EMPTY = "No routines yet. Start one from a sentence.";
   const list = () => document.querySelector("[data-routine-list]")?.textContent ?? "";
@@ -519,7 +545,7 @@ describe("H105 All routines: 'No routines yet' only once /api/routines has answe
     await open([1, 2].map(bot));
     await advance(10);
     await go("Routines");
-    const button = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "All routines");
+    const button = [...document.querySelectorAll("button")].find((b) => b.getAttribute("role") === "tab" && b.textContent?.includes("List"));
     expect(button, "the All routines button").toBeDefined();
     await act(async () => { button!.click(); });
     await advance(10);

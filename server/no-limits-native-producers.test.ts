@@ -1,19 +1,16 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, expect, it } from 'vitest';
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { linkSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { fixturePath as join, scratch, systemFile, physicalDir as etc } from './testing/no-limits-paths.ts';
 import type { FsContext, NativeEffect } from './no-limits-fs.ts';
 import { collectNativeProducer, collectNativeProducers } from './no-limits-native-producers.ts';
 import { producerParent } from './no-limits-producer-anchors.ts';
 import { producerHazards, producerPrefixMatches } from './no-limits-producer-hazards.ts';
-// macOS keeps /etc as a link to /private/etc; the resolver reports the real folder.
-const etc = process.platform === 'win32' ? '/etc' : realpathSync.native('/etc');
 const roots: string[] = [];
 afterEach(() => { for (const path of roots.splice(0)) rmSync(path, { recursive: true, force: true }); });
 function fixture() {
-  const cwd = mkdtempSync(join(tmpdir(), 'nl-native-producer-')); roots.push(cwd);
+  const cwd = scratch('nl-native-producer-'); roots.push(cwd);
   for (const name of ['home', 'data', 'safe']) mkdirSync(join(cwd, name));
   writeFileSync(join(cwd, 'plain'), 'fixture'); writeFileSync(join(cwd, 'data/f'), 'fixture');
   return { cwd, home: join(cwd, 'home') };
@@ -28,7 +25,7 @@ it('typed native symbolic/hard links preserve target taint and mandatory hard-so
   expect(operations).toHaveLength(2);
   const roots = operations.flatMap(value => value.destinationRoots);
   for (const op of operations) expect(producerHazards(op.id, op.operands, roots, ctx).some(hit => hit.cause === 'protected')).toBe(true);
-  expect(operations[1]!.directDecisions).toContainEqual(expect.objectContaining({ reason: 'hard-link-source', sourcePhysical: `${etc}/hosts` }));
+  expect(operations[1]!.directDecisions).toContainEqual(expect.objectContaining({ reason: 'hard-link-source', sourcePhysical: process.platform === 'win32' ? '/etc/hosts' : `${etc}/hosts` }));
   expect(operations.every(op => op.program === 'native')).toBe(true);
 });
 it('typed native batches collect every destination before dependent-link queries, with an independent RUN twin', () => {
@@ -46,7 +43,7 @@ it('typed native batches collect every destination before dependent-link queries
   }
 });
 it('typed rename and recursive copy retain subtree hazards and exact source removals', () => {
-  const ctx = fixture(); symlinkSync('/etc/hosts', join(ctx.cwd, 'data/h'));
+  const ctx = fixture(); symlinkSync(systemFile, join(ctx.cwd, 'data/h'));
   const moved = collectNativeProducer('move', { path: './out', source: './data', op: 'rename', followFinal: false }, ctx)!;
   expect(moved).toBeDefined();
   expect(moved.effects).toContainEqual(expect.objectContaining({ path: './data', op: 'delete', followFinal: false }));

@@ -600,13 +600,31 @@ export const make = async (room = false, project = false, model?: string) => {
   const group = room ? (await api("POST", "/api/groups", { name: "Fence room", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } }, ...(project ? { channelProject: { goal: "Fixture project" } } : {}) })).group : undefined;
   return { bot, thread: group?.threadId ?? bot.threadId, route: group ? `/api/groups/${group.id}/messages` : `/api/bots/${bot.id}/messages` };
 };
+const terminalReplies = (thread: string) => rows("terminal-replies").filter(row => row.thread === thread && row.text === "REVOKED_SENTINEL-" + thread).length;
 export const finished = async (thread: string, want = 1) => {
   // Transcript GETs themselves run deny-read SQL. Observe the fake engine's
   // folded completion first so polling cannot pollute the foreground-work
   // counter between its reset and the actual transport write. Still prove
   // the completed reply was persisted through the real transcript API.
-  await expect.poll(() => rows("terminal-replies").filter(row => row.thread === thread && row.text === "REVOKED_SENTINEL-" + thread).length >= want, { timeout: 60000 }).toBe(true);
-  await expect.poll(async () => (await messages(thread)).filter(m => m.role === "bot" && m.kind === "text" && m.text === "REVOKED_SENTINEL-" + thread).length >= want, { timeout: 60000 }).toBe(true);
+  await expect.poll(() => terminalReplies(thread) >= want, { timeout: 60000 }).toBe(true);
+  await expect.poll(() => persisted(thread, want), { timeout: 60000 }).toBe(true);
+};
+const persisted = async (thread: string, want: number) => (await messages(thread)).filter(m => m.role === "bot" && m.kind === "text" && m.text === "REVOKED_SENTINEL-" + thread).length >= want;
+/** `finished` for a direct chat whose next step needs the bot free. The reply is stored before the turn is closed, so both are one wait:
+ * a wait of its own for the second half had only Vitest's standard second. */
+export const finishedIdle = async (f: { bot: { id: string }; thread: string }, want = 1) => {
+  await expect.poll(() => terminalReplies(f.thread) >= want, { timeout: 60000 }).toBe(true);
+  await expect.poll(async () => await persisted(f.thread, want) && !await busy(f, false), { timeout: 60000 }).toBe(true);
+};
+/** The same for a real adapter: the count of ended replies comes to exactly `want`, and then the chat (or the room) is free again. A turn
+ * can end a further reply item before it closes, so the count is not asked again after that. */
+export const repliesIdle = async (f: { bot: { id: string }; thread: string }, want: number, room = false) => {
+  let arrived = false;
+  await expect.poll(async () => {
+    const replies = rows("terminal-replies").filter(r => r.thread === f.thread).length;
+    arrived ||= replies === want;
+    return arrived ? { free: !await busy(f, room) } : { replies };
+  }, { timeout: 60000 }).toEqual({ free: true });
 };
 export const LEDGER_REFUSAL_LINE = "I stopped this turn because some of its context is no longer available.";
 export const busy = async (f: { bot: { id: string }; thread: string }, room: boolean) => room

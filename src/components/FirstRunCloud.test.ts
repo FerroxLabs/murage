@@ -160,11 +160,12 @@ describe("cut 3: the jobs card on Cloud has no Flux and works with no key", () =
 });
 
 describe("cut 3: the research result names no Flux on Cloud", () => {
-  it("drops the on-local line on a home and keeps it on desktop", async () => {
-    const { researchResult } = await import("@/lib/first-run-flow");
-    const world = (cloud: boolean) => jobs.firstRunJobWorld(BLANK as never, "anonymous", cloud ? cloudJobRows() : undefined);
-    expect(researchResult({ ...world(true), fluxReady: false, nothingToThinkWith: false }).onLocal).toBeNull();
-    expect(researchResult({ ...world(false), fluxReady: false, nothingToThinkWith: false }).onLocal).toContain("Flux Router");
+  it.each([true, false])("only offers the way back after research, cloud %s", async cloud => {
+    if (cloud) asCloud();
+    const { FirstRunResearchResultView } = await import("./FirstRunJobsCard");
+    const markup = renderToStaticMarkup(createElement(FirstRunResearchResultView, { onAgain: () => {} }));
+    expect(markup.replace(/<[^>]+>/g, "")).toBe("Take something else off my plate");
+    expect(markup).not.toMatch(/Flux Router|local model|this computer|\bhere\b/i);
   });
 });
 

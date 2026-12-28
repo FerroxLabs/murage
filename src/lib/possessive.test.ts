@@ -1,9 +1,14 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { possessive } from "./possessive";
+import { possessive, withPossessive } from "./possessive";
 
 const read = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");
+
+it("keeps a name with a dollar sign as it is", () => {
+  expect(withPossessive("Cash$$'s settings", "Cash$$")).toBe("Cash$$'s settings");
+  expect(withPossessive("Numbers's settings", "Numbers")).toBe("Numbers' settings");
+});
 
 describe("possessive of a bot's name", () => {
   it("adds 's to an ordinary name", () => {
@@ -29,9 +34,9 @@ describe("possessive of a bot's name", () => {
   });
 
   it("is the one place the profile opener builds the phrase", () => {
-    for (const file of ["../components/RenameTitle.tsx", "../components/ChatHeader.tsx"]) {
+    for (const [file, call] of [["../components/RenameTitle.tsx", "possessive("], ["../components/ChatHeader.tsx", 'withPossessive(t("chatHeader.openProfile"']] as const) {
       const source = read(file);
-      expect(source, file).toContain("possessive(");
+      expect(source, file).toContain(call);
       expect(source, file).not.toMatch(/Open \$\{[\w.]+\}'s profile/);
     }
   });

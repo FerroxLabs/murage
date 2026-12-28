@@ -1,3 +1,9 @@
+import { Button, IconButton } from "./ui/Button";
+import { Checkbox } from "./ui/Checkbox";
+import { Segmented } from "./ui/Segmented";
+import { Tabs } from "./ui/Tabs";
+import { Field, TextArea } from "./ui/Field";
+import { leaveSettingsPage } from "@/lib/settings-leave";
 import { imeComposing } from "@/lib/composer-enter";
 import { SKILL_PAGE_SIZE, type SkillPagination } from "../../shared/skill-pagination";
 import { SkillPageControls } from "./skills/SkillPageControls";
@@ -198,21 +204,16 @@ function TeamRow({
     entry.setupMinutes ? `~${entry.setupMinutes} min` : "",
   ].filter(Boolean);
   return (
-    <article className="flex min-h-[104px] items-center gap-3 border-b border-hairline/35 px-1 py-4">
-      <LibraryArt slug={entry.slug} name={entry.name} team={entry.members > 1} size={256} className="size-16" fallback={<TeamGlyph index={index} />} />
+    <article className="flex min-h-[72px] items-center gap-2 border-b border-[var(--lk-line-soft)] px-1 py-2">
+      <LibraryArt slug={entry.slug} name={entry.name} team={entry.members > 1} size={256} className="size-11" fallback={<TeamGlyph index={index} />} />
       <div className="min-w-0 flex-1">
         <h3 className="truncate text-[14px] font-medium text-ink">{entry.name}</h3>
-        <p className="mt-0.5 line-clamp-3 text-[12.5px] leading-relaxed text-ink-secondary">{plainText(entry.summary)}</p>
-        <p className="mt-1 truncate text-[11.5px] text-ink-secondary/80">{facts.join(" · ")}</p>
+        <p className="truncate text-[12.5px] leading-[18px] text-ink-secondary">{plainText(entry.summary)}</p>
+        <p className="truncate text-[12px] text-ink-secondary">{facts.join(" · ")}</p>
       </div>
-      <button
-        onClick={() => void onLoad(entry)}
-        disabled={busySlug !== null}
-        className="flex min-w-[72px] items-center justify-center gap-1.5 rounded-full bg-raised px-3.5 py-2 text-[12.5px] text-ink hover:bg-raised-hover disabled:opacity-40"
-      >
-        {busySlug === entry.slug && <Loader2 size={13} className="animate-spin" />}
-        {busySlug === entry.slug ? "Loading" : "Preview"}
-      </button>
+      <Button onClick={() => void onLoad(entry)} disabled={busySlug !== null}>
+        {t(busySlug === entry.slug ? "ux.face-g2.library.loading" : "ux.face-g2.library.preview")}
+      </Button>
     </article>
   );
 }
@@ -326,18 +327,18 @@ function SkillAssignButton({
 
   return (
     <span className="relative flex shrink-0 flex-col items-end">
-      <button
+      <Button kind="secondary"
         type="button"
         disabled={phase === "busy"}
         onClick={() => {
           if (target) void assign(target);
           else setPhase((current) => (current === "picking" ? "idle" : "picking"));
         }}
-        className="flex items-center gap-1.5 rounded-lg bg-control px-2.5 py-1.5 text-[12px] text-ink hover:bg-control/70 disabled:opacity-60"
+
       >
         {phase === "busy" ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
         {target ? `Add to ${target.name}` : "Add to…"}
-      </button>
+      </Button>
       {phase === "picking" && (
         <div className="absolute right-0 top-full z-10 mt-1 max-h-56 w-48 overflow-y-auto rounded-lg border border-hairline/50 bg-card py-1 shadow-lg">
           {/* A SECOND LINE, because names are not unique. The live workspace
@@ -348,15 +349,15 @@ function SkillAssignButton({
           {bots.map((bot) => {
             const detail = bot.title?.trim() || bot.description?.trim() || "";
             return (
-              <button
+              <Button kind="secondary"
                 key={bot.id}
                 type="button"
                 onClick={() => void assign(bot)}
-                className="block w-full px-3 py-2 text-left hover:bg-raised-hover"
+
               >
                 <span className="block truncate text-[12.5px] text-ink">Add to {bot.name}</span>
                 {detail && <span className="mt-0.5 block truncate text-[11px] text-ink-secondary">{detail}</span>}
-              </button>
+              </Button>
             );
           })}
         </div>
@@ -428,12 +429,7 @@ export function TeamLibraryPanel({
   // The dialog is named after the DOOR, not the tab: "Add a skill" opens
   // Skills, "New Bot from Template" opens Templates, and walking over to
   // another tab does not rename the window you opened.
-  const entryTitle = initialView === "skills" ? "Skills" : initialView === "bots" ? "Templates" : "Library";
-  const entrySubtitle = initialView === "skills"
-    ? "Ready-made skills your bots can use."
-    : initialView === "bots"
-      ? "Ready-to-load bots you can start from."
-      : "Find an individual bot, a team, or a skill for your work.";
+  const entryTitle = t(initialView === "skills" ? "ux.face-g2.library.skills" : initialView === "bots" ? "ux.face-g2.library.templates" : "ux.face-g2.library.title");
   const [catalog, setCatalog] = useState<TeamCatalog | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalogError, setCatalogError] = useState("");
@@ -634,7 +630,8 @@ export function TeamLibraryPanel({
       if (file.size > 52 * 1024 * 1024) throw new Error("That package archive is too large.");
       const path = window.muragebox?.getPathForFile?.(file) ?? "";
       if (!path) throw new Error("ZIP package import needs a local file in the Murage desktop app. Open this package there.");
-      setError(""); setBundleFile({ path, name: file.name }); return;
+      // Asked before the package's own window opens: a question could not be reached under it.
+      leaveSettingsPage(() => { setError(""); setBundleFile({ path, name: file.name }); }); return;
     }
     if (file.size > MAX_TEAM_FILE_BYTES) throw new Error("That team file is too large.");
     const raw = await file.text();
@@ -926,52 +923,21 @@ export function TeamLibraryPanel({
         aria-modal="true"
         aria-labelledby="team-library-title"
         tabIndex={-1}
-        className={cn(BOX_FRAME, "animate-pop-in h-[min(780px,calc(var(--vvh,100dvh)-2rem))] w-full max-w-[1040px] rounded-[24px] border border-hairline/50 bg-panel shadow-2xl shadow-black/50 outline-none")}
+        data-size="720" className={cn(BOX_FRAME, "lk-dialog h-[min(640px,calc(var(--vvh,100dvh)-2rem))] w-full max-w-[720px] outline-none")}
       >
-        <BoxHead className="items-start gap-4 px-6 pb-3 pt-6 sm:px-8 sm:pt-7">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              {pending && (
-                <button
-                  onClick={() => {
-                    setPending(null);
-                    setError("");
-                  }}
-                  disabled={importing}
-                  className="rounded-lg p-1.5 text-ink-secondary hover:bg-raised hover:text-ink disabled:opacity-50"
-                  aria-label="Back to teams"
-                >
-                  <ArrowLeft size={18} />
-                </button>
-              )}
-              <h2 id="team-library-title" className="truncate text-[22px] font-semibold tracking-[-0.01em] text-ink">
-                {pending ? pending.name : entryTitle}
-              </h2>
-            </div>
-            <p className={cn("mt-1 text-[13px] text-ink-secondary", pending && "ml-9")}>
-                {pending
-                  ? source === "grok"
-                    ? "From Grok Bot"
-                    : pending.kind === "package"
-                    ? `${pending.members.length} bots · portable Markdown package`
-                    : `${pending.members.length} ready-to-load bots`
-                  : entrySubtitle}
-            </p>
+        <BoxHead className="lk-dialog-head">
+          {pending && <IconButton icon={ArrowLeft} name={t("ux.face-g2.library.back")} disabled={importing} onClick={() => { setPending(null); setError(""); }} />}
+          <div className="lk-dialog-words flex-1">
+            <h2 className="lk-dialog-title" id="team-library-title">{pending ? pending.name : entryTitle}</h2>
+            {pending && <p className="lk-dialog-text">{source === "grok" ? "From Grok Bot"
+              : pending.kind === "package" ? `${pending.members.length} bots · portable Markdown package` : `${pending.members.length} ready-to-load bots`}</p>}
           </div>
-          <div className="flex shrink-0 items-center gap-1">
-            <button
-              onClick={closePanel}
-              className="rounded-lg p-2 text-ink-secondary hover:bg-raised hover:text-ink"
-              aria-label="Close"
-            >
-              <X size={21} />
-            </button>
-          </div>
+          <IconButton icon={X} name={t("projects.dialog.close")} onClick={closePanel} />
         </BoxHead>
 
         {pending ? (
           <>
-            <BoxBody className="px-6 pb-6 pt-6 sm:px-8">
+            <BoxBody className="lk-dialog-body">
               {pendingArt && (
                 <LibraryArt slug={pendingArt} name={pending.name} team={pending.members.length > 1} size={512} className="mb-5 size-40 rounded-2xl sm:size-48" fallback={null} />
               )}
@@ -1020,7 +986,7 @@ export function TeamLibraryPanel({
                 </div>
               )}
               <div className="mt-6 text-[12px] font-medium text-ink-secondary">{pending.members.length === 1 ? "Your bot" : "Team members and roles"}</div>
-              <div className="mt-2 grid grid-cols-1 gap-x-10 md:grid-cols-2">
+              <div className="mt-2 grid grid-cols-1 gap-x-4 sm:grid-cols-2">
                 {pending.members.map((member, index) => (
                   <div key={`${member.name}-${index}`} className="flex min-h-[72px] items-center gap-3 border-b border-hairline/35 px-1 py-3">
                     <div className={cn("flex size-9 shrink-0 items-center justify-center rounded-lg text-[13px] font-semibold", TEAM_GLYPHS[index % TEAM_GLYPHS.length])}>
@@ -1051,17 +1017,14 @@ export function TeamLibraryPanel({
                   </p>
                   <ImportGuardFindings scan={guard.scan} />
                   {guard.status === 409 && (
-                    <label className="mt-3 flex items-start gap-2">
-                      <input type="checkbox" checked={guardAcknowledged} onChange={(event) => setGuardAcknowledged(event.target.checked)} />
-                      {t("importGuard.acknowledge")}
-                    </label>
+                    <Checkbox label={t("importGuard.acknowledge")} checked={guardAcknowledged} onChange={setGuardAcknowledged} />
                   )}
                 </section>
               )}
             </BoxBody>
 
-            <BoxFoot className="flex-col items-stretch gap-3 border-t border-hairline/35 px-6 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-8">
-              <div className="text-[12.5px] text-ink-secondary">
+            <BoxFoot className="lk-dialog-foot">
+              <div className="min-w-0 flex-1 text-[12.5px] text-ink-secondary">
                 {currentBotCount > 0 ? (
                   <>
                     Joins your {currentBotCount} current {currentBotCount === 1 ? "bot" : "bots"}. Nothing is removed or replaced.
@@ -1070,10 +1033,9 @@ export function TeamLibraryPanel({
                   pending.kind === "package" ? "Review the complete setup, then load it." : "No channel is created; you can make one later if you want."
                 )}
               </div>
-              <button
-                onClick={() => void importTeam()}
+              <Button kind="primary"
+                onClick={() => leaveSettingsPage(() => void importTeam())}
                 disabled={importing || guard?.status === 422 || (guard?.status === 409 && !guardAcknowledged)}
-                className="flex shrink-0 items-center justify-center gap-2 rounded-full bg-accent px-5 py-2.5 text-[13.5px] font-medium text-white hover:bg-accent/90 disabled:opacity-60"
               >
                 {importing && <Loader2 size={15} className="animate-spin" />}
                 {importing
@@ -1083,106 +1045,35 @@ export function TeamLibraryPanel({
                     : currentBotCount === 0
                       ? pending.members.length === 1 ? "Load bot" : "Load team"
                       : pending.members.length === 1 ? "Add bot" : "Add team"}
-              </button>
+              </Button>
             </BoxFoot>
           </>
         ) : (
           <>
-            <div className="flex shrink-0 flex-col gap-3 px-6 pb-4 pt-5 sm:flex-row sm:items-center sm:justify-between sm:px-8">
-              <div className="flex w-fit rounded-xl bg-raised/70 p-1" role="tablist" aria-label="Team source">
-                <button
-                  role="tab"
-                  aria-selected={tab === "explore"}
-                  onClick={() => {
-                    setTab("explore");
-                    setError("");
-                  }}
-                  className={cn(
-                    "rounded-lg px-4 py-2 text-[13.5px] transition-colors",
-                    tab === "explore" ? "bg-card text-ink shadow-sm" : "text-ink-secondary hover:text-ink",
-                  )}
-                >
-                  Explore
-                </button>
-                <button
-                  role="tab"
-                  aria-selected={tab === "import"}
-                  onClick={() => {
-                    setTab("import");
-                    setError("");
-                  }}
-                  className={cn(
-                    "rounded-lg px-4 py-2 text-[13.5px] transition-colors",
-                    tab === "import" ? "bg-card text-ink shadow-sm" : "text-ink-secondary hover:text-ink",
-                  )}
-                >
-                  Import
-                </button>
-                <button
-                  role="tab"
-                  aria-selected={tab === "scout"}
-                  onClick={() => {
-                    setTab("scout");
-                    setError("");
-                  }}
-                  className={cn(
-                    "rounded-lg px-4 py-2 text-[13.5px] transition-colors",
-                    tab === "scout" ? "bg-card text-ink shadow-sm" : "text-ink-secondary hover:text-ink",
-                  )}
-                >
-                  From a folder
-                </button>
-              </div>
-              {tab === "explore" && view !== "skills" && (
-                <label className="flex h-11 w-full items-center gap-2.5 rounded-xl bg-raised/70 px-3.5 sm:w-[320px]">
-                  <Search size={17} className="shrink-0 text-ink-secondary" />
-                  <input
-                    value={search}
-                    onChange={(event) => {
-                      setSearch(event.target.value);
-                    }}
-                    placeholder={activeFacet ? "Search in " + facetLabel(activeFacet) : "Search " + view}
-                    aria-label={`Search ${view}`}
-                    className="min-w-0 flex-1 bg-transparent text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none"
-                  />
-                  {(search || activeFacet) && (
-                    <button
-                      onClick={() => {
-                        setSearch("");
-                        setActiveFacet(null);
-                      }}
-                      aria-label="Clear search"
-                      className="shrink-0 rounded-full p-1 text-ink-secondary hover:bg-raised-hover hover:text-ink"
-                    >
-                      <X size={14} />
-                    </button>
-                  )}
-                </label>
-              )}
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-5 pb-3 pt-1">
+              <Segmented<TeamTab> label={t("ux.face-g2.library.source")} value={tab} onPick={value => { setTab(value); setError(""); }}
+                options={[
+                  { value: "explore", label: t("ux.face-g2.library.explore") },
+                  { value: "import", label: t("ux.face-g2.library.import") },
+                  { value: "scout", label: t("ux.face-g2.library.folder") },
+                ]} />
+              {tab === "explore" && view !== "skills" && <div className="flex w-full items-center gap-1 sm:w-[242px]">
+                <Field icon={Search} className="min-w-0 flex-1" value={search} onChange={event => setSearch(event.target.value)}
+                  label={t(view === "teams" ? "ux.face-g2.library.searchTeams" : "ux.face-g2.library.searchBots")}
+                  placeholder={activeFacet ? t("ux.face-g2.library.in", { topic: facetLabel(activeFacet) }) : t(view === "teams" ? "ux.face-g2.library.searchTeams" : "ux.face-g2.library.searchBots")} />
+                {(search || activeFacet) && <IconButton icon={X} name={t("ux.face-g2.library.clear")} onClick={() => { setSearch(""); setActiveFacet(null); }} />}
+              </div>}
             </div>
-
-            <BoxBody className={cn("px-6 pb-7 pt-5 sm:px-8", tab === "explore" && view === "skills" && "flex flex-col overflow-clip px-0 pb-0 pt-0 sm:px-0")}>
+            {tab === "explore" && <div className="shrink-0 overflow-x-auto px-5 pb-3">
+              <Tabs<TeamLibraryView> label={t("ux.face-g2.library.view")} value={view} onPick={value => { setView(value); setActiveFacet(null); }}
+                options={(["bots", "teams", "skills"] as const).map(value => ({
+                  value, label: t(`ux.face-g2.library.${value}`),
+                  count: value === "skills" ? totalSkills || undefined : catalog?.teams.filter(entry => matchesLibraryView(entry.members, value)).length,
+                }))} />
+            </div>}
+            <BoxBody className={cn("lk-dialog-body", tab === "explore" && view === "skills" && "flex flex-col overflow-clip p-0!")}>
               {tab === "explore" && (
                 <div className={cn(view === "skills" && "flex min-h-0 flex-1 flex-col")}>
-                  {/* THE PANEL'S MISSING TABS. It had `activeFacet` and a
-                      search box and nothing else, so "Add a skill to Bruce"
-                      and "browse teams" arrived at the same screen. */}
-                  <div role="tablist" aria-label="Library view" className={cn("mb-4 inline-flex shrink-0 self-start rounded-xl bg-raised/60 p-1", view === "skills" && "mx-5 mt-3")}>
-                    {(["bots", "teams", "skills"] as const).map((candidate) => (
-                      <button
-                        key={candidate}
-                        role="tab"
-                        aria-selected={view === candidate}
-                        onClick={() => { setView(candidate); setActiveFacet(null); }}
-                        className={cn(
-                          "rounded-lg px-4 py-1.5 text-[13px] transition-colors",
-                          view === candidate ? "bg-card text-ink shadow-sm" : "text-ink-secondary hover:text-ink",
-                        )}
-                      >
-                        {candidate === "bots" ? "Bots" : candidate === "teams" ? "Teams" : "Skills"}
-                      </button>
-                    ))}
-                  </div>
                   {/* Say whose skill this is about BEFORE any search — a
                       pre-filled target the person cannot see is exactly the
                       invisible state that makes an "Add a skill" flow feel
@@ -1231,12 +1122,12 @@ export function TeamLibraryPanel({
                           </button>
                         ))}
                         {facets.length > FACETS_COLLAPSED && (
-                          <button
+                          <Button kind="secondary"
                             onClick={() => setShowAllFacets((open) => !open)}
-                            className="rounded-full px-3 py-1.5 text-[12.5px] text-ink-secondary underline underline-offset-2 hover:text-ink"
+
                           >
                             {showAllFacets ? "Show fewer" : `Show all ${facets.length} topics`}
-                          </button>
+                          </Button>
                         )}
                       </div>
                     </div>
@@ -1249,7 +1140,7 @@ export function TeamLibraryPanel({
                   {searchUnavailable && !searching && (
                     <div role="status" className="mb-3 text-[12.5px] text-warning" data-testid="library-search-unavailable">
                       <p>{view === "skills" ? "Skills couldn't be loaded." : "Search is unavailable right now, so this shows all teams."}</p>
-                      <button type="button" onClick={() => setSearchRetry(value => value + 1)} className="mt-2 min-h-11 rounded-lg bg-control px-3 text-ink">Try again</button>
+                      <Button kind="secondary" type="button" onClick={() => setSearchRetry(value => value + 1)}>Try again</Button>
                     </div>
                   )}
                   {catalogLoading && (
@@ -1260,7 +1151,7 @@ export function TeamLibraryPanel({
                   {!catalogLoading && catalogError && (
                     <div className="rounded-xl bg-danger/10 p-4 text-[13px] text-danger">
                       <p>{catalogError}</p>
-                      <button onClick={() => void loadCatalog()} className="mt-3 rounded-full bg-raised px-3.5 py-2 text-ink hover:bg-raised-hover">Try again</button>
+                      <Button kind="secondary" onClick={() => void loadCatalog()}>Try again</Button>
                     </div>
                   )}
                   {/* NO LOAD BUTTONS ON THE SKILLS VIEW. `TeamRow`'s action
@@ -1275,11 +1166,11 @@ export function TeamLibraryPanel({
                           ranked results by category would hide the ranking. */}
                       {browsing
                         ? teamsByCategory.map(([category, entries]) => (
-                            <section key={category} className="mb-6">
-                              <h3 className="mb-1 text-[12px] font-medium text-ink-secondary">
+                            <section key={category} className="mb-4">
+                              <h3 className="mb-1 text-[12px] font-semibold text-ink-secondary">
                                 {category} <span className="opacity-60">{entries.length}</span>
                               </h3>
-                              <div className="grid grid-cols-1 gap-x-10 md:grid-cols-2">
+                              <div className="grid grid-cols-1 gap-x-4 sm:grid-cols-2">
                                 {entries.map((entry, index) => (
                                   <TeamRow
                                     key={entry.slug}
@@ -1293,7 +1184,7 @@ export function TeamLibraryPanel({
                             </section>
                           ))
                         : (
-                          <div className="grid grid-cols-1 gap-x-10 md:grid-cols-2">
+                          <div className="grid grid-cols-1 gap-x-4 sm:grid-cols-2">
                             {visibleTeams.map((entry, index) => (
                               <TeamRow
                                 key={entry.slug}
@@ -1331,7 +1222,7 @@ export function TeamLibraryPanel({
                               own heading; saying it twice is noise. */}
                         </h3>
                       )}
-                      <div className="grid grid-cols-1 gap-x-10 md:grid-cols-2">
+                      <div className="grid grid-cols-1 gap-x-4 sm:grid-cols-2">
                         {skillHits.map((hit) => (
                           <SkillRow
                             key={hit.id}
@@ -1373,16 +1264,16 @@ export function TeamLibraryPanel({
                       {facets.length > 0 && (
                         <div className="mt-4 flex flex-wrap justify-center gap-1.5">
                           {facets.slice(0, 6).map((facet) => (
-                            <button
+                            <Button kind="secondary"
                               key={facet.term}
                               onClick={() => {
                                 setSearch("");
                                 setActiveFacet(facet.term);
                               }}
-                              className="rounded-full bg-raised/70 px-3 py-1.5 text-[12.5px] text-ink-secondary hover:bg-raised-hover hover:text-ink"
+
                             >
                               {facetLabel(facet.term)}
-                            </button>
+                            </Button>
                           ))}
                         </div>
                       )}
@@ -1407,7 +1298,7 @@ export function TeamLibraryPanel({
                     }}
                   />
                   <div className="mb-3 text-[12px] font-medium text-ink-secondary">Bring your own team</div>
-                  <div className="grid gap-5 md:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
                     <button
                       onClick={() => fileInputRef.current?.click()}
                       onDragEnter={(event) => {
@@ -1437,22 +1328,21 @@ export function TeamLibraryPanel({
                       <h3 className="mt-3 text-[14px] font-medium text-ink">Load from GitHub</h3>
                       <p className="mt-1 text-[12.5px] leading-relaxed text-ink-secondary">Paste a public repo or a direct team JSON link.</p>
                       <div className="mt-4 flex gap-2">
-                        <input
+                        <Field
                           value={githubUrl}
                           onChange={(event) => setGithubUrl(event.target.value)}
                           onKeyDown={(event) => event.key === "Enter" && !imeComposing(event.nativeEvent) && void loadGithubTeam()}
                           placeholder="github.com/owner/repo"
-                          aria-label="GitHub team URL"
-                          className="min-w-0 flex-1 rounded-xl bg-raised/80 px-3 py-2.5 text-[13px] text-ink placeholder:text-ink-secondary focus:outline-none"
+                          label="GitHub team URL"
+                          className="min-w-0 flex-1"
                         />
-                        <button
+                        <Button kind="secondary"
                           onClick={() => void loadGithubTeam()}
                           disabled={!githubUrl.trim() || githubLoading}
-                          className="flex items-center gap-1.5 rounded-full bg-accent px-4 py-2.5 text-[13px] font-medium text-white hover:bg-accent/90 disabled:opacity-40"
                         >
                           {githubLoading && <Loader2 size={13} className="animate-spin" />}
                           Load
-                        </button>
+                        </Button>
                       </div>
                     </div>
 
@@ -1462,30 +1352,30 @@ export function TeamLibraryPanel({
                       <p className="mt-1 text-[12.5px] leading-relaxed text-ink-secondary">
                         Paste its x.ai share link to start from its name and description. For the whole bot, copy the export prompt, send it to your Grok Bot, and paste its reply here. Either way you get a Murage bot that works on any engine.
                       </p>
-                      <textarea
+                      <TextArea
                         value={grokInput}
                         onChange={(event) => setGrokInput(event.target.value)}
                         placeholder="https://x.ai/bot/… or your Grok Bot's export"
-                        aria-label="Grok Bot link or export"
+                        label="Grok Bot link or export"
                         rows={4}
-                        className="mt-4 min-h-24 w-full resize-y rounded-xl bg-raised/80 px-3 py-2.5 font-mono text-[12.5px] text-ink placeholder:font-sans placeholder:text-ink-secondary focus:outline-none"
+                        className="min-w-0 flex-1"
                       />
                       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-                        <button
+                        <Button kind="secondary"
                           onClick={copyGrokPrompt}
-                          className="flex items-center gap-1.5 rounded-full bg-raised px-4 py-2.5 text-[13px] font-medium text-ink hover:bg-raised/70"
+
                         >
                           {grokPromptCopied ? <Check size={13} /> : <Copy size={13} />}
                           {grokPromptCopied ? "Copied" : "Copy the export prompt"}
-                        </button>
-                        <button
+                        </Button>
+                        <Button kind="secondary"
                           onClick={() => void loadGrokBot()}
                           disabled={!grokInput.trim() || grokLoading}
-                          className="flex items-center gap-1.5 rounded-full bg-accent px-4 py-2.5 text-[13px] font-medium text-white hover:bg-accent/90 disabled:opacity-40"
+
                         >
                           {grokLoading && <Loader2 size={13} className="animate-spin" />}
                           Bring it in
-                        </button>
+                        </Button>
                       </div>
                     </div>
                   </div>
@@ -1501,32 +1391,32 @@ export function TeamLibraryPanel({
                     suggests a team for it. Nothing is created until you say so.
                   </p>
                   <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-                    <input
+                    <Field
                       value={scoutFolder}
                       onChange={(event) => setScoutFolder(event.target.value)}
                       onKeyDown={(event) => event.key === "Enter" && !imeComposing(event.nativeEvent) && scoutTarget && void runScout(scoutTarget)}
                       placeholder="/path/to/your/project"
-                      aria-label="Project folder to scout"
-                      className="min-w-0 flex-1 rounded-xl bg-raised/80 px-3 py-2.5 text-[13px] text-ink placeholder:text-ink-secondary focus:outline-none"
+                      label="Project folder to scout"
+                      className="min-w-0 flex-1"
                     />
                     {Boolean(window.muragebox?.pickFolder) && (
-                      <button
+                      <Button kind="secondary"
                         onClick={() => void pickScoutFolder()}
                         disabled={scouting}
-                        className="flex items-center justify-center gap-1.5 rounded-full bg-raised px-4 py-2.5 text-[13px] text-ink hover:bg-raised-hover disabled:opacity-40"
+
                       >
                         <FolderOpen size={14} />
                         Browse
-                      </button>
+                      </Button>
                     )}
-                    <button
+                    <Button kind="secondary"
                       onClick={() => void runScout(scoutTarget)}
                       disabled={!scoutTarget || scouting}
-                      className="flex items-center justify-center gap-1.5 rounded-full bg-accent px-4 py-2.5 text-[13px] font-medium text-white hover:bg-accent/90 disabled:opacity-40"
+
                     >
                       {scouting ? <Loader2 size={14} className="animate-spin" /> : <Compass size={14} />}
                       {scouting ? "Scouting…" : "Scout"}
-                    </button>
+                    </Button>
                   </div>
 
                   {scouted && (
@@ -1548,7 +1438,7 @@ export function TeamLibraryPanel({
                       </div>
 
                       <div className="mt-5 text-[12px] font-medium text-ink-secondary">Suggested team</div>
-                      <div className="mt-1 grid grid-cols-1 gap-x-10 md:grid-cols-2">
+                      <div className="mt-1 grid grid-cols-1 gap-x-4 sm:grid-cols-2">
                         {scouted.suggestion.manifest.team.members.map((member, index) => (
                           <div key={member.key} className="flex min-h-[64px] items-center gap-3 border-b border-hairline/35 px-1 py-3">
                             <div className={cn("flex size-9 shrink-0 items-center justify-center rounded-lg text-[13px] font-semibold", TEAM_GLYPHS[index % TEAM_GLYPHS.length])}>
@@ -1572,30 +1462,13 @@ export function TeamLibraryPanel({
                           <div className="mt-1 flex flex-col">
                             {directory.map((candidate) => (
                               <div key={candidate.slug} className="flex items-center gap-3 border-b border-hairline/35 px-1 py-3">
-                                <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
-                                  <input
-                                    type="checkbox"
-                                    checked={pickedDirectory.has(candidate.slug)}
-                                    onChange={() =>
-                                      setPickedDirectory((prev) => {
-                                        const next = new Set(prev);
-                                        if (next.has(candidate.slug)) next.delete(candidate.slug);
-                                        else next.add(candidate.slug);
-                                        return next;
-                                      })
-                                    }
-                                    className="size-4 accent-accent"
-                                  />
-                                  <div className="min-w-0 flex-1">
-                                    <div className="truncate text-[13.5px] font-medium text-ink">
-                                      {candidate.name}
-                                      {candidate.category && <span className="font-normal text-ink-secondary"> · {candidate.category}</span>}
-                                    </div>
-                                    <div className="mt-0.5 truncate text-[12px] text-ink-secondary">
-                                      Matches {candidate.matched.join(", ")}
-                                    </div>
-                                  </div>
-                                </label>
+                                <Checkbox label={[candidate.name, candidate.category].filter(Boolean).join(" · ")}
+                                  meta={`Matches ${candidate.matched.join(", ")}`} checked={pickedDirectory.has(candidate.slug)}
+                                  onChange={checked => setPickedDirectory(prev => {
+                                    const next = new Set(prev);
+                                    if (checked) next.add(candidate.slug); else next.delete(candidate.slug);
+                                    return next;
+                                  })} />
                                 <button
                                   onClick={() => void openExternal(candidate.detailUrl)}
                                   aria-label={`Open ${candidate.name} on botdirectory.ai`}
@@ -1611,20 +1484,20 @@ export function TeamLibraryPanel({
                       )}
 
                       <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center">
-                        <input
+                        <Field
                           value={roomName}
                           onChange={(event) => setRoomName(event.target.value)}
-                          aria-label="Project channel name"
-                          className="min-w-0 flex-1 rounded-xl bg-raised/80 px-3 py-2.5 text-[13px] text-ink placeholder:text-ink-secondary focus:outline-none"
+                          label="Project channel name"
+                          className="min-w-0 flex-1"
                         />
-                        <button
-                          onClick={() => void createProject()}
+                        <Button kind="primary"
+                          onClick={() => leaveSettingsPage(() => void createProject())}
                           disabled={creating}
-                          className="flex shrink-0 items-center justify-center gap-2 rounded-full bg-accent px-5 py-2.5 text-[13.5px] font-medium text-white hover:bg-accent/90 disabled:opacity-60"
+
                         >
                           {creating && <Loader2 size={15} className="animate-spin" />}
                           {creating ? "Creating…" : "Create project channel"}
-                        </button>
+                        </Button>
                       </div>
                       <p className="mt-2 text-[12px] text-ink-secondary">
                         Creates the team as new bots, opens a channel for them, and points the channel at this folder.

@@ -61,3 +61,21 @@ it("Mac installer offer gives calm next steps in both update surfaces",()=>{
   expect(html).toContain("Download Murage 1.0.18");expect(html).not.toContain("Try again");
  }
 });
+
+it("the popup offers an explicit backup choice instead of another Restart",()=>{
+ vi.stubGlobal("window",{muragebox:{updater:{}}});
+ current.value={status:"downloaded",version:"1.0.29",action:"backup-failed"};
+ const html=renderToStaticMarkup(createElement(UpdateBanner));
+ expect(html).toContain("Try again");
+ expect(html).toContain("Update without a backup");
+ expect(html).not.toContain("Restart to update");
+});
+
+it("names the failed backup and separates retry from updating without it",()=>{
+ vi.stubGlobal("window",{muragebox:{updater:{}}});
+ current.value={status:"downloaded",version:"1.0.29",action:"backup-failed"};
+ const html=renderToStaticMarkup(createElement(UpdateBanner));
+ expect(html).toMatch(/1\.0\.29.*backup.*Try again/);
+ expect(html).toContain("Update without a backup");
+ expect(html).not.toContain("Restart to finish updating");
+});

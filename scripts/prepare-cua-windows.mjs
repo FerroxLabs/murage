@@ -2,8 +2,8 @@
 // Stage the Windows computer-use driver (DESIGN 1022-cua-windows D1, D2, R1, R2, R6c).
 // Owner: the Windows builder lane (build-1022-cua-windows).
 //
-// The published 0.73.7 x86_64 zip is accepted only when its sha256 is the pinned one (the line in the release's
-// checksums.txt). Exactly two members are staged, each hash-checked against its pin: cua-driver.exe and
+// The published 0.87.0 x86_64 zip is accepted only when its sha256 is the pinned one (the line in the release's
+// checksums.txt). The driver is hash-checked against its member pin. Only the previous version includes
 // cua-cursor-theme.exe. cua-driver-uia.exe, the dll, the .node and the header are never staged. The cursor helper
 // must not import a network library (import table and delay-load table). Usage:
 //   node scripts/prepare-cua-windows.mjs --offline <zip> [--out dist-native/cua-win32-x64]
@@ -16,7 +16,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { inflateRawSync } from "node:zlib";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const PROVENANCE_PATH = path.join(ROOT, "scripts", "cua-driver-0.73.7-windows-provenance.json");
+export const PROVENANCE_PATH = path.join(ROOT, "scripts", "cua-driver-0.87.0-windows-provenance.json");
 export const STAGED_NAMES = Object.freeze(["cua-driver.exe", "cua-cursor-theme.exe"]);
 export const NETWORK_DLLS = Object.freeze(["ws2_32.dll", "winhttp.dll", "wininet.dll", "urlmon.dll", "dnsapi.dll", "iphlpapi.dll"]);
 
@@ -126,17 +126,20 @@ function clearStaged(out) {
 export function stageWindowsDriver({ zipBytes, outDir: requestedOut, provenance = JSON.parse(fs.readFileSync(PROVENANCE_PATH, "utf8")) }) {
   const outDir = checkedOutDir(requestedOut);
   const pins = provenance.staged.x64;
-  if (sha256(zipBytes) !== provenance.zips.x64.sha256) throw new Error("cua-driver Windows zip sha256 is not the pinned release asset");
+  const zipSha256 = sha256(zipBytes);
+  if (zipSha256 !== provenance.zips.x64.sha256) throw new Error(`cua-driver Windows zip sha256 is not the pinned release asset: expected ${provenance.zips.x64.sha256}, got ${zipSha256}`);
   const entries = readZip(zipBytes);
   const staged = new Map();
-  for (const name of STAGED_NAMES) {
+  for (const name of pins["cua-cursor-theme.exe"] ? STAGED_NAMES : ["cua-driver.exe"]) {
     const matches = entries.filter((entry) => path.posix.basename(entry.name) === name);
     if (matches.length !== 1) throw new Error(`cua-driver Windows zip must hold exactly one ${name}`);
     const bytes = matches[0].read();
-    if (sha256(bytes) !== pins[name].sha256) throw new Error(`${name} sha256 is not the pinned member`);
+    const digest = sha256(bytes);
+    if (digest !== pins[name].sha256) throw new Error(`${name} sha256 is not the pinned member: expected ${pins[name].sha256}, got ${digest}`);
     staged.set(name, bytes);
   }
-  const imports = peImportedDlls(staged.get("cua-cursor-theme.exe"));
+  const cursor = staged.get("cua-cursor-theme.exe");
+  const imports = cursor ? peImportedDlls(cursor) : [];
   const network = imports.filter((dll) => NETWORK_DLLS.includes(dll));
   if (network.length) throw new Error(`cua-cursor-theme.exe imports a network library: ${network.join(", ")}`);
   clearStaged(outDir);
@@ -148,8 +151,10 @@ export function stageWindowsDriver({ zipBytes, outDir: requestedOut, provenance 
 async function main(argv) {
   const offlineAt = argv.indexOf("--offline");
   const outAt = argv.indexOf("--out");
-  const outDir = outAt >= 0 ? argv[outAt + 1] : path.join(ROOT, "dist-native", "cua-win32-x64");
-  const provenance = JSON.parse(fs.readFileSync(PROVENANCE_PATH, "utf8"));
+  const previous = argv.includes("--previous");
+  const outDir = outAt >= 0 ? argv[outAt + 1] : path.join(ROOT, "dist-native", previous ? "cua-previous-win32-x64" : "cua-win32-x64");
+  const record = previous ? path.join(ROOT, "scripts", "cua-driver-0.73.7-windows-provenance.json") : PROVENANCE_PATH;
+  const provenance = JSON.parse(fs.readFileSync(record, "utf8"));
   let zipBytes;
   if (offlineAt >= 0) zipBytes = fs.readFileSync(argv[offlineAt + 1]);
   else {

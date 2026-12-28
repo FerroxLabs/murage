@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Fixture owner: c3-memory. Consumers: native-meter-fixture.ts (vitest) and the human specs whose own harness runs memory turns.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -27,4 +27,11 @@ export function buildNativeMeter(directory: string): string {
     join(ROOT, "native/engine-exclusion/exclusion.c"), join(ROOT, "native/engine-exclusion/meter.c"), "-o", binary],
   { windowsHide: true, stdio: "pipe" });
   return binary;
+}
+
+/** The same addon as `directory`/engine-exclusion.node, the name a process started with MURAGE_RESOURCES_PATH=`directory` loads. */
+export function stageNativeMeter(directory: string): string {
+  const staged = join(directory, "engine-exclusion.node"), built = buildNativeMeter(directory);
+  if (built !== staged) { mkdirSync(directory, { recursive: true }); copyFileSync(built, staged); }
+  return staged;
 }

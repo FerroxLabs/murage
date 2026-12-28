@@ -78,6 +78,7 @@
     [KEY_WRONG, ["AGE_PROCESS_FAILED"]],
     [KEY_NOT_A_KEY, ["BACKUP_IDENTITY_INVALID", "AGE_NATIVE_IDENTITY_REQUIRED", "AGE_NATIVE_RECIPIENT_REQUIRED", "INVALID_RECOVERY_INPUT"]],
     [KEY_INSIDE, ["BACKUP_IDENTITY_MUST_BE_INDEPENDENT"]],
+    ["Choose a recovery key outside your backup folder.", ["BACKUP_RECOVERY_KEY_INSIDE_DESTINATION"]],
     [KEY_NEEDS_ORIGINAL, ["BACKUP_IDENTITY_HEADER_REQUIRED"]],
     [DAMAGED, ["ARCHIVE_COMPRESSION_RATIO_EXCEEDED", "ARCHIVE_ENTRY_COUNT_MISMATCH", "ARCHIVE_HASH_MISMATCH", "ARCHIVE_HASH_REQUIRED", "ARCHIVE_INSPECTION_FAILED", "ARCHIVE_SIZE_MISMATCH",
       "INVALID_ARCHIVE_MANIFEST", "MANIFEST_MUST_BE_FIRST", "MISSING_ARCHIVE_ENTRY", "UNDECLARED_ARCHIVE_ENTRY", "UNSAFE_ARCHIVE_ENTRY", "UNSAFE_ARCHIVE_FILE", "UNSAFE_ARCHIVE_PATH",
@@ -235,7 +236,7 @@
     "path-too-long": "its path is too long for another computer to hold",
     unrecognised: "not recognised by Murage, so the backup leaves it out; it stays where it is, so move it somewhere you keep your files if it matters",
   };
-  const skippedLines = skipped => {
+  const skippedLines = (skipped, preview = false) => {
     if (!skipped || typeof skipped !== "object" || !Number.isSafeInteger(skipped.count) || skipped.count < 1 || !Array.isArray(skipped.items)) return [];
     const bots = skipped.bots && typeof skipped.bots === "object" ? skipped.bots : {};
     const groups = new Map();
@@ -247,13 +248,14 @@
       const where = bot ? (typeof bots[bot[1]] === "string" ? `${bots[bot[1]]}'s folder` : "a bot's folder") : "Murage's data folder";
       const shown = bot ? bot[2] : entry.path;
       if (!groups.has(where)) groups.set(where, []);
-      groups.get(where).push(`${shown} (${SKIP_REASONS[entry.reason]})`);
+      const reason = preview && entry.reason === "rebuildable" ? "marked as installed packages or a cache when backed up" : SKIP_REASONS[entry.reason];
+      groups.get(where).push(`${shown} (${reason})`);
     }
     const lines = [...groups].map(([where, entries]) => `Skipped ${entries.length} ${entries.length === 1 ? "item" : "items"} in ${where}: ${entries.join(", ")}.`);
     const listed = [...groups.values()].reduce((total, entries) => total + entries.length, recovered);
     if (recovered) lines.unshift("Recovered database fragments were not included. They are still on this computer.");
-    if (skipped.count > listed) lines.push(`${lines.length ? "And" : "Skipped"} ${skipped.count - listed} more ${skipped.count - listed === 1 ? "item" : "items"} for the same reasons.`);
-    if (lines.length) lines.push("Everything else was backed up.");
+    if (skipped.count > listed) lines.push(`${lines.length ? "And" : "Skipped"} ${skipped.count - listed} more ${skipped.count - listed === 1 ? "item" : "items"}. Murage has no reason listed for ${skipped.count - listed === 1 ? "it" : "them"}.`);
+    if (!preview && lines.length) lines.push("Everything else was backed up.");
     return lines;
   };
   root.murageRecoveryMessages = { messages, captureMessages, fallback: DEFAULT, sentence, skippedLines, undoRetry: UNDO_RETRY, restoreRetry: RESTORE_RETRY };

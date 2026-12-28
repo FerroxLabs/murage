@@ -4,6 +4,7 @@ import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {existsSync,mkdirSync,mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {expectedInventoryRoot} from './testing/platform-fixtures.ts';
 import {DATA_DIR} from './config.ts';
 import {closeDatabase,database} from './database.ts';
 import {flushCoalesced} from './atomic.ts';
@@ -63,15 +64,15 @@ it.each(producerPaths)('real Store baseline publication reaches %s',async kind=>
  const registry=new RootRegistry(),path=join(dir,'inventory');
  await attach({bots:()=>store.bots,groups:()=>store.groups,groupRoots:id=>store.group(id)?.channelProject?(projectSettingsFor(database(),id)?.workRoots??[]).map(root=>root.path):[],onChange:fn=>store.onChange(fn)},registry,path);
  switch(kind){
- case 'initial':expect(registry.snapshot()).toContain(a);break;
+ case 'initial':expect(registry.snapshot()).toContain(expectedInventoryRoot(a));break;
  case 'package reset':store.preparePackageAddition([],[]).publish();break;
  case 'bot creation':expect(store.createBot({name:'Created'},{seedMessages:false})).toBeTruthy();break;
- case 'bot cwd':store.patchBot(bot.id,{cwd:b});expect(registry.rootForOwner(`bot:${bot.id}:cwd`)).toBe(b);break;
- case 'task list':store.patchBot(bot.id,{tasks:[{...bot.tasks![0]!,cwd:b}]});expect(registry.rootForOwner(`task:${bot.id}:${bot.threadId}:cwd`)).toBe(b);break;
+ case 'bot cwd':store.patchBot(bot.id,{cwd:b});expect(registry.rootForOwner(`bot:${bot.id}:cwd`)).toBe(expectedInventoryRoot(b));break;
+ case 'task list':store.patchBot(bot.id,{tasks:[{...bot.tasks![0]!,cwd:b}]});expect(registry.rootForOwner(`task:${bot.id}:${bot.threadId}:cwd`)).toBe(expectedInventoryRoot(b));break;
  case 'pin':store.pinTaskCwd(bot.id,bot.threadId,b);expect(store.taskByThread(bot.id,bot.threadId)?.cwd).toBe(b);break;
  case 'clear':store.pinTaskCwd(bot.id,bot.threadId,a,{none:true});expect(registry.rootForOwner(`task:${bot.id}:${bot.threadId}:cwd`)).toBeUndefined();break;
- case 'patch':store.patchTask(bot.id,bot.threadId,{cwd:b});expect(registry.rootForOwner(`task:${bot.id}:${bot.threadId}:cwd`)).toBe(b);break;
- case 'committed patch':vi.spyOn(store as unknown as {afterRosterSave:()=>void},'afterRosterSave').mockImplementationOnce(()=>{throw Error('fixture committed fault');});expect(()=>store.patchTask(bot.id,bot.threadId,{cwd:b})).toThrow(RosterPostCommitError);expect(registry.rootForOwner(`task:${bot.id}:${bot.threadId}:cwd`)).toBe(b);break;
+ case 'patch':store.patchTask(bot.id,bot.threadId,{cwd:b});expect(registry.rootForOwner(`task:${bot.id}:${bot.threadId}:cwd`)).toBe(expectedInventoryRoot(b));break;
+ case 'committed patch':vi.spyOn(store as unknown as {afterRosterSave:()=>void},'afterRosterSave').mockImplementationOnce(()=>{throw Error('fixture committed fault');});expect(()=>store.patchTask(bot.id,bot.threadId,{cwd:b})).toThrow(RosterPostCommitError);expect(registry.rootForOwner(`task:${bot.id}:${bot.threadId}:cwd`)).toBe(expectedInventoryRoot(b));break;
  case 'create task':expect(store.createTask(bot.id,'Created',true,undefined,undefined,{teamId:'fixture',createdAt:1})?.cwd).toBeTruthy();break;
  case 'delete task':case 'reconciled deletion':{
   const thread=bot.threadId;store.createTask(bot.id,'Retained');
@@ -83,7 +84,7 @@ it.each(producerPaths)('real Store baseline publication reaches %s',async kind=>
  case 'project add':case 'project change':case 'project remove':{
   const roots=kind==='project remove'?[]:kind==='project add'?[a,b]:[b];
   const result=handleProjectRoute(database(),{origin:'desktop',method:'PUT',path:`/api/groups/${group.id}/project/work-roots`,query:new URLSearchParams(),body:{expectedRevision:projectSettingsFor(database(),group.id)!.revision,roots:roots.map(path=>({path}))},group,now:2,workRootsCommitted:(id,paths)=>store.workRootsCommitted(id,paths)});
-  expect(result?.status).toBe(200);expect(registry.rootForOwner(`group:${group.id}`)).toBe(roots[0]);break;
+  expect(result?.status).toBe(200);expect(registry.rootForOwner(`group:${group.id}`)).toBe(roots.map(path=>expectedInventoryRoot(path))[0]);break;
  }
  case 'delete group':store.deleteGroup(group.id);expect(registry.rootForOwner(`group:${group.id}`)).toBeUndefined();break;
  }

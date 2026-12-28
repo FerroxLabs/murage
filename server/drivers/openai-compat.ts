@@ -2,7 +2,7 @@ import { registerBusyloopPayloadSite, fluxRouteFor } from "../../shared/flux-rou
 import { inspectFluxResponse } from "./flux-busyloop-readers.ts";
 // Transcript-replay driver for OpenRouter, Groq, Together, llama.cpp, and
 // other endpoints that speak the OpenAI chat-completions contract.
-import { assertProviderKey, keyIssuer } from "../../electron/provider-connections.mjs";
+import { assertProviderKey, keyIssuer, PROVIDER_PRESETS } from "../../electron/provider-connections.mjs";
 import { endpointProvider } from "./endpoint-provider.ts";
 import type { ModelCatalog, ProviderDriver } from "../contracts.ts";
 import { createOpenAIChatRuntime } from "./openai-chat.ts";
@@ -212,6 +212,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
       driverKind: DRIVER_KIND,
       apiKey,
       apiUrl: config.url,
+      customEndpoint: !Object.values(PROVIDER_PRESETS).some(({ baseUrl }) => baseUrl === config.url),
       models: currentModels,
       refreshModels: fetchModels,
       localEndpoint,

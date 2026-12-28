@@ -8,7 +8,9 @@ import { activeTrapCount, openLayers } from '../lib/focus-trap';
 import { LazyOverlay } from './LazyOverlay';
 import { LayerSurface } from './LayerSurface';
 import { useLayerContainer } from './LayerSlot';
-import { Sidebar, NewRoomPanel, ArchivedBotsPanel, ArchivedChannelsPanel } from './Sidebar';
+import { Sidebar } from './Sidebar';
+import { NewRoomPanel } from './NewRoomPanel';
+import { ArchivedBotsPanel, ArchivedChannelsPanel } from './SidebarArchived';
 import { RenameChannelDialog, MakeProjectDialog } from './GroupView';
 import { NewTeamDialog } from './NewTeamDialog';
 import { ChannelDetailsPanel } from './ChannelDetailsPanel';
@@ -92,7 +94,7 @@ it('R23-H2: New Team busy consumes Escape without closing or returning', async (
   mount(h(NewTeamDialog, { onClose: close, onDone: vi.fn() }));
   const input = document.querySelector<HTMLInputElement>('input:not([type="checkbox"])')!;
   act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Fixture team'); input.dispatchEvent(new Event('input', { bubbles: true })); });
-  act(() => document.querySelector<HTMLButtonElement>('[role="checkbox"]')!.click());
+  act(() => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
   const create = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Create Team'))!; expect(create.disabled).toBe(false); act(() => create.click()); await settle();
   expect(fixture.api).toHaveBeenCalled(); const id = openLayers()[0].id; press('Escape'); expect(close).not.toHaveBeenCalled(); expect(openLayers()[0].id).toBe(id); expect(document.activeElement).not.toBe(b);
 });
@@ -110,7 +112,8 @@ it('R3b Sidebar export preserves the New or share opener after its menu unmounts
   const opener = document.querySelector<HTMLButtonElement>('[aria-label="New or share"]')!;
   expect(opener).not.toBeNull();
   act(() => { opener.focus(); opener.click(); });
-  const item = Array.from(document.querySelectorAll('button')).find(node => node.textContent?.trim() === 'Export bots…')!;
+  await vi.waitFor(() => expect(document.querySelector('#sidebar-create-options button')).not.toBeNull());
+  const item = Array.from(document.querySelectorAll('button')).find(node => node.textContent?.trim() === 'Export bots')!;
   act(() => { item.focus(); item.click(); });
   expect(openLayers()[0].name).toBe('team-export');
   press('Escape');
@@ -119,29 +122,22 @@ it('R3b Sidebar export preserves the New or share opener after its menu unmounts
   app.unmount();
 });
 
-// Astra r3 Medium 7: "Hire persistent Sidebar trigger return" on the actual Sidebar caller: + menu, then the
-// template chooser, which disappears when Hire opens; Hire starts in the job box and Escape lands on +.
-it('R5-M7: actual Sidebar Hire, opened from the vanishing chooser, starts in the job box and returns to +', async () => {
+it('R5-M7: actual Sidebar Hire opens with templates and returns to +', async () => {
   fixture.api.mockResolvedValue({ bots: [], groups: [], playbooks: [], routines: [], skills: [], templates: [] });
   const app = mount(h(Sidebar, { open: true, onClose: vi.fn() }));
   const opener = document.querySelector<HTMLButtonElement>('[aria-label="New or share"]')!;
   const returned = vi.fn(); opener.addEventListener('focus', returned);
   act(() => { opener.focus(); opener.click(); });
-  const newBot = Array.from(document.querySelectorAll<HTMLButtonElement>('#sidebar-create-options button')).find(node => node.textContent?.trim() === 'New Bot')!;
-  act(() => { newBot.focus(); newBot.click(); });
-  let entry: HTMLButtonElement | undefined;
-  // The chooser is a lazy chunk: the first import in a test run can take a few seconds to transform.
-  for (let tries = 0; tries < 200 && !entry; tries++) {
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
-    entry = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(node => node.textContent?.includes('Hire in one sentence'));
-  }
-  expect(entry).toBeDefined();
+  await vi.waitFor(() => expect(document.querySelector('#sidebar-create-options button')).not.toBeNull());
+  const newBot = Array.from(document.querySelectorAll<HTMLButtonElement>('#sidebar-create-options button')).find(node => node.textContent?.startsWith('New bot'))!;
   returned.mockClear();
-  act(() => { entry!.focus(); entry!.click(); });
+  act(() => { newBot.focus(); newBot.click(); });
   for (let tries = 0; tries < 200 && !document.querySelector('#hire-bot-job'); tries++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
-  expect(entry!.isConnected).toBe(false);
+  expect(newBot.isConnected).toBe(false);
   expect(document.activeElement).toBe(document.querySelector('#hire-bot-job'));
-  expect(openLayers()[0].name).toBe('hire-bot');
+  expect(document.body.textContent).toContain('Hire this bot');
+  expect(document.body.textContent).toContain('Browse the Library');
+  expect(openLayers().map(layer => layer.name)).toEqual(['new-from-template-dialog']);
   expect(returned).not.toHaveBeenCalled();
   press('Escape'); await settle();
   expect(activeTrapCount()).toBe(0);
@@ -157,12 +153,13 @@ async function openCreateMenuUnderEmptyPalette(view: 'menu' | 'chat') {
   mount(h('div', null, h(Sidebar, { open: true, onClose: vi.fn() }), h(CommandPaletteHost, { palette: chunk })));
   const opener = document.querySelector<HTMLButtonElement>('[aria-label="New or share"]')!;
   act(() => { opener.focus(); opener.click(); });
+  await vi.waitFor(() => expect(document.querySelector('#sidebar-create-options button')).not.toBeNull());
   await settle();
   if (view === 'chat') {
-    const newChat = Array.from(document.querySelectorAll<HTMLButtonElement>('#sidebar-create-options button')).find(node => node.textContent?.trim() === 'New chat')!;
+    const newChat = Array.from(document.querySelectorAll<HTMLButtonElement>('#sidebar-create-options [role="menuitem"]')).find(node =>
+      document.getElementById(node.getAttribute('aria-labelledby')!)?.textContent === 'New chat')!;
     act(() => { newChat.focus(); newChat.click(); });
-    await settle();
-    expect(document.querySelector('[data-testid="new-chat-panel"]')).not.toBeNull();
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="new-chat-panel"]')).not.toBeNull());
   }
   const target = view === 'chat'
     ? document.querySelector<HTMLInputElement>('[data-testid="new-chat-panel"] input')!
@@ -202,4 +199,16 @@ it.each(['menu', 'chat'] as const)('R5-HIGH2: %s respects an Esc already prevent
   expect(document.activeElement).toBe(target);
   press('Escape', target); await settle();
   expect(activeTrapCount()).toBe(0);
+});
+
+it("plus moves from chat to bot by keyboard and Escape restores the opener", async () => {
+  mount(h(Sidebar, { open: true, onClose: vi.fn() }));
+  const opener = document.querySelector<HTMLButtonElement>('[aria-label="New or share"]')!;
+  act(() => { opener.focus(); opener.click(); });
+  await vi.waitFor(() => expect(document.querySelector('#sidebar-create-options button')).not.toBeNull());
+  press('ArrowDown');
+  expect(document.activeElement?.textContent).toContain('New bot');
+  press('Escape');
+  await settle();
+  expect(document.activeElement).toBe(opener);
 });

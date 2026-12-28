@@ -28,7 +28,7 @@ test.beforeAll(async () => {
     const group=store.createGroup(${JSON.stringify(ROOM)},[bot.id],false,undefined,{completed:true});
     store.patchGroup(group.id,{channelProject:{goal:'Launch a very long project with a title that must fit on a phone',status:'active',startedAt:1,updatedAt:1}});
     const pair=store.createGroup('U1 pair fixture',[bot.id],true,undefined,{completed:true});
-    store.appendMessage(group.threadId,{role:'bot',kind:'text',text:'The result needs another attempt.',actorKind:'murage',requestId:'request-old',murage:{kind:'failure',retry:{requestId:'request-old'},reassign:{workItemId:'card-one'}}});
+    store.appendMessage(group.threadId,{role:'bot',kind:'text',text:'The result needs another attempt.',actorKind:'murage',requestId:'request-old',murage:{kind:'failure'}});
     store.appendMessage(group.threadId,{role:'bot',kind:'activity',tool:{name:'Messaged Finch',ok:true},comm:{groupId:pair.id,withBotId:bot.id,withName:bot.name,withColor:'orange'}});
     writeFileSync(join(process.env.MURAGE_DATA_DIR,'u1-ids.json'),JSON.stringify({group:group.id,thread:group.threadId,bot:bot.id,pair:pair.id}));
   ` });
@@ -167,18 +167,16 @@ for (const skin of ["light", "dark"] as const) for (const width of [390, 820, 14
   expect(errors).toEqual([]);
 });
 
-test("Murage retry, reassignment, task count and CA1 link work with tool calls hidden", async ({ page }) => {
-  const { calls, errors } = await open(page, 820);
-  const row = page.getByTestId("murage-row");
+test("Murage failure line, task count and CA1 link work with tool calls hidden", async ({ page }) => {
+  const { calls, errors } = await open(page, 390);
+  const rows = page.getByTestId("murage-row");
+  const row = rows.filter({ hasText: "The result needs another attempt." });
   await expect(row.getByText("Murage", { exact: true })).toBeVisible();
-  await expect(row.locator('[data-testid="room-speaker"]')).toHaveCount(0);
-  await row.getByRole("button", { name: "Retry", exact: true }).click();
-  await expect.poll(() => calls.filter((call) => call.path.endsWith("/retry")).length).toBe(1);
-  await row.getByRole("button", { name: "Reassign", exact: true }).click();
-  await row.getByRole("combobox", { name: "Assign to" }).selectOption(ids.bot);
-  await row.getByRole("button", { name: "Reassign request", exact: true }).click();
-  await expect.poll(() => calls.filter((call) => call.path.endsWith("/retry")).length).toBe(2);
-  expect(calls.filter((call) => call.path.endsWith("/retry"))[1].body).toEqual({ assigneeBotId: ids.bot });
+  await expect(rows.locator('[data-testid="room-speaker"]')).toHaveCount(0);
+  // Failure lines have no server offers for Retry or Reassign (project decisions 43701 and 43718).
+  await expect(row.getByText("The result needs another attempt.", { exact: true })).toBeVisible();
+  await expect(row.getByRole("button")).toHaveCount(0);
+  expect(calls.filter((call) => call.path.endsWith("/retry"))).toHaveLength(0);
   await page.getByRole("button", { name: "Chat list", exact: true }).click();
   await expect(page.getByText("3 unread", { exact: false })).toBeVisible();
   await page.keyboard.press("Escape");

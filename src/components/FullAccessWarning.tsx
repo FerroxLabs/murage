@@ -9,11 +9,6 @@ import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "./ui/BoxShell";
 export const FULL_ACCESS_WARNING =
   "This bot will not ask before running commands, editing files or contacting other bots.";
 
-/** What Full access still stops at (server/stop-line.ts). */
-export const FULL_ACCESS_STOP_LINE =
-  "It still asks before deleting anything outside its folder, paying for anything, messaging someone new or posting in public, and reading your keys and passwords.";
-
-
 /** Images follow the level now (server/image-approval.ts): made without a card in
  * the owner's own conversations and routines, with a record, unless the bot's Images setting says otherwise. */
 export const FULL_ACCESS_IMAGES =
@@ -102,7 +97,7 @@ function FullAccessWarningOpen({
               <p className="font-medium text-ink">{level === "unlimited" ? t("noLimits.v1.warning") : FULL_ACCESS_WARNING}</p>
               {level === "unlimited" && openClaw && <p>{t("noLimits.v1.openclaw")}</p>}
               {level === "unlimited" && <p>{t("noLimits.v1.windows")}</p>}
-              {level === "full" && <p>{FULL_ACCESS_STOP_LINE}</p>}
+              {level === "full" && <p>{t("ux.l1.confirm.fullStill")}</p>}
               {onThisComputer && <p>{FULL_ACCESS_ON_THIS_COMPUTER}</p>}
               {scope && <p>{fullAccessScopeNote(scope)}</p>}
               <p>{t("ux.lcopyb.fullAccess.stillAsks")}</p>

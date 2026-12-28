@@ -8,6 +8,8 @@
 // Router answered 401 or 403 to it. Without this line the owner would only
 // see Flux models go quiet. (A refused key is still sent on turns, so the copy
 // says Flux refused it, never that Murage stopped using it.)
+import { Band, splitBand } from "./ui/Band";
+import { Button } from "./ui/Button";
 import { KeyRound } from "lucide-react";
 
 import { t } from "@/lib/i18n";
@@ -26,17 +28,10 @@ export function FluxKeyProblemBanner() {
   // A Cloud home's key is delivered for the customer: they never hold one, so "paste a current key" has nothing to ask of them.
   // Credits trouble reaches them in plain words through the home's own Fuigo pause notice (server/cloud-home/copy.ts fluxPaused*).
   if (!text || isCloudHome()) return null;
-  return (
-    <div role="status" aria-live="polite" className="flex flex-wrap items-center justify-center gap-2 bg-raised px-4 py-2 text-[13px] font-medium text-ink">
-      <KeyRound size={14} className="shrink-0" aria-hidden="true" />
-      <span>{text}</span>
-      <button
-        type="button"
-        onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "models" })}
-        className="min-h-9 rounded-lg bg-control px-3 py-1 text-[13px] font-medium text-ink hover:bg-raised-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-      >
-        {t("fluxKeyBanner.fix")}
-      </button>
-    </div>
-  );
+  const other = state.instances.some(engine => engine.enabled !== false && engine.driverKind !== "fuigoAgent" &&
+    engine.snapshot.state === "available" && engine.snapshot.authenticated === true);
+  const title = state.config?.flux?.keyState === "not-flux" ? t("ux.face-g6c.band.flux.invalid") : splitBand(text).title;
+  return <Band priority="flux" tone="warn" icon={KeyRound} title={title}
+    text={other && t("ux.face-g6c.band.flux.works")}
+    action={<Button title={text} onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "models" })}>{t("fluxKeyBanner.fix")}</Button>} />;
 }

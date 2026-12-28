@@ -157,7 +157,7 @@ describe("the chat gate clears after the sign-in, no reload (e, M1)", () => {
     const view = readFileSync(new URL("../ChatView.tsx", import.meta.url), "utf8");
     expect(view).toContain("const chatSignIn = useChatSignIn(bot, state.instances);");
     expect(view).toContain("const signInLines = chatSignIn.lines;");
-    expect(view).toContain("<ChatComposerGate bot={bot} signIn={chatSignIn} fuigoPending={fuigoPendingHere({ cloud: isCloudHome(), fluxReady: fluxReadyOf(state.config), inUseEngine: chatSignIn.inUseEngine })}>");
+    expect(view).toContain("<ChatComposerGate bot={bot} signIn={chatSignIn} fuigoPending={fuigoPendingHere({ cloud: isCloudHome(), fluxReady: fluxReadyOf(state.config), inUseEngine: chatSignIn.inUseEngine })} stop={<StopTurn bot={bot} alone />}>");
     expect(view).not.toMatch(/useHomeSignInLines\(|<BotChatSignInGate/);
   });
 });

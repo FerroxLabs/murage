@@ -10,9 +10,10 @@ import { containsHomeFluxKey, containsPrimaryFluxKey } from "../shared/flux-cred
 import { cloudHomeCopy } from "./cloud-home/copy.ts";
 import { orderModels } from "../shared/model-order.ts";
 import { resolveModelLabel } from "../shared/model-label.ts";
-import type { ProviderCatalog, ProviderCatalogError, ProviderConnectionRecord, ProviderModel, ProviderPreset, PublicProviderConnection } from "../shared/provider-connections.ts";
+import type { KnownConnection, ProviderCatalog, ProviderCatalogError, ProviderConnectionRecord, ProviderModel, ProviderPreset, PublicProviderConnection } from "../shared/provider-connections.ts";
 import type { SignInConnectionInfo } from "../shared/model-signin.ts";
 import { fluxUsageHeaders, isFluxHost } from "./flux-usage-tags.ts";
+import { fluxErrorCode } from "../shared/flux-busyloop.ts";
 
 /** Endpoint facts for any preset, pasted-key or plan sign-in. */
 export function presetInfo(preset: ProviderPreset) {
@@ -101,7 +102,7 @@ export function normalizeProviderModels(connection: ProviderConnectionRecord, pa
  // The ChatGPT plan backend answers {models:[{slug,display_name,visibility,…}]};
  // only `list` rows are meant for people (Wayland chatgptSubscriptionModels.ts).
  if (connection.preset === "chatgpt" && object(payload) && Array.isArray(payload.models) && payload.models.length <= MAX_MODELS)
-  payload = { data: payload.models.filter(row => object(row) && (row.visibility === undefined || row.visibility === "list")).map(row => ({ id: row.slug, name: row.display_name, context_window: row.context_window })) };
+  payload = { data: payload.models.filter(row => object(row) && (row.visibility === undefined || row.visibility === "list")).map(row => ({ id: row.slug, name: row.display_name, context_window: row.context_window, input_modalities: row.input_modalities, capabilities: row.capabilities, vision: row.vision })) };
  if (!object(payload) || !Array.isArray(payload.data) || payload.data.length > MAX_MODELS) throw new CatalogFailure("invalid-catalog");
  const models: ProviderModel[] = [], seen = new Set<string>();
  for (const row of payload.data) {
@@ -119,9 +120,10 @@ export function normalizeProviderModels(connection: ProviderConnectionRecord, pa
   const output=declaredOutput.length?declaredOutput:fluxCapability==="chat"?["text"]:fluxCapability==="image"||fluxCapability==="audio"?[fluxCapability]:[];
   const textOnly=output.includes("text")&&!output.some(kind=>["image","video","audio","embedding"].includes(kind));
   const chat=fluxCapability!==undefined?fluxCapability==="chat"&&textOnly:!MEDIA.test(row.id)&&(output.length?textOnly:knownChat(connection.preset,row.id,capabilities));
-  const params=strings(row.supported_parameters), input=strings(architecture.input_modalities);
+  const params=strings(row.supported_parameters), input=strings(architecture.input_modalities ?? row.input_modalities);
   const tools=typeof capabilities.function_calling==="boolean"?capabilities.function_calling:params.includes("tools")?true:undefined;
-  const vision=typeof capabilities.vision==="boolean"?capabilities.vision:input.length?input.includes("image"):documentedVision(connection.preset,row.id);
+  const flag=capabilities.vision ?? row.vision;
+  const vision=typeof flag==="boolean"?flag:input.length?input.includes("image"):documentedVision(connection.preset,row.id);
   const reasoning=typeof capabilities.reasoning==="boolean"?capabilities.reasoning:params.includes("reasoning")?true:undefined;
   // The label used to end `… : row.id`, so any provider whose catalog omits
   // names shipped its raw ids to the UI. The Flux Router connection is exactly
@@ -205,6 +207,12 @@ export class ProviderConnectionsService {
  }
  getCatalog(id:string):ProviderCatalog {const connection=this.resolve(id);if(!connection)throw Object.assign(new Error("Model connection not found."),{status:404});if(this.options.resolveAlias?.(id)){const catalog=this.getCatalog("legacy-flux");return{...catalog,connectionId:id,models:catalog.models.map(model=>({...model,connectionId:id}))};}return this.readCache(connection);}
  list():PublicProviderConnection[]{return this.records().map(connection=>{const preset=presetInfo(connection.preset),catalog=this.readCache(connection),signIn=isSignInPreset(connection.preset)?this.options.signIns?.info(connection.id):undefined;return{id:connection.id,preset:connection.preset,label:connection.label,enabled:connection.enabled,revision:connection.revision,baseUrl:preset.baseUrl,protocol:preset.protocol,configured:true,...("legacy" in connection?{legacy:true,managedIn:connection.managedIn}:{}),state:catalog.error||signIn?.state==="needs-sign-in"?"needs-attention":catalog.fetchedAt?"catalog-ready":"saved",catalog,...(signIn?{signIn}:{})};});}
+ /** Whose account every saved connection id is, without its models: what a screen needs to name the payer before (or without) the
+  * catalogs. An old Flux id kept as an alias is no row of its own any more, but its bots still spend the one Flux key's credit. */
+ names(aliasIds:readonly string[]=[]):KnownConnection[]{
+  const rows=this.records().map(({id,preset,label})=>({id,preset,label}));
+  return[...rows,...aliasIds.filter(id=>!rows.some(row=>row.id===id)).map(id=>({id,preset:"flux" as const,label:presetInfo("flux").label,alias:true as const}))];
+ }
  async refreshDue(signal?:AbortSignal):Promise<void>{
   for(const connection of this.records()){
    if(signal?.aborted)return;
@@ -262,7 +270,10 @@ export class ProviderConnectionsService {
     else headers=connection.preset==="anthropic"?{"x-api-key":connection.key,"anthropic-version":"2023-06-01"}:{authorization:`Bearer ${connection.key}`};
     if(isFluxHost(url))headers={...headers,...fluxUsageHeaders({feature:"other"})};
     const response=await this.fetcher(url.toString(),{headers,signal:controllerSignal,redirect:"error"});active();
-    if(!response.ok){void response.body?.cancel();throw new CatalogFailure(catalogStatusCode(response.status,isSignInPreset(connection.preset)),response.status);}
+    if(!response.ok){void response.body?.cancel();
+     // Flux's January 401 for a blocked key: refused, but never a key the owner has to sign in again for.
+     if(isFluxHost(url)&&fluxErrorCode(response.status,undefined,response.headers.get("x-flux-error"))==="key_blocked")throw new CatalogFailure("forbidden",response.status);
+     throw new CatalogFailure(catalogStatusCode(response.status,isSignInPreset(connection.preset)),response.status);}
     if(Number(response.headers.get("content-length")??0)>MAX_BYTES||!response.body){void response.body?.cancel();throw new CatalogFailure("invalid-catalog");}
     const reader=response.body.getReader();let size=0;const chunks:Uint8Array[]=[];try{for(;;){const next=await reader.read();if(next.done)break;size+=next.value.length;if(size>MAX_BYTES){await reader.cancel();throw new CatalogFailure("invalid-catalog");}chunks.push(next.value);}}finally{reader.releaseLock();}
     let data:unknown;try{data=JSON.parse(Buffer.concat(chunks).toString("utf8"));}catch{throw new CatalogFailure("invalid-catalog");}

@@ -9,15 +9,12 @@ import { RELEASE_CHUNK_MAX, checkReleaseAvailable, reserveRelease, withReleaseBu
 import { assertRetainedFence, deferringPendingFence, isPendingFenceDeferral } from "./memory/send-fence.ts";
 import { awaitExactPendingCheck, PENDING_FENCE_WAIT_MS } from "./memory/fence-pending.ts";
 import { logSwallowedConsumingError } from "./consuming-error-log.ts";
+import { decodeProxyFrame, serverMayAsk, validProtocolId, type ProtocolId, type RpcFrame } from "./mcp-frame.ts";
 import { TURN_RELEASE_WAIT_MS } from "./turn-release-wait.ts";
 import { assertConsumingBinding, assertConsumingDescriptor, emitConsumingTurnResponse, isReportedConsumingRefusal, type ConsumingDescriptor, type ConsumingTurnBinding } from "./consuming-turn-response.ts";
 
-export type ProtocolId = string | number;
+export { decodeProxyFrame, validProtocolId, type ProtocolId, type RpcFrame };
 export const frameDigest = (frame: string) => createHash("sha256").update(frame, "utf8").digest("hex");
-export function validProtocolId(id: unknown): id is ProtocolId {
-  return typeof id === "string" && id.length > 0 && Buffer.byteLength(id) <= 128 || typeof id === "number" && Number.isSafeInteger(id);
-}
-export interface RpcFrame { jsonrpc: "2.0"; id?: ProtocolId; method?: string; result?: unknown; error?: unknown; params?: unknown }
 /** cause22 caps: the owner's own turn, asked live where a size cap is about to apply (owner-turn-caps.ts). True only when the binding
  * is live and EVERY open turn of it holds an owner-kept release budget (release-budget.ts keepOwner, bound by the two binders in
  * index.ts). Any doubt answers false: the caps of every other turn. */
@@ -44,17 +41,6 @@ export function itemRefusal(line: string, id?: ProtocolId): Error & { code: "OWN
 }
 export function isItemRefusal(error: unknown): error is Error & { code: "OWNER_ITEM_REFUSED"; line: string; id?: ProtocolId } {
   return (error as { code?: unknown } | null | undefined)?.code === "OWNER_ITEM_REFUSED" && typeof (error as { line?: unknown }).line === "string";
-}
-/** One complete, bounded frame. No batch, trailing newline, coercion or partial JSON. `max`: 8 MiB, or the owner turn's ceiling. */
-export function decodeProxyFrame(text: string): RpcFrame {
-  // MAIN-RULING cause22-no-transport-caps: a frame of any size is decoded; only its shape is checked.
-  if (typeof text !== "string" || !text || /[\r\n]/.test(text)) throw new Error("MEMORY_CONTEXT_REVOKED");
-  const value = JSON.parse(text);
-  if (!value || typeof value !== "object" || Array.isArray(value) || value.jsonrpc !== "2.0"
-    || ("id" in value && !validProtocolId(value.id))) throw new Error("MEMORY_CONTEXT_REVOKED");
-  const request = typeof value.method === "string" && value.method.length > 0 && value.method.length <= 256;
-  if (request ? "result" in value || "error" in value : !("id" in value) || ("result" in value) === ("error" in value) || "method" in value) throw new Error("MEMORY_CONTEXT_REVOKED");
-  return value;
 }
 export interface ProxyFrame {
   readonly instanceId: string;
@@ -207,9 +193,7 @@ export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId
         if (!instanceId || frame.instanceId !== instanceId || pending || frame.sequence !== issued + 1
           || !Number.isSafeInteger(frame.sequence) || !Array.isArray(frame.refs)) reject();
         const rpc = decodeProxyFrame(frame.frame);
-        if (rpc.method && !(rpc.id === undefined
-          ? ["notifications/tools/list_changed", "notifications/resources/list_changed", "notifications/resources/updated", "notifications/prompts/list_changed", "notifications/message", "notifications/progress", "notifications/cancelled"]
-          : ["ping", "roots/list", "sampling/createMessage", "elicitation/create"]).includes(rpc.method)) reject();
+        if (rpc.method && !serverMayAsk(rpc)) reject();
         if (!rpc.method && !requests.has(key(rpc.id!)) && !withdrawn.has(key(rpc.id!))) reject();
         // MAIN-RULING cause22-no-transport-caps: no count of server requests in flight; a repeated id is still a protocol fault.
         if (rpc.method && rpc.id !== undefined && serverRequests.has(key(rpc.id))) reject();

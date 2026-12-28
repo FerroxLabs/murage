@@ -4,6 +4,7 @@
 // refresh on every turn once stale. These tests count what one install sends upstream, with a fake
 // clock, and pin the backoff rules: exponential with jitter, Retry-After honoured, capped, one
 // request in flight per key, no idle traffic, and a cached tool list that outlives a 429.
+import { useLegacyConnectorProbes } from "./testing/connector-probes.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as composio from "./composio.ts";
@@ -422,6 +423,7 @@ it("B1 shared failure response bodies can each be cancelled without waiting for 
 });
 
 it("B2 a tool 503 still permits mandatory EXPIRED inventory verification", async () => {
+  useLegacyConnectorProbes();
   await composio.connectedServices(cfg());
   mcpAnswer = () => {
     inventoryAnswer = () => ({ status: 200, body: { services: { gmail: { connected: false, status: "EXPIRED", accounts: [{ id: "ca_1", status: "EXPIRED" }] } } } });
