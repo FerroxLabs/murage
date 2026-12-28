@@ -89,7 +89,7 @@ test("connection failure is truthful and recovery clears only the connection err
   await expect(page.getByText("Waiting for the page…", { exact: true })).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
   await page.evaluate(() => { (window as unknown as { browserFixture: { actionError: string } }).browserFixture.actionError = "Control permission refused"; });
-  const button = page.getByRole("button", { name: "Take control", exact: true });
+  const button = page.getByRole("button", { name: "Take over", exact: true });
   await button.focus(); await expect(button).toBeFocused(); await page.keyboard.press("Enter");
   await expect(page.getByRole("alert")).toHaveText("Control permission refused");
   const before = await page.evaluate(() => (window as unknown as { browserFixture: { polls: number } }).browserFixture.polls);

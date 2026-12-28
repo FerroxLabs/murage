@@ -1,5 +1,6 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { StepRows } from "./step-rows.ts";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
@@ -194,7 +195,7 @@ it("R2.7 real permission event denies cross-partition writes before Full access 
     presentedRequests: { publish: noop }, localVmThreadTargets: new Map(), groupGoalCoordinatorTurns: new Map(), groupGoalCoordinatorTurnForEvent: noop,
     broadcast: noop, routinePresentation, replyGuardContext: () => null, ownerOnlyDisplayThread: () => false, terminalPreparations: new WeakMap(),
     shellPrepared: new WeakMap(), shellPreparedRecord: new WeakMap(), directRuns: new IndependentThreadRuns(), admittedLedgerLeases: new Map(),
-    engineSignInOwed: new EngineSignInOwed(), engineSignInResume: new EngineSignInResume(), turnOutputRoots: new Map(),
+    engineSignInOwed: new EngineSignInOwed(), engineSignInResume: new EngineSignInResume(), turnOutputRoots: new Map(), stepRows: new StepRows(),
   }, undefined, ownerStream);
   const { event, release } = registerRequest();
   onTestFinished(release);

@@ -12,7 +12,7 @@ import { HELP_INDEX } from "./help-index";
 import { helpResultForBot, searchHelpForBot } from "./help-search";
 
 const RULED =
-  "You choose who a bot can email without asking. The choice is under Advanced. Your bot's level decides first. At Ask, email waits for you, except a new one you ask for yourself. At Automatic, this choice applies. " +
+  "You choose who a bot can email without asking. The choice is under Advanced. Your bot's level decides first. At Ask, email waits for you, except a new one you ask for yourself. At Full access, this choice applies. " +
   'With "Nobody. I approve every email", the bot writes each email and waits until you tap Send. An email you ask for yourself in chat can still go.';
 // MAIN-RULING r254 (1): "every email waits" was false for the owner's own ask (server/email/send-policy.ts ownerSend), so the ruled words say the exception.
 const OLD = "nothing goes out until you tap Send";

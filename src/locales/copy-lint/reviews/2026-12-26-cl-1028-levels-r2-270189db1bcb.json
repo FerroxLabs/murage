@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1028-levels-copyrev",
+    "account": "claude subagent, fresh copy seat for cl-1028-levels: the level card's new and changed lines in eight languages; wrote none of them"
+  },
+  "author": "cl-1028-levels",
+  "date": "2026-12-26",
+  "base": "04dfb303e636fe2055e0eb59c329705c209c59be",
+  "scope": "strings and lint files without a valid review",
+  "strings": {
+    "en:ux.lcopyb.level.askDetail": {
+      "text": "You approve what it does. Writing in its own folder, some lookups and most things you chose to always allow go ahead without asking.",
+      "en": "You approve what it does. Writing in its own folder, some lookups and most things you chose to always allow go ahead without asking.",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.openSet": {
+      "text": "Open chats to update: {count}",
+      "en": "Open chats to update: {count}",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.askDetail": {
+      "text": "Du genehmigst, was er tut. Schreiben im eigenen Ordner, manches Nachschlagen und das meiste, was du dauerhaft erlaubt hast, laufen ohne Nachfrage.",
+      "en": "You approve what it does. Writing in its own folder, some lookups and most things you chose to always allow go ahead without asking.",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.openSet": {
+      "text": "Offene Chats zum Umstellen: {count}",
+      "en": "Open chats to update: {count}",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.askDetail": {
+      "text": "Tú apruebas lo que hace. Escribir en su propia carpeta, algunas consultas y la mayoría de lo que elegiste permitir siempre se hacen sin preguntar.",
+      "en": "You approve what it does. Writing in its own folder, some lookups and most things you chose to always allow go ahead without asking.",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.openSet": {
+      "text": "Chats abiertos por actualizar: {count}",
+      "en": "Open chats to update: {count}",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.askDetail": {
+      "text": "Tu approuves ce qu'il fait. Écrire dans son propre dossier, certaines recherches et la plupart des actions que tu as choisi de toujours autoriser se font sans confirmation.",
+      "en": "You approve what it does. Writing in its own folder, some lookups and most things you chose to always allow go ahead without asking.",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.openSet": {
+      "text": "Discussions ouvertes à mettre à jour : {count}",
+      "en": "Open chats to update: {count}",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.askDetail": {
+      "text": "यह जो करता है, उसे आप मंज़ूरी देते हैं। इसके अपने फ़ोल्डर में लिखना, कुछ खोजें और जिन कामों की आपने हमेशा के लिए अनुमति दी है उनमें से ज़्यादातर काम बिना पूछे हो जाते हैं।",
+      "en": "You approve what it does. Writing in its own folder, some lookups and most things you chose to always allow go ahead without asking.",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.openSet": {
+      "text": "अपडेट होने वाली खुली चैट: {count}",
+      "en": "Open chats to update: {count}",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.askDetail": {
+      "text": "この bot の操作はあなたが承認します。bot 自身のフォルダへの書き込み、一部の検索、常に許可するよう選んだものの大半は、確認なしで進みます。",
+      "en": "You approve what it does. Writing in its own folder, some lookups and most things you chose to always allow go ahead without asking.",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.openSet": {
+      "text": "更新対象の開いているチャット: {count} 件",
+      "en": "Open chats to update: {count}",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.askDetail": {
+      "text": "Você aprova o que ele faz. Escrever na própria pasta, algumas consultas e a maior parte do que você escolheu sempre permitir seguem sem perguntar.",
+      "en": "You approve what it does. Writing in its own folder, some lookups and most things you chose to always allow go ahead without asking.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.openSet": {
+      "text": "Chats abertos para atualizar: {count}",
+      "en": "Open chats to update: {count}",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.askDetail": {
+      "text": "它做的事由你批准。在自己的文件夹中写入、部分查询，以及你选择始终允许的大部分操作，会直接进行而不询问。",
+      "en": "You approve what it does. Writing in its own folder, some lookups and most things you chose to always allow go ahead without asking.",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.openSet": {
+      "text": "待更新的打开聊天：{count}",
+      "en": "Open chats to update: {count}",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

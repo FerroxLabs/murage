@@ -168,7 +168,7 @@ describe("reopening from the You menu", () => {
   it("offers What's new in the You menu and reopens the page from it", () => {
     expect(sidebar).toContain(`{ key: "whats-new", label: t("settings.about.whatsNewTitle"), icon: <Megaphone size={17} />, onSelect: whatsNew.reopen }`);
     expect(sidebar).toContain("const whatsNew = useWhatsNew(desktop, api);");
-    expect(sidebar).toContain(`<WhatsNewHost whatsNew={whatsNew} onNavigate={onNavigate} />`);
+    expect(sidebar).toContain(`<WhatsNewHost.Component whatsNew={whatsNew} onNavigate={onNavigate} />`);
     const onSelect = vi.fn();
     const html = renderToStaticMarkup(createElement(SidebarYouMenuPanel, { items: [{ key: "whats-new", label: "What's new", icon: null, onSelect }] }));
     expect(html).toContain('role="menuitem"');

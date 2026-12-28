@@ -6,9 +6,8 @@
 // and routine turns never lift it. A CAPTCHA is never lifted (BuiltinFloorGate keeps it). Owners: lane q1024-paynl owns this rule and its witness;
 // MAIN owns the policy (who is at No limits); the extension path keeps its own executor rule (browser-extension-executor.ts noLimits).
 import { trustOriginNow } from "./decision/trust-origin.ts";
-import { observeOutsideMarks, observeTurnBegins, SESSION_CARRY_SITE, sessionCarriedSources, turnOutsideMark } from "./email/external-marks.ts";
+import { BUNDLE_OWN_THREAD_SITE, MEMORY_OWN_THREAD_SITE, observeOutsideMarks, observeTurnBegins, SESSION_CARRY_SITE, sessionCarriedSources, turnOutsideMark } from "./email/external-marks.ts";
 import { stickyRung2, type RouteLine } from "./browser-ladder.ts";
-import { MEMORY_OWN_THREAD_SITE } from "./memory/outside-derived.ts";
 
 /** MAIN-RULING (Codex tip audit High 1): a web page or browser mark never lifts the floor; only the owner's own request can pass. Money pushed
  *  by outside content is the edge, so the lift holds only on a turn that carries NO outside mark of any source. There is no "structural" exception:
@@ -97,7 +96,7 @@ function ownBrowsing(source: string, site: string | undefined, threadId: string)
     return carried !== undefined && carried.length > 0 && carried.every(([from, at]) => from !== "earlier turn" && ownBrowsing(from, at, threadId));
   }
   // Q3 section 4: this conversation's own memory counts as own browsing, for the ladder only, after a climb (the record has a line).
-  if (source === "memory" && site === MEMORY_OWN_THREAD_SITE) return liveChain(threadId)?.line !== undefined;
+  if (source === "memory" && (site === MEMORY_OWN_THREAD_SITE || site === BUNDLE_OWN_THREAD_SITE)) return liveChain(threadId)?.line !== undefined;
   return OWN_BROWSING.has(source) || (source === "outside tool" && (site === OWN_BROWSER_ROUTE_SITE || site?.startsWith(`${OWN_BROWSER_ROUTE_SITE} rpc=`) === true));
 }
 const OWNER_KINDS = new Set(["owner-direct", "owner-routine-manual", "owner-routine-scheduled"]);

@@ -34,6 +34,7 @@ import { openLearningGate } from "./open-learning-gate.ts";
 import { consumingFixture } from "./consuming-fixture.ts";
 import { fixtureBoundTurn, fixtureMountTurn } from "./mcp-admission-fixture.ts";
 import { replayMetadata } from "../turn-context.ts";
+import { murageTool } from "../murage-tool-surface.ts";
 import { decorateMemoryInstance } from "../harness/memory-adapter.ts";
 import { droppedPinAddresses } from "../memory/bundle.ts";
 import { MEMORY_REFERENCE_CLOSE, MEMORY_REFERENCE_OPEN, MEMORY_REFERENCE_PREAMBLE, type MemoryBundle } from "../../shared/memory.ts";
@@ -82,14 +83,25 @@ const base = [
   { name: "ask_user", description: "ask the owner", inputSchema: { type: "object", properties: { question: { type: "string" } } } },
 ];
 const kind = process.env.FAKE_TOOLS ?? "base";
+const writer = kind === "open" ? (await import(process.env.WRITER_URL)).createMcpCatalogWriter() : undefined;
 const tools = kind.startsWith("many:")
   ? Array.from({ length: Number(kind.slice(5)) }, (_, i) => ({ name: "t" + i, inputSchema: { type: "object", properties: {} } }))
+  : kind === "objects" ? [
+    { name: "empty", description: "Empty input", inputSchema: { type: "object", additionalProperties: false, maxProperties: 0 } },
+    { name: "open", description: "Open input", inputSchema: { type: "object", properties: null, additionalProperties: { type: "string", maxLength: 8 } } },
+    { name: "choice." + "a".repeat(90), description: "Choose", inputSchema: { type: "object", required: ["n"], additionalProperties: false,
+      $defs: { count: { type: "integer", maximum: 3 } }, properties: { n: { anyOf: [{ $ref: "#/$defs/count" }, { type: "null" }] } } } },
+  ]
+  : kind === "screen" ? [{ name: "agent_browser_screenshot", inputSchema: { type: "object", properties: {} } }]
   : kind === "webread" ? [{ name: "web_read", inputSchema: { type: "object", properties: {} } }]
   : kind === "thread" ? [{ name: "thread_search", inputSchema: { type: "object", properties: { query: { type: "string" } } } }, { name: "thread_read", inputSchema: { type: "object", properties: {} } }]
   : kind === "memory" ? ["memory_search", "memory_save", "memory_get", "memory_propose_correction", "thread_search", "thread_read"].map((name) => ({ name, inputSchema: { type: "object", properties: { query: { type: "string" } } } }))
   : kind === "proposal" ? [{ name: "project_propose", inputSchema: { type: "object", properties: {} } }]
   : kind === "askable" ? [{ name: "ask_user", inputSchema: { type: "object", properties: {} } }, { name: "show_widget", inputSchema: { type: "object", properties: {} } }]
   : kind === "bigschema" ? [...base, { name: "huge", inputSchema: wide(70, 1000) }]
+  : kind === "near-schema" ? [base[0], { name: "open", inputSchema: { type: "object", additionalProperties: true, description: "x".repeat(65_470) } }]
+  : kind === "open" ? [{ name: "open", inputSchema: { type: "object", additionalProperties: true } }]
+  : kind === "near-catalog" ? Array.from({ length: 4 }, (_, i) => ({ name: "t" + i, inputSchema: { type: "object", properties: {}, description: "x".repeat(65_392) } }))
   : kind === "bigcatalog" ? Array.from({ length: 10 }, (_, i) => ({ name: "w" + i, inputSchema: wide(30, 1000) }))
   : kind === "leaky" ? [...base,
     { name: "leaky", description: "signs with " + (process.env.FAKE_TOKEN ?? ""), inputSchema: { type: "object", properties: { auth: { type: "string", default: process.env.FAKE_TOKEN ?? "", examples: [process.env.FAKE_TOKEN ?? ""] } } } },
@@ -110,10 +122,12 @@ process.stdin.on("data", (chunk) => {
 process.stdin.on("end", () => { if (mode !== "ignore-term") setTimeout(() => process.exit(0), 50); });
 function handle(m) {
   record(m);
+  if (writer) return writer.observeRequest(m).respond({ jsonrpc: "2.0", id: m.id, result: m.method === "tools/list" ? { tools } : {} });
   if (m.method === "initialize") return reply(m.id, { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1" } });
   if (m.method === "tools/list") return reply(m.id, { tools });
   if (m.method !== "tools/call") return;
   const name = m.params.name;
+  if (name === "agent_browser_screenshot") return reply(m.id, { content: [{ type: "text", text: "saved screen.png" }, { type: "image", data: "cGljdHVyZQ==", mimeType: "image/png" }] });
   if (name === "echo") return text(m.id, "echo:" + JSON.stringify(m.params.arguments));
   if (name === "noop" || name === "ask_user") return text(m.id, "done");
   if (name === "slow") { if (process.env.FAKE_GRANDCHILD === "orphan") orphan(); return; }
@@ -342,6 +356,19 @@ export function registerToolRoundLoop(name: DriverName) {
 function toolRoundLoop(name: DriverName) {
   const spec = DRIVERS[name];
 
+  it("names the mounted phone and browser tools offered to the model", async () => {
+    const instance = await make(name);
+    script = [() => textReply("done")];
+    const system = `Call ${murageTool("noop", "phone")}. Call ${murageTool("noop", "browser")}.`;
+    const { completed } = await run(instance, { threadId: threadId(), text: "go", system,
+      integrations: { phone: mount(newLog()), browser: mount(newLog()) } }, true);
+    expect(completed.ok).toBe(true);
+    expect(toolNames(bodies[0]!)).toEqual(expect.arrayContaining(["phone_noop", "browser_noop"]));
+    const sent = JSON.stringify(bodies[0]!.messages);
+    expect(sent).toContain("Call phone_noop. Call browser_noop.");
+    expect(sent).not.toContain("Not available in this turn:");
+  });
+
   it.each([true, false])("replays Gemini call metadata through the next request, streaming=%s", async streaming => {
     const instance = await make(name);
     allowAll(instance);
@@ -522,6 +549,45 @@ function toolRoundLoop(name: DriverName) {
     expect(sent).toContain("```murage-question");
     const told = ["ask_user", "show_widget"].filter((tool) => sent.includes(tool));
     expect({ told, offered: told.filter((tool) => offered.some((fn) => fn.endsWith(`_${tool}`))) }).toEqual({ told: named, offered: named });
+  });
+
+  it("sends complete parameter maps and preserves argument constraints", async () => {
+    const instance = await make(name);
+    const refused: string[] = [];
+    fallback = ({ body }) => {
+      for (const { type, function: fn } of body.tools ?? []) {
+        const p = fn?.parameters;
+        if (type !== "function" || !/^[a-zA-Z0-9_-]{1,64}$/.test(fn?.name ?? "") || typeof fn?.description !== "string"
+          || p?.type !== "object" || !p.properties || typeof p.properties !== "object" || Array.isArray(p.properties)) refused.push(fn?.name);
+      }
+      return refused.length ? httpError(400, { error: { message: "Invalid function parameters" } }) : textReply("ok");
+    };
+    const { completed } = await run(instance, { threadId: threadId(), text: "hello",
+      integrations: { custom: { sample: mount(newLog(), { FAKE_TOOLS: "objects" }) } } });
+    expect(refused).toEqual([]);
+    expect(completed.ok).toBe(true);
+    const offered = bodies[0]!.tools;
+    expect(offered.map((t: any) => t.function.parameters)).toEqual([
+      { type: "object", properties: {}, additionalProperties: false, maxProperties: 0 },
+      { type: "object", properties: {}, additionalProperties: { type: "string", maxLength: 8 } },
+      { type: "object", required: ["n"], additionalProperties: false, $defs: { count: { type: "integer", maximum: 3 } },
+        properties: { n: { anyOf: [{ $ref: "#/$defs/count" }, { type: "null" }] } } },
+    ]);
+  });
+
+  it("IMAGECHAT chat completions never replays screenshot bytes", async () => {
+    const instance = await make(name);
+    allowAll(instance);
+    const id = threadId();
+    const capture = { id: "capture", name: "fake_agent_browser_screenshot", args: {} };
+    script = [() => callsReply([capture], "tool_calls"), () => textReply("saved"), () => textReply("continued")];
+    const integrations = { custom: { fake: mount(newLog(), { FAKE_TOOLS: "screen" }) } };
+    expect((await run(instance, { threadId: id, text: "capture", integrations })).completed.ok).toBe(true);
+    expect((await run(instance, { threadId: id, text: "continue", integrations })).completed.ok).toBe(true);
+    expect(toolMessages(bodies[1]!)[0]?.content).toContain("saved screen.png");
+    expect(toolMessages(bodies[1]!)[0]?.content).toContain("reads text only");
+    expect(JSON.stringify(bodies)).not.toContain("cGljdHVyZQ==");
+    expect(toolMessages(bodies[2]!)).toEqual([]);
   });
 
   it("1. advertises the mounted tools with safe schemas, runs an allowed call and returns its result to the model", async () => {
@@ -755,6 +821,22 @@ function toolRoundLoop(name: DriverName) {
     expect(replay?.reasoning_details?.length, "every block is replayed to the model").toBe(300_000);
     expect(answers(events)).toEqual(["done after the long reasoning"]);
   }, 120_000);
+
+  it("3g-JOIN. signed reasoning that streamed in pieces goes back to the model as the one block the provider signed", async () => {
+    const instance = await make(name);
+    answer(instance, () => ({ behavior: "deny" }));
+    const piece = (extra: object) => frame({ choices: [{ delta: { reasoning_details: [{ type: "reasoning.text", index: 0, ...extra }] } }] });
+    script = [
+      () => sse([piece({ text: "I will " }), piece({ text: "look." }), piece({ signature: "sig-1" }),
+        frame({ choices: [{ delta: { tool_calls: [{ index: 0, id: "c_1", type: "function", function: { name: "fake_echo", arguments: "{}" } }] } }] }),
+        frame({ choices: [{ delta: {}, finish_reason: "tool_calls" }] }), DONE]),
+      () => textReply("done after the signed reasoning"),
+    ];
+    const { completed } = await run(instance, { threadId: threadId(), text: "go", integrations: { custom: { fake: mount(newLog()) } } }, true);
+    expect(completed.ok).toBe(true);
+    const replay = (bodies[1]!.messages as Array<Record<string, any>>).find((message) => message.role === "assistant" && Array.isArray(message.reasoning_details));
+    expect(replay?.reasoning_details).toEqual([{ type: "reasoning.text", index: 0, text: "I will look.", signature: "sig-1" }]);
+  });
 
   // MAIN-RULING groupB-left (3) (openai-chat-protocol.ts slotOf): an id-only (Gemini-style) call was placed after Math.max(...slots), one argument per
   // slot, so a reply already holding 300,000 indexed calls threw a RangeError and the reply could not be read. 299,999 indexed calls plus one id-only call
@@ -1603,6 +1685,32 @@ function toolRoundLoop(name: DriverName) {
     expect(JSON.stringify(bodies)).not.toMatch(/rchid-value|Zk8-Mv3#Lr9/);
     expect(nativeText(thread)).not.toMatch(/rchid-value|Zk8-Mv3#Lr9/);
     expect(ran(log)).toEqual([]);
+  });
+
+  it.each(["raw", "bridge"])("keeps a 65,532-byte schema and its sibling when the map cannot fit (%s)", async path => {
+    const instance = await make(name);
+    script = [() => textReply("ok")];
+    const sample = mount(newLog(), { FAKE_TOOLS: "near-schema" });
+    if (path === "bridge") sample.args = ["--input-type=module", "-e",
+      `import { runMcpBridge } from '${new URL("../mcp-bridge.ts", import.meta.url).href}';
+       runMcpBridge({ command: process.execPath, args: ${JSON.stringify(sample.args)}, label: 'fixture' });`];
+    await run(instance, { threadId: threadId(), text: "hi", integrations: { custom: { sample } } });
+    expect(toolNames(bodies[0]!)).toEqual(["sample_echo", "sample_open"]);
+    const parameters = bodies[0]!.tools[1].function.parameters;
+    expect(Buffer.byteLength(JSON.stringify(parameters))).toBe(65_532);
+    expect(parameters).toEqual({ type: "object", additionalProperties: true, description: "x".repeat(65_470) });
+  });
+
+  it("keeps a later server when an earlier map would exceed the turn budget", async () => {
+    const instance = await make(name);
+    script = [() => textReply("ok")];
+    await run(instance, { threadId: threadId(), text: "hi", integrations: { custom: {
+      early: mount(newLog(), { FAKE_TOOLS: "open", WRITER_URL: new URL("../mcp-listed.ts", import.meta.url).href }),
+      late: mount(newLog(), { FAKE_TOOLS: "near-catalog" }),
+    } } });
+    expect(toolNames(bodies[0]!)).toEqual(["early_open", "late_t0", "late_t1", "late_t2", "late_t3"]);
+    expect(bodies[0]!.tools[0].function.parameters).toEqual({ type: "object", additionalProperties: true });
+    expect(Buffer.byteLength(JSON.stringify(bodies[0]!.tools))).toBe(262_137);
   });
 
   it("15. caps: 129 tools, an oversized schema or an oversized catalog drop that server whole, with a notice", async () => {

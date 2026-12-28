@@ -185,7 +185,9 @@ test.describe("a workspace in use", () => {
       await page.route(/RoutineCalendarPage\.tsx|RoutinesPage\.tsx/, async (route) => { await held; await route.continue().catch(() => undefined); });
       await start(page, app, width, height);
       const door = (await openSidebar(page)).locator('[data-door="routines"]').first();
-      const railBefore = await page.screenshot({ clip: { x: 0, y: 60, width: 300, height: 60 } });
+      // The search field: the one part of the sidebar that looks the same wherever you are (a row or a place is marked).
+      const field = page.getByRole("textbox", { name: "Search bots and messages", exact: true });
+      const railBefore = width >= 768 ? await field.screenshot() : null;
       await door.click();
       const loading = page.locator("[data-lazy-overlay]");
       await expect(loading).toBeVisible();
@@ -196,7 +198,7 @@ test.describe("a workspace in use", () => {
       const layer = await loading.evaluate((el) => { const r = el.getBoundingClientRect(); return { left: r.left, position: getComputedStyle(el).position }; });
       if (width >= 768) {
         expect(layer.left, "the sidebar stays free").toBeGreaterThanOrEqual(319);
-        expect((await page.screenshot({ clip: { x: 0, y: 60, width: 300, height: 60 } })).equals(railBefore), "the sidebar is not dimmed").toBe(true);
+        expect((await field.screenshot()).equals(railBefore!), "the sidebar is not dimmed").toBe(true);
       }
       for (const colorScheme of THEMES) {
         await page.emulateMedia({ colorScheme, reducedMotion: "reduce" }); await page.waitForTimeout(400);

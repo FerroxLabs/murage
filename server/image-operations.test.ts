@@ -53,7 +53,7 @@ vi.mock("./attachments.ts", async importOriginal => {
 });
 beforeEach(() => { faults.saveImage = 0; faults.register = 0; });
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=", "base64");
-const detail = { connectionId: "openai", provider: "openai" as const, model: "gpt-image-2", operation: "generate" as const, count: 1 as const, referenceCount: 0 };
+const detail = { connectionId: "openai", provider: "openai" as const, model: "gpt-image-2.6-flare", operation: "generate" as const, count: 1 as const, referenceCount: 0 };
 beforeEach(async () => { closeDatabase(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR,{recursive:true}); });
 afterEach(() => closeDatabase());
 function fixture() {
@@ -302,15 +302,15 @@ it("names the reference count in the owner's paid approval",async()=>{
  const f=fixture(),provider=vi.fn();
  const job=f.operations.execute(f.actor,"refs",{prompt:"edit"},async reserve=>{await reserve({...detail,operation:"edit",referenceCount:3});provider();});
  const refusal=expect(job).rejects.toThrow("not approved");const card=await f.card();
- expect(card.card?.title).toBe("Approve image edit");expect(card.card?.subtitle).toContain("One image from 3 reference images · openai · gpt-image-2");
+ expect(card.card?.title).toBe("Approve image edit");expect(card.card?.subtitle).toContain("One image from 3 reference images · openai · gpt-image-2.6-flare");
  f.operations.resolve(f.actor.threadId,card.card!.requestId!,"deny");await refusal;expect(provider).not.toHaveBeenCalled();
 });
 it("names the pinned upstream endpoint in an OpenRouter approval and nothing for other providers",async()=>{
  const f=fixture(),provider=vi.fn();
- const routed={...detail,connectionId:"openrouter",provider:"openrouter" as const,model:"openai/gpt-image-2",operation:"edit" as const,referenceCount:2,endpointTag:"openai"};
+ const routed={...detail,connectionId:"openrouter",provider:"openrouter" as const,model:"openai/gpt-image-2.6-flare",operation:"edit" as const,referenceCount:2,endpointTag:"openai"};
  const job=f.operations.execute(f.actor,"pinned",{prompt:"edit"},async reserve=>{await reserve(routed);provider();});
  const refusal=expect(job).rejects.toThrow("not approved");const card=await f.card();
- expect(card.card?.subtitle).toContain("One image from 2 reference images · openrouter · openai/gpt-image-2 (pinned to openai, no fallback)");
+ expect(card.card?.subtitle).toContain("One image from 2 reference images · openrouter · openai/gpt-image-2.6-flare (pinned to openai, no fallback)");
  f.operations.resolve(f.actor.threadId,card.card!.requestId!,"deny");await refusal;expect(provider).not.toHaveBeenCalled();
  const g=fixture();
  const plain=g.operations.execute(g.actor,"plain",{prompt:"draw"},async reserve=>{await reserve(detail);provider();});

@@ -317,7 +317,10 @@ export class CalendarCallManager {
       const now = this.now();
       for (const call of this.calls) {
         if (call.nextRunAt == null || call.nextRunAt > now) continue;
-        const scheduledFor = call.nextRunAt;
+        // After an outage the kept time is the FIRST missed call. A later one can be on right now, and that one still rings.
+        const ended = now - call.durationMinutes * 60_000;
+        const current = call.schedule.type === "daily" && call.nextRunAt <= ended ? nextOccurrence(call.schedule, ended) : null;
+        const scheduledFor = current !== null && current <= now ? current : call.nextRunAt;
         if (now - scheduledFor < call.durationMinutes * 60_000) {
           try {
             await this.onDue?.(cloneCall(call), scheduledFor);

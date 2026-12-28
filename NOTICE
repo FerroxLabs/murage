@@ -27,12 +27,11 @@ WhatsApp channel
 --------------------------------------------------------------------------
 
 The WhatsApp channel links the user's own WhatsApp account through Baileys
-(https://github.com/WhiskeySockets/Baileys, npm package "baileys" 7.0.0-rc14),
+(https://github.com/WhiskeySockets/Baileys, npm package "baileys" 7.3.0),
 Copyright (c) 2025 Rajeh Taher/WhiskeySockets, licensed under the MIT License
-(third_party/baileys/LICENSE). Baileys depends on libsignal 6.0.0, licensed
-under the GNU General Public License, version 3 (third_party/libsignal-node/
-LICENSE); GPL-3.0 is compatible with this product's AGPL-3.0-or-later and its
-full text accompanies the distribution. Baileys, jimp and their dependencies
+(third_party/baileys/LICENSE). Its Signal implementation (libsignal 7.0.1 and
+baileys-core 0.6.1, WebAssembly) is MIT licensed as well; the notices of the
+code compiled into it are in baileys-core/THIRD_PARTY_LICENSES.md. Baileys, jimp and their dependencies
 are shipped unmodified under server/node_modules; each package's licence is
 recorded in whatsapp-runtime-manifest.json.
 
@@ -50,7 +49,7 @@ Muse Code engine
 
 Murage talks to a Muse Code CLI the owner installs from Meta through the
 Muse Session Protocol SDK (https://github.com/meta-models/muse-code-sdk, npm
-package "@muse-code/sdk" 1.4.25), Copyright (c) Meta Platforms, Inc. and
+package "@muse-code/sdk" 1.5.4), Copyright (c) Meta Platforms, Inc. and
 affiliates, licensed under the MIT License (third_party/muse-code-sdk/
 LICENSE). The Muse Code CLI itself is not part of this distribution: Murage
 never ships, mirrors or installs it. Meta's terms apply to its use.
@@ -1328,6 +1327,13 @@ The Instrument Serif font (src/assets/fonts/instrument-serif-latin-400-normal.wo
   is Copyright 2022 The Instrument Serif Project Authors
   (https://github.com/Instrument/instrument-serif), licensed under the SIL
   Open Font License, Version 1.1. See third_party/instrument-serif/.
+
+--------------------------------------------------------------------------
+
+The Inter font (src/assets/fonts/inter-latin-variable.woff2, a subset)
+  is Copyright 2020 The Inter Project Authors
+  (https://github.com/rsms/inter), licensed under the SIL
+  Open Font License, Version 1.1. See third_party/inter/.
 
 --------------------------------------------------------------------------
 

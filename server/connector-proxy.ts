@@ -16,6 +16,7 @@ import { dirname } from "node:path";
 import { CACHE_MAX_AGE_MS, cacheEnvFromProcess, clearMountIncomplete, CONNECTOR_LIST_DEADLINE_MS, markMountIncomplete, markMountReady, type MountRef, INITIAL_TOOLS_ASK_HARNESS, INITIAL_TOOLS_IN_FILE, initialToolsFileName, privateCacheDir as privateDirOf, pruneCacheDir, generationLabel, readCacheEntry, readGeneration, removeCacheEntry, writeCacheEntry } from "./connector-cache.ts";
 import { STANDARD_SESSION_TOOLS } from "./composio-standard-tools.ts";
 import { CRED_FILE_ENV, turnSecret } from "./turn-credential.ts";
+import { readBoundedBytes } from "./bounded-body.ts";
 import { createMcpCatalogWriter, type McpRequest } from "./mcp-listed.ts";
 import {
   CONNECTED_APP_RELAY_GRACE_MS,
@@ -670,17 +671,10 @@ function initializeResult(id: unknown, protocolVersion: unknown): Json {
  * It does not grant recovery from a failed transport or an invalid frame. */
 class ConnectorApplicationRefusal extends Error {}
 
+/** Above the 20 MB the server lets a connected-app answer hold (composio.ts), so its own answers always fit. */
+const REPLY_MAX_BYTES = 24 * 1024 * 1024;
 async function readBounded(response: Response): Promise<string> {
-  if (!response.body) return "";
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let text = "";
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    text += decoder.decode(value, { stream: true });
-  }
-  return text + decoder.decode();
+  return new TextDecoder().decode(await readBoundedBytes(response, REPLY_MAX_BYTES, () => new Error("connector service sent too large an answer")));
 }
 
 function parseUpstream(text: string, id: unknown): Json | null {
@@ -838,13 +832,13 @@ async function showConnectorCards(items: ConnectorRequest[], statusOnly = false)
     signal: AbortSignal.timeout(30_000),
   });
   if (!response.ok) {
-    const body = (await response.json().catch(error => {
+    const body = (await readBounded(response).then(text => JSON.parse(text)).catch(error => {
       if ((error as { code?: string })?.code === "MEMORY_CONTEXT_REVOKED") throw error;
       return {};
     })) as { error?: unknown };
     throw new Error(String(body.error ?? `could not show connection card (HTTP ${response.status})`));
   }
-  const body = await response.json() as { pending?: boolean; message?: string };
+  const body = JSON.parse(await readBounded(response)) as { pending?: boolean; message?: string };
   return body.pending === false && typeof body.message === "string" ? body.message : undefined;
 }
 

@@ -27,7 +27,7 @@ describe("RailDoors", () => {
     expect(markup).toContain(">Routines<");
   });
 
-  it("lights exactly one door per view, and none for the team map", () => {
+  it("lights exactly one door per view, and none for the team map or in a chat", () => {
     expect(doorForView("today")).toBe("today");
     expect(doorForView("chat")).toBe("chats");
     expect(doorForView("all-chats")).toBe("chats");
@@ -52,26 +52,30 @@ describe("RailDoors", () => {
 
   it("gives every door a 44 px target and a plain tooltip from the mockup", () => {
     const markup = html();
-    expect(markup.match(/min-h-11/g)).toHaveLength(4);
+    expect(markup.match(/class="sb-place"/g)).toHaveLength(4);
+    const heights = [...read("../../styles.css").matchAll(/\.sb-place \{[^}]*?[;{ ]height: (\d+)px/g)].map((match) => Number(match[1]));
+    expect(heights).toHaveLength(2); // with words beside pictures, and on Pictures only
+    for (const height of heights) expect(height).toBeGreaterThanOrEqual(44);
     for (const tip of ["What happened and what needs you", "Every chat, project and channel", "Everything waiting on your answer", "What your bots do on a schedule"]) {
       expect(markup).toContain(`title="${tip}"`);
     }
   });
 
-  it("names each door on the icon rail, where the label is not shown, and flags a routine problem", () => {
+  it("names each door on the icon rail, word and all, and flags a routine problem", () => {
     const markup = html({ iconsOnly: true, routinesAttention: true });
     expect(markup).toContain('aria-label="Today"');
     expect(markup).toContain('aria-label="Chats"');
     expect(markup).toContain('aria-label="Routines, a routine needs a look"');
     expect(markup).toContain("data-routines-attention");
-    expect(markup).not.toContain(">Today<");
+    // 1.0.28 design lock: Pictures only keeps the word under each of the four pictures.
+    expect(markup).toContain(">Today<");
   });
 });
 
 describe("the shell wiring", () => {
   const app = read("../../App.tsx");
   const sidebar = read("../Sidebar.tsx");
-  const sidebarWiring = /<Sidebar\s+(?:onLayoutChange=\{onSidebarLayout\}\s+)?needs=\{needs\}\s+health=\{health\}/;
+  const sidebarWiring = /<Sidebar\s+(?:onLayoutChange=\{onSidebarLayout\}\s+)?(?:homeSlot=\{[^{}]*\}\s+onManagePlan=\{[^{}]*\}\s+)?needs=\{needs\}\s+health=\{health\}/;
   it("keeps the rail on every view, Routines included", () => {
     expect(app).not.toContain("calendarFocus");
     expect(app).toMatch(sidebarWiring);

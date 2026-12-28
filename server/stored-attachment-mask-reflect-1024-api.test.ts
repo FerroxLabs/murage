@@ -10,7 +10,7 @@
 // Owners: this witness and stored-attachment-mask.ts = q1024-suitefix-a-opus; reflection (pip-reflect.ts) = its own lanes (read only here).
 import { createServer, type Server } from 'node:http';
 import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { launchVerificationServer, type VerificationServer } from '../scripts/control-murage.ts';
 
@@ -85,7 +85,7 @@ it('S3 W8 sweep row reflection: a current commitment holding a stored picture ta
   const upload = await fetch(`${fixture.info.url}/api/attachments?threadId=${encodeURIComponent(bot.threadId)}`, { method: 'POST', headers: { ...headers, 'content-type': 'image/png' }, body: PNG });
   expect(upload.status).toBe(201);
   const path = ((await upload.json()) as { path: string }).path;
-  expect(path).toContain('attachments/');
+  expect(path).toContain('attachments' + sep);
   // the bot's commitment row, through the owner's Continuity route (identity.ts writeBotIdentity), holding the composer's tag for the picture
   const wrote = await api('POST', '/api/memory/action', { action: 'identity-write', botId: bot.id, kind: 'commitment', key: 'drawing', expectedVersion: 0,
     text: `I will keep the ${WORD} drawing on the shelf <attached-image path="${path}" />`, basis: 'owner-fact', audience: 'owner-private' });

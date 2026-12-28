@@ -1,0 +1,192 @@
+/* The model picker, version 4 (ModelPickerDialog.tsx). Loaded with the dialog, never with the first paint. Colours and type come
+   from the tokens in src/styles.css; orange only on "Let Murage choose", Connect, "Use Flux credit" and the used-up words. */
+.mp { --tile: color-mix(in srgb, var(--color-ink) 6%, transparent); --tile-h: color-mix(in srgb, var(--color-ink) 10%, transparent); --sel: color-mix(in srgb, var(--color-ink) 11%, transparent);
+  --sel-line: inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 22%, transparent); color: var(--color-ink); font: var(--lk-t-body); }
+[data-skin="light"] .mp { --tile: color-mix(in srgb, var(--color-ink) 4.5%, transparent); --tile-h: color-mix(in srgb, var(--color-ink) 8%, transparent); --sel: color-mix(in srgb, var(--color-ink) 9%, transparent); }
+.mp-pop { position: absolute; right: 0; top: 100%; z-index: 30; display: grid; grid-template: minmax(0, 1fr) auto / 224px minmax(0, 1fr); width: min(672px, calc(100vw - 16px)); height: 552px; margin-top: 8px; overflow: hidden;
+  border: 1px solid var(--lk-line); border-radius: 16px; background: var(--color-card); box-shadow: 0 18px 50px rgb(0 0 0 / 0.35), 0 2px 8px rgb(0 0 0 / 0.2); animation: mp-in 140ms var(--ui-ease); }
+/* in a bot's settings: the same two columns, in the page */
+.mp-page { position: relative; right: auto; z-index: auto; grid-template-columns: clamp(200px, 37%, 224px) minmax(0, 1fr); width: 100%; height: min(552px, calc(100dvh - 24px)); margin-top: 12px; box-shadow: none; animation: none; }
+.mp-in { max-height: calc(100dvh - 24px); overflow: hidden; margin-top: 12px; border: 1px solid var(--lk-line); border-radius: 16px; background: var(--color-card); }
+.mp button { cursor: pointer; }
+.mp button:disabled { cursor: default; }
+/* A list that cannot be used now looks it, the chosen one too; the foot says why. */
+.mp :is([data-model-choice], [data-runs-engine], [data-used] button):disabled { opacity: 0.45; }
+.mp :is(.mp-foot > p, .mp-about, .mp-notes > p, .mp-card p, .mp-card > span, .mp-runs > p) { text-wrap: balance; }
+.mp :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
+.mp-row, .mp-acct, .mp-cell, .mp-hero, .mp-fold, .mp-link { transition: background-color var(--ui-fast) var(--ui-ease); }
+
+/* left: the accounts */
+.mp-left { display: flex; min-height: 0; flex-direction: column; border-inline-end: 1px solid var(--lk-line-soft); background: color-mix(in srgb, var(--color-panel) 55%, transparent); }
+.mp-head { display: flex; align-items: center; gap: 2px; height: 44px; padding: 0 6px 0 16px; }
+.mp-head > span { flex: 1; min-width: 0; overflow: hidden; color: var(--color-ink-secondary); font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.mp-accts { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 8px 0; }
+/* Rows under the edge fade out; at the end of the list the fade stands below the last one. */
+.mp-accts::after { position: sticky; bottom: 0; display: block; height: 16px; background: linear-gradient(transparent, color-mix(in srgb, var(--color-panel) 55%, var(--color-card))); content: ""; pointer-events: none; }
+.mp-acct { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 50px; margin-bottom: 2px; padding: 6px 8px; border-radius: 10px; text-align: start; }
+.mp-acct:hover { background: var(--tile); }
+.mp-acct[data-open] { background: var(--sel); box-shadow: var(--sel-line); }
+.mp-glyph { display: grid; flex: none; place-items: center; width: 36px; height: 36px; border-radius: 9px; background: var(--tile-h); }
+.mp-ink svg, .mp-ink svg * { fill: currentColor; }
+.mp-ink svg[fill="none"], .mp-ink svg[fill="none"] * { fill: none; }
+.mp-words { flex: 1; min-width: 0; }
+.mp-name { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 13.5px; font-weight: 600; line-height: 18px; }
+.mp-name > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mp-status { display: block; overflow: hidden; color: var(--color-ink-secondary); font-size: 12.5px; line-height: 17px; text-overflow: ellipsis; white-space: nowrap; }
+.mp-ask { color: var(--color-ink); text-decoration: underline; text-decoration-color: var(--color-ink-secondary); text-underline-offset: 3px; }
+.mp-used { color: var(--color-accent-text); }
+.mp-tag { flex: none; padding: 0 7px; border-radius: 99px; background: var(--color-ink); color: var(--color-card); font-size: 11px; font-weight: 600; line-height: 18px; }
+.mp-soft { flex: none; padding: 0 8px; border-radius: 99px; background: var(--tile); color: var(--color-ink-secondary); font-size: 12px; font-weight: 500; line-height: 20px; }
+[data-dense] > .mp-acct { gap: 8px; min-height: 32px; margin: 0; padding: 3px 7px; }
+[data-dense] .mp-glyph { width: 24px; height: 24px; border-radius: 7px; }
+[data-dense] .mp-acct .mp-words { display: flex; align-items: center; gap: 6px; }
+/* One line for the name and the payer. */
+[data-dense] .mp-name { flex: 1 1 0; gap: 4px; }
+[data-dense] .mp-status { flex: 0 0 auto; max-width: 70%; font-size: 12px; }
+[data-dense] .mp-tag { padding: 0 4px; font-size: 10.5px; line-height: 16px; }
+/* In two columns the status and its gap give way before the name and badge. */
+.mp-accts[data-dense] { padding-inline: 4px; }
+.mp-accts[data-dense] > .mp-acct { gap: 5px; padding-inline: 3px; }
+.mp-accts[data-dense] .mp-words { gap: 0; }
+.mp-accts[data-dense] .mp-name { flex: 1 0 auto; max-width: 100%; }
+.mp-accts[data-dense] .mp-status { flex-shrink: 1; text-indent: 4px; }
+.mp-pin { padding: 6px 8px 8px; }
+.mp-pin .mp-glyph { background: transparent; box-shadow: inset 0 0 0 1px var(--lk-line); }
+
+/* right: the models of the account looked at */
+.mp-right { display: flex; min-width: 0; min-height: 0; flex-direction: column; padding: 14px 12px 0; }
+.mp-title { display: flex; align-items: center; gap: 8px; min-height: 22px; padding: 0 4px; }
+.mp-title h3 { flex: 1; min-width: 0; overflow: hidden; font-size: 14.5px; font-weight: 600; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.mp-link { min-height: 32px; margin: -6px -4px -6px 0; padding: 0 8px; border-radius: 8px; color: var(--color-ink-secondary); font-size: 12.5px; white-space: nowrap; }
+.mp-link:hover, .mp-link[aria-expanded="true"] { background: var(--tile); color: var(--color-ink); }
+.mp-link svg { display: inline; margin-inline-start: 4px; vertical-align: -2px; }
+.mp-about { padding: 0 4px; color: var(--color-ink-secondary); font-size: 12.5px; line-height: 18px; }
+.mp-list { flex: 1; min-height: 0; margin: 0 -12px; overflow-y: auto; padding: 4px 12px 10px; }
+.mp-hero { display: flex; flex: none; align-items: center; gap: 12px; width: 100%; min-height: 66px; margin-top: 10px; padding: 10px 12px; border-radius: 13px; background: var(--tile); text-align: start; }
+.mp-hero:hover:enabled { background: var(--tile-h); }
+.mp-on, .mp-hero.mp-on:hover:enabled { background: var(--sel); box-shadow: var(--sel-line); }
+.mp-side { display: flex; flex: none; flex-direction: column; align-items: flex-end; gap: 4px; }
+.mp-nocheck { height: 16px; }
+.mp-spark { display: grid; flex: none; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: var(--color-accent); color: var(--color-accent-ink); }
+.mp-cost { flex: none; color: var(--color-ink-secondary); font-size: 12.5px; font-weight: 500; }
+.mp-cost > i { color: color-mix(in srgb, var(--color-ink-secondary) 35%, transparent); font-style: normal; }
+.mp-trough { display: grid; flex: none; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; margin-top: 8px; padding: 3px; border-radius: 13px; background: var(--color-inset); }
+.mp-cell { min-width: 0; min-height: 50px; padding: 6px 8px; border-radius: 10px; text-align: start; }
+.mp-cell:hover:enabled { background: var(--tile); }
+.mp-cell[aria-checked="true"] { background: var(--color-raised); box-shadow: var(--ui-tab-shadow); }
+.mp-cell > b { display: flex; align-items: center; gap: 7px; font-size: 13.5px; font-weight: 600; line-height: 18px; }
+.mp-cell > span { display: flex; justify-content: space-between; gap: 4px; color: var(--color-ink-secondary); font-size: 12px; line-height: 17px; white-space: nowrap; }
+.mp-bars { display: inline-flex; flex: none; align-items: flex-end; gap: 2px; height: 12px; }
+.mp-bars > i { width: 4px; border-radius: 1px; background: color-mix(in srgb, var(--color-ink) 28%, transparent); }
+.mp-bars > i:nth-child(1) { height: 5px; } .mp-bars > i:nth-child(2) { height: 8px; } .mp-bars > i:nth-child(3) { height: 12px; }
+.mp-bars > i[data-lit] { background: var(--color-ink); }
+.mp-sub { padding: 10px 4px 4px; color: var(--color-ink-secondary); font-size: 12.5px; line-height: 18px; }
+.mp-find { display: flex; flex: none; align-items: center; gap: 10px; height: 36px; margin: 8px 0 4px; padding: 0 12px; border-radius: 10px; background: var(--color-inset); }
+.mp-find:focus-within { outline: 2px solid var(--color-focus); outline-offset: -1px; }
+.mp-find > svg { flex: none; color: var(--color-ink-secondary); }
+.mp-find > input, .mp-find > input:focus-visible { outline: none; }
+.mp-find > input::-webkit-search-cancel-button { filter: grayscale(1); }
+.mp-find > input { flex: 1; min-width: 0; height: 100%; background: transparent; color: var(--color-ink); font-size: 13px; }
+@media (hover: hover) {
+  .mp-find:not(:hover):not(:focus-within) > button { opacity: 0; }
+}
+.mp-find > input::placeholder { color: var(--color-ink-secondary); opacity: 1; }
+.mp-item { position: relative; display: flex; align-items: center; border-radius: 10px; }
+.mp-row { display: flex; flex: 1; align-items: center; width: 100%; gap: 10px; min-width: 0; min-height: 32px; padding: 3px 12px; border-radius: 10px; text-align: start; }
+.mp-item:hover > .mp-row:enabled { background: var(--tile); }
+.mp-row[aria-checked="true"], .mp-item:hover > .mp-row[aria-checked="true"] { background: var(--sel); box-shadow: var(--sel-line); }
+.mp-row > .mp-ink { display: grid; flex: none; place-items: center; width: 17px; color: var(--color-ink-secondary); }
+.mp-row > .mp-words > b { display: block; overflow: hidden; font-size: 13px; font-weight: 500; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.mp-row > .mp-words > small { display: block; overflow: hidden; color: var(--color-ink-secondary); font-size: 12px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
+.mp-row small[data-warning] { color: var(--color-warning); white-space: normal; }
+.mp-star { position: absolute; inset-inline-end: 0; display: grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: 9px; color: var(--color-ink-secondary); opacity: 0; }
+.mp-item:hover > .mp-star, .mp-star:focus-visible, .mp-star[aria-pressed="true"] { opacity: 1; }
+.mp-pop :is(.mp-item:hover, .mp-item:focus-within, .mp-item:has(.mp-star[aria-pressed="true"])) > .mp-row { padding-inline-end: 40px; }
+.mp-star:hover { background: var(--tile); color: var(--color-ink); }
+.mp-star[aria-pressed="true"] svg { fill: currentColor; }
+.mp-fold { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 32px; padding: 0 12px; border-radius: 10px; color: var(--color-ink-secondary); font-size: 13px; font-weight: 500; text-align: start; }
+.mp-fold:hover { background: var(--tile); color: var(--color-ink); }
+.mp-fold > span:first-of-type { flex: 1; min-width: 0; }
+.mp-fold > svg { flex: none; width: 17px; }
+.mp-fold[aria-expanded="true"] > svg:first-child { transform: rotate(90deg); }
+.mp-left-strip { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 2px 12px; min-height: 36px; margin-top: 8px; padding: 6px 12px; border-radius: 10px; background: var(--tile); font-size: 12.5px; }
+.mp-left-strip > i { flex: 1 1 90px; height: 5px; overflow: hidden; border-radius: 9px; background: color-mix(in srgb, var(--color-ink) 18%, transparent); }
+.mp-left-strip > i > i { display: block; height: 100%; border-radius: 9px; background: var(--color-ink); }
+.mp-left-strip > b { font-weight: 600; }
+.mp-left-strip > span { color: var(--color-ink-secondary); }
+.mp-card { display: flex; flex: none; flex-direction: column; align-items: flex-start; gap: 10px; margin-top: 10px; padding: 14px; border-radius: 13px; background: var(--tile); font-size: 13px; line-height: 19px; }
+.mp-card[data-used] { background: color-mix(in srgb, var(--color-accent) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 45%, transparent); }
+.mp-card[data-used] > b { color: var(--color-accent-text); font-weight: 600; }
+.mp-card-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--color-ink-secondary); font-size: 12.5px; }
+.mp-notes { display: flex; flex: none; flex-direction: column; gap: 4px; margin-top: 8px; padding: 0 4px; color: var(--color-ink-secondary); font-size: 12.5px; line-height: 17px; }
+.mp-notes > [data-warning] { color: var(--color-warning); }
+.mp-notes > [role="alert"] { color: var(--color-danger); }
+
+/* foot */
+.mp-foot { display: flex; grid-column: 1 / -1; align-items: center; justify-content: flex-end; gap: 12px; min-height: 52px; padding: 6px 12px 6px 16px; border-top: 1px solid var(--lk-line-soft); }
+.mp-foot > p { flex: 1; min-width: 0; color: var(--color-ink-secondary); font-size: 12.5px; line-height: 17px; }
+/* Why nothing can be changed stands on its own line, over the effort that is off with the rest. */
+.mp-foot[data-locked] { flex-wrap: wrap; gap: 4px 12px; }
+.mp-foot[data-locked] > p { flex: 1 0 100%; }
+.mp-foot > p > b { color: var(--color-ink); font-weight: 600; }
+.mp-effort { display: flex; min-width: 0; align-items: center; gap: 10px; border: 0; font-size: 13px; font-weight: 600; }
+.mp-effort:disabled { opacity: 0.45; }
+.mp-effort select { min-width: 0; max-width: 220px; height: 34px; padding: 0 10px; border: 1px solid var(--lk-line); border-radius: 9px; background: var(--color-inset); color: var(--color-ink); font: var(--lk-t-strong); }
+
+/* what runs it */
+/* It stands in the column, over the choice it is about and never on it. */
+.mp-runs { flex: none; margin-top: 8px; padding: 10px 8px 8px; border-radius: 14px; background: var(--color-raised); box-shadow: 0 0 0 1px var(--lk-line); }
+.mp-runs > b { display: block; padding: 0 8px; font-weight: 600; }
+.mp-runs > p { padding: 2px 8px 8px; color: var(--color-ink-secondary); font-size: 12.5px; line-height: 18px; }
+
+/* the same accounts in one column: the phone sheet, and a bot's settings */
+.mp-stack { display: flex; flex-direction: column; }
+.mp-stack .mp-acct { min-height: 56px; margin: 0; padding: 8px; border-radius: 14px; }
+.mp-stack .mp-name { font-size: 15px; line-height: 20px; }
+.mp-stack .mp-status { font-size: 13px; line-height: 18px; }
+.mp-stack[data-dense] .mp-acct { min-height: 46px; }
+.mp-stack[data-dense] .mp-glyph { width: 30px; height: 30px; }
+.mp-open { border-radius: 14px; background: var(--tile); }
+.mp-block { padding: 4px 8px 8px; }
+.mp-stack .mp-row, .mp-stack .mp-fold { min-height: 46px; }
+.mp-stack .mp-row > .mp-words > b { font-size: 15px; }
+.mp-stack .mp-hero { min-height: 60px; }
+.mp-stack .mp-cell { min-height: 54px; }
+.mp-stack .mp-star { position: static; }
+.mp-stack .mp-star { width: 44px; height: 44px; opacity: 1; }
+.mp-stack .mp-star[aria-pressed="false"] { color: color-mix(in srgb, var(--color-ink-secondary) 60%, transparent); }
+.mp-stack .mp-link { min-height: 44px; }
+.mp-stack .mp-card .lk-btn { width: 100%; height: 44px; }
+.mp-stack .mp-left-strip, .mp-stack .mp-card { margin-bottom: 8px; }
+/* only the list scrolls: the search stays above it */
+.mp-sheet { height: 100%; }
+.mp-sheet .mp-scroll { flex: 1; min-height: 0; margin-inline: -8px; overflow-y: auto; padding: 2px 8px 8px; }
+.mp-stack .mp-find { height: 44px; margin: 0 0 8px; border-radius: 12px; }
+.mp-stack .mp-find > input { font-size: 16px; }
+.mp-stack .mp-runs { box-shadow: none; }
+.mp-in .mp-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+/* narrow cells: the price under the words, never beside them cut */
+.mp-stack .mp-cell > span { flex-direction: column; gap: 0; }
+.mp-stack .mp-cell .mp-cost { font-size: 12px; line-height: 16px; }
+.mp-stack .mp-foot { padding-inline: 8px; flex-wrap: wrap; }
+[data-phone-sheet]:has(.mp-sheet) { height: 85dvh; }
+[data-phone-sheet]:has(.mp-sheet input:focus) { height: calc(100dvh - max(8px, env(safe-area-inset-top))); max-height: none; }
+[data-phone-sheet]:has(.mp-sheet input:focus) [data-phone-sheet-footer] { display: none; }
+.mp-why { display: none; padding: 0 4px 8px; color: var(--color-ink-secondary); font-size: 12.5px; line-height: 17px; text-wrap: balance; }
+[data-phone-sheet]:has(.mp-sheet input:focus) .mp-why { display: block; }
+[data-phone-sheet-footer] .mp-foot { min-height: 44px; padding: 0; border: 0; }
+[data-phone-sheet-footer] .mp-effort { flex: 1 1 auto; }
+[data-phone-sheet-footer] .lk-seg { flex: 1; min-width: 0; }
+[data-phone-sheet-footer] .lk-seg > button { flex: 1; min-width: 0; height: 44px; padding: 0 4px; }
+@media (max-width: 359.98px) { .mp-stack .mp-cell { padding-inline: 5px 2px; } .mp-stack .mp-cell > b { gap: 4px; font-size: 12.5px; } .mp-stack .mp-cell > span { font-size: 11.5px; letter-spacing: -0.01em; }
+  /* the check and the range share the name's line, so the words below have the whole width */
+  .mp-stack .mp-hero { position: relative; gap: 10px; padding: 6px 10px; } .mp-stack .mp-hero .mp-name { font-size: 13.5px !important; } .mp-stack .mp-spark { width: 32px; height: 32px; } .mp-stack .mp-side { position: absolute; top: 7px; right: 10px; flex-direction: row-reverse; } .mp-stack .mp-nocheck { display: none; } }
+/* a short phone: the next account is in view under the one in use */
+@media (max-height: 639.98px) { .mp-pop:not(.mp-page) { margin-top: 6px; } .mp-stack .mp-acct { min-height: 44px; padding-block: 3px; } .mp-stack .mp-block { padding-block: 0 2px; } .mp-stack .mp-hero { min-height: 46px; margin-top: 4px; } .mp-stack .mp-trough { margin-top: 4px; padding: 2px; }
+  .mp-stack .mp-cell { padding-block: 2px; } .mp-stack .mp-row, .mp-stack .mp-fold { min-height: 44px; margin-top: 0; } .mp-stack .mp-about { line-height: 16px; } .mp-stack [data-flux-ours] { display: none; } }
+@keyframes mp-in { from { opacity: 0; transform: translateY(-4px) scale(0.985); } }
+@media (prefers-reduced-motion: reduce) { .mp-pop { animation: none; } }
+/* No effort to choose and nothing to say: no empty band. */
+.mp-stack .mp-foot:empty, .mp-page .mp-foot:empty { display: none; }
+/* Who pays is said whole, on a second line where the column is narrow. */
+.mp-page .mp-accts:not([data-dense]) .mp-status, .mp-page .mp-accts:not([data-dense]) .mp-status > span, .mp-page .mp-pin .mp-status { overflow: visible; white-space: normal; }

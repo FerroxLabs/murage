@@ -46,7 +46,7 @@ const THREAD = "finch-direct";
 const NOTEBOOK = `# Memory\n\n- Juniper is the spare-room code.\n- The plant on my desk is a fern.\n`;
 const WITHOUT = `# Memory\n\n- The plant on my desk is a fern.\n`;
 // q1026-forgetnote: Sean's approved sentence (MAIN :16940, "en.json:3918 forgetNote ... replace it by Sean's sentence, word for word")
-const NOTE = "Forget removes this memory. Your bots stop using it at once and it leaves their notebooks. Your chats are not changed: delete a chat to remove its messages.";
+const NOTE = "Forget looks for the same words. The same fact in other words can stay.";
 const roster: MemoryRoster = {
   bots: [{ id: "finch", threadId: THREAD, section: "Ops" }],
   // a project as every writer stores it (shared/project.ts channelProjectSchema: status, startedAt and updatedAt are required); without startedAt the
@@ -264,6 +264,8 @@ it("W6 the Memory screen's Forget note is the ruling's sentence and Forgotten cl
   const en = pack("en");
   // the behavioural assertions: the en copy the screen renders (MemoryReview.tsx forgetNote, LearnAboutMe.tsx forgotten)
   expect(en["memoryReview.forgetNote"]).toBe(NOTE);
+  expect(en["memoryReview.forgotten"]).toBe("Memory forgotten. Recalled information that depends on it has been cleared.");
+  expect(en["memoryReview.error.notFound"]).toBe("This saved entry was not found.");
   expect(en["learnAboutMe.forgotten"]).toBe("Forgotten.");
   expect(en["learnAboutMe.forgotten"]).not.toMatch(/word/i);
   expect(Object.keys(en).filter(key => key === "memoryReview.forgottenNotebooksPending")).toEqual([]);
@@ -272,7 +274,7 @@ it("W6 the Memory screen's Forget note is the ruling's sentence and Forgotten cl
   const sha = (text: string) => createHash("sha256").update(text).digest("hex");
   for (const locale of LOCALES.slice(1)) {
     const translated = pack(locale);
-    for (const key of ["memoryReview.forgetNote", "learnAboutMe.forgotten"]) {
+    for (const key of ["memoryReview.forgetNote", "memoryReview.forgotten", "memoryReview.error.notebookNotCleaned", "memoryReview.error.notFound", "learnAboutMe.forgotten"]) {
       expect(hashes[locale]![key], `${locale} ${key}`).toBe(sha(en[key]!));
       expect(translated[key], `${locale} ${key}`).toBeTruthy();
       expect(translated[key], `${locale} ${key}`).not.toMatch(/[–—]/);

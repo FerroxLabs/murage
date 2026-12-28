@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1028-browser-app-copyrev2",
+    "account": "claude opus subagent, second fresh read-only copy seat for cl-1028-browser-app: the six strings worded anew after the cl-1028-browser-app-copyrev seat; wrote, proposed and reviewed none of them before"
+  },
+  "author": "cl-1028-browser-app",
+  "date": "2026-12-26",
+  "base": "8dc61e57d1f",
+  "scope": "browser card, Browser tab, screen and attachment strings",
+  "strings": {
+    "es:browser.upload.some": {
+      "text": "Archivos adjuntados a {site}: {n} de {total} ({files}). Sin adjuntar: {missing}.",
+      "en": "Attached {n} of {total} to {site}: {files}. Not attached: {missing}.",
+      "verdict": "pass"
+    },
+    "hi:browserUnavailable.paused": {
+      "text": "आपके Chrome में मेरा काम अभी थमा हुआ है। Chrome में Murage साइड पैनल में “फिर शुरू करें” दबाएँ, फिर दोबारा पूछें।",
+      "en": "I'm paused in your Chrome. Press Resume in the Murage side panel in Chrome, then ask again.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.card.panel": {
+      "text": "Chrome में Murage साइड पैनल में “फिर शुरू करें” दबाएँ।",
+      "en": "Press Resume in the Murage side panel in Chrome.",
+      "verdict": "pass"
+    },
+    "hi:browser.upload.some": {
+      "text": "{site} पर अटैच की गई फ़ाइलें: {total} में से {n} ({files})। अटैच नहीं हुआ: {missing}।",
+      "en": "Attached {n} of {total} to {site}: {files}. Not attached: {missing}.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.screen.off": {
+      "text": "Esta etapa precisa da sua tela, e você escolheu Nunca para mim. Você pode mudar isso na minha aba Navegador.",
+      "en": "This step needs your screen, and you set that to Never for me. You can change it in my Browser tab.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.upload.extension": {
+      "text": "Ainda não consigo anexar arquivos pela extensão do Chrome. Anexe você na página ou me mude para My Chrome na minha aba Navegador.",
+      "en": "I can't attach files through the Chrome extension yet. Attach them on the page yourself, or switch me to My Chrome in my Browser tab.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

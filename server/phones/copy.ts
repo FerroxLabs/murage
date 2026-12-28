@@ -11,11 +11,15 @@ export type PhoneRpcCopy = Pick<typeof PHONE_COPY, "refused" | "invalidArgs">;
 /**
  * The lines added to a turn's instructions. A bot with no phone grant gets nothing. A grant on a turn that holds the phone tools gets the
  * instruction lines; a grant on any other turn (no authority: a queued line, a room, a routine, a shared line) gets the withheld note; a `via` turn gets the one that names Ask again.
+
+ * Only an owner audience is ever told about the owner's phone: a guest's turn gets nothing.
  */
-export function phoneInstructionLines(input: { hasGrant: boolean; offered: boolean; authority: boolean; mounted: boolean; via?: boolean }): string[] {
+export function phoneInstructionLines(input: { ownerAudience: boolean; marked: boolean; handedOver: boolean; privateChat: boolean; hasGrant: boolean; offered: boolean; authority: boolean; mounted: boolean; via?: boolean }): string[] {
   if (!input.hasGrant || !input.offered) return [];
-  // A share or ask-intent turn never holds the phone tools, whatever is mounted.
+  // A share or ask-intent turn never holds the phone tools, whatever is mounted. It came from the owner's own phone, so it is told why.
   if (input.via) return [PHONE_COPY.withheldVia];
-  if (input.mounted) return [...PHONE_COPY.instructions];
-  return input.authority ? [] : [PHONE_COPY.withheld];
+  if (!input.ownerAudience) return [];
+  if (input.mounted) return [input.marked ? PHONE_COPY.instructionMarked : PHONE_COPY.instructionUnmarked, ...PHONE_COPY.instructions];
+  if (input.authority) return [];
+  return [input.handedOver ? PHONE_COPY.withheldHandedOver : input.privateChat ? PHONE_COPY.withheld : PHONE_COPY.withheldNotPrivate];
 }

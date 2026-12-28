@@ -6,11 +6,12 @@
 // approvals "Always allow for this routine" remembered, each removable. The
 // server decides what each covers (server/routine-permissions.ts); this only
 // shows it. Writing either is the desktop app's alone, like every routine edit.
+import { localeCode } from "@/lib/i18n";
 import { useState } from "react";
 import { api, useStore } from "@/state/store";
 import { describeGrant } from "@/lib/remembered-grants";
 import { grantKeyWords } from "@/lib/routine-grant-words";
-import { PERMISSION_MODES } from "./PermissionModeMenu";
+import { PERMISSION_MODES } from "./PermissionModes";
 import type { PermissionMode } from "@/lib/permission-mode";
 import type { Routine } from "@/lib/routines";
 
@@ -25,7 +26,18 @@ export function routinePermissionPatch(choice:RoutineLevelChoice,routine?:Pick<R
 }
 
 export function routineLevelHelp(choice: RoutineLevelChoice): string {
-  if (choice === "inherit") return "Uses the bot’s current approval level.";
+  if (choice === "inherit") {
+    switch (localeCode()) {
+      case "de": return "Es gilt die niedrigere Stufe der beiden, die gerade für den Bot gilt und die für diese Routine gespeichert ist. Hat der Bot keine Grenzen, gilt das auch für die Routine.";
+      case "es": return "Usa el nivel más bajo entre el actual del bot y el guardado con la rutina. Si el bot está en Sin límites, la rutina también.";
+      case "fr": return "Le niveau le plus bas entre celui du bot et celui enregistré pour la routine s’applique. Si le bot passe à Sans limites, la routine aussi.";
+      case "hi": return "बॉट के मौजूदा स्तर और रूटीन के साथ सहेजे गए स्तर में से निचला स्तर लागू होता है। बॉट बिना सीमा पर हो तो रूटीन भी उसी स्तर पर चलता है।";
+      case "ja": return "ボットの現在のレベルとルーチンに保存したレベルのうち、低い方を使います。ボットが「制限なし」の場合はルーチンも「制限なし」です。";
+      case "pt-BR": return "Usa o menor nível entre o atual do bot e o salvo na rotina. Se o bot estiver em Sem limites, a rotina também estará.";
+      case "zh": return "使用机器人当前级别和例程保存的级别中较低的一个。如果机器人设为“无限制”，例程也会跟随。";
+      default: return "Uses the lower of the bot’s current level and the level saved with this routine. If the bot has No limits, the routine follows it.";
+    }
+  }
   const detail = PERMISSION_MODES.find((entry) => entry.mode === choice)!.detail;
   return `Every run of this routine: ${detail.charAt(0).toLowerCase()}${detail.slice(1).replace(/\.$/, "")}.`;
 }

@@ -80,7 +80,7 @@
     "message": "Murage 未连接"
   },
   "spBotLine": {
-    "message": "$BOT$ 在“$CONVERSATION$”中",
+    "message": "$BOT$ · $CONVERSATION$",
     "placeholders": {
       "bot": {
         "content": "$1"
@@ -105,12 +105,6 @@
   "spStateYourTurn": {
     "message": "轮到你"
   },
-  "spModeStep": {
-    "message": "每一步都询问"
-  },
-  "spModeTask": {
-    "message": "每个任务询问一次"
-  },
   "spModeFull": {
     "message": "完全放行"
   },
@@ -133,7 +127,7 @@
     "message": "共享此标签页"
   },
   "btnUnshare": {
-    "message": "取消共享"
+    "message": "移除"
   },
   "spTaskTitle": {
     "message": "此任务"
@@ -247,22 +241,6 @@
   "spModeTitle": {
     "message": "审批模式"
   },
-  "spHintStep": {
-    "message": "$BOT$ 在每次更改网站的操作前都会询问。",
-    "placeholders": {
-      "bot": {
-        "content": "$1"
-      }
-    }
-  },
-  "spHintTask": {
-    "message": "每个网站一张卡片，之后 $BOT$ 完成任务。",
-    "placeholders": {
-      "bot": {
-        "content": "$1"
-      }
-    }
-  },
   "spHintFull": {
     "message": "普通操作不再显示卡片。只有你能做的事仍会交还给你。"
   },
@@ -275,7 +253,7 @@
     }
   },
   "spUnshareAria": {
-    "message": "取消共享 $SITE$",
+    "message": "移除 $SITE$",
     "placeholders": {
       "site": {
         "content": "$1"
@@ -301,18 +279,10 @@
     "message": "连接到 Murage"
   },
   "spSetupBody": {
-    "message": "Murage 需要先设置这个浏览器才能连接。在 Murage 应用中打开某个机器人的浏览器面板，选择“Use my Chrome”，然后按“Set up my browser”。之后在这里按“检查连接”。"
+    "message": "请在这台电脑上打开 Murage。在机器人的“浏览器”标签页中选择“My Chrome + extension”，然后按“Authorize connection”。"
   },
   "spCheckConnection": {
     "message": "检查连接"
-  },
-  "spProfile": {
-    "message": "Chrome 用户资料：$PROFILE$",
-    "placeholders": {
-      "profile": {
-        "content": "$1"
-      }
-    }
   },
   "spBodyWorking": {
     "message": "正在你共享的标签页中工作。"
@@ -321,7 +291,12 @@
     "message": "在你继续之前，标签页保持私密。"
   },
   "spBodyStopped": {
-    "message": "此任务已停止。请让机器人在新对话中重新开始。"
+    "message": "此任务已停止。请打开 Murage，在 $BOT$ 的聊天中按“重新开始”。",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
   },
   "spBodyReconnect": {
     "message": "正在等待 Murage 重新连接此机器人。"
@@ -339,13 +314,13 @@
     "message": "共享标签页之前，请先在 Murage 中继续此机器人。"
   },
   "spErrTabOwned": {
-    "message": "此标签页已归另一个机器人所有。"
+    "message": "此标签页已被另一个任务使用。"
   },
   "spErrUnknownBinding": {
     "message": "请先在 Murage 中开始一个浏览器任务。"
   },
   "spErrBindingStopped": {
-    "message": "此任务已停止。请让机器人在新对话中重新开始。"
+    "message": "此任务已停止。请打开 Murage，在机器人的聊天中按“重新开始”。"
   },
   "spErrGeneric": {
     "message": "浏览器操作未能完成。请检查连接后重试。"
@@ -394,9 +369,6 @@
   "spPhaseWaiting": {
     "message": "正在等你操作"
   },
-  "btnNewTask": {
-    "message": "开始新任务"
-  },
   "spRecoveryReshare": {
     "message": "Murage for Chrome 已重新开始。请再次共享你的标签页以继续。"
   },
@@ -436,5 +408,79 @@
         "content": "$1"
       }
     }
+  },
+  "spReady": {
+    "message": "$BOT$ 已就绪",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spBodyReady": {
+    "message": "当前没有任务在运行。请在 Murage 中告诉 $BOT$。",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spFinished": {
+    "message": "$BOT$ 刚刚完成",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spBodyFinished": {
+    "message": "现在没有任务在运行。"
+  },
+  "spIdle": {
+    "message": "目前没有机器人在使用这个 Chrome。请在 Murage 中告诉机器人，它会显示在这里。"
+  },
+  "spShareWhen": {
+    "message": "$BOT$ 的任务运行时才能共享标签页。",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spNowStep": {
+    "message": "$BOT$ 每一步都会询问。",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spNowTask": {
+    "message": "$BOT$ 每个任务询问一次。",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spPickStep": {
+    "message": "改为每一步都询问"
+  },
+  "spPickTask": {
+    "message": "改为每个任务询问一次"
+  },
+  "spNoLimits": {
+    "message": "$BOT$ 在这里处于“无限制”级别。除了删除账户或大量数据之前，它不会询问就直接操作。",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spErrShareChanged": {
+    "message": "该标签页未共享。请再按一次共享。"
+  },
+  "spMore": {
+    "message": "更多"
   }
 }

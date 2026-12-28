@@ -517,6 +517,11 @@ it.each(["startup", "post-mint drain", "dropped token"])("C04 %s keeps held revo
   expect(credentials.fluxComposioPendingRevokeTokens).toBe("");
 });
 
+/** An answer whose body arrives only after `resume`; `entered` runs when the reader first asks for it. */
+const heldWhileRead = (body: unknown, entered: () => void, resume: Promise<void>) => new Response(new ReadableStream<Uint8Array>({
+  async pull(controller) { entered(); await resume; controller.enqueue(new TextEncoder().encode(JSON.stringify(body))); controller.close(); },
+}, { highWaterMark: 0 }), { headers: { "content-type": "application/json" } });
+
 it.each(["dead delete", "alias retry"])("S11 %s re-admits after an intervening origin refusal", async leg => {
   let entered!: () => void, release!: () => void;
   const paused = new Promise<void>(resolve => { entered = resolve; });
@@ -528,12 +533,8 @@ it.each(["dead delete", "alias retry"])("S11 %s re-admits after an intervening o
     if (path === "/v1/catalog") return Response.json({}, { status: 429, headers: { "retry-after": "7200" } });
     if (path.endsWith("/authorize")) { posts++; return posts === 1 ? Response.json({}, { status: 409 }) : Response.json({ url: "https://connect.composio.dev/link/fixture" }); }
     if (path === "/v1/connectors/connected") {
-      const response = Response.json({ services: { fixture: { connected: false, status: "EXPIRED", accounts: [{ id: "ca_dead", alias: "work", status: "EXPIRED" }] } } });
-      if (leg === "dead delete") {
-        const json = response.json.bind(response);
-        Object.defineProperty(response, "json", { value: async () => { entered(); await resume; return json(); } });
-      }
-      return response;
+      const inventory = { services: { fixture: { connected: false, status: "EXPIRED", accounts: [{ id: "ca_dead", alias: "work", status: "EXPIRED" }] } } };
+      return leg === "dead delete" ? heldWhileRead(inventory, entered, resume) : Response.json(inventory);
     }
     if (init?.method === "DELETE") { deletes++; if (leg === "alias retry") { entered(); await resume; } return Response.json({ removed: 1 }); }
     return Response.json({ ready: true });
@@ -558,9 +559,8 @@ it("S11 replacement retirement re-admits after the new inventory reply", async (
     hits.push({ path, method: init?.method ?? "GET", at: Date.now() });
     if (path === "/v1/catalog") return Response.json({}, { status: 429, headers: { "retry-after": "7200" } });
     if (path === "/v1/connectors/connected") {
-      const response = Response.json({ services: { gmail: { connected: true, status: "ACTIVE", accounts } } });
-      if (pause) { const json = response.json.bind(response); Object.defineProperty(response, "json", { value: async () => { entered(); await resume; return json(); } }); }
-      return response;
+      const inventory = { services: { gmail: { connected: true, status: "ACTIVE", accounts } } };
+      return pause ? heldWhileRead(inventory, entered, resume) : Response.json(inventory);
     }
     if (path === "/v1/mcp") {
       const payload = JSON.parse(String(init?.body));

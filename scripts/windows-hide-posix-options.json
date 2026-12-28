@@ -174,7 +174,7 @@
       "callee": "spawn",
       "ordinal": 0,
       "index": 2,
-      "options": "{ env: { PATH: process.env.PATH, HOME: evidence, TMPDIR: tmpdir(), MURAGE_CONNECTION_EVIDENCE: evidence, MURAGE_FIXTURE_HARNESS: engine.info.url }, stdio: [\"ignore\", \"pipe\", \"pipe\"] }"
+      "options": "{ env: { PATH: process.env.PATH, HOME: evidence, TMPDIR: tmpdir(), MURAGE_CONNECTION_EVIDENCE: evidence, MURAGE_FIXTURE_HARNESS: engine.info.url, MURAGE_COMPANION_TOKEN: companionToken }, stdio: [\"ignore\", \"pipe\", \"pipe\"] }"
     },
     {
       "file": "electron/skill-recorder.mjs",

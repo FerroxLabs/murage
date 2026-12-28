@@ -75,7 +75,7 @@ describe("what is already here: one row", () => {
 
   it("marks a local model local with the neutral line", () => {
     const [row] = firstRunDetection(view({
-      agents: [agent({ id: "ollama", name: "generic", localModel: { model: "qwen3:8b", host: "Ollama" } })],
+      agents: [agent({ id: "ollama", name: "generic", localModel: { model: "qwen3:8b", host: "Ollama", place: "here" } })],
     })).rows;
     expect(row.icon).toBe("local");
     expect(row.detail).toBe(copy.localDetail);

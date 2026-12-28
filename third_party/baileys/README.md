@@ -2,13 +2,12 @@
 
 Murage links a local WhatsApp Web multi-device session through
 [Baileys](https://github.com/WhiskeySockets/Baileys), npm package `baileys`,
-pinned at exactly `7.0.0-rc14`. Advisory review is a release gate; see
+pinned at exactly `7.3.0`. Advisory review is a release gate; see
 `ADVISORY.md` and `advisory.json`. Licence: MIT, Copyright (c) 2025 Rajeh Taher /
 WhiskeySockets (see `LICENSE`).
 
-Baileys depends on `libsignal` 6.0.0, which is GPL-3.0; its licence text is in
-`../libsignal-node/LICENSE`. GPL-3.0 is compatible with Murage's
-AGPL-3.0-or-later.
+Baileys depends on `libsignal` 7.0.1 and `baileys-core` 0.6.1 (WebAssembly), both
+MIT. Up to 1.0.27 Murage shipped `libsignal` 6.0.0, which was GPL-3.0.
 
 Baileys is staged unmodified into `server/node_modules` by
 `scripts/stage-whatsapp-runtime.mjs`. Upstream disclaimer, quoted:

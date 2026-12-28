@@ -1,6 +1,12 @@
+import { useLegacyConnectorProbes } from "./testing/connector-probes.ts";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { RoutineManager } from "./routines.ts";
+import { removeTempDirSync } from "./testing/cleanup.ts";
 import { createServer, type Server } from "node:http";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { applyManagedBrokerMessage, appsNeedingReconnect, connectedInventory, connectedServices, primeBrokerReadiness, relayConnectedAppCall, resetManagedBrokerState } from "./composio.ts";
+import { applyManagedBrokerMessage, appsNeedingReconnect, connectedInventory, connectedServices, primeBrokerReadiness, relayConnectedAppCall, resetManagedBrokerState, runConnectorHealthPass, scheduledConnectorToolkits } from "./composio.ts";
 import { readAppAnswer } from "./connected-app-health.ts";
 import type { AppConfig } from "./config.ts";
 
@@ -16,7 +22,7 @@ beforeAll(async () => {
     if (req.url?.endsWith("/health")) return void res.end(JSON.stringify({ ready: true }));
     if (req.url?.endsWith("/connected")) { inventoryReads++; return void res.end(JSON.stringify({ services: Object.fromEntries(Object.entries(accounts).map(([slug, list]) => [slug, { connected: true, status: "ACTIVE", accounts: list }])) })); }
     const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(chunk);
-    const body = JSON.parse(Buffer.concat(chunks).toString()); calls.push(body);
+    const body = JSON.parse(Buffer.concat(chunks).toString()); calls.push({ ...body, at: Date.now() });
     res.statusCode = mcpStatus;
     res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, ...(failure ?? { result: { content: [{ type: "text", text: "ok" }] } }) as object }));
   });
@@ -35,6 +41,70 @@ let id = 0;
 function call(tool = "GMAIL_FETCH_EMAILS", account = "work", options = {}) {
   return relayConnectedAppCall(cfg, { jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name: "COMPOSIO_MULTI_EXECUTE_TOOL", arguments: { tools: [{ tool_slug: tool, account, arguments: {} }] } } }, undefined, undefined, { botId: "fixture", ...options });
 }
+it.each(["dispatch", "background"])("hourly routine uses only requested tools at the due minute (%s)", async path => {
+  const hour = 3_600_000;
+  let now = Date.UTC(2027, 0, 1, 0, 17);
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  accounts.gmail!.push({ id: "c", status: "ACTIVE" });
+  await connectedInventory(cfg, { force: true, fresh: true });
+  const dir = mkdtempSync(join(tmpdir(), "hourly-"));
+  const manager = new RoutineManager({
+    file: join(dir, "routines.json"), now: () => now, botState: () => "ready",
+    createTask: () => ({ threadId: "queue" }),
+    startTurn: async (_bot, threadId) => {
+      const run = manager.routineRunForThread(threadId, true)!;
+      await call(undefined, "work", { scheduled: run.triggerSource === "schedule", routineId: run.routineId, routineRevision: run.updatedAt });
+      manager.handleRuntimeEvent({ eventId: run.runId, threadId, provider: "fake", createdAt: new Date(now).toISOString(), type: "turn.completed", ok: true });
+    },
+  });
+  try {
+    const first = now + hour;
+    const routine = manager.create({ botId: "fixture", name: "Queue", prompt: "Read queue", schedule: { type: "interval", everyMinutes: 60, anchorAt: first } });
+    // The previous day's last call teaches the monitor which app this routine uses.
+    await call(undefined, "work", { scheduled: true, routineId: routine.id, routineRevision: routine.updatedAt });
+    calls = [];
+    const due = Array.from({ length: 24 }, (_, i) => first + i * hour);
+    const background: number[] = [];
+    for (const at of due) {
+      now = at - 60_000;
+      await manager.tick();
+      now = at;
+      if (path === "background") {
+        const before = inventoryReads;
+        await runConnectorHealthPass(cfg, time => scheduledConnectorToolkits(cfg, manager.listRoutines(), time));
+        background.push(inventoryReads - before);
+      }
+      await manager.tick();
+    }
+    const sent = calls.filter(c => c.method === "tools/call");
+    const work = sent.filter(c => c.params.arguments.tools[0].tool_slug === "GMAIL_FETCH_EMAILS");
+    expect(work.map(c => c.at)).toEqual(due);
+    const extra = sent.flatMap(c => c.params.arguments.tools).filter(t => t.tool_slug !== "GMAIL_FETCH_EMAILS");
+    expect(accounts.gmail!.map(a => extra.filter(t => t.account === a.id).length)).toEqual([0, 0, 0]);
+    expect(sent).toHaveLength(24);
+    expect(extra).toEqual([]);
+    if (path === "background") expect(background).toEqual(Array(24).fill(1));
+  } finally { manager.stop(); removeTempDirSync(dir); }
+});
+
+it("first refused ordinary call shows Reconnect for the affected account", async () => {
+  failure = { result: { isError: true, content: [{ type: "text", text: JSON.stringify({ status: 401 }) }] } };
+  const reply = await call();
+  expect(calls).toHaveLength(1);
+  expect(new TextDecoder().decode(reply.bytes)).toMatch(/Gmail.*Reconnect/s);
+  expect(appsNeedingReconnect(cfg).map(app => app.accounts)).toEqual([[{ id: "a", alias: "work" }]]);
+});
+
+it("free inventory shows Reconnect for an expired account without a tool call", async () => {
+  accounts.gmail![0]!.status = "EXPIRED";
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 300_000);
+  const before = inventoryReads;
+  await runConnectorHealthPass(cfg, () => ["gmail"]);
+  expect(inventoryReads).toBeGreaterThan(before);
+  expect(appsNeedingReconnect(cfg).map(app => app.accounts)).toEqual([[{ id: "a", alias: "work" }]]);
+  expect(calls).toEqual([]);
+});
+
 // CHANGED (hl-optional, 1.0.19 owner report): INITIATED, INITIALIZING, FAILED and INACTIVE left this list. A sign-in in
 // progress, one that never finished and an account the owner switched off were never a working sign-in, and marking
 // them asked owners to "sign in again" to apps they never connected (and twice during a Reconnect). They are asserted
@@ -69,6 +139,7 @@ it("R2 successful content and permission refusals never impersonate an auth fail
   }
 });
 it("R2 scheduled preflight uses one safe read per account, hourly, before work; never probes unknown toolkits", async () => {
+  useLegacyConnectorProbes();
   accounts.slack = [{ id: "s", status: "ACTIVE" }];
   accounts.googlecalendar = [{ id: "c", status: "ACTIVE" }];
   accounts.buffer = [{ id: "q", status: "ACTIVE" }];
@@ -90,6 +161,7 @@ it("R2 scheduled preflight uses one safe read per account, hourly, before work; 
   expect(probes().every(c => c.params.arguments.sync_response_to_workbench === false)).toBe(true);
 });
 it("R2 preflight catches an ACTIVE idle lapse and stops scheduled work", async () => {
+  useLegacyConnectorProbes();
   failure = { result: { isError: true, content: [{ type: "text", text: JSON.stringify({status:401}) }] } };
   const reply = await call(undefined, undefined, { scheduled: true });
   expect(calls.every(c => String(c.id).startsWith("health-"))).toBe(true);
@@ -99,9 +171,6 @@ it("R2 preflight catches an ACTIVE idle lapse and stops scheduled work", async (
 });
 
 it("R2 hourly probe budget survives reopening the ledger and renewal of the owner token", async () => {
-  const { mkdtempSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
   const { ConnectorHealthStore } = await import("./connector-health-store.ts");
   const file = join(mkdtempSync(join(tmpdir(), "probe-budget-")), "health.json");
   const first = new ConnectorHealthStore(file);
@@ -142,6 +211,7 @@ it("Flux contract: an in-band project-key error is not mistaken for upstream acc
   expect(appsNeedingReconnect(cfg)).toEqual([]);
 });
 it.each([401, 403])("Flux contract: preflight upstream %s with ACTIVE status raises reconnect", async status => {
+  useLegacyConnectorProbes();
   failure = { result: { isError: true, content: [{ type: "text", text: JSON.stringify({status}) }] } };
   const before = inventoryReads;
   await call(undefined, undefined, { scheduled: true });
@@ -150,6 +220,7 @@ it.each([401, 403])("Flux contract: preflight upstream %s with ACTIVE status rai
   expect(appsNeedingReconnect(cfg)[0]?.accounts).toHaveLength(2);
 });
 it("Flux contract: a JSON error inside MCP content is still an upstream preflight failure", async () => {
+  useLegacyConnectorProbes();
   failure = { result: { isError: true, content: [{ type: "text", text: JSON.stringify({ status: 401, message: "Unauthorized" }) }] } };
   await call(undefined, undefined, { scheduled: true });
   expect(calls.every(c => String(c.id).startsWith("health-"))).toBe(true);

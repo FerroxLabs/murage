@@ -3,6 +3,7 @@
 // (isChunkLoadError matches "Failed to fetch dynamically imported module"). Retry is never clicked: it reloads the page.
 // The real StoreProvider and the real components are mounted on a Vite fixture; every /api call is routed here.
 import { test, expect, type Page } from "./page-error-guard";
+import { modelSearch } from "./chat-controls";
 import { createServer, type ViteDevServer } from "vite";
 import { fileURLToPath } from "node:url";
 import { mkdtempSync } from "node:fs";
@@ -188,7 +189,7 @@ test.describe("the model picker's load-failure frame", () => {
     const dialog = page.locator("[data-model-picker-content]");
     await expect(dialog).toBeVisible();
     await expect(frame(page)).toHaveCount(0);
-    const search = dialog.getByLabel("Search models");
+    const search = modelSearch(dialog);
     await search.fill("zzz");
     await expect(search).toHaveValue("zzz");
     await page.keyboard.press("Escape");

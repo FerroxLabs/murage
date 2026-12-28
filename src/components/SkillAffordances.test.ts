@@ -18,6 +18,7 @@ import { settingsPanelSource } from "../../server/testing/settings-panel-source.
 const read = (file: string) => readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8");
 
 const sidebar = read("./Sidebar.tsx");
+const rowMenus = read("./SidebarRowMenus.tsx");
 const skillsPanel = read("./BotSkillsPanel.tsx");
 const library = read("./TeamLibraryPanel.tsx");
 const chat = read("./ChatView.tsx");
@@ -37,8 +38,12 @@ describe("the bot row's menu is reachable without a right-click", () => {
     expect(botListItem).toMatch(/aria-haspopup="menu"/);
     // Not hidden behind hover alone: `max-md:opacity-100` is what keeps it on
     // screen on a touch device, where there is no hover at all.
-    const button = botListItem.slice(botListItem.indexOf("More actions for"));
-    expect(button.slice(0, button.indexOf("</button>"))).toContain("max-md:opacity-100");
+    // The classes sit on the cluster that holds ⋯ and Archive, so read the
+    // wrapper the button is in.
+    const wrapper = botListItem.lastIndexOf('className="sb-acts ', botListItem.indexOf("More actions for"));
+    expect(wrapper).toBeGreaterThan(-1);
+    expect(botListItem.slice(wrapper, botListItem.indexOf("\n", wrapper))).toContain("max-md:opacity-100");
+    expect(botListItem.slice(wrapper)).toContain("More actions for");
   });
 
   it("opens it from the keyboard, the way the room row already did", () => {
@@ -56,13 +61,13 @@ describe("the bot row's menu is reachable without a right-click", () => {
     // controls stayed at `opacity-0` forever — archive included, which is the
     // one with no keyboard route of its own.
     //
-    // Three sites since 0.1.58, not two: the channel row gained the same
-    // affordance, because a channel's menu opened on right-click and
+    // Two sites since 1.0.28: one wrapper for a bot row's two buttons, one
+    // for the channel row's. The channel row has it because a channel's menu opened on right-click and
     // Shift+F10 alone and a touch screen has neither. The count is asserted
-    // so that a FOURTH hover-revealed control cannot be added without
+    // so that a THIRD hover-revealed control cannot be added without
     // somebody reading the rule below and applying it too.
     const sites = [...sidebar.matchAll(/group-hover:opacity-100[^"]*"/g)].map((match) => match[0]);
-    expect(sites.length, "a hover-revealed control was added or removed").toBe(3);
+    expect(sites.length, "a hover-revealed control was added or removed").toBe(2);
     for (const site of sites) {
       expect(site, site).toContain("[@media(hover:none)]:opacity-100");
     }
@@ -73,16 +78,20 @@ describe("the bot row's menu is reachable without a right-click", () => {
     expect(sidebar).not.toContain("disabled={archiveDisabled}");
     // And the timestamp those two are positioned on top of has to get out of
     // the way at rest too, or they render over it.
-    expect(sidebar).toContain("group-hover:opacity-0 group-focus-within:opacity-0 [@media(hover:none)]:opacity-0");
+    // Since 1.0.28 styles.css does it for both kinds of row: with a mouse the
+    // time fades, on touch the row keeps the buttons' width free.
+    const css = read("../styles.css");
+    expect(css).toMatch(/\.sb-item:hover :is\(\.sb-row__time, \.sb-row__marks, \.sb-status\)[^{]*\{ opacity: 0; \}/);
+    expect(css).toMatch(/@media \(hover: none\), \(width < 48rem\) \{[^@]*\.sb-item \.sb-row:not\(\.sb-tip\) \{ padding-right: calc\(var\(--sb-acts-w\) \+ 6px\); \}/);
   });
 });
 
 describe("every way into skill assignment", () => {
   it("1. the bot menu offers it", () => {
-    expect(sidebar).toContain('"Add a skill"');
+    expect(rowMenus).toContain('"Add a skill"');
     // It opens THAT bot's own window at Skills with the picker open, so the
     // skill is chosen where it is added (0.1.57 sent it to a library tab).
-    expect(sidebar).toContain('dispatch({ type: "toggleSettings", open: true, intent: { section: "skills", addSkill: true } })');
+    expect(rowMenus).toContain('dispatch({ type: "toggleSettings", open: true, intent: { section: "skills", addSkill: true } })');
   });
 
   it("2. the agent's own Skills panel offers it, with that agent pre-filled", () => {

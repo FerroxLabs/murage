@@ -515,7 +515,7 @@ describe("Full access default and its options", () => {
       const secondRun = await poll(async () => (await channelRuns()).find((run) => run.id !== firstRun!.id), 20_000);
       expect(secondRun).not.toBeNull();
       // MAIN RULING INT-CONFLICT-DEFAULT 49a54e2fae6 / 244106ade5b: no task or approval is dispatched while Channel messages is off.
-      expect(secondRun).toMatchObject({ status: "completed", output: "Channel messages are off; to turn them on, open this bot’s Permissions, choose Automatic and switch on “Also skip approvals for my messages from Telegram, Slack and Discord”." });
+      expect(secondRun).toMatchObject({ status: "completed", output: "Channel messages are off; to turn them on, open this bot’s Permissions, choose Full access and switch on “Also skip approvals for my messages from Telegram, Slack and Discord”." });
       expect(secondRun!.threadId).toBeUndefined();
       // 1.0.25 remotedm (A): a DM that Channel messages off answered with no engine ran nothing, so the feed does not list it.
       expect((((await desktopApi("GET", "/api/remote-control")).body.actions ?? []) as any[]).map((row) => row.runId)).not.toContain(secondRun!.id);

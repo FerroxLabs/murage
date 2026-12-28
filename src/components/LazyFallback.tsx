@@ -4,10 +4,22 @@
 // On a desktop that is a frame or two. On a phone over cellular it can be a
 // second, and a tap that shows nothing for a second reads as a tap that did
 // not land.
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
 import { PhoneBotListBar } from "@/components/OpenBotListButton";
 import { OVERLAY_CLOSE, OverlayShell } from "@/components/LazyBoundary";
+
+/** A page that loads takes the keyboard on its Close. Its own bar draws the phone's bot-list button first, which would
+ * otherwise keep the focus a closing drawer hands it; a passive effect runs after that hand-back. */
+function PageClose({ onClick }: { onClick: () => void }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  useEffect(() => { ref.current?.focus(); }, []);
+  return (
+    <button ref={ref} type="button" onClick={onClick} className="ml-auto min-h-11 rounded-xl px-4 text-[13px] text-ink-secondary hover:bg-raised hover:text-ink">
+      Close
+    </button>
+  );
+}
 
 export function LazyFallback({ inline = false, pane = false, page = false, onDismiss, children }: {
   inline?: boolean; pane?: boolean; page?: boolean; onDismiss?: () => void;
@@ -46,9 +58,7 @@ export function LazyFallback({ inline = false, pane = false, page = false, onDis
         <PhoneBotListBar />
         <div className="flex items-center gap-3 px-5 pb-3 pt-4">
           <span aria-hidden="true" className="h-6 w-40 rounded-md bg-control motion-safe:animate-pulse" />
-          <button type="button" onClick={onDismiss} className="ml-auto min-h-11 rounded-xl px-4 text-[13px] text-ink-secondary hover:bg-raised hover:text-ink">
-            Close
-          </button>
+          <PageClose onClick={onDismiss} />
         </div>
         {children ?? (
           <div aria-hidden="true" className="flex flex-col gap-3 px-5">

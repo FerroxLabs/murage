@@ -78,7 +78,7 @@ describe("reaching Settings and the dialogs Settings opens", () => {
   });
 
   it("portals What's new and the shortcuts, so a shut phone drawer (inert) cannot swallow them", () => {
-    expect(sidebar).toContain("{whatsNew.open && createPortal(<WhatsNewHost");
+    expect(sidebar).toContain("{whatsNew.open && createPortal(<Loaded part={WhatsNewHost}><WhatsNewHost.Component");
     expect(sidebar).toContain("{shortcutsOpen && createPortal(<LazyOverlay");
     // and the list itself is not in the first paint
     expect(sidebar).not.toMatch(/import \{ KeyboardShortcutsDialog \}/);

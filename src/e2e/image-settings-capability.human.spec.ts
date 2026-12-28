@@ -182,7 +182,7 @@ test("an OpenAI image key states create-and-edit, and switching connections swit
   const connection = images.getByRole("combobox", { name: "Image connection" });
   await expect(connection.locator("option", { hasText: "OpenAI image key" })).toHaveCount(1);
   await connection.selectOption({ label: "OpenAI image key" });
-  await expect(images.getByRole("combobox", { name: "Image model" })).toHaveValue("gpt-image-2");
+  await expect(images.getByRole("combobox", { name: "Image model" })).toHaveValue("gpt-image-2.6-flare");
   const line = images.locator("[data-image-capability]");
   await expect(line).toHaveAttribute("data-image-capability", "edits");
   // Image generation v2: OpenAI edits take up to 16 references (was 4).

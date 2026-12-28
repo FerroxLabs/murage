@@ -25,5 +25,6 @@ it("marks the drawer button and the rail toggle only while an update needs atten
 it("the rail's expand toggle carries the dot too", async () => {
   const { readFileSync } = await import("node:fs");
   const source = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8");
-  expect(source).toContain('{density === "icons" && <UpdateDot />}');
+  expect(source).toContain('const rail = density === "icons";');
+  expect(source).toContain('{rail && <UpdateDot />}');
 });

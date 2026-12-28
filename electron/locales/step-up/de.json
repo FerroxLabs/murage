@@ -1,5 +1,5 @@
 {
-  "@source": "b2502cb0a3b2a6f69bb64a6f1dfa4e6f51e86e63",
+  "@source": "1876fba36f6f3582913cf636c617e04bafd7904a",
   "label.cloudPairing": "Ein neues Gerät zu deinem Cloud-Home hinzufügen",
   "label.cloudDevicesAccount": "Die Geräte oder das Konto deines Cloud-Homes ändern",
   "label.modelSigninStart": "Eine Modell-Anmeldung auf deinem Cloud-Home starten",
@@ -141,7 +141,7 @@
   "label.backupRun": "Jetzt ein Backup starten",
   "label.backupBeforeUpdate": "Vor der Aktualisierung von Murage ein Backup erstellen",
   "label.backupStop": "Laufendes Backup stoppen",
-  "label.automaticNotice": "Deine Wahl zum Modus „Automatisch“ bestätigen",
+  "label.automaticNotice": "Deine Wahl zum Modus „Vollzugriff“ bestätigen",
   "label.connectorRecovery": "Versuchen, den Zugriff auf deine verbundenen Apps wiederherzustellen",
   "label.continueChat": "Dieses Gespräch in einem neuen Chat fortsetzen",
   "label.chiefTransfer": "Die Chief-Rolle und ihre verbundenen Kanäle übergeben",

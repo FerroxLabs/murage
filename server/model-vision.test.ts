@@ -24,15 +24,15 @@ describe("model vision facts (G11)", () => {
     expect(turnModelVision(undefined, "opus")).toBeUndefined();
   });
 
-  it("a catalog row's own fact wins, and a silent row falls back to the table, then to no", () => {
+  it("a catalog row's own fact wins, and a silent row falls back to the table, then stays unknown", () => {
     expect(turnModelVision({ capabilities: { vision: true } }, "deepseek-v4-pro")).toBe(true);
     expect(turnModelVision({ capabilities: { vision: false } }, "claude-opus-5")).toBe(false);
     // MAIN RULING 1114-MODELS-FRESH: retain a positive table fallback and an
     // explicit false overriding that positive, plus the old model's uncertainty.
     expect(turnModelVision({ capabilities: { vision: false } }, "claude-opus-5-5")).toBe(false);
     expect(turnModelVision({ capabilities: {} }, "claude-opus-5-5")).toBe(true);
-    expect(turnModelVision({ capabilities: {} }, "claude-opus-5")).toBe(false);
+    expect(turnModelVision({ capabilities: {} }, "claude-opus-5")).toBeUndefined();
     expect(turnModelVision({ capabilities: { vision: true } }, "claude-opus-5")).toBe(true);
-    expect(turnModelVision({ capabilities: {} }, "some-private-model")).toBe(false);
+    expect(turnModelVision({ capabilities: {} }, "some-private-model")).toBeUndefined();
   });
 });

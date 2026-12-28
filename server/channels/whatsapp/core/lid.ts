@@ -136,6 +136,17 @@ export async function matchesAllowListWithAlt(senderJid: string, altJid: string 
 
 export interface SelfIdentity { pn: string; lid?: string }
 
+/**
+ * True when two identities are the same account: by phone number when both have one, otherwise by LID. Either form may
+ * stand in either field. An equal LID never outweighs a different number: the binding is to the number.
+ */
+export function sameAccount(a: SelfIdentity, b: SelfIdentity): boolean {
+  const form = (id: SelfIdentity, kind: JidKind) => [id.pn, id.lid].map(canonicalJid).find((jid) => jidKind(jid) === kind);
+  const kind = form(a, "pn") && form(b, "pn") ? "pn" : "lid";
+  const left = form(a, kind);
+  return !!left && left === form(b, kind);
+}
+
 /** True when `chatJid` is the linked account's own chat, by PN or LID, device suffix ignored. */
 export function isSelfChat(chatJid: string, self: SelfIdentity): boolean {
   const chat = canonicalJid(chatJid);

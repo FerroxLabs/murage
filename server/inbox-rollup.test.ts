@@ -312,3 +312,8 @@ describe("a routine that is waiting on the owner", () => {
     expect(rollups[0]!.verdict).not.toBe("waiting");
   });
 });
+
+it("DAYFIX12b a missing Codex sign-in is a routine failure, not a lost app connection", () => {
+  expect(failureCause("unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses")).toBe("unknown");
+  expect(failureCause("Gmail API 401 Unauthorized")).toBe("connection");
+});

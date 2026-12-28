@@ -10,7 +10,7 @@ import {ownedChildIoBytes} from "./sentinel/io-child-receipts.ts";
 // cores busy, children and other apps included), not only Murage's own process.
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
-import { BLOCK_BYTES, osWriteBlocks, takeDatabaseBuckets, takeWrittenBytes, walFrameReader } from "./io-written.ts";
+import { BLOCK_BYTES, IO_BUDGET_INTERVAL_MS, IO_BUDGET_BYTES_PER_MINUTE, osWriteBlocks, takeDatabaseBuckets, takeWrittenBytes, walFrameReader } from "./io-written.ts";
 import { ioMeterTotal, ioMeterCoverageKnown, ioMeterSnapshot, ioGrantSnapshot, withForegroundCopy, ioMeterWallTime } from "./io-meter.ts";
 import { darwinWrittenBytes } from "./os-disk-written.ts";
 import { turnTraceEnabled } from "./turn-trace.ts";
@@ -28,8 +28,7 @@ import { ownerFirst } from "./owner-first.ts";
 import { framesOfCeiling, indexDebtFrames, indexDebtPage, INDEX_SQLITE_PAGE } from "./index-debt-frames.ts";
 export { BgDeferred, isBgDeferred } from "./bg-admission.ts";
 
-export const IO_BUDGET_INTERVAL_MS = 60_000;
-export const IO_BUDGET_BYTES_PER_MINUTE = 50 * 1024 * 1024;
+export { IO_BUDGET_INTERVAL_MS, IO_BUDGET_BYTES_PER_MINUTE };
 /** The idle bar (4 MiB, MAIN-RULING 2026-11-30T20:14:18Z; was 1 MiB): defined once in shared/health-protocol.mjs (the Sentinel reads it there
  *  too); admission-shared.ts checkpointLedger keeps a self-contained copy, pinned by a test.
  *  The busy-minute and storm limits (BG_MINUTE_BYTES, IO_BUDGET_BYTES_PER_MINUTE) are unchanged, and the periodic writers' pace below keeps its byte value. */

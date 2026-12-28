@@ -1,0 +1,11 @@
+{
+  "title": "Approvals for this chat",
+  "scope": "This chat only. New chats with {bot} start at {level}.",
+  "ask": "Asks before each action that needs your yes.",
+  "auto": "May ask before payments, public posts or deletions.",
+  "full": "Can read keys and delete files without asking.",
+  "unlimited": "Pauses only for signs of a wipe.",
+  "compare": "Compare the levels",
+  "change": "Change approvals for {bot}?",
+  "payment": "After outside content, payments are refused."
+}

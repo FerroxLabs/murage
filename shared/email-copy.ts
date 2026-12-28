@@ -102,8 +102,8 @@ export const EMAIL_CARD_COPY = {
 export const EMAIL_POLICY_COPY = {
   title: (bot: string) => `Who can ${bot} email without asking?`,
   ask: { label: "Nobody. I approve every email", detail: (bot: string) => `${bot} writes each email and waits until you tap Send. An email you ask for yourself in chat still goes.` },
-  /** H34 (MAIN-RULING :20078 (b)): the bot's level comes first; this switch is the Advanced override at Automatic. */
-  levelFirst: "Your bot's level decides first. At Ask, every email waits for you. At Automatic, this choice applies.",
+  /** H34 (MAIN-RULING :20078 (b)): the bot's level comes first; this switch is the Advanced override at Full access. */
+  levelFirst: "Your bot's level decides first. At Ask, every email waits for you. At Full access, this choice applies.",
   auto: { label: "People who've emailed it, after I approve once", detail: (bot: string) => `When someone new emails ${bot}, you approve its first reply. After that, ${bot} can reply to that exact address on its own. Anything long, with attachments or with many addresses still waits for you.` },
   always: "No mass mail, a daily limit, an automatic pause if someone reports spam or mail bounces, a full activity list, and one tap to pause sending.",
   trustedTitle: (bot: string) => `People ${bot} can email without asking`,

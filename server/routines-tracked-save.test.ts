@@ -258,6 +258,7 @@ const DRIVERS: Record<string, (f: Fixture) => unknown> = {
   confirmChannelTurn: f => { f.m.confirmChannelTurn({ runId: f.running.id }, "confirmed-turn"); },
   liveDispatchRunIds: f => expect(f.m.liveDispatchRunIds()).toContain(f.running.id),
   finishGoalRun: f => f.m.finishGoalRun(f.goal.id, "completed", "Done"),
+  ownerAnsweredGoal: f => { f.m.finishGoalRun(f.goal.id, "needs-input", "Which one?"); f.m.ownerAnsweredGoal(f.m.runById(f.goal.id)!.threadId!); },
   runSeatWait: f => { f.m.runSeatWait(f.running.id, "working-folder"); f.m.runSeatWait(f.running.id, null); },
   notePinnedBundle: f => f.m.notePinnedBundle(f.thread, "bundle-1"),
   // ROUTINE-DELIVER-1010: the durable delivery marker. The failed manual run of B is settled with its result still owed (pending)

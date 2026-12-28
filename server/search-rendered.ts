@@ -3,6 +3,7 @@ import { folderPromptShowing } from "../shared/mac-folder-prompt.ts";
 import { hostStoppedReason, isStoppedMidDesktopAction } from "../shared/host-stop.ts";
 import { FOLDER_TRUST_PROCESS_NAME, folderTrustNotice } from "../shared/folder-trust.ts";
 import { browserUnavailableReason } from "../shared/browser-unavailable.ts";
+import { readBrowserNote } from "../shared/browser-note.ts";
 import { imagesLeftOutCount } from "../shared/images-left-out.ts";
 import { imagesNotSent } from "../shared/turn-image-note.ts";
 import { routineRunMarker } from "../shared/routine-run-marker.ts";
@@ -24,6 +25,6 @@ export function searchRowRendered(message: Message, showTools: boolean, now = Da
     Array.isArray(tool.steps) || tool.imageRecord || message.routineRunAgain || message.delegationWait || message.delegationHeld ||
     routineRunMarker(message) || sendNoticeCode(name) || message.memoryNote === "without-memory" || message.memoryNote === "resend" ||
     hostStoppedReason(name) || isStoppedMidDesktopAction(name) || name === TURN_STOPPED_NOTE ||
-    hermesPinNoteProfile(name) || folderTrustNotice(name) || browserUnavailableReason(name) ||
+    hermesPinNoteProfile(name) || folderTrustNotice(name) || browserUnavailableReason(name) || readBrowserNote(message) ||
     imagesLeftOutCount(name) || imagesNotSent(name) || name.startsWith("error:"));
 }

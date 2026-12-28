@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 import snapshot from "../data/model-metadata.json";
 import { modelMetadataUpdatedAt, preloadModelMetadata } from "./model-metadata.ts";
-import { dollarOfTokens, priceBand, priceBandNote } from "./provider-model-picker.ts";
+import { dollarOfTokens, priceBand, priceBandNote } from "./provider-model-picker-dialog.ts";
 
 // The snapshot is its own chunk since 1.0.18 (BUNDLE-HEADROOM-1018); these tests read it.
 beforeAll(() => preloadModelMetadata());

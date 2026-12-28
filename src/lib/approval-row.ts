@@ -1,3 +1,4 @@
+import { PHONE_COPY } from "../../shared/phone-copy";
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // APPROVALS-SIMPLE-1018 sections 1 and 3: what one approval row says on Needs you, Approvals and Today. The line is
 // the bot's own words ("Petra wants to append today's Trustpilot check to the ops log"); the grey line is Murage's
@@ -52,6 +53,7 @@ export function rowKind(item: Pick<InboxItem, "toolKind"> | undefined, card?: Op
  *  kind, "run a command"), the bot's own question for a question card, the writer card's title for an own-write card, "" for anything else. */
 export function rowLine(card: OptionCardData | undefined | null, bot: string | undefined, question: (card: OptionCardData) => string): string {
   if (!card) return "";
+  if (card.held === PHONE_COPY.notOnScreen) return card.held;
   // q1026-carried-b H58: a bot asking to change its own settings is headed by its writer card's title on every surface (before
   // the question test, which its options-and-no-tool shape would match).
   if (card.kind === "own-write" && card.writer) return t("ownWrite.title");
@@ -67,6 +69,10 @@ export function rowLine(card: OptionCardData | undefined | null, bot: string | u
 
 /** Reasons a row gets no note for: it is answered, gone or not an approval, so "one at a time" would say nothing. */
 const NO_NOTE = new Set(["ok", "not-open", "not-approval"]);
+
+/** Today, 1.0.28: a request the server keeps out of Approve all (it pays, sends, deletes, wipes, is held or nobody was
+ *  there) is read before it is answered. Every other row keeps its one-click answer. */
+export const needsOneLook = (item: Pick<InboxItem, "bulk">): boolean => item.bulk !== undefined && !NO_NOTE.has(item.bulk);
 
 /** The grey line under an approval row: "{kind} · {bot} · waiting since {time}", and when Approve all is on screen
  *  and leaves this row out, " · one at a time: {reason}". */

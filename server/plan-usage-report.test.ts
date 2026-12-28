@@ -69,7 +69,7 @@ describe("DG8 plan usage report", () => {
     const next = planUsageReport(pagingService, labels, 1, { cursor: 32 });
     expect(next.accounts).toHaveLength(2);
     const expectedRow = {
-      engine: "Codex", bot: "Ada", status: "current", reason: null, source: "native-rpc",
+      engine: "Codex", instanceId: "codex", bot: "Ada", status: "current", reason: null, source: "native-rpc",
       checkedAt: 10, freshUntil: 60_010, refreshing: false,
       windows: [{ label: "5-hour window", usedPercent: 72, resetsAt: 1_700_000_000_000, windowSeconds: 18000, limitReached: false }],
     };

@@ -21,8 +21,9 @@ export function plainText(input: string): string {
 
   // Keep inline code and escaped emphasis literal while stripping markup around them.
   const literals: string[] = [];
-  out = out.replace(/`([^`]+)`|\\([\\*_])|\uE000/g, (_match, code?: string, escaped?: string) => {
-    literals.push(code ?? escaped ?? "\uE000");
+  // Code ends at a run of as many backticks as opened it; one space inside each end belongs to the marks (CommonMark).
+  out = out.replace(/(?<!`)(`+)(?!`)((?:(?!\n\s*\n)[\s\S])*?[^`])\1(?!`)|\\([\\*_])|\uE000/g, (_match, _marks?: string, code?: string, escaped?: string) => {
+    literals.push(code?.replace(/^ ([\s\S]*\S[\s\S]*) $/, "$1") ?? escaped ?? "\uE000");
     return `\uE000${literals.length - 1}\uE001`;
   });
 

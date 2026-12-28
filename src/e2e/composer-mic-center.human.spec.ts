@@ -130,7 +130,7 @@ test.describe("phone 390x844, touch", () => {
 });
 
 // Baselines (composer-mic-center.base.json): measured on base 7ad605ec88 with this same spec. The 1280 rows were measured
-// again in the shipped font, on the F33 composer (03700ab3804: the chip reads "Ask first. Switch to Automatic" and has the
+// again in the shipped font, on the F33 composer (03700ab3804: the chip reads "Ask first. Switch to Full access" and has the
 // "Every approval level" menu beside it); in the runner's fonts every other 1280 box was still the 7ad605ec88 box.
 const BASE: Record<string, M | undefined> = JSON.parse(readFileSync(fileURLToPath(new URL("./composer-mic-center.base.json", import.meta.url)), "utf8"));
 for (const [tag, width, height] of [["desktop-1280x800", 1280, 800], ["narrow-700x800", 700, 800]] as const) {

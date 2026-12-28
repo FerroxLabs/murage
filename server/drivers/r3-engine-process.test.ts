@@ -131,7 +131,7 @@ describe("R3 real engine acceptance windows", () => {
         }
         await expect.poll(() => existsSync(`${gate}.waiting`)).toBe(true);
         const pid = Number(readFileSync(`${gate}.waiting`, "utf8"));
-        const child = children.find(child => child.pid === pid)!;
+        const child = children.find(child => procs.engineProcessPid(child) === pid)!;
         expect(child, "barrier belongs to the adapter's original engine process").toBeDefined();
         expect(child.exitCode).toBeNull();
         expect(journal().filter(row => row.event === "accepted")).toEqual([]);
@@ -231,7 +231,7 @@ describe("R3 real engine acceptance windows", () => {
         await instance!.adapter.respondToRequest("r3-filter", opened.requestId!, { behavior: "allow" });
         await expect.poll(() => existsSync(`${gate}.waiting`)).toBe(true);
         const pid = Number(readFileSync(`${gate}.waiting`, "utf8"));
-        const child = children.find(child => child.pid === pid)!;
+        const child = children.find(child => procs.engineProcessPid(child) === pid)!;
         expect(child).toBeDefined();
         let statusAtExit: string | undefined;
         child.once("exit", () => {

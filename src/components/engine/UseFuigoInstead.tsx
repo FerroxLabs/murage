@@ -9,6 +9,7 @@
 import { useState, type ReactNode } from "react";
 import { api, type Bot, type InstanceInfo } from "@/state/store";
 import { t } from "@/lib/i18n";
+import { payerOf } from "@/lib/provider-model-picker";
 import { FluxKeyCard } from "../FluxKeyCard";
 
 const fuigoEngines = (instances: readonly InstanceInfo[]) => instances.filter((instance) => instance.driverKind === "fuigoAgent"
@@ -18,6 +19,12 @@ const fuigoEngines = (instances: readonly InstanceInfo[]) => instances.filter((i
 export function usableFuigo(instances: readonly InstanceInfo[]): InstanceInfo | undefined {
   const fuigo = fuigoEngines(instances);
   return fuigo.length === 1 ? fuigo[0] : undefined;
+}
+
+/** " · Flux credit" for a button that moves a bot to the model Fuigo starts with, when that model is paid with it. Every such button
+ * says it, so nobody goes from a subscription to paid credit without the words (1.0.28). With two Fuigo engines one that pays is enough. */
+export function fuigoCredit(instances: readonly InstanceInfo[]): string {
+  return fuigoEngines(instances).some((fuigo) => payerOf({ instanceId: fuigo.instanceId, model: fuigo.models.default || fuigo.models.options[0]!.id }, instances, []) === "flux") ? ` · ${t("modelPicker.fluxCredit")}` : "";
 }
 
 /** Whether the wall offers the tap: Fuigo can answer and the bot is not already on it. */
@@ -70,7 +77,7 @@ export function UseFuigoInstead({ bot, engineName, instances, children, classNam
       <p className="text-[12.5px] leading-relaxed text-ink-secondary">{t("engineWall.needsOwnAccount", { name: engineName })}</p>
       {lead === "fuigo" ? (
         <button type="button" data-use-fuigo-primary className={`mt-2 ${PRIMARY_BUTTON}`} disabled={busy} onClick={() => void tap()}>
-          {t("engineWall.useFuigo")}
+          {t("engineWall.useFuigo")}{fuigoCredit(instances)}
         </button>
       ) : (
         <div data-flux-key-primary className="mt-2"><FluxKeyCard /></div>

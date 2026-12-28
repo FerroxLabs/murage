@@ -266,14 +266,12 @@ describe("what a broker request carries", () => {
     expect(await connectedServicesSettled(cfg())).toMatchObject({ settled: true, complete: false });
   });
 
-  it("names both ways out when nothing can serve connected apps", async () => {
+  it("names the way in that exists when nothing can serve connected apps", async () => {
     shell({ legacy: false });
     await expect(connectedServices(cfg())).rejects.toThrow(BROKER_UNAVAILABLE);
     expect(BROKER_UNAVAILABLE).toContain("Flux Router");
-    // Still honest about the other door. Somebody running their own
-    // connected-apps key is a real and supported case; what changed is that
-    // the sentence no longer names whose key it is.
-    expect(BROKER_UNAVAILABLE).toMatch(/your own connected-apps key/i);
+    // CONNAPPSWORDS-1028: entering a connected-apps key of one's own is retired (no field for it anywhere).
+    expect(BROKER_UNAVAILABLE).not.toMatch(/connected-apps key/i);
   });
 
   // THESE STRINGS REACH A PERSON, so they obey the rules the first run obeys.

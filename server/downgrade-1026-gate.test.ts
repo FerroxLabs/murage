@@ -9,7 +9,7 @@
 // node_modules resolve, or extracted from git history) and FAILS without it, never skips.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -61,11 +61,11 @@ afterAll(async () => {
 
 const PROMPT = () => join(root, "prompt.json");
 /** Starts `tree`'s server on the folder with that tree's own fake engine; `held`: the engine takes a prompt and never answers it. */
-async function boot(tree: string, { held = false, env = {} }: { held?: boolean; env?: Record<string, string> } = {}): Promise<Server> {
+async function boot(tree: string, { held = false, env = {}, script }: { held?: boolean; env?: Record<string, string>; script?: object[] } = {}): Promise<Server> {
   rmSync(PROMPT(), { force: true });
   const file = join(data(), "config.json"), saved = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { defaultModel: { instanceId: "fixture", model: "fake-acp-model" } };
   writeFileSync(file, JSON.stringify({ ...saved, instances: { fixture: { driver: "fuigoAgent", config: { cli: join(tree, "server/testing/fake-acp-cli.ts"), fullAuto: false },
-    environment: { FAKE_ACP_VERSION: "1.0.62", FAKE_ACP_MCP_READY: "1", FAKE_ACP_PROMPT_DUMP: PROMPT(), ...(held ? { FAKE_ACP_MODE: "gated-result:text", FAKE_ACP_PROMPT_GATE: join(root, "gate-never") } : { FAKE_ACP_MODE: "happy" }) } } } }));
+    environment: { FAKE_ACP_VERSION: "1.0.62", FAKE_ACP_MCP_READY: "1", FAKE_ACP_PROMPT_DUMP: PROMPT(), ...(held ? { FAKE_ACP_MODE: "gated-result:text", FAKE_ACP_PROMPT_GATE: join(root, "gate-never") } : script ? { FAKE_ACP_MODE: "fuigo-script", FAKE_ACP_SCRIPT: JSON.stringify(script) } : { FAKE_ACP_MODE: "happy" }) } } } }));
   const port = await freePortBlock([0, 1]), base = `http://127.0.0.1:${port}`;
   let output = "";
   const child = spawn(process.execPath, ["--import", pathToFileURL(join(tree, "server/testing/fake-engine-server-preload.mjs")).href, join(tree, "server/index.ts")], {
@@ -172,6 +172,31 @@ it("H100 1.0.26: a folder this version wrote is left as it is, 1.0.26 answers a 
   }
 }, 600_000);
 
+it("H100 1.0.26: a file a step read and a folder it looked in are in no row: 1.0.26 opens the chat and names neither, and neither does this version after it", async () => {
+  const old = oldTree(); folder();
+  let s = await boot(NEW_TREE, { script: [
+    { at: 0, update: { sessionUpdate: "tool_call", toolCallId: "a1", kind: "read", title: "Working on it", rawInput: { directory: "marigoldbay" } } },
+    { at: 20, update: { sessionUpdate: "tool_call_update", toolCallId: "a1", status: "completed", content: [] } },
+    { at: 30, update: { sessionUpdate: "tool_call", toolCallId: "a2", kind: "read", title: "Working on it", rawInput: { path: "marigoldbay/plan.md" } } },
+    { at: 50, update: { sessionUpdate: "tool_call_update", toolCallId: "a2", status: "completed", content: [] } },
+    { at: 60, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "All done." } } }, { at: 80, result: { stopReason: "end_turn" } }] });
+  const bot = (await must(s, "POST", "/api/bots", { name: "Gate bot", modelSelection: { instanceId: "fixture", model: "fake-acp-model" } })).bot as Bot;
+  await talk(s, bot, "look in the folder");
+  await until("the turn's end", s, async () => (await messages(s, bot)).some(m => m.tool?.step?.ended === "done") && !(await must(s, "GET", "/api/bots?messages=0")).bots.find((b: any) => b.id === bot.id)?.busy);
+  await stop(s);
+  prepare();
+  s = await boot(old);
+  const steps = async () => (await messages(s, bot)).filter(m => m.kind === "activity" && m.tool?.name === "Working on it");
+  const before = await steps();
+  await stop(s);
+  expect(before.map(m => m.tool.ok), "1.0.26 shows the steps").toEqual([true, true]);
+  expect(JSON.stringify(before)).not.toMatch(/marigoldbay|"folder"|"file"/);
+  s = await boot(NEW_TREE);
+  const after = await steps();
+  await stop(s);
+  expect(after.map(m => m.tool.step), "back here the steps have their time and ending").toEqual([1, 2].map(() => ({ endedAt: expect.any(Number), ended: "done" })));
+}, 300_000);
+
 it("H100 1.0.26: a Forget killed right after its commit is finished by the step back, so 1.0.26 never gives a bot the forgotten words, and they do not come back here", async () => {
   const old = oldTree(); folder();
   let s = await boot(NEW_TREE);
@@ -264,6 +289,40 @@ it("H100 1.0.26: a message the owner was told was not sent stays Not sent after 
   await until("the message goes out after Send again", s, async () => (await messages(s, bot)).filter(m => m.role === "user" && m.text === text).length === 1);
   await stop(s);
   expect({ readable: openRefusedSends(data()), ids: refusedSends().ids }, "nothing is left to hold a second time").toEqual({ readable: true, ids: [] });
+}, 600_000);
+
+it("H100 1.0.26: a room message killed right after it was taken out of its queue is shown as Not sent there, never sent by itself, and so it stays back here", async () => {
+  const old = oldTree(); folder();
+  const seam = join(root, "seam.mjs");
+  writeFileSync(seam, LOCK_AFTER_COMMIT_SOURCE.replaceAll("process.env.MURAGE_DATA_DIR", JSON.stringify(data())));
+  let s = await boot(NEW_TREE, { held: true, env: { NODE_OPTIONS: `--import ${pathToFileURL(seam).href}` } });
+  const { bot } = await write(s);
+  const room = (await must(s, "POST", "/api/groups", { name: "Gate room", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } })).group as Bot;
+  const text = "the room line that was taken out", sendId = "gate-room-claimed-01", post = (body: object) => must(s, "POST", `/api/groups/${room.id}/messages`, { threadId: room.threadId, ...body });
+  await post({ text: "a long job in the room" });
+  await until("the engine takes the first message", s, async () => existsSync(PROMPT()) && readFileSync(PROMPT(), "utf8").includes("a long job in the room"));
+  expect((await post({ text, sendId })).queued, "setup: it waits").toBe(true);
+  armLockAfterCommit(data(), "UPDATE room_requests SET state='running'", -1, "gate-room");
+  await new Promise(r => setTimeout(r, 200));
+  await api(s, "POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId }).catch(() => undefined); // the kill may cut its answer off
+  await waitForExit(s.child, { graceMs: 60_000 });
+  expect(lockAfterCommitLog(data()), "setup: killed at the claim").toEqual(["killed gate-room"]);
+  rmSync(join(data(), "lock-after-commit.json"), { force: true });
+  const state = () => { const db = new DatabaseSync(join(data(), "messages.db")); try { return db.prepare("SELECT state FROM room_requests WHERE verb='owner_send' AND send_id=?").all(sendId).map(sent => sent.state).join(); } finally { db.close(); } };
+  expect(state(), "setup: taken out, not closed").toBe("running");
+  prepare();
+  for (const [name, tree] of [["1.0.26", old], ["this version", NEW_TREE]] as const) {
+    s = await boot(tree);
+    await new Promise(r => setTimeout(r, 5_000));
+    const list = await messages(s, room), waiting = ((await must(s, "GET", "/api/bots?view=sidebar")).pendingSends ?? {})[room.threadId] ?? [];
+    expect({ asked: existsSync(PROMPT()) && readFileSync(PROMPT(), "utf8").includes(text), lines: list.filter(m => m.text === text).length, state: state(), chips: waiting.filter((chip: any) => chip.text === text && chip.state === "refused").length }, `${name} holds it as Not sent`)
+      .toEqual({ asked: false, lines: 0, state: "failed", chips: 1 });
+    if (tree === NEW_TREE) {
+      await post({ text, sendId, resend: true, actionId: "gate-room-press-01" });
+      await until("the message goes out after Send again", s, async () => (await messages(s, room)).filter(m => m.role === "user" && m.text === text).length === 1);
+    }
+    await stop(s);
+  }
 }, 600_000);
 
 const inDatabase = <T>(work: (db: DatabaseSync) => T): T => { const db = new DatabaseSync(join(data(), "messages.db")); try { return work(db); } finally { db.close(); } };
@@ -381,6 +440,42 @@ it("H100 1.0.26: an older backup restored after the step back does not bring bac
   // 1.0.26 also takes the line that differs only by its number, as it does after its own Forget
   expect(readFileSync(file, "utf8"), "restored on 1.0.26").toBe("- The gate bell is brass.\n");
 }, 300_000);
+
+it("1.0.28 step details: 1.0.26 shows the chat, backs it up and works on it, and no detail is in the folder it opens", async () => {
+  const old = oldTree(); folder();
+  const text = (word: string) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: word } });
+  const script = [
+    { at: 0, update: { sessionUpdate: "tool_call", toolCallId: "call", title: "Read", kind: "read", status: "pending", rawInput: { file_path: "/notes/gate.md" },
+      _meta: { "fuigo/tool": { version: 1, namespace: "fuigo_build", name: "read_file" } } } },
+    { at: 0, update: { sessionUpdate: "tool_call_update", toolCallId: "call", status: "completed", rawOutput: "the gate words" } },
+    { at: 1, update: text("Read it.") }, { at: 2, result: { stopReason: "end_turn" } },
+  ];
+  const step = async (server: Server, bot: Bot) => (await messages(server, bot)).findLast(m => m.kind === "activity" && !m.tool?.notice);
+  const detail = async (server: Server, bot: Bot, row: { id: string }) => (await api(server, "GET", `/api/threads/${bot.threadId}/steps/${row.id}/detail`)).status;
+  // config.json holds the engine's script, this test's own
+  const written = () => readdirSync(data(), { recursive: true, encoding: "utf8" }).filter(name => name !== "config.json" && lstatSync(join(data(), name)).isFile() && readFileSync(join(data(), name)).includes("the gate words"));
+  let s = await boot(NEW_TREE, { script });
+  const { bot } = await write(s);
+  await talk(s, bot, "read the notes");
+  const row = await step(s, bot);
+  expect(await detail(s, bot, row), "setup: it opens").toBe(200);
+  await stop(s);
+  expect(written()).toEqual([]);
+
+  // the plain way back: 1.0.26 installed over this version, no command run
+  s = await boot(old);
+  expect((await messages(s, bot)).find(m => m.id === row.id)?.tool.ok, "1.0.26 shows the step").toBe(true);
+  await talk(s, bot, "written on 1.0.26");
+  await stop(s);
+  const backup = spawnSync(process.execPath, [join(old, "scripts/installation-recovery.ts"), "backup", "--data-dir", data(), "--output", join(root, "on26.zip")], { cwd: old, encoding: "utf8", env: { PATH: process.env.PATH, HOME: root, NODE_ENV: "test" }, timeout: 120_000 });
+  expect({ status: backup.status, error: backup.stderr.slice(0, 600) }, "1.0.26 backs the folder up").toMatchObject({ status: 0 });
+
+  s = await boot(NEW_TREE, { script });
+  expect(await detail(s, bot, row), "gone with the restart").toBe(404);
+  await talk(s, bot, "read them again");
+  expect(await detail(s, bot, await step(s, bot))).toBe(200);
+  await stop(s);
+}, 600_000);
 
 // Windows: 1.0.27 is the first release that saves a bot's skill change there. The queue file is written by this version's own queue, 1.0.26's own
 // queue reads it, and the recovery command runs whole; only process.platform is set, so the Windows disk itself is not part of this row.

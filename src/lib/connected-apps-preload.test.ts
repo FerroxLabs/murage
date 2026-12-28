@@ -106,3 +106,12 @@ it("T6 terminal recovery replaces a cached hold while admission keeps the transp
   inventory.rememberConnectedAppsAdmission(failed);
   expect(inventory.cachedConnectedAppsAdmission).toEqual(failed);
 });
+
+it("a person retrying during an automatic read still gets one owner refresh", async () => {
+  const inventory = await import("./connected-apps-preload");
+  api.mockResolvedValueOnce({ configured: false }).mockResolvedValueOnce({ configured: true, services: {} });
+  const warm = inventory.preloadConnectedApps();
+  const click = inventory.preloadConnectedApps(true, true, true);
+  await Promise.all([warm, click]);
+  expect(api.mock.calls.map(([url]) => url)).toEqual(["/api/connectors/connected", "/api/connectors/connected?force=1&click=1"]);
+});

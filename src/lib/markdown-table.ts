@@ -3,7 +3,7 @@
 //
 // A GFM table that keeps the author's own text.
 //
-// The pinned @tiptap/markdown 3.31.3 table renderer pads every cell to the
+// The pinned @tiptap/markdown 3.35.3 table renderer pads every cell to the
 // column width and wraps the table in extra newlines, so a file with an
 // ordinary table could never pass the byte-for-byte fidelity gate. This
 // extension keeps the table's Markdown source on the node at parse time and
@@ -133,8 +133,8 @@ export function createSourcePreservingTable(parseBody: MarkdownBodyParser) {
     },
 
     parseMarkdown(token: MarkdownToken, h) {
-      // The pinned table's own parser; it does not use `this`.
-      const parsed = Table.config.parseMarkdown?.(token, h);
+      // The pinned table's own parser.
+      const parsed = Table.config.parseMarkdown?.call(this, token, h);
       const node = (Array.isArray(parsed) ? parsed[0] : parsed) as JSONContent | undefined;
       const raw = typeof token.raw === "string" ? token.raw.replace(/\n+$/, "") : "";
       if (!node || node.type !== "table" || !raw) return parsed ?? [];

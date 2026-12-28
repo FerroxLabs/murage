@@ -119,6 +119,14 @@ test("a backup's list of skipped items crosses bounded; malformed entries are dr
   assert.equal((await h.result).skipped, undefined);
 });
 
+test("a backup that left nothing out says so, and only a whole answer counts", async () => {
+  const none = { count: 0, items: [], bots: {} };
+  const f = fixture(); f.finish({ ...valid, skipped: none });
+  assert.deepEqual((await f.result).skipped, none);
+  const g = fixture(); g.finish({ ...valid, skipped: { ...none, items: [{ path: "a", reason: "unreadable" }] } });
+  assert.equal((await g.result).skipped, undefined);
+});
+
 // Kimi audit #1: a bad display name in the skipped list must never turn a
 // published backup into a reported failure.
 test("a malformed skipped list is reduced, never a failed result", async () => {

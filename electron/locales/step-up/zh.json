@@ -1,5 +1,5 @@
 {
-  "@source": "b2502cb0a3b2a6f69bb64a6f1dfa4e6f51e86e63",
+  "@source": "1876fba36f6f3582913cf636c617e04bafd7904a",
   "label.cloudPairing": "向你的 Cloud 主页添加新设备",
   "label.cloudDevicesAccount": "更改你的 Cloud 主页上的设备或账户",
   "label.modelSigninStart": "在你的 Cloud 主页上开始模型登录",
@@ -141,7 +141,7 @@
   "label.backupRun": "立即开始备份",
   "label.backupBeforeUpdate": "在更新 Murage 前备份",
   "label.backupStop": "停止正在运行的备份",
-  "label.automaticNotice": "确认你对自动模式的选择",
+  "label.automaticNotice": "确认你对完全访问模式的选择",
   "label.connectorRecovery": "尝试恢复对已连接应用的访问",
   "label.continueChat": "在新聊天中继续此对话",
   "label.chiefTransfer": "移交 Chief 角色及其已连接频道",

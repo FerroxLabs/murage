@@ -442,15 +442,15 @@ describe("link servers through the routes", () => {
     expect((await desktop("DELETE", "/api/mcp/servers/sneaky")).status).toBe(200);
   });
 
-  it("counts link and command servers together against the limit of 20", async () => {
-    for (let index = 0; index < 20; index += 1) {
+  it("counts link and command servers together against the limit of 100", async () => {
+    for (let index = 0; index < 100; index += 1) {
       const res = index % 2 === 0 ? await addServer(`fill${index}`) : await addRemote(`fill${index}`);
       expect([index, res.status]).toEqual([index, 201]);
     }
-    const over = await addRemote("fill20");
+    const over = await addRemote("fill100");
     expect(over.status).toBe(400);
-    expect(over.body.error).toMatch(/up to 20/);
-    for (let index = 0; index < 20; index += 1) await desktop("DELETE", `/api/mcp/servers/fill${index}`);
+    expect(over.body.error).toMatch(/up to 100/);
+    for (let index = 0; index < 100; index += 1) await desktop("DELETE", `/api/mcp/servers/fill${index}`);
     expect(storedServers()).toEqual({});
   });
 

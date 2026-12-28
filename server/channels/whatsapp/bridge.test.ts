@@ -5,7 +5,7 @@
 //
 // Drives the real bridge engine with a scripted fake socket. Nothing here loads Baileys or touches a network.
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -206,7 +206,9 @@ describe("init and linking", () => {
     await second.init();
     expect(second.fake.sockets).toHaveLength(1);
     expect(second.of("qr")).toHaveLength(0);
-    expect(second.sock().config.auth.creds.registered).toBe(true);
+    // Linked by QR: the library leaves `registered` false, and the saved identity is what restores the link.
+    expect(second.sock().config.auth.creds.registered).toBe(false);
+    expect(second.sock().config.auth.creds.account).toBeDefined();
   });
 
   it("refuses to link again while connected", async () => {
@@ -244,6 +246,57 @@ describe("close handling (design 2.4)", () => {
     await tick(20);
     expect(r.fake.sockets).toHaveLength(1);
     expect(r.of("connection").at(-1)?.decision).toMatchObject({ action: "stop-logged-out", reconnect: false, wipeAuth: true });
+  });
+
+  /** The real delete refuses a credentials folder that leads elsewhere. */
+  function holdAuth(r: Rig): { creds: () => boolean; release: () => void } {
+    const auth = join(r.root, "auth"), moved = join(r.root, "auth-moved");
+    renameSync(auth, moved); symlinkSync(moved, auth, "junction");
+    return { creds: () => existsSync(join(auth, "creds.bin")), release: () => { rmSync(auth); renameSync(moved, auth); } };
+  }
+
+  it("401 whose credentials cannot be deleted says so, tries again, and is a logout only once they are gone", async () => {
+    const r = rig(), socket = await linkAndOpen(r), held = holdAuth(r);
+    socket.close(401);
+    await until(() => r.states().at(-1) === "blocked");
+    expect(r.of("connection").at(-1)).toMatchObject({ blockedReason: "wipe-failed" });
+    await vi.advanceTimersByTimeAsync(35_000); await tick(20);
+    expect(r.states()).not.toContain("logged-out"); expect(held.creds()).toBe(true);
+    held.release();
+    await vi.advanceTimersByTimeAsync(35_000);
+    await until(() => r.states().at(-1) === "logged-out");
+    expect(readdirSync(join(r.root, "auth"))).toEqual([]);
+    expect(r.fake.sockets).toHaveLength(1);
+  });
+
+  it("another phone whose credentials cannot be deleted is refused by name only once they are gone; Stop ends the retries", async () => {
+    const r = rig(); await r.init({ bound: { pn: "15559998888@s.whatsapp.net" } }); await send(r, { kind: "link", method: "qr" });
+    await until(() => r.fake.sockets.length === 1);
+    const held = holdAuth(r); r.sock().open();
+    await until(() => r.states().at(-1) === "blocked");
+    expect(r.of("connection").map(m => m.blockedReason)).not.toContain("identity-mismatch");
+    held.release();
+    await vi.advanceTimersByTimeAsync(35_000);
+    await until(() => r.of("connection").at(-1)?.blockedReason === "identity-mismatch");
+    expect(readdirSync(join(r.root, "auth"))).toEqual([]);
+
+    const s = rig(), socket = await linkAndOpen(s), again = holdAuth(s);
+    socket.close(401); await until(() => s.states().at(-1) === "blocked");
+    await send(s, { kind: "stop" }); again.release();
+    await vi.advanceTimersByTimeAsync(120_000); await tick(20);
+    expect(s.states().at(-1)).toBe("idle"); expect(again.creds()).toBe(true);
+  });
+
+  it.each([401, 403, 500])("a refused connection (HTTP %s) keeps the credentials and comes back", async (code) => {
+    const r = rig();
+    const socket = await linkAndOpen(r);
+    const before = readdirSync(join(r.root, "auth"));
+    socket.close(code, new Error(`Unexpected server response: ${code}`));
+    await until(() => r.states().at(-1) !== "connected");
+    expect(r.states().at(-1)).toBe("retry");
+    expect(readdirSync(join(r.root, "auth"))).toEqual(before);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await until(() => r.fake.sockets.length === 2);
   });
 
   it("a remote logout that arrives while a restart is scheduled does not restart-loop", async () => {
@@ -458,7 +511,7 @@ describe("inbound journal (design 5.5)", () => {
   it("holds at most 450 unacknowledged in flight and releases the next on each ack", async () => {
     const r = rig();
     const journal = IngressJournal.open(r.ingressFile(), Date.now);
-    for (let i = 1; i <= 460; i++) journal.append(SELF_CHAT, `P${i}`, { type: "notify", msg: textMessage({ id: `P${i}`, chat: SELF_CHAT, text: `m${i}`, fromMe: true }) });
+    for (let i = 1; i <= 460; i++) journal.append(SELF_CHAT, `P${i}`, { type: "notify", msg: textMessage({ id: `P${i}`, chat: SELF_CHAT, text: `m${i}`, fromMe: true }) }, SELF_CHAT);
     journal.close();
     await linkAndOpen(r);
     await until(() => r.of("inbound").length === 450, "450 inbound", 4000);
@@ -982,8 +1035,18 @@ it("revokes queued group chunks before each network send", async () => {
   expect(result).toMatchObject({ ok: false, sentIds: [socket.sent[0].options!.messageId] });
 });
 
+it.each(["credentials", "journal"])("a damaged %s blocks and stays up, so Relink stays on offer", async what => {
+  const first = rig(); await linkAndOpen(first); await first.bridge.stop();
+  const auth = join(first.root, "auth");
+  if (what === "credentials") for (const name of readdirSync(auth)) writeFileSync(join(auth, name), "damaged");
+  else { rmSync(first.ingressFile()); mkdirSync(first.ingressFile()); }
+  const r = rig({ root: first.root }); await r.init({ bound: { pn: SELF_CHAT } });
+  expect(r.states().at(-1)).toBe("blocked");
+  expect(r.of("initialized")).toHaveLength(1);
+});
+
 it("restored binding metadata without credentials requests relinking", async () => {
-  const r = rig(); await r.init({ retainedBinding: true });
+  const r = rig(); await r.init({ bound: { pn: SELF_CHAT } });
   expect(r.states()).toContain("logged-out");
   await send(r, { kind: "link", method: "qr" });
   expect(r.sock()).toBeDefined();
@@ -1022,9 +1085,9 @@ it("replays cached voice content before a socket reconnects", async () => {
 });
 
 it("qualifies the runtime in dry-run initialization without creating a socket", async () => {
-  const r = rig(); r.fake.lib.qualify = async () => ({ baileysVersion: "7.0.0-rc14", jimp: true });
+  const r = rig(); r.fake.lib.qualify = async () => ({ baileysVersion: "7.3.0", jimp: true });
   await r.init({ dryRun: true });
-  expect(r.of("ready")[0]).toMatchObject({ baileysVersion: "7.0.0-rc14", jimp: true });
+  expect(r.of("ready")[0]).toMatchObject({ baileysVersion: "7.3.0", jimp: true });
   expect(r.sock()).toBeUndefined();
 });
 

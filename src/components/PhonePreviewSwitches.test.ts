@@ -6,6 +6,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
+  PHONE_TOOLS_BODY_SIMPLE,
   PREVIEW_BLOCKED_LINE,
   PREVIEW_CARD_SUBTITLE,
   PREVIEW_COPY,
@@ -62,9 +63,8 @@ describe("the reason line", () => {
   });
   it("names the Cloud home, the shared workspace or the launch proof while the flag is on and not offered", () => {
     expect(previewReason("phoneTools", answer({ flag: true, blocked: "cloud-home" }))).toBe(PREVIEW_BLOCKED_LINE["cloud-home"]);
-    expect(previewReason("phoneTools", answer({ flag: true, blocked: "shared-workspace" }))).toBe(PREVIEW_BLOCKED_LINE["shared-workspace"]);
+    expect(previewReason("phoneTools", answer({ flag: true, blocked: "launch-proof" }))).toBe(PREVIEW_BLOCKED_LINE["launch-proof"]);
     // 1.0.21 polish (Sean's live walk): "On, but off for now" contradicted itself; the line says paused, never on-and-off.
-    expect(PREVIEW_BLOCKED_LINE["shared-workspace"]).toBe("Paused on this computer: a bot here is, or was, shared with other people, and phone previews stay paused while that is true.");
     expect(previewReason("phoneShareAsk", answer({ shareAskFlag: true, blocked: "launch-proof" }))).toBe(PREVIEW_BLOCKED_LINE["launch-proof"]);
     expect(previewReason("phoneShareAsk", answer({ shareAskFlag: true }))).toBe(PREVIEW_BLOCKED_LINE.unknown);
   });
@@ -77,9 +77,9 @@ describe("the reason line", () => {
     expect(previewReason("phoneShareAsk", a)).toBe(PREVIEW_BLOCKED_LINE.unknown);
   });
   it("keeps the switch on and shows one line under it", () => {
-    const html = renderToStaticMarkup(createElement(PreviewSwitchRow, { which: "phoneTools", answer: answer({ flag: true, blocked: "shared-workspace" }), busy: false, error: false, onChange: () => {} }));
+    const html = renderToStaticMarkup(createElement(PreviewSwitchRow, { which: "phoneTools", answer: answer({ flag: true, blocked: "launch-proof" }), busy: false, error: false, onChange: () => {} }));
     expect(html).toContain('aria-checked="true"');
-    expect(html).toContain(PREVIEW_BLOCKED_LINE["shared-workspace"]);
+    expect(html).toContain(PREVIEW_BLOCKED_LINE["launch-proof"]);
     expect(html.match(/data-preview-reason/g)).toHaveLength(1);
   });
 });
@@ -91,7 +91,7 @@ describe("the row", () => {
     for (const which of ["phoneTools", "phoneShareAsk"] as const) {
       const html = row(which, answer());
       expect(html).toContain(PREVIEW_COPY[which].label);
-      expect(html).toContain(PREVIEW_COPY[which].body.replace("'", "&#x27;"));
+      expect(html).toContain(PREVIEW_COPY[which].body.replaceAll("'", "&#x27;"));
       expect(html).toContain('aria-checked="false"');
       expect(html).not.toMatch(/ disabled=""/);
       expect(row(which, null)).toMatch(/ disabled=""/);
@@ -118,7 +118,11 @@ describe("copy rules", () => {
       expect(line).not.toContain("—");
       expect(line.toLowerCase()).not.toMatch(/\bsafe/);
     }
-    expect(PREVIEW_COPY.phoneTools).toEqual({ label: "Phone tools (preview)", body: "Let your bots check and add to this phone's calendar, reminders, contacts, alarms and rough location. You approve each request on the phone." });
+    expect(PREVIEW_COPY.phoneTools).toEqual({ label: "Phone tools (preview)", body: "Let your bots use this phone's calendar, reminders, contacts, alarms and rough location, in your private chats with them. You approve requests on the phone. Bots on No limits don't ask first, unless a bot on this computer was ever shared with a team." });
     expect(PREVIEW_COPY.phoneShareAsk).toEqual({ label: "Share and ask (preview)", body: "Send things to your bots from any app on the phone, and ask them from anywhere." });
   });
+});
+
+it("the Simple line, word for word", () => {
+  expect(PHONE_TOOLS_BODY_SIMPLE).toBe("In private chats, bots use this phone's calendar, reminders and contacts. You approve requests. No limits bots may skip asking.");
 });

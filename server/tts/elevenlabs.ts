@@ -1,4 +1,5 @@
 import { fluxRouteFor, registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
+import { readBoundedBytes } from "../bounded-body.ts";
 import { ProviderBudgetReached, speechFetch, type SpeechPolicy } from "./speech-policy.ts";
 import { MAX_AUDIO_BYTES, TranscriptionUnavailable, UNREADABLE_RECORDING, type Recording, type Transcript, type TranscribeOptions } from "../voice/flux-voice.ts";
 // ElevenLabs, the one voice.
@@ -73,10 +74,13 @@ export interface StreamedAudio {
 
 export type Clip = Audio | StreamedAudio;
 
+/** The most one whole clip may hold: about an hour of speech at the rate the services send. */
+export const CLIP_MAX_BYTES = 64 * 1024 * 1024;
+
 /** A checked, successful response as one clip, or as it arrives. */
 export async function clipFrom(res: Response, mime: string, streamed: boolean): Promise<Clip> {
   if (streamed && res.body) return { stream: res.body, mime };
-  return { bytes: new Uint8Array(await res.arrayBuffer()), mime };
+  return { bytes: await readBoundedBytes(res, CLIP_MAX_BYTES, () => new Error("Speaking failed: the voice service sent too large a clip.")), mime };
 }
 
 export type VerifyResult = { ok: true } | { ok: false; message: string };

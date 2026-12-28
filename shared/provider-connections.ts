@@ -11,7 +11,9 @@ export interface ProviderModel {
   connectionId: string; preset: ProviderPreset; id: string; label: string; enabled: boolean; chatEligible: boolean;
   capabilities: { chat: boolean; vision?: boolean; tools?: boolean; reasoning?: boolean };
   outputModalities: string[]; contextWindow?: number;
-  pricing?: { inputPerMillion?: number; outputPerMillion?: number; source: string; updatedAt: number };
+  pricing?: { inputPerMillion?: number; outputPerMillion?: number; source: string; updatedAt: number;
+    /** The dearer rate the maker charges once a request passes this many input tokens. */
+    longPrompt?: { overInputTokens: number; inputPerMillion: number; outputPerMillion: number } };
 }
 /** `payment` is the provider's HTTP 402 (ERRORS-NAME-THE-SERVICE): before 1.0.18 it fell into `unavailable` and the card said
  * "try again later" to an account that needed payment. */
@@ -30,6 +32,8 @@ export interface PublicProviderConnection {
   /** Present only on a plan sign-in connection. Never carries a token. */
   signIn?: import("./model-signin.ts").SignInConnectionInfo;
 }
+/** A saved connection by name only: whose account it is. `alias` is an old Flux connection id that now uses the workspace's one Flux key. */
+export interface KnownConnection { id: string; preset: ProviderPreset; label?: string; alias?: true }
 export type ProviderConnectionMutation =
   | { action: "create"; preset: KeyProviderPreset; label?: string; key: string }
   | { action: "update"; id: string; revision: string; label?: string; key?: string; enabled?: boolean }

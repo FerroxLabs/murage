@@ -155,7 +155,11 @@ api.runtime.onUpdateAvailable?.addListener(() => {
   }).catch(() => {});
 });
 api.tabs.onReplaced?.addListener((added, removed) => { void ready.then(() => runtime.replaced(added, removed)); });
-api.tabs.onUpdated?.addListener((tabId, change) => { if (change?.discarded) void ready.then(() => runtime.discarded(tabId)); });
+api.tabs.onUpdated?.addListener((tabId, change, tab) => {
+  if (change?.discarded) void ready.then(() => runtime.discarded(tabId));
+  // A page with the same title as the one before it sends no title of its own: the end of loading carries it.
+  if (change?.title !== undefined || change?.status === 'complete') void ready.then(() => runtime.titled?.(tabId, change.title ?? tab?.title));
+});
 // After a sleep the host may be gone: re-probe it. A paused binding stays paused (nothing here resumes it).
 let wasLocked = false;
 api.idle?.onStateChanged.addListener(state => {

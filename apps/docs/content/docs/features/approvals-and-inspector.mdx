@@ -1,6 +1,6 @@
 ---
 title: Approvals and inspector
-description: How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.
+description: How approval levels work (Full access, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.
 icon: ShieldCheck
 ---
 
@@ -16,18 +16,18 @@ A card waits for you on every engine, until you answer or the turn stops. A card
 
 <ProductScreenshot name="approval-card" alt="A Murage approval card shown inside a conversation" caption="Approvals stay in context with the request and the agent's explanation." />
 
-## Approval levels: Automatic, Ask first, Auto and No limits
+## Approval levels: Full access, Ask first, Auto and No limits
 
-Choose how a conversation is approved from the permission chip beside the message box. New bots start on **Automatic**, and the chip switches a conversation between Automatic and Ask first. The arrow beside it also offers Auto and No limits:
+Choose how a conversation is approved from the permission chip beside the message box. New bots start on **Full access**, and the chip switches a conversation between Full access and Ask first. The arrow beside it also offers Auto and No limits:
 
-- **Automatic** (the default for new installs): the bot reads, writes and runs things in its own folders and on your computer without asking. It still asks before a wipe, such as deleting your home folder, and before paying, messaging someone new, and posting where other people will see it. A payment that a web page, email or file may have steered is refused. An email you ask for yourself has its own rule, under Email you ask for below. Ordinary reading never asks. Automatic is the level this page calls Full access below.
-- **Ask first**: ask before every action that changes something.
-- **Auto** (Auto mode): keep going automatically, but ask about more than Automatic does.
+- **Full access** (the default for new installs): the bot reads, writes and runs things in its own folders and on your computer without asking. It asks before a wipe it recognizes, such as deleting your home folder. It can also ask before payments and public posts. A payment that a web page, email or file may have steered is refused. An email you ask for yourself has its own rule, under Email you ask for below.
+- **Ask first**: asks before ordinary commands. Saving notes in the bot’s own folder can go ahead.
+- **Auto** (Auto mode): keep going automatically, but ask about more than Full access does.
 - **No limits**: runs commands and tools without asking, including reading and sending your keys. It asks before a wipe Murage can recognize. Publishing, browser payments and email can go ahead without a card. See No limits below for what still stops and who it covers.
 
 If you used Murage before 1.0.24, nothing changed: every bot keeps the level it had, and you will not see the first-run notice.
 
-The chip changes the level for this conversation. To set the level new conversations start at, open **Bot settings → Permissions → Approvals**. (Bot settings opens from the Bot settings button in the conversation header.)
+The chip changes the level for this conversation. To set the level new conversations start at, open **Bot settings → Permissions → Level for new chats**. (Bot settings opens from the Bot settings button in the conversation header.)
 
 ## Full access and the stop line
 
@@ -63,11 +63,11 @@ If the bot read outside content, such as a web page or an email, during that tur
 
 ### After an email goes to a new address
 
-Activity shows that the address was outside your trusted list. Replies, and email from routines or other people's messages, follow the choice under [Bot email](/docs/features/bot-tools) at Automatic and Auto, and wait for you at Ask first.
+Activity shows that the address was outside your trusted list. Replies, and email from routines or other people's messages, follow the choice under [Bot email](/docs/features/bot-tools) at Full access and Auto, and wait for you at Ask first.
 
 ### Email at No limits
 
-At No limits a bot's email can go out without a card, including to a new address, with an attachment or when it is long. This also holds for email from your routines, and from work another bot hands over in a conversation you started. A turn started by a webhook can't send email at any level.
+At No limits a bot's email can go out without a card, including to a new address, with an attachment or when it is long. This also holds for email from your routines, and from work another bot hands over in a conversation you started.
 
 ## No limits
 
@@ -93,18 +93,18 @@ Messages from other people, and group chats in those apps, always run at Ask fir
 
 ### Routines, webhooks and hand-offs at No limits
 
-These run commands without a card too. Murage refuses a command it recognizes as a message to someone new or a public post. For webhooks and work another bot hands over, it also refuses a payment it recognizes, and asks before a delete it can see is outside the bot's folder.
+At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.
 
 ### Turning on Full access or No limits
 
-If a bot of yours was at No limits before 1.0.13, you accept the new terms once in the desktop app, and it applies to every bot. Until you do, your bots keep asking as they did. A bot at No limits shows a Review button under **Bot settings → Permissions → Approvals**.
+If a bot of yours was at No limits before 1.0.13, you accept the new terms once in the desktop app, and it applies to every bot. Until you do, your bots keep asking as they did. A bot at No limits shows a Review button under **Bot settings → Permissions → Level for new chats**.
 
 Full access and No limits can be switched on only in the desktop app. The first time for each bot you confirm a one-time warning ("Give @bot full access?" or "Give @bot no limits?", with Turn on full access or Turn on no limits). Switch back to Auto or Ask at any time.
 
 ## What still asks under Full access
 
 - A turn started by a webhook asks as it would under Auto.
-- Setup requests, such as installing skills, proposing routines or trusting folders, ask unless you switch on that option under **Bot settings → Permissions → Approvals**.
+- Setup requests, such as installing skills, proposing routines or trusting folders, ask unless you switch on that option under **Bot settings → Permissions → Level for new chats**.
 - Using or sending your keys asks, on your own Telegram, Slack and Discord messages too. An email you ask for yourself in the app is the exception.
 - Questions your bot asks you still reach you.
 
@@ -151,6 +151,8 @@ Only your own desktop app and paired devices can answer an approval card. A mess
 Auto does not treat deleting inside a bot's own folders and temporary files as dangerous. Text a command writes into a file, and scripts handed to Python or Node, are judged by what they actually delete, not by words that happen to appear in them. Stopping other programs still asks.
 
 ## Inspector
+
+In the conversation, **Blocked** means Murage stopped that step. If a change says **Didn't finish**, check what changed before trying again. Part of the work may have run.
 
 Use **Inspector** when you need more detail than the conversation provides. It is useful for following tool calls, reconnect attempts, engine output, and long-running work.
 

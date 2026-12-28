@@ -7,13 +7,25 @@
 //
 // Inside the phone app the store has already asked native to re-pair; this
 // card is what shows underneath while it does, and the fallback if it cannot.
+import { useEffect, useState } from "react";
 import { LogIn } from "lucide-react";
 
+import { persistPendingDrafts } from "@/lib/drafts";
 import { callNative, nativeHas } from "@/lib/native-shell";
+import { afterSignOut, finishLocalSignOut, manualSignOutPending } from "@/lib/remote-sign-out";
 import { PAIR_AGAIN_PATH } from "@/lib/session-check";
 import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "./ui/BoxShell";
 
-export async function pairAgain(): Promise<void> {
+/** Leaves for pairing once this device is done here: a sign-out made on it has removed what it kept, any other has saved the draft (a device
+ * that can't save at all still leaves: it could never pair again). Answers what to say when the first can't be done. */
+export async function pairAgain(): Promise<string | undefined> {
+  if (manualSignOutPending()) {
+    const cleaned = await finishLocalSignOut();
+    if (!cleaned.ok) return cleaned.error;
+    await afterSignOut();
+    return;
+  }
+  await persistPendingDrafts().catch(() => {});
   if (nativeHas("rePair")) {
     try {
       await callNative("rePair");
@@ -26,6 +38,9 @@ export async function pairAgain(): Promise<void> {
 }
 
 export function SignedOutCard() {
+  const [error, setError] = useState<string>();
+  // the cleanup of a sign-out made here runs behind this card
+  useEffect(() => { void finishLocalSignOut().then((cleaned) => { if (!cleaned.ok) setError(cleaned.error); }); }, []);
   return (
     <div
       className="fixed inset-0 z-[60] flex items-center justify-center bg-app/95 p-4"
@@ -48,12 +63,13 @@ export function SignedOutCard() {
           This device is no longer signed in to your Murage. Your conversations are still on your computer.
           Pair again with the code Murage shows on your computer.
         </p>
+        {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
         </BoxBody>
         <BoxFoot className="px-6 pb-6 pt-4">
         <button
           type="button"
           autoFocus
-          onClick={() => void pairAgain()}
+          onClick={() => void pairAgain().then(setError)}
           className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-accent px-4 text-[14px] font-medium text-white focus-visible:ring-2 focus-visible:ring-accent/70"
         >
           <LogIn size={16} aria-hidden="true" />

@@ -6,6 +6,8 @@ import { useCallback, useEffect, useState } from "react";
 import { Globe, X } from "lucide-react";
 import { z } from "zod";
 import { api, useStore, type Bot } from "@/state/store";
+import { t } from "@/lib/i18n";
+import { browserModeOf } from "../../shared/browser-chat-state";
 import { BrowserPanel } from "./BrowserPanel";
 import { OpenBotListButton } from "./OpenBotListButton";
 
@@ -74,7 +76,7 @@ export function BrowserWorkspace({ bot, onClose }: { bot: Bot; onClose: () => vo
           <Globe size={18} />
         </div>
         <div className="min-w-0 flex-1">
-          <h1 className="truncate text-[14px] font-semibold text-ink">{bot.name}'s browser</h1>
+          <h1 className="truncate text-[14px] font-semibold text-ink">{browserModeOf(bot) === "chrome-direct" ? t("browser.yourChrome") : `${bot.name}'s browser`}</h1>
           <p className="truncate text-[11.5px] text-ink-secondary">
             Live page · click into it to take over · the bot pauses while you drive
           </p>

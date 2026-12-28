@@ -12,9 +12,10 @@ import { en } from "@/locales";
 // stub is one variable the tests set, so a card can be rendered against a
 // machine with six engines on it without a server.
 let setupReply: unknown = {};
+let instances: unknown[] = [];
 vi.mock("@/state/store", () => ({
   api: async (path: string) => (path === "/api/setup" ? setupReply : {}),
-  useStore: () => ({ state: {}, dispatch: () => {} }),
+  useStore: () => ({ state: { instances }, dispatch: () => {} }),
 }));
 // Which door the card came through. A confirmed computer unless a test says
 // otherwise; `undefined` is the moment before the harness has answered.
@@ -37,7 +38,8 @@ const { SETUP_ASK_VARIANTS } = await import("../../server/setup-conversation");
 
 /** Put a machine behind the cards. `renderToStaticMarkup` runs no effects, so
  *  the view has to be in the shared cache before the render, not after it. */
-async function machine(view: Record<string, unknown>): Promise<void> {
+async function machine(view: Record<string, unknown>, catalog: unknown[] = []): Promise<void> {
+  instances = catalog;
   setupReply = { steps: [], agents: [], signedOutAgents: [], ownerName: "", ...view };
   forgetSetupView();
   await readSetupView(true);
@@ -66,9 +68,9 @@ const bot = { id: "chief", threadId: "thread-1", name: "Chief of Staff" } as Par
  */
 const PARKED = "flow";
 
-const render = (step: string, variant: string, extra: Record<string, unknown> = {}) =>
+const render = (step: string, variant: string, extra: Record<string, unknown> = {}, chat = bot) =>
   renderToStaticMarkup(createElement(FirstRunCard, {
-    bot,
+    bot: chat,
     message: {
       id: `card-${variant}`,
       role: "bot",
@@ -271,23 +273,32 @@ describe("card one: hello", () => {
   });
 });
 
+const qwen = { id: "ollama::qwen3:8b", model: "qwen3:8b", host: "Ollama", place: "here" };
+const LOCAL_ENGINE = { id: "ollama", name: "generic", installed: true, localModel: qwen };
+const qwenView = { chiefInstanceId: "ollama", chiefLocalModel: qwen };
+const qwenChat = { ...bot, modelSelection: { instanceId: "ollama", model: qwen.id } };
+
 describe("card two: what is already here", () => {
   const copy = FIRST_RUN_COPY.agents.detect;
 
   it("draws a row for every runnable engine and names nothing else", async () => {
-    await machine({
+    const inventory = {
       ownerName: "Sean",
       agents: [
-        { id: "ollama", name: "generic", installed: true, localModel: { model: "qwen3:8b", host: "Ollama" } },
+        LOCAL_ENGINE,
         { id: "claude", name: "Claude Code", installed: true },
       ],
       signedOutAgents: [
         { id: "codex", name: "Codex", installed: true },
         { id: "gemini", name: "Gemini CLI", installed: true },
       ],
-    });
-    const markup = render("detect", "found");
-    expect(markup).toContain(copy.foundChief);
+    };
+    await machine(inventory);
+    const unknown = render("detect", "found");
+    expect(unknown).toContain(copy.foundChief);
+    expect(unknown).not.toContain(copy.localDetail);
+    await machine({ ...inventory, ...qwenView });
+    const markup = render("detect", "found", {}, qwenChat);
     expect(markup).toContain(copy.heading);
     // Every runnable engine, named the way its owner names it.
     expect(markup).toContain("qwen3:8b on Ollama");
@@ -308,11 +319,9 @@ describe("card two: what is already here", () => {
   // the Chief's OWN turns. It is backed only by `chiefLocalModel` (the
   // Chief's own selected model, on a loopback host), never by the engine's
   // default model or a registered host.
-  const LOCAL_ENGINE = { id: "ollama", name: "generic", installed: true, localModel: { model: "qwen3:8b", host: "Ollama" } };
-
   it("says the Chief is on the local model only when the Chief's own model is local", async () => {
-    await machine({ agents: [LOCAL_ENGINE], chiefInstanceId: "ollama", chiefLocalModel: { model: "qwen3:8b", host: "Ollama" } });
-    const markup = render("detect", "found");
+    await machine({ agents: [LOCAL_ENGINE], ...qwenView });
+    const markup = render("detect", "found", {}, qwenChat);
     expect(markup).toContain(asHtml(copy.localChief("qwen3:8b")));
     expect(markup).not.toContain(asHtml(copy.foundChief));
   });
@@ -330,10 +339,11 @@ describe("card two: what is already here", () => {
       { agents: [LOCAL_ENGINE, claude], chiefInstanceId: "claude" },
       { agents: [LOCAL_ENGINE, claude] },
       // A local reading for an engine that is not one that can answer here.
-      { agents: [LOCAL_ENGINE], chiefInstanceId: "gone", chiefLocalModel: { model: "qwen3:8b", host: "Ollama" } },
+      { agents: [LOCAL_ENGINE], chiefInstanceId: "gone", chiefLocalModel: qwen },
     ]) {
       await machine(view);
-      const markup = render("detect", "found");
+      const chat = { ...qwenChat, modelSelection: { ...qwenChat.modelSelection, instanceId: view.chiefInstanceId ?? "" } };
+      const markup = render("detect", "found", {}, chat);
       expect.soft(markup).toContain(asHtml(copy.foundChief));
       expect.soft(markup).not.toContain(asHtml(copy.localChief("qwen3:8b")));
     }
@@ -554,9 +564,10 @@ describe("card three: the key", () => {
   it("offers a machine with an engine the local model it already has", async () => {
     await machine({
       nothingToThinkWith: false,
-      agents: [{ id: "ollama", name: "generic", installed: true, localModel: { model: "qwen3:8b", host: "Ollama" } }],
+      ...qwenView,
+      agents: [LOCAL_ENGINE],
     });
-    const markup = render("flux", "key");
+    const markup = render("flux", "key", {}, qwenChat);
     expect(markup).toContain(copy.heading);
     expect(markup).toContain(copy.dismissLocal);
     expect(markup).not.toContain(copy.headingBare);
@@ -654,7 +665,7 @@ describe("step four: what can I take off your plate", () => {
     expect(missing).not.toContain(copy.tags.ready);
 
     await machine({ ownerName: "Sean", fluxReady: true, connectedJobApps: ["gmail", "googlecalendar"] });
-    expect(render("chat", "jobs")).toContain(copy.status.connected);
+    expect(render("chat", "jobs")).toContain(copy.status.ready);
   });
 
   // A machine nobody has looked at yet must not be told anything is ready.
@@ -1057,4 +1068,207 @@ describe("the first run on a phone", () => {
       expect.soft(markup, variant).not.toContain(asHtml(FIRST_RUN_COPY.elsewhere));
     }
   });
+});
+
+const chatOn = (instanceId: string, model: string) => ({ ...bot, modelSelection: { instanceId, model } });
+const catalog = (instanceId: string, displayName: string, id: string, label: string) =>
+  ({ instanceId, displayName, models: { options: [{ id, label }] } });
+
+it("FIRSTENGINENAME-1029 names the chat selection after hiring, independent of discovery order", async () => {
+  const agents = [{ id: "one", name: "Grok", installed: true }, { id: "two", name: "Claude Code", installed: true }];
+  for (const chiefInstanceId of ["two", "one", "gone", undefined]) {
+    await machine({ agents, chiefInstanceId, crewSize: 4, fluxReady: false, nothingToThinkWith: false, nothingCanAnswer: false, connectedJobApps: [] },
+      agents.map(agent => catalog(agent.id, agent.name, "chosen", "Selected")));
+    const markup = render("chat", "jobs", {}, chiefInstanceId ? chatOn(chiefInstanceId, "chosen") : bot);
+    const selected = chiefInstanceId === "two" ? "Claude Code" : chiefInstanceId === "one" ? "Grok" : "";
+    expect(markup.match(/This chat uses [^<]+/g) ?? []).toEqual(selected ? [`This chat uses ${selected} · Selected.`] : []);
+    expect(markup).not.toContain(selected === "Grok" ? "Claude Code" : "Grok");
+    expect(markup.includes("I am ready.")).toBe(!selected);
+  }
+});
+
+it("FIRSTCARD names the selected model without the server or the engine default", async () => {
+  const localModel = { model: "default", host: "llama.cpp" };
+  await machine({ agents: [{ id: "pi", name: "Pi", installed: true, localModel }],
+    chiefInstanceId: "pi", chiefLocalModel: { model: "qwen4", host: "llama.cpp" } },
+    [catalog("pi", "Pi", "llamacpp::qwen4", "qwen4 · llama.cpp")]);
+  const jobs = render("chat", "jobs", {}, chatOn("pi", "llamacpp::qwen4"));
+  expect(jobs).toContain("This chat uses Pi · qwen4.");
+  expect(jobs).not.toMatch(/default|llama\.cpp/);
+  expect(render("detect", "found")).not.toContain("default on llama.cpp");
+});
+
+it("MODELTWICE lists a local model once per host and keeps the Chief's tag", async () => {
+  const local = (id: string, host: string) => ({ id, name: id, installed: id !== "fuigo", localModel: { model: "qwen4", host } });
+  const agents = [local("local", "llama.cpp"), local("fuigo", "llama.cpp"), local("other", "Ollama")];
+  for (const order of [agents, [...agents].reverse()]) {
+    await machine({ agents: order, chiefInstanceId: "fuigo", chiefLocalModel: agents[1].localModel });
+    const markup = render("detect", "found");
+    expect(markup.split("qwen4 on llama.cpp")).toHaveLength(2);
+    expect(markup.split("qwen4 on Ollama")).toHaveLength(2);
+    expect(markup.split("using this now")).toHaveLength(2);
+    expect(markup.match(/<li[^>]*>.*?<\/li>/g)?.find(row => row.includes("using this now"))).toContain("qwen4 on llama.cpp");
+  }
+});
+
+it("FIRSTCARD a saved Flux key does not name a different service for the Chief", async () => {
+  await machine({ fluxReady: true, chiefInstanceId: "claude", chiefUsesFlux: false,
+    agents: [{ id: "claude", name: "Claude Code", installed: true }] }, [catalog("claude", "Claude Code", "sonnet", "Sonnet")]);
+  expect(render("chat", "jobs", {}, chatOn("claude", "sonnet"))).toContain("This chat uses Claude Code · Sonnet.");
+});
+
+// Use the same probe and setup readings as the picker and the setup route.
+async function modelView(model: string, defaultModel = "small", connectionId?: string) {
+  const { mergeLocalInject } = await import("../../server/drivers/local-inject");
+  const { readWorkspace, setupAgentsReading } = await import("../../server/setup");
+  const models = await mergeLocalInject({ default: `ollama::${defaultModel}`, options: [] }, { MURAGE_PROBE_LOCAL_INJECT: "1" }, async input => {
+    const url = new URL(String(input));
+    if (url.port !== "11434") throw new TypeError("refused");
+    if (url.pathname === "/api/tags") return Response.json({ models: [{ name: "small" }, { name: "helper", remote_model: "large:cloud" }, { name: "unknown" }] });
+    if (url.pathname === "/api/ps") return Response.json({ models: [{ name: "small" }] });
+    return Response.json({ data: [] });
+  });
+  const instanceId = "fuigo";
+  const instances = [
+    { instanceId, displayName: "Fuigo", driverKind: "fuigoAgent", snapshot: { state: "available" }, models },
+    { instanceId: "claude", displayName: "Claude Code", snapshot: { state: "available" }, models: { default: "remote" } },
+  ];
+  const bots = [{ id: "chief", threadId: "thread", modelSelection: { instanceId, model, connectionId } }];
+  const workspace = { bots, instances, messagesFor: () => [], routesThroughFlux: () => false };
+  return { ...readWorkspace(workspace, "chief"), agents: setupAgentsReading(instances), fluxReady: true,
+    nothingToThinkWith: false, nothingCanAnswer: false, connectedJobApps: [] };
+}
+
+it.each(["helper", "unknown"])("FIRSTPLACE jobs and detection name %s without claiming it runs here", async model => {
+  const id = `ollama::${model}`;
+  await machine(await modelView(id), [catalog("fuigo", "Fuigo", id, `${model} · Ollama`)]);
+  const jobs = render("chat", "jobs", {}, chatOn("fuigo", id));
+  expect(jobs).toContain(`This chat uses Fuigo · ${model}.`);
+  expect(jobs).not.toContain("Ollama");
+  expect.soft(jobs).not.toContain("on this computer");
+  const detection = render("detect", "found");
+  expect(detection).toContain(`${model} on Ollama`);
+  expect(detection).toContain("using this now");
+  expect.soft(detection).not.toContain("Runs on this computer.");
+});
+
+it("FIRSTPLACE an installed alias gives no local opening, probe or offer", async () => {
+  const view = await modelView("ollama::helper", "helper");
+  await machine({ ...view, agents: [{ ...view.agents[0], installed: true }], fluxReady: false });
+  expect.soft(render("detect", "found")).not.toContain("Found helper running on this computer");
+  expect.soft(render("hello", "welcome")).not.toContain("Found helper running on this computer");
+  expect.soft(render("flux", "key")).not.toContain(FIRST_RUN_COPY.flux.key.dismissLocal);
+});
+
+it.each([["remote", undefined], ["ollama::small", "second"]] as const)("FIRSTPLACE never tags a local default for %s via %s", async (model, connection) => {
+  await machine(await modelView(model, "small", connection), [catalog("fuigo", "Fuigo", model, "Remote")]);
+  const active = render("detect", "found").match(/<li[^>]*>.*?<\/li>/g)?.find(row => row.includes("using this now"));
+  expect(active).toContain("Fuigo");
+  expect(active).not.toContain("small on Ollama");
+  const jobs = render("chat", "jobs", {}, { ...bot, modelSelection: { instanceId: "fuigo", model, connectionId: connection } });
+  expect(jobs).toContain(connection ? "I am ready." : "This chat uses Fuigo · Remote.");
+  expect(jobs).not.toContain("small");
+});
+
+it("FIRSTPLACE omits the fallback for a refused Chief with a saved key", async () => {
+  const view = await modelView("ollama::helper");
+  await machine({ ...view, agents: view.agents.slice(1), signedOutAgents: [view.agents[0]] });
+  const jobs = render("chat", "jobs", {}, chatOn("fuigo", "ollama::helper"));
+  expect(jobs).toContain(FIRST_RUN_COPY.chat.jobs.rows[0].title);
+  expect(jobs).not.toMatch(/Running on|This chat uses|Connected\.|I am ready/);
+});
+
+const localChat = { ...bot, modelSelection: { instanceId: "fuigo", model: "ollama::small" } };
+
+it("FIRSTCHAT incomplete chat or setup identity cannot prove a local turn", async () => {
+  const view = await modelView(localChat.modelSelection.model);
+  await machine(view);
+  expect.soft(render("chat", "jobs")).not.toContain("on this computer");
+  await machine({ ...view, chiefLocalModel: { model: "small", host: "Ollama", place: "here" } });
+  expect.soft(render("chat", "jobs", {}, localChat)).not.toContain("on this computer");
+});
+
+it.each([
+  { instanceId: "fuigo", model: "ollama::helper" },
+  { instanceId: "fuigo", model: "ollama::unknown" },
+  { instanceId: "fuigo", model: "lmstudio::small" },
+  { instanceId: "fuigo", model: "ollama::small", connectionId: "second" },
+  { instanceId: "claude", model: "ollama::small" },
+])("FIRSTCHAT a pinned chat cannot inherit the Chief's location %j", async modelSelection => {
+  const { viewedTaskBot } = await vi.importActual<typeof import("@/state/store")>("@/state/store");
+  const chat = viewedTaskBot({ ...localChat, tasks: [{ threadId: bot.threadId, title: "Setup", createdAt: 1, modelSelection }] });
+  await machine(await modelView(localChat.modelSelection.model), [catalog("fuigo", "Fuigo", "ollama::small", "small · Ollama")]);
+  expect(render("chat", "jobs", {}, localChat)).toContain("This chat uses Fuigo · small.");
+  const jobs = render("chat", "jobs", {}, chat);
+  expect(jobs).toContain(FIRST_RUN_COPY.chat.jobs.rows[0].title);
+  expect.soft(jobs).not.toContain("on this computer");
+  const detection = render("detect", "found", {}, chat);
+  expect.soft(detection).not.toContain("Runs on this computer.");
+  expect.soft(detection).not.toContain("small on Ollama");
+  expect(render("chat", "jobs", {}, localChat)).toContain("This chat uses Fuigo · small.");
+});
+
+it("FIRSTCHAT a remote pin gets no local opening, probe or offer", async () => {
+  const view = await modelView(localChat.modelSelection.model);
+  const chat = { ...bot, modelSelection: { instanceId: "fuigo", model: "ollama::helper" } };
+  await machine({ ...view, agents: [{ ...view.agents[0], installed: true }], fluxReady: false });
+  expect.soft(render("detect", "found", {}, chat)).not.toContain("Found small running on this computer");
+  expect.soft(render("hello", "welcome", {}, chat)).not.toContain("Found small running on this computer");
+  expect.soft(render("flux", "key", {}, chat)).not.toContain(FIRST_RUN_COPY.flux.key.dismissLocal);
+  expect(render("hello", "welcome", {}, localChat)).toContain("Found small running on this computer");
+  expect(render("flux", "key", {}, localChat)).toContain(FIRST_RUN_COPY.flux.key.dismissLocal);
+});
+
+it("FIRSTPLACE keeps the exact model's location in detection only", async () => {
+  await machine(await modelView("ollama::small", "helper"), [catalog("fuigo", "Fuigo", "ollama::small", "small · Ollama")]);
+  const jobs = render("chat", "jobs", {}, localChat);
+  expect(jobs).toContain("This chat uses Fuigo · small.");
+  expect(jobs).not.toMatch(/Ollama|this computer|\bhere\b/);
+  expect(render("detect", "found", {}, localChat)).toContain("Runs on this computer.");
+});
+
+it("FIRSTPLACE the default and research result need their own evidence", async () => {
+  const view = await modelView("ollama::helper", "helper");
+  await machine({ ...view, chiefInstanceId: "claude", chiefLocalModel: undefined });
+  const detection = render("detect", "found");
+  expect(detection).toContain("helper on Ollama");
+  expect.soft(detection).not.toContain("Runs on this computer.");
+  const { FirstRunResearchResultView } = await import("./FirstRunJobsCard");
+  const markup = renderToStaticMarkup(createElement(FirstRunResearchResultView, { onAgain: () => {} }));
+  expect(markup).toContain("Take something else off my plate");
+  expect.soft(markup).not.toContain("Running on the local model");
+});
+
+it("FIRSTPLACE distinguishes remote, unknown and confirmed defaults beside a different Chief", async () => {
+  for (const [model, icon] of [["helper", "☁"], ["unknown", ""], ["small", "▢"]]) {
+    const view = await modelView("remote", model);
+    await machine({ ...view, chiefInstanceId: "claude" });
+    const remote = { ...bot, modelSelection: { instanceId: "claude", model: "remote" } };
+    expect(render("detect", "found", {}, remote)).not.toContain("Runs on this computer.");
+    await machine({ ...view, ...qwenView, agents: [...view.agents, LOCAL_ENGINE] });
+    const row = render("detect", "found", {}, qwenChat).match(/<li[^>]*>.*?<\/li>/g)?.find(line => line.includes(`${model} on Ollama`));
+    expect(row).toBeDefined();
+    expect(row?.match(/[▢☁]/)?.[0] ?? "").toBe(icon);
+    expect(row?.includes("Runs on this computer.")).toBe(model === "small");
+  }
+});
+
+it.each([
+  ["claude", "sonnet", undefined, "This chat uses Claude Code · Sonnet."],
+  ["fuigo", "ollama::helper", undefined, "This chat uses Fuigo · helper."],
+  ["fuigo", "ollama::small", "second", "I am ready."],
+  ["claude", "absent", undefined, "I am ready."],
+] as const)("FIRSTJOBS names only the pinned chat %s %s %s", async (instanceId, model, connectionId, status) => {
+  const { viewedTaskBot } = await vi.importActual<typeof import("@/state/store")>("@/state/store");
+  const chat = viewedTaskBot({ ...localChat, tasks: [{ threadId: bot.threadId, title: "Setup", createdAt: 1,
+    modelSelection: { instanceId, model, connectionId } }] });
+  const view = await modelView(localChat.modelSelection.model);
+  await machine(view, [
+    { instanceId: "claude", displayName: "Claude Code", models: { options: [{ id: "sonnet", label: "Sonnet" }] } },
+    { instanceId: "fuigo", displayName: "Fuigo", models: { options: ["small", "helper"].map(name =>
+      ({ id: `ollama::${name}`, label: `${name} · Ollama`, localServer: "Ollama" })) } },
+  ]);
+  const jobs = render("chat", "jobs", {}, chat);
+  expect(jobs).toContain(status);
+  expect(jobs).not.toMatch(/Running on|Connected\.|this computer|\bhere\b|Ollama|small/);
 });

@@ -26,7 +26,7 @@ test.beforeAll(async () => {
         if (id !== "\0del") return;
         return [
           "import React from 'react';import {createRoot} from 'react-dom/client';",
-          "import {StoreProvider,useStore} from '/src/state/store.tsx';import {ConfirmDelete} from '/src/components/ConfirmDelete.tsx';import {Sidebar,ArchivedBotsPanel} from '/src/components/Sidebar.tsx';import '/src/styles.css';",
+          "import {StoreProvider,useStore} from '/src/state/store.tsx';import {ConfirmDelete} from '/src/components/ConfirmDelete.tsx';import {Sidebar} from '/src/components/Sidebar.tsx';import {ArchivedBotsPanel} from '/src/components/SidebarArchived.tsx';import '/src/styles.css';",
           "function Single(){const {dispatch}=useStore();return React.createElement(ConfirmDelete,{name:'Ada',kind:'bot',detail:'Ada goes.',preview:{botId:'b1'},onCancel:()=>{},",
           "onConfirm:(options)=>dispatch({type:'deleteBot',source:'local',botId:'b1',attempt:'a1',...(options?.emailConfirm?{emailConfirm:options.emailConfirm}:{})})});}",
           "const archived=['b1','b2'].map((id,i)=>({id,name:'Archived '+(i+1),hidden:true,tasks:[],messages:[],modelSelection:{instanceId:'x',model:'m'}}));",

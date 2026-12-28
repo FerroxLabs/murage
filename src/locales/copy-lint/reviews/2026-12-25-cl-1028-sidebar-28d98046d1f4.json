@@ -1,0 +1,783 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1028-sidebar-copyrev",
+    "account": "claude opus 5.6 subagent, fresh read-only copy seat for cl-1028-sidebar: the new and changed sidebar strings in eight languages and this reviewers list entry; wrote and proposed none of them"
+  },
+  "author": "cl-1028-sidebar",
+  "date": "2026-12-25",
+  "base": "a3442aee633f692a1d650094530f86d4888ae43e",
+  "scope": "strings and lint files without a valid review",
+  "strings": {
+    "en:nav.tip.collapse": {
+      "text": "Hide the sidebar: show only pictures",
+      "en": "Hide the sidebar: show only pictures",
+      "verdict": "pass"
+    },
+    "en:nav.tip.expand": {
+      "text": "Show the sidebar",
+      "en": "Show the sidebar",
+      "verdict": "pass"
+    },
+    "en:nav.tip.new": {
+      "text": "New chat, bot or team",
+      "en": "New chat, bot or team",
+      "verdict": "pass"
+    },
+    "en:nav.tip.settings": {
+      "text": "Murage settings ({keys})",
+      "en": "Murage settings ({keys})",
+      "verdict": "pass"
+    },
+    "en:nav.view": {
+      "text": "View",
+      "en": "View",
+      "verdict": "pass"
+    },
+    "en:nav.view.names": {
+      "text": "Names",
+      "en": "Names",
+      "verdict": "pass"
+    },
+    "en:nav.view.namesNote": {
+      "text": "One line per bot. Fits the most.",
+      "en": "One line per bot. Fits the most.",
+      "verdict": "pass"
+    },
+    "en:nav.view.two": {
+      "text": "Names and last message",
+      "en": "Names and last message",
+      "verdict": "pass"
+    },
+    "en:nav.view.twoNote": {
+      "text": "Two lines per bot.",
+      "en": "Two lines per bot.",
+      "verdict": "pass"
+    },
+    "en:nav.view.pictures": {
+      "text": "Pictures only",
+      "en": "Pictures only",
+      "verdict": "pass"
+    },
+    "en:nav.view.picturesNote": {
+      "text": "A slim strip. Names on hover.",
+      "en": "A slim strip. Names on hover.",
+      "verdict": "pass"
+    },
+    "en:nav.yourBots": {
+      "text": "Your bots",
+      "en": "Your bots",
+      "verdict": "pass"
+    },
+    "en:nav.newBot": {
+      "text": "New bot",
+      "en": "New bot",
+      "verdict": "pass"
+    },
+    "en:nav.groups": {
+      "text": "Groups",
+      "en": "Groups",
+      "verdict": "pass"
+    },
+    "en:nav.groupsAre": {
+      "text": "Groups: {names}",
+      "en": "Groups: {names}",
+      "verdict": "pass"
+    },
+    "en:nav.groupsMore": {
+      "text": "Groups: {names} and {n} more",
+      "en": "Groups: {names} and {n} more",
+      "verdict": "pass"
+    },
+    "en:nav.chief.next": {
+      "text": "Next: {name}, {when}",
+      "en": "Next: {name}, {when}",
+      "verdict": "pass"
+    },
+    "en:nav.chief.open": {
+      "text": "Open the chat with {name}",
+      "en": "Open the chat with {name}",
+      "verdict": "pass"
+    },
+    "en:nav.chief.talk": {
+      "text": "Talk to {name}",
+      "en": "Talk to {name}",
+      "verdict": "pass"
+    },
+    "de:nav.tip.collapse": {
+      "text": "Seitenleiste ausblenden: nur Bilder zeigen",
+      "en": "Hide the sidebar: show only pictures",
+      "verdict": "pass"
+    },
+    "de:nav.tip.expand": {
+      "text": "Seitenleiste einblenden",
+      "en": "Show the sidebar",
+      "verdict": "pass"
+    },
+    "de:nav.tip.new": {
+      "text": "Neuer Chat, Bot oder neues Team",
+      "en": "New chat, bot or team",
+      "verdict": "pass"
+    },
+    "de:nav.tip.settings": {
+      "text": "Murage-Einstellungen ({keys})",
+      "en": "Murage settings ({keys})",
+      "verdict": "pass"
+    },
+    "de:nav.view": {
+      "text": "Ansicht",
+      "en": "View",
+      "verdict": "pass"
+    },
+    "de:nav.view.names": {
+      "text": "Namen",
+      "en": "Names",
+      "verdict": "pass"
+    },
+    "de:nav.view.namesNote": {
+      "text": "Eine Zeile pro Bot. So passen die meisten hinein.",
+      "en": "One line per bot. Fits the most.",
+      "verdict": "pass"
+    },
+    "de:nav.view.two": {
+      "text": "Namen und letzte Nachricht",
+      "en": "Names and last message",
+      "verdict": "pass"
+    },
+    "de:nav.view.twoNote": {
+      "text": "Zwei Zeilen pro Bot.",
+      "en": "Two lines per bot.",
+      "verdict": "pass"
+    },
+    "de:nav.view.pictures": {
+      "text": "Nur Bilder",
+      "en": "Pictures only",
+      "verdict": "pass"
+    },
+    "de:nav.view.picturesNote": {
+      "text": "Ein schmaler Streifen. Namen beim Zeigen.",
+      "en": "A slim strip. Names on hover.",
+      "verdict": "fail",
+      "note": "\"Namen beim Zeigen\" does not say what is pointed at and reads as \"names when showing\". Use: \"Ein schmaler Streifen. Die Namen erscheinen, wenn du mit der Maus darauf zeigst.\""
+    },
+    "de:nav.yourBots": {
+      "text": "Deine Bots",
+      "en": "Your bots",
+      "verdict": "pass"
+    },
+    "de:nav.newBot": {
+      "text": "Neuer Bot",
+      "en": "New bot",
+      "verdict": "pass"
+    },
+    "de:nav.groups": {
+      "text": "Gruppen",
+      "en": "Groups",
+      "verdict": "pass"
+    },
+    "de:nav.groupsAre": {
+      "text": "Gruppen: {names}",
+      "en": "Groups: {names}",
+      "verdict": "pass"
+    },
+    "de:nav.groupsMore": {
+      "text": "Gruppen: {names} und {n} weitere",
+      "en": "Groups: {names} and {n} more",
+      "verdict": "pass"
+    },
+    "de:nav.chief.next": {
+      "text": "Als Nächstes: {name}, {when}",
+      "en": "Next: {name}, {when}",
+      "verdict": "pass"
+    },
+    "de:nav.chief.open": {
+      "text": "Chat mit {name} öffnen",
+      "en": "Open the chat with {name}",
+      "verdict": "pass"
+    },
+    "de:nav.chief.talk": {
+      "text": "Mit {name} sprechen",
+      "en": "Talk to {name}",
+      "verdict": "pass"
+    },
+    "es:nav.tip.collapse": {
+      "text": "Ocultar la barra lateral: mostrar solo imágenes",
+      "en": "Hide the sidebar: show only pictures",
+      "verdict": "pass"
+    },
+    "es:nav.tip.expand": {
+      "text": "Mostrar la barra lateral",
+      "en": "Show the sidebar",
+      "verdict": "pass"
+    },
+    "es:nav.tip.new": {
+      "text": "Nuevo chat, bot o equipo",
+      "en": "New chat, bot or team",
+      "verdict": "pass"
+    },
+    "es:nav.tip.settings": {
+      "text": "Ajustes de Murage ({keys})",
+      "en": "Murage settings ({keys})",
+      "verdict": "pass"
+    },
+    "es:nav.view": {
+      "text": "Vista",
+      "en": "View",
+      "verdict": "pass"
+    },
+    "es:nav.view.names": {
+      "text": "Nombres",
+      "en": "Names",
+      "verdict": "pass"
+    },
+    "es:nav.view.namesNote": {
+      "text": "Una línea por bot. Caben más.",
+      "en": "One line per bot. Fits the most.",
+      "verdict": "pass"
+    },
+    "es:nav.view.two": {
+      "text": "Nombres y último mensaje",
+      "en": "Names and last message",
+      "verdict": "pass"
+    },
+    "es:nav.view.twoNote": {
+      "text": "Dos líneas por bot.",
+      "en": "Two lines per bot.",
+      "verdict": "pass"
+    },
+    "es:nav.view.pictures": {
+      "text": "Solo imágenes",
+      "en": "Pictures only",
+      "verdict": "pass"
+    },
+    "es:nav.view.picturesNote": {
+      "text": "Una franja estrecha. Los nombres salen al pasar el puntero.",
+      "en": "A slim strip. Names on hover.",
+      "verdict": "pass"
+    },
+    "es:nav.yourBots": {
+      "text": "Tus bots",
+      "en": "Your bots",
+      "verdict": "pass"
+    },
+    "es:nav.newBot": {
+      "text": "Nuevo bot",
+      "en": "New bot",
+      "verdict": "pass"
+    },
+    "es:nav.groups": {
+      "text": "Grupos",
+      "en": "Groups",
+      "verdict": "pass"
+    },
+    "es:nav.groupsAre": {
+      "text": "Grupos: {names}",
+      "en": "Groups: {names}",
+      "verdict": "pass"
+    },
+    "es:nav.groupsMore": {
+      "text": "Grupos: {names} y {n} más",
+      "en": "Groups: {names} and {n} more",
+      "verdict": "pass"
+    },
+    "es:nav.chief.next": {
+      "text": "Siguiente: {name}, {when}",
+      "en": "Next: {name}, {when}",
+      "verdict": "pass"
+    },
+    "es:nav.chief.open": {
+      "text": "Abrir el chat con {name}",
+      "en": "Open the chat with {name}",
+      "verdict": "pass"
+    },
+    "es:nav.chief.talk": {
+      "text": "Hablar con {name}",
+      "en": "Talk to {name}",
+      "verdict": "pass"
+    },
+    "fr:nav.tip.collapse": {
+      "text": "Masquer la barre latérale : n'afficher que les images",
+      "en": "Hide the sidebar: show only pictures",
+      "verdict": "pass"
+    },
+    "fr:nav.tip.expand": {
+      "text": "Afficher la barre latérale",
+      "en": "Show the sidebar",
+      "verdict": "pass"
+    },
+    "fr:nav.tip.new": {
+      "text": "Nouvelle discussion, nouveau bot ou nouvelle équipe",
+      "en": "New chat, bot or team",
+      "verdict": "fail",
+      "note": "The menu this button opens says \"Nouvelle conversation\" (nav.newChat), so the tooltip must use the same word. Use: \"Nouvelle conversation, nouveau bot ou nouvelle équipe\""
+    },
+    "fr:nav.tip.settings": {
+      "text": "Réglages de Murage ({keys})",
+      "en": "Murage settings ({keys})",
+      "verdict": "pass"
+    },
+    "fr:nav.view": {
+      "text": "Affichage",
+      "en": "View",
+      "verdict": "pass"
+    },
+    "fr:nav.view.names": {
+      "text": "Noms",
+      "en": "Names",
+      "verdict": "pass"
+    },
+    "fr:nav.view.namesNote": {
+      "text": "Une ligne par bot. C'est la vue qui en montre le plus.",
+      "en": "One line per bot. Fits the most.",
+      "verdict": "pass"
+    },
+    "fr:nav.view.two": {
+      "text": "Noms et dernier message",
+      "en": "Names and last message",
+      "verdict": "pass"
+    },
+    "fr:nav.view.twoNote": {
+      "text": "Deux lignes par bot.",
+      "en": "Two lines per bot.",
+      "verdict": "pass"
+    },
+    "fr:nav.view.pictures": {
+      "text": "Images seules",
+      "en": "Pictures only",
+      "verdict": "pass"
+    },
+    "fr:nav.view.picturesNote": {
+      "text": "Une bande étroite. Les noms s'affichent au survol.",
+      "en": "A slim strip. Names on hover.",
+      "verdict": "pass"
+    },
+    "fr:nav.yourBots": {
+      "text": "Tes bots",
+      "en": "Your bots",
+      "verdict": "pass"
+    },
+    "fr:nav.newBot": {
+      "text": "Nouveau bot",
+      "en": "New bot",
+      "verdict": "pass"
+    },
+    "fr:nav.groups": {
+      "text": "Groupes",
+      "en": "Groups",
+      "verdict": "pass"
+    },
+    "fr:nav.groupsAre": {
+      "text": "Groupes : {names}",
+      "en": "Groups: {names}",
+      "verdict": "pass"
+    },
+    "fr:nav.groupsMore": {
+      "text": "Groupes : {names} et {n} de plus",
+      "en": "Groups: {names} and {n} more",
+      "verdict": "pass"
+    },
+    "fr:nav.chief.next": {
+      "text": "Ensuite : {name}, {when}",
+      "en": "Next: {name}, {when}",
+      "verdict": "pass"
+    },
+    "fr:nav.chief.open": {
+      "text": "Ouvrir la discussion avec {name}",
+      "en": "Open the chat with {name}",
+      "verdict": "pass"
+    },
+    "fr:nav.chief.talk": {
+      "text": "Parler à {name}",
+      "en": "Talk to {name}",
+      "verdict": "pass"
+    },
+    "hi:nav.tip.collapse": {
+      "text": "साइडबार छिपाएँ: सिर्फ़ चित्र दिखाएँ",
+      "en": "Hide the sidebar: show only pictures",
+      "verdict": "pass"
+    },
+    "hi:nav.tip.expand": {
+      "text": "साइडबार दिखाएँ",
+      "en": "Show the sidebar",
+      "verdict": "pass"
+    },
+    "hi:nav.tip.new": {
+      "text": "नई चैट, बॉट या टीम",
+      "en": "New chat, bot or team",
+      "verdict": "pass"
+    },
+    "hi:nav.tip.settings": {
+      "text": "Murage सेटिंग ({keys})",
+      "en": "Murage settings ({keys})",
+      "verdict": "pass"
+    },
+    "hi:nav.view": {
+      "text": "दृश्य",
+      "en": "View",
+      "verdict": "pass"
+    },
+    "hi:nav.view.names": {
+      "text": "नाम",
+      "en": "Names",
+      "verdict": "pass"
+    },
+    "hi:nav.view.namesNote": {
+      "text": "हर बॉट की एक पंक्ति। सबसे ज़्यादा बॉट दिखते हैं।",
+      "en": "One line per bot. Fits the most.",
+      "verdict": "pass"
+    },
+    "hi:nav.view.two": {
+      "text": "नाम और आखिरी संदेश",
+      "en": "Names and last message",
+      "verdict": "pass"
+    },
+    "hi:nav.view.twoNote": {
+      "text": "हर बॉट की दो पंक्तियाँ।",
+      "en": "Two lines per bot.",
+      "verdict": "pass"
+    },
+    "hi:nav.view.pictures": {
+      "text": "सिर्फ़ चित्र",
+      "en": "Pictures only",
+      "verdict": "pass"
+    },
+    "hi:nav.view.picturesNote": {
+      "text": "एक पतली पट्टी। पॉइंटर ले जाने पर नाम दिखते हैं।",
+      "en": "A slim strip. Names on hover.",
+      "verdict": "pass"
+    },
+    "hi:nav.yourBots": {
+      "text": "आपके बॉट",
+      "en": "Your bots",
+      "verdict": "pass"
+    },
+    "hi:nav.newBot": {
+      "text": "नया बॉट",
+      "en": "New bot",
+      "verdict": "pass"
+    },
+    "hi:nav.groups": {
+      "text": "समूह",
+      "en": "Groups",
+      "verdict": "pass"
+    },
+    "hi:nav.groupsAre": {
+      "text": "समूह: {names}",
+      "en": "Groups: {names}",
+      "verdict": "pass"
+    },
+    "hi:nav.groupsMore": {
+      "text": "समूह: {names} और {n} अन्य",
+      "en": "Groups: {names} and {n} more",
+      "verdict": "pass"
+    },
+    "hi:nav.chief.next": {
+      "text": "अगला: {name}, {when}",
+      "en": "Next: {name}, {when}",
+      "verdict": "pass"
+    },
+    "hi:nav.chief.open": {
+      "text": "{name} के साथ चैट खोलें",
+      "en": "Open the chat with {name}",
+      "verdict": "pass"
+    },
+    "hi:nav.chief.talk": {
+      "text": "{name} से बोलकर बात करें",
+      "en": "Talk to {name}",
+      "verdict": "pass"
+    },
+    "ja:nav.tip.collapse": {
+      "text": "サイドバーを隠す: 画像のみ表示",
+      "en": "Hide the sidebar: show only pictures",
+      "verdict": "pass"
+    },
+    "ja:nav.tip.expand": {
+      "text": "サイドバーを表示",
+      "en": "Show the sidebar",
+      "verdict": "pass"
+    },
+    "ja:nav.tip.new": {
+      "text": "新しいチャット、ボット、チーム",
+      "en": "New chat, bot or team",
+      "verdict": "pass"
+    },
+    "ja:nav.tip.settings": {
+      "text": "Murage の設定 ({keys})",
+      "en": "Murage settings ({keys})",
+      "verdict": "pass"
+    },
+    "ja:nav.view": {
+      "text": "表示",
+      "en": "View",
+      "verdict": "pass"
+    },
+    "ja:nav.view.names": {
+      "text": "名前",
+      "en": "Names",
+      "verdict": "pass"
+    },
+    "ja:nav.view.namesNote": {
+      "text": "ボット 1 つにつき 1 行。いちばん多く表示できます。",
+      "en": "One line per bot. Fits the most.",
+      "verdict": "pass"
+    },
+    "ja:nav.view.two": {
+      "text": "名前と最後のメッセージ",
+      "en": "Names and last message",
+      "verdict": "pass"
+    },
+    "ja:nav.view.twoNote": {
+      "text": "ボット 1 つにつき 2 行。",
+      "en": "Two lines per bot.",
+      "verdict": "pass"
+    },
+    "ja:nav.view.pictures": {
+      "text": "画像のみ",
+      "en": "Pictures only",
+      "verdict": "pass"
+    },
+    "ja:nav.view.picturesNote": {
+      "text": "細い帯。ポインターを合わせると名前が出ます。",
+      "en": "A slim strip. Names on hover.",
+      "verdict": "pass"
+    },
+    "ja:nav.yourBots": {
+      "text": "あなたのボット",
+      "en": "Your bots",
+      "verdict": "pass"
+    },
+    "ja:nav.newBot": {
+      "text": "新しいボット",
+      "en": "New bot",
+      "verdict": "pass"
+    },
+    "ja:nav.groups": {
+      "text": "グループ",
+      "en": "Groups",
+      "verdict": "pass"
+    },
+    "ja:nav.groupsAre": {
+      "text": "グループ: {names}",
+      "en": "Groups: {names}",
+      "verdict": "pass"
+    },
+    "ja:nav.groupsMore": {
+      "text": "グループ: {names}、ほか {n} 件",
+      "en": "Groups: {names} and {n} more",
+      "verdict": "pass"
+    },
+    "ja:nav.chief.next": {
+      "text": "次: {name}、{when}",
+      "en": "Next: {name}, {when}",
+      "verdict": "pass"
+    },
+    "ja:nav.chief.open": {
+      "text": "{name} とのチャットを開く",
+      "en": "Open the chat with {name}",
+      "verdict": "pass"
+    },
+    "ja:nav.chief.talk": {
+      "text": "{name} に話しかける",
+      "en": "Talk to {name}",
+      "verdict": "pass"
+    },
+    "pt-br:nav.tip.collapse": {
+      "text": "Ocultar a barra lateral: mostrar só imagens",
+      "en": "Hide the sidebar: show only pictures",
+      "verdict": "pass"
+    },
+    "pt-br:nav.tip.expand": {
+      "text": "Mostrar a barra lateral",
+      "en": "Show the sidebar",
+      "verdict": "pass"
+    },
+    "pt-br:nav.tip.new": {
+      "text": "Nova conversa, bot ou equipe",
+      "en": "New chat, bot or team",
+      "verdict": "pass"
+    },
+    "pt-br:nav.tip.settings": {
+      "text": "Configurações do Murage ({keys})",
+      "en": "Murage settings ({keys})",
+      "verdict": "pass"
+    },
+    "pt-br:nav.view": {
+      "text": "Exibição",
+      "en": "View",
+      "verdict": "pass"
+    },
+    "pt-br:nav.view.names": {
+      "text": "Nomes",
+      "en": "Names",
+      "verdict": "pass"
+    },
+    "pt-br:nav.view.namesNote": {
+      "text": "Uma linha por bot. É onde cabem mais.",
+      "en": "One line per bot. Fits the most.",
+      "verdict": "pass"
+    },
+    "pt-br:nav.view.two": {
+      "text": "Nomes e última mensagem",
+      "en": "Names and last message",
+      "verdict": "pass"
+    },
+    "pt-br:nav.view.twoNote": {
+      "text": "Duas linhas por bot.",
+      "en": "Two lines per bot.",
+      "verdict": "pass"
+    },
+    "pt-br:nav.view.pictures": {
+      "text": "Só imagens",
+      "en": "Pictures only",
+      "verdict": "pass"
+    },
+    "pt-br:nav.view.picturesNote": {
+      "text": "Uma faixa estreita. Os nomes aparecem ao passar o ponteiro.",
+      "en": "A slim strip. Names on hover.",
+      "verdict": "pass"
+    },
+    "pt-br:nav.yourBots": {
+      "text": "Seus bots",
+      "en": "Your bots",
+      "verdict": "pass"
+    },
+    "pt-br:nav.newBot": {
+      "text": "Novo bot",
+      "en": "New bot",
+      "verdict": "pass"
+    },
+    "pt-br:nav.groups": {
+      "text": "Grupos",
+      "en": "Groups",
+      "verdict": "pass"
+    },
+    "pt-br:nav.groupsAre": {
+      "text": "Grupos: {names}",
+      "en": "Groups: {names}",
+      "verdict": "pass"
+    },
+    "pt-br:nav.groupsMore": {
+      "text": "Grupos: {names} e mais {n}",
+      "en": "Groups: {names} and {n} more",
+      "verdict": "pass"
+    },
+    "pt-br:nav.chief.next": {
+      "text": "A seguir: {name}, {when}",
+      "en": "Next: {name}, {when}",
+      "verdict": "pass"
+    },
+    "pt-br:nav.chief.open": {
+      "text": "Abrir a conversa com {name}",
+      "en": "Open the chat with {name}",
+      "verdict": "pass"
+    },
+    "pt-br:nav.chief.talk": {
+      "text": "Falar com {name}",
+      "en": "Talk to {name}",
+      "verdict": "pass"
+    },
+    "zh:nav.tip.collapse": {
+      "text": "隐藏侧边栏：仅显示图片",
+      "en": "Hide the sidebar: show only pictures",
+      "verdict": "pass"
+    },
+    "zh:nav.tip.expand": {
+      "text": "显示侧边栏",
+      "en": "Show the sidebar",
+      "verdict": "pass"
+    },
+    "zh:nav.tip.new": {
+      "text": "新建聊天、机器人或团队",
+      "en": "New chat, bot or team",
+      "verdict": "fail",
+      "note": "The menu this button opens says \"新对话\" (nav.newChat), so the tooltip must use the same word. Use: \"新建对话、机器人或团队\""
+    },
+    "zh:nav.tip.settings": {
+      "text": "Murage 设置（{keys}）",
+      "en": "Murage settings ({keys})",
+      "verdict": "pass"
+    },
+    "zh:nav.view": {
+      "text": "视图",
+      "en": "View",
+      "verdict": "pass"
+    },
+    "zh:nav.view.names": {
+      "text": "名称",
+      "en": "Names",
+      "verdict": "pass"
+    },
+    "zh:nav.view.namesNote": {
+      "text": "每个机器人一行，显示得最多。",
+      "en": "One line per bot. Fits the most.",
+      "verdict": "pass"
+    },
+    "zh:nav.view.two": {
+      "text": "名称和最后一条消息",
+      "en": "Names and last message",
+      "verdict": "pass"
+    },
+    "zh:nav.view.twoNote": {
+      "text": "每个机器人两行。",
+      "en": "Two lines per bot.",
+      "verdict": "pass"
+    },
+    "zh:nav.view.pictures": {
+      "text": "仅图片",
+      "en": "Pictures only",
+      "verdict": "pass"
+    },
+    "zh:nav.view.picturesNote": {
+      "text": "一条窄栏，悬停时显示名称。",
+      "en": "A slim strip. Names on hover.",
+      "verdict": "pass"
+    },
+    "zh:nav.yourBots": {
+      "text": "你的机器人",
+      "en": "Your bots",
+      "verdict": "pass"
+    },
+    "zh:nav.newBot": {
+      "text": "新建机器人",
+      "en": "New bot",
+      "verdict": "pass"
+    },
+    "zh:nav.groups": {
+      "text": "分组",
+      "en": "Groups",
+      "verdict": "pass"
+    },
+    "zh:nav.groupsAre": {
+      "text": "分组：{names}",
+      "en": "Groups: {names}",
+      "verdict": "pass"
+    },
+    "zh:nav.groupsMore": {
+      "text": "分组：{names} 和另外 {n} 个",
+      "en": "Groups: {names} and {n} more",
+      "verdict": "pass"
+    },
+    "zh:nav.chief.next": {
+      "text": "接下来：{name}，{when}",
+      "en": "Next: {name}, {when}",
+      "verdict": "pass"
+    },
+    "zh:nav.chief.open": {
+      "text": "打开与 {name} 的聊天",
+      "en": "Open the chat with {name}",
+      "verdict": "pass"
+    },
+    "zh:nav.chief.talk": {
+      "text": "对 {name} 说话",
+      "en": "Talk to {name}",
+      "verdict": "pass"
+    }
+  },
+  "files": {
+    "reviewers.json": {
+      "text": "{\n  \"version\": 1,\n  \"reviewers\": [\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol\",\n      \"account\": \"gpt-6.1-sol read-only, codex acct2 and acct6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"claude-copyrev\",\n      \"account\": \"claude sonnet 5.5, copy-review seat for MurageMain\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragemain-copyrev\",\n      \"account\": \"claude opus 5.5, MurageMain copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-sc-issues-r3\",\n      \"account\": \"sc-issues-r3 independent review of inherited sc-issues copy\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-copyrev-m5-followup\",\n      \"account\": \"Independent Sol review session for the copyrev-m5 replacement titles\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"g9-ux-fable\",\n      \"account\": \"Fable copy seat g9-ux-fable, read-only G9 Settings copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"ctxstop-lease-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.20 A-2 refusal line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"polish-1021-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.21 Settings polish strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 held rows 21 (Fuigo Trust) and 29 (Sentinel Health)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022b2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 N5 command send notices\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1022n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 integrator merge of the reviewers list (wave233)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth1022r2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth r2 merge of the reviewers list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"mcpconnect-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 MCP Connect strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"botpages-copyrev\",\n      \"account\": \"claude subagent, independent read-only copy review of the bot pages Archive or delete strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"recallperf-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 recallperf Memory page capacity line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"rel1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of the reviewers list and the phone removal outcome strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cr1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 CHROME-RESUME-FROM-APP strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of dev/1022 into dev/1023 (union of the reviewers list)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"grantux1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 T6 grant fold lines\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n5-copyrev\",\n      \"account\": \"claude sonnet 5.5, integrator seat int-1023-n5: mechanical union of the dev/1023 and dev/1022 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cifix1024-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.24 cifix strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"memforget2-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-memforget2 paused Settings line (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"starask-1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-starask star ask strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-remotedm-copyrev\",\n      \"account\": \"claude opus 5.5, independent copy review subagent for q1025-remotedm r4 (did not write the strings)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 delsimple Health deletion strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-union\",\n      \"account\": \"claude opus 5.5, builder seat q1024-delsimple-r8: mechanical union of the q1025-int and delsimple reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025gh17-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-gh17 route strings (did not write them, except that the shipped fr noApiKey text is its own correction, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"smallux1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-smallux OwnWriteCard effect sentence (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-lateseal-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent read-only copy review of the 1.0.25 q1025-lateseal sendNotice.savedForRestart strings in 8 languages (not their author; the shipped ja text is the first reviewer's correction, checked by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025cloudcopy-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-cloudcopy Cloud home disk line in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025relprep-union\",\n      \"account\": \"builder seat q1025-relprep-r81: mechanical union of the v6b (q1025-lateseal) and q1025-cloudcopy reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025starmodal-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-starmodal Settings star note in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026basemerge-union\",\n      \"account\": \"builder seat q1026-basemerge: mechanical union of the dev/1026 (q1026-smallux) and v1.0.25 F5 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-unstick1 SR22 Settings > Memory forget card in 8 languages (did not write them, except that the 10 shipped de, hi, ja and zh corrections are its own, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second independent read-only copy review of the 10 de, hi, ja and zh SR22 forget card corrections the unstick1-1026-copyrev seat wrote (wrote none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fe5-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-errors5 strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int3-r5-union\",\n      \"account\": \"builder seat q1026-int3 r5: mechanical union of the group F (q1026-fix-errors5) and dev/1026-next b466b06094 (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026errors4-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors4 SE22 update-not-applied recovery sentence in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026errors6-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors6 channel reply place names in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int2-union\",\n      \"account\": \"builder seat q1026-int2: mechanical union of the int2/wave-7e (q1026-fix-errors4) and dev/1026-next 1f4156077e (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int-r81-union\",\n      \"account\": \"builder seat q1026-int r81: mechanical union of the group D (q1026-fix-errors6) and dev/1026-next 1f4156077e (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int3-r6-union\",\n      \"account\": \"builder seat q1026-int3 r6: mechanical union of the group F (q1026-int3 r5) and dev/1026-next 8e6fe9a6a1 (q1026-int2 wave-7f) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragesite-copyrev\",\n      \"account\": \"claude opus 5.5, MurageSite copy owner\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int-union\",\n      \"account\": \"claude opus 5.5, integrator seat q1026-int r57: mechanical port of the q1026-copyfix muragesite-copyrev entry onto the 1.0.26 train reviewers list, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"copygreen1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 inherited pending strings and the q1026-copyfix fr informal fix (ledger H81; not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026lostfolds-union\",\n      \"account\": \"builder seat q1026-lostfolds: mechanical union of the dev/1026-next 8e6fe9a6a1 and q1026-copyreword 11586718a1 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int2-groupj-union\",\n      \"account\": \"builder seat q1026-int2 r19: mechanical union of the dev/1026-next bde6c169a6 (q1026-int3 group F) and q1026-lostfolds a66da45eae reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"testcleanup1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-testcleanup Hidden bots card label in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldn-groupn-union\",\n      \"account\": \"builder seat q1026-foldn r2: mechanical union of the dev/1026-next cbee17e8a5 (q1026-int2 group J) and q1026-testcleanup 2701052688 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fixerrors3-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 SE13 moved data folder card text in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fixerrors3-union\",\n      \"account\": \"builder seat q1026-fix-errors3 r10: mechanical union of the dev/1026-next cd8d87f540 and fix/q1026-fix-errors3 59b0faeec1 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldp-union\",\n      \"account\": \"builder seat q1026-foldp r2: mechanical union of the dev/1026-next bb4ad25731 group P candidate and q1026-fix-errors3 454e1cd959 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026train2-union\",\n      \"account\": \"builder seat q1026-foldp r3 (train 2): mechanical union of the fix/1026-train1 b619e2cbd5 and group P 71f2186785 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026train2r4-union\",\n      \"account\": \"builder seat q1026-foldp r4 (train 2): mechanical union of the fix/1026-train1 d1c0bba09f, group P (without projmemreview), modellabel2 024b611e50 and fix-errors3 873c50ff9a reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent copy review (they made no repo writes) of the q1026-copypass H106 debt: the English and 7 translations of 75 main keys (the translations drafted by this lane), the 5 fr informal and 1 hi fixes, and the strings shipped on dev/1026-next d2a57ac68f with no review entry (not their author; the shipped es and pt-br cloudConnect.notConnected texts are corrections the first reviewer proposed, applied by the lane and passed by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-r5-copyrev\",\n      \"account\": \"Independent copy review, q1026-copypass round 5\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-r6-copyrev\",\n      \"account\": \"Independent copy review, q1026-copypass round 6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026browserext-copyrev\",\n      \"account\": \"Independent review of the Chrome profile hint in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026avatarprops-copyrev\",\n      \"account\": \"Independent copy review of the avatar prop picker in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"train9-union\",\n      \"account\": \"Mechanical check of the two reviewer lists against their parents\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-memhold-copyrev\",\n      \"account\": \"Independent read-only review of the approved SR07c handoff in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026portui-copyrev\",\n      \"account\": \"Independent review of the two Connect Chrome step lines in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026portui-copyrev2\",\n      \"account\": \"Independent re-review of the reworded Connect Chrome step lines in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026portui-copyrev3\",\n      \"account\": \"Independent review of the Connect Chrome paste line as its own step above the switch step in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldertrust-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-foldertrust access-level chip in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldertrust-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second independent read-only copy review of the hi, ja and zh access-level chip corrections the q1026foldertrust-copyrev seat wrote, and of this reviewers list entry pair (wrote none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-copyfix\",\n      \"account\": \"Independent review of file display settings and preview messages in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-copyreview2-rev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy review of the strings the q1026-copyreview2 copy lint lists as open, and of this reviewers list (wrote and reviewed none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-copyreview2-rev3\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy review of the 11 rescue and file display strings MAIN approved in q1026-copyreview2 r3, and of this reviewers list (wrote, proposed and reviewed none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sr11c-copyrev\",\n      \"account\": \"Independent Opus read-only SR11c copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-fpfixA-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for the q1026-fpfixA r4 copy bundles (the Drop pair in seven languages and the 66 inherited fold strings) and this reviewers list; wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-fpfixA-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-fpfixA r4: the de and hi Drop words the first seat (q1026-fpfixA-copyrev) proposed, and this reviewers list; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-copyrev\",\n      \"account\": \"fresh read-only copy seat that q1026-gg4 seated with continue.sh (MAIN-RULING :35287 item 5) for the three trigger link texts in eight languages and this reviewers list; wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-copyrev2\",\n      \"account\": \"second fresh read-only copy seat that q1026-gg4 seated with continue.sh (MAIN-RULING :35287 item 5) for the six No limits summaries the first seat (q1026-gg4-copyrev) failed and reworded, and this reviewers list; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-copyrev3\",\n      \"account\": \"third fresh read-only copy seat that q1026-gg4 seated with continue.sh (MAIN-RULING :35287 item 5) for the de and hi No limits summaries the second seat (q1026-gg4-copyrev2) failed and reworded, and this reviewers list; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-t1fixB-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-t1fixB: gatewayBusy.retrying and memoryReview.forgetNote in all eight packs (left without a review by q1026-ownresend and q1026-forgetnote), the emptied pending list and this reviewers list; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"fencecopy1-opus-copyrev\",\n      \"account\": \"claude opus 5.5, cl-rv-fencecopy1 read-only Forget-fence copy review (sendNotice.forgotten, the will-not-be-sent table); wrote none of the strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-landforget-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-landforget r4: memoryNotes.rescueFolder in English as Sean approved it (SEAN-YES H130w) and its seven translations against it, and this reviewers list; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-projfix-core-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-projfix-core r8: projects.settings.threadsAtOnce and threadsAtOnceHelp (English from the Projects prototype, MAIN-RULING :33263 (2)) in eight languages, and this reviewers list; wrote none of them and proposed none of the first texts (the six shipped de, es, hi, ja, pt-br and zh texts are corrections it proposed, which the lane applied and it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-projfix-core-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-projfix-core r8: the six de, es, hi, ja, pt-br and zh threadsAtOnce corrections the q1026-projfix-core-copyrev seat proposed, the other ten strings, and this reviewers list; wrote, proposed and reviewed none of them before, except that the shipped fr threadsAtOnceHelp text is its own correction, which the lane applied and the q1026-projfix-core-copyrev seat then reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-fix-unstick2-h204p-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-fix-unstick2 H204p: reviewed memoryRecall.murageRestartToSend in en/de/es/fr/hi/ja/pt-br/zh against each pack's murageNotStarted, engine-hook-repair-failed and restoreBlocked wording and MURAGE_RESTART_TO_SEND_LINE; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-projfix-core-mergerev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-projfix-core r10: this reviewers list after the merge of fix/1026-final 7bb723a765 into fix/1026-p01b-default-on (union of both sides' reviewer rows); wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-mergerev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-gg4 r6: this reviewers list after the merge of fix/1026-final af5396584f into fix/1026-gg4 (union of both sides' reviewer rows); wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-final-r34-mergerev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-final r34: this reviewers list after the merge of fix/1026-gg4 95ef2598fa into fix/1026-final (union of both sides' reviewer rows); wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-droidwin-copy-review\",\n      \"account\": \"Independent read-only review of the Droid for Windows card across eight locale catalogs\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-h48copyrev\",\n      \"account\": \"claude opus 5.5, fresh read-only copy seat for q1026-h48copyrev: memoryReview.statePast (H48 Past) in eight languages, with a blind second Opus read; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-p09copyrev\",\n      \"account\": \"claude opus 5.5, fresh read-only copy seat for q1026-p09copyrev: the 16 P09 step-up labels (projectDuplicate, projectExport) in eight languages and hi memoryReview.statePast; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-mergetrain4-union\",\n      \"account\": \"builder seat q1026-mergetrain4: mechanical union of the train 3 (wip/1026-train3-1219 2960731deb, q1026-droidwin) and fix/1026-red10 ae057375e2 (q1026-h48copyrev, q1026-p09copyrev) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-mergetrain4\",\n      \"account\": \"Train 5 copy review for the eight incoming payment hint strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-nightlyreds-copyreview\",\n      \"account\": \"Independent read-only review of the project settings strings in eight supported locales\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-cloudempty-copyrev\",\n      \"account\": \"r171 read-only copy review of the not-connected Murage Cloud screen (five strings, eight languages); proposed the applied alwaysOn rewording and es/hi whileOff wording, then re-reviewed them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-cloudempty-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-cloudempty r171: the eight alwaysOn and the es and hi whileOff texts the q1026-cloudempty-copyrev seat proposed, and this reviewers list entry pair; wrote, proposed and reviewed none of them before, except that the shipped ja alwaysOn text is its own correction, which it then re-reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-train8b-r2-mergerev\",\n      \"account\": \"fresh read-only merge seat for the Train 8b side integration: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifypill-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-notifypill (Notify me v2 item 6): the four pill state strings in eight languages; wrote none of them, proposed the fr needsYouMore and ja needsYouMore/finishedBy corrections, then re-reviewed them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifypill-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-notifypill: the fr needsYouMore and ja needsYouMore/finishedBy texts the q1026-notifypill-copyrev seat proposed, and this reviewers list entry pair; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifycount-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-notifycount (MAIN r196 item 5): the six new Dock menu and Chief at the notch texts in eight languages; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifycount-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-notifycount: this reviewers list entry pair and the five texts corrected after the first seat's fails; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifypill-mergerev\",\n      \"account\": \"fresh read-only merge seat for q1026-notifypillrace: the reviewers list after the union of the notifypill and Train 8 rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifyfix-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-notifyfix r195 (Notify me defect fixes): the five new or changed Notify me strings in eight languages and this reviewers list entry; wrote none of them, except that the shipped ja pill.finishedJob text is its own correction, which it then re-reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifyfix-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the q1026-notifyfix merge of Train 8: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-train8-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the Train 8 intake of the notch pill and Notify me fix lanes: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-deadretry-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only copy seat for q1026-deadretry (MAIN r246 item 1): the shortened restart line of a stopped project step in eight languages; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-deadretry-copyrev2\",\n      \"account\": \"claude opus 5.6 subagent, second fresh read-only copy seat for q1026-deadretry: this reviewers list entry pair and the es, hi and pt-br texts the first seat proposed; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-healthfix-copyrev\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1027-healthfix: the fourteen new Health and Done today strings in eight languages, four of them reworded after a first seat's fails, and this reviewers list entry; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-healthfix-copyrev2\",\n      \"account\": \"claude opus subagent, third fresh read-only copy seat for cl-1027-healthfix: the hi ux.l2a.health.notChecked text the cl-1027-healthfix-copyrev seat proposed, and this reviewers list entry pair; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-sidebar-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only copy seat for cl-1028-sidebar: the new and changed sidebar strings in eight languages and this reviewers list entry; wrote and proposed none of them\"\n    }\n  ]\n}\n",
+      "verdict": "pass"
+    }
+  }
+}

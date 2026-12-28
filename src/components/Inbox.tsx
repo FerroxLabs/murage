@@ -20,7 +20,7 @@ import { firstRunOwnsMainView } from "@/lib/first-run";
 import { useEngineReading } from "@/components/today/use-engine-health";
 import { opensPurchasePages } from "@/lib/native-shell";
 import type { Message, OptionCardData } from "@/state/store";
-import type { InboxItem, InboxLink, InboxPage, InboxStateUpdate, InboxView, RoutineRollup } from "../../shared/inbox";
+import { requestKey, type InboxItem, type InboxLink, type InboxPage, type InboxStateUpdate, type InboxView, type RoutineRollup } from "../../shared/inbox";
 import { InboxQuickAnswer, WRAPS, InboxRequestAnswer, inlineAnswerKind, isOwnWriteCard, readRequestCard, requestHeadline, requestSummary } from "./InboxRequest";
 import { useSetupView } from "./FirstRunChrome";
 import { inboxTabCounts, signedOutCopy, signedOutEngineIds, signedOutEngineRows, type SignedOutEngineRow } from "@/lib/signed-out-engines";
@@ -43,7 +43,7 @@ import { showSnoozeReturn } from "@/lib/notify";
 import { ApproveAllButton } from "./ApproveAll";
 import { approveAllHint } from "@/lib/approve-all";
 import { approveAllCounts } from "../../shared/approve-all-counts";
-import { bulkReadyRows, rowKey, rowKind, rowLine, rowMeta } from "@/lib/approval-row";
+import { bulkReadyRows, needsOneLook, rowKey, rowKind, rowLine, rowMeta } from "@/lib/approval-row";
 import { InboxEngineSignIn } from "./cloud/InboxEngineSignIn";
 import { isCloudHome } from "@/lib/cloud-workspace";
 import { isQuestionCard } from "../../shared/questions";
@@ -309,16 +309,16 @@ export function withArrivals(held: HeldDoor | null, groups: readonly { bot: stri
   const kept = { ...held.cards };
   const recorded = arrived.map((entry, at) => {
     if (at === arrived.length - 1 || entry.card !== undefined) return entry;
-    const messageId = items.get(entry.id)!.link.messageId;
-    if (cards[messageId]) kept[messageId] = cards[messageId];
-    return { ...entry, card: Boolean(cards[messageId]) };
+    const key = requestKey(items.get(entry.id)!.link);
+    if (cards[key]) kept[key] = cards[key];
+    return { ...entry, card: Boolean(cards[key]) };
   });
   return { ...held, items, cards: kept, arrived: recorded };
 }
 
 // ONE LOOK (1.0.27, N1): the page (`door`) is drawn with the shared parts; the dialog keeps the classes above. Both are the
 // same lists, reads and answers, so only the drawing branches on `door`.
-export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSettingsPage, refreshKey = 0, initialView = "decisions", door = false, onViewChange, headStart, headEnd }: { onOpen: (link: InboxLink) => void; door?: boolean; /** the page's own controls in the head: before the title, and before Refresh */ headStart?: ReactNode; headEnd?: ReactNode; /** a tab picked here (the page keeps it, and may ask for another through `initialView`) */ onViewChange?: (view: InboxView) => void; onClose?: () => void; onOpenBackups?: () => void; onOpenLearning?: (botId: string) => void; onOpenSettingsPage?: (section: "backups" | "storage" | "memory" | "engines" | "models", anchor?: string) => void; refreshKey?: number; initialView?: InboxView }) {
+export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSettingsPage, refreshKey = 0, initialView = "decisions", initialItem, door = false, onViewChange, headStart, headEnd }: { onOpen: (link: InboxLink) => void; door?: boolean; /** the page's own controls in the head: before the title, and before Refresh */ headStart?: ReactNode; headEnd?: ReactNode; /** a tab picked here (the page keeps it, and may ask for another through `initialView`) */ onViewChange?: (view: InboxView) => void; onClose?: () => void; onOpenBackups?: () => void; onOpenLearning?: (botId: string) => void; onOpenSettingsPage?: (section: "backups" | "storage" | "memory" | "engines" | "models", anchor?: string) => void; refreshKey?: number; initialView?: InboxView; /** the door opens on this item (Today's Review), wherever it stands in the list */ initialItem?: string }) {
   const button = door ? `lk-btn ${WRAPS}` : classicButton;
   const alertBox = (tone: "warning" | "danger") => door ? `rounded-xl p-4 text-[13px] ${tone === "danger" ? "bg-danger-soft" : "bg-warning-soft"}`
     : `rounded-xl border p-4 text-[13px] ${tone === "danger" ? "border-danger/30 bg-danger/[0.06]" : "border-warning/30 bg-warning/[0.06]"}`;
@@ -368,7 +368,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   const [openId, setOpenId] = useState<string | null>(null);
   const [botFilter, setBotFilter] = useState("");
   const heads = useRef(new Map<string, HTMLButtonElement>());
-  const focusAfter = useRef<{ id: string; into: boolean } | null>(null);
+  const focusAfter = useRef<{ id: string; into: boolean; waiting?: boolean } | null>(null);
   // Snoozes already written, by id, with the first list revision that reads them back from the server.
   const snoozeWritten = useRef(new Map<string, number>());
   const revisionNow = useRef(revision);
@@ -384,6 +384,8 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
       if (controller.signal.aborted) return;
       setReadError(null);
       if ((value as InboxPage).preparing) { setPreparing(true); return; }
+      // The last row of a later page was answered: show the page before it, never an empty page with no way back.
+      if (page > 0 && !(value as InboxPage).items?.length) { setPage(page - 1); return; }
       setPreparing(false); setResult(value as InboxPage);
       if (staleAsked.current && staleAsked.current.at <= startedAt) { setStaleLine(staleAsked.current.line); staleAsked.current = null; }
       // A written snooze was held out of the list only until a read made after the write; from here the server's answer decides (hidden, or shown with its time).
@@ -444,11 +446,18 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   // A new list: what was on screen belongs to the old one, so it goes rather
   // than sitting there under the new tab's name until the read lands.
   const reset = () => { setHeadHeight(approveAllSlot.current?.getBoundingClientRect().height ?? 0); setResult(null); setPage(0); setCursors([]); };
-  const chooseView = (next: InboxView) => { if (next !== view) { setView(next); reset(); setOpenId(null); setBotFilter(""); setHeld(null); onViewChange?.(next); } };
+  const chooseView = (next: InboxView) => { if (next !== view) { setView(next); setWanted(undefined); reset(); setOpenId(null); setBotFilter(""); setHeld(null); onViewChange?.(next); } };
   // THE TAB IS THE PAGE'S, NOT ONLY OURS (FUNCTION-SWEEP-1018). A tab picked here never reached the page, so the page
   // still thought it was on Needs you, and the rail's Needs you door (which asks for that tab) changed nothing while
   // Approvals was open. Picked tabs are reported up; a tab the page asks for is taken here.
   useEffect(() => { chooseView(initialView); }, [initialView]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Today's Review asks for ONE request, by its id. It opens when the list that holds it is here, once; focus goes into it
+  // as it does for a row the person opened. A request inside a project's fold opens there (ProjectInboxRows).
+  const [wanted, setWanted] = useState<string | undefined>(undefined);
+  useEffect(() => { setWanted(initialItem); if (initialItem) { setBotFilter(""); setHeld(null); } }, [initialItem]);
+  const [named, setNamed] = useState<InboxItem | undefined>(undefined);
+  const nextPage = (from: InboxPage) => { setResult(null); setCursors(current => { const kept = [...current]; kept[page + 1] = from.next; return kept; }); setPage(page + 1); };
+  const wantedLink = wanted ? result?.items.find(item => item.id === wanted)?.link : undefined;
   // Setting aside a request to connect an app: the same call as the card's
   // own "Not now" in the chat, one card or every one on this page.
   const dismiss = (items: InboxItem[]) => act(items.map(item => item.id), async () => {
@@ -474,8 +483,8 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
     refreshSetup();
   }, "That engine could not be turned off.");
   const projectRows=result?.projects??[];
-  const groupedMessages=new Set(projectRows.flatMap(row=>row.approvals.map(item=>item.messageId)));
-  const list = inboxCardItems(view, result?.items ?? []).filter(item => !gone.has(item.id) && !groupedMessages.has(item.link.messageId));
+  const groupedMessages=new Set(projectRows.flatMap(row=>row.approvals.map(requestKey)));
+  const list = inboxCardItems(view, result?.items ?? []).filter(item => !gone.has(item.id) && !groupedMessages.has(requestKey(item.link)));
   const routineRows = result?.routines ?? [];
   // No client-side hide for this row: its id is fixed, so a newer failing run after Got it must show it again (the server decides).
   const restoreRows = result?.restore ?? [];
@@ -561,19 +570,20 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   // The live card for each waiting request on this page, keyed by message id.
   // A thread this surface cannot read simply yields nothing, and the row
   // keeps its "Open request" button.
+  /** By chat and message (`requestKey`), as `HeldDoor.cards` is. */
   const [cards, setCards] = useState<Record<string, OptionCardData>>({});
   const pendingRequests = (door ? doorOrder(list, Date.now()) : list).filter(item => item.kind === "request" && item.status === "pending");
   // The door reads the live card of the open row too, wherever it sits, so an open card always has its verbs.
   const cardLimit = door ? DOOR_CARD_LIMIT : INLINE_CARD_LIMIT;
   const openBeyond = door && openId ? pendingRequests.slice(cardLimit).find(item => item.id === openId) : undefined;
   const waiting = [...pendingRequests.slice(0, cardLimit), ...(openBeyond ? [openBeyond] : [])];
-  const waitingKey = waiting.map(item => `${item.link.threadId}:${item.link.messageId}:${item.version}`).join("|");
+  const waitingKey = waiting.map(item => `${requestKey(item.link)}:${item.version}`).join("|");
   useEffect(() => {
     if (!waiting.length) { setCards(current => (Object.keys(current).length ? {} : current)); return; }
     const controller = new AbortController();
     void Promise.all(waiting.map(async item => {
       const card = await readRequestCard(item.link, controller.signal);
-      return card ? ([item.link.messageId, card] as const) : null;
+      return card ? ([requestKey(item.link), card] as const) : null;
     })).then(found => {
       if (controller.signal.aborted) return;
       setCards(Object.fromEntries(found.filter(entry => entry !== null)));
@@ -635,13 +645,19 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   // leaving while focus is still inside (or focus leaving while the pointer is still over a row) keeps it.
   const doorOver = useRef(false);
   const doorFocus = useRef(false);
+  // A tap ends with a mouse "leave" of its own once the answered row's button is gone: only a real mouse leaves by moving.
+  const doorFinger = useRef(false);
+  const doorPointer = (event: { pointerType: string }) => { doorFinger.current = event.pointerType === "touch" || event.pointerType === "pen"; };
   // Focus counts only after a key was pressed (anywhere, so Tab in from outside counts): the list moves focus itself after an answer, and that is not the keyboard's hold.
   const doorKeys = useRef(false);
   const releaseDoor = () => { if (!doorOver.current && !doorFocus.current) setHeld(null); };
+  // Approve all's result lies over the held rows (data-over-rows): a finger or a pointer on it is still on the list.
+  const onDoor = (at: EventTarget | null) => at instanceof Element && (doorBox.current?.contains(at) || at.closest("[data-over-rows]") !== null);
+  const leaveDoor = (event: { relatedTarget: EventTarget | null }) => { if (doorFinger.current || onDoor(event.relatedTarget)) return; doorOver.current = false; releaseDoor(); };
   useEffect(() => {
     if (!doorShown) { doorOver.current = false; doorFocus.current = false; doorKeys.current = false; return; }
     const outside = (event: Event) => {
-      if (doorBox.current?.contains(event.target as Node)) return;
+      if (onDoor(event.target)) return;
       if (event.type === "pointerdown") doorOver.current = false;
       doorFocus.current = false;
       releaseDoor();
@@ -678,6 +694,14 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   }, []);
   // Every row that arrives while held is recorded once, in the order it is first seen (Astra H1a).
   useEffect(() => { setHeld(current => withArrivals(current, groups, cards)); }, [held, groups, cards]);
+  // Today's Review leaves the pointer where the list comes up, so the hold can begin before the named request's card is
+  // read. That one card joins the hold when it lands, once: without it the open row would show neither command nor answer.
+  useEffect(() => {
+    const id = named && requestKey(named.link), card = id === undefined ? undefined : cards[id];
+    if (id === undefined || !card) return;
+    setNamed(undefined);
+    setHeld(current => current && !Object.hasOwn(current.cards, id) ? { ...current, cards: { ...current.cards, [id]: card } } : current);
+  }, [named, cards]);
   // Held: each row's height as last laid out, so a row that leaves keeps its slot at that height, wrapped or open
   // (Astra H1b: a fixed-height placeholder let every row below move up under the pointer).
   const doorBox = useRef<HTMLDivElement>(null);
@@ -706,13 +730,13 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   // down under the pointer). An arrival follows the same rule from the moment a later arrival is seen below it; until
   // then it is the last row and its card read moves nothing.
   const cardOf = (item: InboxItem) => {
-    if (!seen) return cards[item.link.messageId];
-    const messageId = item.link.messageId;
-    const had = heldIds.has(item.id) ? Object.hasOwn(seen.cards, messageId) : arrivedCard.get(item.id);
-    if (had === undefined) return cards[messageId];
+    if (!seen) return cards[requestKey(item.link)];
+    const key = requestKey(item.link);
+    const had = heldIds.has(item.id) ? Object.hasOwn(seen.cards, key) : arrivedCard.get(item.id);
+    if (had === undefined) return cards[key];
     // A card a later read lost (an older request took its place among the cards read, a read that failed) stays as
     // it was, so the row neither shrinks nor grows back under the pointer (Astra q1023 precheck High).
-    return had ? cards[messageId] ?? seen.cards[messageId] : undefined;
+    return had ? cards[key] ?? seen.cards[key] : undefined;
   };
   // Held: the chips that were there, and no chip row that was not (a row of chips appearing would push the list down).
   const chipBots = held ? held.chips : chips.map(chip => chip.bot);
@@ -771,19 +795,31 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
     if (!next) return;
     focusAfter.current = null;
     const head = heads.current.get(next.id);
-    if (!next.into) { head?.focus(); return; }
+    // Under a finger or a pointer the list stays where it is; for the keyboard alone the focus must be seen.
+    if (!next.into) { head?.focus({ preventScroll: heldNow.current !== null && doorOver.current }); return; }
     const body = document.getElementById(`needs-row-body-${next.id}`);
+    // Waiting for its card, and the person has gone elsewhere (the search, a tab): focus stays with them.
+    const at = document.activeElement;
+    if (next.waiting && at && at !== document.body && !body?.contains(at)) return;
     // Never onto a verb: a held Enter that opened the row must not land on Allow. A question's first group takes 1 to 9.
     const group = body?.querySelector<HTMLElement>('[role="radiogroup"][tabindex="0"], [role="group"][tabindex="0"]');
     const item = list.find(entry => entry.id === next.id);
-    const loading = item?.kind === "request" && item.status === "pending" && !cards[item.link.messageId];
+    const loading = item?.kind === "request" && item.status === "pending" && !cards[requestKey(item.link)];
     if (group) group.focus();
     else if (body) { if (!body.hasAttribute("tabindex")) body.setAttribute("tabindex", "-1"); body.focus(); }
     else head?.focus();
     // The live card has not arrived yet: try again when it does.
-    if (!group && loading) focusAfter.current = next;
+    if (!group && loading) focusAfter.current = { ...next, waiting: true };
   });
   const openRow = (id: string | null, into = true) => { setOpenId(id); if (id) focusAfter.current = { id, into }; };
+  const wantedRow = wanted !== undefined && doorIds.includes(wanted);
+  useEffect(() => { if (wantedRow) { openRow(wanted!); setNamed(list.find(item => item.id === wanted)); setWanted(undefined); } }, [wantedRow]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Not on this page: newer requests pushed it on, so the next page is read. On none: answered or gone, the list starts
+  // again at the top and nothing is opened later in its place.
+  useEffect(() => {
+    if (wanted === undefined || !result || result.items.some(item => item.id === wanted)) return;
+    if ((page + 1) * result.pageSize < result.total) nextPage(result); else { setWanted(undefined); if (page) setPage(0); }
+  }, [wanted, result]); // eslint-disable-line react-hooks/exhaustive-deps
   /** The open card was answered or snoozed: the next one opens (the sweep). Held, it is not opened under the pointer
    *  (it would grow and push every row below it down; Fable H1b): focus goes to its Open, and it opens on a press. */
   const openAfter = (id: string) => {
@@ -951,7 +987,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   const heldTall = (height: number | undefined) => height ? { height, alignContent: "flex-start" } : undefined;
   const doorHead = door && <>
     <BoxHead className="block"><PageArea head narrow>
-      <div className="lk-page-head" style={heldTall(held?.above?.head)}>
+      <div className="lk-page-head relative" style={heldTall(held?.above?.head)}>
         {headStart}
         <div className="flex min-w-0 grow items-center gap-2">
           <h1 id="inbox-title" tabIndex={-1} className="lk-page-title !flex-initial focus:outline-none">{t("ux.l2a.door.needsYou")}</h1>
@@ -991,7 +1027,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
         </form>
       </div>
     </div>
-    {approveAllEligible !== null && <ApproveAllButton ready={approveAllReady} listed={approveAllListed} counts={approveAllDisplayed} screen={approveAllScreen} refreshes={refreshes} onApplied={() => settle()} onChanged={() => settle()} head={approveAllHead} calm={shownOpen !== null} />}
+    {approveAllEligible !== null && <ApproveAllButton ready={approveAllReady} listed={approveAllListed} counts={approveAllDisplayed} screen={approveAllScreen} refreshes={refreshes} onApplied={() => settle()} onChanged={() => settle()} head={approveAllHead} calm={shownOpen !== null} still={held !== null} onLeaveLine={leaveDoor} />}
   </>;
   const classicHead = !door && <BoxHead className="border-b border-hairline/40 px-4 py-3 sm:px-6"><h1 id="inbox-title" tabIndex={-1} className="text-[22px] font-semibold focus:outline-none">Inbox</h1>
       <div className="flex gap-2">
@@ -1226,7 +1262,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
       </InboxSection>
     )}
     {staleLine&&<p role="status">{staleLine}</p>}
-    {projectRows.length>0&&<Suspense fallback={<p>Loading project decisions</p>}><ProjectRows onOpen={onOpen} rows={projectRows} onSettled={()=>settle()} onStale={reloadStale}/></Suspense>}
+    {projectRows.length>0&&<Suspense fallback={<p>Loading project decisions</p>}><ProjectRows onOpen={onOpen} rows={projectRows} openRequestKey={wantedLink&&requestKey(wantedLink)} onOpened={()=>setWanted(undefined)} onSettled={()=>settle()} onStale={reloadStale}/></Suspense>}
     {!door && list.length > 0 && (
       <InboxSection
         label={sections ? "From your bots" : "Items"}
@@ -1255,7 +1291,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
           {clearable.length > 1 && <button className={button} disabled={saving} aria-label={`Clear all ${clearable.length} that need nothing from you`} onClick={() => void clearAll(clearable)}>Clear all {clearable.length}</button>}
         </div>
       </div>
-      {doorRows ? <div data-needs-door ref={doorBox} onMouseOver={() => { doorOver.current = true; doorKeys.current = false; holdDoor(); }} onPointerDown={() => { doorKeys.current = false; holdDoor(); }} onKeyDown={() => { doorKeys.current = true; doorFocus.current = true; }} onFocus={() => { if (!doorKeys.current) return; doorFocus.current = true; holdDoor(); }} onMouseLeave={() => { doorOver.current = false; releaseDoor(); }}>
+      {doorRows ? <div data-needs-door ref={doorBox} onMouseOver={() => { doorOver.current = true; doorKeys.current = false; holdDoor(); }} onPointerOver={doorPointer} onPointerDown={event => { doorPointer(event); doorOver.current = true; doorKeys.current = false; holdDoor(); }} onKeyDown={() => { doorKeys.current = true; doorFocus.current = true; }} onFocus={() => { if (!doorKeys.current) return; doorFocus.current = true; holdDoor(); }} onMouseLeave={leaveDoor}>
           <p className="sr-only">{t("ux.l2b.door.keys")}</p>
           <div onKeyDownCapture={onDoorKeyCapture} onKeyDown={onDoorKey}>
             {doorLayout.map((group, at) => {
@@ -1299,7 +1335,8 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
                     cameBack={cameBack(item, Date.now())}
                     onToggle={() => openRow(shownOpen === item.id ? null : item.id)}
                     headRef={(element) => { if (element) heads.current.set(item.id, element); else heads.current.delete(item.id); }}
-                    actions={card ? <InboxQuickAnswer kit threadId={item.link.threadId} card={card} botName={bot} labelledBy={`needs-row-line-${item.id}`} onSettled={() => settledInline(item)} onApprover={approverFor(item.id)} onAnswering={answeringFor(item.id)} /> : undefined}
+                    // What Today opens with Review is read here first too: the row offers Show details, and the answer stands under them.
+                    actions={card && !needsOneLook(item) ? <InboxQuickAnswer kit threadId={item.link.threadId} card={card} botName={bot} labelledBy={`needs-row-line-${item.id}`} onSettled={() => settledInline(item)} onApprover={approverFor(item.id)} onAnswering={answeringFor(item.id)} /> : undefined}
                     onNotNow={item.snoozedUntil !== null && item.snoozedUntil > Date.now() ? undefined : () => snooze(item)}
                     onNext={nextId ? () => openRow(nextId) : undefined}
                   >{cardBody(item)}</NeedsRow>;
@@ -1315,9 +1352,9 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
     </div>
     {/* Only when there is somewhere to go. "Page 1 of 1" between two
         disabled buttons was a footer for nothing. */}
-    {result && result.total > result.pageSize && <footer className={`flex items-center justify-between gap-3 ${door ? "" : "mt-4 border-t border-hairline/40 pt-4"}`}>
+    {result && (result.total > result.pageSize || page > 0) && <footer className={`flex items-center justify-between gap-3 ${door ? "" : "mt-4 border-t border-hairline/40 pt-4"}`}>
       <button className={button} disabled={page === 0} onClick={() => setPage(current => current - 1)}>Previous</button>
-      <span className="text-[12px] text-ink-secondary">Page {page + 1} of {Math.ceil(result.total / result.pageSize)}</span>
+      <span className="text-[12px] text-ink-secondary">Page {page + 1} of {Math.max(page + 1, Math.ceil(result.total / result.pageSize))}</span>
       <button className={button} disabled={(page + 1) * result.pageSize >= result.total} onClick={() => { const next = result.next; setCursors(current => { const kept = [...current]; kept[page + 1] = next; return kept; }); setPage(current => current + 1); }}>Next</button>
     </footer>}
   </>;

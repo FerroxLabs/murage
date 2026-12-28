@@ -10,4 +10,9 @@ export interface SettingRef {
   /** The refusal code the handler emitted. */
   code: string;
 }
+/** Shared by the renderer's control links and server messages that name a page. */
+export function settingsPath(page: string, ...controls: string[]): string {
+  return ["Settings", page, ...controls].join(" → ");
+}
+
 export const SETTING_REF_KEY = "settingRef" as const;

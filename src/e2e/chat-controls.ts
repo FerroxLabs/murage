@@ -100,6 +100,24 @@ export async function openThreadModel(page: Page): Promise<void> {
   else await page.getByRole("button", { name: /^Thread model:/ }).click();
 }
 
+/** The open model picker, in any of its shapes: "<bot> uses". */
+export const modelPickerDialog = (page: Page): Locator => page.locator("[data-model-picker-content]");
+export const modelSearch = (picker: Locator): Locator => picker.getByRole("searchbox", { name: "Find a model in any account", exact: true });
+/** Look at one account's models. In one column a press on the open account folds it, so an open one is left alone. */
+export async function lookAtAccount(picker: Locator, name: string): Promise<void> {
+  const account = picker.locator("[data-account]").filter({ has: picker.page().getByText(name, { exact: true }) });
+  if (await account.getAttribute("data-open") === null) await account.click();
+}
+
+/** Choose an effort in the open picker: a strip of choices, or a list where the strip has no room. */
+export async function pickEffort(page: Page, name: string): Promise<void> {
+  const list = page.getByRole("combobox", { name: "Effort", exact: true });
+  const strip = page.getByRole("radiogroup", { name: "Effort", exact: true });
+  await expect(list.or(strip)).toBeVisible();
+  if (await list.count()) await list.selectOption({ label: name });
+  else await strip.getByRole("radio", { name, exact: true }).click();
+}
+
 /** The phone composer's round + ("Message options"). */
 export function composerPlusButton(page: Page): Locator {
   return page.getByRole("button", { name: "Message options", exact: true });

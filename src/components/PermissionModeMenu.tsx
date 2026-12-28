@@ -1,44 +1,28 @@
-import { Suspense, type ReactNode } from "react";
-import { Check, Hand, ShieldCheck, ShieldOff, Zap } from "lucide-react";
+import { Suspense, useRef, useState, type ReactNode } from "react";
+import { Check, List } from "lucide-react";
 import { t } from "@/lib/i18n";
-import type { LocaleKey } from "@/locales";
+import { Dialog } from "./ui/Dialog";
+import { PhoneSheet } from "./phone/PhoneSheet";
+import { useNarrowViewport } from "@/lib/media-query";
+import { useGrantOpener, type GrantPress } from "./approval/grant-press";
+import { levelWords } from "./approval/level-words";
+import { PERMISSION_MODES, PermissionModeIcon } from "./PermissionModes";
 import { isDesktopOnlyMode, type PermissionMode } from "@/lib/permission-mode";
-import { useRef, useState } from "react";
 import { cn } from "@/lib/cn";
-import { levelName } from "@/lib/fold-words";
+import { chatLevelName, levelName } from "@/lib/fold-words";
 import { LazyBoundary, retryableLazy } from "@/components/LazyBoundary";
+
+export { PERMISSION_MODES } from "./PermissionModes";
 
 // The level table opens from a fold most menus never open, so it stays off the first paint.
 const LevelExamplesChunk = retryableLazy(() => import("@/components/approval/LevelExamples").then((module) => ({ default: module.LevelExamples })));
 
-/** The four levels, named exactly Ask, Auto, Full access, No limits (the
- * frozen names). `detail` is read from the catalogue when it is used, not
- * when this module loads, so it follows the locale in force. */
-const level = (mode: PermissionMode, detailKey: LocaleKey) => ({
-  mode, label: levelName(mode), chip: levelName(mode),
-  get detail() { return t(detailKey); },
-});
-export const PERMISSION_MODES: ReadonlyArray<{ mode: PermissionMode; label: string; chip: string; readonly detail: string }> = [
-  level("ask", "ux.l1.level.askDetail"),
-  // UX-TRUST-MOMENTS-1012 section 8 rows 16, 17: a send to someone it knows goes ahead at Auto
-  level("auto", "ux.l1.level.autoDetail"),
-  level("full", "ux.l1.level.fullDetail"),
-  level("unlimited", "ux.l1.level.unlimitedDetail"),
-];
-
-/** Engines whose headless mode cannot ask. Lower levels use file edits only;
- * No limits runs commands and checks the native requests Murage receives. */
-const ENGINES_THAT_CANNOT_ASK = new Set(["antigravityAgent"]);
-export const engineCannotAsk = (driverKind: string | undefined): boolean => Boolean(driverKind && ENGINES_THAT_CANNOT_ASK.has(driverKind));
 /** An engine that brings its own tools (OpenClaw, the one driver with
  *  `ownTools`). At Ask its turn runs read-only with commands denied
  *  (server/drivers/acp/openclaw.ts); at the other levels Murage sends no
  *  directive, so the owner's own OpenClaw command settings apply. */
-export const ownApprovalsNote = (engine: string) => t("permissionMenu.ownTools", { engine });
-export const cannotAskNote = (engine: string) => t("permissionMenu.cannotAsk", { engine });
-
-export const PermissionModeIcon = ({ mode, size, className }: { mode: PermissionMode; size: number; className: string }) =>
-  mode === "unlimited" ? <Zap size={size} className={className} /> : mode === "full" ? <ShieldOff size={size} className={className} /> : mode === "auto" ? <ShieldCheck size={size} className={className} /> : <Hand size={size} className={className} />;
+const ownApprovalsNote = (engine: string) => t("permissionMenu.ownTools", { engine });
+const cannotAskNote = (engine: string) => t("permissionMenu.cannotAsk", { engine });
 
 /** The composer chip's menu. Full access is the desktop app's decision alone
  * (server/full-access.ts), so away from it the choice is shown but not
@@ -53,8 +37,12 @@ export function PermissionModeMenu({
   scope,
   footer,
   botDefault,
+  phone,
+  onClose,
 }: {
-  /** 3.1: the bot's default level for new conversations, for the header line */
+  phone?: boolean;
+  onClose?: () => void;
+  /** The bot’s default for new chats, independent of this chat’s level. */
   botDefault?: PermissionMode;
   botName: string;
   /** Below the levels: this chat's Refresh permissions (1.0.4 SL-K K3), desktop only. */
@@ -70,68 +58,91 @@ export function PermissionModeMenu({
   current: PermissionMode;
   /** useDesktopSurface(): false on a phone or the browser door */
   desktop: boolean | undefined;
-  onPick: (mode: PermissionMode) => void;
+  onPick: (mode: PermissionMode, press: GrantPress) => void;
 }) {
+  const opener = useGrantOpener();
   const [notice, setNotice] = useState<string | null>(null);
   const [tableOpen, setTableOpen] = useState(false);
   const tableRef = useRef<HTMLDetailsElement>(null);
-  // A chunk that failed to load leaves the table open with only Retry and Close: Close folds the disclosure and puts focus back on its summary.
-  const closeTable = () => { if (tableRef.current) tableRef.current.open = false; setTableOpen(false); tableRef.current?.querySelector("summary")?.focus(); };
-  return (
-    <div
-      role="menu"
-      aria-label={`Permission mode for ${botName}`}
-      className="absolute bottom-full left-0 z-30 mb-2 max-h-[80vh] w-[min(26rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-hairline/40 bg-raised shadow-lg"
-    >
-      <div className="border-b border-hairline/20 px-4 py-3 text-[13px] font-medium text-ink-secondary">
-        {scope?.routine ? `How should runs of ${scope.routine} be approved?` : <>How should {botName}’s actions be approved?</>}
-        {scope && (
-          <div className="mt-1 text-[12px] font-normal">
-            {scope.routine
-              ? `Changes the level of the routine ${scope.routine}. Every run of it works here.`
-              : t("ux.l1.level.chipHeader", { bot: botName, level: levelName(botDefault ?? current) })}
-          </div>
-        )}
+  const closeTable = () => {
+    if (tableRef.current) tableRef.current.open = false;
+    setTableOpen(false);
+    tableRef.current?.querySelector("summary")?.focus();
+  };
+  const narrow = useNarrowViewport();
+  const sheet = phone || narrow;
+  const words = levelWords();
+  const routine = scope?.routine;
+  const title = routine ? t("ux.l7.level.routineTitle", { routine }) : words.title;
+  const defaultMode = botDefault ?? current;
+  const scopeLine = routine
+    ? phone ? t("ux.l7.level.routineScope") : `Changes the level of the routine ${routine}. Every run of it works here.`
+    : words.scope.replace("{level}", chatLevelName(defaultMode)).replace("{bot}", () => botName);
+  const detail = routine ? undefined : t("ux.l1.level.chipHeader", { bot: botName, level: levelName(defaultMode) });
+  const own = engineOwnApprovals && ownApprovalsNote(engineOwnApprovals);
+  const restricted = cannotAskEngine && cannotAskNote(cannotAskEngine);
+  const native = cannotAskEngine && desktop !== false && t("noLimits.v1.engineAsks", { engine: cannotAskEngine });
+  const engineLine = own || restricted;
+  const body = (
+    <div role={phone ? undefined : "menu"} aria-label={phone ? undefined : `Permission mode for ${botName}`}
+      aria-description={phone ? undefined : detail}
+      className={sheet ? "[overflow-wrap:anywhere]" : "lk-menu absolute bottom-full left-0 z-30 mb-2 max-h-[80dvh] w-[420px]"}>
+      <div className={sheet ? "lk-meta pb-2" : "lk-menu-head"}>
+        {!sheet && <b>{routine ? `How should runs of ${routine} be approved?` : title}</b>}
+        {scope && <span data-phone-level-scope={phone ? "" : undefined}>{scopeLine}</span>}
       </div>
-      {engineOwnApprovals && <div className="border-b border-hairline/20 px-4 py-2 text-[13px] text-warning">{ownApprovalsNote(engineOwnApprovals)}</div>}
-      <div className="flex flex-col py-1">
+      <div role={phone ? "radiogroup" : undefined} aria-label={phone ? t("ux.l7.level.title", { bot: botName }) : undefined}
+        aria-description={phone && !routine ? t("ux.l7.level.chatScope") : undefined}>
         {PERMISSION_MODES.map((entry) => {
-          // 3.4: away from the desktop, Full access and No limits are listed
-          // greyed; a tap says where they are set, nothing else
           const unavailable = desktop === false && isDesktopOnlyMode(entry.mode);
+          const on = current === entry.mode;
+          const note = entry.mode === "unlimited" ? native : restricted;
           return (
-            <button
-              key={entry.mode}
-              type="button"
-              role="menuitemradio"
-              aria-checked={current === entry.mode}
-              aria-disabled={unavailable || undefined}
-              data-level-option={entry.mode}
-              onClick={() => (unavailable ? setNotice(t("ux.l1.level.onComputer")) : onPick(entry.mode))}
-              className={cn("flex min-h-11 items-start gap-3 px-4 py-3 text-left focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent", unavailable ? "cursor-not-allowed" : "hover:bg-raised-hover")}
-            >
-              <PermissionModeIcon mode={entry.mode} size={16} className="mt-0.5 shrink-0 opacity-70" />
-              <div className="flex w-full flex-col gap-0.5">
-                <div className={unavailable ? "flex items-center justify-between text-[14px] text-ink-secondary" : "flex items-center justify-between text-[14px] text-ink"}>
-                  {entry.label}
-                  {current === entry.mode && <Check size={14} />}
-                </div>
-                <div className="text-[13px] text-ink-secondary">{unavailable ? t("ux.l1.level.onComputer") : entry.detail}</div>
-                {!unavailable && cannotAskEngine && (
-                  <div className="text-[13px] text-warning">{entry.mode === "unlimited" ? t("noLimits.v1.engineAsks", { engine: cannotAskEngine }) : cannotAskNote(cannotAskEngine)}</div>
-                )}
-              </div>
+            <button key={entry.mode} type="button" role={phone ? "radio" : "menuitemradio"}
+              aria-checked={on} aria-disabled={unavailable || undefined}
+              data-phone-level={phone ? entry.mode : undefined} data-level-option={phone ? undefined : entry.mode}
+              aria-description={unavailable ? undefined : [entry.detail, note].filter(Boolean).join(" ")}
+              onKeyDown={opener.onKeyDown}
+              onClick={(event) => unavailable ? setNotice(t("ux.l1.level.onComputer")) : onPick(entry.mode, opener.press(event))}
+              className={cn("lk-menu-row", on && "bg-raised shadow-sm", unavailable && "cursor-not-allowed opacity-60")} data-two="">
+              <span className="lk-lead"><PermissionModeIcon mode={entry.mode} size={16} className="lk-ico" /></span>
+              <span className="lk-pick-main">
+                <span className="lk-menu-label">{entry.chip}</span>
+                <span className="lk-pick-meta">{unavailable ? t("ux.l1.level.onComputer") : words[entry.mode]}</span>
+              </span>
+              {on && <Check aria-hidden className="lk-ico" />}
             </button>
           );
         })}
       </div>
-      {desktop === false && <p className="px-4 pb-2 text-[12px] text-ink-secondary" data-level-lock>{t("ux.l1.level.lockLine")}</p>}
-      <p role="status" className="px-4 text-[12.5px] text-ink empty:hidden">{notice}</p>
-      <details ref={tableRef} className="border-t border-hairline/20 px-4 py-2" data-level-table onToggle={(event) => setTableOpen(event.currentTarget.open)}>
-        <summary className="flex min-h-11 cursor-pointer items-center text-[13px] text-ink-secondary hover:text-ink">{t("ux.l1.level.tableToggle")}</summary>
-        {tableOpen && <LazyBoundary inline onRetry={LevelExamplesChunk.retry} onDismiss={closeTable}><Suspense fallback={null}><LevelExamplesChunk.Component current={current} only={desktop === false ? current : undefined} className="max-h-72 overflow-y-auto pb-1" /></Suspense></LazyBoundary>}
+      {desktop === false && <p className="lk-meta px-2 py-1" data-level-lock data-phone-level-lock={phone ? "" : undefined}>{t("ux.l1.level.lockLine")}</p>}
+      <p role="status" className="lk-meta px-2 empty:hidden">{notice}</p>
+      {engineLine && <p className="lk-meta px-2 py-1" data-phone-level-engine>
+        {native && !own && <b>{PERMISSION_MODES.slice(0, 3).map(entry => entry.chip).join(", ")} · </b>}
+        {engineLine}
+      </p>}
+      <div className="lk-menu-line" />
+      <details ref={tableRef} data-level-table onToggle={(event) => setTableOpen(event.currentTarget.open)}>
+        <summary role="button" className="lk-menu-row min-h-11 list-none"><List aria-hidden className="lk-ico" />{words.compare}</summary>
+        {tableOpen && (
+          <Dialog wide title={t("ux.l1.level.tableHeading")} onClose={closeTable}>
+            <LazyBoundary inline onRetry={LevelExamplesChunk.retry}>
+              <Suspense fallback={null}><LevelExamplesChunk.Component current={current} only={desktop === false ? current : undefined} compare /></Suspense>
+            </LazyBoundary>
+            <div className="lk-meta space-y-2 [overflow-wrap:anywhere]">
+              {detail && <p>{detail}</p>}
+              {PERMISSION_MODES.map(entry => <p key={entry.mode}><b>{entry.chip}</b> {entry.detail}</p>)}
+              {own && <p>{own}</p>}
+              {restricted && <p>{restricted}</p>}
+              {native && <p>{native}</p>}
+            </div>
+          </Dialog>
+        )}
       </details>
       {footer}
     </div>
   );
+  return sheet && onClose
+    ? <PhoneSheet title={title} onClose={onClose} bodyData={phone ? { "data-phone-level-sheet": "" } : undefined}>{body}</PhoneSheet>
+    : body;
 }

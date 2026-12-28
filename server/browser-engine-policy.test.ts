@@ -31,6 +31,15 @@ describe("headless browser tool policy", () => {
     expect(() => validateHeadlessBrowserCall("agent_browser_click", {})).toThrow("missing");
     expect(() => validateHeadlessBrowserCall("agent_browser_snapshot", { depth: -1 })).toThrow("invalid value");
   });
+  it("refuses an address with a sign-in in it on every tool that opens one, and says why", () => {
+    for (const tool of ["open", "read", "tab_new"]) {
+      for (const url of ["https://user:pass@example.com/", "https://token@example.com/", "http://user:pass@127.0.0.1:8123/"]) {
+        expect(() => validateHeadlessBrowserCall(`agent_browser_${tool}`, { url }), `${tool} ${url}`).toThrow("must not hold a user name or password");
+      }
+      const url = "https://example.com/@user:pass/";
+      expect(validateHeadlessBrowserCall(`agent_browser_${tool}`, { url })).toEqual({ name: `agent_browser_${tool}`, arguments: { url } });
+    }
+  });
   it("replaces upstream schema escape hatches with the exact allowlist", () => {
     const tools = listHeadlessBrowserTools([
       { name: "agent_browser_open", inputSchema: { properties: { session: {}, extraArgs: {}, url: {} } } },

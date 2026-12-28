@@ -1,4 +1,5 @@
 // Owners: recall-s1s2g owns the session-proof objects; root-set-reclaim.ts owns the hand-back that drops memory_session_roots.
+import { selfKillArgs, wasSelfKilled } from "../testing/platform-fixtures.ts";
 import {mkdirSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {join} from 'node:path';
@@ -71,8 +72,8 @@ it.each(['drop','commit'] as const)('W-DROP-MARK: a crash after %s preserves an 
     runReclaimStep(db);
     throw new Error('crash boundary not reached');
   `;
-  const killed=spawnSync(process.execPath,['--experimental-transform-types','--input-type=module','-e',script,file,boundary],{encoding:'utf8'});
-  expect(killed.signal,killed.stderr).toBe('SIGKILL');
+  const killed=spawnSync(process.execPath, [...selfKillArgs, '--experimental-transform-types','--input-type=module','-e',script,file,boundary],{encoding:'utf8'});
+  expect(wasSelfKilled(killed), killed.stderr).toBe(true);
   const reopened=new DatabaseSync(file);
   let roots:boolean,mark:number;
   try{roots=has(reopened,'memory_session_roots');mark=Number(reopened.prepare("SELECT value FROM memory_lineage_lsn_meta WHERE key='root_sets_dropped'").get()!.value);}

@@ -53,6 +53,8 @@ vi.mock("@/state/store", async (original) => {
       server.answers.push({ threadId: respond[1]!, body });
       if (server.gate) await server.gate;
       const id = String(body.requestId ?? body.requestHandle ?? "").replace(/^req-/, "");
+      if (id === "expired") throw Object.assign(new Error("This phone request expired. Ask the bot again."),
+        { status: 503, body: { code: "delivery_failed_terminal" } });
       if (!server.stale.has(id)) server.rows = server.rows.filter(entry => entry.id !== id);
       return { ok: true };
     }
@@ -102,6 +104,13 @@ const pickBot = async (bot: string) => {
 };
 
 describe("q1022-cards #46: a card never moves under the pointer while you click", () => {
+  it("a late press on an old row shows the terminal reply without a second Approve", async () => {
+    server.rows = rows("Bot", ["expired"], 1000);
+    await render();
+    await clickSlot(0);
+    expect(door().textContent).toContain("This phone request expired. Ask the bot again.");
+    expect(approveIn(slots()[0])).toBeUndefined();
+  });
   it("W1 resolve in place: after Approve on slot 0, the card aimed at in slot 1 is still in slot 1", async () => {
     server.rows = rows("Petra", ["a", "b", "c", "d"], 1_000);
     await render();

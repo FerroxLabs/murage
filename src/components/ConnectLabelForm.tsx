@@ -18,6 +18,7 @@ import {
   type ConfirmedConnectLabel,
 } from "@/lib/connect-app";
 import { t } from "@/lib/i18n";
+import { escapeCancels } from "@/lib/composer-enter";
 
 export { confirmedConnectLabel };
 
@@ -93,7 +94,7 @@ export function ConnectLabelFormView(props: ConnectLabelFormViewProps) {
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             // Cancel only the label form; a dialog around it stays open.
-            if (event.key !== "Escape") return;
+            if (!escapeCancels(event)) return;
             event.preventDefault();
             event.stopPropagation();
             onCancel();

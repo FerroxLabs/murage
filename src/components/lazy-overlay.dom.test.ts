@@ -7,6 +7,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { cleanup, frame, gate, installDOMHarness, mount, press, settle } from '../testing/dom-harness';
 import { activeTrapCount, openLayers, useFocusTrap } from '../lib/focus-trap';
 import { LazyOverlay, type LoadedLayerProps } from './LazyOverlay';
+import { LAZY_RETRY_TEXT, Loaded as LoadedPart, retryableLazy } from './LazyBoundary';
+import { createRoot } from 'react-dom/client';
 import { LayerOwner, LayerSlot, useLayerContainer } from './LayerSlot';
 import { escapeIsFree } from '../lib/escape-layer';
 import { LayerSurface } from './LayerSurface';
@@ -311,4 +313,28 @@ it.each([['while-loading', 'escape'], ['while-loading', 'close'], ['always', 'es
   expect(close).toBeDefined();
   if (how === 'close') act(() => close!.click()); else press('Escape');
   await settle(); expect(dismiss).toHaveBeenCalledOnce(); expect(activeTrapCount()).toBe(0); expect(document.activeElement).toBe(b);
+});
+
+describe('a part that loads when it opens', () => {
+  // React's own clock, so nothing is flushed for it here.
+  const paint = async (load: () => Promise<{ default: () => ReturnType<typeof h> }>, seen: (host: HTMLElement) => boolean) => {
+    const scope = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }, before = scope.IS_REACT_ACT_ENVIRONMENT;
+    scope.IS_REACT_ACT_ENVIRONMENT = false;
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host), part = retryableLazy(load);
+    root.render(h(LoadedPart, { part, children: h(part.Component) }));
+    await vi.waitFor(() => expect(seen(host)).toBe(true), { interval: 2, timeout: 2000 });
+    const at = performance.now();
+    return { at, end: () => { root.unmount(); scope.IS_REACT_ACT_ENVIRONMENT = before; } };
+  };
+  it('opened before its file has come, it is drawn when the file comes, not 300 ms later', async () => {
+    let came = 0;
+    const { at, end } = await paint(() => new Promise(done => setTimeout(() => { came ||= performance.now(); done({ default: () => h('p', null, 'the menu') }); }, 40)), host => host.textContent === 'the menu');
+    end();
+    expect(at - came).toBeLessThan(150);
+  });
+  it('a file that cannot be had says so in its place', async () => {
+    quietErrors();
+    const { end } = await paint(() => Promise.reject(new TypeError('Failed to fetch dynamically imported module')), host => host.textContent!.includes(LAZY_RETRY_TEXT));
+    end();
+  });
 });

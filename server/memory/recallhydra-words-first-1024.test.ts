@@ -9,7 +9,7 @@
 import { openTestIndex, put } from "./testing/open-index.ts";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { InternalCapabilities } from "../internal-capabilities.ts";
@@ -71,6 +71,7 @@ it.each([{ ownerTurn: true }, { ownerTurn: false }])("a turn's recall answers th
   db.exec("COMMIT");
   for (const suffix of ["", "-wal", "-shm"]) rmSync(`${INDEX_PATH()}${suffix}`, { force: true });
   const index = await openTestIndex(INDEX_PATH());
+  onTestFinished(() => index.close());
   index.prepareModel("model");
   await index.sealAndTruncate();
   await put(index, [entry("kept", scope, TEXT)]);
@@ -97,6 +98,7 @@ it("guard: with the loop free, the deferred scan still adds the record the word 
   addRecord("tail", scope, TEXT, false);
   for (const suffix of ["", "-wal", "-shm"]) rmSync(`${INDEX_PATH()}${suffix}`, { force: true });
   const index = await openTestIndex(INDEX_PATH());
+  onTestFinished(() => index.close());
   index.prepareModel("model");
   await index.sealAndTruncate();
   await put(index, [entry("kept", scope, TEXT)]);
