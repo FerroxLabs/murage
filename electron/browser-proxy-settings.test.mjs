@@ -37,6 +37,17 @@ describe("parseSocks5Url", () => {
   });
 });
 
+describe("a login with a percent sign", () => {
+  it.each([["50%off", "50%off"], ["100%", "100%"], ["50%25off", "50%off"], ["a%20b%zz", "a b%zz"], ["%ff", "%ff"], ["p%C3%A4ss%", "p\u00e4ss%"]])("%s is saved and read back as %s", async (typed, meant) => {
+    const s = store();
+    await s.save({ proxyUrl: `socks5://fixture-user:${typed}@proxy.example:1080`, locale: null });
+    expect((await s.read()).proxy).toEqual({ host: "proxy.example", port: 1080, username: "fixture-user", password: meant });
+    // Earlier releases decode the saved address strictly.
+    const saved = new URL(JSON.parse(fakeSafeStorage.decryptString(readFileSync(join(dir, "browser-proxy.bin")))).url);
+    expect(decodeURIComponent(saved.password)).toBe(meant);
+  });
+});
+
 describe("no proxy unless set", () => {
   it("a fresh store applies nothing: no proxy rules, default language", async () => {
     const ses = fakeSession();

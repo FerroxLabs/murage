@@ -15,14 +15,16 @@ const view = (over: Partial<UndoToastView> = {}): UndoToastView => ({ id: 1, mes
 const card = (v: UndoToastView) => renderToStaticMarkup(createElement(UndoToast, { view: v, onUndo: noop, onAction: noop, onDismiss: noop }));
 
 describe("UndoToast", () => {
-  it("mounts a polite status region that holds the open offer, bottom-left", () => {
+  it("mounts a polite status region that holds the open offer, centred above the page edge", () => {
     const host = createUndoHost();
     host.offerUndo({ kind: "local", key: "tip:x", message: "Tip hidden.", undo: vi.fn() });
     const markup = renderToStaticMarkup(createElement(UndoToastHost, { host }));
     expect(markup).toMatch(/^<div role="status" aria-live="polite">/);
     expect(markup).toContain("Tip hidden.");
     expect(markup).toMatch(/<button type="button"[^>]*>Undo<\/button>/);
-    expect(markup).toContain("fixed bottom-4 left-4");
+    expect(markup).toContain("fixed");
+    expect(markup).toContain("left:50%");
+    expect(markup).toContain("bottom:max(24px, var(--tabs, 0px) + 8px)");
   });
 
   it("keeps the region in the page with nothing in it when there is no offer", () => {

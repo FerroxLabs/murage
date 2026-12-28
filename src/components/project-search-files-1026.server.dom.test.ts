@@ -96,6 +96,7 @@ posixOnly("q1026-proj-sources: file names in Search this project, through the bo
     fixture.state = { ...fixture.state, groups };
     mount(h(GroupView, { group: groups.find((row) => row.id === "search-mine")! }));
     await flush();
+    await act(async () => document.querySelector<HTMLButtonElement>('header button[aria-label="Search this project"]')!.click());
     const input = document.querySelector<HTMLInputElement>('header input[aria-label="Search this project"]');
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
     const options = () => [...(results()?.querySelectorAll('[role="option"]') ?? [])].map((el) => el.textContent ?? "");
@@ -124,6 +125,7 @@ posixOnly("q1026-proj-sources: file names in Search this project, through the bo
     fixture.state = { ...fixture.state, groups };
     mount(h(GroupView, { group: groups.find((row) => row.id === "search-mine")! }));
     await flush();
+    await act(async () => document.querySelector<HTMLButtonElement>('header button[aria-label="Search this project"]')!.click());
     const input = document.querySelector<HTMLInputElement>('header input[aria-label="Search this project"]');
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
     const options = () => [...(results()?.querySelectorAll('[role="option"]') ?? [])].map((el) => el.textContent ?? "");

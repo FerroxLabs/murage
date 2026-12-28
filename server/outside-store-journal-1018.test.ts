@@ -6,7 +6,7 @@
 // by the tip before L1h, full-snapshot `session` lines, still load). The real fileOutsideStore on a temp path.
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { SESSION_EDITS_OVERFLOW, beginOutsideTurn, forgetOutsideState, noteSessionWrote, markTurnOutside, openOutsideTurn, outsideReady, restartOutsideForTests, sessionEdits, wireOutsideStore } from "./email/external-marks.ts";
 import { outsideScanMarks, type OutsideScanHooks } from "./outside-scan.ts";
@@ -92,7 +92,7 @@ describe("J1-J3 one entry per path, flat cost, and the spellings survive a resta
     expect(marks(join(root, "real", "tool"))).toContain("interpreter");
     expect(marks(join(root, "real", "newdir", "deep", "tool"))).toContain("interpreter");
     expect(marks("/w/tool")).toContain("interpreter");
-    expect(marks("node /w/x.js", { ...clean(), probe: (p) => ({ kind: "file", real: p.toLowerCase() === "/w/x.js" ? "/w/X.js" : p, fresh: false, zip: false }) })).toContain("interpreter");
+    expect(marks("node /w/x.js", { ...clean(), probe: (p) => ({ kind: "file", real: p.toLowerCase() === resolve("/w/x.js").toLowerCase() ? resolve("/w/X.js") : p, fresh: false, zip: false }) })).toContain("interpreter");
     expect(outsideScanMarks(join(root, "real", "tool"), { ...clean(), sessionEdits: new Set(["/w/other"]) })).toEqual([]);
   });
 });

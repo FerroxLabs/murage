@@ -364,7 +364,11 @@ const RAW_READS: Record<string, number> = {
   // MAIN RULING INT-CONFLICT-DEFAULT 9537dc8215 / f685e86827e / 1cda27c601c:
   // Own approval presentation/terminal rows; no stored words are released by these reads.
   "channels/registered-questions.ts": 1,
-  "decision/answer-as-send.ts": 1, "decision/implementation.ts": 12, "decision/records.ts": 3,
+  // 1.0.28 Approve all in a chat: storeDeps hands partitionThread the one card row that the owner's window names by its display handle, to judge
+  // it as the id reads do; the card goes to the owner's own preview, never a row or its words to a bot.
+  "approve-all-thread.ts": 1,
+  // Phone approvals check two card states here, one at lease in jobs and the triggering owner line for alarm eligibility in index.
+  "decision/answer-as-send.ts": 1, "decision/implementation.ts": 14, "decision/records.ts": 3,
   // Source-only decision test doubles are scanned too; they are never production readers.
   "decision-wiring/runtime-fixture.ts": 3,
   // Replay judges read copy metadata, eligibility and existence; no raw text leaves the judge.
@@ -382,7 +386,8 @@ const RAW_READS: Record<string, number> = {
   // owner-deletions.ts 1 (f43ebf4f2e6): asks only whether a deleted chat still has any row; no words.
   "owner-deletions.ts": 1,
   "bot-egress.expect-errors.ts": 2, "boundary-ports.ts": 10, "branch-fill.ts": 5, "branch-index.ts": 10, "branch-store.ts": 4,
-  "browser-extension-approvals.ts": 4, "browser-extension-setup.ts": 2, "card-summary.ts": 3, "conversation-deletion.ts": 3,
+  // withRows checks whether a deleted thread still needs cleanup (SELECT 1). No message text leaves the database.
+  "browser-extension-approvals.ts": 4, "browser-extension-setup.ts": 2, "card-summary.ts": 3, "conversation-deletion.ts": 4,
   // 1.0.4 QW Q4 (0bc0c7c28): findWidget reads the one row whose id is the widget id, in the calling turn's own thread, and only while it holds
   // that widget (the WidgetStore interface line counts as the second). update_widget answers the bot with ids and a fixed line, never the row.
   "chat-widgets.ts": 2,
@@ -446,7 +451,10 @@ const RAW_READS: Record<string, number> = {
   // 1.0.27 full disk: +1. A repeat of a send that already started gets that send's own saved line back, read by its id; the sender gets it, no bot.
   // 1.0.27 rooms with other people: +1. The turn after an answered card reads the line its own request already names, for its id only; no words are used.
   // 1.0.27 asker level: +1. The turn after an answered card reads that card by id for the level it was asked at and its time only; no words are used.
-  "inbox.ts": 9, "index.ts": 184, "installation-activation.ts": 1,
+  // 1.0.28 step details: +2. The owner's own row is read by its id to say whether it has a detail, and once more to take that mark off; no bot.
+  // The other five reads check a replayed card, a sender's turn, a limit offer, a delayed failure's parent and a delivery retry.
+  // These project rows to the reader or check their state. None supplies words to a bot.
+  "inbox.ts": 9, "index.ts": 193, "installation-activation.ts": 1,
   // installation-app-schema-downgrade.ts 2 (ab063a00da5, H283): the offline step back asks only whether a not_submitted send mark's own line,
   // or a row that may be its copy, still exists (SELECT 1); no row or words are read and nothing reaches a bot.
   "installation-app-schema-downgrade.ts": 2, "installation-database-snapshot.ts": 17, // 1.0.4: index.ts adds the limit-failover resend (the owner's own user row, through acceptBotSend), the turn's sendIds, and the two owner-only MCP card routes
@@ -487,13 +495,16 @@ const RAW_READS: Record<string, number> = {
   // recorded one; its words become a new owner send of the owner's own line, exactly as Send again sent them before, never a bot's input
   // otherwise. Inherited and not cleared here (MAIN 12-16, report OPEN SCAN): index.ts, steer-queue.ts and working-context.ts drift on base.
   // 1.0.26 final (fencefix1 merged onto the Projects fold): the fold's +2 store.ts H201 reads are the same two 0fe0a9800aa probes, so store.ts 11; steer-queue.ts 2 (fold).
-  "project-updates.ts": 2, "publish/publish-ops.ts": 4, "room-turn-rows.ts": 3, "settle-copy.ts": 1, "setup-thread-facts.ts": 3, "steer-queue.ts": 2, "storage-attachments.ts": 1, "store.ts": 11,
+  // A publish failure follows its own turn by sender and parent. Room recovery asks only whether the send has a row.
+  "project-updates.ts": 2, "publish/publish-ops.ts": 5, "room-requests.ts": 1, "room-turn-rows.ts": 3, "settle-copy.ts": 1, "setup-thread-facts.ts": 3, "steer-queue.ts": 2, "storage-attachments.ts": 1, "store.ts": 11,
   // C2 previews: one indexed leaf id, a LIMIT 1 existence probe, MAX(rowid) endpoint and a 100-row backfill page.
   // Ancestor walks stop at 50; only the owner chat list reads summary text, never a bot-facing result.
   "thread-summary.ts": 4,
   // 1.0.6 recall-forgotten (bb32902a5): thread_list's newestRememberedAt pages a thread's rowid, id, time and withheld stamp to find the newest
   // line the owner has not forgotten; only that time leaves, never a row or its words.
-  "thread-recall.ts": 2, "transcript-backfill.ts": 11, "transcript-seq.ts": 6,
+  // 1.0.28 step names: dropStepNamesChunk (transcript-backfill.ts) asks each row whether its step holds a name and takes it out; no word of a row leaves it.
+  // Recall checks the first user id to withhold a chat title derived from a forgotten line.
+  "thread-recall.ts": 3, "transcript-backfill.ts": 12, "transcript-seq.ts": 6,
   // 1.0.18 D24 speech (b320b1a98): storedReplyTarget refuses anyone but the owner first, then reads the one bot reply the owner asked to
   // hear (messageById) to check it is a finished bot text line; its text goes to the owner's own speech provider, never to a bot.
   "tts/reply-target.ts": 1,
@@ -514,8 +525,10 @@ const RAW_READS: Record<string, number> = {
   // by that send's own id. None hands a stored row's words to a bot.
   // index.ts 182 -> 183: autoRoomRoute hands the room rule (room-transcript.ts) the same by-id lookup a member's turn gives it (roomFloorNow), to
   // judge a line's quoted or copied source; the lines the routing model is sent come only from botWindow and linkedRowShown.
+  // index.ts 184 -> 185 (cb991dd766c): strangersTurn reads one line's sender marks by its own id, to tell whether a phone paired with the demo code
+  // may hear of that turn; no words are read and nothing reaches a bot.
   // Send positions, folder references and reverse media lookups keep only ids or existence.
-  "continuation.ts": 1, "phones/receipts.ts": 2, "stored-paths.ts": 1,
+  "continuation.ts": 1, "phones/jobs.ts": 1, "phones/receipts.ts": 2, "stored-paths.ts": 1,
   // Index maintenance, forget/redaction and native-session proof use scoped rows. Recall still revalidates the live window.
   // memcore/chat-windows.ts 4 -> 5 (train7 520b6ed957): offline, a restore or Undo reads the folder's own rows (read-only) to cut a window
   // holding a hidden line again from its other lines; nothing reaches a bot.

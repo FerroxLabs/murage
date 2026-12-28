@@ -71,10 +71,10 @@ test(classicScrollbar ? 'sidebar roster readability with Ubuntu 12px scrollbar' 
   // (bot rows no longer nest controls in a role=button).
   const row=page.locator('[data-sidebar-bot-row="analyst"]');
   const select=page.locator('[data-sidebar-select="analyst"]');
-  await expect(row).toHaveCSS('padding-right',canHover?'12px':'84px');
+  await expect(row).toHaveCSS('padding-right',canHover?'8px':'84px');
   const name=page.getByText('Market Research Analyst',{exact:true});
   if(canHover){
-    const metrics=await name.evaluate(element=>{const style=getComputedStyle(element);const column=element.closest('[data-sidebar-bot-row]')?.querySelector(':scope > .flex-1') as HTMLElement|null;return {scrollWidth:element.scrollWidth,clientWidth:element.clientWidth,width:element.getBoundingClientRect().width,available:column?.clientWidth,rowWidth:element.closest('[data-sidebar-bot-row]')?.getBoundingClientRect().width,fontFamily:style.fontFamily,fontSize:style.fontSize,fontWeight:style.fontWeight};});
+    const metrics=await name.evaluate(element=>{const style=getComputedStyle(element);const column=element.closest('[data-sidebar-bot-row]')?.querySelector(':scope > .sb-row__body') as HTMLElement|null;return {scrollWidth:element.scrollWidth,clientWidth:element.clientWidth,width:element.getBoundingClientRect().width,available:column?.clientWidth,rowWidth:element.closest('[data-sidebar-bot-row]')?.getBoundingClientRect().width,fontFamily:style.fontFamily,fontSize:style.fontSize,fontWeight:style.fontWeight};});
     await testInfo.attach('desktop-name-metrics',{body:JSON.stringify(metrics),contentType:'application/json'});
     if (classicScrollbar) {
       const gutter = await page.locator('[data-ubuntu-scrollbar-fixture]').evaluate(element => element.getBoundingClientRect().width - element.clientWidth);
@@ -84,10 +84,10 @@ test(classicScrollbar ? 'sidebar roster readability with Ubuntu 12px scrollbar' 
     // Keep the real desktop clipping gate; do not substitute a narrower font
     // or allow ellipsis merely because another platform's font is wider.
     expect(metrics.scrollWidth,JSON.stringify(metrics)).toBeLessThanOrEqual(metrics.clientWidth);
-    // Issue #2: Ubuntu's default sans (DejaVu Sans Bold at 15px) needs 211.2px
-    // for this name. The row must leave that much at rest on every platform,
+    // Issue #2: Ubuntu's default sans (DejaVu Sans Bold) needs 211.2px for this
+    // name at 15px, so 197.2px at the 14px names have since 1.0.28. The row must leave that much at rest on every platform,
     // not only pass where the system font happens to be narrower.
-    expect(metrics.available,JSON.stringify(metrics)).toBeGreaterThanOrEqual(212);
+    expect(metrics.available,JSON.stringify(metrics)).toBeGreaterThanOrEqual(198);
     await row.hover();
     await expect(row).toHaveCSS('padding-right','84px');
   }else{
@@ -111,10 +111,11 @@ test(classicScrollbar ? 'sidebar roster readability with Ubuntu 12px scrollbar' 
   await expect(row).toHaveCSS('padding-right',canHover?'8px':'84px');
   await page.screenshot({path:testInfo.outputPath('sidebar-compact.png')});
   await page.getByRole('button',{name:'Collapse sidebar'}).click();
-  // Avatars only: the full name still leads the button's accessible name
-  // (the unread mark follows it).
-  await expect(select).toBeVisible();
-  await expect(select).toHaveAccessibleName(/^Market Research Analyst( · |$)/);
+  // Pictures only: a bot in a team is behind the Groups button (1.0.28), by its full name and with its mark in words.
+  await expect(select).toHaveCount(0);
+  await page.getByRole('button',{name:/^Groups: /}).click();
+  await expect(page.getByRole('menu',{name:'Groups'}).getByRole('menuitem',{name:/^Market Research Analyst/})).toContainText('Unread');
+  await page.keyboard.press('Escape');
   await page.getByRole('button',{name:'Expand sidebar'}).click();
   await page.setViewportSize({width:390,height:844});
   await expect(row).toHaveCSS('padding-right','84px');
@@ -183,7 +184,7 @@ test('hide and restore the last Chief without archiving or changing the selected
   const patches:unknown[]=[];
   await page.route('**/api/bots/chief',async route=>{const patch=route.request().postDataJSON();patches.push(patch);const bot=await page.evaluate(()=>(window as any).fixtureBot);await route.fulfill({json:{bot:{...bot,...patch}}});});
   await page.goto(`${origin}/__hide`);
-  await expect(page.getByText('Chief of Staff',{exact:true})).toBeVisible();
+  await expect(page.locator('.sb-chief').getByTitle('Chief of Staff',{exact:true})).toBeVisible();
   await page.getByText('Fixture Chief',{exact:true}).click({button:'right'});
   // CHIEF-TRANSFER-1023 D1 replaces the disabled Archive action with the transfer offer.
   await expect(page.getByRole('menuitem',{name:'Choose new Chief',exact:true})).toBeVisible();

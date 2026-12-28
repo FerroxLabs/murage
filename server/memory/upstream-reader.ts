@@ -105,6 +105,17 @@ export function accountedChunks(stream: AsyncIterable<Uint8Array | string>, mode
   })();
 }
 
+/** Failures of the connection to the provider itself: refused, unreachable, lost while answering, or given up by the caller. */
+const transportFailures = new WeakSet<object>();
+/** Marks `error` as one, unless a fence refusal is behind it (fetch wraps what its own writer throws). */
+export function noteUpstreamTransportFailure(error: unknown): void {
+  for (let at: unknown = error, depth = 0; at instanceof Object && depth < 8; at = (at as { cause?: unknown }).cause, depth++) {
+    if ((at as { code?: unknown }).code === "MEMORY_CONTEXT_REVOKED") return;
+  }
+  if (error instanceof Object) transportFailures.add(error);
+}
+export function isUpstreamTransportFailure(error: unknown): boolean { return error instanceof Object && transportFailures.has(error); }
+
 /** Cancels on *any* failure, including a synchronous final-writer refusal. No partial
  * content fallback and no decoding before accounting. The consumer controls backpressure. */
 export async function readConsumingUpstream(response: Response, accounting: UpstreamAccounting,
@@ -113,7 +124,7 @@ export async function readConsumingUpstream(response: Response, accounting: Upst
   const reader = response.body.getReader();
   try {
     for (;;) {
-      const next = await reader.read();
+      const next = await reader.read().catch(error => { noteUpstreamTransportFailure(error); throw error; });
       if (next.done) break;
       // Charge the entire received chunk before visiting or accumulating any of it.
       accounting.accept(next.value);

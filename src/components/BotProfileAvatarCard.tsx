@@ -185,6 +185,7 @@ export function BotProfileAvatarCard({
       <div className="p-3">
         <AvatarDropZone active={dragActive} handlers={dropHandlers}>
           <ViewableBotAvatar
+            onChangePicture={uploading || generating ? undefined : () => fileRef.current?.click()}
             bot={bot}
             state={activeState}
             size={112}

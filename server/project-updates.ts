@@ -20,13 +20,13 @@ import { CARD_RUN_UNAVAILABLE } from "./project-card-executor.ts";
 import { applyCardWaiting } from "./project-cards.ts";
 import { LIVE_IN_1026, pauseProjectGoal } from "./project-goals.ts";
 import { liveProjectBudgetsForGroup, periodBudgetForGroup } from "./project-defaults.ts";
-import { projectBudgetUsage } from "./project-budgets.ts";
+import { checkBudgetEdit, projectBudgetUsage, removeProjectBudget } from "./project-budgets.ts";
 import { insertProjectActivity, projectCardById, projectIsClosing, projectLifecycle, projectSettingsFor, RETIRED_GOAL } from "./project-records.ts";
 import { setProjectRunState } from "./project-settings.ts";
-import { canonicalProjectRoots, projectFolderRoot } from "./project-work-profile.ts";
+import { canonicalProjectRoots, currentWorkRoot, isRemovedWorkRoot, projectFolderRoot, type ProjectWorkRoot } from "./project-work-profile.ts";
 import { projectUpdateCopyDir } from "./project-update-copy.ts";
 import { openSqlite } from "./sqlite-open.ts";
-import { projectMainThreadId, type Store } from "./store.ts";
+import { projectMainThreadId, type GroupRecord, type Store } from "./store.ts";
 
 export const PROJECT_UPDATES_FILE = "project-updates.json";
 export interface ProjectUpdateEntry { updatedAt: number; keepAsking: boolean }
@@ -62,6 +62,17 @@ const lineText = (roots: number, folderWorks: boolean) => roots === 0
     : "This project now uses the new layout. Your old board is listed under Threads and your files are in one folder."
   : `This project now uses the new layout. Your old board is listed under Threads and your files are in one folder. Bots can work in this folder and your ${roots} other folder${roots === 1 ? "" : "s"} without asking once you turn it on.`;
 
+/** Display and acceptance use the same registered paths and pins, including an offline drive. */
+export function projectFolderFacts(group: GroupRecord, roots: ProjectWorkRoot[], trusted: (cwd: string) => boolean, dir = DATA_DIR) {
+  const folderTrusted = Boolean(group.cwd && trusted(group.cwd));
+  const folder = projectFolderRoot(group.cwd, dir, group.folderId);
+  const workFolders = roots.filter(root => !isRemovedWorkRoot(root.path, dir)).map(root => ({
+    path: root.path, identity: currentWorkRoot(root) ? `${root.dev}:${root.ino}` : null,
+  }));
+  if (group.cwd) workFolders.unshift({ path: group.cwd, identity: folder ? group.folderId! : null });
+  return { folderTrusted, folderWorks: Boolean(folderTrusted && folder), workFolders };
+}
+
 /** Design r4 7.1 / 7.6 A4: a limit the project already has is kept and still stops bot-started work, so the update line names it, with the
  * minutes the budget gate counts (project-budgets.ts usage: the period's settled work since its start, the start rolled to now's period
  * as the gate's evaluate does, since a folder from 1.0.25 can carry a period that ended while it was closed). */
@@ -71,7 +82,7 @@ function limitText(groupId: string, now: number) {
   if (!budget) return null;
   const counted = budget.period === "goal" ? budget : { ...budget, periodStart: budgetPeriodStart(budget.period, budget.tz, now) };
   const used = Math.floor(projectBudgetUsage(database(), counted, now).workMs / 60000);
-  return { budgetId: budget.id, text: ` This project has a limit of ${budget.maxWorkMinutes} min (${used} used).` };
+  return { budgetId: budget.id, period: budget.period, maxWorkMinutes: budget.maxWorkMinutes, text: ` This project has a limit of ${budget.maxWorkMinutes} min (${used} used).` };
 }
 
 /** MAIN-RULING :20813: 1.0.25 never wrote group.folderId, and projectFolderRoot needs it. Pin the project folder (store.ts patchGroup's pin) for a
@@ -148,7 +159,7 @@ export function cancelRetiredGoalWork(db: DatabaseSync, groupId: string, now: nu
 /** The project was made by 1.0.26 or later: its making wrote LIVE_IN_1026 (project-settings.ts channelToProjectRows), which 1.0.25 never writes. */
 const madeIn1026 = (db: DatabaseSync, groupId: string) => Boolean(db.prepare("SELECT 1 FROM project_activity WHERE group_id=? AND kind='settings' AND json_valid(detail) AND json_extract(detail,'$.project')=1 AND json_extract(detail,'$.app')=? LIMIT 1").get(groupId, LIVE_IN_1026));
 
-type MissedRoutine = { childId: string; threadId: string; name: string; routineId?: string };
+type MissedRoutine = { failed: boolean; childId: string; threadId: string; name: string; routineId?: string };
 function drainCardWork(groupId: string, now: number, updating: boolean): MissedRoutine[] {
   return transaction((db) => {
     // P04d (MAIN-RULING 18:35Z): legacy card runs, reviews and card wakes stay queued (the executor's paused-project admission holds them where
@@ -160,7 +171,9 @@ function drainCardWork(groupId: string, now: number, updating: boolean): MissedR
     const queued = db.prepare(`SELECT id,verb,work_item_id,card_generation FROM room_requests WHERE group_id=? AND state='queued' AND verb='routine' AND ${CARD_WORK}`).all(groupId) as Array<{ id: string; verb: string; work_item_id: string | null; card_generation: number | null }>;
     db.prepare(`UPDATE room_requests SET state='cancelled',finished_at=?,waiting_since=NULL,outcome_note=? WHERE group_id=? AND state='queued' AND verb='routine' AND ${CARD_WORK}`).run(now, UPDATE_CANCEL_NOTE, groupId);
     const missed: MissedRoutine[] = [];
-    for (const request of db.prepare("SELECT id,verb,parent_id FROM room_requests WHERE group_id=? AND state='cancelled' AND outcome_note=? AND ((verb='assign' AND parent_id IS NOT NULL) OR verb='routine')").all(groupId, UPDATE_CANCEL_NOTE) as Array<{ id: string; verb: string; parent_id: string | null }>) {
+    for (const request of db.prepare(`SELECT id,verb,parent_id,state FROM room_requests WHERE group_id=? AND (
+      (state='cancelled' AND outcome_note=? AND ((verb='assign' AND parent_id IS NOT NULL) OR verb='routine'))
+      OR (state='failed' AND outcome_note=? AND verb='assign' AND parent_id IS NOT NULL AND work_item_id IS NULL))`).all(groupId, UPDATE_CANCEL_NOTE, CARD_RUN_UNAVAILABLE) as Array<{ id: string; verb: string; parent_id: string | null; state: string }>) {
       const routineRequestId = request.verb === "routine" ? request.id : request.parent_id;
       const routine = routineRequestId ? db.prepare(`SELECT id,COALESCE(target_thread_id,root_thread_id) AS thread FROM room_requests WHERE id=? AND verb='routine' AND state=?`).get(routineRequestId, request.verb === "routine" ? "cancelled" : "done") as { id: string; thread: string | null } | undefined : undefined;
       if (!routine?.thread || ownerDeletedThread(db, routine.thread)) continue; // never into a thread the owner deleted
@@ -168,7 +181,7 @@ function drainCardWork(groupId: string, now: number, updating: boolean): MissedR
       let detail: { routineName?: unknown; routineId?: unknown } | null = null;
       try { detail = run ? JSON.parse(run.detail) : null; } catch { detail = null; } // a damaged row never stops the start
       const name = detail?.routineName, routineId = detail?.routineId;
-      missed.push({ childId: request.id, threadId: routine.thread, name: typeof name === "string" && name ? name : "A routine", ...(typeof routineId === "string" && routineId ? { routineId } : {}) });
+      missed.push({ failed: request.state === "failed", childId: request.id, threadId: routine.thread, name: typeof name === "string" && name ? name : "A routine", ...(typeof routineId === "string" && routineId ? { routineId } : {}) });
     }
     for (const request of queued) retireCardAttempt(db, request.id, request.verb, request.work_item_id, request.card_generation, now);
     for (const { id } of db.prepare("SELECT id FROM project_goals WHERE group_id=? AND state IN ('planning','working','awaiting_plan_ok')").all(groupId) as Array<{ id: string }>) {
@@ -256,7 +269,7 @@ function projectsToUpdate(store: Store, dir: string): string[] {
     && projectSettingsFor(database(), group.id)?.endedAt === null && !madeIn1026(database(), group.id)).map(group => group.id);
 }
 
-export function updateProjectsTo1026(store: Store, dir: string = DATA_DIR, now: number = Date.now(), trusted: (cwd: string) => boolean = () => false): string[] {
+export function updateProjectsTo1026(store: Store, dir: string = DATA_DIR, now: number = Date.now(), trusted: (cwd: string) => boolean = () => false, whenRoutineExists?: (id: string, post: () => void) => void): string[] {
   // P04b: the copy comes before any row changes, and a copy that fails changes none
   const pending = projectsToUpdate(store, dir);
   if (pending.length && !backupProjects(store, dir, pending)) return [];
@@ -266,7 +279,10 @@ export function updateProjectsTo1026(store: Store, dir: string = DATA_DIR, now: 
     const settings = projectSettingsFor(database(), group.id);
     if (!settings || settings.endedAt !== null) continue;
     for (const missed of drainCardWork(group.id, now, group.projectModel !== 2)) {
-      store.appendMessage(missed.threadId, { role: "bot", kind: "text", actorKind: "murage", murageLine: true, murage: { kind: "status", ...(missed.routineId ? { routineId: missed.routineId } : {}) }, text: `${missed.name} was due during the update and did not run.` } as never, `routine-missed-update-${missed.childId}`);
+      const post = () => store.appendMessage(missed.threadId, { role: "bot", kind: "text", actorKind: "murage", murageLine: true, murage: { kind: "status", ...(missed.routineId ? { routineId: missed.routineId } : {}) }, text: `${missed.name} was due during the update and did not run.` } as never, `routine-missed-update-${missed.childId}`);
+      // A missing card still fails. Only offer a fresh run if its routine survived the update.
+      if (!missed.failed) post();
+      else if (missed.routineId) whenRoutineExists?.(missed.routineId, post);
     }
   }
   let entries: Entries;
@@ -298,23 +314,22 @@ export function updateProjectsTo1026(store: Store, dir: string = DATA_DIR, now: 
     // Pinned in the pass that first writes the entry, switched or not; the entry is the once-guard, so no later start pins (MAIN-RULING :20813 (1)).
     pinProjectFolder(store, group.id, dir, trusted);
     const limit = limitText(group.id, now);
-    // the line's Keep / Remove limit stay offered until the owner answers (chooseProjectLimit)
-    const mark = limit ? { kind: "budget", state: "open", budgetId: limit.budgetId } : { kind: "status" };
+    const mark = limit ? { kind: "budget", state: "open", budgetId: limit.budgetId, maxWorkMinutes: limit.maxWorkMinutes, period: limit.period } : { kind: "status" };
     if (settings.workProfile === "ask" && !restored) {
-      const roots = settings.workRoots.length;
+      const { folderWorks, workFolders } = projectFolderFacts(group, settings.workRoots, trusted, dir);
+      const roots = workFolders.length - Number(!!group.cwd);
+      const switchProfile = settings.workRoots.length === 0;
       // 5 rule 5: a switched project offers [Keep asking] [OK], one that lists other folders [Turn on] [Keep asking] (chooseProjectAsk)
-      const askMark = { ...mark, ask: roots === 0 ? "switched" : "turn-on" };
-      // the same test as the approval (index.ts projectWorkApproval): desktop trust and the pinned folder
-      const folderWorks = Boolean(group.cwd && trusted(group.cwd) && projectFolderRoot(group.cwd, dir, store.group(group.id)?.folderId));
+      const askMark = { ...mark, ask: switchProfile ? "switched" : "turn-on" };
       transaction((db) => {
         // A project that lists other folders asked before file work there in 1.0.25 too: it is offered the switch, not switched.
-        if (roots === 0) db.prepare("UPDATE project_settings SET work_profile='auto-in-roots',revision=revision+1,updated_at=? WHERE group_id=? AND work_profile='ask'").run(now, group.id);
-        store.appendMessage(projectMainThreadId(group) ?? group.threadId, { role: "bot", kind: "text", actorKind: "murage", murageLine: true, text: lineText(roots, folderWorks) + (limit?.text ?? ""), murage: askMark } as never, projectUpdateLineId(group.id));
+        if (switchProfile) db.prepare("UPDATE project_settings SET work_profile='auto-in-roots',revision=revision+1,updated_at=? WHERE group_id=? AND work_profile='ask'").run(now, group.id);
+        store.appendMessage(projectMainThreadId(group) ?? group.threadId, { role: "bot", kind: "text", actorKind: "murage", murageLine: true, text: lineText(folderWorks && workFolders.every(f => f.identity) ? roots : 0, switchProfile && folderWorks) + (limit?.text ?? ""), murage: { ...askMark, folderWorks, otherFolders: roots } } as never, projectUpdateLineId(group.id));
       });
-      if (roots === 0) switched.push(group.id);
+      if (switchProfile) switched.push(group.id);
     } else if (limit) {
       // Not switched, but its limit still stops the bots' own work: the one update line says so.
-      store.appendMessage(projectMainThreadId(group) ?? group.threadId, { role: "bot", kind: "text", actorKind: "murage", murageLine: true, text: lineText(0, false) + limit.text, murage: mark } as never, projectUpdateLineId(group.id));
+      store.appendMessage(projectMainThreadId(group) ?? group.threadId, { role: "bot", kind: "text", actorKind: "murage", murageLine: true, text: lineText(0, false) + limit.text, murage: { ...mark, otherFolders: settings.workRoots.filter(root => !isRemovedWorkRoot(root.path, dir)).length, folderWorks: Boolean(group.cwd && trusted(group.cwd) && projectFolderRoot(group.cwd, dir, store.group(group.id)?.folderId)) } } as never, projectUpdateLineId(group.id));
     }
     // After a crash between the transaction and the entry the row is no longer at 'ask', so this run switches nothing and writes the entry.
     // keepAsking only for a restored project still at 'ask': one the owner set to work without asking after a restore stays as the owner set it
@@ -329,7 +344,7 @@ export function updateProjectsTo1026(store: Store, dir: string = DATA_DIR, now: 
 }
 
 /** Remove only the budget shown at upgrade. A later period limit and its pause belong to a separate decision. */
-export function chooseProjectLimit(store: Store, groupId: string, choice: "keep" | "remove", now: number): { ok: true; choice: "kept" | "removed" } | { ok: false; status: number; reason: string } {
+export function chooseProjectLimit(store: Store, groupId: string, input: { choice: "keep" | "remove"; budgetId: string; expectedRevision: number; periodStart?: number }, now: number): { ok: true; choice: "kept" | "removed" } | { ok: false; status: number; reason: string } {
   const group = store.group(groupId);
   const settings = group && !group.dm ? projectSettingsFor(database(), groupId) : null;
   if (!group || !settings) return { ok: false, status: 404, reason: "not a project" };
@@ -338,18 +353,16 @@ export function chooseProjectLimit(store: Store, groupId: string, choice: "keep"
   const state = line?.murage?.kind === "budget" ? line.murage.state : undefined;
   if (!line || !state) return { ok: false, status: 404, reason: "This project's update line names no limit." };
   if (state !== "open") return { ok: true, choice: state };
-  const answer = choice === "remove" ? "removed" : "kept";
+  const db = database();
+  const budget = liveProjectBudgetsForGroup(db, groupId).find(b => line.murage?.budgetId ? b.id === line.murage.budgetId : b.period !== "goal");
+  if (!budget || budget.id !== input.budgetId) return { ok: false, status: 409, reason: "changed" };
+  if (input.choice === "remove") {
+    if (input.periodStart === undefined) return { ok: false, status: 400, reason: "Check the project action fields." };
+    if (!checkBudgetEdit(db, budget, { expectedRevision: input.expectedRevision, periodStart: input.periodStart }, now).ok) return { ok: false, status: 409, reason: "changed" };
+  } else if (budget.revision !== input.expectedRevision) return { ok: false, status: 409, reason: "changed" };
+  const answer = input.choice === "remove" ? "removed" : "kept";
   const patched = store.patchMessage(threadId, line.id, { murage: { ...line.murage!, state: answer } }, () => {
-    if (answer !== "removed") return;
-    const db = database();
-    // Older offers named only the period budget.
-    const id = line.murage?.budgetId ?? periodBudgetForGroup(db, groupId)?.id;
-    if (!id) return;
-    const budget = db.prepare("DELETE FROM project_budgets WHERE group_id=? AND id=? RETURNING id,period").get(groupId, id);
-    if (!budget) return;
-    insertProjectActivity(db, { groupId, kind: "settings", actor: "owner", at: now, detail: { budgetRemoved: budget.id } });
-    // the pause the gate wrote when this budget was reached (project-budgets.ts evaluate) goes with it; a pause the owner set stays
-    if (budget.period !== "goal" && settings.runState === "paused" && settings.runStateReason?.startsWith("Budget reached:")) setProjectRunState(db, { groupId, runState: "running", reason: null, actor: { kind: "server" }, now });
+    if (answer === "removed") removeProjectBudget(db, groupId, budget.id, now);
   });
   if (!patched) return { ok: false, status: 404, reason: "This project's update line names no limit." };
   return { ok: true, choice: answer };
@@ -359,7 +372,7 @@ export function chooseProjectLimit(store: Store, groupId: string, choice: "keep"
  * `ask` and the line's new words in one transaction (boot repair can then only add asking); Turn on writes keepAsking: false first, then the
  * row (so the repair never turns back on asking the owner turned off); OK only answers the line. The answer is written on the line, so its
  * buttons stay answered across restarts. A repeated press answers as the first did. */
-export function chooseProjectAsk(store: Store, groupId: string, choice: "keep-asking" | "ok" | "turn-on", now: number, dir: string = DATA_DIR): { ok: true; choice: "keep-asking" | "ok" | "turn-on" } | { ok: false; status: number; reason: string } {
+export function chooseProjectAsk(store: Store, groupId: string, choice: "keep-asking" | "ok" | "turn-on", now: number, trusted: (cwd: string) => boolean, folders?: { path: string; identity: string }[], dir: string = DATA_DIR): { ok: true; choice: "keep-asking" | "ok" | "turn-on" } | { ok: false; status: number; reason: string } {
   const group = store.group(groupId);
   const settings = group && !group.dm ? projectSettingsFor(database(), groupId) : null;
   if (!group || !settings) return { ok: false, status: 404, reason: "not a project" };
@@ -371,6 +384,13 @@ export function chooseProjectAsk(store: Store, groupId: string, choice: "keep-as
   if (choice !== "keep-asking" && choice !== (offer === "switched" ? "ok" : "turn-on")) return { ok: false, status: 409, reason: "This line does not offer that choice." };
   // as PATCH work-profile (project-routes.ts lifecycle refusals): nothing turns asking off on a project that is closing, closed or ended
   if (choice === "turn-on" && (projectIsClosing(database(), groupId) || projectLifecycle(settings) !== "open")) return { ok: false, status: 409, reason: "This project is not open." };
+  if (choice === "turn-on") {
+    const { folderWorks, workFolders } = projectFolderFacts(group, settings.workRoots, trusted, dir);
+    if (settings.workProfile !== "ask" || !folderWorks || workFolders.length < 2 || folders?.length !== workFolders.length ||
+        workFolders.some((root, i) => !root.identity || root.path !== folders[i]!.path || root.identity !== folders[i]!.identity)) {
+      return { ok: false, status: 409, reason: "changed" };
+    }
+  }
   if (choice !== "ok") {
     try { recordProjectKeepAsking(groupId, choice === "keep-asking", now, dir); } catch { return { ok: false, status: 500, reason: "Murage could not save this choice. Nothing was changed." }; }
   }

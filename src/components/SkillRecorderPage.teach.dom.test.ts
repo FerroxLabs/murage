@@ -151,22 +151,22 @@ describe("W18 the card's start token on the recorder page", () => {
 
 // ---------------------------------------------------------------- W5: Who can use it (D5)
 /** A capture that works: a screen stream with a video track, a microphone and a MediaRecorder, all at the window boundary. */
-function workingCapture() {
+function workingCapture(clip?: Blob) {
   const track = { stop: vi.fn(), kind: "video" };
   const stream = { getVideoTracks: () => [track], getTracks: () => [track], getAudioTracks: () => [] };
   displayMedia.mockImplementation(async () => { fixture.log.push("getDisplayMedia"); return stream; });
   (navigator.mediaDevices as unknown as { getUserMedia: unknown }).getUserMedia = vi.fn(async () => ({ getTracks: () => [] }));
   class FakeRecorder extends EventTarget {
     static isTypeSupported() { return true; }
-    state = "inactive"; mimeType = "audio/webm"; ondataavailable: unknown = null;
-    start() { this.state = "recording"; }
+    state = "inactive"; mimeType = "audio/webm"; ondataavailable?: (event: { data: Blob }) => void;
+    start() { this.state = "recording"; if (clip) this.ondataavailable?.({ data: clip }); }
     stop() { this.state = "inactive"; this.dispatchEvent(new Event("stop")); }
   }
   vi.stubGlobal("MediaRecorder", FakeRecorder);
   Object.defineProperty(HTMLMediaElement.prototype, "play", { configurable: true, value: async () => {} });
 }
-async function toReview(seed: AppState) {
-  workingCapture();
+async function toReview(seed: AppState, clip?: Blob) {
+  workingCapture(clip);
   mount(h(Harness, { seed }));
   await ready();
   const start = [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("Start recording"));
@@ -192,6 +192,25 @@ async function nameAndCreate(name = "File receipts") {
 
 describe("W5 Who can use it on the review step", () => {
   afterEach(() => { vi.unstubAllGlobals(); Reflect.deleteProperty(HTMLMediaElement.prototype, "play"); });
+
+  it("engine narration promises transcription on stop without advertising a live transcript", async () => {
+    mount(h(Harness, { seed: seedFrom(headerEntry) }));
+    await ready();
+    expect(text()).toContain("Your narration is turned into text when you stop.");
+    expect(text()).toContain("Transcript and original audio");
+    expect(text()).not.toMatch(/live transcript/i);
+  });
+
+  it("failed transcription offers to save the draft audio and only saves it on Create", async () => {
+    const request = vi.fn().mockRejectedValue(new Error("offline"));
+    vi.stubGlobal("fetch", request);
+    await toReview(seedFrom(headerEntry), new Blob(["clip"]));
+    expect(request).toHaveBeenCalledWith("/api/voice/transcribe", expect.objectContaining({ method: "POST" }));
+    expect(save).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("You can still save the audio with the skill.");
+    await nameAndCreate();
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ audio: "data:audio/webm;base64,Y2xpcA==", transcript: "" }));
+  });
 
   it("opened from Dax: Only is chosen with Dax, the task names the skill, and the save sends bots [dax]", async () => {
     await toReview(seedFrom({ type: "showSkillRecorder", via: "entry", forBotId: "dax", task: "File receipts" }));
@@ -241,4 +260,50 @@ describe("H105 the review step says 'You have no bots yet' only once the roster 
     await toReview({ ...seedFrom(headerEntry), bots: [], hydrated: true });
     expect(text()).toContain(NONE);
   });
+});
+
+it("R2 review keeps a draft until discarded", async () => {
+  try {
+    await toReview(seedFrom(headerEntry));
+    const stop = window.muragebox!.skillRecorder!.stop;
+    expect(stop).toHaveBeenLastCalledWith("review");
+    const discard = [...document.querySelectorAll("button")].find(b => b.textContent?.includes("Discard recording"));
+    await act(async () => { discard!.click(); });
+    expect(stop).toHaveBeenLastCalledWith();
+    expect(text()).toContain("Start recording");
+  } finally { vi.unstubAllGlobals(); Reflect.deleteProperty(HTMLMediaElement.prototype, "play"); }
+});
+
+it("Start recording describes where microphone audio goes before capture", async () => {
+  mount(h(Harness, { seed: seedFrom(headerEntry) }));
+  await ready();
+  const start = [...document.querySelectorAll("button")].find(b => b.textContent?.includes("Start recording"));
+  const notice = document.getElementById(start?.getAttribute("aria-describedby") ?? "");
+  expect(notice?.textContent).toContain("microphone audio is sent to your transcription service");
+  expect(permissions).not.toHaveBeenCalled();
+});
+
+it("a denied microphone offers Settings and a deliberate retry after release", async () => {
+  workingCapture();
+  try {
+    const settings = vi.fn(async () => {});
+    Object.assign(window.muragebox!, { permOpenSettings: settings });
+    const stop = vi.fn();
+    displayMedia.mockResolvedValueOnce({ getVideoTracks: () => [{}], getTracks: () => [{ stop }] });
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(new DOMException("Denied", "NotAllowedError"));
+    mount(h(Harness, { seed: seedFrom(cardStart) }));
+    await ready();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Microphone");
+    const button = (label: string) => [...document.querySelectorAll("button")].find(b => b.textContent === label)!;
+    await act(async () => button("Open System Settings").click());
+    expect(settings).toHaveBeenCalledWith("mic");
+    expect(pickerCalls()).toBe(0);
+    await act(async () => button("Try again").click());
+    expect(pickerCalls()).toBe(1);
+    expect(text()).toContain("Stop and review");
+  } finally {
+    vi.unstubAllGlobals();
+    Reflect.deleteProperty(HTMLMediaElement.prototype, "play");
+  }
 });

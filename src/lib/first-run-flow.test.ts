@@ -16,11 +16,10 @@ import {
   notesResult,
   parseLines,
   pickRisk,
-  researchResult,
   workingLines,
   type FirstRunCrewReading,
 } from "./first-run-flow";
-import { FIRST_RUN_JOB_SHAPES, type FirstRunJobWorld } from "./first-run-jobs";
+import { FIRST_RUN_JOB_SHAPES, firstRunJobWorld, type FirstRunJobWorld } from "./first-run-jobs";
 import { SETUP_JOB_APPS } from "../../shared/setup";
 
 /**
@@ -318,7 +317,7 @@ describe("the day and the brief result", () => {
   it("ends every result with the way back to the Chief", () => {
     expect(dayResult(FIRST_RUN_JOB_SHAPES.day, items, READY).again).toBe("Take something else off my plate");
     expect(notesResult(items).again).toBe("Take something else off my plate");
-    expect(researchResult(READY).again).toBe("Take something else off my plate");
+    expect(FIRST_RUN_COPY.flow["do-it"].again).toBe("Take something else off my plate");
   });
 });
 
@@ -462,17 +461,11 @@ describe("the notes result", () => {
 });
 
 describe("the research result", () => {
-  it("says what wrote it when it was the engine on this computer", () => {
-    expect(researchResult(machine()).onLocal)
-      .toBe("Running on the local model. Flux Router would put a bigger one on this, and it reads faster.");
-  });
-
-  it("says nothing extra once the key is in", () => {
-    expect(researchResult(READY).onLocal).toBeNull();
-  });
-
-  it("never claims a local model on a machine that has none", () => {
-    expect(researchResult(machine({ nothingToThinkWith: true })).onLocal).toBeNull();
+  it.each([machine(), READY, machine({ nothingToThinkWith: true })])("passes no location into research on %j", world => {
+    const view = { ...world, connectedJobApps: world.connected, agents: [{ id: "pi" }], chiefInstanceId: "pi" };
+    const confirmed = { ...view, chiefLocalModel: { place: "here", model: "small" } };
+    expect(firstRunJobWorld(view, "anonymous")).toEqual(world);
+    expect(firstRunJobWorld(confirmed, "anonymous")).toEqual(world);
   });
 });
 
@@ -591,7 +584,7 @@ describe("the assembled result sentences obey the house rules too", () => {
     notes.header, notes.provenance, notes.eyebrow, notes.caveat,
     notesResult([]).empty ?? "",
     ...notes.steps.map((step) => step.tag),
-    researchResult(machine()).onLocal ?? "",
+    FIRST_RUN_COPY.flow["do-it"].again,
     business.header, business.lead, business.botsEyebrow,
     business.reviewEyebrow ?? "", business.reviewLine ?? "",
     business.offer?.label ?? "", business.offer?.why ?? "", business.offer?.taken ?? "",
@@ -674,7 +667,7 @@ describe("the flow copy stays where the flow can find it", () => {
       // `lost` is the third of the same kind: a screen the builders could
       // not assemble, said out loud rather than drawn as a blank.
       "again", "business", "connect", "day", "failure", "input", "lost",
-      "morning", "noJob", "notes", "research", "waiting", "working",
+      "morning", "noJob", "notes", "waiting", "working",
     ]);
   });
 });

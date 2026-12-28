@@ -2,8 +2,8 @@ import { expect, it } from 'vitest';
 import { BACKUP_WAIT_SENTENCES, backupWaitSentence } from '../../shared/backup-capture-failure.mjs';
 import en from '../locales/en.json';
 import { schedulePhase, scheduleNeedsReview } from './backup-schedule-ui';
-it('T-copy: all seven waiting sentences match the catalogue and copy gate', () => {
-  expect(Object.keys(BACKUP_WAIT_SENTENCES)).toHaveLength(7);
+it('T-copy: all eight waiting sentences match the catalogue and copy gate', () => {
+  expect(Object.keys(BACKUP_WAIT_SENTENCES)).toHaveLength(8);
   for (const [key, text] of Object.entries(BACKUP_WAIT_SENTENCES)) {
     expect(en[`backup.waiting.${key}` as keyof typeof en]).toBe(text);
     expect(text).not.toMatch(/—|\bsafe\b|\bfree\b/i);

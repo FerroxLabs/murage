@@ -32,3 +32,10 @@ export function makePrivateTestSubdirectory(directory: string): void {
   if (process.platform === "win32") createPrivateWindowsDirectory(directory);
   else fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
 }
+
+export function seedBrowserApprovals(dataDir: string): void {
+  const folder = path.join(dataDir, "browser-extension");
+  if (!fs.existsSync(folder)) makePrivateTestSubdirectory(folder);
+  const approvals = path.join(folder, "approvals.json");
+  if (!fs.existsSync(approvals)) writePrivateTestFile(approvals, "{}");
+}

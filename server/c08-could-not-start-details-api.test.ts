@@ -205,3 +205,24 @@ posixOnly("C08 a bot that could not start: the reason is in the asking chat and 
     expect(stored.kept, "the refusal's own words are still stored with their Diagnostic ID").toBeGreaterThan(0);
   }, 90_000);
 });
+
+it.each(["delegate", "ask"])("HANDOVERFOLDERGONE %s names the teammate and how to choose the missing folder", async path => {
+  await boot(false);
+  const target = await bot("Fixture Fuigo bot", "plain");
+  const source = await bot("Fixture asking bot", path === "delegate" ? "lead" : "asker");
+  const folder = join(home!, "chosen-work");
+  mkdirSync(folder);
+  expect((await request("PATCH", `/api/bots/${target.id}`, { cwd: folder })).status).toBe(200);
+  rmSync(folder, { recursive: true });
+  const text = path === "ask" ? "Ask Fixture Fuigo bot to reply." : "please hand this to @Fixture Fuigo bot";
+  expect((await request("POST", `/api/bots/${source.id}/messages`, { threadId: source.threadId, text })).status).toBe(202);
+  const result = async () => (await messages(source.threadId)).find(m => path === "ask"
+    ? m.text?.includes("peer says:") : m.tool?.name?.includes("could not start"));
+  await expect.poll(result, { timeout: 45_000, interval: 250 }).toBeTruthy();
+  const answer = await result();
+  const owner = (await messages(source.threadId)).find(m => m.tool?.name?.includes("could not start"));
+  expect(owner?.tool?.name).toMatch(/Fixture Fuigo bot.*working folder.*missing.*choose/i);
+  if (path === "ask") expect(answer.text).toMatch(/Fixture Fuigo bot.*working folder.*missing.*choose/i);
+  expect(JSON.stringify([owner, answer])).not.toContain(folder);
+  expect(existsSync(folder)).toBe(false);
+});

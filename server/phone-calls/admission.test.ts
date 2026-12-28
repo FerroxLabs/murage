@@ -26,6 +26,7 @@ async function api(method: string, path: string, body?: unknown, headers = deskt
 
 beforeAll(async () => {
   vendor = await startFakeVapi();
+  vendor.assistants.set("assistant-1", { model: { model: "gpt-4o" }, artifactPlan: { recordingEnabled: false } });
   app = await launchVerificationServer(process.env, undefined, { dumpLog: true, instrumentationSource: `
     await import(${JSON.stringify(new URL("../testing/idle-load-preload.mjs", import.meta.url).href)});
     process.env.MURAGE_PHONE_CALL_SECRETS = JSON.stringify({ key: "fixture", origin: "https://api.vapi.ai" });
@@ -192,6 +193,14 @@ it("P8e keeps turns closed during startup and opens history once after listen", 
   expect(readFileSync(join(app.info.dataDir, "phone-store-open"), "utf8").trim()).toBe("open");
   expect(readFileSync(join(app.info.dataDir, "phone-revisions-loaded"), "utf8").trim()).toBe("load");
 }, 75_000);
+
+it("a caller saved by an earlier Murage moves to the new model at the real start, with nobody opening Settings", async () => {
+  await expect.poll(() => (vendor.assistants.get("assistant-1")?.model as { model?: string }).model, { timeout: 15_000 }).toBe("gpt-6-luna");
+  // One assistant, changed in place: nothing but its model was sent, no new revision was saved, and the recording choice is the owner's.
+  expect(vendor.requests.filter(request => request.path.startsWith("/assistant")).map(({ method, path, body }) => [method, path, Object.keys(body ?? {})])).toEqual([["PATCH", "/assistant/assistant-1", ["model"]]]);
+  expect(vendor.assistants.get("assistant-1")!.artifactPlan).toEqual({ recordingEnabled: false });
+  expect((await api("GET", "/api/phone-calls/status")).body.active).toMatchObject({ revision: 10000, settings: defaultSettings("number-1", "Fixture") });
+}, 30_000);
 
 it("P1 No limits automation cannot place a call", async () => {
   await permission(true);

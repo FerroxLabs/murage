@@ -35,7 +35,7 @@ import { providerCloseDeadlineMs } from "./drivers/child-teardown.ts";
 import { ProjectFolderLeaseError, type ProjectFolderLeases } from "./project-folder-leases.ts";
 import { describeThrow, type ProjectTurnLeases } from "./project-turn-leases.ts";
 import type { Store } from "./store.ts";
-import { selectFileWorkspace } from "./workspace.ts";
+import { ensureTaskWorkspace, selectFileWorkspace } from "./workspace.ts";
 import { SURFACE_QUERY } from "./sse-visibility.ts";
 import {
   WORKSPACE_CURSOR_MAX_LENGTH, WORKSPACE_FILE_ERROR_STATUS, WORKSPACE_FILES_ROUTE_PREFIX, WORKSPACE_FILES_ROUTES, WORKSPACE_LIST_PAGE_SIZE,
@@ -49,6 +49,8 @@ import {
 import { hiddenRoute, type DelegatedRequest, type DelegatedResult } from "./route-delegation.ts";
 import { sha256Hex, workspaceRevisionOf } from "./workspace-revision.ts";
 import { readRoutineRuns } from "./routine-runs-journal.ts";
+import { addWorkspaceFile, requireUploadDrive, uploadReceipt, verifiedUploads } from "./workspace-files-add.ts";
+import { downloadWorkspaceFile } from "./workspace-files-download.ts";
 
 const warn = (message: string) => console.warn(`[workspace-files] ${message}`);
 
@@ -200,7 +202,7 @@ export function resolveWorkspaceRoot(deps: WorkspaceFilesDeps, scope: WorkspaceS
   return { info: { scope, state: "ready", label, displayPath: root, managed }, root, rootStat, pending: false };
 }
 
-function requireReady(resolved: ResolvedWorkspace): void {
+export function requireReady(resolved: ResolvedWorkspace): void {
   const state = resolved.info.state;
   if (state === "no-dedicated-workspace") fail("no-dedicated-workspace", "This older conversation has no dedicated workspace. Its home folder is not listed.");
   if (state === "remote") fail("remote-workspace", "These files are stored on a remote computer and are not available locally.");
@@ -267,7 +269,7 @@ function directoryParts(directory: string): string[] {
 }
 
 /** lstat every segment from the root; no link is followed. */
-function observeDirectoryPath(root: string, rootStat: Stats, parts: string[]): Array<{ path: string; stat: Stats }> {
+export function observeDirectoryPath(root: string, rootStat: Stats, parts: string[]): Array<{ path: string; stat: Stats }> {
   const observed: Array<{ path: string; stat: Stats }> = [];
   let path = root;
   try {
@@ -284,7 +286,7 @@ function observeDirectoryPath(root: string, rootStat: Stats, parts: string[]): A
   } catch (error) {
     if (error instanceof WorkspaceFileError) throw error;
     if (errno(error) === "ENOENT" || errno(error) === "ENOTDIR") fail(observed.length ? "not-found" : "root-changed", observed.length ? "That folder was not found in this workspace." : ROOT_CHANGED);
-    if (errno(error) === "EACCES" || errno(error) === "EPERM") fail("not-found", "That folder could not be read.");
+    if (errno(error) === "EACCES" || errno(error) === "EPERM") fail("folder-unreadable", "That folder could not be read.");
     fail("root-changed", ROOT_CHANGED);
   }
   return observed;
@@ -295,6 +297,19 @@ function assertUnchanged(observed: Array<{ path: string; stat: Stats }>): void {
     try { now = lstatSync(path); } catch { fail("root-changed", ROOT_CHANGED); }
     if (now.isSymbolicLink() || !now.isDirectory() || !sameNode(now, stat)) fail("root-changed", ROOT_CHANGED);
   }
+}
+
+/** Unlike a page revision, these identities survive files being added to the folder. */
+export function folderIds(scope: WorkspaceScopeRef, root: string, stats: Stats[], parts: string[]): string[] {
+  let id = digest(JSON.stringify([scope.botId, scope.threadId, root]));
+  return stats.map((stat, i) => id = digest(JSON.stringify([id, parts[i - 1], stat.dev, stat.ino, stat.birthtimeMs])));
+}
+
+function currentFolderId(scope: WorkspaceScopeRef, resolved: ResolvedWorkspace, directory = "") {
+  const parts = directoryParts(directory);
+  if (!resolved.root || !resolved.rootStat) return resolved.pending && !parts.length ? "pending" : undefined;
+  const stats = observeDirectoryPath(resolved.root, resolved.rootStat, parts).map(item => item.stat);
+  return folderIds(scope, resolved.root, stats, parts).at(-1);
 }
 
 /** One directory at a time, 200 entries per page, directories first, then
@@ -327,7 +342,7 @@ export function listWorkspaceDirectoryAt(root: string, rootStat: Stats, director
   let read: ReturnType<typeof readChildren>;
   try { read = readChildren(target.path); }
   catch (error) {
-    if (errno(error) === "EACCES" || errno(error) === "EPERM") fail("not-found", "That folder could not be read.");
+    if (errno(error) === "EACCES" || errno(error) === "EPERM") fail("folder-unreadable", "That folder could not be read.");
     fail("root-changed", ROOT_CHANGED);
   }
   assertUnchanged(observed);
@@ -432,7 +447,7 @@ export function searchWorkspace(deps: WorkspaceFilesDeps, request: WorkspaceSear
     scanned++;
     last = { path: stack.map(item => item.index - 1), relative };
     if (fold(child.name).includes(needle)) {
-      const entry = describeEntry(root, relative, child);
+      const entry = describeEntry(root, relative, child, request.revisions !== false);
       // The folder was link-free when it was read; a match is reported only
       // if it still is, so a swap cannot report metadata from outside.
       const parent = frame.relative ? join(root, ...frame.relative.split("/")) : root;
@@ -503,7 +518,7 @@ function conflict(current: FileRevision | undefined, message = CHANGED): never {
 }
 const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
-function fileParts(relativePath: unknown): string[] {
+export function workspaceFileParts(relativePath: unknown): string[] {
   if (!isWorkspaceRelativePath(relativePath)) fail("invalid-path", "Use a file path inside this workspace.");
   try { return artifactRelativePathParts(relativePath); }
   catch (error) {
@@ -523,7 +538,7 @@ function readyRoot(deps: WorkspaceFilesDeps, scope: WorkspaceScopeRef): { root: 
 
 /** Changes need the root to be one Files already authorizes for this exact
  * conversation, not only the root dispatch is predicted to create. */
-function requireAuthorizedRoot(deps: WorkspaceFilesDeps, scope: WorkspaceScopeRef, root: string): void {
+export function requireAuthorizedRoot(deps: WorkspaceFilesDeps, scope: WorkspaceScopeRef, root: string): void {
   const identity = identityOf(root);
   const authorized = identity !== undefined && deps.artifactScopes().some(item => item.botId === scope.botId && item.threadId === scope.threadId
     && item.threadAvailable !== false && identityOf(item.workspaceRoot) === identity);
@@ -631,7 +646,7 @@ export function workspaceNewlineStyle(text: string): WorkspaceNewline {
 export function readWorkspaceFile(deps: WorkspaceFilesDeps, request: WorkspaceReadRequest): WorkspaceReadResult {
   const { scope, relativePath } = request;
   if (!isWorkspaceScopeRef(scope)) fail("invalid-request", "Choose a bot and conversation.");
-  fileParts(relativePath);
+  workspaceFileParts(relativePath);
   const { root, rootStat } = readyRoot(deps, scope);
   const { stat, bytes, bom, content } = readWorkspaceTextAt(root, rootStat, relativePath);
   return {
@@ -642,7 +657,7 @@ export function readWorkspaceFile(deps: WorkspaceFilesDeps, request: WorkspaceRe
 
 /** Callers must resolve and authorize the root identity before previewing. */
 export function readWorkspaceTextAt(root: string, rootStat: Stats, relativePath: string) {
-  const observed = observeFile(root, rootStat, fileParts(relativePath));
+  const observed = observeFile(root, rootStat, workspaceFileParts(relativePath));
   if (!observed.stat) fail("not-found", NOT_FOUND);
   requireRegularFile(observed.stat);
   const bytes = readStable(observed.path, observed.stat);
@@ -664,7 +679,7 @@ export function readWorkspaceTextAt(root: string, rootStat: Stats, relativePath:
 export function nativeWorkspaceFile(deps: WorkspaceFilesDeps, request: WorkspaceReadRequest): WorkspaceNativeFile {
   const { scope, relativePath } = request;
   if (!isWorkspaceScopeRef(scope)) fail("invalid-request", "Choose a bot and conversation.");
-  fileParts(relativePath);
+  workspaceFileParts(relativePath);
   const { root, rootStat } = readyRoot(deps, scope);
   requireAuthorizedRoot(deps, scope, root);
   return { scope, ...nativeWorkspaceFileAt(root, rootStat, relativePath) };
@@ -672,7 +687,7 @@ export function nativeWorkspaceFile(deps: WorkspaceFilesDeps, request: Workspace
 
 /** Callers must resolve and authorize the root identity before native open. */
 export function nativeWorkspaceFileAt(root: string, rootStat: Stats, relativePath: string): Omit<WorkspaceNativeFile, "scope"> {
-  const observed = observeFile(root, rootStat, fileParts(relativePath));
+  const observed = observeFile(root, rootStat, workspaceFileParts(relativePath));
   if (!observed.stat) fail("not-found", NOT_FOUND);
   requireRegularFile(observed.stat);
   assertUnchanged(observed.directories);
@@ -801,6 +816,12 @@ async function holdWorkspace(deps: WorkspaceFilesDeps, leaseOwner: string, root:
   }
 }
 
+export function requireWritableWorkspace(deps: WorkspaceFilesDeps, scope: WorkspaceScopeRef): void {
+  if (deps.store.bots.find(bot => bot.id === scope.botId)?.tasks?.some(task => task.threadId === scope.threadId && task.channelProjectDesk)) {
+    fail("workspace-read-only", "Continue in a new thread");
+  }
+}
+
 /** Revision-conditioned atomic Markdown write. Never silent: a changed,
  * moved, replaced or bot-busy file is refused and left exactly as it is.
  * Asynchronous only for the bot-active hold (`holdWorkspace`); from the hold
@@ -808,10 +829,8 @@ async function holdWorkspace(deps: WorkspaceFilesDeps, leaseOwner: string, root:
 export async function writeWorkspaceMarkdown(deps: WorkspaceFilesDeps, body: WorkspaceWriteRequest | unknown, hooks: WorkspaceWriteHooks = {}): Promise<SaveReceipt> {
   const request = parseWorkspaceWriteRequest(body);
   const { scope, relativePath } = request;
-  if (deps.store.bots.find(bot => bot.id === scope.botId)?.tasks?.some(task => task.threadId === scope.threadId && task.channelProjectDesk)) {
-    fail("workspace-read-only", "Continue in a new thread");
-  }
-  const parts = fileParts(relativePath);
+  requireWritableWorkspace(deps, scope);
+  const parts = workspaceFileParts(relativePath);
   if (!WORKSPACE_EDITABLE_EXTENSIONS.includes(extname(parts.at(-1)!).toLowerCase())) fail("invalid-request", "Only Markdown files can be edited here.");
   const content = Buffer.from(request.content, "utf8");
   const bytes = request.bom ? Buffer.concat([UTF8_BOM, content]) : content;
@@ -930,7 +949,7 @@ export function parseWorkspaceSaveVersionRequest(body: unknown): WorkspaceSaveVe
 export function saveWorkspaceVersion(deps: WorkspaceFilesDeps, body: WorkspaceSaveVersionRequest | unknown, hooks: WorkspaceSaveVersionHooks = {}): WorkspaceSaveVersionResponse {
   const request = parseWorkspaceSaveVersionRequest(body);
   const { scope, relativePath } = request;
-  const parts = fileParts(relativePath);
+  const parts = workspaceFileParts(relativePath);
   const { root, rootStat } = readyRoot(deps, scope);
   requireAuthorizedRoot(deps, scope, root);
   const observed = observeFile(root, rootStat, parts);
@@ -981,24 +1000,39 @@ function errorResult(code: WorkspaceFileErrorCode, error: string, currentRevisio
   return { status: WORKSPACE_FILE_ERROR_STATUS[code], headers: NO_STORE, body };
 }
 
+const batches = new Map<string, { directory: string; folders: Map<string, string> }>();
+
 export async function workspaceFilesRoute(request: DelegatedRequest, deps: WorkspaceFilesDeps): Promise<DelegatedResult> {
   // U-04: desktop-only in 0.1.52. A remote or unproven caller learns nothing.
   if (!request.desktop) return hiddenRoute();
   if (request.path !== WORKSPACE_FILES_ROUTE_PREFIX && !request.path.startsWith(`${WORKSPACE_FILES_ROUTE_PREFIX}/`)) return hiddenRoute();
   try {
     const { path, url } = request;
+    const expected = request.headers["x-murage-folder"];
+    if (expected !== undefined && typeof expected !== "string") fail("invalid-request", "Invalid workspace request.");
     if (path === WORKSPACE_FILES_ROUTES.root || path === WORKSPACE_FILES_ROUTES.list || path === WORKSPACE_FILES_ROUTES.search) {
       if (request.method !== "GET") fail("invalid-request", "Workspace discovery uses GET.");
       if (path === WORKSPACE_FILES_ROUTES.root) {
         const { scope } = queryParams(url, []);
-        return { status: 200, headers: NO_STORE, body: resolveWorkspaceRoot(deps, scope).info };
+        const resolved = resolveWorkspaceRoot(deps, scope);
+        return { status: 200, headers: NO_STORE, body: { ...resolved.info, folderId: currentFolderId(scope, resolved) } };
       }
-      if (path === WORKSPACE_FILES_ROUTES.list) {
-        const { scope, values } = queryParams(url, ["directory", "cursor"]);
-        return { status: 200, headers: NO_STORE, body: listWorkspaceDirectory(deps, { scope, directory: values.directory ?? "", ...(values.cursor !== undefined ? { cursor: values.cursor } : {}) }) };
+      const listing = path === WORKSPACE_FILES_ROUTES.list;
+      const { scope, values } = queryParams(url, listing ? ["directory", "cursor"] : ["query", "cursor", "revisions", "directory"]);
+      if ((!listing && values.directory !== undefined && !expected) || (values.revisions !== undefined && values.revisions !== "0")) fail("invalid-request", "Invalid workspace request.");
+      const directory = values.directory ?? "";
+      const resolved = resolveWorkspaceRoot(deps, scope);
+      requireReady(resolved);
+      const folderId = currentFolderId(scope, resolved, directory);
+      if (expected !== undefined && expected !== folderId) fail("root-changed", ROOT_CHANGED);
+      const body = listing
+        ? listWorkspaceDirectory(deps, { scope, directory, cursor: values.cursor })
+        : searchWorkspace(deps, { scope, query: values.query ?? "", revisions: values.revisions !== "0", cursor: values.cursor });
+      for (const entry of body.entries) {
+        if (entry.kind === "directory" && entry.state === "local") entry.folderId = currentFolderId(scope, resolved, entry.relativePath);
       }
-      const { scope, values } = queryParams(url, ["query", "cursor"]);
-      return { status: 200, headers: NO_STORE, body: searchWorkspace(deps, { scope, query: values.query ?? "", ...(values.cursor !== undefined ? { cursor: values.cursor } : {}) }) };
+      if (folderId !== currentFolderId(scope, resolveWorkspaceRoot(deps, scope), directory)) fail("root-changed", ROOT_CHANGED);
+      return { status: 200, headers: NO_STORE, body: { ...body, folderId } };
     }
     if (path === WORKSPACE_FILES_ROUTES.read || path === WORKSPACE_FILES_ROUTES.native) {
       const native = path === WORKSPACE_FILES_ROUTES.native;
@@ -1019,8 +1053,61 @@ export async function workspaceFilesRoute(request: DelegatedRequest, deps: Works
       if (write) return { status: 200, headers: NO_STORE, body: await writeWorkspaceMarkdown(deps, body) };
       return { status: 201, headers: NO_STORE, body: saveWorkspaceVersion(deps, body) };
     }
+    if (path === WORKSPACE_FILES_ROUTES.add) {
+      const { scope, values } = queryParams(url, ["path", "uploadId", "directory"]);
+      const { uploadId, directory = "" } = values, relativePath = values.path ?? "";
+      const batchId = request.headers["x-murage-batch"];
+      if (batchId !== undefined && typeof batchId !== "string") fail("invalid-request", "Invalid workspace request.");
+      if (request.method === "POST") {
+        requireWritableWorkspace(deps, scope);
+        let resolved = resolveWorkspaceRoot(deps, scope);
+        requireReady(resolved);
+        let folderId = currentFolderId(scope, resolved, directory);
+        if (!expected || batchId !== undefined || folderId !== expected) fail("root-changed", ROOT_CHANGED);
+        if (resolved.pending) {
+          ensureTaskWorkspace(scope.botId, scope.threadId);
+          resolved = resolveWorkspaceRoot(deps, scope);
+          folderId = currentFolderId(scope, resolved, directory);
+        }
+        const id = randomUUID();
+        if (!folderId || !resolved.root) fail("root-changed", ROOT_CHANGED);
+        requireAuthorizedRoot(deps, scope, resolved.root);
+        requireUploadDrive(deps.dataDir, lstatSync(join(resolved.root, directory)).dev);
+        batches.set(id, { directory, folders: new Map([[directory, folderId]]) });
+        if (batches.size > 512) batches.delete(batches.keys().next().value!);
+        return { status: 201, headers: NO_STORE, body: { batchId: id, folderId } };
+      }
+      const batch = batchId === undefined ? undefined : batches.get(batchId);
+      if (batchId !== undefined) {
+        if (!batch || batch.directory !== directory) fail("root-changed", ROOT_CHANGED);
+        const resolved = resolveWorkspaceRoot(deps, scope);
+        try {
+          for (const [path, id] of batch.folders) if (currentFolderId(scope, resolved, path) !== id) fail("root-changed", ROOT_CHANGED);
+        } catch { batches.delete(batchId); fail("root-changed", ROOT_CHANGED); }
+        if (request.method === "GET" && !uploadId) return { status: 200, headers: NO_STORE, body: { batchId, folderId: batch.folders.get(directory), uploads: verifiedUploads(batchId, resolved.root) } };
+      }
+      if (uploadId !== undefined && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(uploadId)) fail("invalid-request", "Invalid workspace request.");
+      if (request.method === "GET" && uploadId) {
+        const resolved = resolveWorkspaceRoot(deps, scope);
+        requireReady(resolved);
+        const receipt = uploadReceipt(scope, relativePath, uploadId, resolved.root, batchId);
+        return receipt ? { status: 200, headers: NO_STORE, body: receipt } : hiddenRoute();
+      }
+      if (request.method !== "PUT" || !request.body) fail("invalid-request", "Adding a file uses PUT.");
+      const folderId = batch ? batch.folders.get(directory) : expected;
+      if (request.headers["x-murage-manifest"] !== undefined) fail("invalid-request", "Send one file at a time.");
+      const body = await addWorkspaceFile(deps, { scope, relativePath, directory, folderId, uploadId, batchId, folders: batch?.folders }, request.body);
+      return { status: 201, headers: NO_STORE, body };
+    }
+    if (path === WORKSPACE_FILES_ROUTES.download) {
+      if (request.method !== "GET") fail("invalid-request", "Downloading a file uses GET.");
+      const { scope, values } = queryParams(url, ["path"]);
+      return downloadWorkspaceFile(deps, { scope, relativePath: values.path ?? "" });
+    }
     return errorResult("not-found", "no such route");
   } catch (error) {
+    // A refused upload is read to its end, so the browser gets the answer instead of a broken connection.
+    if (request.path === WORKSPACE_FILES_ROUTES.add) request.body?.resume();
     if (error instanceof WorkspaceFileError) return errorResult(error.code, error.message, error.currentRevision);
     throw error;
   }

@@ -3,6 +3,7 @@
 // was briefly unreachable. One app's authorization failure now marks that app
 // only, shows in the inventory, tells the bot plainly, and clears when a call
 // to that app succeeds.
+import { useLegacyConnectorProbes } from "./testing/connector-probes.ts";
 import { createServer, type Server } from "node:http";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -425,6 +426,7 @@ it("P2-5 one inventory check writes once at 10 and 1000 connectors; unchanged wr
 });
 
 it("P1-1 idle Buffer probe detects an ACTIVE revoked grant without an expiry field", async () => {
+  useLegacyConnectorProbes();
   accounts.buffer = [{ id: "buffer-a", alias: "work", status: "ACTIVE" }];
   await connectedServices(cfg(), { fresh: true });
   rows = [{ tool_slug: "BUFFER_GET_ACCOUNT_CONTEXT", ok: false, status: 401, error: "HTTP 401 invalid_grant" }];

@@ -150,7 +150,8 @@ inline napi_value Install(napi_env env, napi_value exports, napi_property_descri
   auto* state = new (std::nothrow) State();
   if (!state) return nullptr;
   if (napi_add_env_cleanup_hook(env, Cleanup, state) != napi_ok) { delete state; return nullptr; }
-  properties[1].data = state;
+  // Every export gets the state, so the order of the list cannot matter.
+  for (auto& property : properties) property.data = state;
   if (napi_define_properties(env, exports, Count, properties) != napi_ok) {
     napi_remove_env_cleanup_hook(env, Cleanup, state);
     delete state;

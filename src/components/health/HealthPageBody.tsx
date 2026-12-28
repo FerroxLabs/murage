@@ -6,7 +6,7 @@
 // One look (1.0.27): the page opens with the answer and one button. What else is to fix and what was checked follow, and
 // the page arranges itself by what there is to say and by the room it has.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ArrowRight, CalendarX, Check, CircleHelp, Clock, LogIn, RefreshCw, WifiOff } from "lucide-react";
+import { ArrowRight, CalendarX, Check, CircleHelp, Clock, Loader2, LogIn, RefreshCw, WifiOff } from "lucide-react";
 import { api, useStore } from "@/state/store";
 import { answerDefaultId, currentEngineHealthAnswer, refreshEngineHealthAnswer, useEngineHealthAnswer, useEngineReading } from "@/components/today/use-engine-health";
 import { healthEngine } from "@/lib/today-model";
@@ -196,7 +196,7 @@ export function HealthPageBody({ onLeave }: HealthPageProps) {
   const status = healthWithRoutines(healthWithChecks(healthFromEngines(reading.health, reading.flux, reading.fromServer || state.instances.length > 0), strongestHealthLevel(folds)), state.routineRuns);
   const checks = summary ? healthStateLine(summary.status, summary.view?.summary ?? null, now) : null;
   const checksOff = summary?.backgroundChecksRetired === true;
-  const checksLine = checksOff && summary?.status !== "unavailable" && !summary?.view?.summary.openCount ? t("ux.l2b.health.backgroundChecksRetired") : checks?.sentence ?? null;
+  const checksLine = checksOff ? null : checks?.sentence ?? null;
   const time = checksOff ? null : checks?.time ?? null;
   // The engine actually chosen as the default; an older server only sends the fallback it names on Today.
   const defaultId = server ? answerDefaultId(server) : null;
@@ -211,7 +211,7 @@ export function HealthPageBody({ onLeave }: HealthPageProps) {
   // the live engines are still those it read. Only then is anything on this page known, and only then does it get a tick.
   const settled = idle && !unread && shown.lastExit === "SETTLED" && shown.accepted?.epoch === ledger.epoch && server !== null && liveKey === shown.accepted.engineKey;
   const covered = settled && summary !== null && coverageOk(summary, now);
-  const backupKnown = !backup.waiting && !["checking", "failed", "paused", "off"].includes(backup.reading?.state ?? "");
+  const backupKnown = !backup.waiting && (!backup.reading || backup.reading.state === "onTime" || backup.reading.state === "look");
   const keyWorks = server?.flux === "ok" && !!server.fluxInfo;
   const keyKnown = keyWorks || server?.flux === "none";
   const affirmative = covered && backupKnown && keyKnown && status.level === "ok" && lead === null;
@@ -247,10 +247,18 @@ export function HealthPageBody({ onLeave }: HealthPageProps) {
       return { level: status.level, block: <Answer tone={status.level === "act" ? "bad" : "warn"} icon={routineProblems > 0 && status.level === "watch" ? CalendarX : status.level === "act" ? LogIn : Clock} title={status.line} actions={open} /> };
     }
     if (unread) return { level: "unread", block: <Answer icon={WifiOff} title={HEALTH_COPY.unavailableTitle} text={HEALTH_COPY.unavailableMore} actions={tryAgain(true)}>{line}</Answer> };
-    const paused = backup.reading?.say;
+    const checking = shown.lastExit === null || backup.waiting || backup.reading?.state === "checking" || used.some(row => row.state === "checking");
+    if (checking) return { level: settled && enginesWork ? "partial" : "unknown", block: <div className="[&_.lk-ico]:motion-safe:animate-spin"><Answer icon={Loader2} title={t("ux.face-g6c.health.checking")} text={t("ux.face-g6c.health.wait")} /></div> };
+    const paused = backup.reading?.state === "off" ? t("ux.face-g6c.health.backupsOff") : backup.reading?.say;
     if (notes.length > 0 && settled) return { level: affirmative ? "ok" : "unknown", timed: true, block: <Answer tone={affirmative ? "ok" : undefined} icon={affirmative ? Check : Clock} title={t("ux.l2b.health.lineNote")} text={words(paused, time && `${time}.`)} actions={again}>{line}</Answer> };
     if (affirmative) return { level: "ok", timed: true, block: <Answer tone="ok" icon={Check} title={t("ux.l2a.health.ok")} text={words(time && `${time}.`)} actions={again}>{line}</Answer> };
-    const missing = checksOff ? t("ux.l2a.health.notChecked") : checksLine === HEALTH_COPY.noIssues ? null : checksLine;
+    if (checksOff && settled && !summary?.view?.summary.openCount) {
+      const known = enginesWork && backup.reading?.state !== "failed";
+      return { level: known ? "partial" : "unknown", timed: true, block: <Answer icon={known ? Check : CircleHelp}
+        title={t(known ? "ux.face-g6c.health.clear" : "ux.face-g6c.health.incomplete")}
+        text={words(known && t("ux.face-g6c.health.checkedNow"), paused)} actions={again}>{line}</Answer> };
+    }
+    const missing = checksLine === HEALTH_COPY.noIssues ? null : checksLine;
     if (enginesWork) return { level: "partial", timed: true, block: <Answer tone="ok" icon={Check} title={t(keyWorks ? "ux.l2a.health.partial" : "ux.l2a.health.partialEngines")} text={words(paused, missing, time && `${time}.`)} actions={again}>{line}</Answer> };
     const said = settled && checksLine && checksLine !== HEALTH_COPY.noIssues ? checksLine : t("ux.l2a.health.unknown");
     return { level: "unknown", timed: true, block: <Answer icon={settled ? CircleHelp : Clock} title={said} text={words(paused, time && `${time}.`)} actions={again}>{line}</Answer> };
@@ -267,14 +275,15 @@ export function HealthPageBody({ onLeave }: HealthPageProps) {
         {/* The way out (Sean 11-02): the same header as while loading (HealthExit.tsx), Back and close on every screen. */}
         <HealthHeadTop onLeave={onLeave} menu={<OpenBotListButton className={HEALTH_MENU} />} />
       </BoxHead>
-      <BoxBody className={`${HEALTH_BODY} [&>.lk-page>.lk-wrap]:pt-1`}>
+      <BoxBody className={HEALTH_BODY}>
         <PageArea narrow>
-          {loading ? <><Skeleton shape="answer" label={t("ux.l2a.health.loading")} /><Skeleton shape="tiles" label={t("ux.l2a.health.loading")} count={6} /></> : <>
-            <div data-health-level={level}>{block}</div>
+          <div data-health-level={level}>{block}</div>
+          {loading ? <Skeleton shape="tiles" label={t("ux.l2a.health.loading")} count={6} /> : <>
             {unread && level !== "unread" && <div data-health-unread><Notice tone="warn" icon={WifiOff} title={HEALTH_COPY.unavailableTitle} text={HEALTH_COPY.unavailableMore} action={tryAgain(false)}>{line}</Notice></div>}
             {strays.map(([key, entry]) => <Notice key={key} title={entry.line} />)}
             <Columns first={first} second={<HealthPanel answer={engines} folds={folds} backup={backup.reading} fresh={settled} covered={covered} checksOff={checksOff && !unread}
               lastRead={server === null && engines ? activityTime(engines.checkedAt, now) : null} time={timed ? null : time} tiles={first === null} />} />
+            {checksOff && !unread && <QuietLine icon={CircleHelp}>{t("ux.face-g6c.health.areas")}</QuietLine>}
             {recovered > 0 && <QuietLine icon={Check}>{recoveredLine(recovered)}</QuietLine>}
             {summary?.digest && <HealthDigestView digest={summary.digest} now={now} />}
             {summary !== null && summary.status !== "waiting" && shown.lastExit !== null && <HealthClosed now={now} revision={shown.summary?.view?.storeRevision ?? 0} />}

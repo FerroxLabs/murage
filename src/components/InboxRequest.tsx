@@ -1,3 +1,6 @@
+import { parseExactCommandKey } from "../../shared/exact-command";
+import { PHONE_COPY } from "../../shared/phone-copy";
+import type { AnswerState } from "../../shared/card-answer";
 // What a waiting request says, and how it is answered, from inside the Inbox.
 //
 // The Inbox projection (server/inbox.ts) deliberately carries no card text:
@@ -11,7 +14,7 @@
 // the answer goes back out through `POST /api/threads/:id/respond` — the same
 // route the card in the conversation posts to. No second answering path, and
 // no second copy of the question.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Loader2, TriangleAlert } from "lucide-react";
 
 import { api } from "@/state/store";
@@ -48,7 +51,7 @@ export function isOwnWriteCard(card: OptionCardData | undefined | null): boolean
  * folder-trust card is a decision about a folder — those keep their review
  * surface in the conversation and are only opened, never answered here. */
 export function inlineAnswerKind(card: OptionCardData | undefined | null): "question" | "approval" | null {
-  if (!requestOpen(card)) return null;
+  if (!requestOpen(card) || card?.held === PHONE_COPY.notOnScreen) return null;
   if (isOwnWriteCard(card)) return null;
   if (card!.routineRequest || card!.skillRequest || card!.intake || card!.folderTrust) return null;
   if (isQuestionCard(card)) return "question";
@@ -63,6 +66,7 @@ export function inlineAnswerKind(card: OptionCardData | undefined | null): "ques
  * already does, and its subtitle is the command — that belongs in the
  * conversation, not in a list. Those rows keep the projection's heading. */
 export function requestHeadline(card: OptionCardData | undefined | null): string {
+  if (card?.held === PHONE_COPY.notOnScreen) return card.held;
   if (!card || isOwnWriteCard(card) || !isQuestionCard(card)) return "";
   return questionsForCard(card)[0]?.question.trim() ?? "";
 }
@@ -110,11 +114,15 @@ const buttonQuiet = `${button} border-hairline/60 bg-transparent text-ink hover:
 /** The live card of a waiting request, read from the transcript (the Inbox projection carries no card text), or
  *  null when it is gone or has no request. The Inbox door and Today read cards through this one helper. */
 export async function readRequestCard(link: { threadId: string; messageId: string }, signal?: AbortSignal): Promise<OptionCardData | null> {
+  try { return await requestCardNow(link, signal); } catch { return null; }
+}
+/** The same read, for who has to know "not there" (null) from "no answer" (it throws). */
+export async function requestCardNow(link: { threadId: string; messageId: string }, signal?: AbortSignal): Promise<(OptionCardData & { answerState?: AnswerState }) | null> {
   try {
-    const thread = await api(`/api/threads/${link.threadId}/messages?around=${link.messageId}&limit=1`, { signal }) as { messages?: { id: string; card?: OptionCardData }[] };
+    const thread = await api(`/api/threads/${link.threadId}/messages?around=${link.messageId}&limit=1`, { signal }) as { answerState?: AnswerState; messages?: { id: string; card?: OptionCardData }[] };
     const card = thread.messages?.find(message => message.id === link.messageId)?.card;
-    return card?.requestId ? card : null;
-  } catch { return null; }
+    return card?.requestId ? { ...card, answerState: thread.answerState } : null;
+  } catch (error) { if ((error as { status?: number } | null)?.status === 404) return null; throw error; }
 }
 
 export const ALLOW_ONCE_BODY: Readonly<Record<string, unknown>> = Object.freeze({ behavior: "allow" });
@@ -166,7 +174,7 @@ export type QuickAnswer = { kind: "approval" } | { kind: "choice"; questionId: s
 
 /** Tools whose card is a decision of its own kind (a remembered consent, a choice
  *  of engine, a page-derived browser action): Open only. */
-const OPEN_ONLY_TOOLS = new Set(["local_computer_consent", "murage_limit_offer", "browser_extension_action", "venue_post"]);
+export const OPEN_ONLY_TOOLS = new Set(["local_computer_consent", "murage_limit_offer", "browser_extension_action", "venue_post"]);
 
 /** Only a card the open view settles with one plain press: a permission whose
  *  open view shows Allow once beside Deny and nothing to read first, or one
@@ -219,10 +227,11 @@ function useAnsweringReport(busy: boolean, onAnswering?: (out: boolean) => void)
   useEffect(() => { if (busy) onAnswering?.(true); }, [busy, onAnswering]);
 }
 
-function useRequestAnswer(threadId: string, card: OptionCardData, botName: string | undefined, onSettled: () => void) {
+export function useRequestAnswer(threadId: string, card: OptionCardData, botName: string | undefined, onSettled: (outcome?: string, answer?: Record<string, unknown>, decision?: "allow" | "deny") => void, onFailed?: (error: unknown) => void) {
   const kind = inlineAnswerKind(card);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [closed, setClosed] = useState(false);
   // Allow once, Allow for this task and Deny: the tapped one works, the rest are held until it settles.
   const feedback = useDecisionFeedback();
   const desktop = useDesktopSurface();
@@ -248,8 +257,10 @@ function useRequestAnswer(threadId: string, card: OptionCardData, botName: strin
     // waiting with no error.
     let failed = false;
     let failure = "";
+    let cause: unknown;
+    let answer: Record<string, unknown> | undefined;
     await decideWithFreshAuth(
-      (extra) => api(`/api/threads/${threadId}/respond`, { method: "POST", body: JSON.stringify({ ...wireBody(body), ...extra }) }),
+      (extra) => api(`/api/threads/${threadId}/respond`, { method: "POST", body: JSON.stringify({ ...wireBody(body), ...extra }) }).then((said) => { answer = said; return said; }),
       {
         threadId,
         requestId: card.requestId ?? "",
@@ -258,49 +269,85 @@ function useRequestAnswer(threadId: string, card: OptionCardData, botName: strin
         botName,
         onDevicePrompt: hooks?.devicePrompt,
       },
-      { onError: (message, code) => { failed = true; failure = code === "cancelled" ? "" : message || "This answer could not be sent. Open the request instead."; }, showError: () => {} },
+      { onError: (message, code) => {
+        failed = true;
+        if (code === "delivery_failed_terminal" && (!hooks || hooks.live())) setClosed(true);
+        failure = code === "cancelled" ? "" : message || "This answer could not be sent. Open the request instead.";
+        if (!code) failure += " " + t("ux.l2b.list.unconfirmed");
+      }, showError: (error) => { cause = error; } },
     );
     if (!failed) {
       // Accepted: the buttons stay held until the refetch replaces this row.
       hooks?.succeed();
-      onSettled();
+      // A repeat can return the decision already made on another device.
+      const decision = body.behavior !== "allow" && body.behavior !== "deny" ? undefined
+        : answer?.outcome === "rejected" ? "deny"
+        : answer?.outcome === "allowed-once" || answer?.outcome === "allowed" ? "allow" : body.behavior;
+      onSettled(decision === "allow" ? t("ux.l1.outcome.approved") : decision === "deny" ? t("ux.l1.outcome.denied") : undefined, answer, decision);
       return;
     }
     // A Deny that pre-empted this Allow owns the card now: this late failure says nothing to show.
     if (hooks && !hooks.live()) return;
     setBusy(false);
     hooks?.settle();
-    if (failure) setError(failure);
+    if (failure) { setError(failure); onFailed?.(cause); }
   };
   /** One tap on an approval button: buzz, show it working, hold the others. */
   const decide = (choice: "allow" | "allow-task" | "deny", body: Record<string, unknown>) =>
     feedback.run(choice, (hooks) => respond(body, hooks), choice === "deny" ? { preempt: true } : undefined);
   // A Deny is never held by an Allow in flight; it goes out at once and takes over the card.
   const btn = (choice: string, classes: string) => approvalButton(feedback, choice, classes, choice === "deny");
-  return { kind, busy, error, setError, feedback, computerOnly, reviewFirst, respond, decide, btn };
+  return { kind, closed, busy, error, setError, feedback, computerOnly, reviewFirst, respond, decide, btn };
+}
+
+/** Display only facts the live card supplies. A command or a scope is not a file list. */
+export function requestRisk(card: OptionCardData, reason?: string) {
+  return card.cardClass?.stop?.kind ?? (card.publish ? "publish" : card.emailSend ? "message" : reason);
+}
+
+function RequestFacts({ card, risk }: { card: OptionCardData; risk?: string }) {
+  const folder = card.exactAllowKey && parseExactCommandKey(card.exactAllowKey)?.cwd;
+  const rows = card.grantRequest?.rows ?? [];
+  const draft = card.emailSend?.draft;
+  const files = card.publish?.files?.map(file => file.path);
+  const addresses = [...(draft?.to ?? []), ...(draft?.cc ?? []), ...rows.flatMap(row => row.destinations ?? [])];
+  return <>
+    {rows.map((row, i) => <p key={i}>{[row.app, row.account, row.action, ...(row.findings ?? []).map(hit => hit.what)].filter(Boolean).join(" · ")}</p>)}
+    {folder && <p>{folder}</p>}
+    {card.publish?.url && <p>{card.publish.url}</p>}
+    {draft?.subject && <p>{draft.subject}</p>}
+    {draft?.text && <p className="whitespace-pre-wrap">{draft.text}</p>}
+    {addresses.length > 0 ? <p>{addresses.join(", ")}</p> : (risk === "message" || risk === "pay" || risk === "publish" && !card.publish?.url) && <p>{t("ux.l2b.list.address")}</p>}
+    {files?.length ? <p>{files.join(", ")}</p> : (risk === "delete" || risk === "publish") && <p>{t("ux.l2b.list.files")}</p>}
+    {risk && !folder && !card.publish?.url && !rows.length && <p>{t("ux.l2b.list.location")}</p>}
+  </>;
 }
 
 /** Answer a waiting request without leaving the Inbox. `onSettled` lets the
  * list refresh from the server rather than guess the new state. */
-export function InboxRequestAnswer({
-  threadId,
-  card,
-  botName,
-  onSettled,
-  details = false,
-  onAnswering,
-}: {
+interface RequestAnswerProps {
   threadId: string;
   card: OptionCardData;
   botName?: string;
-  onSettled: () => void;
+  onSettled: (outcome?: string) => void;
   /** Opened from "Show details": show the exact tool and command on every card. */
   details?: boolean;
+  risk?: string;
+  primary?: boolean;
   /** q1022-cards (#19): while this card's answer is out (useAnsweringReport) */
   onAnswering?: (out: boolean) => void;
-}) {
-  const { kind, busy, error, setError, feedback, computerOnly, reviewFirst, respond, decide, btn } = useRequestAnswer(threadId, card, botName, onSettled);
+}
+
+export function InboxRequestAnswer({ children, ...props }: RequestAnswerProps & { children?: (panel: ReactNode) => ReactNode }) {
+  const panel = useAnswerPanel(props);
+  return children ? children(panel) : panel;
+}
+
+function useAnswerPanel({ threadId, card, botName, onSettled, details = false, risk, primary = true, onAnswering }: RequestAnswerProps) {
+  const { kind, closed, busy, error, setError, feedback, computerOnly, reviewFirst, respond, decide, btn } = useRequestAnswer(threadId, card, botName, onSettled);
   useAnsweringReport(busy, onAnswering);
+  risk = requestRisk(card, risk);
+  if (closed) return <p role="status">{error}</p>;
   if (!kind) return null;
 
   if (kind === "question") {
@@ -336,6 +383,7 @@ export function InboxRequestAnswer({
           {typeof card.tool === "string" && card.tool && <p className="font-mono text-[12px] text-ink-secondary">{card.tool}</p>}
           {card.subtitle && <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-control p-2 font-mono text-[12px]">{card.subtitle}</pre>}
           {typeof card.summary === "string" && card.summary && card.summary !== card.subtitle && <p className="break-words">{card.summary}</p>}
+          {details && <div className="space-y-1 break-words"><RequestFacts card={card} risk={risk} /></div>}
           {typeof card.held === "string" && card.held && <p className="break-words text-ink-secondary">{card.held}</p>}
         </div>
       ) : (
@@ -349,18 +397,18 @@ export function InboxRequestAnswer({
         {!computerOnly && (
           <>
             <button
-              {...btn("allow", buttonPrimary)}
+              {...btn("allow", primary ? buttonPrimary : buttonQuiet)}
               onClick={() => decide("allow", ALLOW_ONCE_BODY)}
             >
-              <ApprovalBusyLabel busy={feedback.busy === "allow"}>Allow once</ApprovalBusyLabel>
+              <ApprovalBusyLabel busy={feedback.busy === "allow"}>{t("ux.l1.verb.allow")}</ApprovalBusyLabel>
             </button>
-            {card.taskAllowKey && (
+            {!risk && card.taskAllowKey && (
               <button
                 {...btn("allow-task", buttonQuiet)}
                 title="Allow the same kind of action in the same place until this task ends"
                 onClick={() => decide("allow-task", { behavior: "allow", allowForTask: true })}
               >
-                <ApprovalBusyLabel busy={feedback.busy === "allow-task"}>Allow for this task</ApprovalBusyLabel>
+                <ApprovalBusyLabel busy={feedback.busy === "allow-task"}>{t("browserExt.site.allow")}</ApprovalBusyLabel>
               </button>
             )}
           </>
@@ -369,7 +417,7 @@ export function InboxRequestAnswer({
           {...btn("deny", buttonDanger)}
           onClick={() => decide("deny", DENY_BODY)}
         >
-          <ApprovalBusyLabel busy={feedback.busy === "deny"}>Deny</ApprovalBusyLabel>
+          <ApprovalBusyLabel busy={feedback.busy === "deny"}>{t("projects.inbox.deny")}</ApprovalBusyLabel>
         </button>
       </div>
     </div>
@@ -407,16 +455,20 @@ export function InboxQuickAnswer({
   onApprover,
   onAnswering,
   kit = false,
+  primary = false,
+  onOpen,
 }: {
   /** ONE LOOK (1.0.27): the shared buttons, all of one weight (the page's one primary is Approve all). Today still asks
    *  for the old pair until its own page moves over. */
   kit?: boolean;
+  primary?: boolean;
+  onOpen?: () => void;
   threadId: string;
   card: OptionCardData;
   botName?: string;
   /** the row's summary line, which names this group for a screen reader */
   labelledBy: string;
-  onSettled: () => void;
+  onSettled: (outcome?: string) => void;
   /** q1022-cards (#48): this row's own Approve press, handed to the door's "Approve all from <bot>" (null when the
    *  row offers no one-click Approve or leaves). It is the button's path exactly, so each card is answered once,
    *  through the one respond route, as if its Approve had been pressed. */
@@ -426,7 +478,7 @@ export function InboxQuickAnswer({
 }) {
   const answer = useRequestAnswer(threadId, card, botName, onSettled);
   useAnsweringReport(answer.busy, onAnswering);
-  const quick = quickAnswerOf(card, answer);
+  const quick = answer.closed ? null : quickAnswerOf(card, answer);
   const { feedback, busy, error, btn, decide, respond } = answer;
   // The Approve button's own press (decide("allow", ALLOW_ONCE_BODY)), resolved when its answer settles.
   const approvePress = useRef<(() => Promise<void>) | null>(null);
@@ -445,17 +497,18 @@ export function InboxQuickAnswer({
   const refused = error && (kit
     ? <p role="alert" className="lk-line lk-line-bad max-w-xs"><TriangleAlert aria-hidden="true" className="lk-ico" /><span className="min-w-0 break-words">{error}</span></p>
     : <p role="alert" className="max-w-xs text-right text-[12px] text-danger">{error}</p>);
+  if (!quick && !answer.closed && onOpen && answer.kind === "question") return <Button kind={primary ? "primary" : "secondary"} onClick={onOpen}>{t("ux.l1.card.answer")}</Button>;
   if (!quick) return refused || null;
   const choices = quickAnswerChoices(quick);
   if (kit) return (
     <div className="flex min-w-0 flex-col items-start gap-1">
       <div role="group" aria-labelledby={labelledBy} aria-busy={feedback.busy !== null || busy} className={`flex min-w-0 self-stretch ${ANSWERS_APART} ${quick.kind === "approval" ? "" : "flex-wrap"}`}>
-        {choices.map((entry) => {
-          if (entry.choice === "answer") return <Button key={entry.key} data-needs-quick className={WRAPS} aria-disabled={busy || undefined} onClick={() => { if (!busy) void respond(entry.body); }}>{entry.label}</Button>;
+        {choices.map((entry, index) => {
+          if (entry.choice === "answer") return <Button kind={primary && !index ? "primary" : "secondary"} key={entry.key} data-needs-quick className={WRAPS} aria-disabled={busy || undefined} onClick={() => { if (!busy) void respond(entry.body); }}>{entry.label}</Button>;
           const { choice } = entry;
           const { className: _old, ...held } = btn(choice, "");
           return (
-            <button key={entry.key} type="button" data-needs-quick data-kind="secondary" {...held} className={`lk-btn ${held["aria-busy"] ? "cursor-progress" : held["aria-disabled"] ? "cursor-not-allowed opacity-50" : ""}`}
+            <button key={entry.key} type="button" data-needs-quick data-kind={primary && choice === "allow" ? "primary" : "secondary"} {...held} className={`lk-btn ${held["aria-busy"] ? "cursor-progress" : held["aria-disabled"] ? "cursor-not-allowed opacity-50" : ""}`}
               onClick={() => decide(choice, choice === "allow" ? ALLOW_ONCE_BODY : DENY_BODY)}>
               <QuickFace label={entry.label} check={choice === "allow"} sending={feedback.busy === choice} />
             </button>
@@ -471,7 +524,7 @@ export function InboxQuickAnswer({
   // (so all of it is seen); the command is one press away under Show details.
   return (
     <div className="flex min-w-0 flex-col items-end gap-1">
-      <div role="group" aria-labelledby={labelledBy} aria-busy={feedback.busy !== null || busy} className="flex flex-wrap justify-end gap-2">
+      <div role="group" aria-labelledby={labelledBy} aria-busy={feedback.busy !== null || busy} className={`flex flex-wrap justify-end ${ANSWERS_APART}`}>
         {choices.map((entry, at) => entry.choice === "answer"
           ? (
             <button key={entry.key} type="button" data-needs-quick className={`${at === 0 ? buttonPrimary : buttonQuiet} ${quickButton}`} aria-disabled={busy || undefined}

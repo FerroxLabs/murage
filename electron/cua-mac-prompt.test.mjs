@@ -58,6 +58,50 @@ afterEach(async () => {
 const grant = (value) => writeFileSync(g.__cp.statusFile, JSON.stringify(value));
 
 describe.skipIf(process.platform === "win32")("packaged macOS launch never prompts", () => {
+  it("a failed embedded launch uses the bundled previous SDK and driver without asking twice", async () => {
+    const dir = path.join(process.resourcesPath, "cua-previous");
+    mkdirSync(path.join(dir, "cua-sdk"), { recursive: true });
+    const binary = path.join(dir, "cua-driver");
+    writeFileSync(binary, `#!/bin/sh\ncat "${g.__cp.statusFile}"\n`, { mode: 0o755 });
+    grant({ accessibility: true, screenRecording: true });
+    const sdk = path.join("cua-sdk", "cua-sdk.mjs");
+    writeFileSync(path.join(process.resourcesPath, sdk), `
+      export const requestMacOSPermissions = () => { globalThis.__cp.requests++; return {}; };
+      export const hasRequiredMacOSPermissions = () => true;
+      export class EmbeddedCuaDriverHost {
+        async start() { throw new Error("launch failed"); }
+        async stop() { globalThis.__cp.stopped = true; }
+      }`);
+    writeFileSync(path.join(dir, sdk), `export class EmbeddedCuaDriverHost {
+      constructor(file) { this.file = file; }
+      async start() {
+        if (!globalThis.__cp.stopped || this.file !== ${JSON.stringify(binary)}) throw new Error("overlap");
+        return { socketPath: "/fixture/previous" };
+      }
+      async stop() {}
+    }`);
+    const result = await cua.startCua({ grant: true });
+    expect(result).toMatchObject({ mode: "embedded", status: "ready", mcpCommand: binary, socketPath: "/fixture/previous" });
+    expect(g.__cp.requests).toBe(1);
+    expect(process.env.MURAGE_CUA_SDK_LIBRARY).toBe(path.join(dir, "cua-sdk", "native", "libcua_driver_sdk.dylib"));
+  });
+
+  it("a previous tool switches a live bundled Mac generation without prompting", async () => {
+    grant({ accessibility: true, screenRecording: true });
+    const dir = path.join(process.resourcesPath, "cua-previous");
+    mkdirSync(path.join(dir, "cua-sdk"), { recursive: true });
+    const binary = path.join(dir, "cua-driver");
+    writeFileSync(binary, `#!/bin/sh\ncat "${g.__cp.statusFile}"\n`, { mode: 0o755 });
+    writeFileSync(path.join(dir, "cua-sdk", "cua-sdk.mjs"), `export class EmbeddedCuaDriverHost {
+      async start() { return { socketPath: "/fixture/previous" }; }
+      async stop() {}
+    }`);
+    const first = await cua.startCua();
+    expect(cua.onCuaHarnessMessage({ type: "murage:cua-previous", generation: first.generation })).toBe(true);
+    await vi.waitFor(() => expect(g.__cp.handlers.get("cua:connection")()?.mcpCommand).toBe(binary));
+    expect(g.__cp.requests).toBe(0);
+  });
+
   it("startup with nothing granted reads status only and reports permissions-required", async () => {
     const connection = await cua.startCua();
     expect(g.__cp.requests).toBe(0);

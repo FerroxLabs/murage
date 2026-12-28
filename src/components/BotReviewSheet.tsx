@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { api } from '@/state/store';
 import { respondWithFreshAuth } from '@/lib/fresh-auth';
 import { botReviewCard, type BotReviewSpec, type BotReviewView } from '../../shared/bot-review';
-const button = 'min-h-11 rounded-lg border border-hairline px-4 py-2 text-sm disabled:opacity-50';
+import { t } from "@/lib/i18n";
+import { FormRow } from "./ui/FormRow";
 const level = (v: { autoApprove?: boolean; fullAccess?: boolean; noLimits?: boolean }) => v.noLimits ? 'No limits' : v.fullAccess ? 'Full access' : v.autoApprove ? 'Auto' : 'Ask';
 const value = (v: unknown): string => typeof v === 'string' ? v : v === undefined ? 'None' : typeof v === 'boolean' ? v ? 'Yes' : 'No' : JSON.stringify(v, null, 2);
 function WordDiff({ before, after }: { before: unknown; after: unknown }) {
@@ -14,10 +15,10 @@ function WordDiff({ before, after }: { before: unknown; after: unknown }) {
 }
 export function BotReviewFields({ spec, renderer }: { spec: BotReviewSpec; renderer: string }) {
   const pending = spec.staged ?? spec.pendingRevision, intended = spec.staged?.intended;
-  const field = (label: string, content: unknown) => <div className="my-3" key={label}><dt className="font-medium">{label}</dt><dd className="mt-1 whitespace-pre-wrap break-words">{value(content)}</dd></div>;
+  const field = (label: string, content: unknown) => <FormRow readOnly key={label} label={label}><span className="whitespace-pre-wrap break-words">{value(content)}</span></FormRow>;
   const labels: Record<string, string> = { name: 'Name', role: 'Role', instructions: 'Instructions', modelSelection: 'Model', section: 'Team', lead: 'Lead', restore: 'Restore' };
   return <section data-bot-review-renderer={renderer} className="min-w-0 space-y-4">
-    <h2 className="text-lg font-semibold">Review {spec.name}</h2>
+    <h2 className="text-[14.5px] font-semibold">Review {spec.name}</h2>
     <dl>{field('Name', spec.name)}{field('Role', spec.role)}{field('Instructions', spec.instructions)}{field('Current model', spec.modelSelection)}{field('Team', spec.section || 'General')}{field('Lead', spec.lead)}{field('Archived', spec.archived)}{field('Level', level(spec))}
       {field('Saved approvals for this bot', spec.alwaysAllow.length ? spec.alwaysAllow.join('\n') : 'None')}
       {intended && <>{field('Starts at level', level(intended))}{field('Starts as lead', intended.lead)}{field('Requested model', intended.modelSelection ?? spec.modelSelection)}</>}
@@ -30,7 +31,13 @@ export function BotReviewFields({ spec, renderer }: { spec: BotReviewSpec; rende
 }
 export function BotReviewActions({ surface, pending, multiple, busy, onAction }: { surface: string; pending: boolean; multiple: boolean; busy: boolean; onAction: (action: 'activate' | 'discard') => void }) {
   const activate = ['computer', 'cloud-desktop', 'phone-app'].includes(surface);
-  return <div className="space-y-3 border-t border-hairline p-4">{!activate && <p>Switch this bot on from the Murage computer or phone app. You can read everything here, or Discard it.</p>}<div className="flex flex-wrap gap-3">{activate && <button type="button" className={button} disabled={busy} onClick={() => onAction('activate')}>{multiple ? 'Activate all' : pending ? 'Apply' : 'Activate'}</button>}<button type="button" className={button} disabled={busy} onClick={() => onAction('discard')}>Discard</button></div></div>;
+  return <div className="space-y-3 border-t border-(--lk-line-soft) p-4">
+    {!activate && <p>Switch this bot on from the Murage computer or phone app. You can read everything here, or Discard it.</p>}
+    <div role="group" aria-label={t("ux.face-g4.review")} className="flex flex-wrap justify-end gap-2">
+      <button type="button" className="lk-btn" data-kind="quiet" disabled={busy} onClick={() => onAction('discard')}>Discard</button>
+      {activate && <button type="button" className="lk-btn" data-kind="primary" disabled={busy} onClick={() => onAction('activate')}>{multiple ? 'Activate all' : pending ? 'Apply' : 'Activate'}</button>}
+    </div>
+  </div>;
 }
 export function BotReviewSheet({ botIds, onDone }: { botIds: string[]; onDone?: () => void }) {
   const [views, setViews] = useState<BotReviewView[]>([]), [error, setError] = useState(''), [busy, setBusy] = useState(false);
@@ -50,5 +57,5 @@ export function BotReviewSheet({ botIds, onDone }: { botIds: string[]; onDone?: 
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not apply this review.'); await load().catch(refresh => { setError(message => `${message}\n${refresh instanceof Error ? refresh.message : String(refresh)}`); }); }
     finally { setBusy(false); }
   };
-  return <div className="flex min-h-0 flex-1 flex-col" role="region" aria-label="Bot review"><div className="min-h-0 flex-1 space-y-8 overflow-y-auto p-4">{!views.length && !error && <p>Loading review…</p>}{views.map(view => <BotReviewFields key={view.spec.id} spec={view.spec} renderer={renderer} />)}{error && <p role="alert">{error}</p>}</div>{views.length > 0 && <BotReviewActions surface={surface} pending={!!views[0].spec.pendingRevision} multiple={views.length > 1} busy={busy} onAction={action} />}</div>;
+  return <div className="flex max-h-[80dvh] min-h-0 w-full max-w-[420px] flex-col rounded-2xl border border-(--lk-line) bg-panel text-ink" role="region" aria-label={t("ux.face-g4.review")}><div className="min-h-0 flex-1 space-y-8 overflow-y-auto p-4">{!views.length && !error && <p>Loading review…</p>}{views.map(view => <BotReviewFields key={view.spec.id} spec={view.spec} renderer={renderer} />)}{error && <p role="alert">{error}</p>}</div>{views.length > 0 && <BotReviewActions surface={surface} pending={!!views[0].spec.pendingRevision} multiple={views.length > 1} busy={busy} onAction={action} />}</div>;
 }

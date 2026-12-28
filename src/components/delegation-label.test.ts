@@ -5,9 +5,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { ApprovalCard } from "./ApprovalCard";
-import { knownToolAction, spokenToolAction } from "./PendingApproval";
-import { coveredForCall } from "@/lib/call-grant";
+import { knownToolAction, PendingApprovalPanel, spokenToolAction } from "./PendingApproval";
+import { pendingOf } from "@/lib/pending-approval";
 import { liveActivityLabel } from "@/lib/live-activity";
 import type { Message } from "@/state/store";
 import { narrateTool } from "../../server/tts/speech-text";
@@ -49,16 +48,11 @@ describe("a delegation is never a file change, on any engine's spelling", () => 
     expect(knownToolAction("other", "Agents_web_search")).toBe("search the web");
     expect(knownToolAction("Bash", "echo delegate_bot")).toBe("run a command on your computer");
   });
-
-  it("is never covered by a call-long yes", () => {
-    const message = { id: "m", role: "bot", kind: "options", at: 1, card: { tool: "delegate_bot", subtitle: input, requestId: "r", lowRisk: true } } as unknown as Message;
-    expect(coveredForCall({ message, requestId: "r", tool: "delegate_bot", detail: input })).toBe(false);
-  });
 });
 
 describe("the approval card header", () => {
-  const bot = { name: "Business Planner" } as Parameters<typeof ApprovalCard>[0]["bot"];
-  const render = (card: Record<string, unknown>) => renderToStaticMarkup(createElement(ApprovalCard, { bot, message: { id: "a", role: "bot", kind: "options", at: 1, card: { options: ["Allow", "Deny"], requestId: "r", ...card } } as Message }));
+  // 1.0.28: the one box at the composer says it; the chat keeps no row while the card waits
+  const render = (card: Record<string, unknown>) => renderToStaticMarkup(createElement(PendingApprovalPanel, { who: "Business Planner", threadId: "t1", pending: pendingOf({ id: "a", role: "bot", kind: "options", at: 1, card: { options: ["Allow", "Deny"], requestId: "r", ...card } } as Message) }));
 
   it("reads an ACP delegation as asking a teammate", () => {
     const html = render({ title: "Approval needed", tool: "other", subtitle: `Agents_delegate_bot ${input}` });

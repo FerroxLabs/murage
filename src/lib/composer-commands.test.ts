@@ -6,6 +6,7 @@ import { enabledSlashSkills } from "./use-slash-skills";
 import {
   composerSlashTrigger,
   goalTextFromComposer,
+  matchingSkillRows,
   replaceComposerSlashTrigger,
   skillSlashRows,
   slashSkillMatches,
@@ -102,6 +103,15 @@ describe("where the menu renders", () => {
     expect(slashSkillMatches(rows[1]!, "WEEKLY")).toBe(true);
     expect(slashSkillMatches(rows[1]!, "release")).toBe(false);
     expect(replaceComposerSlashTrigger("/sta", { query: "sta", start: 0, end: 4 }, "/standup ")).toEqual({ text: "/standup ", caret: 9 });
+  });
+
+  // up2-1225 #9964
+  it("finds a skill by any part of its name, names that start with it first", () => {
+    const rows = [{ name: "code-review", description: "Reads a diff." }, { name: "review-notes", description: "Sums up." }, { name: "standup", description: "Writes the note." }];
+    expect(slashSkillMatches(rows[0]!, "review")).toBe(true);
+    expect(slashSkillMatches(rows[2]!, "review")).toBe(false);
+    expect(matchingSkillRows(rows, "review").map((row) => row.name)).toEqual(["review-notes", "code-review"]);
+    expect(matchingSkillRows(rows, "").map((row) => row.name)).toEqual(["code-review", "review-notes", "standup"]);
   });
 
   it("reads only enabled, named skills from the skills listing", () => {

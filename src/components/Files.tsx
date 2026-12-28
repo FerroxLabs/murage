@@ -4,13 +4,14 @@ import { api } from "@/state/store";
 import { findTask } from "@/lib/task-window";
 import { useEnsureTask } from "@/lib/use-ensure-task";
 import { desktopSurfaceHeaders, ensureDesktopSurfaceSecret } from "@/lib/live-events";
-import { t } from "@/lib/i18n";
+import { t } from "@/lib/memory-words-pack";
 import { runNativeAction } from "@/lib/native-action-error";
 import { clickDownload } from "@/lib/save-file";
 import { activeSavedFilters, formatFileSize, type SavedFilters, type SavedVersionResult } from "@/lib/files-view";
 import type { Artifact, ArtifactKind, ArtifactPage, ArtifactPreview } from "../../shared/artifacts";
 import type { WorkspaceScopeRef } from "../../shared/workspace-files";
 import { ArtifactImageMedia } from "./ImageMedia";
+import "./ui/page-area.css";
 import { BOX_FRAME, BoxBody, BoxHead } from "./ui/BoxShell";
 import { trustedPreviewDocument, useSanitizerReady } from "@/lib/trusted-html";
 import { WorkspaceFiles, type WorkspaceOpenInPane } from "./WorkspaceFiles";
@@ -226,11 +227,11 @@ export function Files({ bots, initialBotId = "", initialThreadId = "", initialAr
     setNotice(t(saved.pinnedRevision ? "filesWorkspace.saved" : "filesWorkspace.savedUnpinned", { name: saved.artifact.name }));
     setPage(0); setRevision(value => value + 1);
   };
-  return <section className={`${BOX_FRAME} mx-auto h-full w-full max-w-5xl bg-panel text-ink`} aria-labelledby="files-title">
+  return <section className={`${BOX_FRAME} lk-page-pane mx-auto h-full w-full max-w-5xl bg-panel text-ink`} aria-labelledby="files-title">
     <h1 id="files-title" className="sr-only">Files</h1>
     {/* A saved version opened on its own hides the list and its controls; the way out stays. */}
-    <BoxHead className="flex-wrap border-b border-hairline/40 px-4 py-3 sm:px-6"><h2 className="text-[22px] font-semibold">Files</h2><div className="flex flex-wrap gap-2">{!focusedPreview && onShowPane && scope && <button className={button} data-pane-action="show" onClick={() => onShowPane(scope)}>{t("workspacePane.showPane")}</button>}{!focusedPreview && <button className={button} disabled={busy} onClick={refresh}>Refresh</button>}{onClose && <button className={button} onClick={onClose}>Close Files</button>}</div></BoxHead>
-    <BoxBody className="p-4 sm:p-6">
+    <BoxHead className="flex-wrap"><h2 className="text-[22px] font-semibold">Files</h2><div className="flex flex-wrap gap-2">{!focusedPreview && onShowPane && scope && <button className={button} data-pane-action="show" onClick={() => onShowPane(scope)}>{t("workspacePane.showPane")}</button>}{!focusedPreview && <button className={button} disabled={busy} onClick={refresh}>Refresh</button>}{onClose && <button className={button} onClick={onClose}>Close Files</button>}</div></BoxHead>
+    <BoxBody>
     {focusedPreview && !preview && <div className="space-y-3"><p role="status" className="text-[13px]">{error ?? "Opening saved version…"}</p><button className={button} onClick={() => { rescopeOpened.current = false; setFocusedPreview(false); }}>{t("filesWorkspace.savedTitle")}</button></div>}
     {preview && <section ref={previewPanel} role="region" aria-label="File preview" className="mb-5 rounded-xl border border-hairline p-3"><div className="flex flex-wrap items-center justify-between gap-2"><h2 className="break-words text-[15px] font-medium">{preview.artifact.name}</h2><div className="flex flex-wrap gap-2"><button className={button} disabled={busy} onClick={() => void download(preview.artifact)}>Download saved copy</button><button className={button} onClick={() => { setPreview(null); setFocusedPreview(false); }}>Close preview</button></div></div>
       <p className="my-2 text-[12px] text-ink-secondary">{t("filesWorkspace.savedSubtitle")}</p>

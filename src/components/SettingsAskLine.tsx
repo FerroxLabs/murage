@@ -7,6 +7,7 @@
 import { useStoreIfAny } from "@/state/store";
 import { askBotTarget, askYourBot } from "@/lib/health-actions";
 import { DISCARD_SETTINGS_CHANGES, settingsDrafts } from "@/lib/settings-drafts";
+import { leaveSettingsPage } from "@/lib/settings-leave";
 import { t } from "@/lib/i18n";
 
 export function SettingsAskLine() {
@@ -15,12 +16,14 @@ export function SettingsAskLine() {
   const chief = askBotTarget(bots);
   if (!store || !chief) return null;
   const { dispatch } = store;
+  const go = () => askYourBot(`${t("settings.askLine.prefill")} `, bots, (id) => dispatch({ type: "select", id }));
   const ask = () => {
+    if (store.state.settingsFrame) return leaveSettingsPage(go);
     if (settingsDrafts.anyUnsaved() && !window.confirm(DISCARD_SETTINGS_CHANGES)) return;
     settingsDrafts.clear();
     dispatch({ type: "toggleSettings", open: false });
     dispatch({ type: "toggleAppSettings", open: false });
-    askYourBot(`${t("settings.askLine.prefill")} `, bots, (id) => dispatch({ type: "select", id }));
+    go();
   };
   return (
     <p data-settings-ask-line className="pt-2 text-center text-[12.5px] text-ink-secondary">

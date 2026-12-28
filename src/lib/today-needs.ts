@@ -78,7 +78,7 @@ export interface NeedsLine {
 }
 
 /** Where a Decide row's card lives, and the bot asking (the fresh-auth prompt names it). */
-export interface NeedsRequest { threadId: string; messageId: string; version: string; botName?: string }
+export interface NeedsRequest { threadId: string; messageId: string; version: string; botName?: string; review?: boolean }
 
 /** A row answered from Today leaves at once, and the count drops with it. The count comes from ONE snapshot
  *  (APPROVALS-SIMPLE-1018, needs-inline Astra r2 Medium): `rowsCount` is the owed total of the same read as `rows`, so
@@ -172,7 +172,7 @@ export function needsLines(input: NeedsLinesInput): NeedsLines {
       // Rows arrive oldest first; an owed row with no segment is still owed and still nameable.
       const botName = row.botId ? input.botNames[row.botId] : undefined;
       const request = row.request ? { request: { ...row.request, ...(botName ? { botName } : {}) } } : {};
-      decide.push({ id: row.id, level: "decide", kind: row.segment === "question" ? "question" : "approval", text: { raw: row.line }, meta: row.meta ? { raw: row.meta } : null, detail: null, act: { key: "ux.l2a.today.act.open" }, target, ...request });
+      decide.push({ id: row.id, level: "decide", kind: row.segment === "question" ? "question" : "approval", text: { raw: row.line }, meta: row.meta ? { raw: row.meta } : null, detail: null, act: { key: row.request?.review ? "ux.l2a.today.act.review" : "ux.l2a.today.act.open" }, target, ...request });
     }
   }
 

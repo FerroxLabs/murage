@@ -14,7 +14,7 @@
 // rows change (Refresh, the 5 s beat bringing a different list, a row answered here or elsewhere, a tab change) it
 // closes, and a preview still loading is dropped. An apply in flight keeps its lock; its result line stays only while
 // the list just loses rows it was pressed over. Nothing here decides eligibility.
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { ListChecks, Loader2 } from "lucide-react";
 import { Button } from "./ui/Button";
@@ -51,7 +51,9 @@ export function useApproveAllSurface(key: string | number = 0): [ApproveAllSurfa
 /** What the person saw when they pressed (designs/APPROVALS-SIMPLE-1018-gotit-design.md, Opus r2 High): the interaction
  *  it belongs to, the list generation, and a copy of the on-screen ok rows, taken at the click before any await. A press
  *  approves exactly this set or nothing. */
-export interface PressSnapshot { id: number; gen: string; ready: readonly string[]; screen?: PreviewScreen }
+export interface PressSnapshot { id: number; gen: string; ready: readonly string[]; screen?: PreviewScreen;
+  /** a chat press: the requests it answers, those of `ready` that were on the list when it was shown */
+  asks?: readonly string[] }
 export function pressSnapshot(now: { gen: string; ready: readonly string[]; screen?: PreviewScreen }, id: number): PressSnapshot {
   // the screen's query too (RESIDUALS-1018-B row 6): the preview reads the page the press was made over
   return { id, gen: now.gen, ready: [...now.ready], ...(now.screen ? { screen: { ...now.screen } } : {}) };
@@ -110,12 +112,16 @@ export function stepAfterListChange(step: { at: string; pressed?: readonly strin
 /** The kind under a line on the phone sheet, the same words as a row's grey line. */
 const kindWords = (kind: string) => t(`ux.l2b.door.kind.${["command", "edit", "app"].includes(kind) ? kind : "other"}` as LocaleKey);
 
-export function ApproveAllButton({ ready, listed, threadId, counts: displayedCounts, scope = "screen", screen, refreshes, onApplied, onChanged, head, calm }: {
+export function ApproveAllButton({ ready, listed, threadId, counts: displayedCounts, scope = "screen", screen, refreshes, onApplied, onChanged, head, calm, still = false, onLeaveLine }: {
   /** ONE LOOK (1.0.27): the place in the page's head where the button is drawn, as the page's one primary button (null until
    *  it is on the page). Left out: the button stays above its panel, in the old look (the Inbox dialog, a chat). */
   head?: HTMLElement | null;
   /** head only: an open card has its own primary button, so this one steps back */
   calm?: boolean;
+  /** head only: the rows are held under a pointer. A result or a failure that comes then moves nothing: its line stands in the head. */
+  still?: boolean;
+  /** head only: that line lies over the held rows and takes the press itself. The pointer that leaves it, unless back onto the rows. */
+  onLeaveLine?: (event: ReactMouseEvent<HTMLElement>) => void;
   /** NOLIM-1019 N3: the Inbox's own tally of the approvals on screen (shown) and the ones the server stamped ok */
   counts?: ReturnType<typeof approveAllCounts>;
   /** "screen" (Inbox, Needs you): a press answers exactly the ok rows on screen. "thread" (the chat, Rev 3.3, which cannot
@@ -231,9 +237,20 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
   // top of that list: bring it into view when it comes. One taller than the list starts at its top.
   const root = useRef<HTMLDivElement>(null);
   const shows = error ?? (step.at === "idle" || step.at === "previewing" || step.at === "saving" || (step.at === "applying" && !step.rv) ? null : step.at);
+  const line = error ?? (step.at === "note" || step.at === "result" || step.at === "done" ? step.line : step.at === "review" && step.expired ? t("approveAll.review.expired") : null);
+  const placed = useRef<{ line: string | null; up: boolean; over: boolean }>({ line: null, up: false, over: false });
+  if (placed.current.line !== line) placed.current = { line, up: inHead && still && line !== null, over: true };
+  if (!still) placed.current.over = false; // the rows are let go: from here the line has its own room in the head
+  const { up, over } = placed.current;
+  // While rows are held the result must stay in the fixed page head, even below the end of the sticky list.
+  const resultHead = up && (head?.closest('[aria-labelledby="inbox-title"]')?.querySelector(".lk-page-head") ?? head?.parentElement);
+  // While that line lies over the rows, this step keeps the height it had: a sheet that closes, a review that loses its
+  // buttons or gains a result per card would move the rows, and not every browser keeps a scrolled list where it was.
+  const height = useRef(0), waits = up && over;
+  useLayoutEffect(() => { if (!waits) height.current = root.current?.offsetHeight ?? 0; });
   useEffect(() => {
     const at = root.current, list = at?.closest("[data-box-body]");
-    if (inHead && shows && at && list) at.scrollIntoView?.({ block: at.offsetHeight > list.clientHeight ? "start" : "nearest" });
+    if (inHead && shows && !placed.current.up && at && list) at.scrollIntoView?.({ block: at.offsetHeight > list.clientHeight ? "start" : "nearest" });
   }, [inHead, shows]);
 
   // NOLIM-1019 N3: two waiting approvals show the button, whether or not any can go in bulk (the 11-06 gate counted only
@@ -243,12 +260,18 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
   const counts = chat ? { visible: listed.length >= 2, disabled: false, ok: listed.length, rest: 0 }
     : displayedCounts ?? approveAllCounts(listed.map(key => ({ kind: "request", bulk: ready.includes(key) ? "ok" : "held" })));
   const label = chat ? t("approveAll.buttonAll")
-    : counts.rest === 0 ? t("approveAll.button", { n: counts.ok })
+    : inHead || counts.rest === 0 ? t("approveAll.button", { n: counts.ok })
     : approveAllLabel(counts, { approve: ok => t("approveAll.approveCount", { ok }), look: rest => t("approveAll.needLook", { rest }) });
+  // A chat press answers the requests its list was shown with; one that arrives after that waits for the next press. The
+  // list counts as shown anew when a press has ended or said why it could not go on.
+  const shownWith = useRef<readonly string[] | null>(null);
+  if (chat) shownWith.current = !surface.show || !counts.visible ? null : shownWith.current ?? [...ready];
   if (!surface.show) return null;
   if (!counts.visible && (step.at === "idle" || step.at === "caution")) return null;
 
-  const closeWith = (line: string) => { setStep({ at: "note", line }); onChanged?.(); };
+  const closeWith = (line: string) => { shownWith.current = null; setStep({ at: "note", line }); onChanged?.(); };
+  const asShown = (press: PressSnapshot): PressSnapshot =>
+    chat && shownWith.current ? { ...press, asks: press.ready.filter((key) => shownWith.current!.includes(key)) } : press;
   /** Apply the bound cards. Every post (and the phone's one signed retry) first checks the list has not moved. `notes` is
    *  what a chat press adds under the result line (the cards that wait for their own Allow, a press-again nudge). */
   const apply = async (preview: ApproveAllPreview, cards: EligibleCard[], press: PressSnapshot, names: string[], notes = "") => {
@@ -283,6 +306,7 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
       if (message && code !== "cancelled") setError(message);
       setStep({ at: "idle" });
     } finally {
+      shownWith.current = null;
       gate.done();
     }
   };
@@ -292,7 +316,9 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
   // the preview against what was asked (a protocol error is the failed-preview line, never "changed"), then the next
   // window. Windows without eligible cards are read only; a batch exists only for the window that has some.
   const runThread = async (press: PressSnapshot, ticket: number) => {
-    const asked = threadWindows(press.ready.map((key) => requestIdOfKey(threadId!, key)).filter((id): id is string => id !== null));
+    const asks = press.asks ?? press.ready;
+    const arrived = asks.length < press.ready.length;
+    const asked = threadWindows(asks.map((key) => requestIdOfKey(threadId!, key)).filter((id): id is string => id !== null));
     let excluded = 0;
     let closed = 0;
     for (let at = 0; at < asked.length; at += 1) {
@@ -313,12 +339,12 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
       if (bound.at === "empty") { excluded += bound.excluded; closed += bound.closed; continue; }
       const windowsRemain = at < asked.length - 1;
       const asPreview = threadAsPreview(preview, windowsRemain);
-      const notes = threadResultNotes(excluded + bound.excluded, bound.later > 0 || windowsRemain);
+      const notes = threadResultNotes(excluded + bound.excluded, bound.later > 0 || windowsRemain || arrived);
       if (surface.app === "phone") { setStep({ at: "sheet", preview: asPreview, cards: bound.cards, press, notes }); return; }
       await apply(asPreview, bound.cards, press, [...new Set(bound.cards.map((card) => botName(card.botId)))], notes);
       return;
     }
-    closeWith(noEligibleOutcome({ excluded, closed }) === "eachOwn" ? t("approveAll.eachOwn") : t("approveAll.none"));
+    closeWith(arrived ? t("approveAll.changed") : noEligibleOutcome({ excluded, closed }) === "eachOwn" ? t("approveAll.eachOwn") : t("approveAll.none"));
   };
 
   // Single flight (review H2): a second press while a preview loads does nothing, and a preview (or its failure) that
@@ -326,6 +352,7 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
   // `press` was taken at the click; nothing below reads the rows on screen again except to check they have not moved.
   const run = async (press: PressSnapshot) => {
     if (!stillPressed(press, live.current)) { if (live.current.mounted) closeWith(t("approveAll.changed")); return; }
+    if (press.asks?.length === 0) { closeWith(t("approveAll.changed")); return; }
     const ticket = gate.begin();
     if (ticket === null) return;
     setError(null);
@@ -432,7 +459,7 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
   // row that arrives during the save is never approved; a moved list says so and applies nothing.
   const gotIt = async (dontShow: boolean) => {
     if (stepNow.current.at !== "caution") return; // a second Got it while this one saves does nothing
-    const snap = pressSnapshot(live.current, act());
+    const snap = asShown(pressSnapshot(live.current, act()));
     const saving: Step = { at: "saving", n: snap.ready.length };
     stepNow.current = saving;
     setError(null);
@@ -445,7 +472,7 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
   const press = () => {
     const id = act();
     // T12 D1: on the desktop's own list the caution is folded into the review panel's footer
-    if (surface.cautionDismissed || (surface.app === "desktop" && !chat)) void run(pressSnapshot(live.current, id));
+    if (surface.cautionDismissed || (surface.app === "desktop" && !chat)) void run(asShown(pressSnapshot(live.current, id)));
     else setStep({ at: "caution" });
   };
   const cancel = () => { act(); setError(null); setStep({ at: "idle" }); };
@@ -467,13 +494,18 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
     : offered ? <button type="button" data-approve-all className={`${button} bg-accent text-accent-ink`} disabled={counts.disabled} onClick={press}>{label}</button>
       : busyLabel && <button type="button" data-approve-all className={`${button} bg-accent text-accent-ink`} disabled aria-busy="true">{busyLabel}</button>;
 
-  return <div ref={root} className={inHead ? "empty:hidden [&>:first-child]:mt-0" : "mt-3"}>
-    {inHead ? head && createPortal(control, head) : control}
-    {error && <p role="alert" className="mt-2 text-[13px] text-danger">{error}</p>}
+  return <div ref={root} className={inHead ? "empty:hidden [&>:first-child]:mt-0" : "mt-3"} style={waits && height.current ? { display: "block", minHeight: height.current } : undefined}>
+    {inHead ? head && createPortal(<>
+      {offered && counts.rest > 0 && <span className="lk-meta">{counts.rest === 1 ? t("ux.l2b.list.lookOne") : t("approveAll.needLook", { rest: counts.rest })}</span>}
+      {control}
+    </>, head) : control}
+    {resultHead && createPortal(<p role={error ? "alert" : "status"} data-approve-all-line={error ? undefined : ""} data-over-rows={over ? "" : undefined} onMouseLeave={over ? onLeaveLine : undefined}
+      className={`${over ? "absolute inset-x-0 top-full z-10 rounded-lg bg-app py-2" : "order-last basis-full"} text-[13px] ${error ? "text-danger" : "text-ink"}`}>{line}</p>, resultHead)}
+    {error && !up && <p role="alert" className="mt-2 text-[13px] text-danger">{error}</p>}
     {(step.at === "review" || step.at === "refreshing" || (step.at === "applying" && step.rv) || step.at === "done") && (() => {
       const mode = step.at === "review" ? (step.expired ? "expired" : "review") : step.at === "applying" ? "applying" : step.at === "refreshing" ? "refreshing" : "done";
       const rv = step.at === "review" ? step : step.rv!;
-      return <ApproveAllReview rv={rv} mode={mode} line={step.at === "done" ? step.line : ""} perCard={step.at === "done" ? step.perCard : undefined} botName={botName} botOf={botOf}
+      return <ApproveAllReview rv={rv} mode={mode} line={up ? "" : line ?? ""} still={still} perCard={step.at === "done" && !waits ? step.perCard : undefined} botName={botName} botOf={botOf}
         onToggle={toggle} onApprove={() => void approveReview()} onCancel={cancelReview} onRefresh={() => void refreshList()} />;
     })()}
     {step.at === "caution" && <Caution onReview={cancel} onContinue={(dontShow) => void gotIt(dontShow)} />}
@@ -482,8 +514,8 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
       if (!stillPressed(step.press, live.current)) { closeWith(t("approveAll.changed")); return; }
       void apply(step.preview, cards, step.press, names, step.notes ?? "");
     }} />}
-    {step.at === "note" && <p role="status" data-approve-all-line className="mt-1 text-[13px] text-ink">{step.line}</p>}
-    {step.at === "result" && <p role="status" data-approve-all-line className="mt-1 text-[13px] text-ink">{step.line}</p>}
+    {step.at === "note" && !up && <p role="status" data-approve-all-line className="mt-1 text-[13px] text-ink">{step.line}</p>}
+    {step.at === "result" && !up && <p role="status" data-approve-all-line className="mt-1 text-[13px] text-ink">{step.line}</p>}
   </div>;
 }
 
@@ -504,8 +536,8 @@ export function Caution({ onReview, onContinue }: { onReview: () => void; onCont
  *  line or heading does nothing, a held key never approves, focus opens on the heading), arrows and j/k rove the boxes,
  *  Space ticks, Escape cancels in review and does nothing while an apply is in flight (and never reaches the Inbox dialog,
  *  whose own Escape would close the whole Inbox and lose the result). */
-export function ApproveAllReview({ rv, mode, line, perCard, botName, botOf, onToggle, onApprove, onCancel, onRefresh }: {
-  rv: ReviewData; mode: "review" | "expired" | "refreshing" | "applying" | "done"; line: string; perCard?: ReadonlyMap<string, string>;
+export function ApproveAllReview({ rv, mode, line, perCard, still = false, botName, botOf, onToggle, onApprove, onCancel, onRefresh }: {
+  still?: boolean; rv: ReviewData; mode: "review" | "expired" | "refreshing" | "applying" | "done"; line: string; perCard?: ReadonlyMap<string, string>;
   botName: (id?: string) => string; botOf: (id?: string) => Parameters<typeof BotAvatar>[0]["bot"] | undefined;
   onToggle: (requestIds: readonly string[], on: boolean) => void; onApprove: () => void; onCancel: () => void; onRefresh: () => void;
 }) {
@@ -515,10 +547,10 @@ export function ApproveAllReview({ rv, mode, line, perCard, botName, botOf, onTo
   const [cursor, setCursor] = useState(0);
   const lastBox = useRef<HTMLInputElement | null>(null);
   const locked = mode !== "review";
-  useEffect(() => { heading.current?.focus(); }, [mode === "done"]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { heading.current?.focus({ preventScroll: still && mode === "done" }); }, [mode === "done"]); // eslint-disable-line react-hooks/exhaustive-deps
   // The button that had focus (Approve, Refresh list) is disabled or gone while an apply or refresh is in flight; focus must
   // stay inside the panel, or Escape reaches the Inbox dialog's own handler and closes the whole Inbox (Opus review M).
-  useEffect(() => { if (mode === "applying" || mode === "refreshing" || !root.current?.contains(document.activeElement)) heading.current?.focus(); }, [mode]);
+  useEffect(() => { if (mode === "applying" || mode === "refreshing" || !root.current?.contains(document.activeElement)) heading.current?.focus({ preventScroll: still }); }, [mode]);
   useEffect(() => {
     root.current?.querySelectorAll<HTMLInputElement>("input[data-review-box]").forEach((box) => {
       const ids = (box.dataset.ids ?? "").split(",").filter(Boolean);
@@ -573,8 +605,8 @@ export function ApproveAllReview({ rv, mode, line, perCard, botName, botOf, onTo
   };
   return <div ref={root} role="group" data-box-exempt="inline step inside the Approvals list" aria-labelledby="approve-all-review" className="mt-3 rounded-xl bg-card p-4" onKeyDown={onKeyDown} onKeyUp={onKeyUp} onClick={() => { pending.current = null; }}>
     <h2 id="approve-all-review" ref={heading} tabIndex={-1} className="text-[15px] font-semibold focus:outline-none">{t(rv.cards.length === 1 ? "approveAll.review.title.one" : "approveAll.review.title.other", { n: rv.cards.length })}</h2>
-    {mode === "done" && <p role="status" data-approve-all-line className="mt-1 text-[13px] text-ink">{line}</p>}
-    {mode === "expired" && <p role="status" className="mt-1 text-[13px] text-ink">{t("approveAll.review.expired")}</p>}
+    {mode === "done" && line && <p role="status" data-approve-all-line className="mt-1 text-[13px] text-ink">{line}</p>}
+    {mode === "expired" && line && <p role="status" className="mt-1 text-[13px] text-ink">{line}</p>}
     <ul className="mt-3 space-y-2">
       {groups.map((group) => {
         const bot = botOf(group.botId || undefined);
@@ -598,10 +630,11 @@ export function ApproveAllReview({ rv, mode, line, perCard, botName, botOf, onTo
                     const wants = t("ux.l2b.door.wants", { bot: name, wants: card.wants ? lowerFirst(card.wants) : t(`ux.l2b.door.wantsKind.${["command", "edit", "app"].includes(card.kindLine) ? card.kindLine : "other"}` as LocaleKey) });
                     return <li key={`${card.threadId}:${card.requestId}`} data-request-id={card.requestId} data-gone={gone ? "true" : undefined} className="flex items-start gap-2 break-words">
                       {box([card.requestId], wants, gone)}
-                      <span className={gone ? "text-ink-secondary" : "text-ink"}>
+                      <span className={`min-w-0 ${gone ? "text-ink-secondary" : "text-ink"}`}>
                         {wants}{rv.fresh.has(card.requestId) && <span data-testid="approve-all-new" className="ml-2 text-[12px] text-accent">{t("approveAll.review.new")}</span>}
                         <span className="block text-[12px] text-ink-secondary">{kindWords(card.kindLine)}</span>
-                        {[detail.tool, detail.subtitle, detail.summary].filter(Boolean).map((text) => <span key={text} className="block text-[12px] text-ink-secondary">{text}</span>)}
+                        {/* as it will run: every blank and line break takes its own room, also at the end of a line */}
+                        {[detail.tool, detail.subtitle, detail.summary].filter(Boolean).map((text) => <span key={text} className="block whitespace-break-spaces text-[12px] text-ink-secondary">{text}</span>)}
                         {detail.held && <span data-testid="approve-all-held" className="block text-[12px] text-ink-secondary">{localizeOutsideNote(detail.held)}</span>}
                         {gone && <span data-testid="approve-all-gone" className="block text-[12px] text-ink-secondary">{t("approveAll.review.gone")}</span>}
                         {perCard?.has(card.requestId) && <span data-testid="approve-all-result" className="block text-[12px] font-medium text-ink">{perCard.get(card.requestId)}</span>}

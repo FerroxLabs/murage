@@ -5,7 +5,8 @@
 // senderWithheld), so the bot must not hand it what the owner said in thread A either: not in the first request, and not through
 // memory_search, memory_get, thread_search or thread_read. Real server, real companion phone door, scripted engine that records what it was
 // handed and what each tool answered. Controls: the owner asking gets the fact; a fact of another room never comes back; the outside
-// sender's own words in B do.
+// sender's own words in B do: with the 1.0.25 core on they are in the conversation the bot is handed, but not in memory (0cc52e3a5e2: memory
+// keeps only what the owner said as the owner's).
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -181,7 +182,7 @@ it('an outside sender in one room thread is not handed what the owner said in an
     expect.soft(row.note, `${sender}: a note of the room`).toEqual(none);
     if (core === 'on') expect.soft(row.ownerNote.search, `${sender}: the owner still finds the note in B`).toBe(true);
     expect.soft(row.elsewhere, `${sender}: another room`).toEqual(none);
-    expect.soft(row.ownWords, `${sender}: its own words in B`).toMatchObject({ ...found, frame: true });
+    expect.soft(row.ownWords, `${sender}: its own words in B`).toMatchObject(core === 'on' ? { frame: true, search: false } : { ...found, frame: true });
     expect.soft(row.ownerInB, `${sender}: the owner asking in B`).toMatchObject(found);
   }
 }, 600_000);

@@ -397,7 +397,7 @@ const RULED_LABELS = [
   ["POST", "/api/backup/run", "Start a backup now"],
   ["POST", "/api/backup/before-update", "Back up before updating Murage"],
   ["POST", "/api/backup/stop", "Stop the running backup"],
-  ["POST", "/api/automatic-notice", "Confirm your choice about Automatic mode"],
+  ["POST", "/api/automatic-notice", "Confirm your choice about Full access"],
   ["POST", "/api/connectors/recovery/retry", "Try to restore access to your connected apps"],
   ["POST", "/api/threads/t1/continue", "Continue this conversation in a new chat"],
   ["POST", "/api/chief-transfer", "Hand over the Chief role and its connected channels"],

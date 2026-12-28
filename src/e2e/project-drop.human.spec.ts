@@ -9,7 +9,7 @@ import { createServer, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
 import { launchVerificationServer, type VerificationServer } from "../../scripts/control-murage.ts";
 import { expect, test as browserTest } from "./page-error-guard";
-import { openSidebar } from "./fixtures";
+import { openProjectMain, openSidebar } from "./fixtures";
 import tailwindcss from "./scoped-tailwind";
 
 let fixture: VerificationServer | undefined;
@@ -88,7 +88,7 @@ async function createProject(page: Page, name: string, folder?: string) {
   if (folder) await usePicker(page, folder);
   const sidebar = await openSidebar(page);
   await button(sidebar, "New or share").click();
-  await sidebar.getByRole("button", { name: /^New Project/i }).click();
+  await sidebar.getByRole("menuitem", { name: /^New project/i }).click();
   const dialog = page.getByRole("dialog", { name: "New project", ...exact });
   await dialog.getByLabel("What's it for?").fill(name);
   if (folder) await dialog.getByRole("button", { name: /Add folder/ }).click();
@@ -136,7 +136,7 @@ async function showDropped(page: Page, info: TestInfo, work: string, directory: 
   expect(readFileSync(join(folder, ...(directory ? ["Fieldwork"] : []), "notes.txt"), "utf8")).toBe(dropText);
   if (reload) {
     await page.reload();
-    await (await openSidebar(page)).getByText(name, exact).click();
+    await openProjectMain(page, name);
     await openContext(page, name);
   }
   if (directory) {
@@ -234,7 +234,7 @@ test("a default project accepts folder, app, link and upload sources", async ({ 
   await upload(app, sources);
   await expect(source(sources, "reference.txt")).toBeVisible();
   await app.reload();
-  await (await openSidebar(app)).getByText(name, exact).click();
+  await openProjectMain(app, name);
   await openContext(app, name);
   for (const label of ["Reference folder", "Notion", "https://example.test/fixture", "reference.txt"]) {
     await expect(source(sources, label)).toBeVisible();

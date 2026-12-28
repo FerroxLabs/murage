@@ -1,0 +1,23 @@
+/* A message that waits behind an earlier run, and its card (EarlierRunCard.tsx; SPEC projects-cards-1, section 3). */
+@layer components {
+  .er-stack { display: flex; flex-direction: column; align-items: flex-end; gap: 12px; margin-bottom: 20px; }
+  .er-held { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; width: 100%; max-height: 25dvh; overflow-y: auto; overscroll-behavior: contain; opacity: .62; }
+  .er-bubble { flex: none; max-width: min(var(--chat-bubble-max), var(--chat-bubble-pct)); padding: 10px 16px; border-radius: 16px 16px 6px 16px; background: var(--color-bubble-user); color: var(--color-ink);
+    font-size: 15px; line-height: 1.625; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .er-card { box-sizing: border-box; width: min(100%, 520px); padding: 16px; border: 1px solid var(--lk-line); border-radius: 14px; background: var(--color-card); color: var(--color-ink); }
+  .er-title { display: flex; align-items: flex-start; gap: 8px; font: 600 14.5px/20px var(--font-sans); overflow-wrap: anywhere; }
+  .er-title > .lk-ico { flex: none; margin-top: 2px; color: var(--color-ink-secondary); }
+  .er-text { margin-top: 2px; color: var(--color-ink-secondary); font: 400 13px/20px var(--font-sans); overflow-wrap: anywhere; }
+  .er-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 36px; margin-top: 12px; }
+  .er-acts > .lk-btn { height: 36px; }
+  .er-working { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 6px 0 2px; font: 500 13px/20px var(--font-sans); }
+  .er-line { display: flex; align-items: center; align-self: flex-end; justify-content: flex-end; gap: 8px; margin-top: 8px; color: var(--color-ink-secondary); font: 400 13px/20px var(--font-sans); }
+  .er-line > .lk-ico { flex: none; color: var(--color-success); }
+  @media (max-width: 767.98px) {
+    .er-stack { margin-bottom: 12px; }
+    .er-bubble { max-width: 100%; }
+    .er-card { width: 100%; }
+    .er-acts > .lk-btn { flex: 1 1 100%; height: 44px; }
+    .er-working { flex: 1 1 100%; justify-content: center; min-height: 44px; }
+  }
+}

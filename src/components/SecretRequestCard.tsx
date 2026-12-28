@@ -1,5 +1,6 @@
+import { chatCard, cardIcon, cardActions } from "./ChatCard";
 import { useState, type FormEvent } from "react";
-import { Check, ExternalLink, KeyRound, Loader2, LockKeyhole, RefreshCw, X } from "lucide-react";
+import { Check, ExternalLink, KeyRound, Loader2, LockKeyhole, RefreshCw } from "lucide-react";
 
 import { MCP_CARD_STALE, credentialConfigPatch, credentialResumeOutcome, parseMcpCredentialId, type CredentialTargetId } from "../../shared/credential-request";
 import { cn } from "@/lib/cn";
@@ -79,7 +80,7 @@ export function SecretRequestCard({
     return (
       <div className="flex w-full justify-start">
         <div className="w-full max-w-[520px] rounded-2xl border border-hairline/50 bg-card px-4 py-3 shadow-sm" data-testid="mcp-credential-stale">
-          <div className="truncate text-[14px] font-semibold text-ink">{secret.label}</div>
+          <div className="break-words text-[14.5px] font-semibold text-ink">{secret.label}</div>
           <p role="status" className="mt-0.5 text-[12.5px] text-ink-secondary">{t("mcp.card.stale")}</p>
         </div>
       </div>
@@ -144,16 +145,20 @@ export function SecretRequestCard({
     }
   };
 
+  if (provided && secret.resumed && !error) return <details className={`${chatCard} p-3`}>
+    <summary className="cursor-pointer">{secret.label} · Saved</summary>
+    {description} {footerLabel}
+  </details>;
   return (
     <div className="flex w-full justify-start">
-      <div className="w-full max-w-[520px] overflow-hidden rounded-2xl border border-hairline/50 bg-card shadow-sm">
+      <div className={`${chatCard} max-w-[520px]`}>
         <div className="flex items-start gap-3 p-4">
-          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-control text-ink">
+          <div className={cardIcon}>
             <KeyRound size={19} />
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <span className="truncate text-[14px] font-semibold text-ink">{secret.label}</span>
+              <span className="break-words text-[14.5px] font-semibold text-ink">{secret.label}</span>
               {provided && (
                 <span className="flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-medium text-success">
                   <Check size={11} /> Saved
@@ -171,22 +176,10 @@ export function SecretRequestCard({
             {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
             <ActionStatus action={dismissAction} className="mt-2" />
           </div>
-          {!provided && !declined && (
-            <button
-              onClick={() => void dismissAction.run()}
-              disabled={dismissAction.pending}
-              aria-busy={dismissAction.pending}
-              aria-label={dismissAction.pending ? "Dismissing" : "Not now"}
-              title="Not now"
-              className="rounded-md p-1 text-ink-secondary hover:bg-control hover:text-ink disabled:opacity-50"
-            >
-              {dismissAction.pending ? <Loader2 size={15} className="animate-spin" /> : <X size={15} />}
-            </button>
-          )}
         </div>
         {!provided && !declined && (
-          <form onSubmit={(event) => void save(event)} className="border-t border-hairline/40 bg-panel/40 px-4 py-3">
-            <div className="flex gap-2">
+          <form onSubmit={(event) => void save(event)} className="px-4 pb-3">
+            <div className="flex flex-col gap-2">
               <input
                 type="password"
                 autoComplete="new-password"
@@ -198,14 +191,18 @@ export function SecretRequestCard({
                 aria-label={secret.label}
                 className="min-w-0 flex-1 rounded-lg border border-hairline bg-inset px-3 py-2 text-[13px] text-ink outline-none placeholder:text-ink-secondary/60 focus:border-accent disabled:opacity-60"
               />
-              <button
-                type="submit"
-                disabled={saving || (!value.trim() && !savedLocally)}
-                className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-[12.5px] font-medium text-white hover:opacity-90 disabled:opacity-50"
-              >
-                {saving ? <Loader2 size={13} className="animate-spin" /> : <LockKeyhole size={13} />}
-                {savedLocally ? "Continue task" : "Save securely"}
-              </button>
+              <div className={`${cardActions} px-0 pb-0`}>
+                <button type="button" onClick={() => void dismissAction.run()} disabled={dismissAction.pending}
+                  aria-busy={dismissAction.pending} aria-label={dismissAction.pending ? "Dismissing" : t("ux.face-g4.notNow")}
+                  className="lk-btn" data-kind="quiet">
+                  {dismissAction.pending ? <Loader2 size={15} className="animate-spin" /> : t("ux.face-g4.notNow")}
+                </button>
+                <button type="submit" disabled={saving || (!value.trim() && !savedLocally)}
+                  className="lk-btn gap-1.5" data-kind="primary">
+                  {saving ? <Loader2 size={13} className="animate-spin" /> : <LockKeyhole size={13} />}
+                  {savedLocally ? "Continue task" : "Save securely"}
+                </button>
+              </div>
             </div>
             {opensPurchasePages() && secret.helpUrl && <a
               href={secret.helpUrl}
@@ -230,7 +227,7 @@ export function SecretRequestCard({
               <button
                 onClick={() => void retryResume()}
                 disabled={saving}
-                className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-white hover:opacity-90 disabled:opacity-50"
+                className="lk-btn gap-1.5" data-kind="primary"
               >
                 {saving ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />} Try again
               </button>

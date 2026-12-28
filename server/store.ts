@@ -74,6 +74,8 @@ import { freeSpaceStep, MEMORY_OPEN_HOLD, memoryHeldForDisk, setsMemoryAside } f
 import { MEMORY_SCHEMA_VERSION } from "./memory/schema.ts";
 import { DELETION_HELD_CODE, DELETION_HELD_DISK_MESSAGE, DELETION_HELD_MESSAGE } from "../shared/deletion-held.ts";
 import { database, databaseGeneration, transaction } from "./database.ts";
+import { isDatabaseBusy } from "./db-busy.ts";
+import { recordBotShared } from "./phones/shared-mark.ts";
 import { forgottenForEngine } from "./forget-refs.ts";
 import { scrubSetAsideAtStart } from "./memory/set-aside.ts";
 import { highLevelThreadMarked, markHighLevelThread, type HighLevelThreadMarkState } from "./highlevel/thread-marks.ts";
@@ -467,15 +469,19 @@ export interface Message {
    * something — the UI offers setup instead of a retry that cannot work. */
   /** `summary` is a short read of what the call was for — the only thing that
    * tells two chips apart on engines that route every tool through a wrapper. */
-  tool?: { name: string; /** F2: the hand-off status chip's ledger link (server/handoff-status.ts). */ handoff?: { id: string; state: string; to: string; detail?: string; /** H27: set once lines were lent; opens them (DelegationPack.tsx). */ pack?: string }; /** F2 S1: a continuation line, shown with Tool calls off. */ continuation?: boolean; action?: ReturnType<typeof import("./reply-action-guard.ts").toolAction>; ok?: boolean; /** An engine notice shown in the conversation; never an action or a tool outcome. */ notice?: boolean; spoken?: string; summary?: string; setup?: boolean; authRequired?: boolean; claudeUpdate?: boolean; errorDetails?: string; errorKind?: string; providerError?: ProviderErrorInfo; /** 1.0.18: a Fuigo / Flux refusal that is not a limit (limit-continuation.ts gatewayBusy): the one card's copy. */ busy?: import("./limit-continuation.ts").GatewayBusyFacts; localFailure?: LocalSetupFailure; /** The engine a local failure is about (an engine-folder failure), for the localized line. */ localFailureEngine?: string; localFailureEngineKind?: string; diagnostic?: RuntimeErrorDiagnostic; /** Full access approvals collapsed into one line: each step, newest last (bounded), and how many in all. */ steps?: string[]; stepCount?: number;
+  tool?: { name: string; /** F2: the hand-off status chip's ledger link (server/handoff-status.ts). */ handoff?: { id: string; state: string; to: string; detail?: string; /** H27: set once lines were lent; opens them (DelegationPack.tsx). */ pack?: string }; /** F2 S1: a continuation line, shown with Tool calls off. */ continuation?: boolean; action?: ReturnType<typeof import("./reply-action-guard.ts").toolAction>; ok?: boolean; /** An engine notice shown in the conversation; never an action or a tool outcome. */ notice?: boolean; /** Something is kept behind the step (step-detail.ts): its row opens. */ kept?: boolean; spoken?: string; summary?: string; setup?: boolean; authRequired?: boolean; sourceMessageId?: string; claudeUpdate?: boolean; errorDetails?: string; errorKind?: string; providerError?: ProviderErrorInfo; /** 1.0.18: a Fuigo / Flux refusal that is not a limit (limit-continuation.ts gatewayBusy): the one card's copy. */ busy?: import("./limit-continuation.ts").GatewayBusyFacts; localFailure?: LocalSetupFailure; /** The engine a local failure is about (an engine-folder failure), for the localized line. */ localFailureEngine?: string; localFailureEngineKind?: string; diagnostic?: RuntimeErrorDiagnostic; /** Full access approvals collapsed into one line: each step, newest last (bounded), and how many in all. */ steps?: string[]; stepCount?: number;
     /** 1.0.18 U6 E15: the turn ended with this step still open, so it has no recorded end ("No result"). A late real completion replaces the tool and clears it. */
     unrecorded?: boolean;
     /** The engine never ran this step (shared/message-visibility.ts NotRunStep): always shown, and the file it named. */
     notRun?: true; notRunFile?: string;
+    /** The step was refused before it ran: the driver said so (contracts.ts item.completed). Absent when nobody knows. */
+    denied?: true;
     /** An image made without an approval card (server/image-approval.ts): what was asked for and the whole prompt, shown folded like the card's. */
     imageRecord?: { summary: string; prompt: string };
     /** U4 S3: a hand-off row's "done when" line (server/done-when.ts), shown muted under the chip. */
-    doneWhen?: string };
+    doneWhen?: string;
+    /** What kind of step it was, when it ended and how (step-facts.ts). Absent on older rows, and each field when nobody stated it. */
+    step?: import("../shared/step-facts.ts").StepFacts };
   /** user messages sent INTO a running turn (capabilities.queueing): the
    * model saw it mid-turn, so the transcript marks it — a reader should
    * know the reply above it may already account for this line */
@@ -606,7 +612,7 @@ export interface Message {
   /** user messages: the standing instruction a scheduled or manual routine
    * run started with (shared/routine-run-marker.ts). A replayed history
    * labels it as that run. Server-written only. */
-  routineRunPrompt?: { trigger: RoutineRunMarkerTrigger; routineName: string };
+  routineRunPrompt?: { trigger: RoutineRunMarkerTrigger; routineName: string; runId?: string };
   /** user messages: the event prompt a calendar call posts when it falls due (index.ts deliverCalendarCall). Nobody typed it then, so it
    * is shown through the normal display scan like a routine's prompt, never with the owner's text exemption. Server-written only. */
   calendarSeed?: true;
@@ -692,6 +698,8 @@ export interface MessageMurage {
    * `state` because the transcript page passes only listed display keys (transcript-page.ts DISPLAY_KEYS). */
   state?: "open" | "kept" | "removed";
   budgetId?: string;
+  folderWorks?: boolean; otherFolders?: number; maxWorkMinutes?: number; period?: "day" | "week" | "month" | "goal";
+  crossing?: "warned" | "paused"; periodStart?: number; budgetRevision?: number; usedPercent?: number; tokenBound?: boolean;
   /** The 1.0.26 missed-routine line (project-updates.ts drainCardWork): the routine its [Run now] starts (POST /api/routines/:id/run). */
   routineId?: string;
   /** The 1.0.26 update line's work sentence (project-updates.ts, design r4 5 rule 5): "switched" offers [Keep asking] [OK], "turn-on" (a
@@ -703,7 +711,9 @@ export interface MessageMurage {
   status?: { key: string; data?: Readonly<Record<string, string | number>> };
 }
 /** The level a turn asked at, or "own": the owner's own work, which goes on at the bot's level. */
-export type CardLevel = Pick<import("./routine-permissions.ts").RoutinePeerSource, "permissionMode" | "triggerSource"> | "own";
+/** `owners`: the owner's own work that runs under a carried ceiling (a wake's, an idle routine's chat), not an automation's.
+ * `outside`: an outside event's (a webhook), whose steps ask as nobody the owner knows of started it. */
+export type CardLevel = Pick<import("./routine-permissions.ts").RoutinePeerSource, "permissionMode" | "triggerSource"> & { owners?: true; outside?: true } | "own";
 
 export type GroupDefaultResponder =
   | { kind: "member"; botId: string }
@@ -1033,6 +1043,7 @@ export interface TaskRecord {
 export type TaskResourceWaitKind = "working-folder" | "computer" | "browser" | "shared" | "thread-slot";
 export interface TaskResourceWait {
   resource: TaskResourceWaitKind;
+  routine?: "working" | "answer";
   /** Title of the thread being waited for, only when the viewer may see it. */
   holderTitle?: string;
   /** SL-L L1: place in line (1 = next), counting distinct earlier waiters. */
@@ -1453,6 +1464,7 @@ const COLORS: EmberColor[] = [
   "coral",
 ];
 
+import { dropStepDetails } from "./step-detail.ts";
 import { sectionKey, isWorkspaceChief, isIndividualAssistant, canReach, type ReachableBot } from "../shared/reach.ts";
 export { sectionKey, isWorkspaceChief, isIndividualAssistant, canReach };
 export type { ReachableBot };
@@ -1722,6 +1734,12 @@ function threadStateBytes(state: ThreadState): number {
 
 /** One held message's share of threadStateBytes. */
 const messageBytes = (m: Message): number => 512 + (m.text?.length ?? 0) * 2 + (m.png?.length ?? 0);
+
+/** The computer's shared mark before a deletion; when it cannot be saved the owner reads why the bot stays (a busy file keeps its own answer). */
+function markBeforeDelete(): void {
+  try { recordBotShared(database()); }
+  catch (cause) { if (isDatabaseBusy(cause)) throw cause; throw new Error("Murage couldn't save this. Free up some disk space and try again.", { cause }); }
+}
 
 /** bots.json never carries runtime activity: `busy`/`activity` are transient
  * per bot and per task, so every writer (ordinary saves and the package
@@ -2504,7 +2522,8 @@ export class Store {
       const legacyFile = messagesFile(threadId);
       // A thread that already has rows is not read: readThread would load all of them (one whole-thread read per conversation, 29 s for 12,000 on
       // a heavy install) only to return, because the import below it runs only for a thread with no rows.
-      if (pendingLegacy.has(basename(legacyFile)) && !mdb.threadHasRows(threadId)) mdb.readThread(threadId, legacyFile);
+      // One whose chat the owner deleted is not brought back; the chat leaves the list, and its file goes, in finishDeletedChats.
+      if (pendingLegacy.has(basename(legacyFile)) && !mdb.threadHasRows(threadId) && !this.deletedByItself(threadId)) mdb.readThread(threadId, legacyFile);
     }
     // The one-time Auto confirmation starts from what each bot has already
     // done, once per record: a bot that already used this computer keeps
@@ -2586,6 +2605,8 @@ export class Store {
       if(mode === "memory")this.lastReconciledRosterKey=key;
       this.afterRosterSave(bots, normalized, audienceUnchanged);
     } catch (error) {
+      // What the file holds is no longer what the last whole save wrote: the next save writes, even when it goes back to that text.
+      this.lastRosterKey = this.lastReconciledRosterKey = undefined;
       if (committed && !(error instanceof RosterPostCommitError)) throw new RosterPostCommitError(error, normalized);
       throw error;
     }
@@ -3186,6 +3207,24 @@ export class Store {
     this.emit({ type: "thread.deleted", threadId });
   }
 
+  /** Conversations of a deleted bot whose rows could not be removed, in this run (a start removes the rows of every unfinished deletion). */
+  private readonly owedThreads = new Set<string>();
+  /** Tries those of `threadIds` again; a throw keeps their deletion owed. */
+  removeOwedThreads(threadIds: readonly string[]): void {
+    for (const id of threadIds) if (this.owedThreads.has(id)) { this.deleteThreadRecord(id); this.owedThreads.delete(id); }
+  }
+
+  /** The record of a chat that has just left its list. While its rows are still there the chat is too: `relist` puts it back, or the next save
+   * of the list would drop it and leave its words behind with nothing that names them. */
+  private deleteListedThread(threadId: string, options: { committed?: () => void }, relist: () => void): void {
+    let gone = false;
+    try { this.refreshPendingThreads([threadId]); this.deleteThreadRecord(threadId, { committed: () => { gone = true; options.committed?.(); } }); }
+    catch (error) {
+      if (!gone) { relist(); this.refreshPendingThreads([threadId]); }
+      throw error;
+    }
+  }
+
   deleteGroup(id: string, options: { committed?: () => void } = {}): boolean {
     const group = this.group(id);
     if (!group) return false;
@@ -3203,6 +3242,7 @@ export class Store {
       const now = Date.now();
       for (const key of [groupDeletionKey(id), ...groupThreadIds]) if (recordOwnerDeletion(db, key, now, fluxAttempt)) recorded.push(key);
     });
+    const gone = () => { this.emit({type:"workroot",owner:`group:${id}`,paths:null}); this.emit({ type: "group.deleted", groupId: id, group }); };
     const priorGroups = this.groups;
     this.groups = this.groups.filter((g) => g.id !== id);
     this.refreshPendingThreads(groupThreadIds);
@@ -3213,24 +3253,26 @@ export class Store {
       // matches it and the deletion stands. Only while groups.json still has the room does the registry keep it too, and
       // the proof THIS attempt wrote is withdrawn (same rule as deleteBot): memory never disagrees with disk and boot
       // repair never deletes a live room's rows. An unreadable file counts as still having it.
-      if (!groupsFileLists(id)) { options.committed?.(); throw error; }
+      if (!groupsFileLists(id)) { try { for (const threadId of groupThreadIds) dropStepDetails(threadId); options.committed?.(); } finally { gone(); } throw error; }
       this.groups = priorGroups;
       this.refreshPendingThreads(groupThreadIds);
       try { transaction((db) => { for (const key of recorded) withdrawOwnerDeletion(db, key); withdrawFluxForget(db, fluxAttempt); }); } catch (e) { console.error("store: could not withdraw deletion record", e); }
       throw error;
     }
-    options.committed?.();
-    // Cross-store order (SPEC-P section 2): the JSON save above first, the
-    // messages.db rows second, one transaction. A crash between them leaves
-    // orphan rows the boot reconciler (reconcileProjectRecords) deletes.
-    // Lane E1 will route the open-request cancellation through
-    // completeRequest once it owns dispatch.
-    transaction((db) => deleteProjectRows(db, id, Date.now()));
-    for (const threadId of groupThreadIds) {
-      this.deleteThreadRecord(threadId);
-    }
-    this.emit({type:"workroot",owner:`group:${id}`,paths:null});
-    this.emit({ type: "group.deleted", groupId: id, group });
+    // from here the room is gone, whatever fails below, and every window hears it on every way out
+    try {
+      for (const threadId of groupThreadIds) dropStepDetails(threadId);
+      options.committed?.();
+      // Cross-store order (SPEC-P section 2): the JSON save above first, the
+      // messages.db rows second, one transaction. A crash between them leaves
+      // orphan rows the boot reconciler (reconcileProjectRecords) deletes.
+      // Lane E1 will route the open-request cancellation through
+      // completeRequest once it owns dispatch.
+      transaction((db) => deleteProjectRows(db, id, Date.now()));
+      for (const threadId of groupThreadIds) {
+        this.deleteThreadRecord(threadId);
+      }
+    } finally { gone(); }
     return true;
   }
 
@@ -3665,17 +3707,17 @@ export class Store {
     // A channel always has a conversation. Deleting the last one used to be
     // refused, silently in the channel view; it now leaves a fresh one.
     if (group.tasks.length < 2) this.createGroupTask(groupId, undefined, false);
-    group.tasks = group.tasks.filter((task) => task.threadId !== threadId);
-    this.refreshPendingThreads([threadId]);
-    this.deleteThreadRecord(threadId, options);
+    const listed = group.tasks;
+    group.tasks = listed.filter((task) => task.threadId !== threadId);
+    this.deleteListedThread(threadId, options, () => { group.tasks = listed; });
     if (group.threadId === threadId) {
       const next = group.tasks[0]!;
       group.threadId = next.threadId;
       group.pinnedCwd = next.pinnedCwd;
       group.pinnedMessageId = next.pinnedMessageId;
     }
-    this.saveGroups();
-    this.emit({ type: "group", groupId });
+    // the chat is gone, also when the list of rooms can't be written
+    try { this.saveGroups(); } finally { this.emit({ type: "group", groupId }); }
     return group;
   }
 
@@ -3763,7 +3805,7 @@ export class Store {
     if (t) return t;
     // SQLite is the source of truth; a thread with no rows imports its
     // legacy messages-<threadId>.json once, inside readThread
-    return this.cacheThread(threadId, mdb.readThread(threadId, messagesFile(threadId)));
+    return this.cacheThread(threadId, mdb.readThread(threadId, messagesFile(threadId), () => !this.deletedByItself(threadId)));
   }
 
   /** The read-side transform every loaded row receives: diagnostic
@@ -4202,13 +4244,13 @@ export class Store {
   /** 1.0.18 U6 E15 (pass 1, turn end): the open tool rows of exactly this turn (turn index, never a time window or the whole
    * thread) are marked `unrecorded`, so they stop spinning forever. Rows of another turn, engine notices and settled rows are
    * left as they are. Idempotent. Returns how many rows were marked. */
-  markTurnToolsUnrecorded(threadId: string, turnId: string): number {
+  markTurnToolsUnrecorded(threadId: string, turnId: string, stepOf?: (messageId: string) => import("../shared/step-facts.ts").StepFacts): number {
     let marked = 0;
     for (const row of this.turnRowsBounded(threadId, turnId)) {
       const tool = row.tool;
       if (row.role !== "bot" || row.kind !== "activity" || row.turnId !== turnId || !tool) continue;
       if (tool.ok !== undefined || tool.notice || tool.unrecorded) continue;
-      if (this.patchMessagePoint(threadId, row.id, { tool: { ...tool, unrecorded: true } })) marked += 1;
+      if (this.patchMessagePoint(threadId, row.id, { tool: { ...tool, unrecorded: true, ...(row.murageLine ? {} : { step: stepOf?.(row.id) ?? { ...tool.step, ended: "unfinished" as const } }) } })) marked += 1;
     }
     return marked;
   }
@@ -4887,16 +4929,17 @@ export class Store {
    * leave the user's message stranded above the screenshot). When the anchor
    * is still the leaf this is a plain append; otherwise the anchor's
    * children are re-parented onto the inserted message, so the transcript
-   * reads turn → artifact → follow-up and the leaf stays where it was. */
-  insertMessageAfter(threadId: string, anchorId: string | undefined, message: Omit<Message, "id" | "at">): Message {
+   * reads turn → artifact → follow-up and the leaf stays where it was. A `stableId` that already names a stored row returns that row. */
+  insertMessageAfter(threadId: string, anchorId: string | undefined, message: Omit<Message, "id" | "at"> & { at?: number }, stableId?: string): Message {
     return this.writing(threadId, () => {
       // A thread that is not loaded is not loaded for this: the anchor is read
       // by key, its children are among the rows stored since it, and the frames
       // that can still carry pixels are the newest few (mdb.newestScreenFrames).
       const t = this.threads.get(threadId);
       const anchorExists = anchorId !== undefined && (t ? t.messages.some((m) => m.id === anchorId) : mdb.readMessage(threadId, anchorId) !== null);
-      if (!anchorExists || this.activeLeaf(threadId) === anchorId) return this.appendMessage(threadId, message);
-      const full: Message = { id: newId(), at: Date.now(), ...redactBotAuthored(this.withTurnSender(threadId, message, anchorId)), parentId: anchorId };
+      if (!anchorExists || this.activeLeaf(threadId) === anchorId) return this.appendMessage(threadId, message, stableId);
+      if (stableId) { const held = t?.messages.find((m) => m.id === stableId) ?? mdb.storedMessage(threadId, stableId); if (held) return held; }
+      const full: Message = { id: stableId ?? newId(), at: Date.now(), ...redactBotAuthored(this.withTurnSender(threadId, message, anchorId)), parentId: anchorId };
       const children = t ? t.messages.filter((m) => m.parentId === anchorId) : this.childrenStoredAfter(threadId, anchorId!);
       // A splice, not an append: the leaf stays where it is, in memory and on
       // disk. mdb.appendMessage would move the stored leaf to this message,
@@ -5288,7 +5331,7 @@ export class Store {
       if (opts.staged) opts.beforeCreate?.(id);
       if (opts.seedMessages !== false) {
         this.appendMessage(bot.threadId, murageLine({ role: "bot", kind: "text", text: openingLine(name) }));
-        this.appendMessage(bot.threadId, murageLine({ role: "bot", kind: "options", card: intakeOpeningQuestion() as InfoCard }));
+        if (!bot.description.trim()) this.appendMessage(bot.threadId, murageLine({ role: "bot", kind: "options", card: intakeOpeningQuestion() as InfoCard }));
       }
     }, { op: "createBot" });
     // F10/E1: hooks run once the create has committed (an enclosing transaction waits for its own commit), never for a rolled-back
@@ -5387,10 +5430,13 @@ export class Store {
   emailDeletion?: { record: (id: string) => void; withdraw: (id: string) => void; commit: (id: string, emailConfirm?: string) => void };
 
   /** `emailConfirm` (r3.1 section 6) is the confirmation token the owner saw with the address text; only the single-bot DELETE route passes it. */
-  deleteBot(id: string, options: { emailConfirm?: string; beforeRemoval?: () => void; committed?: () => void } = {}): boolean {
+  deleteBot(id: string, options: { failedThreads?: string[]; emailConfirm?: string; beforeRemoval?: () => void; committed?: () => void } = {}): boolean {
     const bot = this.bot(id);
     if (!bot) return false;
     this.assertCanDelete([bot.threadId, ...(bot.tasks ?? []).map((t) => t.threadId)], id);
+    // The computer's own mark, before the only thing that can take a bot's mark away (phones/shared-mark.ts). An earlier write may have failed
+    // or never happened (the start's, a team repair's): if it cannot be written now, the bot stays, and with it the mark.
+    if (bot.partitionedAt !== undefined) markBeforeDelete();
     // Before any change: if the launcher still holds this bot's state the error propagates and the bot stays.
     this.releaseBotState?.(id);
     // SR07 H2: the set-aside place first, before any change of the deletion (the seats below, the deletion record): a place that cannot commit
@@ -5429,53 +5475,60 @@ export class Store {
       }
       console.error("store: bot roster replaced; finishing bot deletion after a roster error");
     }
-    options.committed?.();
+    // from here the bot is gone, whatever fails below, and every window hears it on every way out
     this.bots = nextBots;
-    try { this.emailDeletion?.commit(id, options.emailConfirm); } catch (e) { console.error("store: email removal intent stays for boot", e); }
-    this.browserModes.remove(id);
-    this.refreshPendingThreads(botThreadIds);
-    this.pruneMessageAllow(id);
-    transaction(db => captureBotDeletion(db, id));
-    if (seated.length) {
-      try {
-        this.saveGroups();
-      } catch (error) {
-        // the bot is already gone durably; a seat that could not be written
-        // is filtered on every read and pruned again by the next group save
-        console.error("store: deleteBot could not persist channel seats", error);
+    try {
+      for (const threadId of botThreadIds) dropStepDetails(threadId);
+      options.committed?.();
+      try { this.emailDeletion?.commit(id, options.emailConfirm); } catch (e) { console.error("store: email removal intent stays for boot", e); }
+      this.browserModes.remove(id);
+      this.refreshPendingThreads(botThreadIds);
+      this.pruneMessageAllow(id);
+      transaction(db => captureBotDeletion(db, id));
+      if (seated.length) {
+        try {
+          this.saveGroups();
+        } catch (error) {
+          // the bot is already gone durably; a seat that could not be written
+          // is filtered on every read and pruned again by the next group save
+          console.error("store: deleteBot could not persist channel seats", error);
+        }
       }
-    }
-    // every task's transcript goes with the bot, not just the open one
-    for (const threadId of new Set([bot.threadId, ...(bot.tasks ?? []).map((t) => t.threadId)])) {
-      try {
-        this.deleteThreadRecord(threadId);
-      } catch (error) {
-        console.error(`store: deleteBot could not remove thread ${threadId}`, error);
+      // every task's transcript goes with the bot, not just the open one
+      for (const threadId of new Set([bot.threadId, ...(bot.tasks ?? []).map((t) => t.threadId)])) {
+        try {
+          this.deleteThreadRecord(threadId);
+        } catch (error) {
+          options.failedThreads?.push(threadId);
+          this.owedThreads.add(threadId);
+          console.error(`store: deleteBot could not remove thread ${threadId}`, error);
+        }
       }
+      // the bot's workspace (files + memory) goes with it — same rule as its
+      // transcripts: deleting a bot deletes what it knew
+      try {
+        rmSync(workspaceDir(id), { recursive: true, force: true });
+        for (const suffix of ["general", "teams", "projects", "rooms"]) rmSync(workspaceDir(id) + "." + suffix, { recursive: true, force: true });
+      } catch {}
+      // Approval state deliberately lives outside the bot-writable workspace.
+      // It still belongs to the bot, so deleting the bot must remove staged
+      // proposals, manifests, and native-link ownership records with it.
+      try {
+        rmSync(join(DATA_DIR, "skill-state", id), { recursive: true, force: true });
+      } catch {}
+      removeBotFromEveryBotMarks(id);
+      // Checkpoint shadow repos (checkpoints.ts shadowDir) are snapshots the
+      // bot's own threads offered to roll back to. With the threads gone
+      // nothing can reach them, and a full-folder snapshot per working
+      // directory is the largest thing a bot leaves behind.
+      try {
+        rmSync(join(DATA_DIR, "checkpoints", id), { recursive: true, force: true });
+      } catch {}
+    } finally {
+      for (const group of seated) this.emit({ type: "group", groupId: group.id });
+      this.emit({type:"workroot",owner:`bot:${id}:*`,botId:id,paths:null});
+      this.emit({ type: "bot.deleted", botId: id });
     }
-    // the bot's workspace (files + memory) goes with it — same rule as its
-    // transcripts: deleting a bot deletes what it knew
-    try {
-      rmSync(workspaceDir(id), { recursive: true, force: true });
-      for (const suffix of ["general", "teams", "projects", "rooms"]) rmSync(workspaceDir(id) + "." + suffix, { recursive: true, force: true });
-    } catch {}
-    // Approval state deliberately lives outside the bot-writable workspace.
-    // It still belongs to the bot, so deleting the bot must remove staged
-    // proposals, manifests, and native-link ownership records with it.
-    try {
-      rmSync(join(DATA_DIR, "skill-state", id), { recursive: true, force: true });
-    } catch {}
-    removeBotFromEveryBotMarks(id);
-    // Checkpoint shadow repos (checkpoints.ts shadowDir) are snapshots the
-    // bot's own threads offered to roll back to. With the threads gone
-    // nothing can reach them, and a full-folder snapshot per working
-    // directory is the largest thing a bot leaves behind.
-    try {
-      rmSync(join(DATA_DIR, "checkpoints", id), { recursive: true, force: true });
-    } catch {}
-    for (const group of seated) this.emit({ type: "group", groupId: group.id });
-    this.emit({type:"workroot",owner:`bot:${id}:*`,botId:id,paths:null});
-    this.emit({ type: "bot.deleted", botId: id });
     return true;
   }
 
@@ -5507,6 +5560,9 @@ export class Store {
       patch = { ...patch, ...(activeFollows ? { resumeCursors: {}, resumePolicies: undefined, replayPending: undefined, effortTouch: undefined } : {}), ...(tasks ? { tasks: tasks.map(task => task.modelSelection === undefined ? withoutEffortSent({ ...task, resumeCursors: {}, resumePolicies: undefined, replayPending: undefined, effortTouch: undefined }) : task) } : {}) };
     }
     const partitionedAt = bot.partitionedAt ?? patch.partitionedAt ?? (patch.sharedWith && patch.sharedWith.mode !== "none" ? Date.now() : undefined);
+    // The computer's own mark, before the save that first marks a bot (phones/shared-mark.ts): it outlives the bot. If it cannot be written,
+    // the bot is not shared.
+    if (partitionedAt !== undefined && bot.partitionedAt === undefined) recordBotShared(database());
     const formerName = bot.name;
     const continuityChanged = (bot.continuity === true || patch.continuity === true) && ["continuity", "continuityOptions", "modelSelection"].some(key => Object.hasOwn(patch, key) && JSON.stringify(bot[key as keyof BotRecord]) !== JSON.stringify(patch[key as keyof BotRecord]));
     const continuityGeneration = bot.continuityGeneration ?? 0;
@@ -7068,10 +7124,10 @@ export class Store {
     // SR07 H2: the set-aside place first, before any change (a place that cannot commit leaves the chat listed)
     cleanThreadSetAside(database(), threadId);
     if (bot.tasks.length < 2) this.createTask(botId, undefined, false);
-    bot.tasks = bot.tasks!.filter((t) => t.threadId !== threadId);
+    const listed = bot.tasks;
+    bot.tasks = listed.filter((t) => t.threadId !== threadId);
     // the deleted task's thread leaves the pending set now, not at the next hourly reconcile
-    this.refreshPendingThreads([threadId]);
-    this.deleteThreadRecord(threadId, options);
+    this.deleteListedThread(threadId, options, () => { bot.tasks = listed; });
     if (bot.threadId === threadId) {
       // The list knows its visible order. A stale choice, or one from another
       // bot, falls back to a surviving task on this bot.
@@ -7086,11 +7142,19 @@ export class Store {
     catch(error){
       if(error instanceof RosterPostCommitError)this.publishCommitted(bot,error.normalized);
       this.taskWorkRoot(botId,this.taskByThread(botId,threadId)??{threadId,cwd:null});
+      // the chat is gone all the same
+      this.emit({ type: "bot", botId });
       throw error;
     }
     this.taskWorkRoot(botId,this.taskByThread(botId,threadId)??{threadId,cwd:null});
     this.emit({ type: "bot", botId });
     return bot;
+  }
+
+  /** The owner deleted this one conversation. Not said of a bot or room with a record of its own: that delete never reached the saved list. */
+  private deletedByItself(threadId: string): boolean {
+    const db = database(), holds = (item: { threadId: string; tasks?: Array<{ threadId: string }> }) => item.threadId === threadId || Boolean(item.tasks?.some((task) => task.threadId === threadId));
+    return ownerDeletedThread(db, threadId) && !this.bots.some((bot) => holds(bot) && botDeleted(db, bot.id)) && !this.groups.some((group) => holds(group) && ownerDeletedThread(db, groupDeletionKey(group.id)));
   }
 
   /** At the start, before unfinished deletions are sorted: a conversation whose deletion committed while the roster still listed it (the app

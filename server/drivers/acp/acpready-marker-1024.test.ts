@@ -7,7 +7,7 @@
 // required mount stayed live but wrote no marker before the deadline, the marker branch refused the turn before the owner fallback (which
 // sat inside the list branch) was ever reached. These rows run the real Gemini driver on the engine's real wire (fake ACP engine process
 // that connects to every handed server, real mount relay and children, real fenced submit), one row per required mount that can miss.
-import { chmodSync, mkdtempSync } from "node:fs";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -77,6 +77,30 @@ const toldTitle = (records: { events: any[] }) => String(records.events.find(eve
 const completion = (records: Awaited<ReturnType<typeof create>>, turnId: string) => records.until(e => e.type === "turn.completed" && e.turnId === turnId, 40_000);
 
 describe("1.0.24 acpready: a marker-only engine's owner turn is never refused for a required mount that missed its marker deadline", () => {
+  it("a routine retries a late agents marker before retiring the mount", async () => {
+    const gate = join(root, "finish-startup");
+    const warn = console.warn;
+    vi.spyOn(console, "warn").mockImplementation((...args) => {
+      if (String(args[0]).includes("not listed by the engine")) writeFileSync(gate, "");
+      warn(...args);
+    });
+    const agents = ["-e", `const fs = require("node:fs");
+      const timer = setInterval(() => {
+        if (fs.existsSync(process.argv[1])) {
+          clearInterval(timer);
+          fs.writeFileSync(process.env.MURAGE_MCP_LISTED_FILE, String(Date.now()));
+        }
+      }, 20);
+      process.stdin.resume();`, gate];
+    const records = await create(true);
+    const turn = turnFor(OWNER, { id: "late", memory: MARKS, agents, connect: true, told: /./ });
+    const sent = await instance!.adapter.sendTurn({ ...turn, background: true, usageFeature: "routine" });
+    const done = await completion(records, sent.turnId);
+    expect({ unknown: done.type === "turn.completed" && done.mcpReadiness, loading: JSON.stringify(prompts()).includes("may still have been loading") })
+      .toEqual({ unknown: undefined, loading: false });
+    expect({ ok: done.type === "turn.completed" && done.ok, prompts: prompts().length, told: toldTitle(records) }).toEqual({ ok: true, prompts: 1, told: "" });
+  }, 60_000);
+
   for (const row of ROWS) {
     it(`A1-${row.id}: the decided owner's Gemini turn is prompted and completes, no refusal row, the bot told what is missing`, async () => {
       const records = await create(row.connect);

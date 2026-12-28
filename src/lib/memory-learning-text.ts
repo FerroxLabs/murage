@@ -5,7 +5,7 @@
 // They live apart from memory-learning.ts because that file is read by server tests, which cannot
 // reach the renderer's language catalogue.
 import { canRaiseCeiling } from "@/lib/learning-limit";
-import { t } from "@/lib/i18n";
+import { t } from "@/lib/review-words-pack";
 import type { LocaleKey } from "@/locales";
 import { ceilingState, formatTokens, learningConnectionLabel, type LearningCeilingStatus, type MemoryLearning, type SemanticIndexStatus } from "@/lib/memory-learning";
 
@@ -57,12 +57,12 @@ export function ceilingStatusLine(ceiling: LearningCeilingStatus): { text: strin
 }
 
 /** The smart-search phrase of the status line (the same words as the shared contract's, in the language in use). */
-export function semanticPhrase(semantic: SemanticIndexStatus): string {
+export function semanticPhrase(semantic: SemanticIndexStatus, showReady = true): string {
   // q1024-memhonest (GAPCHECK 13): what the last recall really did wins over the index marker
   if (semantic.lastRecall?.cut === "unavailable") return t("memoryLearning.semantic.recallEmpty");
   if (semantic.state === "ready" && semantic.lastRecall && !semantic.lastRecall.smart) return t("memoryLearning.semantic.recallKeyword");
   if (semantic.state === "keyword-only") return t("memoryLearning.semantic.keywordOnly");
-  if (semantic.state === "ready") return t("memoryLearning.semantic.ready");
+  if (semantic.state === "ready") return showReady ? t("memoryLearning.semantic.ready") : "";
   if (semantic.total <= 0) return t("memoryLearning.semantic.starting");
   return t("memoryLearning.semantic.indexing", { done: semantic.done.toLocaleString("en-US"), total: semantic.total.toLocaleString("en-US") });
 }

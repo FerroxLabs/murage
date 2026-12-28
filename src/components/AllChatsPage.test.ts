@@ -321,3 +321,37 @@ describe("Chats sections at 50+ chats", () => {
     for (const banned of BANNED) expect(html).not.toMatch(banned);
   });
 });
+
+describe("Chats overview", () => {
+  it("calls out a chat that needs you in the day list", () => {
+    const held = appendChatPage(NO_CHATS, { chats: [row("question", 1, { unread: true })], total: 1, next: null }, true);
+    expect(render({ held, waitingThreads: new Set(["question"]) })).toContain("Needs you");
+    expect(render({ held })).not.toContain("Needs you");
+  });
+
+  it("explains an empty combined search without claiming a failed search had no matches", () => {
+    const query = "supplier price list", filters = { unread: true };
+    const empty = render({ query, filters, hitRows: [] });
+    expect(empty).toContain("No chat matches");
+    expect(empty).toContain("Nothing is unread with “supplier price list” in it.");
+    for (const pending of [{ searchingMessages: true }, { hitsFailed: "offline" }, { hitsPartial: true, hitRows: [] }]) {
+      expect(render({ query, filters, ...pending })).not.toContain("No chat matches");
+    }
+  });
+});
+
+it("keeps the readiness warning instead of declaring older messages absent", () => {
+  const page = render({ query: "supplier", hitsPartial: true, hitRows: [] });
+  expect(page).toContain("Search is still getting ready for older ones.");
+  expect(page).not.toContain("No messages match");
+  expect(page).not.toContain("No chat matches");
+});
+
+it.each([
+  { filters: { unread: true }, scope: "Unread" },
+  { filters: { botId: "ember", pinned: true }, scope: "Ember, Pinned" },
+])("limits a short search miss to titles in $scope", ({ filters, scope }) => {
+  const page = render({ query: "AI", filters });
+  expect(page).toContain(`No chat titles match “AI” with these filters (${scope}).`);
+  expect(page).not.toContain("Nothing is unread");
+});

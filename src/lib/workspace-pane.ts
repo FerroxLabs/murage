@@ -10,6 +10,7 @@
 // - Every tab names its file by scope + relative path (an identity the
 //   server issued), never by an absolute path. Opening another bot's file
 //   never changes the selected conversation: tabs carry their own scope.
+import { t } from "./i18n";
 import { requestFailedSentence } from "./request-failed";
 import { desktopSurfaceHeaders, ensureDesktopSurfaceSecret } from "@/lib/live-events";
 import { WorkspaceFileRequestError, documentKey, type DocumentIdentity } from "@/lib/document-session";
@@ -29,11 +30,14 @@ import {
 // ── Geometry ─────────────────────────────────────────────────────────────
 
 /** The rail can never be narrower than this: the editor toolbar wraps below it. */
-export const WORKSPACE_PANE_MIN_WIDTH = 320;
+export const WORKSPACE_PANE_MIN_WIDTH = 360;
 export const WORKSPACE_PANE_DEFAULT_WIDTH = 440;
-/** The conversation beside the rail keeps at least this much on a wide
- * screen; below `md` the rail covers the chat instead of squeezing it. */
-export const WORKSPACE_PANE_MIN_CHAT_WIDTH = 360;
+/** The conversation beside the rail keeps at least this much. Without room for
+ * both, the rail lies over the chat instead of squeezing it. */
+export const WORKSPACE_PANE_MIN_CHAT_WIDTH = 600;
+/** Narrower than this no useful strip of chat would show beside the rail: it
+ * takes the whole width, with Back to chat, as on a phone. */
+export const WORKSPACE_PANE_COVER_WIDTH = 560;
 /** Where the width survives a reload (per browser, a convenience only). */
 export const WORKSPACE_PANE_WIDTH_KEY = "murage-workspace-pane-width";
 
@@ -65,19 +69,22 @@ export interface WorkspaceTab {
 }
 
 export interface WorkspacePaneState {
+  /** No room beside the chat: the rail lies over it, under the top bar. */
   compact: boolean;
+  /** Not even that: the rail takes the whole width. */
+  covers?: boolean;
   section: "files" | "memory";
   filesRequest?: { botId?: string; threadId?: string; artifactId?: string; library?: boolean };
   open: boolean;
   width: number;
   /** The document takes the whole column and the chat steps aside. */
   expanded: boolean;
-  /** Below `md` the pane and the chat take turns; above it this is ignored. */
+  /** Where the pane lies over the chat the two take turns; beside it this is ignored. */
   compactView: "chat" | "workspace";
   tabs: WorkspaceTab[];
   activeTabId: string | null;
   /** A close refused because the tab holds unsaved text. The pane asks. */
-  closeRequest: string | null;
+  closeRequest: string | { pane: true } | null;
 }
 
 export const initialWorkspacePaneState: WorkspacePaneState = {
@@ -105,16 +112,20 @@ export type WorkspacePaneAction =
   /** Show the rail for a conversation without opening a file. */
   | { type: "show"; section?: "files" | "memory"; filesRequest?: WorkspacePaneState["filesRequest"] }
   | { type: "activate"; id: string }
+  /** Back to the list of files. Every open tab stays open. */
+  | { type: "showList" }
   | { type: "close"; id: string; force?: boolean }
   | { type: "cancelClose" }
   | { type: "pin"; id: string }
+  /** Keep open turned off: the next look may take this tab's place again. */
+  | { type: "unpin"; id: string }
   | { type: "setMode"; id: string; mode: WorkspaceTabMode }
   | { type: "setDirty"; id: string; dirty: boolean }
-  | { type: "setOpen"; open: boolean }
+  | { type: "setOpen"; open: boolean; force?: boolean }
   | { type: "setWidth"; width: number; containerWidth?: number }
   | { type: "setExpanded"; expanded: boolean }
   | { type: "setCompactView"; view: "chat" | "workspace" }
-  | { type: "setCompact"; compact: boolean };
+  | { type: "setCompact"; compact: boolean; covers?: boolean };
 
 export function tabIdentity(tab: Pick<WorkspaceTab, "scope" | "relativePath">): DocumentIdentity {
   return { scope: { botId: tab.scope.botId, threadId: tab.scope.threadId }, relativePath: tab.relativePath };
@@ -183,6 +194,8 @@ export function workspacePaneReducer(state: WorkspacePaneState, action: Workspac
       if (!state.tabs.some(tab => tab.id === action.id)) return state;
       return shown({ ...state, activeTabId: action.id, closeRequest: null });
     }
+    case "showList":
+      return state.activeTabId === null ? state : { ...state, activeTabId: null, closeRequest: null };
     case "close": {
       const index = state.tabs.findIndex(tab => tab.id === action.id);
       if (index < 0) return state.closeRequest === action.id ? { ...state, closeRequest: null } : state;
@@ -198,6 +211,9 @@ export function workspacePaneReducer(state: WorkspacePaneState, action: Workspac
       return state.closeRequest === null ? state : { ...state, closeRequest: null };
     case "pin":
       return mapTab(state, action.id, tab => (tab.pinned ? tab : { ...tab, pinned: true }));
+    case "unpin":
+      // Being edited keeps a tab open by itself; there is nothing to turn off.
+      return mapTab(state, action.id, tab => (tab.pinned && tab.mode === "preview" ? { ...tab, pinned: false } : tab));
     case "setMode":
       // An edit tab is persistent by definition; a dirty tab keeps its
       // editor, since Preview would hide the unsaved text.
@@ -209,6 +225,9 @@ export function workspacePaneReducer(state: WorkspacePaneState, action: Workspac
     case "setDirty":
       return mapTab(state, action.id, tab => (tab.dirty === action.dirty ? tab : { ...tab, dirty: action.dirty }));
     case "setOpen":
+      if (state.open && !action.open && !action.force && state.tabs.some(tab => tab.dirty)) {
+        return { ...state, section: "files", closeRequest: { pane: true } };
+      }
       if (state.open === action.open) return action.open ? state : (state.closeRequest ? { ...state, closeRequest: null } : state);
       return { ...state, open: action.open, closeRequest: null, ...(action.open ? {} : { expanded: false }) };
     case "setWidth": {
@@ -220,7 +239,7 @@ export function workspacePaneReducer(state: WorkspacePaneState, action: Workspac
     case "setCompactView":
       return state.compactView === action.view && !(action.view === "chat" && state.expanded) ? state : { ...state, compactView: action.view, ...(action.view === "chat" ? { expanded: false } : {}) };
     case "setCompact":
-      return state.compact === action.compact ? state : { ...state, compact: action.compact };
+      return state.compact === action.compact && Boolean(state.covers) === Boolean(action.covers) ? state : { ...state, compact: action.compact, covers: action.covers };
     default:
       return state;
   }
@@ -298,8 +317,14 @@ export async function workspaceApi(path: string, init?: RequestInit, fetchImpl: 
     headers: { "content-type": "application/json", "x-murage-surface": "desktop", ...desktopSurfaceHeaders(), ...init?.headers },
     redirect: "error",
   });
-  const body = (await response.json().catch(() => ({}))) as { error?: unknown; code?: unknown; currentRevision?: unknown };
-  if (response.ok) return body;
+  const value = await response.json().catch(() => null);
+  if (response.ok) {
+    if (value && typeof value === "object" && !Array.isArray(value)) return value;
+    const url = new URL(path, "http://local");
+    throw new Error(url.pathname === WORKSPACE_FILES_ROUTES.read
+      ? t("workspacePane.readError", { name: fileName(url.searchParams.get("path") ?? "") }) : requestFailedSentence(response.status));
+  }
+  const body = (value ?? {}) as { error?: unknown; code?: unknown; currentRevision?: unknown };
   const message = typeof body.error === "string" ? body.error : requestFailedSentence(response.status);
   if (isWorkspaceFileErrorCode(body.code)) {
     throw Object.assign(
@@ -310,8 +335,10 @@ export async function workspaceApi(path: string, init?: RequestInit, fetchImpl: 
   throw Object.assign(new Error(message), { status: response.status });
 }
 
-export function readWorkspaceFile(call: ApiCall, scope: WorkspaceScopeRef, relativePath: string, signal?: AbortSignal): Promise<WorkspaceReadResult> {
-  return call(workspaceUrl(WORKSPACE_FILES_ROUTES.read, scope, { path: relativePath }), signal ? { signal } : undefined) as Promise<WorkspaceReadResult>;
+export async function readWorkspaceFile(call: ApiCall, scope: WorkspaceScopeRef, relativePath: string, signal?: AbortSignal): Promise<WorkspaceReadResult> {
+  const read = await call(workspaceUrl(WORKSPACE_FILES_ROUTES.read, scope, { path: relativePath }), signal ? { signal } : undefined) as WorkspaceReadResult;
+  if (typeof read?.content !== "string") throw new Error(t("workspacePane.readError", { name: fileName(relativePath) }));
+  return read;
 }
 
 export function writeWorkspaceFile(call: ApiCall, request: WorkspaceWriteRequest): Promise<SaveReceipt> {

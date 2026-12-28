@@ -14,6 +14,9 @@ import { EnginesSettings } from "../../EnginesSettings";
 import { ModelsSettings } from "../../ModelsSettings";
 import { PasteKeys } from "../../PasteKeys";
 import { Card, PartSlot, PartsHost } from "../../SettingsPrimitives";
+import { knownComputer } from "@/lib/surface";
+import { newSettingsPages, settingsPageOn } from "@/lib/settings-new-pages";
+import { ModelAccounts } from "../ModelAccounts";
 import { PageCards } from "../PageCards";
 import { NewBotEffortRow } from "../rows/BotRows";
 import { EnginesReadout } from "../EnginesReadout";
@@ -24,7 +27,8 @@ import { deviceGate } from "./page-kit";
  *  a key or a command line as the onComputer stub. undefined while the surface has not answered. */
 export function modelsLive({ desktop, cloud = false }: { desktop: boolean | undefined; cloud?: boolean }): boolean | undefined {
   if (desktop === undefined) return undefined;
-  return desktop === true && !cloud;
+  // HTTPS owners have the desktop surface without being the computer. Keep their original controls with the switch off.
+  return desktop && !cloud && (!settingsPageOn() || knownComputer() !== false);
 }
 
 export function modelsCards({ desktop, cloud = false }: Pick<SettingsPageProps, "desktop"> & { cloud?: boolean }): SettingsPageCard[] {
@@ -77,7 +81,9 @@ export function modelsCardsFor(mode: SettingsPageProps["mode"], input: Pick<Sett
   return [...lead("models.providers"), ...lead("models.paste-keys"), ...cards.filter((card) => card.id !== "models.providers" && card.id !== "models.paste-keys")];
 }
 
-export default function ModelsPage({ mode, desktop, cloud }: SettingsPageProps) {
+export default function ModelsPage({ mode, desktop, cloud, anchor }: SettingsPageProps) {
+  // The redrawn page, only where the controls are live and the Settings page is on. Everybody else keeps today's page.
+  if (modelsLive({ desktop, cloud }) === true && newSettingsPages(desktop)) return <ModelAccounts mode={mode} arrival={anchor} />;
   return (
     <PartsHost>
       {modelsLive({ desktop, cloud }) === true && <ModelsSettings />}

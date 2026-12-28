@@ -2,6 +2,7 @@
 // index.ts mounts (cardRoute, internalRoute) on a real sqlite card store, the real catalog and the real route-policy gates.
 // The writer is a fixture that follows the bot/task writer handlers' order (busy 409, multi-task 409, SV0 stale 409, then one
 // save of the setting and its J0 row): it is the producer M6 calls, not the thing under test.
+import { selfKillArgs, wasSelfKilled } from "../testing/platform-fixtures.ts";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -60,12 +61,17 @@ const LOCAL_DESKTOP: CardCaller = { kind: "local", route: { desktop: true, compa
 const LOCAL_PHONE: CardCaller = { kind: "local", route: { desktop: false, companion: true, door: false, bot: false }, surface: "phone" };
 const OWNER_TEXT: TurnOrigin = { ownerText: true, noLimitsOrigin: "owner", depth: 0, internalEvent: false };
 const dirs: string[] = [];
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+const databases: DatabaseSync[] = [];
+afterEach(() => {
+  for (const db of databases.splice(0)) db.close();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 function world(options: { catalog?: CatalogInputs; dir?: string } = {}) {
   const dir = options.dir ?? mkdtempSync(join(tmpdir(), "m6-"));
   if (!options.dir) dirs.push(dir);
   const db = new DatabaseSync(join(dir, "cards.db"));
+  databases.push(db);
   const tx = <T,>(op: (d: DatabaseSync) => T): T => {
     if (db.isTransaction) return op(db);
     db.exec("BEGIN IMMEDIATE");
@@ -183,8 +189,8 @@ describe("M6 settings from chat", () => {
   it("W4: a process killed after the writer's commit and before settle reads SETTLED changed after restart, written once", async () => {
     const dir = mkdtempSync(join(tmpdir(), "m6-kill-")); dirs.push(dir);
     const child = join(HERE, "testing", "m6-kill-child.ts");
-    const run = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", child, dir], { encoding: "utf8", timeout: 60_000 });
-    expect(run.signal).toBe("SIGKILL");
+    const run = spawnSync(process.execPath, [...selfKillArgs, "--experimental-strip-types", "--no-warnings", child, dir], { encoding: "utf8", timeout: 60_000 });
+    expect(wasSelfKilled(run)).toBe(true);
     // restart: the writer's durable state is the only source; the child's memory is gone
     const disk = JSON.parse(readFileSync(join(dir, "writer.json"), "utf8")) as { settings: Record<string, { modelSelection: string }>; journal: Record<string, JournalRow>; writes: unknown[] };
     const { cardId, changeId } = JSON.parse(readFileSync(join(dir, "card.json"), "utf8")) as { cardId: string; changeId: string };

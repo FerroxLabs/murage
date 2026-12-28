@@ -1,9 +1,11 @@
 import { readTurnPolicy } from "./decision/index.ts";
 import { executionStore } from "./execution-audience.ts";
+import { DATA_DIR } from "./config.ts";
+import { isSecretExportFile } from "./export-secrets.ts";
 import { partitionFileRefusal } from "./partition-files.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { writeFileSync } from "./counted-fs.ts";
-import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, unlinkSync, type Stats } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, unlinkSync, type Stats } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import type { DatabaseSync } from "node:sqlite";
@@ -100,6 +102,21 @@ function sourceFile(root: string, relative: string, noLimits = false) {
     observed.push([path, stat]);
   }
   return { path, stat: observed.at(-1)![1], observed };
+}
+/** Browser password and cookie stores, service accounts and saved infrastructure state, whose names export-secrets.ts does not know. */
+const SIGN_IN_STORE = /^(?:logins(?:-backup)?\.json|key[34]\.db|login data.*|web data.*|local state|cookies.*|service[-_ ]?account.*\.json|.*\.tfstate(?:\..*)?|wallet\.dat|.*\.keychain(?:-db)?)$/i;
+/** A finished file elsewhere on this computer, by its full path (No limits only: there the bot could copy it into its folder and hand
+ * over the copy). Secret and hidden files, links to them and Murage's own data are refused; never on a Cloud home, where the server
+ * can read more than the bot. */
+function outsideFile(path: string) {
+  const real = realpathSync.native(path);
+  if (existsSync(DATA_DIR) && workspacePathWithin(real, realpathSync.native(DATA_DIR))) fail(403, "Murage's own files are not handed over.");
+  if ([path, real].some(at => isSecretExportFile(at.split(sep).join("/")) || SIGN_IN_STORE.test(basename(at)))) fail(403, "This is a secret or hidden file, so it is not handed over.");
+  const stat = lstatSync(real);
+  if (!stat.isFile()) fail(409, "Only ordinary files are supported.");
+  // Every check above goes by name and folder, and a hard link gives the same bytes a second name that passes them all.
+  if (stat.nlink !== 1) fail(409, "This file has a second name elsewhere on this computer (a hard link), so it is not handed over.");
+  return { path: real, stat, observed: [[real, stat]] as Array<[string, Stats]> };
 }
 // 0.1.52 R3-T1: workspace discovery (server/workspace-files.ts) reuses these
 // exact rules instead of a second copy. Behaviour is unchanged.
@@ -250,10 +267,18 @@ export function registerArtifact(db: DatabaseSync, storageRoot: string, input: A
     const bot = executionStore()?.bot(input.botId);
     const denied = bot && !noLimits ? partitionFileRefusal(bot, input.threadId, [input.relativePath], scope.workspaceRoot) : null;
     if (denied) fail(403, denied);
-    const root = rootPath(scope.workspaceRoot), source = sourceFile(root, input.relativePath, noLimits);
+    const root = rootPath(scope.workspaceRoot);
+    let outside: ReturnType<typeof outsideFile> | undefined;
+    if (noLimits && isAbsolute(input.relativePath) && input.relativePath.length <= 2048 && process.env.MURAGE_CLOUD_ROLE !== "home") {
+      const inside = [root, resolve(scope.workspaceRoot)].find(base => workspacePathWithin(resolve(input.relativePath), base));
+      if (!inside) outside = outsideFile(resolve(input.relativePath));
+      // Outside, the path is kept from the workspace ("../reports/a.csv"): Files finds the row, and nothing reads the original again.
+      input = { ...input, relativePath: relative(inside ?? root, resolve(input.relativePath)).split(sep).join("/") };
+    }
+    const source = outside ?? sourceFile(root, input.relativePath, noLimits);
     const limit = noLimits ? Number.POSITIVE_INFINITY : ARTIFACT_MAX_BYTES;
     const bytes = readVerified(source.path, limit, source.stat, noLimits);
-    if (source.observed.some(([path, stat]) => !same(stat, lstatSync(path)))) fail(409, "The file location changed during verification.");
+    if (source.observed.some(([path, stat]) => !same(stat, lstatSync(path))) || (outside && realpathSync.native(outside.path) !== outside.path)) fail(409, "The file location changed during verification.");
     const sha256 = hash(bytes);
     // Before the blob and the row: a save-version or keep-previous copy is
     // exactly the revision the caller verified, or it is nothing at all.
@@ -296,12 +321,18 @@ export function listArtifacts(db: DatabaseSync, storageRoot: string, query: Arti
   if (!Number.isInteger(page) || page < 0 || page > 100_000 || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100
     || (query.query !== undefined && (typeof query.query !== "string" || query.query.length > 200))
     || [query.botId, query.threadId].some(value => value !== undefined && (typeof value !== "string" || value.length > 200))
+    || (query.path !== undefined && (typeof query.path !== "string" || !query.path || query.path.length > 4096 || !query.botId || !query.threadId))
     || (query.kind !== undefined && !["html", "text", "image", "other"].includes(query.kind))
     || [query.since, query.until].some(value => value !== undefined && (!Number.isSafeInteger(value) || value < 0))) fail(400, "Invalid Files filters.");
+  // One exact file: the same path in the same folder. A copy saved from another chat that works in that folder is a copy of this file;
+  // the same path in another folder is not. The rule below still leaves out every copy this caller may not see.
+  const at = query.path === undefined ? undefined : scopes.find(scope => scope.botId === query.botId && scope.threadId === query.threadId);
+  if (query.path !== undefined && !at) return { items: [], total: 0, page, pageSize };
+  const threadId = at ? "" : query.threadId ?? "", folder = at ? artifactWorkspaceIdentity(at.workspaceRoot) : "";
   const predicate = `EXISTS (SELECT 1 FROM json_each(?) s WHERE json_extract(s.value,'$.botId')=bot_id AND json_extract(s.value,'$.workspaceRoot')=source_root AND (json_extract(s.value,'$.threadId') IS NULL OR json_extract(s.value,'$.threadId')=thread_id))
-    AND (?='' OR bot_id=?) AND (?='' OR thread_id=?) AND (?='' OR kind=?) AND (? IS NULL OR created_at>=?) AND (? IS NULL OR created_at<=?) AND (?='' OR instr(lower(name || ' ' || relative_path),?)>0)`;
+    AND (?='' OR bot_id=?) AND (?='' OR thread_id=?) AND (?='' OR kind=?) AND (? IS NULL OR created_at>=?) AND (? IS NULL OR created_at<=?) AND (?='' OR instr(lower(name || ' ' || relative_path),?)>0) AND (?='' OR (source_root=? AND relative_path=?))`;
   const search = (query.query ?? "").toLowerCase().trim();
-  const args = [JSON.stringify(scopes.map(scope => ({ ...scope, workspaceRoot: artifactWorkspaceIdentity(scope.workspaceRoot) }))), query.botId ?? "", query.botId ?? "", query.threadId ?? "", query.threadId ?? "", query.kind ?? "", query.kind ?? "", query.since ?? null, query.since ?? null, query.until ?? null, query.until ?? null, search, search];
+  const args = [JSON.stringify(scopes.map(scope => ({ ...scope, workspaceRoot: artifactWorkspaceIdentity(scope.workspaceRoot) }))), query.botId ?? "", query.botId ?? "", threadId, threadId, query.kind ?? "", query.kind ?? "", query.since ?? null, query.since ?? null, query.until ?? null, query.until ?? null, search, search, folder, folder, query.path ?? ""];
   const total = Number(db.prepare(`SELECT COUNT(*) AS n FROM artifacts WHERE ${predicate}`).get(...args)?.n ?? 0);
   const rows = db.prepare(`SELECT * FROM artifacts WHERE ${predicate} ORDER BY created_at DESC,id LIMIT ? OFFSET ?`).all(...args, pageSize, page * pageSize) as unknown as Row[];
   return { items: rows.map(row => publicRow(row, matching(row, access)!, storageRoot)), total, page, pageSize };

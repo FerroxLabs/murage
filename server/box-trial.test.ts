@@ -2,6 +2,8 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+vi.mock("node:dns/promises", () => ({ lookup: async () => [{ address: "1.1.1.1" }] }));
+
 describe("Box trial provisioning", () => {
   let api: Server;
   let provisionBox: typeof import("./box.ts").provisionBox;

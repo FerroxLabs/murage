@@ -27,7 +27,7 @@ const routerDeps = getSurfaces => surfacesModule.attentionRouterDeps ? surfacesM
 const ownerPrefs = () => {
   const state = notifySurfaceDefaults("upgrade", "darwin");
   Object.assign(state.surfaces, { notify: true, receipt: true, tray: true, pill: true, badge: true });
-  state.notifyActions = false;
+  Object.assign(state, { notifyActions: false, hideFullscreen: false, respectFocus: false, nudgeMinutes: 0, receiptMinMinutes: 0, quietSummary: false });
   return state;
 };
 
@@ -177,7 +177,7 @@ test("ASTRA N06: a card that lands on the pill after its receipt does not hide t
 // FABLE H1 / ASTRA High on 48d796f121: a card decided "pill" is retired with no banner, so the pill rung is offered only when the pill
 // can show now and only for the local home (the pill reads the local Needs you count). Each row enters through main.offer.
 const pillRefusedRows = [
-  // H1: full screen with "hide in full screen" off (the upgrade default): the router does not hold, the pill window refuses.
+  // H1: full screen with "hide in full screen" off: the router does not hold, the pill window refuses.
   { name: "full screen", options: { quietNow: { fullscreen: true } } },
   // H1: presence not known yet: the pill window refuses until locked/sharing/fullscreen are all known false.
   { name: "presence unknown", options: { pillPresence: {} } },
@@ -223,14 +223,14 @@ test("N05: an upgrader's saved file keeps Allow / Deny / Reply off across launch
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("N05: a fresh upgrade default has banner actions off (the 1.0.25 default)", () => {
-  assert.equal(notifySurfaceDefaults("upgrade", "darwin").notifyActions, false);
+test("A6 upgrade without preferences gets banner actions", () => {
+  assert.equal(notifySurfaceDefaults("upgrade", "darwin").notifyActions, true);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "notify-n05-up-"));
   try {
     fs.writeFileSync(path.join(dir, "messages.db"), "x"); // an upgrade with no preference file yet
     const ns = createNotifySurfaces({ profileDir: dir, platform: "darwin" });
     assert.equal(ns.get().origin, "upgrade");
-    assert.equal(ns.get().notifyActions, false);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, NOTIFY_SURFACES_FILE), "utf8")).notifyActions, false);
+    assert.equal(ns.get().notifyActions, true);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, NOTIFY_SURFACES_FILE), "utf8")).notifyActions, true);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

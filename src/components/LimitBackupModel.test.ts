@@ -23,7 +23,7 @@ vi.mock("@/state/store", async (importOriginal) => {
   return { ...original, api: fixture.api, useStore: () => ({ state: { ...original.initialState, instances: fixture.instances }, dispatch: vi.fn() }) };
 });
 
-const { LimitBackupRow, backupModelOptions } = await import("./ThreadFollowControls");
+const { LimitBackupRow, backupModelOptions } = await import("./BotModelRows");
 
 const engine = (instanceId: string, displayName: string, options: string[]) => ({
   instanceId, displayName, driverKind: "openai-compat", enabled: true,
@@ -99,7 +99,8 @@ describe("the limit backup's model", () => {
     });
   });
 
-  it("picking an engine still starts on its default model", () => {
+  it("picking an engine still starts on its default model, when that adds no bill", () => {
+    Object.assign((fixture.instances[1] as InstanceInfo).snapshot, { billing: "subscription" });
     const tree = LimitBackupRow({ bot: bot() });
     find(tree, "When this engine is at its limit")!.props.onChange({ target: { value: "codex" } });
     expect(fixture.api).toHaveBeenCalledExactlyOnceWith("/api/bots/bot-1/limit-backup", {

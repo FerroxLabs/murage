@@ -23,7 +23,8 @@ export type WhatsNewAction =
   | "teams" | "rooms" | "blocks" | "packs" | "shapes" | "gemini" | "longwork"
   | "memory" | "routing" | "engines" | "chrome" | "speed" | "desktops" | "library"
   | "allChats" | "draftOnly" | "venues" | "ownWords" | "fuigo" | "backups"
-  | "needsYou" | "health" | "skills" | "storage";
+  | "needsYou" | "health" | "skills" | "storage"
+  | "general" | "computer" | "routines" | "claudeCode";
 
 /** The pictures in src/assets/whats-new, by file name. */
 export type WhatsNewArt =
@@ -372,6 +373,43 @@ export const WHATS_NEW_MORE_1027: string[] = [
   "Settings can get your data ready for going back to 1.0.26",
 ];
 
+// The standalone page supplies the English fallback. The build leaves these keys out of the boot catalogue.
+const english1028 = {
+  "ux.relwords.title": "A new look for Murage",
+  "ux.relwords.body": "Your lead bot stays at the top of the sidebar. Click its name to open the chat. In New bot, you can also describe a job to create a bot.",
+  "ux.relwords.button": "Sidebar settings",
+  "ux.relwords.alt": "Orange threads of light meet in a glass dish",
+  "ux.relwords.highlights": "Find your way around",
+  "ux.relwords.models": "Your engines",
+  "ux.relwords.modelsBody": "The model picker lists Fuigo first. Look for \"With Flux Router\" under each engine that can use it.",
+  "ux.relwords.modelsAlt": "A blue sphere among glass stands",
+  "ux.relwords.needs": "Today and Needs you",
+  "ux.relwords.needsBody": "On Today, click Review to open a request in Needs you. In Needs you, use Approve all to review the requests you can approve together.",
+  "ux.relwords.needsAlt": "Two gold rings, one inside the other",
+  "ux.relwords.backups": "Check your backups",
+  "ux.relwords.backupsBody": "See when Murage last checked a backup and what it left out.",
+  "ux.relwords.backupsAlt": "A stack of gold glass plates",
+  "ux.relwords.calendar": "Calendar",
+  "ux.relwords.calendarBody": "Open a group of routines that run at the same time. Switch to List to search your routines.",
+  "ux.relwords.calendarAlt": "Three orange glass pebbles"
+};
+
+type ReleaseWords = (key: keyof typeof english1028) => string;
+
+function page1028(t: ReleaseWords): WhatsNewPageContent {
+  return {
+    hero: { art: "tile-one-place", alt: t("ux.relwords.alt"), fit: SQUARE_HERO, title: t("ux.relwords.title"), body: t("ux.relwords.body"), action: "general", button: t("ux.relwords.button") },
+    tilesTitle: t("ux.relwords.highlights"),
+    tiles: [
+      { action: "engines", art: "tile-engines", alt: t("ux.relwords.modelsAlt"), dot: "bg-[var(--wn-dot-blue)]", title: t("ux.relwords.models"), body: t("ux.relwords.modelsBody") },
+      { action: "needsYou", art: "tile-chrome", alt: t("ux.relwords.needsAlt"), dot: "bg-[var(--wn-dot-gold)]", title: t("ux.relwords.needs"), body: t("ux.relwords.needsBody") },
+      { action: "backups", art: "tile-blocks", alt: t("ux.relwords.backupsAlt"), dot: "bg-[var(--wn-dot-gold)]", title: t("ux.relwords.backups"), body: t("ux.relwords.backupsBody") },
+      { action: "routines", art: "tile-rooms", alt: t("ux.relwords.calendarAlt"), dot: "bg-[var(--wn-accent)]", title: t("ux.relwords.calendar"), body: t("ux.relwords.calendarBody") },
+    ],
+    more: [],
+  };
+}
+
 const PAGE_0161: WhatsNewPageContent = {
   hero: { art: "team-hero", alt: "A constellation of orange orbs of light, each joined to every other by fine threads", fit: "object-cover", title: "Your team, in step.", body: "Every bot in a room sees what its teammates said, on every engine. Images get saved looks and reference packs, and long work runs until it is done.", action: "teams", button: "Open Teams" },
   tiles: WHATS_NEW_TILES,
@@ -441,9 +479,11 @@ export const WHATS_NEW_PAGES: Readonly<Record<string, WhatsNewPageContent>> = {
     tiles: WHATS_NEW_TILES_1027,
     more: WHATS_NEW_MORE_1027,
   },
+  "1.0.28": page1028(key => english1028[key]),
 };
 
 /** The page for `version`, or null: never another version's words. */
-export function whatsNewContent(version: string | undefined): WhatsNewPageContent | null {
+export function whatsNewContent(version: string | undefined, translate?: ReleaseWords): WhatsNewPageContent | null {
+  if (version === "1.0.28" && translate) return page1028(key => translate(key) ?? english1028[key]);
   return version !== undefined && Object.hasOwn(WHATS_NEW_PAGES, version) ? WHATS_NEW_PAGES[version]! : null;
 }

@@ -65,7 +65,7 @@ function fakeChild(pid = 4321) {
 function handshake(pid = 4321) {
   return {
     metadata: {
-      driver_version: "0.73.7",
+      driver_version: "0.84.1",
       contract_version: "0.9.0",
       tools_list_schema_version: "1",
       capability_version: "1",
@@ -85,10 +85,10 @@ function healthyWaylandHealth() {
       structuredContent: {
         schema_version: "1",
         platform: "linux",
-        driver_version: "0.73.7",
+        driver_version: "0.84.1",
         overall: "ok",
         checks: [
-          { name: "binary_version", status: "pass", message: "cua-driver 0.73.7" },
+          { name: "binary_version", status: "pass", message: "cua-driver 0.84.1" },
           { name: "platform_supported", status: "pass", message: "Ubuntu 24.04" },
           { name: "session_active", status: "pass", message: "MCP session is active." },
           { name: "ax_capability", status: "pass", message: "AT-SPI is reachable." },
@@ -130,7 +130,7 @@ function harness({
       path: binary,
       fileIdentity,
       source: "environment",
-      driverVersion: "0.73.7",
+      driverVersion: "0.84.1",
       manifestSchema: "1",
       mcp: { command: binary, args: ["mcp"] },
       doctor: { ok: true, probes: [], warnings: [] },
@@ -400,7 +400,7 @@ describe.skipIf(process.platform === "win32")("Linux CUA opt-in and lifecycle", 
       generation: "0123456789ab",
       driver: {
         path: context.binary,
-        version: "0.73.7",
+        version: "0.84.1",
         source: "environment",
         manifestSchema: "1",
         fileIdentity: validateDriverCandidate(context.binary).fileIdentity,

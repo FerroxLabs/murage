@@ -9,7 +9,8 @@ import { useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
 
 import { BotAvatar } from "@/components/Avatar";
-import { cn } from "@/lib/cn";
+import { Field } from "./ui/Field";
+import "./ui/look-more.css";
 import { canHandleLayerEscape } from "@/lib/focus-trap";
 import { t } from "@/lib/i18n";
 import { newChatBots } from "@/lib/new-chat-bots";
@@ -27,32 +28,30 @@ export function SidebarNewChatPanel({ bots, onPick, onClose }: { bots: readonly 
     listRef.current?.querySelectorAll<HTMLElement>("[data-new-chat-row]")[clamped]?.scrollIntoView({ block: "nearest" });
   };
   return (
-    <div data-testid="new-chat-panel">
-      <div className="flex items-center gap-2 border-b border-hairline/40 px-3 pb-2 pt-1">
-        <Search size={15} className="shrink-0 text-ink-secondary" aria-hidden="true" />
-        <input
-          autoFocus
-          value={query}
-          onChange={(event) => { setQuery(event.target.value); setCursor(0); }}
-          onKeyDown={(event) => {
-            if (imeComposing(event.nativeEvent)) return;
-            if (event.key === "ArrowDown") { event.preventDefault(); move(at + 1); }
-            else if (event.key === "ArrowUp") { event.preventDefault(); move(at - 1); }
-            else if (event.key === "Enter" && rows[at]) { event.preventDefault(); onPick(rows[at]!); }
-            // Astra r3 High 2: an open layer above (the empty palette among them) keeps its Esc.
-            else if (event.key === "Escape" && canHandleLayerEscape(null, event.nativeEvent)) { event.stopPropagation(); onClose(); }
-          }}
-          placeholder={t("nav.newChatFilter")}
-          aria-label={t("nav.newChatAria")}
-          role="combobox"
-          aria-expanded="true"
-          aria-controls="new-chat-list"
-          aria-activedescendant={rows[at] ? `new-chat-${rows[at]!.id}` : undefined}
-          className="min-h-7 w-full bg-transparent text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none"
-        />
-      </div>
-      <div ref={listRef} id="new-chat-list" role="listbox" aria-label={t("nav.newChatAria")} className="max-h-72 overflow-y-auto py-1">
-        {rows.length === 0 && <p className="px-3.5 py-2 text-[13px] text-ink-secondary">{t("nav.newChatNone")}</p>}
+    <div data-testid="new-chat-panel" className="p-1.5">
+      <Field
+        icon={Search}
+        label={t("nav.newChatAria")}
+        className="mb-1.5 max-[519px]:h-11"
+        autoFocus
+        value={query}
+        onChange={(event) => { setQuery(event.target.value); setCursor(0); }}
+        onKeyDown={(event) => {
+          if (imeComposing(event.nativeEvent)) return;
+          if (event.key === "ArrowDown") { event.preventDefault(); move(at + 1); }
+          else if (event.key === "ArrowUp") { event.preventDefault(); move(at - 1); }
+          else if (event.key === "Enter" && rows[at]) { event.preventDefault(); onPick(rows[at]!); }
+          // Astra r3 High 2: an open layer above (the empty palette among them) keeps its Esc.
+          else if (event.key === "Escape" && canHandleLayerEscape(null, event.nativeEvent)) { event.stopPropagation(); onClose(); }
+        }}
+        placeholder={t("nav.newChatFilter")}
+        role="combobox"
+        aria-expanded="true"
+        aria-controls="new-chat-list"
+        aria-activedescendant={rows[at] ? `new-chat-${rows[at]!.id}` : undefined}
+      />
+      <div ref={listRef} id="new-chat-list" role="listbox" aria-label={t("nav.newChatAria")} className="max-h-72 overflow-y-auto">
+        {rows.length === 0 && <p className="lk-meta px-2.5 py-2">{t("nav.newChatNone")}</p>}
         {rows.map((bot, index) => (
           <button
             key={bot.id}
@@ -64,10 +63,10 @@ export function SidebarNewChatPanel({ bots, onPick, onClose }: { bots: readonly 
             data-new-chat-row
             onClick={() => onPick(bot)}
             onMouseMove={() => setCursor(index)}
-            className={cn("flex w-full items-center gap-2.5 px-3.5 py-1.5 text-left text-[14px] text-ink", index === at ? "bg-raised/80" : "hover:bg-raised/70")}
+            className="lk-menu-row aria-selected:bg-(--sel) aria-selected:[box-shadow:inset_0_0_0_1px_var(--sel-line)] max-[519px]:min-h-11"
           >
-            <BotAvatar bot={bot} size={24} />
-            <span className="min-w-0 flex-1 truncate">{bot.name}</span>
+            <BotAvatar bot={bot} size={28} />
+            <span className="lk-menu-label min-w-0 truncate">{bot.name}</span>
           </button>
         ))}
       </div>

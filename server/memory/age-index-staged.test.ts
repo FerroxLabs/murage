@@ -20,6 +20,10 @@ const dir = () => { const d = mkdtempSync(join(tmpdir(), "memw-wp2b-")); dirs.pu
 beforeEach(() => { delete ageTestHooks.retireMergePages; delete ageTestHooks.retiredSegments; ageTestHooks.retireStepRows = 900; }); // 900: a test value only; the product constant is the owner's (unset fails closed)
 afterEach(() => { delete ageTestHooks.retireMergePages; delete ageTestHooks.retiredSegments; delete ageTestHooks.retireStepRows; for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 const ro = (path: string) => new DatabaseSync(path, { readOnly: true });
+function readIndex<T>(path: string, read: (db: DatabaseSync) => T): T {
+  const db = ro(path);
+  try { return read(db); } finally { db.close(); }
+}
 const q = <T = Record<string, unknown>>(path: string, sql: string, ...args: Array<string | number>) => { const db = ro(path); try { return db.prepare(sql).all(...args) as T[]; } finally { db.close(); } };
 const metaOf = (path: string, key: string) => q<{ value: string }>(path, "SELECT value FROM index_meta WHERE key=?", key)[0]?.value;
 const names = (path: string) => q<{ name: string }>(path, "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map(r => r.name);
@@ -122,7 +126,7 @@ describe("D2 / D4 / D7: fail closed", () => {
     raw.close();
     const index = await openTestIndex(fx.indexPath), auth = ro(fx.authPath);
     const last = await runIndex(index, auth);
-    expect(last.blocked ?? ageFillBlocked(ro(fx.indexPath))).toBe("validate0_key_mismatch");
+    expect(last.blocked ?? readIndex(fx.indexPath, ageFillBlocked)).toBe("validate0_key_mismatch");
     expect(metaOf(fx.indexPath, AGE_FILL_BELOW)).toBeUndefined();
     expect(metaOf(fx.indexPath, "age_phase")).toBe("validate0");
     await closeSealed(index); auth.close();
@@ -200,7 +204,7 @@ describe("D5 dual writes and D6 / D8 deletion paths through MemoryIndex", () => 
     const fx = buildFixture(dir(), 1_000, { mix: "mix", seed: 17 });
     const index = await openTestIndex(fx.indexPath), auth = ro(fx.authPath);
     await runIndex(index, auth, r => Boolean(r.cutover));
-    expect(agePhase(ro(fx.indexPath))).toBe("retiring");
+    expect(readIndex(fx.indexPath, agePhase)).toBe("retiring");
     const id = fx.idOf(3);
     expect(q(fx.indexPath, "SELECT 1 FROM lexical_retired_keys WHERE id=?", id)).toHaveLength(1);
     expect(await index.applyBatch([rec(id, fx.keyOf(3), { deleted: true })])).toEqual({ status: "done" });
@@ -217,8 +221,7 @@ describe("D8 RETIRE step, reset, D11, D12", () => {
     const fx = buildFixture(dir(), 400, { mix: "huge", seed: 5, completePostings: false });
     const sizes: number[] = [];
     const run = await driveStaged(fx, { maxSteps: 30_000, onStep: r => { if (r.ran === "delete" && r.rows) sizes.push(r.rows); } });
-    run.close();
-    expect(agePhase(run.db)).toBeNull();
+    try { expect(agePhase(run.db)).toBeNull(); } finally { run.close(); }
     expect(sizes.length).toBeGreaterThan(400 / 40); // many steps, not one 400-row step
     expect(Math.max(...sizes)).toBeLessThanOrEqual(40); // 0.8 W / rho / 64 KiB is about 16 rows; 40 is the slack
     expect(run.stats.overruns).toEqual([]);
@@ -228,10 +231,11 @@ describe("D8 RETIRE step, reset, D11, D12", () => {
     const fx = buildFixture(dir(), 3_000, { mix: "mix", seed: 7, completePostings: false });
     let deletes = 0, openers = 0;
     const run = await driveStaged(fx, { maxSteps: 30_000, onStep: r => { if (r.ran === "delete") { if (r.rows) deletes++; else openers++; } } });
-    run.close();
     // bound: ceil(3000/100)=30 delete steps; a pass opens at most once per deletion run (+ the final empty pass); 30000 steps is far above that
-    expect(agePhase(run.db)).toBeNull();
-    expect(lexicalRowidsAged(run.db)).toBe(true);
+    try {
+      expect(agePhase(run.db)).toBeNull();
+      expect(lexicalRowidsAged(run.db)).toBe(true);
+    } finally { run.close(); }
     expect(run.stats.steps).toBeLessThan(30_000);
     expect(deletes).toBeGreaterThanOrEqual(Math.ceil(3_000 / 100));
     expect(openers).toBeLessThanOrEqual(deletes + 1); // no pass-opening step without a deletion since the last pass
@@ -259,7 +263,7 @@ describe("D8 RETIRE step, reset, D11, D12", () => {
     const fx = buildFixture(dir(), 800, { seed: 23 });
     let index = await openTestIndex(fx.indexPath); const auth = ro(fx.authPath);
     await runIndex(index, auth, r => r.phase === "keys");
-    expect(agePhase(ro(fx.indexPath))).toBe("keys");
+    expect(readIndex(fx.indexPath, agePhase)).toBe("keys");
     await closeSealed(index);
     quarantineIndex(fx.indexPath);
     expect(existsSync(fx.indexPath)).toBe(false);
@@ -307,7 +311,7 @@ describe("D8 RETIRE step, reset, D11, D12", () => {
     expect(names(fx.indexPath)).toEqual(before);
     expect(metaOf(fx.indexPath, "wal_over_stop")).toBeDefined();
     expect(metaOf(fx.indexPath, "age_phase")).toBe("fill");
-    expect(lexicalRowidsAged(ro(fx.indexPath))).toBe(false);
+    expect(readIndex(fx.indexPath, lexicalRowidsAged)).toBe(false);
   });
 
   // HIGH (WP3 S6): the staged fill and the sweep take the segment gate and the writer's admission exactly as applyBatch does.
@@ -396,7 +400,7 @@ describe("RULING 2: lexical_retired config pin, gate and segment limit (R3, R4, 
   const retiring = async (n: number, seed: number, mix: "mix" | "one-word" = "mix") => {
     const fx = buildFixture(dir(), n, { seed, mix }); const index = await openTestIndex(fx.indexPath), auth = ro(fx.authPath);
     await runIndex(index, auth, r => Boolean(r.cutover));
-    expect(agePhase(ro(fx.indexPath))).toBe("retiring");
+    expect(readIndex(fx.indexPath, agePhase)).toBe("retiring");
     await closeSealed(index); auth.close(); return fx;
   };
   it("R3: the cut transaction pins automerge=0 and crisismerge=1999 on lexical_retired, even when lexical was at the FTS5 default at the cut", async () => {
@@ -407,7 +411,7 @@ describe("RULING 2: lexical_retired config pin, gate and segment limit (R3, R4, 
     conn.exec("INSERT INTO lexical(lexical,rank) VALUES(\x27automerge\x27,4)"); conn.exec("INSERT INTO lexical(lexical,rank) VALUES(\x27crisismerge\x27,16)");
     expect(cfg(fx.indexPath, "lexical")).toEqual({ automerge: 4, crisismerge: 16 }); // the fixture is at the default when the cut runs
     await runIndex(index, auth, r => Boolean(r.cutover));
-    expect(agePhase(ro(fx.indexPath))).toBe("retiring");
+    expect(readIndex(fx.indexPath, agePhase)).toBe("retiring");
     expect(cfg(fx.indexPath, "lexical_retired")).toEqual({ automerge: 0, crisismerge: 1999 });
     await closeSealed(index); auth.close();
   });
@@ -543,7 +547,7 @@ describe("RULING 1 and 2c: units() copies (R1b, R2)", () => {
     const fx = buildFixture(dir(), 120, { mix: "huge", seed: 92 });
     const index = await openTestIndex(fx.indexPath), auth = ro(fx.authPath);
     await runIndex(index, auth, r => Boolean(r.cutover));
-    expect(agePhase(ro(fx.indexPath))).toBe("retiring");
+    expect(readIndex(fx.indexPath, agePhase)).toBe("retiring");
     const rows = Array.from({ length: 16 }, (_, i) => rec(fx.idOf(i), fx.keyOf(i), { deleted: true }));
     const units = index as unknown as U & { writer: IndexWalWriter };
     const writer = units.writer, page = writer.pageSize, frame = frameBytes(page);

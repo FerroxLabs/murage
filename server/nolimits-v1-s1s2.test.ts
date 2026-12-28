@@ -6,7 +6,7 @@ import { fixtureBotFolder } from "./testing/bot-folder-fixture.ts";
 // Owner No limits, clean turn, unless a case says otherwise.
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { beginOutsideTurn, downloadRegistry, forgetOutsideState, markTurnOutside, recallRowsOutside, turnOutsideRead, wireOutsideStore } from "./email/external-marks.ts";
 import { ownToolGate } from "./outside-own.ts";
@@ -345,7 +345,10 @@ const CONFIG_NAMES = /^(?:sitecustomize|usercustomize)(?:\.pyc?)?$|^\.?bunfig\.t
 // both disks carry an engine PATH that finds no program (`null`); a row that needs another PATH overrides it.
 const disk = (files: Record<string, DiskProbe["kind"]>, extra: { real?: Record<string, string>; fresh?: string[]; zip?: string[]; native?: string[] } = {}): OutsideScanHooks => ({
   cwd: "/w", home: "/h", lookupProgram: () => null,
-  probe: (p) => (p in files ? { kind: files[p]!, real: extra.real?.[p] ?? p, fresh: extra.fresh?.includes(p) ?? false, zip: extra.zip?.includes(p) ?? false, native: extra.native?.includes(p) ?? false } : null),
+  probe: (file) => {
+    const p = process.platform === "win32" ? file.replace(/^[a-z]:/i, "").replaceAll("\\", "/") : file;
+    return (p in files ? { kind: files[p]!, real: extra.real?.[p] ?? p, fresh: extra.fresh?.includes(p) ?? false, zip: extra.zip?.includes(p) ?? false, native: extra.native?.includes(p) ?? false } : null);
+  },
 });
 /** Every script operand exists as a regular file; no startup or config file exists anywhere. */
 const scripts: OutsideScanHooks = {
@@ -645,7 +648,7 @@ describe("H6 allowlist: an interpreter runs unmarked only as `<interp> <script> 
     // a bare program the engine PATH finds, written this turn (an interpreter name too)
     mark(["node app.js"], { ...disk({ "/h/bin/node": "file", "/w/app.js": "file" }, { native: ["/h/bin/node"], fresh: ["/h/bin/node"] }), lookupProgram: (n) => (n === "node" ? "/h/bin/node" : null) });
     // the engine's own edits (sessionEdits) count as written this turn
-    mark(["node run.js", "bash build.sh", "./build.sh"], { ...scripts, sessionEdits: new Set(["/w/run.js", "/w/build.sh"]) });
+    mark(["node run.js", "bash build.sh", "./build.sh"], { ...scripts, sessionEdits: new Set([resolve("/w/run.js"), resolve("/w/build.sh")]) });
     // the accepted residual: a local script that was NOT written this turn, run by path or by a named interpreter
     clean(["node run.js", "python3 app.py", "bash build.sh", "./build.sh", "nice ./build.sh", "sub/run", "deno run main.ts"]);
   });

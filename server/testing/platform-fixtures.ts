@@ -2,8 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { execFileSync, type ChildProcess } from "node:child_process";
 import { chmodSync, symlinkSync } from "node:fs";
-import { win32 } from "node:path";
+import { join, win32 } from "node:path";
 import { waitForExit } from "./cleanup.ts";
+
+/** Expected inventory spelling for a fixture under an absolute local directory. */
+export function expectedInventoryRoot(path: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform !== "win32") return path;
+  const slashes = path.replaceAll("\\", "/");
+  return /^[a-z]:/i.test(slashes) ? slashes.charAt(0).toUpperCase() + slashes.slice(1).toLowerCase() : slashes;
+}
 
 /** OS plumbing for a fixture child, without inheriting credentials or engine discovery. */
 export function fixturePlatformEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -11,6 +18,12 @@ export function fixturePlatformEnv(source: NodeJS.ProcessEnv = process.env): Nod
   return Object.fromEntries(Object.entries(source).filter(([key, value]) => keys.has(key.toUpperCase()) && value !== undefined));
 }
 
+
+// Only metadata is inspected through these links. Commands naming them are never executed.
+export const systemFolder = process.platform === "win32" ? process.env.SystemRoot ?? "C:\\Windows" : "/etc";
+export const systemBin = process.platform === "win32" ? join(systemFolder, "System32") : "/usr/bin";
+export const systemEtc = process.platform === "win32" ? join(systemBin, "drivers", "etc") : "/etc";
+export const systemHosts = join(systemEtc, "hosts");
 
 /** Directory junctions exercise Windows reparse-point escapes without elevation.
  * File links require Developer Mode (the Windows gate checks that prerequisite).
@@ -64,4 +77,28 @@ export async function stopFixtureServer(child: ChildProcess | undefined, platfor
   } else {
     await waitForExit(child, { signal: "SIGTERM", graceMs: 8_000 });
   }
+}
+
+// Windows reports a self-SIGKILL as exit 1. Require a synchronous receipt from
+// the actual kill call so an exception, failed spawn or watchdog cannot pass.
+const receipt = "[fixture self SIGKILL]";
+export const selfKillSource = process.platform !== "win32" ? "" : `
+{
+  const { writeSync } = await import("node:fs");
+  const kill = process.kill.bind(process);
+  process.kill = (pid, signal) => {
+    if (pid === process.pid && signal === "SIGKILL") writeSync(2, ${JSON.stringify(receipt + "\n")});
+    return kill(pid, signal);
+  };
+}
+`;
+export const selfKillArgs = selfKillSource ? ["--import", "data:text/javascript," + encodeURIComponent(selfKillSource)] : [];
+
+export function wasSelfKilled(child: {
+  status: number | null; signal: NodeJS.Signals | null; stderr: string; error?: Error;
+}, platform: NodeJS.Platform = process.platform): boolean {
+  if (child.error) return false;
+  return platform === "win32"
+    ? child.status === 1 && child.signal === null && child.stderr.includes(receipt)
+    : child.status === null && child.signal === "SIGKILL";
 }

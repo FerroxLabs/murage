@@ -81,6 +81,7 @@ export const FIRST_RUN_SURFACES = {
  */
 export const FIRST_RUN_SURFACE_MODULES: Readonly<Record<string, string>> = {
   "first-run-copy.ts": "surface: FIRST_RUN_COPY",
+  "first-run-first-words.ts": "read out by FIRST_RUN_COPY (pastedKey, settled), so gated with it",
   "first-run-copy-rules.ts": "the rules themselves; the only strings in it are patterns",
   "setup-conversation.ts": "surface: SETUP_CARD_COPY",
   "first-run-surfaces.ts": "the register itself",
@@ -89,6 +90,7 @@ export const FIRST_RUN_SURFACE_MODULES: Readonly<Record<string, string>> = {
   "first-run-pending.ts": "the queue of ticked jobs and its rules; its words come from FIRST_RUN_COPY",
   "first-run-detect.ts": "reads what is installed; says nothing",
   "first-run-flow.ts": "step and screen structure; its words come from FIRST_RUN_COPY",
+  "first-run-gate.ts": "remembers whether the email step was answered; holds no readable copy",
   "first-run-jobs.ts": "job shapes and requirements; its words come from FIRST_RUN_COPY",
   "first-run-phone.ts": "pairing state; says nothing",
   "first-run-timing.ts": "press timing; logs numbers and step names only, holds no readable copy",

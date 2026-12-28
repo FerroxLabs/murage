@@ -234,12 +234,16 @@ test("Inspector marks bounded counts as incomplete without hiding recent records
   await expect(page.getByText("turn started · fixture-", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("inspector-incomplete-count.png") });
-  await page.getByRole("button", { name: "raw", exact: true }).click();
+  const raw = page.getByRole("radio", { name: "Raw", exact: true });
+  await raw.click();
+  await expect(raw).toBeChecked();
   await expect(page.getByText("1 entries", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "events", exact: true }).click();
+  const events = page.getByRole("radio", { name: "Events", exact: true });
+  await events.click();
+  await expect(events).toBeChecked();
   await expect(notice).toBeVisible();
   fullyCounted = true;
-  await page.getByTitle("Reload from disk").click();
+  await page.getByRole("button", { name: "Reload from disk", exact: true }).click();
   await expect(page.getByText("last 1 of 999", { exact: true })).toBeVisible();
 });
 
@@ -266,6 +270,7 @@ test("pending OAuth without a cached URL checks and polls without authorizing an
   await page.screenshot({ path: testInfo.outputPath("pending-oauth-check-status.png") });
   fixture.service = { ...pendingOAuthAccounts, pending: false, status: "ACTIVE", accounts: pendingOAuthAccounts.accounts!.map(account => ({ ...account, status: "ACTIVE" })) };
   await page.clock.fastForward(5_000);
+  await page.getByRole("button", { name: "Gmail", exact: true }).click();
   await expect(page.getByRole("button", { name: "Add account", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Disconnect work from Gmail" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Disconnect personal from Gmail" })).toBeVisible();
@@ -303,11 +308,12 @@ test("pending OAuth Continue reopens the cached URL without creating another acc
 
 test("pending OAuth hides an open alias form and preserves accounts when status is unreadable", async ({ page }, testInfo) => {
   const fixture = await mountPendingOAuth(page, { connected: true, pending: false, status: "ACTIVE", accounts: [pendingOAuthAccounts.accounts![0]] });
+  await page.getByRole("button", { name: "Gmail", exact: true }).click();
   await page.getByRole("button", { name: "Add account", exact: true }).click();
   const alias = page.getByRole("textbox", { name: "Label for another Gmail account" });
   await expect(alias).toBeVisible();
   fixture.service = pendingOAuthAccounts;
-  await page.getByRole("button", { name: "Refresh connection status" }).click();
+  await page.getByRole("button", { name: "Refresh connections", exact: true }).click();
   await expect(page.getByRole("button", { name: "Check status", exact: true })).toBeEnabled();
   await expect(alias).toHaveCount(0);
   fixture.unreadable = true;
@@ -316,7 +322,7 @@ test("pending OAuth hides an open alias form and preserves accounts when status 
   await expect(page.getByRole("button", { name: "Unavailable", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Disconnect work from Gmail" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Disconnect personal from Gmail" })).toBeVisible();
-  await page.getByRole("button", { name: "Refresh connection status" }).click();
+  await page.getByRole("button", { name: "Refresh connections", exact: true }).click();
   await expect(page.getByText("Showing the previous account inventory", { exact: false })).toBeVisible();
   await expect(page.getByRole("button", { name: "Unavailable", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Disconnect work from Gmail" })).toBeVisible();
@@ -456,10 +462,10 @@ test("remote calendar preserves Run now while hiding schedule administration", a
     const words = "Every weekday at 8, send me a fixture brief";
     await page.getByRole("button", { name: "New routine", exact: true }).click();
     const sheet = page.getByRole("dialog", { name: "New routine", exact: true });
-    await sheet.getByRole("textbox", { name: "Say what to do and when" }).fill(words);
-    await expect(sheet.getByRole("button", { name: "Pick a time", exact: true })).toHaveCount(0);
+    await sheet.getByRole("textbox", { name: "What should happen, and when?" }).fill(words);
+    await expect(sheet.getByRole("button", { name: "Pick a time yourself", exact: true })).toHaveCount(0);
     await expect(page.getByPlaceholder("Add title")).toHaveCount(0);
-    await sheet.getByRole("button", { name: "Ask Fixture bot to set it up", exact: true }).click();
+    await sheet.getByRole("button", { name: "Continue in chat", exact: true }).click();
     await expect(sheet).toHaveCount(0);
     await expect(page.getByPlaceholder("Add title")).toHaveCount(0);
     const key = `murage-dr2:${profile.subject}:bot:bot-a:thread-a`;
@@ -468,7 +474,7 @@ test("remote calendar preserves Run now while hiding schedule administration", a
   }
   // A phone lists routines by day instead of the grid, so it opens one from its row.
   await (phone ? page.locator("[data-phone-routine-row]").first() : page.locator("[data-event-card]").first()).click();
-  const details = page.getByRole("dialog", { name: "Fixture routine", exact: true });
+  const details = page.getByRole("complementary", { name: "Fixture routine", exact: true });
   await expect(details.getByRole("button", { name: "Run now", exact: true })).toBeVisible();
   await expect(details.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
   await expect(details.getByRole("button", { name: "Pause", exact: true })).toHaveCount(0);
@@ -525,7 +531,7 @@ test("confirmed desktop retains persistent approvals, MCP and routine editing", 
   // header's New routine shows beside it from sm up (UX L5B).
   await expect(page.getByRole("button", { name: /^(?:Create(?: event)?|New routine)$/ }).first()).toBeVisible();
   await page.locator("[data-event-card]").first().click();
-  const details = page.getByRole("dialog", { name: "Fixture routine", exact: true });
+  const details = page.getByRole("complementary", { name: "Fixture routine", exact: true });
   await expect(details.getByRole("button", { name: "Edit", exact: true })).toBeVisible();
   await expect(details.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
   await expect(details.getByRole("button", { name: "Delete", exact: true })).toBeVisible();
@@ -546,7 +552,7 @@ test("desktop profile rejects malformed success payloads", async ({ page }) => {
 test("desktop routine pause reports API failure and retains the event", async ({ page }) => {
   await mount(page, "calendar", true);
   await page.locator("[data-event-card]").first().click();
-  const details = page.getByRole("dialog", { name: "Fixture routine", exact: true });
+  const details = page.getByRole("complementary", { name: "Fixture routine", exact: true });
   await page.route("**/api/routines/routine-a", (route) => route.fulfill({ status: 503, json: { error: "Fixture pause unavailable" } }));
   await details.getByRole("button", { name: "Pause", exact: true }).click();
   await expect(details.getByRole("alert")).toHaveText("Fixture pause unavailable");

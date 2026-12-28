@@ -5,6 +5,7 @@
 // this test's file database is killed with SIGKILL inside the E3 transaction (reply + receipt link + capture job) and inside a
 // capture step's publishing transaction. After the restart: E3 left all or none; the owner's ask keeps its job; the leased job
 // of the dead process is claimable at once (not after lease_until) and completes; a live lease of this process is not taken.
+import { selfKillExit } from "../testing/self-kill.ts";
 import { fork } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
@@ -29,7 +30,7 @@ async function crashAt(cut: "e3" | "e4") {
   let stderr = ""; child.stderr!.on("data", chunk => { stderr += String(chunk); });
   const deadline = setTimeout(() => child.kill("SIGKILL"), 30_000);
   const [code, signal] = await once(child, "exit").finally(() => clearTimeout(deadline));
-  expect({ code, signal }, stderr).toEqual({ code: null, signal: "SIGKILL" });
+  expect({ code, signal }, stderr).toEqual(selfKillExit);
   const trace = JSON.parse(readFileSync(reached, "utf8")) as { cut: string; jobId?: string };
   expect(trace.cut).toBe(cut);
   return trace;

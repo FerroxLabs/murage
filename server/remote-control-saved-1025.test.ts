@@ -21,12 +21,13 @@ import { DatabaseSync } from "node:sqlite";
 import type { RoutineRun } from "./routines.ts";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import de from "../src/locales/de.json" with { type: "json" };
 
 const PAUSED_REPLY = "Remote control is paused in Murage, so this message did not start anything.";
 // The two Channel messages off answers, as 1.0.20-1.0.26 write them (server/no-limits-origin.ts).
 const PLAIN_OFF = "Channel messages are off. Turn them on in Settings > Bot permissions > Channel messages.";
 const NO_LIMITS_OFF = "Channel messages are off; turn them on in this bot’s Permissions → Channel messages.";
-const AUTOMATIC_OFF_DE = "Kanalnachrichten sind aus. Öffne bei diesem Bot „Permissions“, wähle „Automatic“ und schalte „Also skip approvals for my messages from Telegram, Slack and Discord“ ein.";
+const FULL_ACCESS_OFF_DE = de["channelReply.messagesOffAutomatic"];
 let fixture: VerificationServer;
 let chiefId = "";
 let headers: Record<string, string>;
@@ -172,7 +173,7 @@ it("S-SEEN-FUTURE: Got it with a future time is saved as now", async () => {
 // 1.0.26 H85 (Astra/Opus/Fable High on 97bf8330f1): Needs you shows the notice only for a DM that ran something. A DM queued while
 // Channel messages was on and refused at dispatch after it was turned off is answered with no engine; on the base the dispatch
 // refusal stamps a start time, so the feed lists it and the notice comes up for a DM that ran nothing.
-it("S-COPY-EARLY: a DM refused on arrival names the Automatic option in the app language", async () => {
+it("S-COPY-EARLY: a DM refused on arrival names the Full access option in the app language", async () => {
   rmSync(pauseFile(), { force: true });
   await restart();
   await ok("PATCH", "/api/config", { language: "de" });
@@ -180,7 +181,8 @@ it("S-COPY-EARLY: a DM refused on arrival names the Automatic option in the app 
   try {
     dm(nextUpdate++, "REFUSED_ON_ARRIVAL");
     await until("the DM was answered", async () => (await runsFor("REFUSED_ON_ARRIVAL")).some(run => run.status === "completed"));
-    expect((await runsFor("REFUSED_ON_ARRIVAL"))[0]?.output).toBe(AUTOMATIC_OFF_DE);
+    expect(FULL_ACCESS_OFF_DE).toContain("Kanalnachrichten sind aus.");
+    expect((await runsFor("REFUSED_ON_ARRIVAL"))[0]?.output).toBe(FULL_ACCESS_OFF_DE);
   } finally {
     await ok("PATCH", `/api/bots/${chiefId}`, { fullAccessChannelMessages: true });
     await ok("PATCH", "/api/config", { language: "en" });
@@ -205,7 +207,7 @@ it("S-REFUSED: a DM refused at dispatch by Channel messages off is not in the fe
   try {
     await until("the queued DM is settled", async () => !["queued", "running", "waiting"].includes((await refused())?.status));
     // It took the dispatch-time refusal: answered with the Channel messages off line, no engine run.
-    expect(await refused()).toMatchObject({ status: "completed", output: AUTOMATIC_OFF_DE });
+    expect(await refused()).toMatchObject({ status: "completed", output: FULL_ACCESS_OFF_DE });
     // It ran nothing, so it has no start time (on 1.0.25 the dispatch refusal stamped one).
     expect((await refused()).startedAt).toBeUndefined();
     const feed = (await ok("GET", "/api/remote-control")).actions as { runId: string }[];

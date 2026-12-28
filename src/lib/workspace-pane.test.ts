@@ -174,7 +174,7 @@ describe("layout state", () => {
   it("keeps the rail wide enough and the chat usable", () => {
     expect(clampWorkspaceWidth(100)).toBe(WORKSPACE_PANE_MIN_WIDTH);
     expect(clampWorkspaceWidth(Number.NaN)).toBe(WORKSPACE_PANE_DEFAULT_WIDTH);
-    expect(clampWorkspaceWidth(900, 1000)).toBe(1000 - WORKSPACE_PANE_MIN_CHAT_WIDTH);
+    expect(clampWorkspaceWidth(900, 1200)).toBe(1200 - WORKSPACE_PANE_MIN_CHAT_WIDTH);
     // A container too small for both: the rail wins, at its minimum.
     expect(clampWorkspaceWidth(900, 500)).toBe(WORKSPACE_PANE_MIN_WIDTH);
     expect(clampWorkspaceWidth(500, 1400)).toBe(500);
@@ -276,4 +276,34 @@ describe("transport", () => {
     const network = async () => { throw new TypeError("fetch failed"); };
     expect(await probeWorkspaceRevision(network, scopeA, "outputs/x.md")).toEqual({ state: "unknown" });
   });
+});
+
+it("releases the header Files request on chat selection", async () => {
+  const { initialState, reducer } = await import("../state/store");
+  const bots: typeof initialState.bots = [scopeA, scopeB].map(({ botId, threadId }) => ({ id: botId, threadId, messages: [], tasks: [], name: botId,
+    title: "", description: "", notifications: false, color: "green", unread: false, modelSelection: { instanceId: "verification", model: "fixture" } }));
+  const opened = reducer({ ...initialState, bots, selectedId: scopeA.botId }, { type: "workspacePane", action: { type: "show", filesRequest: scopeA } });
+  expect(opened.workspacePane.filesRequest).toEqual(scopeA);
+  const next = reducer(opened, { type: "select", id: scopeB.botId });
+  expect(next.selectedId).toBe(scopeB.botId);
+  expect(next.workspacePane.filesRequest).toBeUndefined();
+});
+
+it("rejects a cut JSON success", async () => {
+  await expect(workspaceApi("/api/workspace-files/read", {}, async () => new Response('{"content":"half'))).rejects.toThrow();
+});
+
+it("Files stops a drag while the conversation still has 600 pixels", () => {
+  const pane = run([{ type: "show" }, { type: "setWidth", width: 900, containerWidth: 1160 }]);
+  expect(1160 - pane.width).toBe(600);
+});
+
+it("docks in opening order and overlays only the newest panel if it cannot fit", async () => {
+  const { sidePanelRoom } = await import("./side-panel-room");
+  expect(sidePanelRoom(1440 - 280, [460])).toBe(false);
+  expect(sidePanelRoom(1920 - 280, [440, 460])).toBe(false);
+  expect(sidePanelRoom(1780 - 280, [440, 460])).toBe(false);
+  expect(sidePanelRoom(1779 - 280, [440, 460])).toBe(true);
+  expect(sidePanelRoom(1000 - 280, [340, 420])).toBe(true);
+  expect(sidePanelRoom(390, [300, 320, 340])).toBe(true);
 });

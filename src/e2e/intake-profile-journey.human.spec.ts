@@ -64,9 +64,9 @@ test("Tango keeps its identity/history/Chief while conversationally adopting rev
   if (welcomeShouldShow(setup, false)) await dismissFirstRunWelcome(page);
   await expect(page.getByRole("button",{name:"Open Fixture Chief's profile",exact:true}).first()).toBeVisible();
   const beforeRoster=(await api("GET","/api/bots")).bots;
-  await page.getByRole("button",{name:"New or share",exact:true}).click();await page.getByRole("button",{name:"New Bot",exact:true}).click();
+  await page.getByRole("button",{name:"New or share",exact:true}).click();await page.getByRole("menuitem",{name:"New bot",exact:true}).click();
   // New Bot opens the chooser (2274a095); Start blank makes the plain bot.
-  await page.getByRole("button",{name:"Start blank →",exact:true}).click();
+  await page.getByRole("button",{name:"Start blank",exact:true}).click();
   await expect.poll(async()=>(await api("GET","/api/bots")).bots.length).toBe(beforeRoster.length+1);
   const target=(await api("GET","/api/bots")).bots.find((bot:any)=>!beforeRoster.some((old:any)=>old.id===bot.id));
   const engine=(await api("GET","/api/instances")).instances.find((instance:any)=>instance.instanceId==="verification");

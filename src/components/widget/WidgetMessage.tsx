@@ -5,7 +5,8 @@
 // every press settles the widget (one owner send per widget) through the store's `respondWidget`, a settled widget folds to
 // a tick, its label and Details, and "Change answer" reopens it as a new widget (`reopenWidget`).
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { Check, CircleAlert } from "lucide-react";
+import { chatCard, cardIcon } from "../ChatCard";
+import { Check, CircleAlert, PanelsTopLeft } from "lucide-react";
 import { useStore, type Message } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
@@ -18,8 +19,8 @@ import { kids } from "./widget-style";
 import { editChooseOther, editOther, editValue, preparePress } from "./widget-form";
 
 const WIDTH: Record<string, string> = { sm: "max-w-[360px]", md: "max-w-[440px]", lg: "max-w-[600px]", full: "max-w-[600px]" };
-const SURFACE = "w-full overflow-hidden rounded-2xl border border-hairline/30 bg-card transition-opacity";
-const QUIET = "rounded-md px-1.5 py-0.5 text-[12.5px] text-ink-secondary underline decoration-ink-secondary/40 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50";
+const SURFACE = cn(chatCard, "transition-opacity");
+const QUIET = "lk-btn";
 
 function labelledFields(node: WidgetNode, into = new Set<string>()): Set<string> {
   if (node.type === "Label" && typeof node.fieldName === "string") into.add(node.fieldName);
@@ -195,6 +196,7 @@ function WidgetCard({ messageId, payload, respond, reopen }: { messageId: string
         <div className={cn(SURFACE, pending !== undefined && "opacity-[0.55]")}>
           {headed && (
             <div className={cn("flex items-start gap-3 px-4 pt-3.5", kids(root).length ? "pb-3" : "pb-3.5")}>
+              <span className={cardIcon}><PanelsTopLeft aria-hidden size={18} /></span>
               <div className="min-w-0 flex-1">
                 {statusText && (
                   <p className={cn("flex items-center gap-1.5 text-[12.5px] font-semibold leading-[18px] text-accent-text", (title || caption) && "mb-1")}>
@@ -217,7 +219,7 @@ function WidgetCard({ messageId, payload, respond, reopen }: { messageId: string
           )}
         </div>
         {!settled && (confirm || cancel) && (
-          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          <div className="mt-2.5 flex flex-wrap items-center justify-end gap-2">
             {confirm && <WidgetButton actionRef="confirm" label={confirm.label} look="primary" />}
             {cancel && <WidgetButton actionRef="cancel" label={cancel.label} look="outline" />}
           </div>

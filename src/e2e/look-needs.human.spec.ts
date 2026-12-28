@@ -11,7 +11,7 @@ import tailwindcss from "./scoped-tailwind";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LOOK_WIDTHS, noSidewaysScroll, noUnderlinedActions, onePrimary, touchTargets } from "./look-rules.ts";
+import { LOOK_WIDTHS, noSidewaysScroll, noUnderlinedActions, onePrimary, answersApart, touchTargets } from "./look-rules.ts";
 
 let fixture: { info: { url: string; dataDir: string }; close(): Promise<void> }, vite: ViteDevServer, origin: string;
 const bots = new Map<string, string>();
@@ -33,7 +33,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { try { await vite?.close(); } finally { await fixture?.close(); } });
 
-interface Ask { id: string; bot: string; wants?: string; question?: { text: string; options: string[] }; minutes: number }
+interface Ask { signIn?: boolean; risk?: "delete"; command?: string; id: string; bot: string; wants?: string; question?: { text: string; options: string[] }; minutes: number }
 const NORMAL: Ask[] = [
   { id: "a", bot: "Orion", wants: "Deploy the launch site", minutes: 9 },
   { id: "b", bot: "Moss", wants: "Build the monthly report", minutes: 8 },
@@ -48,37 +48,42 @@ const BUSY: Ask[] = [...NORMAL,
 
 interface World { asks: Ask[]; read: "answers" | "waits" | "fails"; answered: Array<Record<string, unknown>>; hold?: Promise<void>;
   /** Approve all: who asks, and what the server answers */
-  surface: { app: "desktop" | "phone"; cautionDismissed: boolean }; preview: "answers" | "fails" | "moved"; apply?: Promise<void> }
+  surface: { app: "desktop" | "phone"; cautionDismissed: boolean }; preview: "answers" | "fails" | "moved"; apply?: Promise<void>; expired?: boolean;
+  /** what the list itself, and the requests in it, wait for */
+  list?: Promise<void>; cards?: Promise<void> }
 
 async function open(page: Page, width: number, given: Partial<World> = {}, look: { skin?: "dark" | "light"; language?: string } = {}) {
   const world: World = { asks: [...NORMAL], read: "answers", answered: [], surface: { app: "desktop", cautionDismissed: false }, preview: "answers", ...given };
   const t0 = Date.now();
   await page.route(/\/api\/inbox\?/, async route => {
+    await world.list;
     if (world.read === "waits") return;
     if (world.read === "fails") return route.fulfill({ status: 500, json: { error: "The list could not be read." } });
     const view = new URL(route.request().url()).searchParams.get("view");
-    const items = world.asks.map(ask => ({ id: `item-${ask.id}`, version: "1", kind: "request", segment: ask.question ? "question" : "approval", status: "pending", decision: true, toRead: false, title: ask.question ? "Question needs an answer" : "Approval requested",
-      summary: "", sourceLabel: `${ask.bot} · Chat`, botId: bots.get(ask.bot), at: t0 - ask.minutes * 60_000, read: true, snoozedUntil: null, duplicates: 1, ...(ask.question ? {} : { bulk: "ok", toolKind: "command" }), link: { threadId: `thread-${ask.id}`, messageId: `msg-${ask.id}` } }));
+    const items = world.asks.map(ask => ({ id: `item-${ask.id}`, version: "1", kind: ask.signIn ? "connection" : "request", segment: ask.signIn ? "connection" : ask.question ? "question" : "approval", status: "pending", decision: true, toRead: false, title: ask.signIn ? "Sign in to Mail" : ask.question ? "Question needs an answer" : "Approval requested",
+      summary: "", sourceLabel: `${ask.bot} · Chat`, botId: bots.get(ask.bot), at: t0 - ask.minutes * 60_000, read: true, snoozedUntil: null, duplicates: 1, ...(ask.signIn || ask.question ? {} : { bulk: ask.risk ?? "ok", toolKind: "command" }), link: { threadId: `thread-${ask.id}`, messageId: `msg-${ask.id}` } }));
     const approvals = items.filter(item => item.segment === "approval"), questions = items.filter(item => item.segment === "question");
     const shown = view === "approvals" ? approvals : view === "questions" ? questions : view === "decisions" || view === "all" ? items : [];
-    return route.fulfill({ json: { items: shown, total: shown.length, unread: 0, toRead: 0, decisions: items.length, approvals: approvals.length, questions: questions.length, connections: 0, page: 0, pageSize: 25 } });
+    return route.fulfill({ json: { items: shown, total: shown.length, unread: 0, toRead: 0, decisions: items.length, approvals: approvals.length, questions: questions.length, connections: items.filter(item => item.segment === "connection").length, page: 0, pageSize: 25 } });
   });
   await page.route(/\/api\/inbox\/approve-all\/surface/, route => route.fulfill({ json: { show: true, ...world.surface } }));
   await page.route(/\/api\/inbox\/approve-all\/preview/, route => {
     if (world.preview === "fails") return route.fulfill({ status: 500, json: { error: "The approvals could not be read." } });
-    const ready = world.asks.filter(ask => !ask.question).slice(world.preview === "moved" ? 1 : 0);
+    const ready = world.asks.filter(ask => !ask.question && !ask.risk && !ask.signIn).slice(world.preview === "moved" ? 1 : 0);
     return route.fulfill({ json: { batchId: "batch-1", more: 0, excluded: [], eligible: ready.map(ask => ({ threadId: `thread-${ask.id}`, requestId: `req-${ask.id}`, messageId: `msg-${ask.id}`, wants: ask.wants, botId: bots.get(ask.bot), kindLine: "command", digest: `digest-${ask.id}`, card: { tool: "Bash", subtitle: "make it so" } })) } });
   });
   await page.route(/\/api\/inbox\/approve-all\/apply/, async route => {
     const { requestIds } = route.request().postDataJSON() as { requestIds: string[] };
     await world.apply;
+    if (world.expired) return route.fulfill({ status: 409, json: { error: "This list is out of date.", code: "batch_unknown" } });
     return route.fulfill({ json: { approved: requestIds.length, results: requestIds.map(id => ({ threadId: id.replace("req-", "thread-"), requestId: id, result: "approved" })) } });
   });
-  await page.route(/\/api\/threads\/thread-[^/]+\/messages/, route => {
+  await page.route(/\/api\/threads\/thread-[^/]+\/messages/, async route => {
+    await world.cards;
     const ask = world.asks.find(entry => route.request().url().includes(`/thread-${entry.id}/`));
     const card = ask && { requestId: `req-${ask.id}`, ...(ask.question
       ? { title: "Question needs an answer", subtitle: ask.question.text, options: ask.question.options, questions: [{ id: "q1", question: ask.question.text, options: ask.question.options.map(label => ({ label })), multiSelect: false, allowOther: true }] }
-      : { title: "Approval needed", subtitle: "make it so", options: ["Allow", "Deny"], tool: "Bash", lowRisk: true, wants: ask.wants, cardClass: { reason: "no-grant", unattended: false, origin: "owner" } }) };
+      : { title: "Approval needed", subtitle: ask.command ?? (ask.risk ? "Remove archived drafts" : "make it so"), options: ["Allow", "Deny"], tool: "Bash", lowRisk: true, wants: ask.wants, cardClass: { reason: "no-grant", unattended: false, origin: "owner" } }) };
     return route.fulfill({ json: { messages: card ? [{ id: `msg-${ask!.id}`, role: "bot", kind: "options", at: t0, card }] : [] } });
   });
   await page.route(/\/api\/threads\/thread-[^/]+\/respond/, async route => {
@@ -129,6 +134,15 @@ const shot = async (page: Page, name: string) => {
   // a change of skin fades: wait for its end, not for the skeleton, which never ends
   await page.evaluate(() => Promise.all(document.getAnimations().filter(one => one instanceof CSSTransition).map(one => one.finished.catch(() => undefined))));
   await page.screenshot({ path: join(dir, `${name}.png`) });
+  if (/^needs-(urgency|bybot)-/.test(name)) {
+    const size = page.viewportSize()!;
+    const extra = await page.locator("main [data-box-body]").first().evaluate(el => el.scrollHeight - el.clientHeight);
+    if (extra > 0) {
+      await page.setViewportSize({ width: size.width, height: size.height + extra });
+      await page.screenshot({ path: join(dir, `${name}-list.png`) });
+      await page.setViewportSize(size);
+    }
+  }
 };
 
 /** Nothing the person reads ends early: no cut words in the page, and nothing lies outside the card that clips it. */
@@ -152,20 +166,22 @@ for (const width of [320, ...LOOK_WIDTHS]) {
     await expect(rows(main)).toHaveCount(3);
     await expect(rows(main).getByRole("button", { name: "Approve", exact: true })).toHaveCount(3);
     await expect(main.getByText("Nothing here moves until you say.", { exact: true })).toBeVisible();
-    await expect(main.getByRole("heading", { name: "Waiting for your yes" })).toBeVisible();
-    await expect(main.locator('.lk-btn[data-kind="primary"]')).toHaveText(/Approve all 3/);
+    await expect(main.getByRole("heading", { name: "Waiting for you" })).toBeVisible();
+    await expect(main.locator('[data-approve-all]')).toHaveText(/Approve all 3/);
+    await expect(rows(main).first().locator('.lk-btn[data-kind="primary"]')).toHaveAccessibleName("Approve");
     // a list with something in it shows its number, the others none
     await expect(main.getByRole("navigation", { name: "Inbox views" }).locator(".lk-count")).toHaveText(["3", "3"]);
     // everything that was on the page is still there
     await expect(main.getByRole("navigation", { name: "Inbox views" }).getByRole("button")).toHaveText([/Needs you/, /Approvals/, "Decisions", "Connections", "Routines", "Results", "All"]);
     for (const name of [/Health/, "Refresh"]) await expect(main.getByRole("button", { name })).toBeVisible();
     await expect(main.getByRole("combobox")).toBeVisible();
+    if ((await main.boundingBox())!.width < 720) await main.getByRole("button", { name: "Search Inbox" }).click();
     await expect(main.getByRole("searchbox")).toBeVisible();
     await checkLook(page, main);
     await noCutText(main);
     if (width >= 1440) {
-      const bar = await main.getByRole("navigation", { name: "Inbox views" }).boundingBox(), search = await main.getByRole("searchbox").boundingBox();
-      expect(Math.abs(bar!.y + bar!.height / 2 - search!.y - search!.height / 2), "the lists, the bots and the search share one line").toBeLessThanOrEqual(2);
+      const bar = await main.getByRole("heading", { name: "Needs you" }).boundingBox(), search = await main.getByRole("searchbox").boundingBox();
+      expect(Math.abs(bar!.y + bar!.height / 2 - search!.y - search!.height / 2), "the title and the search share one line").toBeLessThanOrEqual(2);
     }
     await shot(page, `needs-dark-${width}`);
     await page.evaluate(() => { document.documentElement.dataset.skin = "light"; });
@@ -187,6 +203,7 @@ for (const width of [320, ...LOOK_WIDTHS]) {
     const { main } = await open(page, width, { asks: BUSY.slice(0, 5) }, { language: "de" });
     await expect(rows(main)).toHaveCount(5);
     await expect(main.getByText("Hier passiert nichts, bis du es sagst.")).toBeVisible();
+    await answersApart(rows(main).first().getByRole("group").filter({ has: page.locator("[data-needs-quick]") }), width >= 900);
     await checkLook(page, main);
     await noCutText(main);
     await main.locator("[data-box-body]").evaluate(el => el.scrollTo(0, 0));
@@ -278,6 +295,35 @@ for (const width of [320, 390]) for (const language of ["en", "de"]) {
   });
 }
 
+for (const [width, y] of [[390, 360], [1280, 280]] as const) {
+  test(`at ${width}px a list that comes up under a resting pointer holds still from the pointer's first movement, also within one row`, async ({ page }) => {
+    let list = () => {}, cards = () => {};
+    const pressed: string[] = [];
+    page.on("request", request => { if (request.method() === "POST" && /approve-all\/apply|\/respond/.test(request.url())) pressed.push(request.url()); });
+    const { main, world } = await open(page, width, { asks: [{ ...NORMAL[0]! }, { ...NORMAL[1]!, bot: "Orion" }], list: new Promise(done => { list = done; }), cards: new Promise(done => { cards = done; }) });
+    const x = Math.round(width * 0.6), under = () => page.evaluate(([x, y]) => { const at = document.elementFromPoint(x!, y!)!; return { row: at.closest("[data-needs-row]")?.getAttribute("data-needs-row"), button: at.closest("button")?.outerHTML }; }, [x, y] as const);
+    await page.mouse.move(x, y);
+    list();
+    await expect(rows(main)).toHaveCount(2);
+    await expect(main.locator("[data-approve-all]")).toBeVisible(); // the page's own, in its head
+    const before = await under();
+    expect(before.row, "the pointer rests on a row").toBeTruthy();
+    await page.waitForTimeout(300); // the browser tells a page about a pointer at rest a moment after it drew
+    await page.mouse.move(x + 2, y + 1);
+    const places = () => rows(main).evaluateAll(all => all.map(row => { const { x, y, width, height } = row.getBoundingClientRect(); return [x, y, width, height]; }));
+    const stood = await places(), read = page.waitForResponse(/\/api\/threads\/thread-b\/messages/);
+    cards();
+    await read;
+    await page.waitForTimeout(500);
+    expect(await places()).toEqual(stood);
+    await expect(main.locator("[data-needs-door]").getByRole("button", { name: /Approve/ })).toHaveCount(0);
+    expect(await under()).toEqual(before);
+    await page.mouse.down(); await page.mouse.up();
+    await page.waitForTimeout(300);
+    expect([pressed, world.answered], "nothing is approved").toEqual([[], []]);
+  });
+}
+
 for (const width of [320, 390, 900, 1440]) {
   test(`at ${width}px Refresh stays where it is when the pointer comes to it from a held list`, async ({ page }) => {
     const { main, world } = await open(page, width);
@@ -351,6 +397,132 @@ test("on a computer in a scrolled list, the review, its result and a failure com
   await expect(main.locator("[data-approve-all-line]")).toBeInViewport({ ratio: 1 });
 });
 
+// A finger or a pointer that rests on a row holds the list: a result that comes then moves nothing under it.
+for (const { width, how } of [{ width: 320, how: "finger" }, { width: 390, how: "finger" }, { width: 1440, how: "pointer" }] as const) {
+  test(`at ${width}px a ${how} on a row of a scrolled list: the result stands in the head and no row moves`, async ({ page }) => {
+    let settle!: () => void;
+    const { main } = await open(page, width, { asks: [...BUSY], ...(how === "finger" ? { surface: PHONE } : {}), apply: new Promise<void>(done => { settle = done; }) });
+    await expect(rows(main)).toHaveCount(14);
+    if (how === "pointer") await page.setViewportSize({ width, height: 420 });
+    await main.locator("[data-approve-all]").click();
+    if (how === "finger") await main.locator("[aria-labelledby=approve-all-sheet]").getByRole("button", { name: "Approve 13" }).click();
+    else await main.locator("[data-review-approve]").click();
+    await expect(main.locator("[data-approve-all]")).toBeDisabled();
+    await toTheEnd(main);
+    const row = rows(main).last(), at = (await row.boundingBox())!, x = at.x + 40, y = at.y + 12;
+    if (how === "finger") await (await page.context().newCDPSession(page)).send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    else await page.mouse.move(x, y);
+    // a browser that does not keep a scrolled list in place by itself (iPhone) shows the same
+    await main.locator("[data-box-body]").evaluate(el => { (el as HTMLElement).style.overflowAnchor = "none"; });
+    const seen = () => main.evaluate(el => [...el.querySelectorAll("li[data-needs-row]")].map(one => Math.round(one.getBoundingClientRect().top)));
+    const before = await seen();
+    settle();
+    const line = main.locator("[data-approve-all-line]");
+    await expect(line).toBeInViewport({ ratio: 1 });
+    // not shot(): it moves the pointer and the list
+    if (process.env.LOOK_NEEDS_SHOTS) await page.screenshot({ path: join(process.env.LOOK_NEEDS_SHOTS, `held-result-${width}.png`) });
+    expect(await seen()).toEqual(before);
+    await noSidewaysScroll(page, main);
+    // let go by a press elsewhere: the line stays, now with its own room
+    await main.locator("#inbox-title").click();
+    await expect(line).toBeInViewport({ ratio: 1 });
+  });
+}
+
+// The line lies over the rows while they are held: a press on it, also on its very edge, is a press on nothing.
+for (const { width, how } of [{ width: 320, how: "finger" }, { width: 390, how: "finger" }, { width: 1440, how: "pointer" }] as const) {
+  test(`at ${width}px a ${how} on the result line answers no card under it`, async ({ page }) => {
+    let settle!: () => void;
+    const { main, world } = await open(page, width, { asks: [...BUSY], ...(how === "finger" ? { surface: PHONE } : {}), apply: new Promise<void>(done => { settle = done; }) });
+    await expect(rows(main)).toHaveCount(14);
+    if (how === "pointer") await page.setViewportSize({ width, height: 420 });
+    await main.locator("[data-approve-all]").click();
+    if (how === "finger") await main.locator("[aria-labelledby=approve-all-sheet]").getByRole("button", { name: "Approve 13" }).click();
+    else await main.locator("[data-review-approve]").click();
+    await expect(main.locator("[data-approve-all]")).toBeDisabled();
+    await toTheEnd(main);
+    const cdp = await page.context().newCDPSession(page);
+    if (how === "finger") await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+    const press = async (x: number, y: number) => {
+      if (how === "pointer") { await page.mouse.move(x, y, { steps: 4 }); await page.mouse.down(); await page.mouse.up(); return; }
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    const rest = (await rows(main).last().boundingBox())!;
+    if (how === "pointer") await page.mouse.move(rest.x + 40, rest.y + 12);
+    else {
+      // a finger that rests and slides off: it holds the list and presses nothing
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: rest.x + 40, y: rest.y + 12 }] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+    }
+    settle();
+    const line = main.locator("[data-approve-all-line]");
+    await expect(line).toBeInViewport({ ratio: 1 });
+    const over = () => line.evaluate(el => { const at = el.getBoundingClientRect(), list = document.querySelector("[data-box-body]")!.getBoundingClientRect(); return at.bottom - 2 > list.top; });
+    expect(await over(), "the line lies over the held rows").toBe(true);
+    // each time an answer button is scrolled to lie under that spot of the line
+    const under = async (y: number) => main.evaluate((el, at) => {
+      const list = el.querySelector("[data-box-body]")!;
+      const button = [...el.querySelectorAll<HTMLElement>("li[data-needs-row]")].at(6)!.querySelector<HTMLElement>("[data-needs-quick]")!;
+      const box = () => button.getBoundingClientRect();
+      list.scrollTop += box().top + box().height / 2 - at;
+      return { x: box().left + box().width / 2, y: box().top + box().height / 2 };
+    }, y);
+    const box = (await line.boundingBox())!;
+    for (const y of [box.y + box.height / 2, box.y + box.height - 2]) {
+      const at = await under(y);
+      expect(Math.abs(at.y - y), "the button lies under that spot").toBeLessThan(2);
+      await press(at.x, y);
+      await page.waitForTimeout(400);
+      expect(world.answered, "a press on the line answers nothing").toEqual([]);
+    }
+    // the same press beside the line answers the card: the presses above were real ones
+    const free = await under(box.y + box.height + 120);
+    await press(free.x, free.y);
+    await expect.poll(() => world.answered.length).toBe(1);
+  });
+}
+
+test("a list that is out of date says so in the head while a pointer rests on a scrolled list, and no row moves", async ({ page }) => {
+  let settle!: () => void;
+  const { main } = await open(page, 1440, { asks: [...BUSY], expired: true, apply: new Promise<void>(done => { settle = done; }) });
+  await expect(rows(main)).toHaveCount(14);
+  await page.setViewportSize({ width: 1440, height: 420 });
+  await main.locator("[data-approve-all]").click();
+  await main.locator("[data-review-approve]").click();
+  await expect(main.locator("[data-approve-all]")).toBeDisabled();
+  await toTheEnd(main);
+  const row = (await rows(main).last().boundingBox())!;
+  await page.mouse.move(row.x + 40, row.y + 12);
+  await main.locator("[data-box-body]").evaluate(el => { (el as HTMLElement).style.overflowAnchor = "none"; });
+  const seen = () => main.evaluate(el => [...el.querySelectorAll("li[data-needs-row]")].map(one => Math.round(one.getBoundingClientRect().top)));
+  const before = await seen();
+  settle();
+  await expect(main.getByRole("button", { name: "Refresh list" })).toBeAttached();
+  const line = main.getByText("This list is out of date. Nothing was approved.");
+  await page.waitForTimeout(400);
+  expect(await seen(), "no row moves under the pointer").toEqual(before);
+  await expect(line).toHaveCount(1);
+  await expect(line).toBeInViewport({ ratio: 1 });
+});
+
+test("answering the lowest row on screen scrolls nothing under the pointer", async ({ page }) => {
+  const { main, world } = await open(page, 1440, { asks: [...BUSY] });
+  await expect(rows(main)).toHaveCount(14);
+  await page.setViewportSize({ width: 1440, height: 420 });
+  const low = rows(main).nth(8), button = low.locator("[data-needs-quick]").first();
+  await main.locator("[data-box-body]").evaluate((el, row) => { el.scrollTop += row!.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom; }, await low.elementHandle());
+  const at = (await button.boundingBox())!;
+  await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+  const top = () => main.locator("[data-box-body]").evaluate(el => Math.round(el.scrollTop));
+  const before = await top();
+  await page.mouse.down(); await page.mouse.up();
+  await expect.poll(() => world.answered.length).toBe(1);
+  await expect(main.locator("[data-needs-resolved]")).toHaveCount(1);
+  await page.waitForTimeout(300);
+  expect(await top()).toBe(before);
+});
+
 // GitHub #46: a press that lands a little off, or a row that moves by a line, must never turn a yes into a no.
 for (const { width, languages } of [{ width: 320, languages: ["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"] }, { width: 390, languages: ["en", "de"] }, { width: 900, languages: ["de"] }, { width: 1440, languages: ["en", "de"] }]) for (const language of languages) {
   test(`${language} at ${width}px: Approve and Deny lie clearly apart on one line, also while an answer is out`, async ({ page }) => {
@@ -393,7 +565,8 @@ test("an open card has the one primary button; the page's own steps back", async
   await noCutText(main);
   await shot(page, "needs-open-dark-1440");
   await rows(main).first().getByRole("button", { name: "Hide details" }).click();
-  await expect(main.locator("[data-approve-all]")).toHaveAttribute("data-kind", "primary");
+  await expect(main.locator("[data-approve-all]")).toHaveAttribute("data-kind", "secondary");
+  await expect(rows(main).first().locator('.lk-btn[data-kind="primary"]')).toHaveAccessibleName("Approve");
 });
 
 test("while it loads the page shows the shape of the list and claims nothing", async ({ page }) => {
@@ -422,3 +595,183 @@ test("nothing waiting: one sentence, no number, no Approve all", async ({ page }
   await checkLook(page, main);
   await shot(page, "needs-empty-dark-1440");
 });
+
+for (const width of [390, 820, 1000, 1440]) {
+  test(`at ${width}px the owner can group, inspect a deletion and return to urgency without losing tabs`, async ({ page }) => {
+    const asks: Ask[] = [...BUSY.slice(0, 11), { id: "archive", bot: "Moss", risk: "delete", wants: "Remove archived drafts", minutes: 5 }];
+    const { main, world } = await open(page, width, { asks });
+    const check = async (label: string) => {
+      await expect(rows(main)).toHaveCount(12);
+      await expect(main.getByText("File names not provided", { exact: true })).toBeVisible();
+      await expect(main.getByRole("button", { name: "Allow once" })).toBeVisible();
+      await expect(main.getByRole("navigation", { name: "Inbox views" }).getByRole("button")).toHaveText([/Needs you/, /Approvals/, /Decisions/, "Connections", "Routines", "Results", "All"]);
+      await noSidewaysScroll(page, main);
+      await noCutText(main);
+      for (const skin of ["light", "dark"]) {
+        await page.evaluate(value => { document.documentElement.dataset.skin = value; }, skin);
+        await shot(page, `needs-${label}-${skin}-${width}`);
+      }
+    };
+    await check("urgency");
+    await main.getByRole("radio", { name: "By bot", exact: true }).click();
+    await expect(main.getByRole("button", { name: /Approve all .* from Orion/ })).toBeVisible();
+    await check("bybot");
+    await page.reload();
+    await expect(page.locator("aside").first()).toBeAttached();
+    if (!await main.isVisible()) {
+      if (width < 768) await page.getByRole("button", { name: "Open bot list" }).click();
+      await page.locator('aside [data-door="needs-you"]').first().click();
+    }
+    await expect(main.getByRole("radio", { name: "By bot", exact: true })).toHaveAttribute("aria-checked", "true");
+    await main.getByRole("radio", { name: "By urgency" }).click();
+    await expect(main.getByRole("button", { name: /Approve all .* from Orion/ })).toHaveCount(0);
+    expect(world.answered).toEqual([]);
+  });
+}
+
+for (const mode of ["By urgency", "By bot"]) {
+  test(`${mode} keeps the last approval in place when the group drops to one`, async ({ page }) => {
+    const asks = [NORMAL[0]!, { ...NORMAL[1]!, bot: "Orion" }, { id: "sign", bot: "Juno", signIn: true, minutes: 1 }];
+    const { main } = await open(page, 390, { asks });
+    await main.getByRole("radio", { name: mode, exact: true }).click();
+    const bulk = main.locator("[data-needs-bot-approve-all]");
+    await expect(bulk).toHaveText(["Approve all 2 from Orion"]);
+    const last = rows(main).last().getByRole("button", { name: "Approve", exact: true });
+    const before = (await last.boundingBox())!.y;
+    await rows(main).getByRole("button", { name: "Approve", exact: true }).first().click();
+    await expect(main.locator('[data-needs-resolved="item-a"]')).toBeVisible();
+    await expect(bulk).toHaveCount(0);
+    expect((await last.boundingBox())!.y).toBe(before);
+  });
+}
+
+test.describe("holding mixed groups", () => {
+  test.use({ hasTouch: true });
+  for (const width of [390, 1440]) test(`at ${width}px the second Yes stays steady under a tap`, async ({ page }) => {
+    const asks = [NORMAL[0]!, { ...NORMAL[1]!, bot: "Orion" }, ...["first", "second"].map((id, i) => ({
+      id, bot: "Orion", minutes: 5 - i, question: { text: `Send the ${id} draft?`, options: ["Yes", "No"] },
+    }))];
+    let release!: () => void;
+    const { main, world } = await open(page, width, { asks, hold: new Promise<void>(done => { release = done; }) });
+    await page.mouse.move(0, 0);
+    const bulk = main.locator("[data-needs-bot-approve-all]");
+    await expect(bulk).toHaveText(["Approve all 2 from Orion"]);
+    await expect(main.locator("[data-approve-all]")).toHaveAccessibleName(/Approve all 2/);
+    const yes = rows(main).filter({ hasText: "Send the second draft?" }).getByRole("button", { name: "Yes" });
+    await yes.scrollIntoViewIfNeeded();
+    const positions = () => rows(main).evaluateAll(all => all.map(row => row.getBoundingClientRect().top));
+    const before = await positions();
+    const at = (await yes.boundingBox())!;
+    try {
+      await page.touchscreen.tap(at.x + at.width / 2, at.y + at.height / 2);
+      expect(await positions(), "holding the list must not move any question").toEqual(before);
+      await expect(bulk).toHaveText(["Approve all 2 from Orion"]);
+      await expect.poll(() => world.answered).toEqual([expect.objectContaining({ requestId: "req-second", answers: [{ id: "q1", selected: ["Yes"] }] })]);
+      await shot(page, `steady-${width}`);
+    } finally { release(); }
+  });
+});
+
+for (const width of [390, 1440]) test(`at ${width}px settling a risky preview keeps the next Allow once under the pointer`, async ({ page }) => {
+  const asks = NORMAL.map(ask => ({ ...ask, risk: "delete" as const, wants: `Remove draft ${ask.id}`,
+    command: ask.id === "b" ? "Remove drafts\nfirst\nsecond\nthird" : "Remove draft" }));
+  let release!: () => void;
+  const { main, world } = await open(page, width, { asks, hold: new Promise<void>(done => { release = done; }) });
+  const allow = (id: string) => page.locator(`[data-needs-row="item-${id}"]`).getByRole("button", { name: "Allow once" });
+  const toggle = main.locator('[data-needs-open="item-b"]');
+  await expect(rows(main).getByRole("button", { name: "Allow once" })).toHaveCount(3);
+  if (width === 1440) {
+    await toggle.click();
+    await expect(allow("b")).toHaveCount(0);
+    await toggle.click();
+  }
+  await allow("a").click();
+  await expect.poll(() => world.answered.map(body => body.requestId)).toEqual(["req-a"]);
+  // On a phone the sheet covers A, so open it while A's answer is on the way.
+  if (width === 390) {
+    await toggle.click();
+    await expect(page.getByRole("dialog").getByRole("button", { name: "Allow once" })).toBeVisible();
+  }
+  await allow("b").hover();
+  const positions = () => page.locator('[data-needs-row] [aria-label="Answer"] button:first-child').evaluateAll(buttons =>
+    buttons.map(button => {
+      const { x, y } = button.getBoundingClientRect();
+      return { id: button.closest<HTMLElement>("[data-needs-row]")!.dataset.needsRow, x, y };
+    }).filter(button => button.id !== "item-a"));
+  const before = await positions();
+  const box = (await allow("b").boundingBox())!;
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  const underPointer = () => page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-needs-row]")?.dataset.needsRow, { x, y });
+  expect(await underPointer()).toBe("item-b");
+  release();
+  await expect(main.locator('[data-needs-resolved="item-a"]')).toBeAttached();
+  const after = await positions();
+  console.log(`Risky ${width}px`, JSON.stringify({ before, after, underPointer: await underPointer() }));
+  expect(after).toEqual(before);
+  await page.mouse.click(x, y);
+  await expect.poll(() => world.answered.map(body => body.requestId)).toEqual(["req-a", "req-b"]);
+});
+
+test("a risky preview keeps its pending Deny across the phone sheet", async ({ page }) => {
+  let release!: () => void;
+  const { main, world } = await open(page, 390, { asks: [{ ...NORMAL[0]!, risk: "delete" }], hold: new Promise<void>(done => { release = done; }) });
+  const row = rows(main).first();
+  await row.getByRole("button", { name: "Deny", exact: true }).click();
+  try {
+    await expect.poll(() => world.answered.map(body => body.behavior)).toEqual(["deny"]);
+    await row.locator("[data-needs-open]").click();
+    const sheet = page.getByRole("dialog");
+    await expect(sheet.getByRole("group", { name: "Answer" })).toBeVisible();
+    expect(await sheet.getByRole("button", { name: "Allow once" }).isDisabled()).toBe(true);
+    await sheet.locator("[data-phone-sheet-close]").click();
+    await expect(row.getByRole("button", { name: "Deny", exact: true })).toBeDisabled();
+    expect(world.answered).toHaveLength(1);
+  } finally { release(); }
+});
+
+test("a risky preview can be hidden and reopened on desktop", async ({ page }) => {
+  const { main, world } = await open(page, 1440, { asks: [{ ...NORMAL[0]!, risk: "delete", wants: "Remove archived drafts" }] });
+  const row = rows(main).first();
+  await expect(row.getByText("File names not provided")).toBeVisible();
+  const toggle = row.locator("[data-needs-open]");
+  await expect(toggle).toHaveAccessibleName("Hide details");
+  await toggle.click();
+  await expect(row.getByText("File names not provided")).toHaveCount(0);
+  await expect(row.getByRole("button", { name: "Allow once" })).toHaveCount(0);
+  await expect(toggle).toHaveAccessibleName("Show details");
+  await shot(page, "hidden-1440");
+  await toggle.click();
+  await expect(row.getByText("File names not provided")).toBeVisible();
+  await expect(row.getByRole("button", { name: "Allow once" })).toBeVisible();
+  await shot(page, "reopened-1440");
+  expect(world.answered).toEqual([]);
+});
+
+for (const width of [390, 1440]) {
+  test(`at ${width}px two approvals keep the bulk action beside a sign-in and question, one alone does not`, async ({ page }) => {
+    const ordinary = NORMAL[0]!;
+    const asks = [ordinary, { ...NORMAL[1]!, risk: "delete" as const, wants: "Remove archived drafts" },
+      BUSY[3]!, { id: "sign", bot: "Juno", signIn: true, minutes: 1 }];
+    const { main, world } = await open(page, width, { asks, surface: { app: width === 390 ? "phone" : "desktop", cautionDismissed: false } });
+    const tabs = main.getByRole("navigation", { name: "Inbox views" });
+    for (const [view, count] of [["Needs you", 4], ["Approvals", 2]] as const) {
+      await tabs.getByRole("button", { name: `${view} (${count})` }).click();
+      await expect(rows(main)).toHaveCount(count);
+      await expect(main.locator("[data-approve-all]")).toHaveAccessibleName(/Approve all 1/);
+      await expect(main.getByText(/1 need.*look/).first()).toBeVisible();
+      await expect(main.getByText("File names not provided", { exact: true })).toBeVisible();
+      await shot(page, `two-${count}-${width}`);
+    }
+    const badge = page.locator(width === 390 ? "[data-phone-needs-count]" : "[data-needs-you-count]:visible");
+    await expect(badge).toHaveText("4");
+    world.asks = [ordinary];
+    await main.getByRole("button", { name: "Refresh", exact: true }).click();
+    await expect(rows(main)).toHaveCount(1);
+    await expect(main.locator("[data-approve-all]")).toHaveCount(0);
+    await expect(rows(main).getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+    await expect(badge).toHaveText("1");
+    await shot(page, `one-${width}`);
+    expect(world.answered).toEqual([]);
+  });
+}

@@ -1,6 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The trusted terminal launcher (ENGINE-SIGNIN-SIMPLE-1014, Terminal fallback): the recipe argv on the owner's own environment, account keys pinned, a supervisor, no command text from a window.
+import { fileURLToPath } from "node:url";
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { launchRecipeTerminal, LINUX_TERMINALS, linuxTerminalLaunch, macCommandFile, terminalEnv, windowsConsoleLine } from "./engine-login-terminal.mjs";
@@ -112,7 +113,8 @@ describe("Windows", () => {
     const [file, args, options] = start.mock.calls[0];
     expect(file).toBe("C:\\Windows\\System32\\cmd.exe");
     expect(args).toEqual(['/d /c start "Murage sign-in" /wait "C:\\nodejs\\node.exe" "C:\\npm\\cli.js" "auth"']);
-    expect(options).toEqual({ env: { Path: "C:\\bin", SystemRoot: "C:\\Windows", CODEX_HOME: "C:\\acct" }, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true, shell: false });
+    const hide = process.platform === "win32" ? { NODE_OPTIONS: `--require=${JSON.stringify(fileURLToPath(new URL("../shared/win-hide-child-process.cjs", import.meta.url)))}` } : {};
+    expect(options).toEqual({ env: { ...hide, Path: "C:\\bin", SystemRoot: "C:\\Windows", CODEX_HOME: "C:\\acct" }, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true, shell: false });
   });
   it("a word cmd would read refuses the launch, and & stays inside its quotes", async () => {
     for (const word of ['C:\\a"b.exe', "C:\\%PATH%\\x.exe"]) {

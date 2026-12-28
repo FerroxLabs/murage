@@ -28,7 +28,7 @@ import { DATA_DIR } from "../config.ts";
 import { diskSpaceError, freeDiskBytes } from "../disk-space.ts";
 import { FLOOR_BYTES } from "../read-only-start.ts";
 import { forgetNotebookLines, workspacesDiskEmpty } from "../workspace.ts";
-import { forgottenLineKey } from "./line-keys.ts";
+import { recordLines } from "./word-sequence.ts";
 import { botLinesCleaned, holdsHeldLine, owedBotLines } from "./restore.ts";
 import { memcoreEpochsReload, memcoreOn, MEMCORE_OWNER_ACTIONS, memcoreOwnerDoor, memcoreOwnerPhraseForget, memcoreOwnerPhraseStep0, memcoreRemember, openMemcore, type ChatPhraseForget } from "../memcore/door.ts";
 import { holdUnkeyedLegacyNotes } from "../memcore/legacy-v14.ts";
@@ -69,7 +69,8 @@ import type { ProcedureEvaluatorBridge } from "./procedure-evaluator.ts";
 import { memoryHealth } from "./health.ts";
 import { forgetParkedThreads } from "./park.ts";
 import { revokeAllDisclosures } from "./revocation.ts";
-import { reviewBack, reviewEdit, reviewKeep, reviewKeepAll, reviewLater, reviewDrop, reviewList, reviewSources, reviewSummary, reviewUndo } from "./review.ts";
+import { checkpointFamily } from "./checkpoints.ts";
+import { readLater, reviewBack, reviewEdit, reviewKeep, reviewKeepAll, reviewLater, reviewDrop, reviewList, reviewSources, reviewSummary, reviewUndo } from "./review.ts";
 import { sealedTurnSummary } from "./reset-watch.ts";
 import { inheritEdge } from "./revoke-commit.ts";
 import { insertMemoryRecord } from "./record-write.ts";
@@ -112,7 +113,7 @@ const actions=z.discriminatedUnion("action",[
   z.object({action:z.literal("review-keep-all"),actionId,items:z.array(z.object({id,version}).strict()).min(1).max(500)}).strict(),
   z.object({action:z.literal("review-later"),actionId,id,version}).strict(),
   z.object({action:z.literal("review-drop"),id,version}).strict(),
-  z.object({action:z.literal("review-back"),id}).strict(),
+  z.object({action:z.literal("review-back"),id,version:version.optional()}).strict(),
   z.object({action:z.literal("review-edit"),actionId,id,version,text:z.string().min(1).max(4096),keep:z.boolean().optional(),correctionPin:z.enum(["transfer","unpin"]).optional()}).strict(),
   z.object({action:z.literal("review-undo"),actionId,keepActionId:actionId,id,version}).strict(),
   z.object({action:z.literal("learning-bot"),botId:id,enabled:z.boolean(),learningRevision:z.number().int().nonnegative()}).strict(),
@@ -396,7 +397,7 @@ interface TableFigures {counts:Record<"candidate"|"active"|"archived"|"supersede
  * upgrade runs read them afresh. */
 let lastFigures:{db:object;figures:TableFigures}|null=null;
 /** `status.learning.ceiling` (r3.4): this server-local month's ledger against the stored ceiling; `paused` is derived on every read, never stored.
- *  Paused also when two paid replies this month came back without usage (their cost is unknown, see UNSEEN_EXCESS_CALLS). */
+ *  Fully reserved interruptions alone do not pause learning. */
 export function learningCeilingStatus(db:ReturnType<typeof database>,ceiling:{input:number;output:number},at=Date.now()):LearningCeilingStatus{
   const month=learningSpendMonth(at),row=db.prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(learningSpendLedgerId(month));
   const spend=row?JSON.parse(String(row.intent)):{};
@@ -465,7 +466,9 @@ export function memoryOwnerStatus(ticket:object,roster:MemoryRoster,options:Memo
   const hold=memoryHoldCode(),stored=read(()=>String(db.prepare("SELECT mode FROM memory_meta WHERE id=1").get()?.mode??""),"off");
   const model=modelStatus();
   // what the owner is told about capture and recall comes from the same predicates the capture path uses (capture-gate.ts); a hold switches both off
-  return {...memoryState(),forget:forgetHeldState(),hold,held:hold!==null,capture:memoryCaptures(stored,hold)?"on":"off",recall:memoryRecalls(stored,hold)?"on":"off",storedMode:stored,holdMessage:hold?holdMessage(hold):null,learning,classificationEvolution:options.evolution?.status()??null,procedureEvolution:options.procedureEvolution?.status(ticket)??null,health:read(()=>memoryHealth(resolved?(resolved.extractor?resolved.instanceId:null):configuration().extractorInstanceId),null),retention:read(()=>memoryRetentionStatus(),null),configuration:configuration(),scopes:figures.scopeRows.map(row=>scopeAudience(roster,row)),scopesOmitted:omittedScopes,records:counts,recordsMore,backlog,model,semantic:semanticIndexStatus({nativeSupported:supportsNativeMemoryModel(),model:model.state,revision:model.revision}),extractors:options.extractors?.()??[],
+  const forget=forgetHeldState();
+  if(read(()=>notebookPending(db),false))forget.pending.push("notebook");
+  return {...memoryState(),forget,hold,held:hold!==null,capture:memoryCaptures(stored,hold)?"on":"off",recall:memoryRecalls(stored,hold)?"on":"off",storedMode:stored,holdMessage:hold?holdMessage(hold):null,learning,classificationEvolution:options.evolution?.status()??null,procedureEvolution:options.procedureEvolution?.status(ticket)??null,health:read(()=>memoryHealth(resolved?(resolved.extractor?resolved.instanceId:null):configuration().extractorInstanceId),null),retention:read(()=>memoryRetentionStatus(),null),configuration:configuration(),scopes:figures.scopeRows.map(row=>scopeAudience(roster,row)),scopesOmitted:omittedScopes,records:counts,recordsMore,backlog,model,semantic:semanticIndexStatus({nativeSupported:supportsNativeMemoryModel(),model:model.state,revision:model.revision}),extractors:options.extractors?.()??[],
     deletion:read(()=>memoryDeletionStatus(),null),workerError:runtime?.error??null,runtime:runtime??null,sealedTurns:read(()=>sealedTurnSummary(),{threads:0,turns:0,recent:[]}),pastChats:read(()=>pastChatsCounters(db),null)};
 }
 const EMPTY_FIGURES=():TableFigures=>({counts:{candidate:0,active:0,archived:0,superseded:0,deleted:0},recordsMore:{},backlog:{pending:0,leased:0,deferred:0,failed:0,oldestQueuedAt:null,more:{}},omittedScopes:0,scopeRows:[]});
@@ -549,20 +552,23 @@ function oldActionAllowed(body:unknown):boolean{
 const WAITING_MOVERS=new Set(["review-keep","review-keep-all","review-later","review-drop","review-back","review-edit","review-undo","learning-keep","learning-undo","approve","remember","forget","promote","correct","archive","restore-archive"]);
 /** MAIN-RULING :17060 (2): a full disk would lose a bot's write made during the pass (workspace.ts saveNotebookFile copies it back after the
  *  replace), so below the server's write floor (read-only-start.ts) the Forget is refused before anything is written, with the existing disk refusal. */
+const notebookPending=(db:ReturnType<typeof database>)=>!!db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='import' AND reason='notebook-pending' LIMIT 1").get();
 function notebookRoom(){const free=freeDiskBytes(DATA_DIR);if(free===null||free<FLOOR_BYTES)throw diskSpaceError(free===null?"disk-unknown":"disk-full");}
 /** Committing the Forget writes the pending digests. A failed or interrupted sweep leaves them for the next press. */
 function forgetInNotebooks(db:ReturnType<typeof database>,roster:Pick<MemoryRoster,"bots">){
   const keys=new Set(db.prepare("SELECT content_hash AS h FROM memory_tombstones WHERE target_type='import' AND reason='notebook-pending'").all().map(row=>String(row.h)));
   if(!keys.size)return;
-  const pass=forgetNotebookLines(roster.bots.map(bot=>bot.id),[],{match:line=>keys.has(forgottenLineKey(line)??"")});
+  const pass=forgetNotebookLines(roster.bots.map(bot=>bot.id),[],{match:recordLines(keys).edit});
   if(pass.failed!==undefined||!pass.complete||workspacesDiskEmpty())throw Object.assign(new Error("MEMORY_NOTEBOOK_NOT_CLEANED"),{status:503});
+  // Recovery may have no other owed rows. Record the copy check before retiring its last marker.
+  reportForget({});
   db.exec("UPDATE memory_tombstones SET reason='notebook-complete' WHERE target_type='import' AND reason='notebook-pending'");
 }
 /** FORGETNOTEKILL (MAIN-RULING r356 (1)) and FORGETTOOLKILL (a bot's own memory_forget, that bot's notebook only): a Forget cut off after its commit left its mark with the notebooks uncleaned. The start, before any turn, runs
  *  that same pass once; no mark: one read. A pass that fails keeps the mark for the next Forget or start (index.ts warns and starts). */
 export function finishNotebookForgetsAtStart(roster:Pick<MemoryRoster,"bots">):void{
   const db=database(),owed=owedBotLines(db);
-  const pending=db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='import' AND reason='notebook-pending' LIMIT 1").get();
+  const pending=notebookPending(db);
   if(!pending&&!owed.size)return;
   notebookRoom();
   let failed:string|undefined;
@@ -613,7 +619,12 @@ async function memoryOwnerRouteInner(path:string,body:unknown,ticket:object,rost
   // N1 (MAIN-RULING n4:26298): a Settings forget or Try again sent while a forget VACUUM runs (the start's owed one) waits for it, and for the
   // scrub of its log by the start, before its first write (forget-one.ts forgetWritesSettled; a forget by id has no Stop to wait in)
   if(coreAction==="notes-forget"||coreAction==="forget-retry")await forgetWritesSettled();
-  if(coreAction==="forget-retry")return {forget:retryOwedForgets()};
+  if(coreAction==="forget-retry"){
+    retryOwedForgets();
+    if(notebookPending(database())){notebookRoom();forgetInNotebooks(database(),roster);}
+    else reportForget({});
+    return {forget:forgetHeldState()};
+  }
   if(memcoreOn()&&typeof coreAction==="string"&&MEMCORE_OWNER_ACTIONS.has(coreAction)){
     const door=()=>memcoreOwnerDoor(body,openMemcore(DATA_DIR),memcoreChats());
     // a phrase sweeps every chat: every turn of every bot is stopped (confirmed) first, as a words forget does, so no running turn writes the
@@ -711,7 +722,7 @@ async function memoryOwnerRouteInner(path:string,body:unknown,ticket:object,rost
     // Learn about me R5.1 C4: a forgotten record (RECORD tombstone) shows no words, even a version past the newest 64 that keeps its
     // text until the expand phase.
     // A deleted record (a project copy a Forget ended with its source kept for a sibling memory) shows no evidence either (MAIN :17234 (1)).
-    if(forgottenRecord(input.id,input.version)||current.state==="deleted")return {record:current,evidence:[],earlier:[],correction:null};
+    if(forgottenRecord(input.id,input.version)||current.state==="deleted")return {record:{...current,state:"deleted" as const,text:""},evidence:[],earlier:[],lineage:[],correction:null};
     // tool rows are not shown as where a memory came from (r3 1.6); the speaker is judged on the record's first 64 evidence rows, so a record
     // resting on many tool rows costs one bounded read, not its whole evidence (Astra B1 H2)
     const evidence=db.prepare("SELECT e.*,s.speaker,v.payload,v.content_hash FROM (SELECT * FROM memory_evidence WHERE record_id=? AND record_version=? LIMIT 64) e JOIN memory_sources s ON s.id=e.source_id JOIN memory_source_versions v ON v.source_id=e.source_id AND v.revision=e.source_revision WHERE s.speaker<>'tool' LIMIT 21").all(input.id,input.version);
@@ -727,7 +738,12 @@ async function memoryOwnerRouteInner(path:string,body:unknown,ticket:object,rost
     const earlier=earlierWindow.filter(row=>!forgottenRecord(input.id,Number(row.version))).map(row=>({version:Number(row.version),text:maskFinancialIdentifiers(String(row.text)),replacedAt:row.valid_to===null?null:Number(row.valid_to)}));
     const incomplete = evidenceTail || historyTail || earlierWindow.length > 20 || lineage.length > 100;
     earlier.length = Math.min(20, earlier.length); lineage.length = Math.min(100, lineage.length);
-    return {record:withDroppedFrom(current),evidence:evidence.map(row=>{const payload=JSON.parse(String(row.payload)),bytes=Buffer.from(payload.text??"").subarray(Number(row.start_byte),Number(row.end_byte));if(bytes.length>remaining)throw new Error("MEMORY_RESPONSE_LIMIT");remaining-=bytes.length;
+    // A stale member must never confirm the newer member which replaced it.
+    const family=current.kind==="checkpoint"?checkpointFamily(db,input.id,input.version):undefined;
+    const expectedHead=family?.state==="archived"&&current.state==="archived"
+      ? {state:"archived",familyId:family.family_id,sequence:family.sequence,memberRecordId:input.id,memberVersion:input.version}
+      : family?{state:"active",familyId:family.family_id,recordId:input.id,version:input.version}:undefined;
+    return {record:withDroppedFrom(current),...expectedHead?{expectedHead}:{},...current.state==="candidate"?{later:!!readLater(db)[input.id]}:{},evidence:evidence.map(row=>{const payload=JSON.parse(String(row.payload)),bytes=Buffer.from(payload.text??"").subarray(Number(row.start_byte),Number(row.end_byte));if(bytes.length>remaining)throw new Error("MEMORY_RESPONSE_LIMIT");remaining-=bytes.length;
       const said=speakers(String(row.speaker));
       // a drop is named by its file, as its source line says ("From <file>, dropped by you")
       if(said.who==="drop"&&typeof payload.file==="string"&&payload.file)said.name=payload.file;
@@ -788,7 +804,21 @@ async function memoryOwnerRouteInner(path:string,body:unknown,ticket:object,rost
     // MAIN-RULING :32584 (Sean's sentence :16940, ":17234 (1)" withdrawn on this point): the forgotten words also leave every bot's notebook
     // files, in one pass right after the commit; a second press runs the pass again, so it also finishes what a failed or cut-short pass left
     if(input.kind==="record")notebookRoom();
-    if(input.kind==="record"&&input.expectedHead===undefined&&db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='record' AND target_id=? AND revision IS ? LIMIT 1").get(input.id,input.revision??null)){checkUpgradeCopies(DATA_DIR);forgetInNotebooks(db,roster);return {status:"excluded" as const,already:true as const};}
+    if(input.kind==="record"&&input.expectedHead===undefined){
+      const prior=db.prepare("SELECT id,content_hash FROM memory_tombstones WHERE target_type='record' AND target_id=? AND revision IS ? LIMIT 1").get(input.id,input.revision??null);
+      if(prior){
+        checkUpgradeCopies(DATA_DIR);
+        // Only the first explicit press on a separately saved copy owes another pass.
+        if(typeof prior.content_hash==="string"&&/^(?:text|line):/.test(prior.content_hash))transaction(()=>{
+          db.exec("UPDATE memory_meta SET deletion_epoch=deletion_epoch+1 WHERE id=1");
+          db.prepare(`INSERT INTO memory_tombstones SELECT ?,'import',scope_id,NULL,?,deletion_epoch,'notebook-pending',?
+            FROM memory_records,memory_meta WHERE memory_records.id=? AND version=? AND memory_meta.id=1`).run(randomUUID(),prior.content_hash,Date.now(),input.id,input.revision??null);
+          db.prepare("UPDATE memory_tombstones SET content_hash=NULL WHERE id=?").run(prior.id);
+        });
+        forgetInNotebooks(db,roster);
+        return {status:"excluded" as const,already:true as const};
+      }
+    }
     // FORGET-DESIGN-1222 A15 + B8 (W16): a source Forget names the records its words became, as exact (id, version) pairs (evidence on the
     // forgotten revision and on the bring-in copies that cite it, the same copy rule as forget.ts's place step, then derivation children version by version; a chunk id is shared across source revisions, import.ts:267), read
     // before the commit blanks them. A pin the core bring-over made of one (`legacy:<id>:<v>`, legacy-v14.ts) leaves every bot right before the

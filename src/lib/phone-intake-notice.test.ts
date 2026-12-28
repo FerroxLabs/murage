@@ -60,7 +60,7 @@ describe("the setup question's alongside answer, by door", () => {
   it("Composer gates on the surface answer, and only a refused POST sets the notice", () => {
     const composer = readFileSync(new URL("../components/Composer.tsx", import.meta.url), "utf8");
     expect(composer).toContain('import { surface } from "@/lib/surface";');
-    expect(composer).toContain("void replyAlongside(bot.id, question, requestText, api, surface).then((outcome) => {");
+    expect(composer).toContain("void replyAlongside(bot.id, question, requestText, (path, init) => api(path, init, undefined, undefined, active), surface).then((outcome) => {");
     expect(composer).toContain('else if (outcome === "refused") setIntakeNotice(INTAKE_NOT_RECORDED);');
     expect(composer.match(/setIntakeNotice\(INTAKE_NOT_RECORDED\)/g)).toHaveLength(1);
     // The device guess is gone from the send path; the door decides.

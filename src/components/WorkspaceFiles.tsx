@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "@/state/store";
 import { t } from "@/lib/i18n";
 import {
-  canSaveEntry, entryNotice, formatFileSize, isHtmlPath, rootStateNotice, saveWorkspaceVersion, workspaceCrumbs, workspaceNativeAction, workspaceUrl,
+  canSaveEntry, entryNotice, formatFileSize, isHtmlPath, rootStateNotice, rootStateTitle, saveWorkspaceVersion, workspaceCrumbs, workspaceNativeAction, workspaceUrl,
   type SavedVersionResult, type WorkspaceNativeAction,
 } from "@/lib/files-view";
 import {
@@ -145,7 +145,7 @@ export function WorkspaceFiles({ scope, scopeLabel, refreshToken, renderHtml, on
       {t("filesWorkspace.location", { path: root.displayPath })}{" "}
       {onRevealFolder && <button type="button" className={quiet} onClick={() => onRevealFolder(scope)}>{t("filesWorkspace.showFolder")}</button>}
     </p>}
-    {notice && <p data-testid="files-workspace-state" data-state={root?.state} className="mt-3 rounded-lg bg-inset p-3 text-[13px]">{t(notice)}</p>}
+    {notice && <p data-testid="files-workspace-state" data-state={root?.state} className="mt-3 rounded-lg bg-inset p-3 text-[13px]"><b className="block font-semibold">{t(rootStateTitle(root!.state)!)}</b>{t(notice)}</p>}
     {error && <p role="alert" className="mt-3 text-[13px] text-danger">{error}</p>}
     {scope && loading && <p role="status" className="mt-3 text-[12px] text-ink-secondary">{t("filesWorkspace.loading")}</p>}
     {scope && ready && <>

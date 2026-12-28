@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useMonthReading } from "./today/MonthCard";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { opensPurchasePages } from "@/lib/native-shell";
@@ -11,12 +11,33 @@ import type { SpendPauseStatus } from "../../shared/spend-pause";
 const secondary = "min-h-11 rounded-lg border border-hairline/50 px-3 py-2 text-[13px] text-ink hover:bg-raised focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus disabled:opacity-50";
 const primary = "min-h-11 rounded-lg bg-accent px-3 py-2 text-[13px] font-medium text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus disabled:opacity-50";
 
+const noticeKey = "murage.fluxNoticeMonth";
+let shownMonth = "";
+
+function MonthlyNotice({ month }: { month?: string }) {
+  const [visible, setVisible] = useState("");
+  useEffect(() => {
+    if (!month || month <= shownMonth) return;
+    try {
+      if (month <= (localStorage.getItem(noticeKey) ?? "")) return;
+      localStorage.setItem(noticeKey, month);
+    } catch { /* Keep one notice per window if storage is blocked. */ }
+    shownMonth = month;
+    setVisible(month);
+  }, [month]);
+  if (!month || visible !== month) return null;
+  return <div role="status" className="flex items-center justify-between gap-2 text-[13px] text-ink">
+    {t("spend.monthlyNotice")}
+    <button type="button" className={secondary} onClick={() => setVisible("")}>{t("ux.l2c.pause.capabilityOff.ok")}</button>
+  </div>;
+}
+
 /** One obvious next action; a check always keeps the card until the server
  * actually clears its holds. All links use our fixed owner destination. */
-export function SpendPauseCard({ status, onOpenUsage, onRefresh }: { status: SpendPauseStatus | null; onOpenUsage: () => void; onRefresh: () => void }) {
+export function SpendPauseCard({ status, onOpenUsage, onRefresh, noticeMonth }: { noticeMonth?: string; status: SpendPauseStatus | null; onOpenUsage: () => void; onRefresh: () => void }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  if (!status || (!status.held.length && !status.headsUpOnlyNotice)) return null;
+  if (!status || (!status.held.length && !status.headsUpOnlyNotice)) return noticeMonth ? <MonthlyNotice month={noticeMonth} /> : null;
   const act = async (path: string) => {
     if (pending) return;
     setPending(true); setError("");
@@ -51,8 +72,8 @@ export function SpendPauseCard({ status, onOpenUsage, onRefresh }: { status: Spe
 
 /** The composer shows only holds on its current billing credential. */
 export function ComposerSpendPause({ model, connectionId, onOpenUsage }: { model: string; connectionId?: string; onOpenUsage(): void }) {
-  const { pause, refresh } = useMonthReading();
+  const { pause, refresh, noticeMonth } = useMonthReading();
   const credentialId = connectionId && connectionId !== "legacy-flux" ? `bank:${connectionId}` : /^flux(?:-|::)/.test(model) || connectionId === "legacy-flux" ? "account" : null;
   const held = credentialId ? pause?.held.filter(row => row.credentialId === credentialId) ?? [] : [];
-  return <SpendPauseCard status={pause && held.length ? { ...pause, held, headsUpOnlyNotice: false } : null} onOpenUsage={onOpenUsage} onRefresh={refresh} />;
+  return <SpendPauseCard noticeMonth={noticeMonth} status={pause && held.length ? { ...pause, held, headsUpOnlyNotice: false } : null} onOpenUsage={onOpenUsage} onRefresh={refresh} />;
 }

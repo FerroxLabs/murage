@@ -24,7 +24,7 @@ import { currentUpstreamAccounting, type UpstreamAccounting } from "./memory/ups
 import { GuardedHttpError, guardedRequest, type GuardedRequestOptions, type GuardedStreamResponse } from "../shared/guarded-http.mjs";
 import { LIMITS, parseServerUrl, sameOrigin, type LocalConfirmation } from "../shared/remote-mcp-url.mjs";
 import { displayUrl, urlHasSecret } from "../shared/mcp-secret-url.mjs";
-import { toolsBeyondList, type McpProbeFailureReason, type McpProbeResult, type McpProbeTool, type McpToolsBeyondList } from "./mcp-probe.ts";
+import { ToolPages, type McpProbeFailureReason, type McpProbeResult } from "./mcp-probe.ts";
 
 export type RemoteTransport = "http" | "sse";
 
@@ -181,6 +181,15 @@ export interface RemoteFailureDetail {
   host: string;
   suggestUrl?: string;
   needs?: LocalConfirmation;
+  /** "refused": the HTTP status the server gave. */
+  status?: number;
+}
+
+/** An HTTP failure that is neither a sign-in, a redirect nor a server fault. Only these say that nothing is there: an
+ * unknown path, or one that does not take a tool connection's requests. Any other status comes from a service that is
+ * there and said no. */
+export function refusedOrNowhere(status: number): McpProbeFailureReason {
+  return status >= 400 && status < 500 && ![404, 405, 410].includes(status) ? "refused" : "wrong-address";
 }
 
 /** The one sentence per reason (spec 7.3). Only the server host, which the owner
@@ -196,6 +205,9 @@ export function remoteFailureSentence(reason: McpProbeFailureReason, detail: Rem
     case "not-found": return `Murage could not find ${host}. Check the link and your internet connection.`;
     case "unreachable": return `${host} did not accept the connection. Check the link, or try again in a moment.`;
     case "wrong-address": return "Nothing at this address answers as an MCP server. Check that you copied the whole link.";
+    case "refused": return detail.status === 429
+      ? `${host} is getting too many requests and asked Murage to wait (code 429). Try again in a few minutes.`
+      : `${host} answered, but refused the request${detail.status ? ` (code ${detail.status})` : ""}. Check your account and settings with that service, then test again.`;
     case "moved": return `This server has moved to ${detail.suggestUrl ? displayUrl(detail.suggestUrl) : "a new address"}. Use the new link?`;
     case "https-required": return "Murage connects to servers on the internet over https only. Check the link starts with https://.";
     case "local-confirm":
@@ -362,18 +374,10 @@ function validInitialize(frame: Record<string, unknown> | null): boolean {
     && isRecord(result.serverInfo) && typeof result.serverInfo.name === "string" && typeof result.serverInfo.version === "string";
 }
 
-export function collectTools(frame: Record<string, unknown> | null, secrets: string[]): ({ tools: McpProbeTool[] } & McpToolsBeyondList) | null {
-  if (!frame || frame.jsonrpc !== "2.0" || "error" in frame || !isRecord(frame.result) || !Array.isArray(frame.result.tools)) return null;
-  const tools: McpProbeTool[] = [];
-  for (const raw of frame.result.tools.slice(0, LIMITS.toolsListed)) {
-    if (!isRecord(raw) || typeof raw.name !== "string" || !raw.name.trim()) continue;
-    tools.push({
-      name: redactUpstreamText(raw.name, secrets).slice(0, 200),
-      ...(typeof raw.description === "string" ? { description: redactUpstreamText(raw.description, secrets).slice(0, 500) } : {}),
-    });
-  }
-  return { tools, ...toolsBeyondList(frame.result.tools, frame.result.nextCursor, tools.length) };
-}
+/** The pages of a link server's tools/list, its secrets taken out of every name and description. */
+export const remoteToolPages = (secrets: string[]): ToolPages => new ToolPages((text) => redactUpstreamText(text, secrets));
+/** The result of a good JSON-RPC answer; undefined for an error or anything else. */
+export const rpcResult = (frame: Record<string, unknown> | null): unknown => frame?.jsonrpc === "2.0" && !("error" in frame) ? frame.result : undefined;
 
 /** G34: the tool name the sign-in check calls. A space and a "?" sit outside
  * the MCP tool-name characters [A-Za-z0-9_.-], so no conforming server defines
@@ -448,10 +452,10 @@ export async function probeRemoteMcp(input: RemoteProbeInput): Promise<McpProbeR
   const maySignInCheck = sent === "nothing" && !urlHasSecret(input.url) && input.urlSecret !== true;
   const totalMs = input.totalMs ?? LIMITS.probeTotalMs;
   const deadline = Date.now() + totalMs;
-  const fail = (reason: McpProbeFailureReason, extra: Partial<Extract<McpProbeResult, { ok: false }>> & { needs?: LocalConfirmation } = {}): McpProbeResult => ({
+  const fail = (reason: McpProbeFailureReason, extra: Partial<Extract<McpProbeResult, { ok: false }>> & { needs?: LocalConfirmation } = {}, status?: number): McpProbeResult => ({
     ok: false,
     reason,
-    error: remoteFailureSentence(reason, { host, suggestUrl: extra.suggestUrl, needs: extra.needs }),
+    error: remoteFailureSentence(reason, { host, suggestUrl: extra.suggestUrl, needs: extra.needs, status }),
     ...extra,
   });
   const authHeaders = (): Record<string, string> => ({
@@ -515,7 +519,7 @@ export async function probeRemoteMcp(input: RemoteProbeInput): Promise<McpProbeR
       return suggest?.ok ? fail("moved", { suggestUrl: displayUrl(suggest.href), suggestHoldsSecret: urlHasSecret(suggest.href) }) : fail("wrong-address");
     }
     if (status >= 500) return fail("server-error");
-    return fail("wrong-address");
+    return fail(refusedOrNowhere(status), {}, status);
   };
 
   const textOf = (response: { body?: Buffer }) => (response.body ? response.body.toString("utf8", 0, 4_096) : "");
@@ -539,6 +543,13 @@ export async function probeRemoteMcp(input: RemoteProbeInput): Promise<McpProbeR
     return !verdict.ok && verdict.reason === "needs-sign-in" ? verdict : null;
   };
 
+  /** The server already proved itself with its first page: a later page that cannot be had only means there are more tools. */
+  const orMore = (ask: (cursor: string, page: number) => Promise<unknown>) => async (cursor: string, page: number): Promise<unknown> => {
+    try { return await ask(cursor, page); } catch (error) { if (input.signal?.aborted) throw error; return undefined; }
+  };
+
+  /** A 400 to the first request may be a server of the older kind, or a refusal: known only once the older kind was tried. */
+  let refusedFirst: McpProbeResult | undefined;
   const viaStreamableHttp = async (): Promise<McpProbeResult | "fallback"> => {
     const post = (body: string, session?: string, protocol?: string, totalMs?: number) => request({
       url: input.url, method: "POST", body, ...(totalMs ? { totalMs } : {}),
@@ -549,7 +560,10 @@ export async function probeRemoteMcp(input: RemoteProbeInput): Promise<McpProbeR
     });
     const init = await post(initializeFrame(1));
     if (init.status !== 200) {
-      if ([400, 404, 405].includes(init.status) && input.transport !== "http") return "fallback";
+      if ([400, 404, 405].includes(init.status) && input.transport !== "http") {
+        if (init.status === 400) refusedFirst = fail("refused", {}, 400);
+        return "fallback";
+      }
       return explainStatus(init.status, init.headers, textOf(init as { body?: Buffer }));
     }
     const initFrame = parseRpcResponse((init as { body: Buffer }).body.toString("utf8"), 1);
@@ -561,13 +575,17 @@ export async function probeRemoteMcp(input: RemoteProbeInput): Promise<McpProbeR
     const list = await post(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }), session, protocol);
     if (list.status !== 200) return explainStatus(list.status, list.headers, textOf(list as { body?: Buffer }));
     const listFrame = parseRpcResponse((list as { body: Buffer }).body.toString("utf8"), 2);
-    const listed = collectTools(listFrame, secrets);
-    if (!listed) return fail("wrong-address");
+    const pages = remoteToolPages(secrets);
+    if (!pages.add(rpcResult(listFrame))) return fail("wrong-address");
     if (maySignInCheck && listIsComplete(listFrame)) {
       const refused = await signInCheck(() => post(signInCheckFrame(3), session, protocol, checkMs()) as Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body?: Buffer }>);
       if (refused) return refused;
     }
-    return { ok: true, ...listed, transport: "http" };
+    await pages.readOn(orMore(async (cursor, page) => {
+      const answer = await post(JSON.stringify({ jsonrpc: "2.0", id: 3 + page, method: "tools/list", params: { cursor } }), session, protocol);
+      return answer.status === 200 ? rpcResult(parseRpcResponse((answer as { body: Buffer }).body.toString("utf8"), 3 + page)) : undefined;
+    }));
+    return { ok: true, ...pages.list(), transport: "http" };
   };
 
   const viaLegacySse = async (): Promise<McpProbeResult> => {
@@ -606,14 +624,18 @@ export async function probeRemoteMcp(input: RemoteProbeInput): Promise<McpProbeR
       const sentList = await send(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }));
       if (sentList.status >= 300) return explainStatus(sentList.status, sentList.headers, textOf(sentList as { body?: Buffer }));
       const listFrame = await answer(2);
-      const listed = collectTools(listFrame, secrets);
-      if (!listed) return fail("wrong-address");
+      const pages = remoteToolPages(secrets);
+      if (!pages.add(rpcResult(listFrame))) return fail("wrong-address");
       const checkEndpoint = new URL(endpoint);
       if (maySignInCheck && checkEndpoint.pathname === "/messages" && !checkEndpoint.search && listIsComplete(listFrame)) {
         const refused = await signInCheck(() => send(signInCheckFrame(3), checkMs()) as Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body?: Buffer }>);
         if (refused) return refused;
       }
-      return { ok: true, ...listed, transport: "sse" };
+      await pages.readOn(orMore(async (cursor, page) => {
+        const sent = await send(JSON.stringify({ jsonrpc: "2.0", id: 3 + page, method: "tools/list", params: { cursor } }));
+        return sent.status < 300 ? rpcResult(await answer(3 + page)) : undefined;
+      }));
+      return { ok: true, ...pages.list(), transport: "sse" };
     } catch (error) {
       if (error instanceof Stop) throw error;
       if (error instanceof SseReaderError) return fail(error.code === "idle-timeout" ? "no-answer" : "wrong-address");
@@ -629,7 +651,8 @@ export async function probeRemoteMcp(input: RemoteProbeInput): Promise<McpProbeR
       const outcome = await viaStreamableHttp();
       if (outcome !== "fallback") return outcome;
     }
-    return await viaLegacySse();
+    const older = await viaLegacySse();
+    return refusedFirst && !older.ok && older.reason === "wrong-address" ? refusedFirst : older;
   } catch (error) {
     if (error instanceof Stop) return error.result;
     return fail("unreachable");

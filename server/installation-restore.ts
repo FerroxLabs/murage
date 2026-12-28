@@ -3,6 +3,7 @@ import { ledgerDamaged } from "./memory/ledger-read.ts";
 import { carryRestoredMemoryDeletions, memoryLedgerWatermark, mergeDestinationMemoryDeletions } from "./memory/restore.ts";
 import { carryCoreForgets, CORE_FORGETS_BACKUP_SUPPORT_ADVICE, CORE_FORGETS_SUPPORT_ADVICE, coreForgetsRefusal } from "./memcore/restore-forgets.ts";
 import { mergeDestinationHighLevelMarks } from "./highlevel/thread-marks-restore.ts";
+import { carrySharedMark } from "./phones/shared-mark.ts";
 import { detachRestoredLedgerAccounts, mergeDestinationConnectedLedger } from "./connected-app-journal.ts";
 import { type DatabaseSync, openSqlite } from "./sqlite-open.ts";
 import { randomUUID } from "node:crypto";
@@ -129,9 +130,11 @@ export async function restoreInstallation(dataDir: string, archive: string, expe
     candidate = tx.candidate;
     const markerPath = join(prepared.stateDirectory, RESTORE_REVIEW_FILE);
     const marksRetained = mergeDestinationHighLevelMarks(paths.root, prepared.stateDirectory);
+    const sharedMark = carrySharedMark(paths.root, prepared.stateDirectory);
     const memoryRestore = mergeDestinationMemoryDeletions(paths.root, prepared.stateDirectory);
     const marker = JSON.parse(readFileSync(markerPath, "utf8"));
     if (marksRetained) marker.modifications.push({ component: "messages.db", action: `${marksRetained} permanent HighLevel conversation marks retained` });
+    if (sharedMark) marker.modifications.push({ component: "messages.db", action: "The record that a bot was shared on this computer retained" });
     marker.modifications.push({component:"messages.db",action:`Memory restore: ${memoryRestore.history}; ${memoryRestore.merged} destination tombstones retained`});
     // The memory core's forgets (memcore/restore-forgets.ts): a note, phrase or call row the installation being replaced forgot through the
     // core is forgotten in the restored copy too; a carry that cannot finish refuses this restore before anything moves.

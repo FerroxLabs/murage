@@ -9,12 +9,14 @@
 // Same modal contract as ChannelDetailsPanel: focus lands on the field the
 // person asked for, Escape closes, Tab stays inside, and focus goes back to
 // whatever opened it. Delete asks inline, never with a browser confirm().
+import { leaveSettingsPage } from "@/lib/settings-leave";
 import { imeComposing } from "@/lib/composer-enter";
 import { useFocusTrap } from "@/lib/focus-trap";
 import { LayerSurface } from "@/components/LayerSurface";
 import type { LoadedLayerProps } from "@/components/LazyOverlay";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, X } from "lucide-react";
+import { Checkbox } from "./ui/Checkbox";
+import { BookOpen, Settings2, Users, X } from "lucide-react";
 
 import { botRole } from "@/lib/bot-role";
 import { cn } from "@/lib/cn";
@@ -44,19 +46,19 @@ import { BotAvatar } from "./Avatar";
 import { SHARING_COPY, sharedRowLabel } from "@/lib/shared-teams";
 import { fromAnswer } from "@/state/answer-tag";
 
-const CARD = "rounded-xl border border-hairline/40 bg-panel/60 p-3.5";
-const LABEL = "text-[13px] font-semibold text-ink";
-const NOTE = "mt-0.5 text-[12.5px] leading-relaxed text-ink-secondary";
-const FIELD =
-  "min-h-11 w-full rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[14px] text-ink placeholder:text-ink-secondary focus:border-accent focus:outline-none";
-const BUTTON =
-  "min-h-11 rounded-lg bg-raised px-3 py-2 text-[13px] text-ink hover:brightness-110 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
-const PRIMARY =
-  "min-h-11 rounded-lg bg-accent px-3 py-2 text-[13px] font-medium text-white hover:brightness-110 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
-const DANGER =
-  "min-h-11 rounded-lg bg-danger px-3 py-2 text-[13px] font-medium text-white hover:brightness-110 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
+import { SectionContextDialog } from "./SectionContextDialog";
+import { RadioRows } from "./ui/RadioRow";
+import { t } from "@/lib/i18n";
+import "./ui/look-more.css";
+
+const CARD = "mb-4";
+const LABEL = "text-[13px] font-medium text-ink";
+const NOTE = "mt-1 text-[12.5px] leading-relaxed text-ink-secondary";
+const FIELD = "lk-field w-full";
+const BUTTON = "lk-btn min-h-11";
 
 export interface TeamSettingsDialogBodyProps {
+  focus?: TeamSettingsFocus;
   dialogRef?: React.RefObject<HTMLDivElement | null>;
   team: TeamView;
   /** every bot the members list offers: visible, never the Chief of Staff */
@@ -91,6 +93,8 @@ export interface TeamSettingsDialogBodyProps {
 /** Rendering only, so the markup can be asserted without a store or a DOM. */
 export function TeamSettingsDialogBody(props: TeamSettingsDialogBodyProps) {
   const { team, candidates, existing, canLead, name, picked, lead, confirmingDelete, deleteChoice, busy, status } = props;
+  const [membersPage, setMembersPage] = useState(props.focus === "members");
+  const [instructions, setInstructions] = useState(false);
   const renameProblem = teamRenameProblem(name, team.name, existing);
   const unchangedName = name.trim() === team.name;
   const change = teamMembersChange(team, picked, lead);
@@ -107,30 +111,24 @@ export function TeamSettingsDialogBody(props: TeamSettingsDialogBodyProps) {
       role="dialog"
       aria-modal="true"
       aria-labelledby="team-settings-title"
-      className={cn(BOX_FRAME, "max-h-[min(760px,calc(var(--vvh,100dvh)-1.5rem))] w-[min(560px,calc(100vw-1.5rem))] rounded-2xl border border-hairline/50 bg-card shadow-2xl")}
+      className={cn(BOX_FRAME, "lk-dialog max-h-[calc(var(--vvh,100dvh)-24px)] max-w-full",
+        confirmingDelete ? "w-[440px]" : "h-[520px] w-[720px] max-[520px]:fixed max-[520px]:inset-0 max-[520px]:h-[var(--vvh,100dvh)] max-[520px]:max-h-none max-[520px]:rounded-none")}
     >
-      <BoxHead className="items-start border-b border-hairline/40 px-4 py-3">
-        <div className="min-w-0">
-          <div id="team-settings-title" className="truncate text-[15px] font-semibold text-ink">
-            {team.name}
-          </div>
-          <div className="truncate text-[12.5px] text-ink-secondary">Team settings</div>
-        </div>
-        <button
-          type="button"
-          onClick={props.onClose}
-          aria-label="Close team settings"
-          title="Close"
-          className={cn(BUTTON, "flex size-11 shrink-0 items-center justify-center p-0")}
-        >
-          <X size={16} />
-        </button>
+      <BoxHead className="lk-dialog-head">
+        <h2 id="team-settings-title" className="lk-dialog-title min-w-0 truncate">{t(confirmingDelete ? "ux.face-g3.deleteTeam" : "ux.face-g3.team")} · {team.name}</h2>
+        <button type="button" onClick={props.onClose} aria-label="Close team settings" title="Close" className="lk-tool size-11"><X size={16} /></button>
       </BoxHead>
-
-      <BoxBody className="space-y-3 p-4">
-        <section className={CARD} aria-labelledby="team-settings-name">
+      <BoxBody className="flex gap-5 px-5 max-[760px]:flex-col max-[760px]:gap-2">
+        {!confirmingDelete && <nav aria-label={t("ux.face-g3.team")} className="flex w-[180px] shrink-0 flex-col max-[760px]:w-full max-[760px]:flex-row max-[760px]:overflow-x-auto">
+          <button type="button" className="lk-menu-row min-h-11 shrink-0 aria-[current=page]:bg-(--sel) max-[760px]:w-auto" aria-current={!membersPage ? "page" : undefined} onClick={() => setMembersPage(false)}><Settings2 size={16} />{t("projects.settings.tabs.general")}</button>
+          <button type="button" className="lk-menu-row min-h-11 shrink-0 aria-[current=page]:bg-(--sel) max-[760px]:w-auto" aria-current={membersPage ? "page" : undefined} onClick={() => setMembersPage(true)}><Users size={16} />{t("projects.settings.tabs.members")}</button>
+          <button type="button" className="lk-menu-row min-h-11 shrink-0 max-[760px]:w-auto" disabled={busy} onClick={() => setInstructions(true)}><BookOpen size={16} />{t("projects.page.instructions")}</button>
+        </nav>}
+        {instructions && <SectionContextDialog section={team.name} label={team.name} onClose={() => setInstructions(false)} />}
+        <div className="min-w-0 flex-1 overflow-y-auto">
+        <section hidden={membersPage || confirmingDelete} className={CARD} aria-labelledby="team-settings-name">
           <h3 id="team-settings-name" className={LABEL}>
-            Name
+            {t("ux.face-g3.teamName")}
           </h3>
           <div className="mt-2 flex flex-wrap gap-2">
             <input
@@ -145,7 +143,7 @@ export function TeamSettingsDialogBody(props: TeamSettingsDialogBodyProps) {
               }}
               className={cn(FIELD, "min-w-0 flex-1 basis-48")}
             />
-            <button type="button" onClick={props.onSaveName} disabled={busy || Boolean(renameProblem)} className={PRIMARY}>
+            <button type="button" onClick={props.onSaveName} disabled={busy || Boolean(renameProblem)} className={BUTTON} data-kind="primary">
               Save name
             </button>
           </div>
@@ -156,9 +154,10 @@ export function TeamSettingsDialogBody(props: TeamSettingsDialogBodyProps) {
           </p>
         </section>
 
+        <div hidden={!membersPage || confirmingDelete}>
         <section className={CARD} aria-labelledby="team-settings-members">
           <h3 id="team-settings-members" className={LABEL}>
-            Bots on this team
+            {t("ux.face-g3.teamBots")}
           </h3>
           <p className={NOTE}>Bots on a team can ask and hand work to each other. Bots you remove stay, without a team.</p>
           <div className="mt-2 flex flex-col gap-0.5" role="group" aria-label="Bots on this team">
@@ -167,36 +166,9 @@ export function TeamSettingsDialogBody(props: TeamSettingsDialogBodyProps) {
               const on = picked.has(bot.id);
               const detail = teamCandidateDetail(bot, team.name, on);
               return (
-                <button
-                  key={bot.id}
-                  type="button"
-                  role="checkbox"
-                  aria-checked={on}
-                  aria-label={bot.name}
-                  aria-describedby={detail ? `team-member-detail-${index}` : undefined}
-                  data-team-focus={index === 0 ? "members" : undefined}
-                  onClick={() => props.onToggle(bot.id)}
-                  className="flex min-h-11 items-center gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-raised/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
-                >
-                  <BotAvatar bot={bot} state="happy" size={28} />
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate text-[14px] text-ink">{bot.name}</span>
-                    {detail && (
-                      <span id={`team-member-detail-${index}`} className="truncate text-[12px] text-ink-secondary">
-                        {detail}
-                      </span>
-                    )}
-                  </span>
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      "flex size-[18px] shrink-0 items-center justify-center rounded-full border",
-                      on ? "border-accent bg-accent text-white" : "border-hairline/60",
-                    )}
-                  >
-                    {on && <Check size={12} />}
-                  </span>
-                </button>
+                <Checkbox key={bot.id} checked={on} aria-checked={on} aria-label={bot.name} label={bot.name} meta={detail}
+                  lead={<BotAvatar bot={bot} state="happy" size={36} />} data-team-focus={index === 0 ? "members" : undefined}
+                  onChange={() => props.onToggle(bot.id)} />
               );
             })}
           </div>
@@ -223,7 +195,7 @@ export function TeamSettingsDialogBody(props: TeamSettingsDialogBodyProps) {
             </span>
           </label>
           <div className="mt-3">
-            <button type="button" onClick={props.onSaveMembers} disabled={busy || !change || leadBlocked} className={PRIMARY}>
+            <button type="button" onClick={props.onSaveMembers} disabled={busy || !change || leadBlocked} className={BUTTON} data-kind="primary">
               Save members
             </button>
           </div>
@@ -252,7 +224,8 @@ export function TeamSettingsDialogBody(props: TeamSettingsDialogBodyProps) {
           </section>
         )}
 
-        <section className={CARD} aria-labelledby="team-settings-delete">
+        </div>
+        <section hidden={membersPage && !confirmingDelete} className={CARD} aria-labelledby="team-settings-delete">
           <h3 id="team-settings-delete" className={LABEL}>
             Delete {noun}
           </h3>
@@ -264,29 +237,11 @@ export function TeamSettingsDialogBody(props: TeamSettingsDialogBodyProps) {
               </button>
             </>
           ) : (
-            <div className="mt-2 rounded-lg border border-danger/40 bg-danger/5 p-3">
+            <div className="mt-2">
               <fieldset>
                 <legend className="text-[13px] font-medium text-ink">What should happen to its bots and channels?</legend>
-                <div role="radiogroup" aria-label="What happens to its bots" className="mt-2 flex flex-col gap-1">
-                  {(
-                    [
-                      ["keep", "Keep them as bots without a team"],
-                      ["archive", "Archive them"],
-                    ] as const
-                  ).map(([value, label]) => (
-                    <label key={value} className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-lg px-2 text-[13.5px] text-ink hover:bg-raised/50">
-                      <input
-                        type="radio"
-                        name="team-delete-choice"
-                        value={value}
-                        checked={deleteChoice === value}
-                        onChange={() => props.onDeleteChoice(value)}
-                        className="size-4 accent-[var(--color-accent)]"
-                      />
-                      {label}
-                    </label>
-                  ))}
-                </div>
+                <RadioRows label="What happens to its bots" value={deleteChoice} onPick={props.onDeleteChoice}
+                  options={[{ value: "keep", title: "Keep them as bots without a team" }, { value: "archive", title: "Archive them" }]} />
               </fieldset>
               <ul className="mt-2 list-disc space-y-0.5 pl-5 text-[12.5px] leading-relaxed text-ink-secondary">
                 {teamDeleteSummary(team, deleteChoice).map((line) => (
@@ -310,7 +265,7 @@ export function TeamSettingsDialogBody(props: TeamSettingsDialogBodyProps) {
                     Look again
                   </button>
                 ) : (
-                  <button type="button" onClick={props.onConfirmDelete} disabled={busy} className={DANGER}>
+                  <button type="button" onClick={props.onConfirmDelete} disabled={busy} className={BUTTON} data-kind="danger">
                     Delete {team.name}
                   </button>
                 )}
@@ -318,6 +273,7 @@ export function TeamSettingsDialogBody(props: TeamSettingsDialogBodyProps) {
             </div>
           )}
         </section>
+        </div>
       </BoxBody>
 
       <BoxFoot
@@ -485,7 +441,7 @@ export function TeamSettingsDialog({ layerLifecycle,
       onMouseDown={(event) => event.target === event.currentTarget && !busy && onClose()}
     >
       {team ? (
-        <TeamSettingsDialogBody
+        <TeamSettingsDialogBody focus={focus}
           dialogRef={dialogRef}
           team={team}
           candidates={candidates}
@@ -528,11 +484,11 @@ export function TeamSettingsDialog({ layerLifecycle,
             window.setTimeout(() => layer?.active && dialogRef.current?.querySelector<HTMLElement>('[data-team-focus="delete-ask"]')?.focus(), 0);
           }}
           onClose={onClose}
-          onOpenShared={(botId) => {
+          onOpenShared={(botId) => leaveSettingsPage(() => {
             dispatch({ type: "select", id: botId });
             dispatch({ type: "toggleSettings", open: true, intent: { section: "teams" } });
             onClose();
-          }}
+          })}
         />
       ) : (
         <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Team settings" className={cn(BOX_FRAME, "max-h-[calc(var(--vvh,100dvh)-1.5rem)] rounded-2xl border border-hairline/50 bg-card shadow-2xl")}>

@@ -199,7 +199,10 @@ async function scrolledToCard(page: Page, artifactId: string) {
   }, { timeout: 20_000, intervals: [100] }).toBe(true);
   return card;
 }
-const tabNamed = (page: Page, name: string) => page.getByTestId("workspace-tab").filter({ has: page.getByRole("tab", { name: new RegExp(`^${name.replace(/\./g, "\\.")}`) }) });
+// The only open file has no tab of its own; the file itself then says whether it is a look or unsaved.
+const openFiles = (page: Page) => page.locator('[data-testid="workspace-tab"], [data-testid="workspace-pane"]:not(:has([data-testid="workspace-tab"])) [data-testid="workspace-document"]');
+const tabNamed = (page: Page, name: string) => page.getByTestId("workspace-tab").filter({ has: page.getByRole("tab", { name: new RegExp("^" + name.replaceAll(".", "\\.") + "(?:$|[, ])") }) })
+  .or(page.locator('[data-testid="workspace-pane"]:not(:has([data-testid="workspace-tab"])) [data-testid="workspace-document"]').filter({ has: page.locator(`h3 [title$="${name}"]`) }));
 const sourceBox = (page: Page) => page.getByRole("textbox", { name: "Markdown text" });
 const fileStatus = (page: Page) => page.getByTestId("markdown-file-status");
 async function editInSource(page: Page, expected: string) {
@@ -290,7 +293,7 @@ test("a Markdown report a bot writes into outputs/ without a register call is on
   await shown.locator('[data-pane-action="open-here"]').and(page.getByRole("button", { name: "Open", exact: true })).click();
   await expect(pane(page)).toBeVisible();
   await expect(pane(page)).toHaveAttribute("data-layout", "rail");
-  await expect(page.getByTestId("workspace-tab")).toHaveCount(1);
+  await expect(openFiles(page)).toHaveCount(1);
   await expect(tabNamed(page, "weekly-report.md")).toHaveAttribute("data-preview", "true");
   await expect(page.getByTestId("workspace-document")).toHaveAttribute("aria-label", RELATIVE_PATH);
   await expect(page.getByTestId("workspace-markdown-preview")).toContainText("Three updates this week.");
@@ -316,7 +319,8 @@ test("Edit and Save writes the owner's bytes and keeps the replaced revision; a 
 
   // Help stays one tap away, and the floating tab does not sit on the pane's buttons.
   await expect(page.locator("[data-help-launcher]")).toBeHidden();
-  await page.getByTestId("workspace-pane-help").click();
+  await pane(page).locator("header").getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Help", exact: true }).click();
   await page.getByRole("button", { name: "Close help", exact: true }).click();
   // A full-screen overlay covers the pane's "?", so the tab comes back above it.
   await page.evaluate(() => { const veil = document.createElement("div"); veil.id = "veil"; veil.className = "fixed inset-0"; document.body.append(veil); });
@@ -436,15 +440,16 @@ test("after a restart the cards, the saved versions and the working file's curre
   await expect(retained).not.toContainText("Reviewed by the owner");
   await expect(first.getByRole("button", { name: "Preview", exact: true })).toHaveCount(0);
   await first.screenshot({ path: testInfo.outputPath("after-restart-card-retained.png") });
-  // With a bot selected the folder chip opens Files in the workspace pane
-  // beside the chat (Sidebar.tsx murage:open-files), not a separate dialog.
-  await page.locator('[data-header-labelled="folder"]').click();
+  // With a bot selected the bar's Files button opens Files in the workspace
+  // pane beside the chat (Sidebar.tsx murage:open-files), not a separate dialog.
+  await page.locator("[data-chat-header-tools]").getByRole("button", { name: /^Open (files|this (bot|task)'s files)/ }).click();
   await expect(pane(page)).toBeVisible();
-  await expect(pane(page).getByRole("tab", { name: "Files", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(pane(page)).toHaveAccessibleName("Files");
 
   // Reopening the working file from Files shows the current revision, and a
   // further edit saves against it without a conflict.
   await pane(page).getByRole("button", { name: "Open folder outputs", exact: true }).click();
+  await pane(page).locator(`[data-workspace-path="${RELATIVE_PATH}"]`).hover();
   await pane(page).locator(`[data-workspace-path="${RELATIVE_PATH}"]`).getByRole("button", { name: "Edit weekly-report.md", exact: true }).click();
   await expect(page.getByTestId("workspace-document")).toHaveAttribute("data-mode", "edit");
   await page.getByRole("button", { name: "Markdown text", exact: true }).click();

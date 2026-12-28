@@ -928,3 +928,64 @@ it("keeps a sibling signed out during refused outbox recovery off disk", async (
   expect({ fenced, signedOutSibling: durable.some(row => row.sendId === sibling.sendId) }).toEqual({ fenced: true, signedOutSibling: false });
   expect({ removed, durable }).toEqual({ removed: true, durable: [unrelated] });
 });
+
+describe("two quick messages in one chat (SENDORDERLOCK)", () => {
+  /** Posts that are answered by hand. */
+  const wired = () => {
+    const posted: string[] = [], answer = new Map<string, (failure?: Error) => void>();
+    const r = renderer(fakeStorage(), (e) => { posted.push(e.sendId); return new Promise((ok, fail) => answer.set(e.sendId, failure => failure ? fail(failure) : ok({ ok: true }))); });
+    return { ...r, posted, answer: async (id: string, failure?: Error) => { answer.get(id)!(failure); await new Promise(done => setTimeout(done, 0)); } };
+  };
+  const send = (r: ReturnType<typeof wired>, id: string, over: Partial<OutboxEntry> = {}) => void r.delivery.submit(entry(id, { draft: undefined, ...over }));
+
+  it("the second goes out when the first is answered, or refused, and another chat never waits", async () => {
+    const r = wired();
+    send(r, "s1"); send(r, "s2"); send(r, "s3"); send(r, "other", { threadId: "t2" });
+    await new Promise(done => setTimeout(done, 20));
+    expect(r.posted).toEqual(["s1", "other"]);
+    await r.answer("s1");
+    expect(r.posted).toEqual(["s1", "other", "s2"]);
+    await r.answer("s2", Object.assign(new Error("refused"), { status: 400 }));
+    expect(r.posted).toEqual(["s1", "other", "s2", "s3"]);
+    expect(r.log.sending, "every line shows at once").toEqual(["s1", "s2", "s3", "other"]);
+  });
+  it("a message without an answer holds the next one two seconds, not longer", async () => {
+    vi.useFakeTimers();
+    try {
+      const r = wired();
+      send(r, "s1"); send(r, "s2");
+      await vi.advanceTimersByTimeAsync(1_900);
+      expect(r.posted).toEqual(["s1"]);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(r.posted).toEqual(["s1", "s2"]);
+    } finally { vi.useRealTimers(); }
+  });
+  it("a third never overtakes the second: its two seconds start when the second goes out, not while that one still waits", async () => {
+    vi.useFakeTimers();
+    try {
+      const r = wired();
+      send(r, "s1"); await vi.advanceTimersByTimeAsync(500);
+      send(r, "s2"); await vi.advanceTimersByTimeAsync(10);
+      send(r, "s3");
+      await vi.advanceTimersByTimeAsync(2_100); // s1 is given up at 2.0 s and s2 goes out; at 2.61 s it still has no answer
+      expect(r.posted).toEqual(["s1", "s2"]);
+      await vi.advanceTimersByTimeAsync(1_300);
+      expect(r.posted).toEqual(["s1", "s2"]);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(r.posted, "and it is not held longer").toEqual(["s1", "s2", "s3"]);
+    } finally { vi.useRealTimers(); }
+  });
+  it("one that waited goes out under the Forget checks, also one pressed without a stamp", async () => {
+    const seen: Array<[string, boolean | undefined]> = [], answers: Array<() => void> = [];
+    let stamp: string | undefined = "stamp-1";
+    const delivery = createSendDelivery({
+      outbox: createOutbox(fakeStorage(), undefined, () => "owner"), pressStamp: () => stamp,
+      post: (e, _signal, automatic) => { seen.push([e.sendId, automatic]); return new Promise(ok => answers.push(() => ok({ ok: true }))); },
+      now: () => 2_000, setTimer: () => 0, showSending: () => {}, settleSending: () => {}, receipt: () => {}, recover: () => {},
+    });
+    const press = (id: string) => void delivery.submit(entry(id, { draft: undefined })), next = async () => { answers.shift()!(); await new Promise(done => setTimeout(done, 0)); };
+    press("s1"); press("s2"); stamp = undefined; press("s3");
+    await next(); await next();
+    expect(seen).toEqual([["s1", false], ["s2", true], ["s3", true]]);
+  });
+});

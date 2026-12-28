@@ -4,11 +4,13 @@ import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 
 import { landOnSearchHit } from "@/lib/focus-message";
 import { imeComposing } from "@/lib/composer-enter";
+import { t } from "@/lib/i18n";
+import { IconButton } from "./ui/Button";
 import { useStore } from "@/state/store";
 
 const EMPTY_HITS: import("@/lib/search-hit").SearchHit[] = [];
 
-export function ChatFindBar({ threadId, onClose }: { threadId: string; onClose: () => void }) {
+export function ChatFindBar({ threadId, onClose, onFocus }: { threadId: string; onClose: () => void; onFocus?: () => void }) {
   const { state, dispatch } = useStore();
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
@@ -51,56 +53,34 @@ export function ChatFindBar({ threadId, onClose }: { threadId: string; onClose: 
   }, [hits]);
 
   return (
-    <div className="w-full px-5 pb-2">
-      <div className="flex items-center gap-1.5 rounded-xl border border-hairline/50 bg-panel px-2 py-1.5 shadow-sm">
-        <Search size={15} className="shrink-0 text-ink-secondary" />
-        <input dir="auto"
-          ref={inputRef}
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          onKeyDown={(event) => {
-            if (imeComposing(event.nativeEvent)) return;
-            if (event.key === "Escape") {
-              event.preventDefault();
-              onClose();
-            } else if (event.key === "Enter") {
-              event.preventDefault();
-              move(event.shiftKey ? -1 : 1);
-            }
-          }}
-          placeholder="Find in this conversation"
-          aria-label="Find in this conversation"
-          className="min-w-0 flex-1 bg-transparent px-1 text-[13px] text-ink outline-none placeholder:text-ink-secondary/70"
-        />
-        <span className="min-w-[58px] text-right text-[11.5px] tabular-nums text-ink-secondary">
-          {loading ? "Searching…" : resource.error ? "" : query.trim() ? (hits.length ? `${index + 1} of ${hits.length}` : "No results") : ""}
+    <div className="flex shrink-0 justify-end px-3 pt-2" onFocus={onFocus}>
+      <div className="flex max-w-full items-center gap-1 rounded-xl border border-(--lk-line) bg-card p-1.5 shadow-sm">
+        <label className="lk-field h-8 w-[240px] max-[520px]:h-11">
+          <Search aria-hidden="true" className="lk-ico" />
+          <input dir="auto" aria-label={t("chatFind.label")}
+            data-chat-find
+            ref={inputRef}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (imeComposing(event.nativeEvent)) return;
+              if (event.key === "Escape") {
+                event.preventDefault();
+                onClose();
+              } else if (event.key === "Enter") {
+                event.preventDefault();
+                move(event.shiftKey ? -1 : 1);
+              }
+            }}
+            placeholder={t("chatFind.label")}
+          />
+        </label>
+        <span role="status" className="min-w-[58px] text-right text-[12.5px] tabular-nums text-ink-secondary">
+          {loading ? t("chatFind.searching") : resource.error ? "" : query.trim() ? (hits.length ? t("chatFind.position", { index: index + 1, count: hits.length }) : t("chatFind.none")) : ""}
         </span>
-        <button
-          type="button"
-          onClick={() => move(-1)}
-          disabled={!hits.length}
-          aria-label="Previous result"
-          className="rounded-md p-1 text-ink-secondary hover:bg-raised hover:text-ink disabled:opacity-30"
-        >
-          <ChevronUp size={15} />
-        </button>
-        <button
-          type="button"
-          onClick={() => move(1)}
-          disabled={!hits.length}
-          aria-label="Next result"
-          className="rounded-md p-1 text-ink-secondary hover:bg-raised hover:text-ink disabled:opacity-30"
-        >
-          <ChevronDown size={15} />
-        </button>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close find"
-          className="rounded-md p-1 text-ink-secondary hover:bg-raised hover:text-ink"
-        >
-          <X size={15} />
-        </button>
+        <IconButton icon={ChevronUp} name={t("chatFind.previous")} onClick={() => move(-1)} disabled={!hits.length} />
+        <IconButton icon={ChevronDown} name={t("chatFind.next")} onClick={() => move(1)} disabled={!hits.length} />
+        <IconButton icon={X} name={t("chatFind.close")} onClick={onClose} />
       </div>
     </div>
   );

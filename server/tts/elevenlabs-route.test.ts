@@ -7,12 +7,14 @@ let fixture: VerificationServer;
 let provider: Server;
 let desktop: Record<string, string>;
 let transcriptionRedirect: string | undefined;
+let speechDrops = false;
 const requests: Array<{ path: string; body: string; key?: string }> = [];
 beforeAll(async () => {
   provider = createServer(async (req, res) => {
     const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(Buffer.from(chunk));
     requests.push({ path: req.url!, body: Buffer.concat(chunks).toString(), key: req.headers["xi-api-key"] as string | undefined });
     if (req.url === "/v1/speech-to-text" && transcriptionRedirect) { res.writeHead(307, { location: transcriptionRedirect }); return res.end(); }
+    if (req.url!.startsWith("/v1/text-to-speech/") && speechDrops) { res.writeHead(200, { "content-type": "audio/mpeg" }); res.write(Buffer.from([1, 2, 3])); return void setTimeout(() => res.destroy(), 300); }
     if (req.url!.startsWith("/v1/text-to-speech/")) { res.setHeader("content-type", "audio/mpeg"); return res.end(Buffer.from([1, 2, 3])); }
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify(req.url === "/v1/voices" ? { voices: [] } : { text: "สวัสดี", language_code: "tha" }));
@@ -49,6 +51,18 @@ it("the isolated app speaks Thai and listens after saving an own ElevenLabs key"
   const upload = requests.find(request => request.path === "/v1/speech-to-text")!;
   expect(upload.key).toBe("fixture-voice"); expect(upload.body).toContain("scribe_v2"); expect(upload.body).toContain('filename="clip.webm"');
   console.log("isolated ElevenLabs fixture: key saved, Thai v3 audio received, Scribe transcript received, public config contains no key");
+});
+it("a sentence the voice service breaks off part-way reaches the app as broken off, with what was said of it", async () => {
+  speechDrops = true;
+  try {
+    const speech = await fetch(`${fixture.info.url}/api/tts/speak`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "Hello there" }) });
+    expect(speech.status).toBe(200);
+    const reader = speech.body!.getReader();
+    const got: number[] = [];
+    const read = async () => { for (;;) { const { done, value } = await reader.read(); if (done) return "complete"; got.push(...value); } };
+    expect(await read().catch(() => "broken off")).toBe("broken off");
+    expect(got).toEqual([1, 2, 3]);
+  } finally { speechDrops = false; }
 });
 it("a key saved in Settings in its real shape reaches ElevenLabs whole and is never shown back", async () => {
   const key = "s" + "k_" + "0fa1b2c3d4e5".repeat(4);

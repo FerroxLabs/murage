@@ -23,6 +23,7 @@ import {
   type FirstRunJobWorld,
   type FirstRunSearchRouting,
 } from "./first-run-jobs";
+import { SETUP_FLUX_PROVED_ANSWER, SETUP_FLUX_UNPROVED_ANSWER } from "../../shared/first-run-chief";
 import { SETUP_JOB_APPS, type SetupJobApp } from "../../shared/setup";
 
 /**
@@ -370,10 +371,18 @@ describe("the research job and whose account it searches on", () => {
 });
 
 describe("the status line the Chief opens with", () => {
-  it("reports routing when the key is in", () => {
+  it("a saved key leaves this chat's engine and model visible", () => {
     expect(chiefState(READY)).toBe("connected");
-    expect(chiefStatusLine(READY, "qwen3:8b on Ollama"))
-      .toBe("Connected. Smart routing on, and your apps are a click away when a job needs them.");
+    expect(chiefStatusLine(READY, "Pi", "qwen3:8b")).toBe("This chat uses Pi · qwen3:8b.");
+  });
+
+  // CONNECTEDWORDS-1028: the Chief had just said "I could not reach Flux Router", and the next card said Connected.
+  it("claims no connection for a key that is saved and was never tried", () => {
+    const view = (note: string) => ({ fluxReady: true, nothingToThinkWith: false, nothingCanAnswer: false, connectedJobApps: [],
+      steps: [{ id: "flux" as const, status: "done" as const, note }] });
+    const line = (note: string) => chiefStatusLine(firstRunJobWorld(view(note), "anonymous"), "Claude Code", "Sonnet");
+    expect(line(SETUP_FLUX_UNPROVED_ANSWER)).toBe("");
+    expect(line(SETUP_FLUX_PROVED_ANSWER)).toBe("This chat uses Claude Code · Sonnet.");
   });
 
   it("says plainly that nothing can answer yet on a blank machine", () => {
@@ -382,38 +391,26 @@ describe("the status line the Chief opens with", () => {
       .toBe("Nothing to think with yet, so every job below is waiting on one connection.");
   });
 
-  it("names the real engine rather than a sample one", () => {
-    expect(chiefState(machine())).toBe("local");
-    expect(chiefStatusLine(machine(), "qwen3:8b on Ollama"))
-      .toBe("Running on qwen3:8b on Ollama here on this computer.");
-    expect(chiefStatusLine(machine(), "Claude Code"))
-      .toBe("Running on Claude Code here on this computer.");
+  it("names both parts of the chat selection without a location", () => {
+    expect(chiefState(machine())).toBe("ready");
+    expect(chiefStatusLine(machine(), " Pi ", "qwen3:8b")).toBe("This chat uses Pi · qwen3:8b.");
+    expect(chiefStatusLine(machine(), "Claude Code", "Sonnet")).toBe("This chat uses Claude Code · Sonnet.");
   });
 
-  it("does not leave a gap where a name should be when there is no name", () => {
-    expect(chiefStatusLine(machine(), "  ")).toBe("Running on what is already on this computer.");
+  it.each([["  ", ""], ["Pi", " "], ["", "small"]])("only reports readiness for incomplete names %j %j", (engine, model) => {
+    expect(chiefStatusLine(machine(), engine, model)).toBe("I am ready.");
+    expect(chiefStatusLine(READY, engine, model)).toBe("I am ready.");
   });
 
-  /**
-   * THE DEFECT: "RUNNING ON WHAT IS ALREADY ON THIS COMPUTER", WITH NOTHING
-   * RUNNING.
-   *
-   * `nothingToThinkWith` is `agents.length === 0 && signedOutAgents.length
-   * === 0`, so a machine with Codex installed and nobody signed in answers
-   * FALSE and fell straight through to `local`. `engineName` then returned
-   * "" because `view.agents` is empty, and the unnamed branch claimed
-   * something was running. That is the exact audience the `signed-out`
-   * variant exists for.
-   */
   it("does not say anything is running on a machine whose engine is signed out", () => {
     const signedOut = machine({ nothingCanAnswer: true });
     expect(signedOut.nothingToThinkWith, "this is not the blank machine").toBe(false);
     expect(chiefState(signedOut)).toBe("signed-out");
     expect(chiefStatusLine(signedOut, ""))
-      .toBe("Nothing on this computer is signed in yet, so every job below is waiting on a sign in or a connection.");
+      .toBe("Nothing is signed in yet, so every job below is waiting on a sign in or a connection.");
     // Not one of the four openings on that machine may claim it is running.
     expect(chiefStatusLine(signedOut, "")).not.toMatch(/running on/i);
-    expect(chiefStatusLine(signedOut, "Codex")).not.toMatch(/running on/i);
+    expect(chiefStatusLine(signedOut, "Codex", "Selected")).not.toMatch(/running on|this chat uses|ready|Codex/i);
     // And the lead under it agrees with it rather than promising the work.
     expect(chiefLead(signedOut)).toBe(chiefLead(BLANK));
     expect(chiefLead(signedOut)).not.toMatch(/I will do it now/);
@@ -431,7 +428,7 @@ describe("the status line the Chief opens with", () => {
     expect(firstRunJobWorld({ ...view, nothingCanAnswer: false }, "anonymous").nothingCanAnswer).toBe(false);
     // And that is the signed-out machine, which is not the blank one.
     expect(chiefState(firstRunJobWorld({ ...view, nothingCanAnswer: true }, "anonymous"))).toBe("signed-out");
-    expect(chiefState(firstRunJobWorld({ ...view, nothingCanAnswer: false }, "anonymous"))).toBe("local");
+    expect(chiefState(firstRunJobWorld({ ...view, nothingCanAnswer: false }, "anonymous"))).toBe("ready");
   });
 
   it("asks the question by name, and reads correctly after a skipped hello", () => {
@@ -470,6 +467,7 @@ describe("typing into the box with nothing to think with", () => {
     expect(reply).toBeTruthy();
     expect(reply).not.toMatch(/working on|one moment|thinking|hold on|coming|shortly|any second/i);
     expect(reply).toMatch(/keeping it/);
+    expect(reply).not.toMatch(/this computer|\bhere\b/i);
   });
 
   it("answers normally the moment there is anything to answer with", () => {
@@ -494,9 +492,9 @@ describe("the assembled sentences obey the house rules too", () => {
   const assembled = [
     chiefQuestion("Sean"),
     chiefQuestion(""),
-    chiefStatusLine(READY, "qwen3:8b on Ollama"),
+    chiefStatusLine(READY, "Pi", "qwen3:8b"),
     chiefStatusLine(BLANK, ""),
-    chiefStatusLine(machine(), "Claude Code"),
+    chiefStatusLine(machine(), "Claude Code", "Sonnet"),
     chiefLead(READY),
     chiefLead(BLANK),
     ...firstRunJobRows(machine()).flatMap((row) => [row.title, row.sub, row.tag?.text ?? "", row.note ?? ""]),

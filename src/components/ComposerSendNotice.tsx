@@ -1,7 +1,7 @@
 import { X } from "lucide-react";
 
 import { t } from "@/lib/i18n";
-import { FIRST_RUN_COPY } from "@/lib/first-run-copy";
+import { PASTED_KEY } from "@/lib/first-run-first-words";
 import { messageSizeLabels } from "../../shared/message-limits";
 import { FUIGO_PENDING_SEND_LINE } from "../../shared/fuigo-pending";
 
@@ -40,8 +40,8 @@ export type ComposerSendNoticeState =
   | { kind: "disk-full" };
 
 export function composerSendNoticeText(notice: ComposerSendNoticeState): string {
-  if (notice.kind === "flux-key-saved") return FIRST_RUN_COPY.pastedKey.saved;
-  if (notice.kind === "flux-key-failed") return FIRST_RUN_COPY.pastedKey.failed;
+  if (notice.kind === "flux-key-saved") return PASTED_KEY.saved;
+  if (notice.kind === "flux-key-failed") return PASTED_KEY.failed;
   if (notice.kind === "upload-pending") return t("composer.uploadPending");
   if (notice.kind === "not-saved") return t("send.notSaved");
   if (notice.kind === "earlier-arrived") return t("send.earlierArrived");

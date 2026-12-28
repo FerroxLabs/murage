@@ -12,3 +12,9 @@
 export function possessive(name: string): string {
   return /s$/i.test(name) ? `${name}'` : `${name}'s`;
 }
+
+/** A finished sentence with "{name}'s" in it, for a name that ends in s: "Numbers's settings" → "Numbers' settings".
+ *  Languages that say it another way hold no "{name}'s" and pass through. */
+export function withPossessive(sentence: string, name: string): string {
+  return sentence.replace(`${name}'s`, () => possessive(name));
+}

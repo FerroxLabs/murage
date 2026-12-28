@@ -965,7 +965,7 @@ describe('SABLE-B: one predicate, one call scope, one URL form', () => {
   });
   it('6.1 canonical entry (FAILS): an open with credentials in the URL is refused before any consent', async () => {
     const f = await full();
-    await expect(f.run('agent_browser_open', { url: 'https://user:pw@d.example/' })).rejects.toThrow(/HTTP or HTTPS/);
+    await expect(f.run('agent_browser_open', { url: 'https://user:pw@d.example/' })).rejects.toThrow(/must not hold a user name or password/);
     expect(f.siteAsked).toEqual([]); expect(bindsWith(f, D)).toBe(0);
   });
 

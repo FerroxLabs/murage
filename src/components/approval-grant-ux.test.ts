@@ -31,6 +31,8 @@ afterEach(() => { surface.desktop = true; surface.native = false; });
 
 const BOT = { id: "b1", name: "Sable", autoApprove: false, threadId: "t1" } as unknown as Bot;
 const ELSEWHERE = "To stop asking for this, answer on your computer or in the phone app.";
+/** #36 (1.0.28): what the desktop says when a card has no lasting choice and its why-line gives only the reason for asking */
+const ONCE = "Your answer counts for this one time only. Saved choices do not cover this kind of request.";
 const cls = (extra: Partial<CardClass>): CardClass => ({ reason: "stop-line", unattended: false, automated: false, keys: [], ...extra });
 
 /** a public post: its fold has a task row and an always row */
@@ -61,9 +63,9 @@ const stopAskingButton = (html: string) => /<button type="button" data-stop-aski
 describe("#36 a card with no Stop asking choice says why it asks again", () => {
   // 1.0.24 grant-fold: an unreadable command that is not wipe-shaped runs under Full access (MAIN-RULING NOLIMITS-1022 H1),
   // so its card no longer promises "every time" (approval-grant-promptguard-1024.test.ts); it still offers no caret or Stop asking
-  it("W36a desktop: a Run-only command offers no caret or Stop asking, and no every-time promise", () => {
+  it("W36a desktop: a Run-only command offers no caret or Stop asking, says why, and makes no every-time promise", () => {
     const html = queue(RUN_ONLY);
-    expect(noFoldLine(html)).toBeUndefined();
+    expect(noFoldLine(html)).toBe(ONCE);
     expect(html).not.toContain("data-fold-caret");
     expect(html).not.toContain("data-stop-asking");
   });
@@ -78,14 +80,28 @@ describe("#36 a card with no Stop asking choice says why it asks again", () => {
     expect(html).not.toContain("data-stop-asking");
   });
   // 1.0.24 grant-fold: owner No limits runs an unread call that is not a wipe, so this card no longer promises "every time" either
-  it("W36a2 desktop: an unread call (no standing key) makes no every-time promise either", () => {
-    expect(noFoldLine(queue({ tool: "WebFetch", subtitle: "https://example.test/feed", cardClass: cls({ reason: "unread-call" }), why: { key: "ux.l1.why.unreadCall", params: {} } }))).toBeUndefined();
+  it("W36a2 desktop: an unread call (no standing key) says why there is no choice, with no every-time promise either", () => {
+    expect(noFoldLine(queue({ tool: "WebFetch", subtitle: "https://example.test/feed", cardClass: cls({ reason: "unread-call" }), why: { key: "ux.l1.why.unreadCall", params: {} } }))).toBe(ONCE);
+  });
+  // 1.0.28 #36: every other card whose why-line does not explain the missing choice
+  it.each<[string, Record<string, unknown>]>([
+    ["a folder listing the key guard holds", { cardClass: cls({ reason: "sensitive-guard" }), why: { key: "ux.l1.why.sensitiveGuard", params: {} } }],
+    ["a command that may wait for input", { cardClass: cls({ reason: "prompt-guard" }), why: { key: "ux.l1.why.promptGuard", params: {} } }],
+    ["a chat that read outside content", { cardClass: cls({ reason: "outside-turn" }), why: { key: "ux.l1.why.outsideContent", params: {} } }],
+    ["a delete with no place to keep a choice for", { cardClass: cls({ stop: { kind: "delete", public: false, placed: false, places: 1 } }), why: { key: "ux.l1.why.deleteOutside", params: { bot: "Sable" } } }],
+    ["an action no saved choice can name", { cardClass: cls({ reason: "no-grant" }), why: { key: "ux.l1.why.askOwner", params: { bot: "Sable" } } }],
+  ])("W36d desktop: %s says why there is no lasting choice", (_name, card) => {
+    expect(noFoldLine(queue({ tool: "Bash", subtitle: "ls -la ~/.aws", ...card }))).toBe(ONCE);
+  });
+  it("W36e a card held by the key guard is not said to read a key file: the guard holds a listing too", () => {
+    const html = queue({ tool: "Bash", subtitle: "ls -la ~/.aws", cardClass: cls({ reason: "sensitive-guard" }), why: { key: "ux.l1.why.sensitiveGuard", params: {} } });
+    expect(/<p data-why-line[^>]*>([^<]*)/.exec(html)?.[1]).toBe("This may reach keys or passwords, so Murage asks first.");
   });
   // W36c: every card that can stop asking another way, or that already says so, gets no line (one row each)
   const NO_LINE: Array<[string, Record<string, unknown>, { desktop?: boolean; native?: boolean }?]> = [
     ["fold offered on the desktop", { ...FOLD, why: FOLD_WHY }],
     ["surface not yet known", { ...FOLD, why: FOLD_WHY, lowRisk: true }, { desktop: undefined }],
-    ["wipe: the why-line already says every time", { ...RUN_ONLY, why: { key: "ux.l1.why.alwaysAsk", params: {} } }],
+    ["wipe: the why-line already explains the check", { ...RUN_ONLY, why: { key: "ux.l1.why.alwaysAsk", params: {} } }],
     ["someone new: counts as known once sent", { tool: "other", subtitle: "send", cardClass: cls({ stop: { kind: "message", public: false, placed: true, places: 1 } }), why: { key: "ux.l1.why.messageNew", params: { bot: "Sable", name: "Ada" } } }],
     ["destructive guard: Full access runs it", { ...RUN_ONLY, cardClass: cls({ reason: "destructive-guard" }), why: { key: "ux.l1.why.destructiveGuard", params: {} } }],
     ["unattended turn: an owner turn may offer Stop asking", { ...RUN_ONLY, cardClass: cls({ reason: "no-grant", unattended: true }), why: { key: "ux.l1.why.unattended", params: { bot: "Sable" } } }],
@@ -121,5 +137,16 @@ describe("#37 Stop asking is a button, not a word in the why sentence", () => {
     const html = queue({ ...FOLD, why: FOLD_WHY });
     expect(html).not.toContain("data-stop-asking");
     expect(html).toMatch(/>Details</);
+  });
+});
+
+describe("Send again names the owner's answer only when the page knows it", () => {
+  const line = (answered: string) => /<p role="status"[^>]*>([^<]*)<\/p>/.exec(queue({ tool: "Bash", subtitle: "ls", answered, deliveryRetry: "offered" }))?.[1];
+  // a masked card carries its answer as the mask, or as nothing (server/transcript-page.ts)
+  it.each(["«redacted»", ""])("a masked answer (%j) is never called Allow", answered => {
+    expect(line(answered)).toBe("Your answer did not reach the bot. Nothing was run. The bot is still waiting.");
+  });
+  it.each([["Allowed", "Allow"], ["Denied", "Deny"]])("a known answer is named (%s)", (answered, word) => {
+    expect(line(answered)).toBe(`Your answer (${word}) did not reach the bot. Nothing was run. The bot is still waiting.`);
   });
 });

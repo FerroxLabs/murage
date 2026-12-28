@@ -1,3 +1,4 @@
+import { PHONE_COPY } from "../shared/phone-copy.ts";
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // What the menu bar / system tray menu shows (electron/background-lifecycle.mjs).
 //
@@ -68,7 +69,7 @@ export interface TraySummary {
  * questions, folder trust, routine and skill proposals and anything held by
  * a guard stay on the full card, where the owner sees all of it. */
 export function trayQuickAnswer(card: Card | undefined, context: { stopHit?: boolean } = {}): boolean {
-  if (!card?.requestId || !card.tool || card.answered || card.dismissed || card.expired) return false;
+  if (!card?.requestId || !card.tool || card.held === PHONE_COPY.notOnScreen || card.answered || card.dismissed || card.expired) return false;
   if (isQuestionCard(card) || card.folderTrust || card.routineRequest || card.skillRequest || card.intake || card.setup) return false;
   if (context.stopHit || card.taskAllowKey || (card.allowKey && isStopLineKey(card.allowKey))) return false;
   if (card.approvalScope) return false;
@@ -132,7 +133,7 @@ export function traySummary(deps: TraySummaryDeps): TraySummary {
     const digest = previews && card?.requestId && deps.digest ? deps.digest(item.link.threadId, card.requestId, card) : undefined;
     return {
       id: item.id, ...(botId ? { botId } : {}), botName: previews ? botName : PREVIEWS_OFF_NAME,
-      summary: previews ? oneLine(card?.summary || card?.subtitle || item.summary || item.title) : PREVIEWS_OFF_SUMMARY,
+      summary: previews ? card?.held === PHONE_COPY.notOnScreen ? card.held : oneLine(card?.summary || card?.subtitle || item.summary || item.title) : PREVIEWS_OFF_SUMMARY,
       threadId: item.link.threadId, messageId: item.link.messageId,
       ...(card?.requestId ? { requestId: card.requestId } : {}), quick,
       ...(display ? { display } : {}),
@@ -171,8 +172,8 @@ export function traySummary(deps: TraySummaryDeps): TraySummary {
     if (item.botId) reconnects.set(item.botId, (reconnects.get(item.botId) ?? 0) + 1);
   }
   return {
-    // Snoozed is not answered (UX L2B): the menu bar adds snoozed owed items back, as the sidebar badge does.
-    needsYou: (deps.connectorItems?.length ?? 0) + deps.page.decisions + Math.max(0, deps.page.snoozedOwed ?? 0) + Math.max(0, deps.signedOutEngines ?? 0),
+    // A reminder returns to the tray and the sidebar only when it is due.
+    needsYou: (deps.connectorItems?.length ?? 0) + deps.page.decisions + Math.max(0, deps.signedOutEngines ?? 0),
     items: [...(deps.connectorItems ?? []), ...items].slice(0, deps.itemLimit ?? TRAY_ITEM_LIMIT),
     working,
     bots: [...ordered.slice(0, BOT_LIMIT), ...ordered.slice(BOT_LIMIT).filter(bot => deps.includeBots?.includes(bot.id))].map(bot => {

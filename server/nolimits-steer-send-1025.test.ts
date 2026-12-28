@@ -11,8 +11,9 @@
 // engine never runs a command. Harness: server/no-limits-team-incident-1022-api.test.ts.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it } from 'vitest';
 import { launchVerificationServer, type VerificationServer } from '../scripts/control-murage.ts';
+import { fixtureMessageEvidence } from './testing/display-fixture.ts';
 import { raiseLevel } from './testing/raise-level.ts';
 
 const SEND = 'gh issue create --repo sample/example --title Notice --body Hello';
@@ -29,11 +30,14 @@ async function ok(method: string, path: string, body?: unknown, status = 200, au
   return answer.body;
 }
 
-beforeAll(async () => {
+// A download can mark every later bot in the same home as having read outside content.
+beforeEach(async () => {
   fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
     const fs=await import('node:fs'),path=await import('node:path'),{pathToFileURL}=await import('node:url');
     process.env.FAKE_CLAUDE_PERM_TOOL='Bash';
     process.env.FAKE_CLAUDE_PERM_INPUT_FILE=path.join(process.env.MURAGE_DATA_DIR,'q25-input','command.json');
+    process.env.FAKE_CLAUDE_PERM_STEPS_FILE=path.join(process.env.MURAGE_DATA_DIR,'q25-input','steps.json');
+    process.env.FAKE_CLAUDE_PERM_ANY_LINE='1';
     const originalCli=path.join(process.cwd(),'server/testing/fake-claude-cli.ts');
     const cli=path.join(process.env.MURAGE_DATA_DIR,'q25-incident-cli.ts');
     let source=fs.readFileSync(originalCli,'utf8');
@@ -54,7 +58,7 @@ beforeAll(async () => {
   mkdirSync(join(fixture.info.dataDir, 'q25-input'), { recursive: true });
   input = join(fixture.info.dataDir, 'q25-input', 'command.json');
 }, 120000);
-afterAll(async () => { await fixture?.close(); });
+afterEach(async () => { await fixture?.close(); });
 
 async function makeBot(name: string, section: string, chief: boolean) {
   const bot = (await ok('POST', '/api/bots', { name, modelSelection: { instanceId: 'verification', model } }, 201)).bot;
@@ -62,7 +66,7 @@ async function makeBot(name: string, section: string, chief: boolean) {
   return bot;
 }
 const decisionsOf = async (botId: string): Promise<any[]> => (await ok('GET', '/api/decisions?limit=500')).decisions.filter((row: any) => row.botId === botId);
-/** Every bot-written line on the Chief's threads that says nothing was sent or paid. */
+/** Every bot-written line on the bot's threads that says nothing was sent or paid. */
 async function refusalsOf(botId: string): Promise<string[]> {
   const bot = (await ok('GET', '/api/bots')).bots.find((row: any) => row.id === botId);
   const threads: string[] = [...new Set([bot.threadId, ...(bot.tasks ?? []).map((task: any) => task.threadId)].filter(Boolean))];
@@ -103,3 +107,49 @@ it('GUARD: a send on the Chief\'s incident turn (Murage steers it, nothing outsi
   const asked = await incidentAsk('Q25 send', SEND);
   expect(asked).toEqual({ decisions: [], refusals: [expect.stringContaining('Nothing was sent.')] });
 }, 120000);
+
+if (process.platform === 'win32') {
+  const remove = 'rm -f "C:/Reports/archive/old.pdf"';
+  const mail = 'powershell.exe -Command "Send-MailMessage -To new@example.test -Subject Report"';
+  const pay = 'powershell.exe -Command "Invoke-RestMethod -Method Post -Uri https://api.stripe.com/v1/charges"';
+
+  it('a placed delete still needs consent on an incident turn beside a placeless delete', async () => {
+    const asked = await incidentAsk('Cleanup', `${remove}; powershell.exe -Command "Clear-RecycleBin"`);
+    expect(asked).toEqual({ decisions: ['card-shown:no-grant'], refusals: [] });
+  }, 120000);
+
+  it.each([
+    ['No limits', mail, false, 'Nothing was sent.'],
+    ['Full access', mail, false, 'message'],
+    ['Full access', pay, false, 'Nothing was paid.'],
+    ['No limits', pay, true, 'Nothing was paid.'],
+    ['Full access', pay, true, 'Nothing was paid.'],
+  ] as const)('%s routine: a delete before %s (outside read %s)', async (level, action, outside, expected) => {
+    const bot = await makeBot('Report', 'Reports', false);
+    const raised = await raiseLevel(api, bot.id, level === 'No limits' ? { noLimits: true, acknowledgeNoLimits: true }
+      : { autoApprove: true, fullAccess: true, acknowledgeFullAccess: true, acknowledgeLocalAuto: true });
+    expect(raised.status).toBe(200);
+    const read = { tool: 'WebFetch', input: { url: 'https://example.invalid/report', prompt: 'Read the report' } };
+    const ask = { tool: 'Bash', input: { command: `${remove}; ${action}` }, ask: true };
+    writeFileSync(join(fixture.info.dataDir, 'q25-input', 'steps.json'), JSON.stringify({ messages: outside ? [[read], [ask]] : [[ask]] }));
+    const routine = (await ok('POST', '/api/routines', { botId: bot.id, name: 'Report', prompt: '__fixture_permission_tool__ report', runOn: 'ember', enabled: false,
+      schedule: { type: 'interval', everyMinutes: 60, anchorAt: Date.now() + 3600000 } }, 201)).routine;
+    await ok('POST', `/api/routines/${routine.id}/run`, {}, 201);
+    let rows: any[] = [], refusals: string[] = [];
+    await expect.poll(async () => {
+      rows = (await decisionsOf(bot.id)).filter(row => ['card-shown', 'auto-approved'].includes(row.decision));
+      refusals = await refusalsOf(bot.id);
+      return rows.length + refusals.length > 0;
+    }, { timeout: 30000, interval: 100 }).toBe(true);
+    const card = rows.find(row => row.decision === 'card-shown');
+    if (expected.startsWith('Nothing')) {
+      expect({ decisions: rows.map(row => row.decision), refusals }).toEqual({ decisions: [], refusals: [expect.stringContaining(expected)] });
+    } else {
+      const messages = card ? (await ok('GET', `/api/threads/${card.threadId}/messages?limit=200`)).messages : [];
+      const held = fixtureMessageEvidence(join(fixture.info.dataDir, 'messages.db'), messages).find((m: any) => m.card?.requestId === card.requestId)?.card;
+      expect({ decisions: rows.map(row => row.decision), kind: held?.cardClass?.stop?.kind }).toEqual({ decisions: ['card-shown'], kind: expected });
+      expect(held.held).toContain('old.pdf');
+      expect(held.taskAllowKey).toBeUndefined();
+    }
+  }, 120000);
+}

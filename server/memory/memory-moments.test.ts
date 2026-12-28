@@ -262,3 +262,43 @@ describe("praise and win chips keep their own rate", () => {
     expect(first).toMatchObject({ shown: true });
   });
 });
+
+describe("reply endings", () => {
+  const chips = () => chipItemsForThread(db, { botId: "ember", threadId: "th" });
+  const exclude = () => db.exec(`INSERT INTO memory_scope_bindings VALUES('memory-owner-settings','sc','system','owner-settings',1,'granted','{"excludedThreadIds":["th"]}')`);
+  it("does not display earlier chips after a chat becomes private", () => {
+    activation({ n: 1, text: "Friday", messageId: "u1" });
+    rememberedMomentsForJob(db, "job1", T0 - 1);
+    expect(chips()).toHaveLength(1);
+    exclude();
+    expect(chips()).toEqual([]);
+  });
+  it("does not announce an earlier job in a private chat", () => {
+    activation({ n: 1, text: "Friday", messageId: "u1" });
+    exclude();
+    expect(rememberedMomentsForJob(db, "job1", T0 - 1)).toEqual([]);
+  });
+  it("does not keep a way of working from a private chat", () => {
+    activation({ n: 1, text: "Friday", messageId: "u1" });
+    exclude();
+    const result = addLesson(db, { botId: "ember", spec: { kind: "lead-with", value: "decision" }, where: "everywhere", auto: true, origin: "feedback", learning: DEFAULT_BOT_LEARNING, chip: { threadId: "th", replyMessageId: "b1" } });
+    expect(result.status).toBe("refused");
+    expect(db.prepare("SELECT count(*) n FROM memory_lessons").get()?.n).toBe(0);
+  });
+  it("never shows a tombstoned fact while erasure is pending", () => {
+    activation({ n: 1, text: "Friday", messageId: "u1" });
+    rememberedMomentsForJob(db, "job1", T0 - 1);
+    db.exec("INSERT INTO memory_tombstones(id,target_type,target_id,revision,epoch,reason,created_at) VALUES('gone','record','rec1',1,1,'forget',1)");
+    expect(chips()).toEqual([]);
+  });
+  it("does not keep a praise or win chip from a private chat", () => {
+    activation({ n: 1, text: "Friday", messageId: "u1" });
+    exclude();
+    expect(recordKeptMoment(db, { botId: "ember", threadId: "th", replyMessageId: "b1", label: "short openers", variant: "win", exemplarKey: "outcome:1" }).shown).toBe(false);
+  });
+  it("does not announce a forgotten fact from a late job", () => {
+    activation({ n: 1, text: "Friday", messageId: "u1" });
+    db.exec("INSERT INTO memory_tombstones(id,target_type,target_id,revision,epoch,reason,created_at) VALUES('gone','record','rec1',1,1,'forget',1)");
+    expect(rememberedMomentsForJob(db, "job1", T0 - 1)).toEqual([]);
+  });
+});

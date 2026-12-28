@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { act, createElement, useEffect } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { QueuedComposerMessages } from "../components/ComposerQueuedMessages";
+import { sentCardAnswer } from "../lib/card-answer-line";
 import { QuestionCard } from "../components/QuestionCard";
 import { cleanup, installDOMHarness, mount } from "../testing/dom-harness";
 import { StoreProvider, useStore } from "./store";
@@ -53,9 +54,14 @@ let frameBefore = false;
 let release: (() => void) | null = null;
 const SENDING_FRAME = () => ({ kind: "sends", threadId: "thread-saved", pending: [{ queueId: answer.queueId, text: LINE, state: "sending" }] });
 
-function Probe({ go }: { go: boolean }) {
+function Probe({ go, card }: { go: boolean; card?: string }) {
   const { state, dispatch } = useStore();
-  useEffect(() => { if (go) dispatch(PRESSES[press].action as Parameters<typeof dispatch>[0]); }, [go, dispatch]);
+  useEffect(() => {
+    if (!go) return;
+    dispatch(card
+      ? { ...PRESSES.answerQuestion.action, displayAction: { requestHandle: card, action: "answer", answers: [] } }
+      : PRESSES[press].action as Parameters<typeof dispatch>[0]);
+  }, [go, card, dispatch]);
   return createElement(QueuedComposerMessages, { items: state.pendingQueued["thread-saved"] ?? [], onCancel: () => {} });
 }
 
@@ -189,10 +195,10 @@ it.each([
   }
 });
 
-const sendAndRead = async () => {
+const sendAndRead = async (card?: string) => {
   const view = mount(createElement(StoreProvider, null, createElement(Probe, { go: false })));
   await flush(500);
-  view.rerender(createElement(StoreProvider, null, createElement(Probe, { go: true })));
+  view.rerender(createElement(StoreProvider, null, createElement(Probe, { go: true, card })));
   await flush(500);
   if (frameBefore) {
     act(() => { Stream.latest?.send(SENDING_FRAME(), "s:2"); });
@@ -231,4 +237,11 @@ it.each(Object.keys(PRESSES) as Array<keyof typeof PRESSES>)("QUEUED-PLAIN %s: a
   press = which;
   answer = { ok: true, queued: true, queueId: "queue-plain", threadId: "thread-saved", text: LINE };
   expect(await sendAndRead()).toEqual({ posted: 1, chip: true, notice: null });
+});
+
+it("answerQuestion keeps the answer on the displayed card when the request id differs and the card is no longer loaded", async () => {
+  press = "answerQuestion";
+  answer = { ok: true, queued: true, queueId: "queue-card", threadId: "thread-saved", text: LINE };
+  expect(await sendAndRead("q.displayed")).toEqual({ posted: 1, chip: false, notice: null });
+  expect(sentCardAnswer("displayed")).toBe(LINE);
 });

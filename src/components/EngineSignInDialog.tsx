@@ -98,17 +98,22 @@ export function EngineSignInBody({ state, name, command, actions }: { state: Loc
   );
 }
 
-export function EngineSignInDialog({ layerLifecycle, bridge, instanceId, name, command, onClose: requestedClose }: { bridge: LocalEngineLoginBridge; instanceId: string; name: string; command?: string; onClose(): void } & { layerLifecycle?: LoadedLayerProps }) {
+export function EngineSignInDialog({ layerLifecycle, bridge, instanceId, name, command, onSignedIn, onClose: requestedClose }: { bridge: LocalEngineLoginBridge; instanceId: string; name: string; command?: string; onSignedIn?: () => Promise<string | undefined>; onClose(): void } & { layerLifecycle?: LoadedLayerProps }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const native = useNativeDialogLayer(dialog, { name: "engine-sign-in", returnFocusTo: layerLifecycle?.opener, lease: layerLifecycle?.lease });
   const onClose = () => native.dismiss(requestedClose);
+  const success = useRef(onSignedIn);
+  const [notice, setNotice] = useState("");
   const session = useRef<LocalLoginSession | null>(null);
   const [state, setState] = useState<LocalLoginState>(LOCAL_LOGIN_START);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => { native.show(); }, []);
   useEffect(() => {
     // StrictMode mounts, unmounts and mounts again: opening reads a preview and starts nothing, so a second read costs nothing.
-    const current = openLocalLogin({ bridge, instanceId, onState: setState });
+    const current = openLocalLogin({ bridge, instanceId, scoped: !!success.current, onState: next => {
+      setState(next);
+      if (next.result === "signed-in") void success.current?.().then(message => setNotice(message ?? ""));
+    } });
     session.current = current;
     return () => { current.stop(); session.current = null; };
   }, [bridge, instanceId, attempt]);
@@ -121,7 +126,10 @@ export function EngineSignInDialog({ layerLifecycle, bridge, instanceId, name, c
   return <dialog ref={dialog} aria-label={t("engineSignIn.title", { label: state.label || name })} data-engine-signin-dialog onCancel={onClose} onClose={() => { if (!dialog.current?.open) onClose(); }}
     className={`${BOX_DIALOG} m-auto w-[min(480px,calc(100vw-24px))] rounded-2xl border border-hairline bg-panel p-0 text-ink shadow-2xl backdrop:bg-black/60`}>
     <BoxHead className="border-b border-hairline/40 px-4 py-3"><h2 className="min-w-0 break-words text-[15px] font-semibold">{t("engineSignIn.title", { label: state.label || name })}</h2></BoxHead>
-    <BoxBody className="p-4"><EngineSignInBody state={state} name={name} command={command} actions={actions} /></BoxBody>
+    <BoxBody className="p-4">
+      <EngineSignInBody state={state} name={name} command={command} actions={actions} />
+      {notice && <p role="status" className="mt-2 text-[13px] text-ink-secondary">{notice}</p>}
+    </BoxBody>
     <BoxFoot className="border-t border-hairline/40 px-4 py-3"><button type="button" className={quiet} onClick={onClose}>{live ? t("engineSignIn.cancel") : t("engineSignIn.close")}</button></BoxFoot>
   </dialog>;
 }

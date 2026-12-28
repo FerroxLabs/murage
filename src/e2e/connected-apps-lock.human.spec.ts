@@ -99,13 +99,13 @@ for (const [skin, width] of [["dark", 1100], ["light", 1100], ["dark", 390], ["l
   await open(page, { skin, width });
   await expect(lock(page)).toBeVisible();
   await expect(page.getByRole("heading", { name: "Connect your apps", exact: true })).toBeVisible();
-  await expect(page.getByText("Your bots can use hundreds of apps, including Gmail, Slack, Notion and GitHub. Add your Flux Router key to unlock them, with a daily allowance included.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Your bots can use hundreds of apps, including Gmail, Slack, Notion and GitHub. Add your Flux Router key to unlock them.", { exact: true })).toBeVisible();
   await expect(primary(page)).toBeVisible();
   await expect(page.getByRole("button", { name: /own key/i })).toHaveCount(0);
   // The live panel's controls are not there to be found.
   await expect(page.getByRole("textbox", { name: "Search apps" })).toHaveCount(0);
-  await expect(page.getByRole("tab", { name: "Marketplace" })).toHaveCount(0);
-  await expect(page.getByTitle("Refresh connection status")).toHaveCount(0);
+  await expect(page.getByRole("radio", { name: "Marketplace" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Refresh connections", exact: true })).toHaveCount(0);
   // The showcase: painted, hidden from assistive tech, inert, no pointer.
   const showcase = lock(page).locator("[aria-hidden='true'][inert]");
   await expect(showcase).toHaveCount(1);
@@ -181,8 +181,8 @@ for (const which of ["flux"] as const) test(`with a ${which} key the panel is th
   await expect(lock(page)).toHaveCount(0);
   await expect(page.getByRole("textbox", { name: "Search apps" })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Search apps" })).toBeFocused();
-  await expect(page.getByRole("tab", { name: "Marketplace" })).toBeVisible();
-  await expect(page.getByTitle("Refresh connection status")).toBeVisible();
+  await expect(page.getByRole("radio", { name: "Marketplace" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Refresh connections", exact: true })).toBeVisible();
   await expect(page.locator('[data-connector-action="slack"]')).toBeVisible();
   await expect.poll(() => connectorHits).toContain("GET /api/connectors/catalog");
   expect(connectorHits).toContain("GET /api/connectors/connected");

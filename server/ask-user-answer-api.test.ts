@@ -149,7 +149,7 @@ SendStore.prototype.queue=function(...args){if(__armed('fail-queue'))throw new E
 const __many=SendStore.prototype.markDispatchedMany;
 SendStore.prototype.markDispatchedMany=function(seqs){if(__armed('crash-before-dispatch'))process.kill(process.pid,'SIGKILL');const out=__many.call(this,seqs);if(__armed('crash-after-dispatch'))process.kill(process.pid,'SIGKILL');return out;};
 const __stopped=SendStore.prototype.markStopped;
-SendStore.prototype.markStopped=function(threadId){const out=__stopped.call(this,threadId);if(__armed('crash-after-stop'))process.kill(process.pid,'SIGKILL');return out;};}
+SendStore.prototype.markStopped=function(threadId,keepWaiting){const out=__stopped.call(this,threadId,keepWaiting);if(__armed('crash-after-stop'))process.kill(process.pid,'SIGKILL');return out;};}
 \`;
       // A turn on a listed thread is a not-owner audience (as a channel person's, or a chain unproven words started), attended.
       const anchor='internalTurnOwners.set(threadId, { botId, generation, depth, skillAuthoring, eventId, notOwnerAudience, ownerAudience,';
@@ -245,6 +245,68 @@ SendStore.prototype.markStopped=function(threadId){const out=__stopped.call(this
     return { member, other, room, turnId, card, requestId: card.card.requestId as string, sendId: `ask-${card.id}` };
   };
 
+  it("R2 room Inbox identifies the asking member even when the lead differs", async () => {
+    const { member, room, card } = await roomAsk("source");
+    const page = await api("GET", "/api/inbox?view=decisions&pageSize=25");
+    expect(page.body.items.find((one: any) => one.link.messageId === card.id)).toMatchObject({ botId: member.id, link: { threadId: room.threadId } });
+  }, 60000);
+
+  it("R2 ordinary retry-shaped ids stay messages beside the real waiting answer", async () => {
+    const bot = await createBot("Waiting", "queues");
+    const ask = await openCard(bot, "waiting");
+    const posted = await answer(bot.threadId, ask.requestId);
+    expect(posted.body.queued).toBe(true);
+    const ordinary = await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Separate line", sendId: ask.sendId + "-r1" });
+    expect(ordinary.status).toBe(202);
+    const status = await api("GET", `/api/bots/${bot.id}/earlier-run?threadId=${bot.threadId}`);
+    const pending = (await api("GET", "/api/bots?messages=0")).body.pendingSends?.[bot.threadId] ?? [];
+    expect([status.body.answers, pending.map((row: any) => row.text)]).toEqual([[posted.body.queueId], ["Separate line"]]);
+    expect(posted.body.answerState).toBe("waiting");
+    release();
+    await idle(bot.id);
+    expect((await messages(bot.threadId)).find(line => line.text === ANSWER_TEXT && line.role === "user")?.queueId).toBe(posted.body.queueId);
+  }, 60000);
+
+  it("R2 hidden answer cannot be listed, cancelled or stopped by another sender", async () => {
+    const bot = await createBot("Waiting", "queues");
+    const { threadId } = bot;
+    const ask = await openCard(bot, "private");
+    const posted = await answer(threadId, ask.requestId);
+    expect(posted.body.queued).toBe(true);
+    const proof = process.env.MURAGE_TEST_DOOR_TOKEN!;
+    const phone = async (method: string, route: string, body?: unknown) => {
+      const result = await fetch(`${fixture.info.url}/api/bots/${bot.id}/${route}`, { method, headers: {
+        "x-murage-companion": "1", "x-murage-door-token": proof, "x-murage-companion-token": proof, "content-type": "application/json",
+      }, body: JSON.stringify(body) });
+      return { status: result.status, body: await result.json() as any };
+    };
+    const id = posted.body.queueId;
+    const status = await phone("GET", `earlier-run?threadId=${threadId}`);
+    const turn = await phone("GET", `turn-state?threadId=${threadId}&sendId=${ask.sendId}`);
+    const stop = await phone("POST", "interrupt", { threadId, queueIds: [id] });
+    const cancel = await phone("DELETE", `queue/${id}`);
+    expect([status.status, status.body.answers, JSON.stringify(turn.body).includes(id), cancel.status, stop.body.stopped, sendRows(threadId)[0]?.status]).toEqual([200, undefined, false, 404, false, "queued"]);
+    release();
+    await expect.poll(() => turnsWith(threadId, ANSWER_TEXT).length, { timeout: 15000 }).toBe(1);
+  }, 60000);
+
+  it("R2 stale Stop with a started message and a waiting one stops neither", async () => {
+    const bot = await createBot("Earlier", "queues");
+    const { threadId } = bot;
+    await openCard(bot, "first");
+    const send = (text: string) => api("POST", `/api/bots/${bot.id}/messages`, { threadId, text, noSteer: true });
+    const first = await send("__hold__ replacement");
+    expect(first.body.queued).toBe(true);
+    arm("hold");
+    release();
+    await expect.poll(() => turnsWith(threadId, "replacement").length, { timeout: 15000 }).toBe(1);
+    const next = await send("still waiting");
+    expect(next.body.queued).toBe(true);
+    const result = await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId, queueIds: [first.body.queueId, next.body.queueId] });
+    expect([result.body.stopped, (await botState(bot.id)).busy]).toEqual([false, true]);
+    release();
+  }, 60000);
+
   it("B-165 rooms: a member's ask_user opens the room card stamped with that member; the answer is ONE room message to that member, queued, never steered into the live turn", async () => {
     const { member, room, turnId, card, requestId, sendId } = await roomAsk("answer");
     // the same options row a member's engine question opens in a room: who asked, answered by a send, the turn it was asked in
@@ -324,6 +386,7 @@ SendStore.prototype.markStopped=function(threadId){const out=__stopped.call(this
     expect(held.status).toBe(409);
     expect(held.body).toMatchObject({ ok: false, code: "answer_held", outcome: "held", noticeCode: "refused" });
     expect(held.body.outcome).not.toBe("answered");
+    expect(held.body.answerState).toBe("refused");
     // the card is settled (one claim), the words are the refused chip (Send again / Dismiss), and nothing ran
     expect((await cardById(bot.threadId, card.id)).card).toMatchObject({ answered: "answer", sendId });
     expect(sendRows(bot.threadId)).toEqual([expect.objectContaining({ sendId, status: "refused", notice: "refused" })]);
@@ -401,6 +464,51 @@ SendStore.prototype.markStopped=function(threadId){const out=__stopped.call(this
     expect(turnsWith(bot.threadId, ANSWER_TEXT)[0]!.turnId).not.toBe(newer.turnId);
     await idle(bot.id);
     expect(steersOn(bot.threadId)).toEqual([]);
+  }, 60000);
+
+  it("a card answered while a message waits in that chat: the waiting list stays as it was, the answer stands on the card, and each reaches the bot once", async () => {
+    const bot = await createBot("Ask beside a waiting message", "queues");
+    const asked = await openCard(bot, "asking turn");
+    release(); await idle(bot.id);
+    reset();
+    arm("hold");
+    expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "__hold__ a newer turn" })).status).toBe(202);
+    await liveTurn();
+    const waiting = async () => ((await api("GET", "/api/bots?messages=0")).body.pendingSends?.[bot.threadId] ?? []) as Array<{ sendId?: string; text: string; state: string }>;
+    expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "the message that waits" })).status).toBeLessThan(300);
+    const before = await waiting();
+    expect(before.map((row) => row.text)).toEqual(["the message that waits"]);
+    expect((await answer(bot.threadId, asked.requestId)).status).toBe(200);
+    expect(await waiting()).toEqual(before);
+    expect((await cardById(bot.threadId, asked.card.id)).card).toMatchObject({ answered: "answer", answers: TWO_TICKED });
+    release();
+    await expect.poll(() => turnsWith(bot.threadId, ANSWER_TEXT).length, { timeout: 15000 }).toBe(1);
+    await idle(bot.id);
+    expect(await waiting()).toEqual([]);
+    expect(turnsWith(bot.threadId, "the message that waits")).toHaveLength(1);
+    expect(turnsWith(bot.threadId, ANSWER_TEXT)).toHaveLength(1);
+  }, 60000);
+
+  it("Send now on a waiting message, with an answer waiting before it: the answer keeps its place too, and each reaches the bot once", async () => {
+    const bot = await createBot("Ask beside Send now", "queues");
+    const asked = await openCard(bot, "asking turn");
+    release(); await idle(bot.id);
+    reset();
+    arm("hold");
+    expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "__hold__ a newer turn" })).status).toBe(202);
+    await liveTurn();
+    expect((await answer(bot.threadId, asked.requestId)).status).toBe(200);
+    expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "the message that waits" })).status).toBeLessThan(300);
+    const waiting = async () => ((await api("GET", "/api/bots?messages=0")).body.pendingSends?.[bot.threadId] ?? []) as Array<{ queueId: string; text: string; state: string }>;
+    const named = await waiting();
+    expect(named.map((row) => row.text)).toEqual(["the message that waits"]);
+    expect((await api("GET", `/api/bots/${bot.id}/earlier-run?threadId=${bot.threadId}`)).body, "the window learns that an answer waits, not its words").toEqual({ waiting: false, answers: [expect.stringMatching(/^[\w-]+$/)] });
+    rmSync(join(askDir(), "hold"), { force: true });
+    expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId, queueIds: named.map((row) => row.queueId) })).status).toBe(200);
+    await expect.poll(() => turnsWith(bot.threadId, ANSWER_TEXT).length, { timeout: 15000 }).toBe(1);
+    await expect.poll(() => turnsWith(bot.threadId, "the message that waits").length, { timeout: 15000 }).toBe(1);
+    await idle(bot.id);
+    expect(await waiting()).toEqual([]);
   }, 60000);
 
   it("an engine that cannot be steered (Codex-like) queues the answer and runs it when the turn settles", async () => {

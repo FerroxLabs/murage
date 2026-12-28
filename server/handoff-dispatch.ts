@@ -248,6 +248,7 @@ function startDelegation(ticket: DispatchTicket, targetThreadId: string, options
 function markDelegationSubmitted(ticket: DispatchTicket): void {
   transaction(() => {
     assertRequestStillAsking(ticket.id, "submitted");
+    if (delegationForgetHeld(database(), ticket.id)) throw coded(DELEGATION_REQUEST_ENDED, "the handoff's words were removed");
     const changed = database().prepare("UPDATE pending_delegations SET submitted_at=COALESCE(submitted_at, ?) WHERE id=? AND phase='started'").run(Date.now(), ticket.id);
     countPersistWrite();
     if (Number(changed.changes) !== 1) throw coded(DELEGATION_NOT_STARTABLE, "this handoff is not started, so it is not submitted");
@@ -389,7 +390,7 @@ function decide(id: string, env: HandoffEnv, options: AdmitOptions, taken: { cla
     if (request!.state === "queued" && askerEnded(db, request!)) return { kind: "cancel", receipt: { status: "cancelled", result: cancelledEnding(CANCELLED_WITH_ASKER) }, request };
     // FORGET FENCE row 19 (fenceg5): shared work a word Forget held is closed like a plain hand-off, before any admission. This Forget may hit only the
     // brief (doneWhen, reason) and leave the request's payload as it was, so the request is not held; the cancelled receipt ends it (the receipt listener)
-    if (item.forgetHeld === true) return { kind: "cancel", receipt: { status: "cancelled", result: status("receipt_cancelled") }, request, quiet: true };
+    if (item.forgetHeld === true || (!options.probe && delegationForgetHeld(db, id))) return { kind: "cancel", receipt: { status: "cancelled", result: status("receipt_cancelled") }, request, quiet: true };
     // unresolved (the target's bot or task is not in the registry yet, and no tombstone): parked, kept. A tombstone is settled by the shared admission below.
     if (sharedResolution(request!, bus.store) === "unresolved") return { kind: "wait", reason: "unresolved-target", ctx: { row, item, target, shared: true } };
     if (!sharedDrainOpen()) return { kind: "wait", reason: "gate" };
@@ -413,7 +414,7 @@ function decide(id: string, env: HandoffEnv, options: AdmitOptions, taken: { cla
   }
   // FORGET FENCE W2 (Astra fencebuild7 item 2): a hand-off a word Forget held is closed whatever it waited on, before the busy count: it never becomes a held
   // hand-off for the owner's Send again, however many busy attempts it used
-  if (!shared && item.forgetHeld === true) return { kind: "cancel", receipt: { status: "cancelled", result: status("receipt_cancelled") }, quiet: true };
+  if (!shared && (item.forgetHeld === true || (!options.probe && delegationForgetHeld(db, id)))) return { kind: "cancel", receipt: { status: "cancelled", result: status("receipt_cancelled") }, quiet: true };
   if (options.afterWait && !shared && !sourceStillOwned(bus, sender.id, source)) {
     // this used to settle with no receipt at all: a handoff approved by the owner then vanished, and check_delegation answered "unknown task id" forever
     return { kind: "cancel", receipt: { status: "dropped", result: status("receipt_source_gone") } };
@@ -480,12 +481,14 @@ export function removeEmptyFreshTask(store: FreshTaskStore, botId: string, threa
   if (!bot || bot.threadId === threadId || !store.taskByThread(botId, threadId) || store.messageCount(threadId) !== 0) return false;
   try { return store.deleteTask(botId, threadId) !== null; } catch { return false; }
 }
-/** F2 S2 crash safety: at boot, before the hand-off recovery starts any run, every empty fresh chat left by an earlier process is removed. A hand-off
- *  still owed a run makes its chat again right before its start; `live` skips a chat with a turn running. */
+/** The boot drain and this sweep can overlap. Only an empty chat with no queued or running hand-off is an orphan. */
 export function sweepEmptyFreshTasks(store: FreshTaskStore, live: (threadId: string) => boolean = () => false): number {
   let removed = 0;
+  let bound: Set<string> | undefined;
   for (const bot of [...store.bots]) for (const task of [...(bot.tasks ?? [])]) {
-    if (task.threadId.startsWith("ho-") && !live(task.threadId) && removeEmptyFreshTask(store, bot.id, task.threadId)) removed++;
+    if (!task.threadId.startsWith("ho-") || live(task.threadId) || store.messageCount(task.threadId)) continue;
+    bound ??= new Set(database().prepare("SELECT target_thread_id FROM pending_delegations WHERE target_thread_id GLOB 'ho-*'").all().map(row => String(row.target_thread_id)));
+    if (!bound.has(task.threadId) && removeEmptyFreshTask(store, bot.id, task.threadId)) removed++;
   }
   return removed;
 }
@@ -857,6 +860,7 @@ async function launch(ctx: StartContext, env: HandoffEnv, running?: SharedRun, s
         // PHONEAUD: a routine-started chain stays one, whatever the source thread runs when this starts
         ...(item.automationAncestry === true || item.routineAuthority !== undefined ? { automationAncestry: true } : {}),
         ...(item.ownWork === undefined ? {} : { ownWork: item.ownWork }),
+        ...(item.sourceLevel ? { sourceLevel: item.sourceLevel } : {}),
         eventId: item.eventId,
         coordination: item.coordination as CoordinationTrace | undefined,
         // The delegating bot is the one whose unattended state matters, and a room thread has no owner to look it up from.

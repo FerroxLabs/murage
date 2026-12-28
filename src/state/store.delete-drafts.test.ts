@@ -7,6 +7,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { StoreProvider, initialState, useStore, type Action, type Group } from "./store";
 import { setDraftSubject, draftBelongsTo, readComposerDraft, setComposerDraftText, withDraftLock } from "@/lib/drafts";
 import { PROJECT_TAB_KEY, resetProjectTabsForTest } from "@/lib/project-tab";
+import { fakeIndexedDb } from "@/testing/fake-indexed-db";
+import { createIndexedDbDraftBackend, createMarkdownDraftStore } from "@/lib/markdown-drafts";
+import type { FileRevision } from "../../shared/workspace-files";
 
 const DRAFTS = "murage-drafts";
 const DRAFT_KEYS = ["murage-drafts", "murage-draft-attachments", "murage-draft-send-ids", "murage-draft-channel-modes", "murage-draft-failed-sends"];
@@ -145,4 +148,28 @@ describe("draftBelongsTo", () => {
     expect(draftBelongsTo("bot:thread-1", { threadId: "thread-1" })).toBe(false);
     expect(draftBelongsTo("group:studio:thread-1", { threadId: "thread-1" })).toBe(true);
   });
+});
+
+const browser = fakeIndexedDb();
+it.each([
+  { action: { type: "deleteTask", botId: "ember", threadId: "thread-gone" }, threadId: "thread-gone", botId: "ember" },
+  { action: { type: "deleteGroupTask", groupId: "studio", threadId: "thread-c3" }, threadId: "thread-c3", botId: "ember" },
+  { action: { type: "deleteBot", source: "local", attempt: "test-attempt", botId: "bramble" }, threadId: "thread-b1", botId: "bramble" },
+  { action: { type: "deleteGroup", groupId: "studio" }, threadId: "thread-c2", botId: "ember" },
+] as const)("UI-08 $action.type prevents another pane storing a new file under the deleted owner", async ({ action, threadId, botId }) => {
+  vi.stubGlobal("indexedDB", browser.factory);
+  const connect = () => createMarkdownDraftStore(createIndexedDbDraftBackend(), { maxCount: 1 });
+  const held = connect();
+  const id = { scope: { botId, threadId }, relativePath: "before.md" };
+  const draft = { draftRevision: 1, baseRevision: "rev-1" as FileRevision, content: "unsaved" };
+  expect((await held.preserve(id, draft)).ok).toBe(true);
+  await dispatchWith(action, [studio()]);
+  await expect.poll(() => held.load(id)).toEqual({ ok: true, record: null });
+  const late = await held.preserve({ ...id, relativePath: "after.md" }, draft);
+  const neighbor = { scope: { botId: "ember", threadId: "thread-kept" }, relativePath: "kept.md" };
+  const kept = await held.preserve(neighbor, draft);
+  const reloaded = await connect().list();
+  await held.clear({ ...id, relativePath: "after.md" });
+  await held.clear(neighbor);
+  expect([late.ok, kept.ok, reloaded]).toEqual([false, true, { ok: true, records: [expect.objectContaining(neighbor.scope)], bytes: 7 }]);
 });

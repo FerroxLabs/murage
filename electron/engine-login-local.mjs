@@ -76,6 +76,7 @@ export function createLocalEngineLogin({ api, spawn, killTree, launchTerminal, t
 
   /** The sign-in finished: tell the server, so a rejection from before it stops marking this engine signed out. */
   async function confirmSignedIn(session) {
+    if (session.scoped) return; // The card confirms its own line after the dialog succeeds.
     try { await api("/api/engine-signin-probe", { instanceId: session.instanceId, signedIn: true }); } catch { /* the mark ends by itself */ }
   }
 
@@ -184,12 +185,13 @@ export function createLocalEngineLogin({ api, spawn, killTree, launchTerminal, t
   }
 
   /** The press inside the dialog. @returns {{ ok: true, id } | { ok: false, code, message }} */
-  async function start({ sender, instanceId }) {
+  async function start({ sender, instanceId, scoped }) {
     if (!sender || typeof sender.send !== "function" || typeof instanceId !== "string" || instanceId.length === 0 || instanceId.length > 180) return { ok: false, code: "bad-request", message: LOCAL_COPY.badRequest };
     if (quitting) return { ok: false, code: "closing", message: LOCAL_COPY.closing };
     if (active) return { ok: false, code: "busy", message: LOCAL_COPY.busy };
     // Registered before any await: a second start, a stop or a quit sees this at once.
     const session = newSession(newId(), instanceId, sender, "headless");
+    session.scoped = scoped === true;
     active = session;
     sender.once?.("destroyed", () => { if (!session.over) void finish(session, "stopped"); });
     const refuse = async (code, message) => { await finish(session, "failed"); return { ok: false, code, message }; };
@@ -284,7 +286,7 @@ export function registerLocalEngineLoginIpc({ ipcMain, runner }) {
   const mainFrame = (event) => !event.senderFrame || event.senderFrame === event.sender.mainFrame;
   const handle = (channel, fn) => ipcMain.handle(channel, (event, request) => mainFrame(event) && request && typeof request === "object" ? fn(event, request) : bad);
   handle(LOCAL_ENGINE_LOGIN_CHANNELS.preview, (_event, request) => runner.preview({ instanceId: str(request.instanceId, 180) }));
-  handle(LOCAL_ENGINE_LOGIN_CHANNELS.start, (event, request) => runner.start({ sender: event.sender, instanceId: str(request.instanceId, 180) }));
+  handle(LOCAL_ENGINE_LOGIN_CHANNELS.start, (event, request) => runner.start({ sender: event.sender, instanceId: str(request.instanceId, 180), ...(request.scoped === true && { scoped: true }) }));
   handle(LOCAL_ENGINE_LOGIN_CHANNELS.stop, (event, request) => runner.stop({ sender: event.sender, id: str(request.id) }));
   handle(LOCAL_ENGINE_LOGIN_CHANNELS.openTerminal, (event, request) => runner.openTerminal({ sender: event.sender, instanceId: str(request.instanceId, 180) }));
 }

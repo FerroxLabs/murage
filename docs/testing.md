@@ -28,7 +28,9 @@ On macOS, per-change CI runs only the Mac-specific gate files, listed in
 listed, and a listed file that does not match. Ubuntu and Windows run their full
 gate. Windows runs it in 60 GitHub-hosted shards balanced by measured time
 (`ci/windows-plan.tsv`) and Ubuntu in 24 (`ci/ubuntu-plan.tsv`); a gate file the plan does not name yet is dealt to a shard by
-hash, so none is left out. The full Mac Vitest gate runs in `.github/workflows/mac-full.yml`, started by hand
+hash, so none is left out. CI requests all platforms together, with long individual files early.
+Ubuntu and Windows gate shards and the Linux extended suite use up to three isolated Vitest forks.
+The learning-send-boundary gate shards and macOS keep one worker. The full Mac Vitest gate runs in `.github/workflows/mac-full.yml`, started by hand
 once on the final release candidate: 73 shards from `ci/mac-full-plan.tsv`, plus
 one job for the files with their own Vitest config. It counts only when all 74
 jobs ran and are green. Node test files run in ci.yml's own steps, not in `mac-full`.

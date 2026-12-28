@@ -338,6 +338,36 @@ function setup(owner = false, preparingBody?: () => void) {
   return { f, turn, instance, input };
 }
 
+it.each(["redirect", "steer"])("Forget before a %s write drops the old body and rejects the queued steer", async trigger => {
+  const h = setup(true), bodies: string[] = [];
+  const splice = vi.fn();
+  let steer: Promise<unknown> | undefined;
+  vi.stubGlobal("fetch", vi.fn(async (_url: unknown, init: RequestInit) => {
+    bodies.push(String(init.body));
+    if (bodies.length === 1) {
+      steer = h.instance.adapter.steer!("T", "parked message", splice);
+      if (trigger === "redirect") return new Response(null, { status: 307, headers: { location: "https://chat.invalid/v1/next" } });
+    }
+    return answer();
+  }));
+  const events = recordEvents(h.instance.adapter);
+  try {
+    await h.instance.adapter.sendTurn({ ...h.input, beforeRound: () => {
+      if (bodies.length > 1) throw Error("unexpected third write");
+      if (bodies.length) return "forget";
+    } });
+    const done = await events.until(event => event.type === "turn.completed");
+    expect(bodies[0]).toContain("question");
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).not.toContain("question");
+    expect(bodies[1]).not.toContain("parked message");
+    expect(JSON.parse(bodies[1]).messages).toEqual([{ role: "user", content: expect.stringContaining("Memory changed") }]);
+    expect(await steer).toBe("rejected");
+    expect(splice).not.toHaveBeenCalled();
+    expect(done).toMatchObject({ ok: true });
+  } finally { events.stop(); }
+});
+
 // red-at-4df086541: T-D1e, the first real fetch introduces retained X, then an
 // audience-only flip happens before the redirect's second final fetch.
 it("T-D1e refuses a redirect hop with newly revoked retained context", async () => {

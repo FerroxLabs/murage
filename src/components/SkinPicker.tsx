@@ -7,7 +7,7 @@
 // be drawn at all — any thumbnail for it is either a lie (it shows one palette)
 // or a puzzle (a split the user has to decode) — and a control with two honest
 // thumbnails and one that shrugs is worse than three plain labels.
-import { useEffect, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { Sun, Moon, Contrast } from "lucide-react";
 import {
   applyPreference,
@@ -30,11 +30,7 @@ export function SkinPicker() {
   const [preference, setPreference] = useState<ThemePreference>(readPreference);
   // Only Automatic needs this, and it is the one fact the control cannot show:
   // which way Automatic currently resolves.
-  const [resolved, setResolved] = useState(() => skinInUse());
-
-  // The same helper main.tsx registers at module scope. That one repaints the
-  // app; this one keeps the caption line honest while Settings is open.
-  useEffect(() => watchSystemSkin(setResolved), []);
+  const resolved = useSyncExternalStore(watchSystemSkin, skinInUse, skinInUse);
 
   return (
     <div>
@@ -69,13 +65,13 @@ export function SkinPicker() {
                 if (step === 0) return;
                 event.preventDefault();
                 const at = (index + step + OPTIONS.length) % OPTIONS.length;
-                setResolved(applyPreference(OPTIONS[at].id));
+                applyPreference(OPTIONS[at].id);
                 setPreference(OPTIONS[at].id);
                 // Selection follows focus in a radiogroup, so move focus too.
                 event.currentTarget.parentElement?.querySelectorAll("button")[at]?.focus();
               }}
               onClick={() => {
-                setResolved(applyPreference(id));
+                applyPreference(id);
                 setPreference(id);
               }}
               className={cn(

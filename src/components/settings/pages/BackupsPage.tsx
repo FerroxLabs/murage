@@ -19,6 +19,7 @@ export function backupsCards(mode: SettingsMode): SettingsPageCard[] {
   ];
 }
 
-export default function BackupsPage({ mode, desktop }: SettingsPageProps) {
-  return <PageCards cards={backupsCards(mode).map(card => ({ ...card, render: () => deviceGate(desktop, card.anchor, card.render) }))} mode={mode} />;
+export default function BackupsPage({ mode, desktop, cloud, storageView }: SettingsPageProps) {
+  const cards = backupsCards(mode).filter(card => storageView === undefined || mode === "simple" || (card.id === "backups.storage") === storageView);
+  return <PageCards cards={cards.map(card => ({ ...card, render: () => deviceGate(cloud ? false : desktop, card.anchor, card.render) }))} mode={mode} />;
 }

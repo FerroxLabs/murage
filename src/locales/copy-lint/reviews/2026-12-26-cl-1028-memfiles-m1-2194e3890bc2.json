@@ -1,0 +1,175 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1028-memfiles-copyrev",
+    "account": "claude subagent, fresh read-only copy seat for cl-1028-memfiles: the file state lines, file row kind words and memory list words in eight languages; wrote none of the drafts; proposed the fixes"
+  },
+  "author": "cl-1028-memfiles",
+  "date": "2026-12-26",
+  "base": "8f20cb9d04",
+  "scope": "MEMFILESSMALL-1028 M1: memory list words",
+  "strings": {
+    "en:memorySettings.includeNotes": {
+      "text": "Everything, including working notes",
+      "en": "Everything, including working notes",
+      "verdict": "pass"
+    },
+    "en:memorySettings.notesHidden": {
+      "text": "Working notes hidden.",
+      "en": "Working notes hidden.",
+      "verdict": "pass"
+    },
+    "en:memorySettings.searchEverything": {
+      "text": "Search everything",
+      "en": "Search everything",
+      "verdict": "pass"
+    },
+    "en:memorySettings.nothingHere": {
+      "text": "Nothing is in this list yet.",
+      "en": "Nothing is in this list yet.",
+      "verdict": "pass"
+    },
+    "de:memorySettings.includeNotes": {
+      "text": "Alles, auch Arbeitsnotizen",
+      "en": "Everything, including working notes",
+      "verdict": "pass"
+    },
+    "de:memorySettings.notesHidden": {
+      "text": "Arbeitsnotizen ausgeblendet.",
+      "en": "Working notes hidden.",
+      "verdict": "pass"
+    },
+    "de:memorySettings.searchEverything": {
+      "text": "Alles durchsuchen",
+      "en": "Search everything",
+      "verdict": "pass"
+    },
+    "de:memorySettings.nothingHere": {
+      "text": "Diese Liste ist noch leer.",
+      "en": "Nothing is in this list yet.",
+      "verdict": "pass"
+    },
+    "es:memorySettings.includeNotes": {
+      "text": "Todo, incluidas las notas de trabajo",
+      "en": "Everything, including working notes",
+      "verdict": "pass"
+    },
+    "es:memorySettings.notesHidden": {
+      "text": "Notas de trabajo ocultas.",
+      "en": "Working notes hidden.",
+      "verdict": "pass"
+    },
+    "es:memorySettings.searchEverything": {
+      "text": "Buscar en todo",
+      "en": "Search everything",
+      "verdict": "pass"
+    },
+    "es:memorySettings.nothingHere": {
+      "text": "Todavía no hay nada en esta lista.",
+      "en": "Nothing is in this list yet.",
+      "verdict": "pass"
+    },
+    "fr:memorySettings.includeNotes": {
+      "text": "Tout, y compris les notes de travail",
+      "en": "Everything, including working notes",
+      "verdict": "pass"
+    },
+    "fr:memorySettings.notesHidden": {
+      "text": "Notes de travail masquées.",
+      "en": "Working notes hidden.",
+      "verdict": "pass"
+    },
+    "fr:memorySettings.searchEverything": {
+      "text": "Chercher partout",
+      "en": "Search everything",
+      "verdict": "pass"
+    },
+    "fr:memorySettings.nothingHere": {
+      "text": "Cette liste est encore vide.",
+      "en": "Nothing is in this list yet.",
+      "verdict": "pass"
+    },
+    "hi:memorySettings.includeNotes": {
+      "text": "सब कुछ, कामकाजी नोट्स सहित",
+      "en": "Everything, including working notes",
+      "verdict": "pass"
+    },
+    "hi:memorySettings.notesHidden": {
+      "text": "कामकाजी नोट्स छिपे हैं।",
+      "en": "Working notes hidden.",
+      "verdict": "pass"
+    },
+    "hi:memorySettings.searchEverything": {
+      "text": "सब कुछ खोजें",
+      "en": "Search everything",
+      "verdict": "pass"
+    },
+    "hi:memorySettings.nothingHere": {
+      "text": "इस सूची में अभी कुछ नहीं है।",
+      "en": "Nothing is in this list yet.",
+      "verdict": "pass"
+    },
+    "ja:memorySettings.includeNotes": {
+      "text": "作業メモを含むすべて",
+      "en": "Everything, including working notes",
+      "verdict": "pass"
+    },
+    "ja:memorySettings.notesHidden": {
+      "text": "作業メモは非表示です。",
+      "en": "Working notes hidden.",
+      "verdict": "pass"
+    },
+    "ja:memorySettings.searchEverything": {
+      "text": "すべてを検索",
+      "en": "Search everything",
+      "verdict": "pass"
+    },
+    "ja:memorySettings.nothingHere": {
+      "text": "この一覧にはまだ何もありません。",
+      "en": "Nothing is in this list yet.",
+      "verdict": "pass"
+    },
+    "pt-br:memorySettings.includeNotes": {
+      "text": "Tudo, incluindo notas de trabalho",
+      "en": "Everything, including working notes",
+      "verdict": "pass"
+    },
+    "pt-br:memorySettings.notesHidden": {
+      "text": "Notas de trabalho ocultas.",
+      "en": "Working notes hidden.",
+      "verdict": "pass"
+    },
+    "pt-br:memorySettings.searchEverything": {
+      "text": "Buscar em tudo",
+      "en": "Search everything",
+      "verdict": "pass"
+    },
+    "pt-br:memorySettings.nothingHere": {
+      "text": "Ainda não há nada nesta lista.",
+      "en": "Nothing is in this list yet.",
+      "verdict": "pass"
+    },
+    "zh:memorySettings.includeNotes": {
+      "text": "全部内容，包括工作笔记",
+      "en": "Everything, including working notes",
+      "verdict": "pass"
+    },
+    "zh:memorySettings.notesHidden": {
+      "text": "工作笔记已隐藏。",
+      "en": "Working notes hidden.",
+      "verdict": "pass"
+    },
+    "zh:memorySettings.searchEverything": {
+      "text": "搜索全部",
+      "en": "Search everything",
+      "verdict": "pass"
+    },
+    "zh:memorySettings.nothingHere": {
+      "text": "此列表中还没有内容。",
+      "en": "Nothing is in this list yet.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

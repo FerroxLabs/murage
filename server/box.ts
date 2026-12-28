@@ -10,6 +10,10 @@
 //   - stop→archived ~5s, resume→idle ~8s; disk persists, tmux does not.
 //   - X11 desktop with Chrome + Ghostty; passwordless sudo; node 24.
 //   - the dedicated IP rotates across archive/resume — never persist it.
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
+import { validateHost, isPublicAddress } from "./cloud-home/own-server.ts";
+import { notOwnerLocal } from "./web-read-guard.ts";
 import { engineStderrRedacted } from "./drivers/acp/core.ts";
 import type { AppConfig } from "./config.ts";
 import { ensureRemoteCuaCommand, remoteComputerBootstrapCommand } from "./remote-computer.ts";
@@ -64,12 +68,31 @@ export async function runCommand(cfg: AppConfig, boxId: string, command: string,
   };
 }
 
+// The stream can be hosted separately from the Box API. Check every answer before handing it to the viewer.
+async function checkedDesktopUrl(raw: unknown): Promise<string | null> {
+  if (typeof raw !== "string" || !/^https:\/\//i.test(raw)) return null;
+  try {
+    const url = new URL(raw);
+    if (url.username || url.password) return null;
+    const hostname = (url: URL) => url.hostname.replace(/^\[|\]$|\.$/g, "");
+    const host = validateHost(hostname(url));
+    if (/(^|\.)murage\.ai$/.test(host)) return null;
+    for (const origin of [process.env.MURAGE_PUBLIC_ORIGIN, process.env.MURAGE_SITE_ORIGIN]) {
+      if (origin && hostname(new URL(origin)) === host) return null;
+    }
+    const addresses = isIP(host) ? [host] : (await lookup(host, { all: true })).map(a => a.address);
+    return addresses.length && addresses.every(a => isPublicAddress(a) && notOwnerLocal(a)) ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
 // Desktop access, in the order that actually works (agentcal probing):
 //   1) VNC (POST /desktop?vnc=1) — plain WebSocket, survives P2P-blocking
 //      networks; answers {provisioning:true} first, so poll for the URL.
 //   2) WebRTC stream (POST /desktop) as fallback — STUN-only, can hang.
 // The desktopUrl stored on the box object is NOT usable on its own.
-async function mintDesktopUrl(cfg: AppConfig, boxId: string, { vncBudgetMs = 60_000 } = {}) {
+async function mintDesktopUrl(cfg: AppConfig, boxId: string, { vncBudgetMs = 60_000 } = {}): Promise<unknown> {
   const t0 = Date.now();
   while (Date.now() - t0 < vncBudgetMs) {
     const { body } = await boxJson(cfg, `/boxes/${boxId}/desktop?vnc=1`, { method: "POST" });
@@ -227,6 +250,8 @@ export async function provisionBox(cfg: AppConfig, botId: string, botName: strin
   const vmName = await boxNameFor(botId);
   let box = await findBox(cfg, botId);
   let created = false;
+  let ready;
+  let desktopUrl: unknown;
   try {
     if (!box) {
       // Provider-side backstop: archives itself (billing pauses, disk
@@ -244,7 +269,7 @@ export async function provisionBox(cfg: AppConfig, botId: string, botName: strin
       });
       if (!rename.ok) throw new Error(boxErrorMessage(rename.status, "box naming", rename.body));
     }
-    const ready = await waitReady(cfg, box.id);
+    ready = await waitReady(cfg, box.id);
     if (!ready) throw new Error("box did not become ready within 90s: retry in a minute");
 
     // Install the exact Cua Driver executable in the background, keep its
@@ -261,9 +286,8 @@ export async function provisionBox(cfg: AppConfig, botId: string, botName: strin
       throw new Error(`box setup failed: ${detail}`);
     }
 
-    const joinUrl = await mintDesktopUrl(cfg, box.id);
-    if (!joinUrl) throw new Error("box desktop link could not be created");
-    return { boxId: box.id, machineName: vmName, reused: !created, state: ready.state, joinUrl };
+    desktopUrl = await mintDesktopUrl(cfg, box.id);
+    if (!desktopUrl) throw new Error("box desktop link could not be created");
   } catch (error) {
     if (!created || !box?.id) throw error;
     const cleanup = await boxJson(cfg, `/boxes/${box.id}`, {
@@ -275,6 +299,10 @@ export async function provisionBox(cfg: AppConfig, botId: string, botName: strin
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`${message}. The new computer could not be removed automatically; delete box ${box.id} in ascii.dev.`);
   }
+  // Another chat can already be using the named box. Viewer checks must never roll it back.
+  const joinUrl = await checkedDesktopUrl(desktopUrl);
+  if (!joinUrl) throw new Error("The desktop link could not be created. Try again.");
+  return { boxId: box.id, machineName: vmName, reused: !created, state: ready.state, joinUrl };
 }
 
 /** Wake the bot's box and return a FRESH desktop URL. */
@@ -286,7 +314,8 @@ export async function joinBox(cfg: AppConfig, botId: string) {
   // Provider archive/resume preserves disk but not processes. Reattach the
   // driver daemon before handing the desktop back to the user.
   await runCommand(cfg, box.id, ensureRemoteCuaCommand(), { timeoutMs: 15_000 }).catch(() => null);
-  return { joinUrl: await mintDesktopUrl(cfg, box.id), state: ready.state ?? null };
+  const desktopUrl = await mintDesktopUrl(cfg, box.id);
+  return { joinUrl: await checkedDesktopUrl(desktopUrl), state: ready.state ?? null };
 }
 
 /** Archive the bot's box now (billing pauses, disk survives). */

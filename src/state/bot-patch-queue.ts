@@ -79,6 +79,9 @@ interface BotPatchQueueEntry {
   controller: AbortController | null;
   cancelled: boolean;
   idleWaiters: Array<() => void>;
+  /** Who waits to hear whether the edits in `pending`, and those in `inFlight`, were written. */
+  pendingWritten: Array<(written: boolean) => void>;
+  sentWritten: Array<(written: boolean) => void>;
 }
 
 export interface BotPatchQueueOptions {
@@ -105,7 +108,9 @@ export interface BotPatchQueueOptions {
 }
 
 export interface BotPatchQueue {
-  enqueue: (botId: string, patch: BotUpdatePatch, fallback: BotAnnouncement) => void;
+  /** True once the server has answered that this edit is written; false when it was refused, dropped or cancelled. An edit
+   * replaced by a later one before it was sent follows the one that replaced it. */
+  enqueue: (botId: string, patch: BotUpdatePatch, fallback: BotAnnouncement) => Promise<boolean>;
   flush: (botId: string) => Promise<void>;
   overlayFor: (botId: string) => BotStateOverlay;
   cancel: (botId: string) => void;
@@ -146,6 +151,8 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
   const delayMs = failFast ? 0 : options.delayMs ?? 400;
   let disposed = false;
 
+  const tell = (waiting: Array<(written: boolean) => void>, written: boolean) => { for (const answer of waiting.splice(0)) answer(written); };
+
   const settleIfIdle = (entry: BotPatchQueueEntry) => {
     if (entry.running || entry.timer !== null || hasFields(entry.pending)) return;
     entries.delete(entry.botId);
@@ -158,6 +165,8 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
     const patch = entry.pending;
     entry.pending = {};
     entry.inFlight = patch;
+    entry.sentWritten = entry.pendingWritten;
+    entry.pendingWritten = [];
     const controller = new AbortController();
     entry.controller = controller;
 
@@ -166,11 +175,14 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
       if (disposed || entry.cancelled) return;
       entry.fallback = bot;
       options.onAuthoritative(bot, stateOverlay(entry.pending));
+      tell(entry.sentWritten, true);
     } catch (caught) {
       if (!disposed && !entry.cancelled) {
         // A rejected patch is no longer optimistic. Re-read before rolling back
         // because a lost HTTP response may still have committed and broadcast.
         entry.inFlight = {};
+        tell(entry.sentWritten, false);
+        if (failFast) tell(entry.pendingWritten, false);
         // failFast: edits queued behind the failed send go down with it. They would otherwise be sent the moment the
         // home returns, which is exactly the replay the Cloud window must never do.
         const dropped = failFast ? entry.pending : {};
@@ -211,7 +223,7 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
 
   return {
     enqueue(botId, patch, fallback) {
-      if (disposed || !hasFields(patch)) return;
+      if (disposed || !hasFields(patch)) return Promise.resolve(false);
       const entry = entries.get(botId) ?? {
         botId,
         fallback,
@@ -222,10 +234,14 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
         controller: null,
         cancelled: false,
         idleWaiters: [],
+        pendingWritten: [],
+        sentWritten: [],
       };
       entries.set(botId, entry);
       entry.pending = { ...entry.pending, ...patch };
+      const written = new Promise<boolean>((resolve) => entry.pendingWritten.push(resolve));
       schedule(entry);
+      return written;
     },
 
     flush(botId) {
@@ -252,6 +268,8 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
       entry.cancelled = true;
       if (entry.timer !== null) clearTimeout(entry.timer);
       entry.controller?.abort();
+      tell(entry.sentWritten, false);
+      tell(entry.pendingWritten, false);
       entries.delete(botId);
       for (const resolve of entry.idleWaiters.splice(0)) resolve();
     },
@@ -266,6 +284,8 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
         entry.cancelled = true;
         if (entry.timer !== null) clearTimeout(entry.timer);
         entry.controller?.abort();
+        tell(entry.sentWritten, false);
+        tell(entry.pendingWritten, false);
         for (const resolve of entry.idleWaiters.splice(0)) resolve();
       }
       entries.clear();

@@ -6,7 +6,8 @@
 // moves the number at once, and a coalesced read of the summary follows to fill
 // in the everyday count. Every surface (the Inbox card, the badge, each bot's
 // Memory screen) reads the one store in src/lib/memory-review.ts.
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useReducer, useSyncExternalStore } from "react";
+import { onForgetStamp } from "./forget-stamp";
 import { api } from "@/state/store";
 import { MEMORY_WAITING_EVENT, applyWaitingFrame, applyWaitingSummary, getWaiting, memoryAction, subscribeWaiting, type WaitingFrame, type WaitingSnapshot } from "./memory-review";
 
@@ -31,6 +32,23 @@ function install(): void {
     applyWaitingFrame(frame);
     scheduleRefresh();
   });
+}
+
+// Invalidate reads on a write or a live update, never on a summary returned by the read itself.
+export function useMemoryRefresh(enabled = true) {
+  const [revision, refresh] = useReducer(value => value + 1, 0);
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    // A correction or decision can leave the count unchanged, so no live frame follows.
+    const changed = (event: Event) => {
+      const action = (event as CustomEvent).detail?.action;
+      if (!action || /^(forget.*|notes-forget|lines-forget|held-approve|held-decline|remember|correct|approve|archive|restore-archive|promote|pin|review-.+|learning-keep|learning-undo)$/.test(action)) refresh();
+    };
+    const unsubscribe = onForgetStamp(refresh);
+    window.addEventListener(MEMORY_WAITING_EVENT, changed);
+    return () => { unsubscribe(); window.removeEventListener(MEMORY_WAITING_EVENT, changed); };
+  }, [enabled]);
+  return [revision, refresh] as const;
 }
 
 export function useMemoryWaiting(): WaitingSnapshot {

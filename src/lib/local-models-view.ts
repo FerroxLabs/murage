@@ -23,6 +23,7 @@ import { contextK } from "./provider-model-picker";
 /** The event that brings someone from the picker or an Engines row straight to
  *  Settings → Models → Local models, with "Add a server" focused. */
 export const OPEN_LOCAL_MODELS_EVENT = "murage:open-local-models";
+export const LOCAL_MODELS_CHANGED_EVENT = "murage:local-models-changed";
 /** The event a tested model fires to send the user back to a bot's model menu —
  *  the next step after "Tools work" is choosing it, which only that menu does. */
 export const OPEN_MODEL_PICKER_EVENT = "murage:open-model-picker";
@@ -33,9 +34,10 @@ export const LOCAL_MODELS_TITLE = "Local models";
 export const LOCAL_MODELS_INTRO =
   "Models running on this computer or your own network. Murage sends them nothing until you pick one for a bot.";
 
-/** Under the section: which engines these models are for, and what it costs. */
+export const LOCAL_MODELS_ENGINES =
+  "A tested model can be picked for a bot on Fuigo, pi, OpenCode, Qwen, Hermes, Droid, Kimi or Grok; Codex and Claude when their test passes.";
 export const LOCAL_MODELS_FOOTER =
-  "A tested model can be picked for a bot on Fuigo, pi, OpenCode, Qwen, Hermes, Droid, Kimi or Grok; Codex and Claude when their test passes. Nothing here is sent to a cloud provider, and testing a model uses only this computer.";
+  LOCAL_MODELS_ENGINES + " Nothing here is sent to a cloud provider, and testing a model uses only this computer.";
 
 /**
  * Spec V1: the empty state names every address Murage checked, so "nothing

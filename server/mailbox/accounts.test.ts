@@ -73,6 +73,23 @@ it("C1 saves only after both servers accept", async () => {
   expect([answer.status, answer.body.code, tables(), existsSync(file("credentials.bin"))]).toEqual([422, "password_refused", 0, false]);
 });
 
+it("refuses unsupported mailbox authentication before saving or sending a password", async () => {
+  const bot = await makeBot();
+  const start = incoming.record.secured.length;
+  const before = count();
+  const settings = { ...form(), preset: "outlook" };
+  expect(await connect(bot, settings)).toMatchObject({ status: 422, body: { code: "work_account" } });
+  expect(count()).toBe(before);
+  incoming.record.mode = "oauth";
+  try {
+    expect(await connect(bot, { ...settings, address: "fixture@outlook.com" })).toMatchObject({
+      status: 422, body: { server: "imap", code: "unsupported_auth" },
+    });
+    expect(incoming.record.secured.slice(start).some(line => / LOGIN | AUTHENTICATE /.test(line))).toBe(false);
+    expect(tables()).toBe(0);
+  } finally { incoming.record.mode = "ok"; }
+});
+
 it("C2 maps each server failure and keeps the account absent", async () => {
   const bot = await makeBot();
   const cases: Array<[Endpoint, string, string]> = [

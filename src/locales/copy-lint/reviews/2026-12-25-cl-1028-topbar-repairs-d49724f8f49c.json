@@ -1,0 +1,280 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1028-topbar-copyrev2",
+    "account": "claude opus subagent, second fresh read-only copy seat for cl-1028-topbar: the sixteen texts the first seat proposed and 38 later texts; wrote none of them, and proposed the pt-br browser.takeOverTip text that the cl-1028-topbar-copyrev seat reviewed"
+  },
+  "author": "cl-1028-topbar",
+  "date": "2026-12-25",
+  "base": "c0f90bf13f1",
+  "scope": "review repairs: take over, one word for the computer, profile name",
+  "strings": {
+    "en:chatHeader.inspectorDetail": {
+      "text": "Activity records and exact messages exchanged with the engine for this conversation",
+      "en": "Activity records and exact messages exchanged with the engine for this conversation",
+      "verdict": "pass"
+    },
+    "en:chatHeader.openProfile": {
+      "text": "Open {name}'s profile",
+      "en": "Open {name}'s profile",
+      "verdict": "pass"
+    },
+    "en:botSide.routinesNext": {
+      "text": "{n} on, next: {time}",
+      "en": "{n} on, next: {time}",
+      "verdict": "pass"
+    },
+    "en:browser.takeOver": {
+      "text": "Take over",
+      "en": "Take over",
+      "verdict": "pass"
+    },
+    "en:browser.takeOverTip": {
+      "text": "Take over: you drive, the bot waits",
+      "en": "Take over: you drive, the bot waits",
+      "verdict": "pass"
+    },
+    "de:chatHeader.inspectorDetail": {
+      "text": "Aktivitätsprotokolle und genaue Nachrichten, die für diese Unterhaltung mit der Engine ausgetauscht wurden",
+      "en": "Activity records and exact messages exchanged with the engine for this conversation",
+      "verdict": "pass"
+    },
+    "de:botSide.routinesNext": {
+      "text": "{n} aktiv, nächste: {time}",
+      "en": "{n} on, next: {time}",
+      "verdict": "pass"
+    },
+    "de:browser.takeOver": {
+      "text": "Übernehmen",
+      "en": "Take over",
+      "verdict": "pass"
+    },
+    "de:browser.takeOverTip": {
+      "text": "Übernehmen: du steuerst, der Bot wartet",
+      "en": "Take over: you drive, the bot waits",
+      "verdict": "pass"
+    },
+    "de:chatHeader.openProfile": {
+      "text": "Profil von {name} öffnen",
+      "en": "Open {name}'s profile",
+      "verdict": "pass"
+    },
+    "es:chatHeader.computer": {
+      "text": "Ordenador del bot",
+      "en": "Bot's computer",
+      "verdict": "pass"
+    },
+    "es:chatHeader.inspectorDetail": {
+      "text": "Registros de actividad y mensajes exactos intercambiados con el motor en esta conversación",
+      "en": "Activity records and exact messages exchanged with the engine for this conversation",
+      "verdict": "pass"
+    },
+    "es:botSide.appsCount": {
+      "text": "Conectadas: {n}",
+      "en": "{n} connected",
+      "verdict": "pass"
+    },
+    "es:botSide.routinesNext": {
+      "text": "Activas: {n}, próxima: {time}",
+      "en": "{n} on, next: {time}",
+      "verdict": "pass"
+    },
+    "es:botSide.routinesOn": {
+      "text": "Activas: {n}",
+      "en": "{n} on",
+      "verdict": "pass"
+    },
+    "es:botSide.computer": {
+      "text": "Ordenador de {name}",
+      "en": "{name}'s computer",
+      "verdict": "pass"
+    },
+    "es:browser.takeOver": {
+      "text": "Tomar el control",
+      "en": "Take over",
+      "verdict": "pass"
+    },
+    "es:browser.takeOverTip": {
+      "text": "Tomar el control: tú manejas, el bot espera",
+      "en": "Take over: you drive, the bot waits",
+      "verdict": "pass"
+    },
+    "es:chatHeader.openProfile": {
+      "text": "Abrir el perfil de {name}",
+      "en": "Open {name}'s profile",
+      "verdict": "pass"
+    },
+    "fr:chatHeader.inspectorDetail": {
+      "text": "Journaux d'activité et messages exacts échangés avec le moteur pour cette conversation",
+      "en": "Activity records and exact messages exchanged with the engine for this conversation",
+      "verdict": "pass"
+    },
+    "fr:botSide.appsCount": {
+      "text": "Connectées : {n}",
+      "en": "{n} connected",
+      "verdict": "pass"
+    },
+    "fr:botSide.routinesNext": {
+      "text": "Actives : {n}, prochaine : {time}",
+      "en": "{n} on, next: {time}",
+      "verdict": "pass"
+    },
+    "fr:botSide.routinesOn": {
+      "text": "Actives : {n}",
+      "en": "{n} on",
+      "verdict": "pass"
+    },
+    "fr:browser.takeOver": {
+      "text": "Prendre le contrôle",
+      "en": "Take over",
+      "verdict": "pass"
+    },
+    "fr:browser.takeOverTip": {
+      "text": "Prendre le contrôle : tu pilotes, le bot attend",
+      "en": "Take over: you drive, the bot waits",
+      "verdict": "pass"
+    },
+    "fr:chatHeader.openProfile": {
+      "text": "Ouvrir le profil de {name}",
+      "en": "Open {name}'s profile",
+      "verdict": "pass"
+    },
+    "hi:chatHeader.inspectorDetail": {
+      "text": "इस बातचीत के लिए गतिविधि के रिकॉर्ड और इंजन के साथ आदान-प्रदान किए गए सटीक संदेश",
+      "en": "Activity records and exact messages exchanged with the engine for this conversation",
+      "verdict": "pass"
+    },
+    "hi:chatHeader.toolsOf": {
+      "text": "{name} के काम के टूल",
+      "en": "What {name} works with",
+      "verdict": "pass"
+    },
+    "hi:botSide.routinesNext": {
+      "text": "{n} चालू, अगला: {time}",
+      "en": "{n} on, next: {time}",
+      "verdict": "pass"
+    },
+    "hi:browser.takeOver": {
+      "text": "अपने हाथ में लें",
+      "en": "Take over",
+      "verdict": "pass"
+    },
+    "hi:browser.takeOverTip": {
+      "text": "अपने हाथ में लें: आप चलाएँ, बॉट इंतज़ार करेगा",
+      "en": "Take over: you drive, the bot waits",
+      "verdict": "pass"
+    },
+    "hi:chatHeader.openProfile": {
+      "text": "{name} की प्रोफ़ाइल खोलें",
+      "en": "Open {name}'s profile",
+      "verdict": "pass"
+    },
+    "ja:chatHeader.computer": {
+      "text": "ボットのコンピューター",
+      "en": "Bot's computer",
+      "verdict": "pass"
+    },
+    "ja:chatHeader.inspectorDetail": {
+      "text": "この会話の動作の記録と、エンジンとやり取りした正確なメッセージ",
+      "en": "Activity records and exact messages exchanged with the engine for this conversation",
+      "verdict": "pass"
+    },
+    "ja:botSide.computer": {
+      "text": "{name} のコンピューター",
+      "en": "{name}'s computer",
+      "verdict": "pass"
+    },
+    "ja:browser.takeOver": {
+      "text": "操作を引き継ぐ",
+      "en": "Take over",
+      "verdict": "pass"
+    },
+    "ja:browser.takeOverTip": {
+      "text": "操作を引き継ぐ: あなたが操作し、ボットは待ちます",
+      "en": "Take over: you drive, the bot waits",
+      "verdict": "pass"
+    },
+    "ja:chatHeader.openProfile": {
+      "text": "{name} のプロフィールを開く",
+      "en": "Open {name}'s profile",
+      "verdict": "pass"
+    },
+    "pt-br:chatHeader.inspectorDetail": {
+      "text": "Registros de atividade e mensagens exatas trocadas com o mecanismo nesta conversa",
+      "en": "Activity records and exact messages exchanged with the engine for this conversation",
+      "verdict": "pass"
+    },
+    "pt-br:chatHeader.chatCount": {
+      "text": "{n} chats nesta thread",
+      "en": "{n} chats in this thread",
+      "verdict": "pass"
+    },
+    "pt-br:chatHeader.chatCountOne": {
+      "text": "1 chat nesta thread",
+      "en": "1 chat in this thread",
+      "verdict": "pass"
+    },
+    "pt-br:botSide.appsCount": {
+      "text": "Conectados: {n}",
+      "en": "{n} connected",
+      "verdict": "pass"
+    },
+    "pt-br:botSide.routinesNext": {
+      "text": "Ativas: {n}, próxima: {time}",
+      "en": "{n} on, next: {time}",
+      "verdict": "pass"
+    },
+    "pt-br:botSide.routinesOn": {
+      "text": "Ativas: {n}",
+      "en": "{n} on",
+      "verdict": "pass"
+    },
+    "pt-br:browser.takeOver": {
+      "text": "Assumir o controle",
+      "en": "Take over",
+      "verdict": "pass"
+    },
+    "pt-br:chatHeader.openProfile": {
+      "text": "Abrir o perfil de {name}",
+      "en": "Open {name}'s profile",
+      "verdict": "pass"
+    },
+    "zh:chatHeader.computer": {
+      "text": "机器人的电脑",
+      "en": "Bot's computer",
+      "verdict": "pass"
+    },
+    "zh:chatHeader.inspectorDetail": {
+      "text": "此对话的活动记录，以及与引擎交换的精确消息",
+      "en": "Activity records and exact messages exchanged with the engine for this conversation",
+      "verdict": "pass"
+    },
+    "zh:botSide.computer": {
+      "text": "{name} 的电脑",
+      "en": "{name}'s computer",
+      "verdict": "pass"
+    },
+    "zh:settings.usage.botMonth": {
+      "text": "本月回复：{replies}。本月令牌：{tokens}。",
+      "en": "Replies this month: {replies}. Tokens this month: {tokens}.",
+      "verdict": "pass"
+    },
+    "zh:browser.takeOver": {
+      "text": "接管控制权",
+      "en": "Take over",
+      "verdict": "pass"
+    },
+    "zh:browser.takeOverTip": {
+      "text": "接管控制权：由你操作，机器人等待",
+      "en": "Take over: you drive, the bot waits",
+      "verdict": "pass"
+    },
+    "zh:chatHeader.openProfile": {
+      "text": "打开 {name} 的资料",
+      "en": "Open {name}'s profile",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

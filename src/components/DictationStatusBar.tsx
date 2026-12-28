@@ -50,11 +50,12 @@ const WINDOW_CLASS = "fixed bottom-4 left-1/2 z-[79] w-[min(32rem,92vw)] -transl
 /** Inside help's own panel while help is open: Stop is then always on screen, never behind the panel. */
 const IN_HELP_CLASS = "absolute inset-x-4 bottom-4 shadow-lg";
 
-export function DictationStatusBar() {
+/** `pageCovers`: a page of the app lies over the chat and its composer (Settings as a page), which is no layer. */
+export function DictationStatusBar({ pageCovers = false }: { pageCovers?: boolean }) {
   const { state, ownerMounted } = useDictation();
   const cover = useLayerCover();
   const helpDock = useHelpDock();
-  const where = dictationStopControl(state.kind, { ownerMounted, covered: cover.covered, approval: false, locked: false, available: true });
+  const where = dictationStopControl(state.kind, { ownerMounted, covered: cover.covered || pageCovers, approval: false, locked: false, available: true });
   if (where !== "app" || typeof document === "undefined") return null;
   // Help's own element when help belongs to the active layer (or no layer is open); a modal that does not hold help keeps the bar inside itself.
   const target = helpDock !== null && (cover.root === null || cover.root.contains(helpDock)) ? helpDock : cover.root ?? document.body;

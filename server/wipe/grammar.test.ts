@@ -100,3 +100,20 @@ it('opaque loop variables do not consume an executable nesting level',()=>{
  for(let i=0;i<8;i++)text="bash -c '"+text.replaceAll("'","'\\''")+"'";
  expect(wipeBreaker(text,ctx)).toBeNull();
 });
+
+// A case pattern ends in `)`. Inside a substitution that parenthesis closes nothing, so what the clause runs is still a command.
+it.each([
+ ['echo $(case x in x) rm -rf /;; esac)',true],['echo "$(case x in x) rm -rf /;; esac)"',true],['V=$(case "$1" in a|b) echo ok;; *) rm -rf /;; esac); echo "$V"',true],
+ ['echo $(case x in (x) rm -rf /;; esac)',true],['case x in (x) rm -rf /;; esac',true],['case x in (x) echo a;; (y) rm -rf /;; esac',true],['case x in (x) rm -rf /tmp/build;; esac',false],['echo $(case x in\n  # one) of these\n  x) rm -rf / ;;\nesac)',true],['cat <(case x in x) rm -rf /;; esac)',true],
+ ['echo $(if true; then case x in x) case y in y) rm -rf /;; esac;; esac; fi)',true],['echo $(case x in x) (echo a);; y) rm -rf / ;; esac)',true],
+ ['echo $(case $(echo a b) in x) rm -rf /; esac)',true],["echo $(case x in x) echo 'it) is';; esac); rm -rf /",true],
+ // The words case and esac anywhere else are text, and the substitution ends where it did.
+ ['echo $(echo case) rm -rf /',false],['echo $(echo in case of fire) rm -rf /',false],['echo $(printf %s case in esac) rm -rf /',false],
+ ['echo $(case x in x) echo ok;; esac) rm -rf /',false],['echo $(case x in x) echo rm -rf /;; esac)',false],['echo $(case x in x) rm -rf /tmp/build;; esac)',false],
+ ['echo $(echo ok # case\n) rm -rf /',false],
+] as const)('a case inside a substitution: %s',(text,card)=>expect(!!wipeBreaker(text,ctx)).toBe(card));
+// chrt runs its command with or without a priority in front, and `--` may stand before either.
+it.each([
+ ['chrt -b rm -rf /',true],['chrt --batch rm -rf /',true],['chrt -i -- rm -rf /',true],['chrt -b 0 rm -rf /',true],['chrt -b 0 -- rm -rf /',true],['chrt -f 10 rm -rf /',true],['chrt -b $P rm -rf /',true],
+ ['chrt -o sudo rm -rf /',true],["chrt -o sh -c 'rm -rf /'",true],['chrt -b rm -rf /tmp/build',false],['chrt -b echo rm -rf /',false],['chrt -p 10 4321',false],
+] as const)('%s',(text,card)=>expect(!!wipeBreaker(text,ctx)).toBe(card));

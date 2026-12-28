@@ -69,7 +69,7 @@ export function anchorHasNoBox(rect: Pick<DOMRect, "width" | "height">): boolean
   return !(rect.width > 0 || rect.height > 0);
 }
 
-/** Something already covers the page: help, an open menu or a window. */
+/** Something already covers the page: help, an open menu, a window or the settings page. */
 export function pageCovered(root: Pick<Document, "querySelector"> = document): boolean {
-  return Boolean(root.querySelector("[data-help-panel], [role='menu'], [role='listbox'], dialog[open], [aria-modal='true']"));
+  return Boolean(root.querySelector("[data-help-panel], [role='menu'], [role='listbox'], dialog[open], [aria-modal='true'], [data-settings-covered]"));
 }

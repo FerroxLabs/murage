@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, useStore, type Bot } from "@/state/store";
+import { t } from "@/lib/i18n";
 import { allHeldTasks } from "@/lib/task-window";
 import { pickerModels, type PickerModel } from "@/lib/provider-model-picker";
 import type { PublicProviderConnection } from "../../shared/provider-connections";
@@ -189,7 +190,7 @@ export function ContinuityBlock({ bot, reflectionModels }: { bot: Bot; reflectio
       <option value="">Default</option>
       {reflectionModel && !reflectionModels.some(row => row.selection.model === reflectionModel) &&
         <option value={reflectionModel} disabled>{resolveModelLabel(reflectionModel)}</option>}
-      {reflectionModels.map(({ selection, label }) => <option key={selection.model} value={selection.model}>{label}</option>)}
+      {reflectionModels.map(({ selection, label }) => <option key={selection.model} value={selection.model}>{`${label} · ${t("modelPicker.fluxCredit")}`}</option>)}
     </select>}
     proposals={proposals}
     disputes={disputes}

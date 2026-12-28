@@ -20,6 +20,7 @@ import {
   companionBridge,
   companionDoorUrl,
   doorAddressLabel,
+  phonePageDoor,
   typedCodeInstruction,
   loadCompanionBridgeState,
   PhoneSetupFlowView,
@@ -38,11 +39,14 @@ import { outcomeCanCheckAgain, outcomeKey, phoneRemovalOutcome } from "../lib/ph
 import { tailnetHttpsHelp } from "../lib/tailnet-https";
 import { KEEP_AWAKE_DETAIL } from "../lib/keep-awake";
 import type { SettingsMode } from "@/lib/settings-mode";
+import { sw } from "@/lib/settings-words";
+import { newSettingsPages } from "@/lib/settings-new-pages";
 import { useDesktopSurface } from "../lib/use-surface";
 import { Card, HowThisWorks, SetInAdvancedButton, Switch } from "./SettingsPrimitives";
 import { KeepAwakeOffer } from "./KeepAwakeOffer";
 import { LanPairing } from "./LanPairing";
 import { ReplaceOldDevice } from "./ReplaceOldDevice";
+import { PhonePage, PHONE_ROWS } from "./PhonePage";
 import { PhonePreviewSwitches, type PhoneOfferAnswer } from "./PhonePreviewSwitches";
 import { TailnetHttpsHelpCard } from "./TailnetHttpsHelp";
 import { useCopyFeedback } from "@/lib/copy-text";
@@ -500,7 +504,7 @@ export function tailscaleAccountLine(state: Pick<CompanionState, "tailnetLogin">
   return login ? `On your phone, sign in to Tailscale as ${login}.` : null;
 }
 
-function QrLogin({ c, mode }: { c: PhoneSetupController; mode?: SettingsMode }) {
+function QrLogin({ c, mode, id }: { c: PhoneSetupController; mode?: SettingsMode; id?: string }) {
   const link = c.browserLink;
   const pairing = c.state?.pairing ?? null;
   const account = tailscaleAccountLine(c.state);
@@ -508,7 +512,7 @@ function QrLogin({ c, mode }: { c: PhoneSetupController; mode?: SettingsMode }) 
   // second laptop needs the address as much as the digits.
   const typed = typedCodeInstruction(companionDoorUrl(c.browserDoor));
   return (
-    <div>
+    <div id={id}>
       <div className="text-[13px] text-ink">Scan it, or type the code</div>
       {mode === "simple" ? (
         <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-secondary">
@@ -663,11 +667,14 @@ export function ShareAskRow({
   );
 }
 
-export function CompanionSection({ profileEmail = "", mode }: { profileEmail?: string; mode?: SettingsMode }) {
+export function CompanionSection({ profileEmail = "", mode, arrival }: { profileEmail?: string; mode?: SettingsMode; /** The row a link or a search result named. */ arrival?: string | null }) {
   // SIMPLE-COPY 3 and A11: with no `mode` this renders exactly as it did before; `simple` is the plain page and
   // `advanced` keeps today's text (plus How this works, open).
   const simple = mode === "simple";
   const desktop = useDesktopSurface();
+  // Settings clears the anchor as soon as it lands. Keep a requested unavailable row in view.
+  const [requested, setRequested] = useState(arrival);
+  useEffect(() => { if (arrival) setRequested(arrival); }, [arrival]);
   const c = usePhoneSetupController(profileEmail);
   const state = c.state;
   const [hostedReconnect, setHostedReconnect] = useState(false);
@@ -720,8 +727,13 @@ export function CompanionSection({ profileEmail = "", mode }: { profileEmail?: s
 
   if (desktop !== true) return null;
 
+  const redrawn = mode && newSettingsPages(desktop);
+  const target = Object.entries(PHONE_ROWS).find(([, id]) => id === requested)?.[0];
+  const title = target && sw(target === "tools" ? "settings.phone.new" : `settings.phone.${target}`);
   if (!companionBridge()) {
-    return <Card title={COMPANION_PAGE_TITLE} subtitle="Open Settings in the Murage desktop app to set this up." />;
+    return <Card title={COMPANION_PAGE_TITLE} subtitle="Open Settings in the Murage desktop app to set this up.">
+      {redrawn && title && <div id={requested ?? undefined}>{title}</div>}
+    </Card>;
   }
 
   if (!state) {
@@ -744,27 +756,53 @@ export function CompanionSection({ profileEmail = "", mode }: { profileEmail?: s
   const activity = [...state.devices]
     .sort((left, right) => right.lastSeenAt - left.lastSeenAt)
     .slice(0, 5);
+  const confirm = confirming && (
+    <ConfirmRemoteAccess
+      busy={c.busy}
+      mode={mode}
+      from={confirming}
+      onCancel={() => setConfirming(null)}
+      onConfirm={() => {
+        const both = confirming === "both";
+        setConfirming(null);
+        if (both) {
+          setCodeWanted(true);
+          void c.act((companion) => turnOnForCode(companion, () => setCodeWanted(false)));
+        } else {
+          c.setRemoteAccess(true);
+        }
+      }}
+    />
+  );
 
+  const missing = target === "awake" ? !state.enabled || state.error || !pairedCount
+    : target === "wifi" ? !state.enabled || !state.lanPairing
+    : target === "link" && !state.enabled;
+  const unavailable = redrawn && missing && <div id={requested ?? undefined}>
+    <Card title={title} subtitle={sw(!state.enabled ? "settings.phone.devicesOff" : state.error ? "settings.phone.devicesUnread"
+      : target === "awake" ? "settings.phone.noneOn" : "settings.models.unread")} />
+  </div>;
+  if (redrawn) return (
+    <>
+      {confirm}
+      {unavailable}
+      <PhonePage
+        c={phonePageDoor(c.browserDoor) ? c : { ...c, browserDoor: null, browserLink: null }} state={state} arrival={arrival}
+        onTurnOn={() => setConfirming("both")} onTurnOff={() => { setCodeWanted(false); void c.act((companion) => turnOffPhoneAccess(companion, remote)); }} onAskLink={() => setConfirming("remote")} openCode={openCode}
+        hosted={{ open: hostedReconnect, start: () => { setHostedReconnect(true); c.start(); }, close: () => setHostedReconnect(false) }}
+        revoking={revoking} onRevoking={setRevoking} onRemove={(id) => void revokeAndRecord(id)} onCheckRemoval={(id) => void checkAgain(id)} removals={removals}
+        shareAskOffered={shareAskOffered} onOfferAnswer={onOfferAnswer} accountActionError={accountActionError}
+      />
+    </>
+  );
+
+  // Legacy search links land on existing content without adding a status message.
+  const tools = <PhonePreviewSwitches onAnswer={onOfferAnswer} mode={mode} />;
+  const hasAwake = pairedCount > 0 && state.enabled && !state.error;
+  const awake = pairedCount > 0 && <KeepAwakeOffer c={c} mode={mode} className="mt-3 border-t border-hairline/30 pt-3" />;
   return (
     <div className="flex flex-col gap-4">
-      {confirming && (
-        <ConfirmRemoteAccess
-          busy={c.busy}
-          mode={mode}
-          from={confirming}
-          onCancel={() => setConfirming(null)}
-          onConfirm={() => {
-            const both = confirming === "both";
-            setConfirming(null);
-            if (both) {
-              setCodeWanted(true);
-              void c.act((companion) => turnOnForCode(companion, () => setCodeWanted(false)));
-            } else {
-              c.setRemoteAccess(true);
-            }
-          }}
-        />
-      )}
+      {confirm}
 
       {!simple && (
       <div>
@@ -777,8 +815,8 @@ export function CompanionSection({ profileEmail = "", mode }: { profileEmail?: s
       )}
 
       <Card>
-        <div className="flex items-center justify-between gap-4">
-          <div className="min-w-0">
+        <div id={target && (!state.enabled || hostedReconnect) ? PHONE_ROWS.wifi : undefined} className="flex items-center justify-between gap-4">
+          <div id={target && !hasAwake ? PHONE_ROWS.awake : undefined} className="min-w-0">
             <div className="text-[13px] text-ink">{TURN_ON_LABEL}</div>
             <div className="mt-0.5 text-[11.5px] leading-relaxed text-ink-secondary">
               {mode
@@ -839,7 +877,7 @@ export function CompanionSection({ profileEmail = "", mode }: { profileEmail?: s
             />
           ) : (
             <>
-              {state.enabled && <QrLogin c={c} mode={mode} />}
+              {state.enabled && <QrLogin c={c} mode={mode} id={target ? PHONE_ROWS.wifi : undefined} />}
               {accountActionError && <div className="mt-3 text-[12px] text-danger">{accountActionError}</div>}
               {c.account?.requiresSignIn && (
                 <button
@@ -863,7 +901,7 @@ export function CompanionSection({ profileEmail = "", mode }: { profileEmail?: s
           <StepStrip steps={steps} />
         )}
 
-        <div className="mt-4 flex items-center justify-between gap-4 border-t border-hairline/30 pt-4">
+        <div id={target ? PHONE_ROWS.link : undefined} className="mt-4 flex items-center justify-between gap-4 border-t border-hairline/30 pt-4">
           <div className="min-w-0">
             <div className="text-[13px] text-ink">Allow remote access</div>
             <div className="mt-0.5 text-[11.5px] leading-relaxed text-ink-secondary">
@@ -954,7 +992,7 @@ export function CompanionSection({ profileEmail = "", mode }: { profileEmail?: s
         title="Paired devices"
         subtitle={
           pairedCount
-            ? "Every device that can use this Murage. Revoking one ends its sessions immediately."
+            ? "Revoking one ends its sessions immediately."
             : "No devices paired yet."
         }
       >
@@ -1008,9 +1046,9 @@ export function CompanionSection({ profileEmail = "", mode }: { profileEmail?: s
                   <>
                 <div className="mt-3 flex items-center justify-between gap-3 border-t border-hairline/30 pt-3">
                   <div>
-                    <div className="text-[12px] text-ink">Allow computer view</div>
+                    <div className="text-[12px] text-ink">Can view and control a bot's computer</div>
                     <div className="mt-0.5 text-[11px] text-ink-secondary">
-                      Full interactive access from this device.
+                      Also lets this device add and change routines.
                     </div>
                   </div>
                   <Switch
@@ -1036,10 +1074,10 @@ export function CompanionSection({ profileEmail = "", mode }: { profileEmail?: s
             ))}
           </ul>
         )}
-        {pairedCount > 0 && <KeepAwakeOffer c={c} mode={mode} className="mt-3 border-t border-hairline/30 pt-3" />}
+        {target && hasAwake ? <div id={PHONE_ROWS.awake}>{awake}</div> : awake}
       </Card>
 
-      <PhonePreviewSwitches onAnswer={onOfferAnswer} mode={mode} />
+      {target ? <div id={PHONE_ROWS.tools}>{tools}</div> : tools}
 
       {!simple && (
       <Card title="Recent activity">

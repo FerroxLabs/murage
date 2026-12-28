@@ -1,7 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// 1.0.9 phone tools S12 and S14 end to end through the real server and the in-process ask fixture engine. No test seam opens a job or
+// 1.0.9 phone tools S12 and S14 end to end through the real server with the ask fixture and Fuigo driver. No test seam opens a job or
 // registers a phone: the phone registers through PUT /api/phones/self with the door's phone envelope, and jobs are opened by a real owner
 // turn whose phone-jobs tool call reaches /api/internal/device/call. Grant-narrowing revokes are read from job outcomes.
 import { createHash } from "node:crypto";
@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { ASKING_LINE, phoneDoor } from "./testing/phone-asking-device-fixture.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -45,8 +46,8 @@ const messages = async (threadId: string) => (await api("GET", `/api/threads/${t
 const arm = (name: string) => writeFileSync(join(askDir(), name), "");
 const release = (turnId = "") => writeFileSync(join(askDir(), "release"), turnId);
 let counter = 0;
-const createBot = async (name: string, grant: Record<string, string>) => {
-  const created = await api("POST", "/api/bots", { name, modelSelection: { instanceId: "tools", model: "ask-1" } });
+const createBot = async (name: string, grant: Record<string, string>, instanceId: "tools" | "timer" = "tools") => {
+  const created = await api("POST", "/api/bots", { name, modelSelection: { instanceId, model: instanceId === "tools" ? "ask-1" : "fake-acp-model" } });
   expect(created.status).toBe(201);
   const bot = created.body.bot as { id: string; threadId: string };
   // Job lifecycle fixtures choose Auto; Ask now correctly waits for an own-write review before opening a job.
@@ -86,6 +87,7 @@ const offerOf = async (botId: string) => {
 };
 
 posixOnly("phone job routes through the real server (S12, S14)", () => {
+  const registration = JSON.parse(readFileSync(join(SERVER_DIR, "..", "apps", "mobile", "contract", "phone-jobs.json"), "utf8")).registration.valid;
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "murage-phone-jobs-"));
     fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
@@ -97,6 +99,8 @@ posixOnly("phone job routes through the real server (S12, S14)", () => {
       const {PhoneJobs}=await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "phones", "jobs.ts")).href)});
       const requestJob=PhoneJobs.prototype.request;
       PhoneJobs.prototype.request=function(input){
+        // Exercise first use with a known provider and no saved consent.
+        if(input.botName.startsWith('Waiting phone'))input={...input,provider:{id:'openai',name:'OpenAI'}};
         const result=requestJob.call(this,input);
         fs.appendFileSync(path.join(askDir,'job-admissions.jsonl'),JSON.stringify({botId:input.authority.botId,operationId:result.operationId})+'\\n');
         return result;
@@ -116,6 +120,11 @@ const { PHONE_JOBS_ENGINES } = await import(${JSON.stringify(pathToFileURL(join(
 PHONE_JOBS_ENGINES.fakeAsk = { mounts: true, where: 'test fixture' };
       const file=path.join(dataDir,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
       cfg.instances.tools={driver:'fakeAsk',displayName:'Tools',environment:{FAKE_ASK_DIR:askDir,FAKE_ASK_TOOLS:'1'}};
+      fs.mkdirSync(path.join(process.env.HOME,'.fuigo'),{recursive:true});
+      fs.writeFileSync(path.join(process.env.HOME,'.fuigo','auth.json'),'{}');
+      cfg.instances.timer={driver:'fuigoAgent',config:{cli:${JSON.stringify(join(SERVER_DIR, "testing", "fake-acp-cli.ts"))}},
+        environment:{FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_CONNECT:'1',FAKE_ACP_MCP_READY_AFTER_LIST:'1',
+          FAKE_ACP_MCP_TIMELINE:path.join(askDir,'timer.list'),FAKE_ACP_DUMP:path.join(askDir,'timer'),FAKE_ACP_PROMPT_DUMP:path.join(askDir,'timer.prompt')}};
       fs.writeFileSync(file,JSON.stringify(cfg));
     ` });
     mkdirSync(askDir(), { recursive: true });
@@ -124,10 +133,57 @@ PHONE_JOBS_ENGINES.fakeAsk = { mounts: true, where: 'test fixture' };
     // Keep phone authority independent of optional cold recall; recall retains its own gates.
     expect((await api("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
     expect((await api("PATCH", "/api/config", { features: { phoneTools: true } })).status).toBe(200);
-    const registration = JSON.parse(readFileSync(join(SERVER_DIR, "..", "apps", "mobile", "contract", "phone-jobs.json"), "utf8")).registration.valid;
     expect((await phone("PUT", "/api/phones/self", registration)).status).toBe(200);
   }, 90000);
   afterAll(async () => { await fixture?.close(); if (dir) await removeTempDir(dir); });
+
+  it.each([
+    { from: "computer", jobs: true },
+    { from: "paired phone", jobs: true },
+    { from: "computer without a paired phone", jobs: false, unpaired: true },
+    { from: "computer with bot phone access off", jobs: false, off: true },
+    { from: "guest", jobs: false },
+  ])("Fuigo first timer request from $from", async ({ from, jobs, unpaired, off }) => {
+    const bot = await createBot("Timer", off ? {} : { alarms: "set" }, "timer");
+    const text = "Set a 1-minute timer on my phone";
+    // A guest has only the door proof. The companion launch proof would make this an owner send.
+    const sender = from === "guest" ? { "x-murage-door-token": DOOR } : from === "paired phone" ? phoneDoor(DEVICE) : headers;
+    const prompt = join(askDir(), "timer.prompt");
+    const mounts = join(askDir(), "timer.mcp.json");
+    const timeline = join(askDir(), "timer.list");
+    for (const file of [prompt, mounts, timeline]) rmSync(file, { force: true });
+    if (unpaired) expect((await phone("DELETE", "/api/phones/self")).status).toBe(200);
+    try {
+      expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text }, sender)).status).toBe(202);
+      await expect.poll(() => existsSync(prompt), { timeout: 30000 }).toBe(true);
+      await idle(bot.id);
+      const servers = JSON.parse(readFileSync(mounts, "utf8")).map((server: { name: string }) => server.name);
+      const shown: string = JSON.parse(readFileSync(prompt, "utf8")).map((block: { text?: string }) => block.text).join("\n");
+      expect(shown).toContain(text);
+      expect(servers.includes("phoneJobs")).toBe(jobs);
+      if (jobs) {
+        // The only grant is alarms.set, which lists phone_alarm_set and phone_timer_set.
+        const listed = readFileSync(timeline, "utf8").trim().split("\n").map(line => JSON.parse(line));
+        expect(listed).toContainEqual(expect.objectContaining({ event: "listed", name: "phoneJobs", tools: 2 }));
+      }
+      expect(shown.includes("use the phone tools listed for you")).toBe(jobs);
+      expect(shown.includes("phoneJobs")).toBe(jobs);
+      expect(shown.includes(ASKING_LINE)).toBe(from === "paired phone");
+      expect(servers.includes("phone")).toBe(from !== "guest");
+      expect.soft(/Not available in this turn:.*the owner's phone/.test(shown)).toBe(false);
+      if (from === "guest") {
+        // The only phone references on dd1b97fe39 were the generic reading advice and the question itself.
+        expect(shown.replace("Keep it short enough to read on a phone.", "").replace(text, "")).not.toMatch(/phone/i);
+      } else {
+        expect(shown.includes('Call use_tool with tool_name "phone__status" before the first action.')).toBe(true);
+      }
+    } finally {
+      if (unpaired) {
+        expect((await api("POST", "/api/phones/minted", { deviceId: DEVICE }, companion)).status).toBe(200);
+        expect((await phone("PUT", "/api/phones/self", registration)).status).toBe(200);
+      }
+    }
+  }, 60000);
 
   it("GET /api/phones/offered carries flag: true only while features.phoneTools is on (the Cloud card reads it)", async () => {
     const ask = () => api("GET", "/api/phones/offered", undefined, companion);
@@ -167,6 +223,62 @@ PHONE_JOBS_ENGINES.fakeAsk = { mounts: true, where: 'test fixture' };
     expect([403, 404]).toContain((await api("POST", "/api/phones/revoke", { deviceId: DEVICE, reason: "removed" }, envelope(DEVICE))).status);
     expect((await api("GET", "/api/phones", undefined, companion)).status).toBe(403);
     expect(((await api("GET", "/api/phones")).body.phones as any[]).map((p) => p.deviceId)).toContain(DEVICE);
+  }, 60000);
+
+  it.each(["cancel", "lease", "together", "revoke"] as const)("desktop calendar with a new provider needs native review, %s", async order => {
+    const bot = await createBot("Waiting phone " + order, { calendar: "change" });
+    const token = await holdTurn(bot, "move the meeting");
+    const args = { id: "event-2", title: "Planning", location: "Room 3" };
+    const decisions = async () => (await api("GET", "/api/inbox?view=decisions")).body.decisions;
+    const before = await decisions();
+    const call = deviceCall(token, order === "revoke" ? CAL : { tool: "phone_calendar_change", args });
+    try {
+      await waitForAdmissions(bot.id, 1);
+      const requestId = admissions(bot.id)[0].operationId;
+      const path = "/api/phones/self/jobs/" + requestId;
+      const answer = (body: unknown) => api("POST", "/api/threads/" + bot.threadId + "/respond", body);
+      const action = order === "revoke" ? "calendar.read" : "calendar.change";
+      const card = async () => (await messages(bot.threadId)).find(m => m.card?.tool === action);
+      const row = await card();
+      expect(await decisions()).toBe(before + 1);
+      const requestHandle = "p." + row.id;
+      const waiting = "You'll get a request on your phone; open Murage there to allow it.";
+      expect.soft(row.card).toMatchObject({ held: waiting, options: ["Cancel"], requestHandle });
+      const attention = (await api("GET", "/api/desktop/attention/card?threadId=" + bot.threadId + "&messageId=" + row.id)).body;
+      expect.soft(Object.values(attention.outsideOk).some(Boolean)).toBe(false);
+      const { digest, approvalId, requestRef, actionHash } = attention;
+      const attempts = [{ requestId, behavior: "allow", outside: { surface: "flyout", digest }, approvalId, requestRef, actionHash },
+        { requestHandle, action: "allow" }, { requestId, behavior: "allow" }];
+      for (const body of attempts) expect.soft((await answer(body)).body.error).toBe(waiting);
+      expect((await card()).card.answered).toBeUndefined();
+      const offer = (await phone("GET", path)).body.jobs[0];
+      expect(offer).toMatchObject({ action, args: order === "revoke" ? CAL.args : args, provider: { id: "openai" } });
+      expect.soft(offer).not.toHaveProperty("permission");
+      if (order === "revoke") {
+        expect((await api("PATCH", "/api/bots/" + bot.id, { phoneApps: {} })).status).toBe(200);
+        expect((await call).body.ok).toBe(false);
+        for (const result of await Promise.all(attempts.map(answer))) expect(result).toMatchObject({ status: 503,
+          body: { code: "delivery_failed_terminal", error: "This phone request expired. Ask the bot again.", outcome: "unavailable" } });
+        expect((await card()).card).toMatchObject({ answered: "unavailable", dismissed: true });
+        return;
+      }
+      const cancel = () => answer({ requestHandle, action: "deny" });
+      const allow = () => phone("POST", path + "/lease", { offerId: offer.offerId });
+      let stop, take;
+      if (order === "cancel") { stop = await cancel(); take = await allow(); }
+      else if (order === "lease") { take = await allow(); stop = await cancel(); }
+      else [stop, take] = await Promise.all([cancel(), allow()]);
+      if (order !== "together") expect.soft(take.body.active).toBe(order === "lease");
+      if (take.body.active) {
+        expect.soft(stop.body.error).toMatch(/may have run/i);
+        expect((await phone("POST", path + "/result", { leaseToken: take.body.leaseToken, ok: true, result: { id: args.id } })).status).toBe(200);
+      } else {
+        expect(stop.body.outcome).toBe("rejected");
+        expect((await allow()).body.active).toBe(false);
+      }
+      expect((await call).body.ok).toBe(take.body.active);
+      expect((await card()).card.answered).toBe(take.body.active ? "Allowed" : "Denied");
+    } finally { release(); await idle(bot.id); await call; expect(await decisions()).toBe(before); }
   }, 60000);
 
   it("narrowing a grant ends only that bot's jobs for the dropped capability: leased as may have run, queued as did not run", async () => {
@@ -211,6 +323,7 @@ PHONE_JOBS_ENGINES.fakeAsk = { mounts: true, where: 'test fixture' };
     const call = deviceCall(token, CAL);
     const offer = await offerOf(bot.id);
     expect(offer).toMatchObject({ action: "calendar.read", capability: "calendar", bot: { id: bot.id } });
+    const waiting = await messages(bot.threadId);
     const byRef = await phone("GET", `/api/phones/self/jobs?eventRef=${createHash("sha256").update("murage-phone-job-event-ref/1\n" + offer.operationId).digest("hex")}`);
     expect(byRef.status).toBe(200);
     const lease = (await phone("POST", `/api/phones/self/jobs/${offer.operationId}/lease`, { offerId: (byRef.body.jobs?.[0] ?? offer).offerId })).body;
@@ -225,6 +338,12 @@ PHONE_JOBS_ENGINES.fakeAsk = { mounts: true, where: 'test fixture' };
     const rows = (await messages(bot.threadId)).filter((m) => m.kind === "activity" && /on the iPhone$/.test(m.tool?.name ?? ""));
     expect(rows.map((m) => m.tool.name)).toEqual(["Read your calendar on the iPhone"]);
     expect(JSON.stringify(await messages(bot.threadId))).not.toContain("SECRET-TITLE");
+    const settled = (await messages(bot.threadId)).find(m => m.card?.tool === "calendar.read");
+    expect(settled.card.answered).toBe("Allowed");
+    const late = await api("POST", `/api/threads/${bot.threadId}/respond`, { requestHandle: settled.card.requestHandle, action: "deny" });
+    expect.soft(waiting.find(m => m.card?.tool === "calendar.read")?.card.options).toEqual(["Cancel"]);
+    expect.soft(late.body.error).toMatch(/may have run/i);
+    expect((await messages(bot.threadId)).find(m => m.id === settled.id).card.answered).toBe("Allowed");
     // a late second answer for the same job is refused
     expect((await phone("POST", `/api/phones/self/jobs/${offer.operationId}/result`, result)).status).toBe(409);
     release(); await idle(bot.id);
@@ -300,7 +419,6 @@ PHONE_JOBS_ENGINES.fakeAsk = { mounts: true, where: 'test fixture' };
     expect(revoked).toMatchObject({ status: 200, body: { revoked: 1 } });
     expect((await call).body).toMatchObject({ ok: false, code: "denied" });
     release(); await idle(bot.id);
-    const registration = JSON.parse(readFileSync(join(SERVER_DIR, "..", "apps", "mobile", "contract", "phone-jobs.json"), "utf8")).registration.valid;
     const refuseAll = async () => {
       const op = offer.operationId;
       for (const [method, path, body] of [
@@ -324,6 +442,11 @@ PHONE_JOBS_ENGINES.fakeAsk = { mounts: true, where: 'test fixture' };
     await fixture.restart();
     await connect();
     await refuseAll();
+    const closed = (await messages(bot.threadId)).find(m => m.card?.tool === "calendar.read");
+    expect(closed.card).toMatchObject({ answered: "unavailable", dismissed: true });
+    const late = await api("POST", `/api/threads/${bot.threadId}/respond`, { requestHandle: closed.card.requestHandle, action: "allow" });
+    expect(late.body).toMatchObject({ code: "delivery_failed_terminal", error: "This phone request expired. Ask the bot again." });
+    expect((await messages(bot.threadId)).find(m => m.id === closed.id).card.answered).toBe("unavailable");
     // only minted ends it; the unrelated device is never affected
     expect((await phone("PUT", "/api/phones/self", registration, "33333333-3333-4333-8333-333333333333")).status).toBe(200);
     expect([403, 404]).toContain((await api("POST", "/api/phones/minted", { deviceId: DEVICE }, envelope(DEVICE))).status);

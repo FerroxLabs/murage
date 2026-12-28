@@ -61,13 +61,13 @@ describe("avatar image generation", () => {
     const fetchMock = vi.fn<typeof fetch>(async () => imageResponse(bytes));
 
     const result = await generate("sk-image", fetchMock, null);
-    expect(result).toEqual({ bytes, mime: "image/webp", provider: "openai", model: "gpt-image-2" });
+    expect(result).toEqual({ bytes, mime: "image/webp", provider: "openai", model: "gpt-image-2.6-flare" });
     expect(fetchMock).toHaveBeenCalledOnce();
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toBe("https://api.openai.com/v1/images/generations");
     expect(init?.headers).toMatchObject({ authorization: "Bearer sk-image" });
     expect(JSON.parse(String(init?.body))).toMatchObject({
-      model: "gpt-image-2",
+      model: "gpt-image-2.6-flare",
       size: "1024x1024",
       quality: "low",
       output_format: "webp",

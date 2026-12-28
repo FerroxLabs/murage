@@ -3,12 +3,11 @@
 // Sources (D7) and drops into Files (D8): one list whose first entry is the project folder ("Saves here"),
 // then the folders the owner added (today's work_roots), then links, app references and copied-in files
 // (channelProject.sources in groups.json, MAIN :19860 (3)). Upload and drag-and-drop copy
-// files, and folders with their relative paths, into the project folder; nothing is ever overwritten
+// files, and folders with their relative paths, into the project folder (project-drops.ts); nothing is ever overwritten
 // and nothing lands outside that folder.
-import { randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, ftruncateSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, unlinkSync, writeSync, type Dirent } from "node:fs";
-import { basename, join, resolve, sep } from "node:path";
-import type { Readable } from "node:stream";
+import { lstatSync, readdirSync, realpathSync, type Dirent } from "node:fs";
+import { basename, join, resolve } from "node:path";
+import { dropRoot, FileRefused as ProjectFileRefused, fileSegments, type DropRoot } from "./project-drops.ts";
 import { directory } from "./project-folder-leases.ts";
 import { DATA_DIR } from "./config.ts";
 import { canonicalProjectRoots, isRemovedWorkRoot, type ProjectWorkRoot } from "./project-work-profile.ts";
@@ -20,7 +19,7 @@ export type ProjectSource =
   | { id: string; kind: "link"; name: string; url: string }
   | { id: string; kind: "app"; name: string; toolkit: string; openable: boolean | null }
   | { id: string; kind: "file"; name: string; path: string };
-export const PROJECT_FILE_MAX_BYTES = 200 * 1024 * 1024;
+export { ProjectFileRefused };
 
 /** The project's one folder ("Saves here"): its first work root, else the room's own folder. New project keeps the
  * picked folder only as work_roots[0] (project-new.ts createProjectRows) and a project turn writes there
@@ -59,7 +58,7 @@ export function projectReferences(cwd: string | undefined, stored: readonly Chan
     if (entry.kind === "link" && (new URL(entry.url).username || new URL(entry.url).password)) throw new ProjectFileRefused(400, "Leave the sign-in out of the link.");
     if (entry.kind === "file" && !stored.some(known => known.kind === "file" && known.path === entry.path)) {
       if (!cwd) throw new ProjectFileRefused(409, "Connect the project folder first.");
-      const file = join(projectRoot(cwd), ...projectFileSegments(entry.path));
+      const file = join(projectRoot(cwd), ...fileSegments(entry.path));
       let real: string;
       try { real = realpathSync(file); } catch { throw new ProjectFileRefused(400, "That file is not in the project folder."); }
       if (real !== file || !lstatSync(real).isFile()) throw new ProjectFileRefused(400, "That file is not in the project folder.");
@@ -71,16 +70,6 @@ export function projectReferences(cwd: string | undefined, stored: readonly Chan
   return [...kept.values()];
 }
 
-export class ProjectFileRefused extends Error {
-  readonly status: number;
-  readonly code?: "file_exists";
-  constructor(status: number, message: string, code?: "file_exists") {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
-}
-
 /** The project folder as stored, only while it is a folder and not a link put in its place: a link there would send
  * every copy, and every file check, to wherever it points. A saved path that runs through a link ABOVE the folder (macOS
  * /tmp, a linked cloud drive) is the owner's own layout and stays usable. */
@@ -89,6 +78,16 @@ function projectRoot(folder: string): string {
   try { root = directory(folder).canonicalPath; } catch { throw new ProjectFileRefused(409, "The project folder is missing. Pick it again."); }
   if (lstatSync(resolve(folder)).isSymbolicLink()) throw new ProjectFileRefused(409, "The project folder is now a link to another place. Pick it again.");
   return root;
+}
+
+/** The project's folder as files are dropped on it and placed in it: the very folder that was picked, not another one that
+ * stands at its path now. */
+export function projectDropRoot(group: { cwd?: string; pinnedCwd?: string | null; folderId?: string }, roots: readonly ProjectWorkRoot[]): DropRoot {
+  const folder = projectFolderOf(group, roots);
+  if (!folder) throw new ProjectFileRefused(409, "Pick a folder for this project first.");
+  const now = dropRoot(projectRoot(folder)), picked = roots[0] ? `${roots[0].dev}:${roots[0].ino}` : folder === group.cwd ? group.folderId : undefined;
+  if (picked && picked !== `${now.dev}:${now.ino}`) throw new ProjectFileRefused(409, "The project folder is missing or changed. Pick it again.");
+  return now;
 }
 
 export function projectBrowseRoot(folder: string | undefined) {
@@ -130,69 +129,4 @@ export function projectFileNames(folder: string | undefined, query: string): str
     }
   }
   return found;
-}
-
-/** The relative path a drop carries ("notes.md", "Research/2024/a.pdf"), split into safe segments. */
-export function projectFileSegments(relative: unknown): string[] {
-  if (typeof relative !== "string" || !relative || relative.length > 1024 || relative.includes("\0") || relative.includes("\\") || relative.startsWith("/"))
-    throw new ProjectFileRefused(400, "Choose a file inside the project folder.");
-  const parts = relative.split("/");
-  if (parts.length > 32 || parts.some(part => !part || part === "." || part === ".." || part.includes(":") || part.length > 255))
-    throw new ProjectFileRefused(400, "Choose a file inside the project folder.");
-  return parts;
-}
-
-/** Writes one dropped or uploaded file into the project folder. Missing subfolders are made; a symlinked
- * subfolder, an existing file of the same name, or a body over the limit refuses and leaves no file. */
-export async function writeProjectFile(folder: string | undefined, relative: unknown, body: Readable, limit = PROJECT_FILE_MAX_BYTES): Promise<{ path: string; bytes: number }> {
-  if (!folder) throw new ProjectFileRefused(409, "Pick a folder for this project first.");
-  const parts = projectFileSegments(relative);
-  const root = projectRoot(folder);
-  let parent = root;
-  for (const part of parts.slice(0, -1)) {
-    parent = join(parent, part);
-    let stat; try { stat = lstatSync(parent); } catch { mkdirSync(parent); stat = lstatSync(parent); }
-    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new ProjectFileRefused(400, "Choose a file inside the project folder.");
-  }
-  const inside = () => { try { const real = realpathSync.native(parent); return real === parent && (parent === root || parent.startsWith(root + sep)); } catch { return false; } };
-  if (!inside()) throw new ProjectFileRefused(400, "Choose a file inside the project folder.");
-  const target = join(parent, parts.at(-1)!);
-  // The bytes are copied into a hidden file at the top of the project folder, never in the subfolder: a subfolder moved
-  // out of the project mid-copy holds none of them. Only a finished copy is linked under its name, after the checks;
-  // a link never replaces a file. A refused copy is emptied through its own handle and its names are removed.
-  const clash = () => new ProjectFileRefused(409, `${parts.join("/")} is already in the project folder.`, "file_exists");
-  try { lstatSync(target); throw clash(); } catch (cause) { if (cause instanceof ProjectFileRefused) throw cause; }
-  const staged = join(root, `.murage-drop-${randomUUID()}`);
-  const fd = openSync(staged, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o644);
-  const opened = fstatSync(fd);
-  const ours = (name: string) => { try { const now = lstatSync(name); return now.dev === opened.dev && now.ino === opened.ino; } catch { return false; } };
-  // The handle would follow the project folder itself if it were moved mid-copy, so every chunk first checks that it is
-  // still where it was picked and the hidden file is still ours; the copy stops at the first chunk that fails.
-  const rootHere = () => { try { return realpathSync.native(root) === root && ours(staged); } catch { return false; } };
-  let bytes = 0, linked = false;
-  try {
-    for await (const chunk of body) {
-      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
-      bytes += buffer.length;
-      if (bytes > limit) throw new ProjectFileRefused(413, "That file is too large to copy in.");
-      if (!rootHere()) throw new ProjectFileRefused(400, "Choose a file inside the project folder.");
-      // A write may take only part of the chunk (a size limit or a full disk); the rest is written or the copy fails.
-      try { for (let done = 0; done < buffer.length;) done += writeSync(fd, buffer, done, buffer.length - done); }
-      catch (cause) { throw ["EFBIG", "ENOSPC", "EDQUOT"].includes((cause as NodeJS.ErrnoException).code ?? "") ? new ProjectFileRefused(413, "That file is too large to copy in.") : cause; }
-    }
-    if (!inside() || !ours(staged)) throw new ProjectFileRefused(400, "Choose a file inside the project folder.");
-    try { linkSync(staged, target); linked = true; } catch (cause) {
-      throw (cause as NodeJS.ErrnoException).code === "EEXIST" ? clash() : cause;
-    }
-    // Paths are checked by name, so a folder swapped for a link between the check and the link is caught here.
-    if (!inside() || !ours(target)) throw new ProjectFileRefused(400, "Choose a file inside the project folder.");
-    unlinkSync(staged);
-    closeSync(fd);
-  } catch (cause) {
-    try { ftruncateSync(fd, 0); closeSync(fd); } catch { /* already closed */ }
-    if (ours(staged)) try { unlinkSync(staged); } catch { /* nothing left */ }
-    if (linked && ours(target)) try { unlinkSync(target); } catch { /* nothing left */ }
-    throw cause;
-  }
-  return { path: parts.join("/"), bytes };
 }

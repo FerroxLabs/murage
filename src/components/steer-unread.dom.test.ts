@@ -98,3 +98,26 @@ it('Send again on a steer that quoted a reply selects that quote in the composer
   expect(draft()).toBe('The blue one');
   expect(sendCalls()).toEqual([]);
 });
+
+it.each(["steerUnread", "steerUnconfirmed", "ordinary"])("R2 card transcript retains %s", async flag => {
+  bot.messages = [
+    { id: "question", at: 1, role: "bot", kind: "options", card: { title: "Day", options: [], subtitle: "", answerAsSend: true,
+      answered: "answer", requestId: "q.question", requestHandle: "q.question", questions: [{ id: "q1", question: "Which day?", options: [{ label: "Monday" }] }] } },
+    { id: "answer", at: 2, role: "user", kind: "text", text: "Friday", sendId: "ask-question", queueId: "answer-question-1", steered: true, [flag]: flag !== "ordinary" },
+    { id: "other", at: 3, role: "user", kind: "text", text: "Separate line", sendId: "ask-question-r1", queueId: "ordinary" },
+  ] as unknown as Bot["messages"];
+  const app = mount(h(ChatView, { bot }));
+  await settle();
+  await settle();
+  if (flag === "steerUnread") {
+    expect(app.container.textContent).toContain("It may not have read this before it finished.");
+    await sendAgain(app);
+    expect(draft()).toBe("Friday");
+    expect(sendCalls()).toEqual([]);
+  } else if (flag === "steerUnconfirmed") {
+    expect(app.container.textContent).toContain("hasn't confirmed yet");
+  } else {
+    expect(app.container.textContent).toContain("Separate line");
+    expect(app.container.textContent?.match(/Friday/g)).toHaveLength(1);
+  }
+});

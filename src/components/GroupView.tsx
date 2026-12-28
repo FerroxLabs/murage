@@ -1,3 +1,4 @@
+import { cardAnswerLines } from "@/lib/card-answer-line";
 import { imeComposing } from "@/lib/composer-enter";
 import { OwnWriteCard } from "./LazyChatCards";
 import { engineAccountLabel } from "../../shared/engine-account";
@@ -28,14 +29,14 @@ const ChatFindBar = retryableLazy(() => import("./ChatFindBar").then((module) =>
 import { isErrorActivity } from "../../shared/message-visibility";
 import { MurageMessageRow } from "./MurageMessageRow";
 import { ExportPasteNote } from "./ExportPasteNote";
-import { messageActor, sameThreadReply, channelReadOnlyReason } from "@/lib/project-presentation";
+import { pendingApprovals } from "@/lib/pending-approval";
+import { messageActor, replyTargetsOf, channelReadOnlyReason } from "@/lib/project-presentation";
 import { ProjectTabs } from "./ProjectTabs";
 import { ProjectViewBody } from "./ProjectViewBody";
-import { projectCloseOffered, projectSurfaceEnabled, projectWriteReason } from "@/lib/project-client";
+import { projectCloseOffered, projectSurfaceEnabled, projectWriteReason, type ProjectBudget } from "@/lib/project-client";
 import { useProject } from "@/lib/use-project";
 import { DeletionNoteBanner } from "./DeletionNoteBanner";
 import { chatDeletionNote, dismissDeletionNote } from "@/lib/deletion-notes";
-import { ApprovedStepsRow, isApprovedStepsLine } from "./ApprovedStepsRow";
 import { HeldQueueRow } from "./EngineNotes";
 import { ImageRecordRow, isImageRecordLine } from "./ImageRecordRow";
 import { DelegationWaitRow } from "./DelegationWaitRow";
@@ -44,7 +45,7 @@ import { folderPromptShowing } from "../../shared/mac-folder-prompt";
 import { DelegationHeldRow, heldAction } from "./DelegationHeldRow";
 import { roomTranscript } from "@/lib/room-transcript";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { Archive, Check, ChevronDown, Folder, FolderOpen, Info, Loader2, MessageSquareReply, MoreHorizontal, Pencil, Pin, PinOff, Plus, Search, Square, Target, TextSearch, Trash2, Volume2, X } from "lucide-react";
+import { Archive, Check, ChevronDown, Folder, FolderOpen, Loader2, MessageSquareReply, MoreHorizontal, Pencil, Pin, PinOff, Plus, Search, Square, Target, PanelRight, Trash2, Volume2, X } from "lucide-react";
 import { SpeakButton } from "./SpeakButton";
 import { speaker } from "@/lib/tts";
 import { useReadAloudSpeech } from "@/lib/tts/reply-speech";
@@ -69,7 +70,8 @@ import { startsBotTurn } from "@/lib/room-speakers";
 import { RoomCommChip, RoomSpeakerLabel } from "./RoomSpeakerLabel";
 import { MessageOutcome, OutcomeRailButtons, OutcomesProvider, RoomProposedOutcome, outcomeSheetActions, useOutcomes } from "./OutcomeMark";
 import { useRoomOutcomes } from "@/lib/outcomes";
-import { TurnPresence } from "./TurnPresence";
+import { useShareableMembers } from "@/lib/use-shareable-members";
+import { TurnPresence, TurnRoom } from "./TurnPresence";
 import { useReplyPop } from "./use-reply-pop";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { normalizeState } from "@/lib/mascot";
@@ -78,9 +80,10 @@ import { instructionsPreview } from "@/lib/channel-instructions";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { JumpToLatestButton } from "./JumpToLatestButton";
 import { jumpScrollBehavior, jumpToLatestVisible, shortTranscriptReveal, useCanScroll } from "@/lib/transcript-viewport";
-import { ActivityChip, ErrorBanner, ErrorRow, MessageActionSheet, type MessageAction } from "./ChatView";
+import { ActivityChip, ErrorBanner, ErrorRow, showErrorSetup, MessageActionSheet, type MessageAction } from "./ChatView";
 import { claudeUpdateTarget } from "@/lib/claude-update";
 import { Composer } from "./Composer";
+import { StopTurn } from "./StopTurn";
 import { GroupTaskPicker } from "./TaskPicker";
 import { ReplyQuote } from "./ReplyQuote";
 import { ConnectorCard } from "./ConnectorCard";
@@ -92,22 +95,25 @@ import { AttachedFileChips, AttachedImageGallery } from "./AttachmentPreview";
 import { GroupCallButton, CallBarStrip } from "./CallControls";
 import { registerCallSlot } from "@/lib/call-slot";
 
-import { ApprovalCard } from "./ApprovalCard";
+import { ApprovalCard, heldAtComposer, heldRequestOf } from "./ApprovalCard";
 import { McpEnableCard, McpSignInCard, PublishCard, RoomShareAsk, RoomShareCard } from "./LazyChatCards";
 import { QuestionCard } from "./QuestionCard";
 import { isQuestionCard } from "../../shared/questions";
-import { ManageMembersPanel } from "./ManageMembersPanel";
+import { ManageMembersPanel, useMemberDraft } from "./ManageMembersPanel";
 import { ChannelDetailsPanel, channelNoun, saveChannelInstructions, useInstructionsSave, type ChannelDetailsSection } from "./ChannelDetailsPanel";
-import { PROJECT_ICON, ProjectHeader, ProjectSidePanel, ProjectStarters, projectStarters, type ProjectPanelTab, type ProjectSettingsTab } from "./ProjectPage";
+import { sidePanelRoom, useSidePanelRoom } from "@/lib/side-panel-room";
+import { Pill, ToolButton } from "./chat-bar/BarParts";
+import { Menu, MenuLine, MenuList, MenuRow } from "./ui/Menu";
+import { ProjectHeader, ProjectSidePanel, ProjectStarters, projectStarters, type ProjectPanelTab, type ProjectSettingsTab } from "./ProjectPage";
 const ProjectSettings = retryableLazy(() => import("./ProjectSettingsDialog"));
 import { ConfirmDelete } from "./ConfirmDelete";
 import { CHANNEL_PROJECT_GOAL_MAX } from "../../shared/project";
-import { groupActivityRuns, interimSteps, itemKeyHolding, transcriptItemKey } from "@/lib/activity-runs";
+import { groupTranscript, itemKeyHolding, liveStepsId, transcriptItemKey } from "@/lib/activity-runs";
 import { TranscriptTail } from "./TranscriptTail";
 import { tailOf } from "@/lib/transcript-tail";
 import { VirtualTranscript } from "./VirtualTranscript";
-import { ActivityRun, InterimStepsRow } from "./ActivityRun";
-import { HelpersLine, HelpersSummary } from "./HelpersLine";
+import { ApprovalWaitingRow, JumpToQuestion, LazyStepsLine } from "./LazyStepsLine";
+import { HelpersLine } from "./HelpersLine";
 import { pickSubtasks } from "@/lib/subtasks";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
 import { cn } from "@/lib/cn";
@@ -126,6 +132,10 @@ import { FolderTrustRow } from "./FolderTrustRow";
 import { BrowserUnavailableRow } from "./BrowserUnavailableRow";
 import { ImagesNotSentRow } from "./ImagesNotSentRow";
 import { browserUnavailableReason } from "../../shared/browser-unavailable";
+import { readBrowserNote } from "../../shared/browser-note";
+import { BrowserNoteRow } from "./BrowserNoteRow";
+import { isPendingApprovalMessage } from "@/lib/pending-approval";
+import { liveBrowserCards } from "@/lib/browser-card";
 import { imagesLeftOutCount } from "../../shared/images-left-out";
 import { plainEngineError, withoutProviderSentence } from "../../shared/plain-engine-error";
 import { inNativeShell } from "@/lib/native-shell";
@@ -144,6 +154,7 @@ import {
   bubbleTapOpensActions,
 } from "@/lib/transcript-chrome";
 import { useNarrowViewport } from "@/lib/media-query";
+import { roomThreadWorking } from "@/lib/room-thread-work";
 import { showWorkingDots } from "@/lib/turn-tail";
 import { useTurnLive } from "@/state/turn-status";
 import { liveActivityLabel } from "@/lib/live-activity";
@@ -172,6 +183,7 @@ import { loadProjectTab, projectViewTab, saveProjectTab, type ProjectTab } from 
 import { fromAnswer } from "@/state/answer-tag";
 import { useWindowDrag } from "@/hooks/use-window-drag";
 import { ServedModelNote } from "@/components/ServedModelNote";
+import { shortcutIsFree } from "@/lib/escape-layer";
 
 function dayLabel(at: number): string {
   const d = new Date(at);
@@ -186,7 +198,8 @@ function dayLabel(at: number): string {
 /** A member's failed turn in a room: the same error card a direct chat shows,
  * with Sign in when that member's engine needs it. A room never offers Send
  * again: the owner sends the message again from the composer. */
-export function RoomErrorRow({ message, member, roomThreadId }: {
+export function RoomErrorRow({ message, member, roomThreadId, latestTurnId }: {
+  latestTurnId?: string;
   message: Message;
   member: Bot;
   /** The room's own thread: a room row lives there, not in the member's direct thread. */
@@ -202,7 +215,7 @@ export function RoomErrorRow({ message, member, roomThreadId }: {
       botName={member.name}
       engineName={engine?.displayName}
       signInAgain={engine?.driverKind ? { bot: { id: member.id, name: member.name }, engine: engine.driverKind } : undefined}
-      setupInstance={tool.setup ? engine : undefined}
+      setupInstance={showErrorSetup(message, engine, latestTurnId) ? engine : undefined}
       authRequired={tool.authRequired}
       claudeUpdateInstance={tool.claudeUpdate ? claudeUpdateTarget(engine) : undefined}
       details={tool.errorDetails}
@@ -281,9 +294,11 @@ export const Transcript = memo(function Transcript({
   transcript,
   emergingId,
   onReply,
+  onSettings,
   scrollRef,
   followRef,
   follow,
+  noComposer = false,
 }: {
   group: Group;
   members: Bot[];
@@ -293,15 +308,36 @@ export const Transcript = memo(function Transcript({
   transcript: Message[];
   emergingId?: string | null;
   onReply: (message: Message) => void;
+  onSettings?: (budget?: ProjectBudget) => void;
   /** The transcript scroller and its follow state: only the rows in view mount. */
   scrollRef: RefObject<HTMLDivElement | null>;
   followRef: RefObject<boolean>;
   follow: boolean;
+  /** Nothing to type in here, so no box for a held approval: it keeps a row. */
+  noComposer?: boolean;
 }) {
   const { state, dispatch } = useStore();
   const speech = useReadAloudSpeech();
+  const browserCards = useMemo(() => liveBrowserCards(transcript), [transcript]);
   const showToolCalls = showToolCallsEnabled(state.config);
   const project = useProject(group.id, !!group.channelProject && projectSurfaceEnabled(state.config));
+  // Only the latest pause in this period owns the live controls, even after a non-clearing edit.
+  function hasOtherCrossing(message: Message) {
+    const mark = message.murage;
+    if (!mark?.state && mark?.crossing !== "paused") return false;
+    const budget = project?.budgets.find(b => mark.budgetId ? b.id === mark.budgetId : b.period !== "goal");
+    if (budget?.state !== "paused") return false;
+    return transcript.some(({ murage }) => murage?.crossing === "paused" && murage.budgetId === budget.id &&
+      murage.periodStart === budget.periodStart && (murage.budgetRevision ?? 0) > (mark.budgetRevision ?? -1));
+  }
+  const refreshNotice = project?.budgets?.some(b => b.active) || project?.settings.workProfile === "ask" && !!project.workFolders?.length && transcript.some(m => m.murage?.ask === "turn-on" && !m.murage.answered);
+  useEffect(() => {
+    if (!refreshNotice) return;
+    const update = () => { if (!document.hidden) void refreshProject(group.id); };
+    const timer = window.setInterval(update, 30_000);
+    document.addEventListener("visibilitychange", update);
+    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", update); };
+  }, [group.id, refreshNotice]);
   // Below `md` the hover rail is `display: none` and each bubble becomes its
   // own trigger. One matchMedia subscription for the whole channel, and one
   // open sheet at a time — the sheet is modal, so a second would be a bug.
@@ -317,15 +353,18 @@ export const Transcript = memo(function Transcript({
   // the room member that a row belongs to (a removed member or a delegate has no retry)
   const memberFor = (m: Message) => (m.from?.botId ? members.find((member) => member.id === m.from!.botId) : undefined);
   const markOwner = (m: Message) => (m.from?.botId && members.some((member) => member.id === m.from!.botId) ? memberOf(m.from.botId) : undefined);
-  // Several bots working at once turn a room into a wall of chips; fold the
-  // finished ones the same way a 1:1 chat does.
+  // One steps line per member's turn, under its name (spec/STEPS.md), counted over every loaded row.
   const helperRuns = useStreaming().helpers.runs[group.threadId];
-  const items = useMemo(() => groupActivityRuns(messages, helperRuns), [messages, helperRuns]);
-  // 1020: with Tool calls off, a step between two texts of one member's turn stays named between them (a room never folds turns)
-  const stepsBetween = useMemo(() => showToolCalls ? new Map<string, Message[]>() : interimSteps(messages, false), [messages, showToolCalls]);
+  const hasMore = Boolean(group.hasMore);
+  const items = useMemo(() => groupTranscript(messages, { transcript, hasMore, helperRuns }), [messages, transcript, hasMore, helperRuns]);
+  const speakerBusy = members.find((member) => member.busy && member.id === group.busyBotId);
+  const liveSteps = liveStepsId(transcript, useTurnLive(group.threadId), Boolean(group.busyBotId));
+  // the held approval in this room is the fact; the member's own activity can be about another chat, or come later
+  const speakerHeld = useMemo(() => pendingApprovals(transcript).some((pending) => pending.message.from?.botId === group.busyBotId), [transcript, group.busyBotId]);
+  const answers = useMemo(() => cardAnswerLines(transcript), [transcript]);
   // What each bot turn answers, read over the whole room so a target above
   // the mounted window still resolves.
-  const replyTargets = useMemo(() => new Map(transcript.flatMap((message) => { const target = sameThreadReply(message, transcript); return target ? [[message.id, target] as const] : []; })), [transcript]);
+  const replyTargets = useMemo(() => replyTargetsOf(transcript), [transcript]);
   // The chip only says something new: a reply to the row right above it
   // reads as a reply already (evidence Q-e1).
   const shownReplyTo = (id: string, above: Message | undefined) => {
@@ -335,7 +374,8 @@ export const Transcript = memo(function Transcript({
   };
   const jumpTo = (target: Message) => dispatch({ type: "focusMessage", threadId: group.threadId, messageId: target.id });
   const focus = state.focusMessage;
-  const focusedId = focus && !focus.consumed && focus.threadId === group.threadId ? focus.messageId : null;
+  // A held approval is reached in its box: the chat has no row for it and stays where it is.
+  const focusedId = focus && !focus.consumed && focus.threadId === group.threadId && (noComposer || !heldRequestOf(transcript, focus.messageId)) ? focus.messageId : null;
   // Read aloud, on a member's written reply, in that member's own voice. Hidden
   // with no voice endpoint, the same check the call button makes.
   const speaks = (m: Message) => {
@@ -381,48 +421,38 @@ export const Transcript = memo(function Transcript({
   // renders until VirtualTranscript mounts the rows in view.
   const rows = items.map((item) => {
         const prev = shownPrev;
-        if (item.kind === "helpers") {
-          return (
-            <div key={item.id} data-row={item.id} className="transcript-row flex flex-col gap-3">
-              <HelpersSummary label={item.label} helpers={item.helpers} />
-            </div>
-          );
-        }
-        const first = item.kind === "run" ? item.messages[0] : item.message;
+        const from = item.kind === "steps" ? item.messages.find((message) => message.from) : undefined;
+        const first = item.kind === "steps" ? { ...(from ?? {}), at: item.at } as Message : item.message;
         const newDay = !prev || new Date(prev.at).toDateString() !== new Date(first.at).toDateString();
-        if (item.kind === "run") {
-          if (!showToolCalls) return null;
-          const turnOpens = startsBotTurn(prev, first) || newDay;
-          const runReplyTo = turnOpens ? shownReplyTo(first.id, prev) : undefined;
-          shownPrev = item.messages.at(-1);
+        if (item.kind === "steps") {
+          const live = item.id === liveSteps;
+          const turnOpens = from ? startsBotTurn(prev, from) || newDay : false;
+          const stepsReplyTo = from && turnOpens ? shownReplyTo(from.id, prev) : undefined;
+          if (item.messages.length) shownPrev = item.messages.at(-1);
           return (
             <div key={item.id} data-row={item.id} className="transcript-row flex flex-col gap-3">
-              {newDay && (
+              {newDay && item.messages.length > 0 && (
                 <div data-day-separator="" className="py-3 text-center text-[13px] text-ink-secondary">
                   {dayLabel(first.at)} {formatTime(first.at)}
                 </div>
               )}
-              {first.from && turnOpens && (
+              {from?.from && turnOpens && (
                 <RoomSpeakerLabel
-                  bot={memberOf(first.from.botId)}
-                  name={first.from.name}
-                  color={first.from.color}
-                  replyTo={runReplyTo}
-                  onJump={runReplyTo ? () => jumpTo(runReplyTo) : undefined}
+                  bot={memberOf(from.from.botId)}
+                  name={from.from.name}
+                  color={from.from.color}
+                  replyTo={stepsReplyTo}
+                  onJump={stepsReplyTo ? () => jumpTo(stepsReplyTo) : undefined}
                 />
               )}
-              <ActivityRun messages={item.messages} forceOpen={item.messages.some((step) => step.id === focusedId)}>
-                {item.messages.map((step) => (
-                  <div key={step.id} className="contents" data-mid={step.id}>
-                    <RoomToolChip message={step} />
-                  </div>
-                ))}
-              </ActivityRun>
+              <LazyStepsLine item={item} threadId={group.threadId} botName={from?.from?.name ?? group.name} live={live} waiting={live && (speakerHeld || speakerBusy?.activity === "waiting-on-you")} since={live ? speakerBusy?.turnStartedAt : undefined} narrow={narrow} toolCalls={showToolCalls} focusedId={focusedId} />
             </div>
           );
         }
         const m = item.message;
         if (m.id === emergingId) return null;
+        // the owner's answer on a card: the card shows it (lib/card-answer-line.ts)
+        if (answers.onCard.has(m.id)) return null;
         const actor = messageActor(m, group.humanPrincipalKind ?? (group.readOnlyReason ? "person" : "owner"));
         const user = actor === "owner" || actor === "person";
         const attachments = user && m.text ? splitTranscriptAttachments(m.text, { hidePasteWrappers: true }) : null;
@@ -450,7 +480,8 @@ export const Transcript = memo(function Transcript({
           ) : m.kind === "activity" && m.tool?.notRun ? (
             <ActivityChip message={m} botName={memberOf(m.from?.botId)?.name ?? m.from?.name ?? "This bot"} />
           ) : actor === "murage" || (errorRow && (group.channelProject || m.murage || !memberFor(m))) ? (
-            <MurageMessageRow message={m} group={group} members={members} disabledReason={group.channelProject ? projectWriteReason(project) : state.config?.features?.roomsQueue === true ? null : "Request controls are not available yet"} />
+            <MurageMessageRow message={m} group={group} members={members} project={project} onSettings={onSettings}
+              hasCrossing={hasOtherCrossing(m)} disabledReason={group.channelProject ? projectWriteReason(project) : state.config?.features?.roomsQueue === true ? null : "Request controls are not available yet"} />
           ) : m.kind === "secret" && m.secret && m.from?.botId ? (
             <SecretRequestCard botId={m.from.botId} threadId={group.threadId} message={m} />
           ) : m.kind === "connector" && m.connector && m.from?.botId ? (
@@ -469,7 +500,7 @@ export const Transcript = memo(function Transcript({
             // a member's question: same card as a 1:1 chat, answered by
             // the room's thread; a late answer goes out as a room message
             <div className="flex justify-start">
-              <QuestionCard message={m} threadId={group.threadId} groupId={group.id} botName={memberOf(m.from?.botId)?.name} />
+              <QuestionCard message={m} threadId={group.threadId} groupId={group.id} botName={memberOf(m.from?.botId)?.name} answerText={answers.words.get(m.id)} lost={answers.lost.has(m.id)} />
             </div>
           ) : m.kind === "options" && m.card?.emailTrustOffer ? (
             // the trust offer first: its card also carries an emailSend link to its approval record
@@ -478,7 +509,8 @@ export const Transcript = memo(function Transcript({
             // bot email (1.0.9): the email card answers with its own Send / Edit / Don't send, never the generic approval box
             <div className="flex justify-start"><EmailSendCard threadId={group.threadId} message={m} /></div>
           ) : m.kind === "options" && m.card?.requestId && m.card.tool ? (
-            <div className="flex justify-start">
+            // held by the one box at the composer: no row, not even an empty one
+            heldAtComposer(m) ? (noComposer ? <ApprovalWaitingRow requestId={m.card.requestId} who={memberOf(m.from?.botId)?.name ?? m.from?.name ?? group.name} /> : null) : <div className="flex justify-start">
               <ApprovalCard bot={memberOf(m.from?.botId)} message={m} />
             </div>
           ) : m.kind === "goal.run" ? (
@@ -497,9 +529,7 @@ export const Transcript = memo(function Transcript({
           ) : m.kind === "activity" && m.folderPrompt ? (
             folderPromptShowing(m, Date.now()) && m.tool ? <FolderPromptRow text={m.tool.name} /> : null
           ) : m.kind === "activity" && m.tool ? (
-            isApprovedStepsLine(m) ? (
-              <ApprovedStepsRow message={m} />
-            ) : isImageRecordLine(m) ? (
+            m.tool.steps ? null : isImageRecordLine(m) ? (
               <ImageRecordRow message={m} />
             ) : m.delegationWait ? (
               <DelegationWaitRow text={m.tool.name} delegationId={m.delegationWait!.id} />
@@ -521,8 +551,10 @@ export const Transcript = memo(function Transcript({
               <StoppedByYouRow />
             ) : folderTrustNotice(m.tool.name) ? (
               <FolderTrustRow kind={folderTrustNotice(m.tool.name)!.kind} sources={folderTrustNotice(m.tool.name)!.sources} forgetKey={folderTrustNotice(m.tool.name)!.key} />
+            ) : readBrowserNote(m) ? (
+              <BrowserNoteRow note={readBrowserNote(m)!} botName={m.from?.name} />
             ) : browserUnavailableReason(m.tool.name) ? (
-              <BrowserUnavailableRow reason={browserUnavailableReason(m.tool.name)!} botName={m.from?.name} botId={m.from?.botId} threadId={group.threadId} />
+              <BrowserUnavailableRow reason={browserUnavailableReason(m.tool.name)!} botName={m.from?.name} botId={m.from?.botId} threadId={group.threadId} live={browserCards.has(m.id)} goOn={{ cardId: m.id, groupId: group.id, now: browserCards.get(m.id)?.worked === false && !transcript.some(isPendingApprovalMessage) }} />
             ) : m.comm ? (
               // Same as a direct chat: the bot⇄bot chip is navigation, not
               // work, so it stays with tool calls off and opens the pair room.
@@ -538,6 +570,7 @@ export const Transcript = memo(function Transcript({
               <ImagesNotSentRow counts={imagesNotSent(m.tool.name)!} />
             ) : m.tool.name.startsWith("error:") && memberFor(m) ? (
               <RoomErrorRow
+                latestTurnId={group.messages.at(-1)?.turnId}
                 message={m}
                 member={memberFor(m)!}
                 roomThreadId={group.threadId}
@@ -714,7 +747,6 @@ export const Transcript = memo(function Transcript({
             )}
             {actor === "routine" && <span className="text-[12px] text-ink-secondary">Routine</span>}
             {actor === "person" && <span className="text-[12px] text-ink-secondary">Person</span>}
-            {stepsBetween.has(m.id) && <InterimStepsRow messages={stepsBetween.get(m.id)!} />}
             {row}
           </div>
         );
@@ -733,18 +765,16 @@ export const Transcript = memo(function Transcript({
   );
 });
 
-function DefaultResponderSelect({ group, members }: { group: Group; members: Bot[] }) {
+function DefaultResponderSelect({ group, members, checked = group.memberIds }: { group: Group; members: Bot[]; checked?: string[] }) {
   const { dispatch } = useStore();
   const responder = effectiveDefaultResponder(group, members);
   const value = responder.kind === "member" ? `member:${responder.botId}` : responder.kind;
-  const lead = responder.kind === "member" ? members.find((member) => member.id === responder.botId) : undefined;
-  const title =
-    responder.kind === "everyone"
-      ? "Plain messages go to every channel member; @mentions override this"
-      : responder.kind === "mentions"
-        ? "Only explicitly @mentioned bots respond"
-        : `Plain messages go to ${lead?.name ?? "the lead bot"}; @mentions override this`;
-
+  const choices: { value: string; label: string; off?: boolean }[] = [
+    { value: "everyone", label: t("ux.face-g3.everyone") },
+    { value: "mentions", label: t("ux.face-g3.mentions") },
+    ...members.map(member => ({ off: !checked.includes(member.id), value: `member:${member.id}`, label: t("ux.face-g3.leadName", { name: member.name }) })),
+  ];
+  const current = choices.find(choice => choice.value === value)?.label ?? t("ux.face-g3.auto");
   const change = (nextValue: string) => {
     let next: GroupDefaultResponder;
     if (nextValue === "everyone") next = { kind: "everyone" };
@@ -753,33 +783,10 @@ function DefaultResponderSelect({ group, members }: { group: Group; members: Bot
     dispatch({ type: "patchGroup", groupId: group.id, patch: { defaultResponder: next } });
   };
 
-  return (
-    <div className="relative shrink-0" title={title}>
-      <select
-        aria-label="Default responder"
-        value={value}
-        onChange={(event) => change(event.target.value)}
-        className="h-8 max-w-[190px] appearance-none truncate rounded-full border border-hairline/40 bg-raised/60 py-1 pl-3 pr-7 text-[12.5px] font-medium text-ink outline-none hover:bg-raised focus:border-accent"
-      >
-        <optgroup label="Channel lead">
-          {members.map((member) => (
-            <option key={member.id} value={`member:${member.id}`}>
-              Lead: {member.name}
-            </option>
-          ))}
-        </optgroup>
-        <optgroup label="Channel behavior">
-          <option value="everyone">Everyone responds</option>
-          <option value="mentions">Only when mentioned</option>
-        </optgroup>
-      </select>
-      <ChevronDown
-        size={13}
-        aria-hidden="true"
-        className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-secondary"
-      />
-    </div>
-  );
+  return <Menu label={t("ux.face-g3.responder")} trigger={props => <Pill {...props} aria-label={t("ux.face-g3.responder")} title={current}
+    className="min-w-[72px] max-w-48 @max-[520px]/ch:flex-1"><span className="truncate">{current}</span></Pill>}>
+    {choices.map(choice => <MenuRow key={choice.value} label={choice.label} off={choice.off} chosen={value === choice.value} onSelect={() => change(choice.value)} />)}
+  </Menu>;
 }
 
 /** The room's shared desk: where every member's shell and file tools run,
@@ -890,30 +897,9 @@ function RoomWorkingFolder({ group }: { group: Group }) {
  * is settable before any folder exists; quiet (icon only) until then. */
 function RoomWorkingFolderChip({ group, onToggle }: { group: Group; onToggle: () => void }) {
   const folder = group.pinnedCwd === undefined ? group.cwd : (group.pinnedCwd ?? undefined);
-  if (!folder) {
-    return (
-      <button
-        onClick={onToggle}
-        className="rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink"
-        title="Channel working folder"
-      >
-        <Folder size={14} />
-      </button>
-    );
-  }
-  const name = folder.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || folder;
-  return (
-    <button
-      onClick={onToggle}
-      className="flex max-w-[180px] items-center gap-1.5 rounded-full border border-hairline/40 bg-raised/60 px-2.5 py-1 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink"
-      title={`Working folder: ${folder}`}
-    >
-      <Folder size={12} />
-      <span className="truncate font-mono">{name}</span>
-    </button>
-  );
+  const name = folder?.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || folder || t("ux.face-g3.folder");
+  return <ToolButton icon={Folder} onClick={onToggle} title={name} aria-label={t("ux.face-g3.folder")} />;
 }
-
 
 type RoomSetupFields = {
   setupPending?: boolean;
@@ -1274,7 +1260,7 @@ function RoomSetup({ group, members }: { group: Group; members: Bot[] }) {
  * sit together behind one control rather than spreading more icons across a
  * row that is already full. */
 function ChannelHeaderMenu({
-  group,
+  group, opener,
   onDetails,
   onMakeProject,
   onCloseProject,
@@ -1285,6 +1271,7 @@ function ChannelHeaderMenu({
   onClose,
 }: {
   group: Group;
+  opener: HTMLButtonElement;
   onDetails?: () => void;
   onMakeProject: () => void;
   onCloseProject?: () => void;
@@ -1294,63 +1281,16 @@ function ChannelHeaderMenu({
   onDelete: () => void;
   onClose: () => void;
 }) {
-  const menuRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    menuRef.current?.querySelector<HTMLElement>("button")?.focus();
-    const onDown = (event: MouseEvent) => {
-      if (!(event.target instanceof Element) || !event.target.closest("[data-channel-menu]")) onClose();
-    };
-    const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [onClose]);
-
-  const row = "flex w-full items-center gap-3 px-3.5 py-2 text-left text-[14px] text-ink hover:bg-raised/70";
-  const act = (run: () => void) => () => {
-    onClose();
-    run();
-  };
-  const noun = channelNoun(group);
-  return (
-    <div
-      data-channel-menu
-      role="menu"
-      aria-label={`More actions for ${group.name}`}
-      className="absolute right-0 top-full z-40 mt-1 w-[232px] overflow-hidden rounded-xl border border-hairline/50 bg-card py-1.5 shadow-2xl shadow-black/60"
-      ref={menuRef}
-    >
-      {onDetails && (
-        <button type="button" role="menuitem" onClick={act(onDetails)} className={row}>
-          <Info size={16} className="text-ink-secondary" />
-          Channel details
-        </button>
-      )}
-      {onCloseProject && <button type="button" role="menuitem" onClick={act(onCloseProject)} className={row}>Close project</button>}
-      {onEndProject && <button type="button" role="menuitem" onClick={act(onEndProject)} className={row}>End project</button>}
-      {!group.channelProject && (
-        <button type="button" role="menuitem" onClick={act(onMakeProject)} className={row}>
-          <Target size={16} className="text-ink-secondary" />
-          Make this a project
-        </button>
-      )}
-      <button type="button" role="menuitem" onClick={act(onRename)} className={row}>
-        <Pencil size={16} className="text-ink-secondary" />
-        Rename
-      </button>
-      <button type="button" role="menuitem" onClick={act(onArchive)} className={row}>
-        <Archive size={16} className="text-ink-secondary" />
-        Archive
-      </button>
-      <button type="button" role="menuitem" onClick={act(onDelete)} className={`${row} text-danger`}>
-        <Trash2 size={16} />
-        Delete {noun}
-      </button>
-    </div>
-  );
+  return <MenuList id="channel-actions" label={`More actions for ${group.name}`} align="end" opener={opener} start="first" close={onClose}>
+    {onDetails && <MenuRow icon={PanelRight} label={t("ux.face-g3.details")} onSelect={onDetails} />}
+    {onCloseProject && <MenuRow icon={Archive} label={t("projects.close.title")} onSelect={onCloseProject} />}
+    {onEndProject && <MenuRow icon={Square} label={t("projects.end.title")} onSelect={onEndProject} />}
+    {!group.channelProject && <MenuRow icon={Target} label="Make this a project" onSelect={onMakeProject} />}
+    <MenuRow icon={Pencil} label={t("projects.page.rename")} onSelect={onRename} />
+    <MenuRow icon={Archive} label={t("projects.settings.archive")} onSelect={onArchive} />
+    <MenuLine />
+    <MenuRow icon={Trash2} danger label={`Delete ${channelNoun(group)}`} onSelect={onDelete} />
+  </MenuList>;
 }
 
 /** Renaming in a dialog rather than in place: the header name is a truncated
@@ -1482,6 +1422,10 @@ export function MakeProjectDialog({ group, onClose, onMade }: { group: Group; on
     </div></LayerSurface>;
 }
 
+/** What the dock keeps of a very low window: a waiting card's first line and its buttons, or the message box. While a card waits, the
+ * instructions and the folder card above it give way and scroll. */
+const DOCK_FLOOR_PX = 120;
+
 export function GroupView({ group }: { group: Group }) {
   const windowDrag = useWindowDrag();
   const { state, dispatch } = useStore();
@@ -1497,6 +1441,8 @@ export function GroupView({ group }: { group: Group }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const composerDock = useComposerDockPad();
+  // The same cards that take the message box's place (Composer.tsx).
+  const cardWaits = useMemo(() => pendingApprovals(roomMessages).length > 0, [roomMessages]) && !channelReadOnlyReason(group);
   // Where an active call's full-screen view portals to (src/lib/call-slot.ts).
   const callSlotRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1511,9 +1457,10 @@ export function GroupView({ group }: { group: Group }) {
   const [instructionsDraft, setInstructionsDraft] = useState(group.bulletin);
   const instructionsSaving = useInstructionsSave(group.id) !== undefined;
   const [folderOpen, setFolderOpen] = useState(false);
-  const [membersOpen, setMembersOpen] = useState(false);
+  const [membersOpen, setMembersOpen] = useState<"alone" | "details" | null>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [detailsSection, setDetailsSection] = useState<ChannelDetailsSection | null>(null);
+  const memberEditor = useMemberDraft(group, !!detailsSection || !!membersOpen);
   const [menuOpen, setMenuOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [makeProjectOpen, setMakeProjectOpen] = useState(false);
@@ -1546,7 +1493,10 @@ export function GroupView({ group }: { group: Group }) {
   );
   const replyTo = useReplyTarget(group.threadId, replyId, heldReply, roomMessages);
   const membersTriggerRef = useRef<HTMLButtonElement>(null);
-  const closeMembers = useCallback(() => setMembersOpen(false), []);
+  const closeMembers = () => {
+    if (membersOpen === "alone") memberEditor.reset();
+    setMembersOpen(null);
+  };
   useEffect(() => setFindOpen(false), [group.threadId]);
   // Every panel and dialog belongs to the channel that was on screen when it
   // opened. Moving to another one closes them all rather than leaving a
@@ -1564,8 +1514,9 @@ export function GroupView({ group }: { group: Group }) {
   }, [group.id]);
   useEffect(() => {
     const onFind = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f" && shortcutIsFree(event, document)) {
         event.preventDefault();
+        if (document.querySelector("[data-settings-covered]")) return; // under the settings page, also while that page still loads
         setFindOpen(true);
       }
     };
@@ -1591,7 +1542,10 @@ export function GroupView({ group }: { group: Group }) {
   const setupPending = roomNeedsSetup(group);
   // UI-SIDEBAR-PILLS-1222 4.4: where a room offers private excerpts (as the removed link was), the paperclip menu opens the picker.
   // Held per room, so it never follows you into another one.
-  const shareAskOffered = !channelReadOnlyReason(group) && !group.dm && !setupPending && members.length > 0;
+  // Only members the server would share from: with memory off here, or someone else in the room, the menu item could do nothing.
+  const shareable = useShareableMembers(group.id, group.threadId, group.memberIds, !channelReadOnlyReason(group) && !group.dm && !setupPending);
+  const shareMembers = members.filter((member) => shareable.includes(member.id));
+  const shareAskOffered = shareMembers.length > 0;
   const [shareAskFor, setShareAskFor] = useState<string | null>(null);
   const shareAskOpen = shareAskFor === group.id;
   const setShareAskOpen = (open: boolean) => setShareAskFor(open ? group.id : null);
@@ -1610,9 +1564,17 @@ export function GroupView({ group }: { group: Group }) {
   // 1.0.26: a project is one page, its chat beside the Threads | Context panel.
   // The Board, Overview, Activity, Files and Memory tabs are gone for a project.
   const projectPage = projectSurface && !!group.channelProject;
-  const [panelOpen, setPanelOpen] = useState(true);
+  const roomRef = useRef<HTMLDivElement>(null);
+  const [panelOpen, setPanelOpen] = useState(false);
+  useLayoutEffect(() => {
+    setPanelOpen(!sidePanelRoom(roomRef.current?.clientWidth || window.innerWidth, [320]));
+  }, []);
+  const closePanel = () => setPanelOpen(false);
+  const allowOverlay = useNarrowViewport() || !roomThreadWorking(group);
+  const projectRoom = useSidePanelRoom(320, projectPage && panelOpen);
+  const detailsRoom = useSidePanelRoom(340, !!detailsSection && !group.dm && !group.channelProject);
   const [panelTab, setPanelTab] = useState<ProjectPanelTab>("threads");
-  const [settingsTab, setSettingsTab] = useState<ProjectSettingsTab | null>(null);
+  const [settingsTab, setSettingsTab] = useState<ProjectSettingsTab | ProjectBudget | null>(null);
   const activeTab = projectPage ? "chat" : projectSurface ? ((!group.channelProject && ["board", "overview", "activity"].includes(shownProjectTab)) || (shownProjectTab === "board" && (state.config?.features?.projectsBoard === false || project?.settings.parts.board === false)) ? "chat" : shownProjectTab) : "chat";
   const showChat = activeTab === "chat";
   // The pinned message may be older than the held page (upstream #1527).
@@ -1636,7 +1598,10 @@ export function GroupView({ group }: { group: Group }) {
   );
   // A team-goal routine waiting on the person: its card, not "Thinking".
   const waitingRun = channelWaitingRun(state.routineRuns, group);
-  const presenceVisible = (waiting && !(waitingRun && waitingRun.botId === speaker?.id)) || popping !== null;
+  const openQuestion = speaker?.activity === "waiting-on-you" ? roomMessages.findLast((message) => message.kind === "options" && !message.card?.answered && !message.card?.dismissed && isQuestionCard(message.card))?.id : undefined;
+  // One clock: a member whose turn has a steps line is said to work (or to wait) there.
+  const stepsLineLive = liveStepsId(roomMessages, turnLiveState, Boolean(group.busyBotId)) !== undefined;
+  const presenceVisible = (waiting && !stepsLineLive && !(waitingRun && waitingRun.botId === speaker?.id)) || popping !== null;
   const poppingMessage = popping ? roomMessages.find((message) => message.id === popping.id) : undefined;
   // Unknown speaker: the neutral mascot below, never the first member's.
   const presenceSpeaker = speaker ?? members.find((member) => member.id === popping?.botId);
@@ -1701,6 +1666,9 @@ export function GroupView({ group }: { group: Group }) {
   useBottomFollowResize(scrollRef, transcriptRef, followRef, setupPending || !showChat ? null : transcriptKey);
   const scrollable = useCanScroll(scrollRef, transcriptRef, transcriptKey);
 
+  const noComposer = channelReadOnlyReason(group) !== null;
+  // A held approval has no row to open a window around: its box is always in view.
+  const heldFocus = noComposer ? undefined : heldRequestOf(roomMessages, state.focusMessage?.messageId);
   const appliedFocus = useRef<number | null>(null);
   const revealedFocus = useRef<number | null>(null);
   useEffect(() => {
@@ -1710,14 +1678,15 @@ export function GroupView({ group }: { group: Group }) {
       revealedFocus.current = focus.nonce;
       chooseProjectTab("chat");
     }
+    if (heldFocus) return;
     const targetIndex = roomMessages.findIndex((message) => message.id === focus.messageId);
     if (targetIndex < 0) return;
     appliedFocus.current = focus.nonce;
     const range = focusWindowRange(roomMessages.length, targetIndex);
     setBottomFollow(false);
     setTranscriptWindow({ key: transcriptKey, ...asLiveTail(range, roomMessages.length) });
-  }, [roomMessages, group.threadId, setBottomFollow, state.focusMessage, transcriptKey, chooseProjectTab]);
-  useFocusMessage(group.threadId, roomMessages.length > 0);
+  }, [heldFocus, roomMessages, group.threadId, setBottomFollow, state.focusMessage, transcriptKey, chooseProjectTab]);
+  useFocusMessage(group.threadId, roomMessages.length > 0, heldFocus);
   // A followed live tail stays within MAX_MOUNTED_ROWS (transcript-window.ts).
   useEffect(() => {
     setTranscriptWindow((w) => {
@@ -1734,7 +1703,7 @@ export function GroupView({ group }: { group: Group }) {
   useEffect(() => setInstructionsDraft(group.bulletin), [group.id, group.bulletin]);
   // an open folder editor belongs to the room it was opened in
   useEffect(() => setFolderOpen(false), [group.id]);
-  useEffect(() => setMembersOpen(false), [group.id]);
+  useEffect(() => setMembersOpen(null), [group.id]);
   // deps track the FULL messages.length, so expanding the window (which only
   // changes windowedMessages) can never re-trigger this bottom scrollTo.
   // `follow` is intentionally omitted — see ChatView.
@@ -1835,7 +1804,7 @@ export function GroupView({ group }: { group: Group }) {
   };
 
   // Static embers: one per member, a ring + dot on whoever is working.
-  const memberEmbers = members.map((b) => (
+  const memberEmbers = members.slice(0, 4).map((b) => (
     <span
       key={b.id}
       title={`${b.name}${group.busyBotId === b.id ? " , working now" : ""}`}
@@ -1844,7 +1813,7 @@ export function GroupView({ group }: { group: Group }) {
         group.busyBotId === b.id && "ring-2 ring-accent/50 ring-offset-1 ring-offset-app",
       )}
     >
-      <BotAvatar bot={b} state={normalizeState(b.mascotExpression) ?? "happy"} size={24} animated={false} />
+      <BotAvatar bot={b} state={normalizeState(b.mascotExpression) ?? "happy"} size={20} animated={false} />
       {group.busyBotId === b.id && (
         <span className="absolute -right-0.5 -top-0.5 size-2 rounded-full border border-app bg-accent" />
       )}
@@ -1856,7 +1825,7 @@ export function GroupView({ group }: { group: Group }) {
   return (
     <OutcomesProvider value={outcomes}>
     <ChipsProvider value={chips}>
-    <div className={projectPage ? "flex h-full min-w-0 flex-1" : "contents"}>
+    <div ref={roomRef} className="relative flex h-full min-w-0 flex-1 [&_[data-row-chrome]>span:first-of-type]:text-[12.5px]">
     <main className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
       {/* Call mode is mounted once at Shell level (App.tsx), keyed to the
           group on the call rather than the selected view. Its full-screen
@@ -1864,15 +1833,7 @@ export function GroupView({ group }: { group: Group }) {
           this column only, never the sidebar or side panels. */}
       <div ref={callSlotRef} className="pointer-events-none absolute inset-0" />
       {membersOpen && !group.dm && (
-        <ManageMembersPanel group={group} onClose={closeMembers} triggerRef={membersTriggerRef} />
-      )}
-      {detailsSection && !group.dm && !group.channelProject && (
-        <ChannelDetailsPanel
-          group={group}
-          initialSection={detailsSection}
-          onClose={closeDetails}
-          triggerRef={detailsTriggerRef}
-        />
+        <ManageMembersPanel group={group} draft={memberEditor.draft} keepEditing={membersOpen === "details"} onClose={closeMembers} triggerRef={membersTriggerRef} />
       )}
       {renameOpen && <RenameChannelDialog group={group} onClose={() => setRenameOpen(false)} />}
       {makeProjectOpen && !group.dm && (
@@ -1898,81 +1859,36 @@ export function GroupView({ group }: { group: Group }) {
           A project page has its own one-row header (ProjectPage.tsx), so the
           room header shows only while the project is still being set up. */}
       {!(projectPage && !setupPending) && (
-      <div
-        {...windowDrag}
-        className={cn(
-          "flex flex-wrap items-center justify-between gap-2 px-5 py-3",
-          // Below md the drawer button is the title row's first item, so the
-          // row starts nearer the edge; the desktop keeps its px-5.
-          "pl-3 md:pl-5",
-          // Same status-bar inset as ChatView's header; calc() so the desktop
-          // keeps py-3 when the inset is 0px.
-          "pt-[calc(0.75rem+env(safe-area-inset-top))]",
-        )}
-      >
-        <div className="flex min-w-0 basis-full items-center gap-2 md:basis-auto md:flex-1 md:min-w-[12rem]">
-          {/* Phones only, on the title's own row (OpenBotListButton.tsx). */}
-          <OpenBotListButton />
-          <span className="truncate text-[15px] font-semibold text-ink">{group.name}</span>
-          {/* Wide only on Chat: Files and Memory replace the transcript, so a docked pick would switch an unseen chat. */}
-          {!setupPending && !group.dm && <div className="min-w-0 max-w-[45%] shrink-0"><GroupTaskPicker group={group} dock={showChat} /></div>}
-        </div>
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setFindOpen((open) => !open)}
-            aria-label="Find in conversation"
-            aria-pressed={findOpen}
-            className={cn(
-              "rounded-md p-1.5 hover:bg-raised",
-              findOpen ? "text-accent" : "text-ink-secondary hover:text-ink",
-            )}
-            title={`Find in conversation (${modShortcut("F")})`}
-          >
-            <Search size={18} />
-          </button>
-          <GroupCallButton group={group} members={members} />
-          {!setupPending && !group.dm && <RoomWorkingFolderChip group={group} onToggle={() => setFolderOpen((open) => !open)} />}
-          {!setupPending && !group.dm && <DefaultResponderSelect group={group} members={members} />}
-          {group.dm ? (
-            memberEmbers
-          ) : (
-            // The roster lives where you already look to see who is in the
-            // room; a dashed + says the row is editable without shouting.
-            <button
-              ref={membersTriggerRef}
-              type="button"
-              onClick={() => setMembersOpen(true)}
-              title="Manage members"
-              aria-label={`Manage members: ${members.length} ${members.length === 1 ? "bot" : "bots"} in this channel`}
-              className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-full py-0.5 pl-1 pr-1.5 hover:bg-raised/60"
-            >
-              {memberEmbers}
-              <span className="flex size-[18px] items-center justify-center rounded-full border border-dashed border-hairline/70 text-ink-secondary">
-                <Plus size={11} />
-              </span>
-            </button>
-          )}
-          {/* Details and the overflow menu. Everything a channel is — its
-              instructions, its members, its files, what it remembers — used
-              to be spread across the strip below and the faces above, and
-              there was no way at all to rename, archive or delete a channel
-              from inside it. These two controls are that way. */}
-          {!group.dm && (
-            <>
-              {/* 1.0.26 (P02): a project has no Details modal on any path, flag off or before setup;
-                  its settings live in the project page's Settings. */}
-              {!group.channelProject && <button
-                ref={detailsTriggerRef}
-                type="button"
-                onClick={() => setDetailsSection("about")}
-                aria-label={`Details for ${group.name}`}
-                title="Details"
-                className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink"
-              >
-                <Info size={16} />
-                <span className="max-md:hidden">Details</span>
-              </button>}
+      <div className="@container/ch shrink-0">
+      <header {...windowDrag} className="flex min-h-14 flex-wrap items-center gap-1.5 @max-[520px]/ch:gap-1 border-b border-(--lk-line) pr-3 pl-3.5 pt-[env(safe-area-inset-top)]">
+        <OpenBotListButton className="size-11 [&>svg]:mx-auto" />
+        {!group.dm && <div className="flex shrink-0 -space-x-2.5 @max-[640px]/ch:hidden">
+          {members.slice(0, 2).map(bot => <BotAvatar key={bot.id} bot={bot} size={26} />)}
+        </div>}
+        <h1 className="min-w-12 max-w-56 truncate @max-[520px]/ch:flex-1 text-[14.5px] font-semibold text-ink" title={group.name}>{group.name}</h1>
+        {!group.dm && !group.channelProject && <span className="lk-badge @max-[800px]/ch:hidden">{t("ux.face-g3.channel")}</span>}
+        {!setupPending && !group.dm && <div className="min-w-[72px] max-w-[25%] shrink-[10]"><GroupTaskPicker group={group} dock={showChat} /></div>}
+        {showChat && <StopTurn group={group} header />}
+        <div className="flex-1 @max-[520px]/ch:basis-full @max-[520px]/ch:-my-0.5" />
+        {!setupPending && !group.dm && <DefaultResponderSelect group={group} members={members} checked={memberEditor.draft?.memberIds} />}
+        {group.dm ? memberEmbers : <button ref={membersTriggerRef} type="button" onClick={() => {
+          setMembersOpen(memberEditor.draft ? "details" : "alone");
+          if (!memberEditor.draft) memberEditor.begin();
+        }}
+          title="Manage members" aria-label={`Manage members: ${members.length} ${members.length === 1 ? "bot" : "bots"} in this channel`}
+          className="lk-pill shrink-0">
+          <span className="flex -space-x-[7px] @max-[640px]/ch:hidden">{memberEmbers}</span>
+          <span className="@max-[800px]/ch:hidden">{members.length === 1 ? t("ux.face-g3.bot") : t("ux.face-g3.bots", { count: members.length })}</span>
+          <Plus size={14} aria-hidden />
+        </button>}
+        {!setupPending && !group.dm && <RoomWorkingFolderChip group={group} onToggle={() => setFolderOpen(open => !open)} />}
+        <ToolButton icon={Search} onClick={() => setFindOpen(open => !open)} aria-label="Find in conversation" aria-pressed={findOpen} title={`Find in conversation (${modShortcut("F")})`} />
+        <GroupCallButton group={group} members={members} />
+        {!group.dm && <>
+          {!group.channelProject && <ToolButton icon={PanelRight} ref={detailsTriggerRef} onClick={() => setDetailsSection(detailsSection ? null : "about")}
+            aria-pressed={!!detailsSection} aria-label={`Details for ${group.name}`} title={t("ux.face-g3.details")}>
+            <span className="@max-[800px]/ch:hidden">{t("ux.face-g3.details")}</span>
+          </ToolButton>}
               <div className="relative">
                 <button
                   ref={menuTriggerRef}
@@ -1982,12 +1898,12 @@ export function GroupView({ group }: { group: Group }) {
                   aria-haspopup="menu"
                   aria-expanded={menuOpen}
                   title="More actions"
-                  className="rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink"
+                  className="lk-tool"
                 >
                   <MoreHorizontal size={18} />
                 </button>
-                {menuOpen && (
-                  <ChannelHeaderMenu
+                {menuOpen && menuTriggerRef.current && (
+                  <ChannelHeaderMenu opener={menuTriggerRef.current}
                     group={group}
                     onClose={() => {
                       setMenuOpen(false);
@@ -2010,9 +1926,8 @@ export function GroupView({ group }: { group: Group }) {
                   />
                 )}
               </div>
-            </>
-          )}
-        </div>
+        </>}
+      </header>
       </div>
       )}
       {/* A call running elsewhere: a strip in the layout, not a floating
@@ -2025,11 +1940,12 @@ export function GroupView({ group }: { group: Group }) {
             tabs, the chat composer and the board keep their room on a phone
             and in a short window. */}
         {projectPage ? <ProjectHeader group={group} project={project} members={members} panelOpen={panelOpen} dragProps={windowDrag}
-          start={<><OpenBotListButton /><div className="min-w-0 max-w-[45%] shrink-0 md:hidden"><GroupTaskPicker group={group} /></div></>}
-          tools={<>
-            <button type="button" onClick={() => setFindOpen((open) => !open)} aria-label="Find in conversation" aria-pressed={findOpen}
-              className={PROJECT_ICON} title={`Find in conversation (${modShortcut("F")})`}><TextSearch size={17} aria-hidden="true" /></button>
-            <GroupCallButton group={group} members={members} />
+          start={<OpenBotListButton className="size-11 [&>svg]:mx-auto" />} stop={showChat && <StopTurn group={group} header noHeader />}
+          tools={<GroupCallButton group={group} members={members} />} onFind={() => setFindOpen(open => !open)}
+          actions={<>
+            {desktop === true && projectCloseOffered(project) && <MenuRow icon={Archive} label={t("projects.close.title")} onSelect={() => setLifecycleDialog("close")} />}
+            {canEndProject && <MenuRow icon={Square} label={t("projects.end.title")} onSelect={() => openEndProject(document.activeElement as HTMLButtonElement)} />}
+            <div className="md:hidden"><GroupTaskPicker group={group} /></div>
           </>}
           onSettings={setSettingsTab} onContext={() => { setPanelOpen(true); setPanelTab("context"); }} onTogglePanel={() => setPanelOpen((open) => !open)} />
         : <ProjectTabs value={activeTab} onChange={chooseProjectTab} settingsOpen={menuOpen} onSettings={(trigger) => { menuTriggerRef.current = trigger; setMenuOpen((open) => !open); }} />}
@@ -2044,7 +1960,7 @@ export function GroupView({ group }: { group: Group }) {
       {placeDeletionNote && <DeletionNoteBanner note={placeDeletionNote} onDismiss={() => dismissDeletionNote(placeDeletionNote, (covers) => api("/api/deletions/dismiss", { method: "POST", body: JSON.stringify({ covers }) }), dispatch)} onRetry={async () => { const again = state.deletionNote?.retryBotId; if (again) { dispatch({ type: "deletionNote", note: null }); dispatch({ type: "deleteBot", source: "local", botId: again, attempt: newDeleteAttempt() }); return; } const response = await api("/api/deletions/retry", { method: "POST" }); dispatch({ type: "deletionOwed", notices: response?.notices, rev: response?.rev }); return response?.result; }} />}
 
       {/* Instructions: one pinned line; click to edit */}
-      {!setupPending && showChat && <div className="w-full px-5">
+      {!setupPending && showChat && <div className={cn("w-full px-5", cardWaits && instructionsOpen && "min-h-10 overflow-y-auto")}>
         {instructionsOpen ? (
           <div className="mb-1 rounded-lg border border-hairline/40 bg-panel p-2">
             <textarea dir="auto"
@@ -2083,7 +1999,7 @@ export function GroupView({ group }: { group: Group }) {
 
       {/* Working folder card — the chip in the header toggles it */}
       {!setupPending && showChat && folderOpen && !group.dm && (
-        <div className="w-full px-5">
+        <div className={cn("w-full px-5", cardWaits && "overflow-y-auto")}>
           <div className="mb-1">
             <RoomWorkingFolder group={group} />
           </div>
@@ -2096,38 +2012,34 @@ export function GroupView({ group }: { group: Group }) {
         if (!showChat) return null;
         const pinned = pinnedMessage?.kind === "text" ? pinnedMessage : undefined;
         const text = pinned ? (pinned.text ?? "").replace(/\s+/g, " ").trim() : "";
-        if (!pinned || !text) return null;
-        const sender = pinned.role === "user" ? "You" : (pinned.from?.name ?? "A bot");
-        return (
+        const sender = pinned?.role === "user" ? "You" : (pinned?.from?.name ?? "A bot");
+        const banner = pinned && text && (
           <div className="w-full px-5">
-            <div className="mb-2 flex items-center gap-2 rounded-lg border border-accent/25 bg-accent/[0.07] px-3 py-1.5">
-              <Pin size={12} className="shrink-0 text-accent" />
+            <div className="flex min-h-9 items-center gap-2 border-b border-(--lk-line-soft) text-ink-secondary">
+              <Pin size={15} className="shrink-0" />
               <button
                 onClick={() => dispatch({ type: "focusMessage", threadId: group.threadId, messageId: pinned.id })}
                 className="flex min-w-0 flex-1 items-baseline gap-2 text-left"
                 title="Jump to the pinned message"
               >
-                <span className="shrink-0 text-[11.5px] font-medium text-accent">{sender}</span>
+                <span className="shrink-0 text-[12.5px]">{t("ux.face-g3.pinned")}: <span className="sr-only">{sender}</span></span>
                 <span className="truncate text-[12.5px] text-ink-secondary">{text}</span>
               </button>
               <button
                 onClick={() => dispatch({ type: "patchGroup", groupId: group.id, patch: { pinnedMessageId: "" } })}
                 aria-label="Unpin message"
                 title="Unpin"
-                className="shrink-0 rounded p-0.5 text-ink-secondary hover:bg-raised hover:text-ink"
+                className="lk-tool"
               >
                 <X size={13} />
               </button>
             </div>
           </div>
         );
-      })()}
-
-      {projectSurface && !showChat && <ProjectViewBody tab={activeTab} group={group} members={members} project={project} />}
-
-      {/* At least the docked composer plus one row, so the composer never
-          rides up over the tabs and the header above it. */}
-      {showChat && <div className="relative min-h-0 flex-1" style={{ minHeight: composerDock.height + 48 }}>
+        // Below the 120px dock floor plus one enlarged pin (64px), the pin scrolls with the messages.
+        return <div className="flex flex-1 flex-col [container-type:size]" style={{ minHeight: DOCK_FLOOR_PX }}>
+          {banner && <div className="[@container(height<184px)]:hidden">{banner}</div>}
+      <div className="chat-pane relative min-h-0 flex-1" style={{ minHeight: DOCK_FLOOR_PX }}>
       {/* Beside the scrolling transcript, not in it (see ChatView). */}
       {!setupPending && <TranscriptTail scope={group.threadId} last={tailOf(roomMessages.at(-1))} />}
       <div
@@ -2161,6 +2073,7 @@ export function GroupView({ group }: { group: Group }) {
           else reachedTop();
         }}
       >
+        {banner && <div className="hidden [@container(height<184px)]:block">{banner}</div>}
         {setupPending ? (
           <div className="flex min-h-full w-full items-center py-8">
             <RoomSetup group={group} members={members} />
@@ -2230,9 +2143,11 @@ export function GroupView({ group }: { group: Group }) {
             transcript={roomMessages}
             emergingId={popping?.id}
             onReply={selectReply}
+            onSettings={projectPage ? budget => setSettingsTab(budget ?? "advanced") : undefined}
             scrollRef={scrollRef}
             followRef={followRef}
             follow={follow}
+            noComposer={noComposer}
           />
           {laterCount > 0 && (
             <div className="flex justify-center">
@@ -2256,7 +2171,7 @@ export function GroupView({ group }: { group: Group }) {
           )}
           {projectPage && !setupPending && !group.messagesUnloaded && !hasOlder(group) && <ProjectStarters group={group} starters={projectStarters(group, roomMessages)} />}
           {!group.busyBotId && <RoomProposedOutcome members={members} />}
-          {(speaker || presenceVisible) && (
+          {speaker || presenceVisible ? (
             <TurnPresence
               avatar={
                 <BotAvatar
@@ -2273,6 +2188,7 @@ export function GroupView({ group }: { group: Group }) {
               answering={popping !== null}
               since={speaker ? group.turnStartedAt ?? null : null}
               name={presenceName}
+              keepRoom
             >
               {popping ? (
                 <div className={cn(bubbleWidth(popping.text, false), "max-md:max-w-full rounded-2xl bg-card px-4 py-2.5 text-[15px] leading-relaxed text-ink")}>
@@ -2288,13 +2204,14 @@ export function GroupView({ group }: { group: Group }) {
                 </div>
               ) : null}
             </TurnPresence>
-          )}
+          ) : windowedMessages.length > 0 ? <TurnRoom /> : null}
           <HelpersLine helpers={roomHelpers} />
         </div>
         )}
       </div>
 
-      {jumpToLatestVisible(follow, scrollable, atLiveTail) && (
+      {openQuestion && <JumpToQuestion messageId={openQuestion} messages={roomMessages} scrollRef={scrollRef} bottom={composerDock.height} onJump={() => dispatch({ type: "focusMessage", threadId: group.threadId, messageId: openQuestion })} />}
+      {!openQuestion && jumpToLatestVisible(follow, scrollable, atLiveTail) && (
         <JumpToLatestButton
           bottom={composerDock.height}
           onClick={() => {
@@ -2307,9 +2224,9 @@ export function GroupView({ group }: { group: Group }) {
         />
       )}
 
-      <div ref={composerDock.ref} className="dock-safe-bottom absolute inset-x-0 bottom-0 z-[2]">
-      {shareAskOffered && shareAskOpen && <RoomShareAsk group={group} members={members} onClose={() => setShareAskOpen(false)} />}
-      {channelReadOnlyReason(group) ? <div role="status" className="border-t border-hairline bg-app px-4 py-3 text-[13px] text-ink-secondary">{channelReadOnlyReason(group)}</div> : <Composer
+      <div ref={composerDock.ref} className="dock-safe-bottom absolute inset-x-0 bottom-0 z-[2] flex max-h-full flex-col">
+      {shareAskOffered && shareAskOpen && <RoomShareAsk group={group} members={shareMembers} onClose={() => setShareAskOpen(false)} />}
+      {channelReadOnlyReason(group) ? <><div className="px-5"><StopTurn group={group} alone /></div><div role="status" className="border-t border-hairline bg-app px-4 py-3 text-[13px] text-ink-secondary">{channelReadOnlyReason(group)}</div></> : <Composer
         key={group.threadId}
         group={group}
         members={members}
@@ -2321,11 +2238,26 @@ export function GroupView({ group }: { group: Group }) {
         onRestoreReply={restoreReply}
       />}
       </div>
-      </div>}
+      </div>
+      </div>;
+      })()}
+      {projectSurface && !showChat && <ProjectViewBody tab={activeTab} group={group} members={members} project={project} />}
     </main>
-    {projectPage && panelOpen && <ProjectSidePanel group={group} members={members} project={project} tab={panelTab} onTab={setPanelTab} onSettings={setSettingsTab} />}
+      {detailsSection && !group.dm && !group.channelProject && (
+        <div className="contents" {...detailsRoom.props}>
+        <ChannelDetailsPanel
+          group={group}
+          overlay={detailsRoom.over && allowOverlay}
+          editor={memberEditor}
+          initialSection={detailsSection}
+          onClose={closeDetails}
+          triggerRef={detailsTriggerRef}
+        />
+        </div>
+      )}
+    {projectPage && panelOpen && <div className="contents" {...projectRoom.props}><ProjectSidePanel overlay={projectRoom.over && allowOverlay} onClose={closePanel} group={group} members={members} project={project} tab={panelTab} onTab={setPanelTab} onSettings={setSettingsTab} /></div>}
     {projectPage && settingsTab && <LazyOverlay name="project-settings" kind="dialog" covers="while-loading" onRetry={ProjectSettings.retry} onDismiss={() => setSettingsTab(null)}>
-      {loadedLayer => <ProjectSettings.Component layerLifecycle={loadedLayer} group={group} members={members} project={project} initialTab={settingsTab} onClose={loadedLayer.dismiss} onContext={() => { setPanelOpen(true); setPanelTab("context"); }} onDelete={() => { setSettingsTab(null); setConfirmDelete(true); }} onEndProject={canEndProject ? openEndProject : undefined} />}
+      {loadedLayer => <ProjectSettings.Component layerLifecycle={loadedLayer} group={group} members={members} project={project} initialTab={typeof settingsTab === "string" ? settingsTab : "usage"} initialBudget={typeof settingsTab === "string" ? undefined : settingsTab} onClose={loadedLayer.dismiss} onContext={() => { setPanelOpen(true); setPanelTab("context"); }} onDelete={() => { setSettingsTab(null); setConfirmDelete(true); }} onEndProject={canEndProject ? openEndProject : undefined} />}
     </LazyOverlay>}
     </div>
     </ChipsProvider>

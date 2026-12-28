@@ -28,7 +28,7 @@ const posixOnly = describe.skipIf(process.platform === "win32");
 const transport = globalThis.fetch;
 let server: VerificationServer, headers: Record<string, string>, folder = "", restore: () => void;
 const remote = async (method: string, path: string, body?: unknown) => (await transport(`${server.info.url}${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })).json() as Promise<any>;
-const roomOf = async (id: string) => ((await remote("GET", "/api/bots")).groups as Array<{ id: string; threadId: string; messages: Array<{ role: string; text: string }>; tasks?: Array<{ threadId: string; title: string; createdAt: number }> }>).find((group) => group.id === id)!;
+const roomOf = async (id: string) => ((await remote("GET", "/api/bots")).groups as Array<{ id: string; memberIds: string[]; defaultResponder: { kind: string; botId?: string }; threadId: string; messages: Array<{ role: string; text: string }>; tasks?: Array<{ threadId: string; title: string; createdAt: number }> }>).find((group) => group.id === id)!;
 const settle = async (check: () => boolean | Promise<boolean>, ms = 15000) => {
   const end = Date.now() + ms;
   while (!(await check()) && Date.now() < end) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
@@ -143,11 +143,12 @@ posixOnly("q1026-proj-ui through the real store and the booted server", () => {
       await press(button(/archive-project/));
     }
     await press(button("New or share"));
-    await settle(() => Boolean(button(/^New Project/)));
-    await press(button(/^New Project/));
+    await settle(() => Boolean(button(/^New project/)));
+    await press(button(/^New project/));
     await settle(() => button("Create project")?.disabled === false);
     const form = document.querySelector<HTMLFormElement>("#project-new-form")!;
-    const proposed = form.querySelector("fieldset:last-child p")?.textContent;
+    const lead = form.querySelector("fieldset:last-child")!;
+    const proposed = [lead.querySelector(".lk-row-title")?.textContent, lead.querySelector(".lk-row-meta")?.textContent];
     const input = form.querySelector("input")!;
     const purpose = entry.startsWith("a project") ? "Sort the chart drawer" : "Arrange the chart drawer";
     await act(async () => {
@@ -162,9 +163,219 @@ posixOnly("q1026-proj-ui through the real store and the booted server", () => {
     const project = await remote("GET", `/api/groups/${group.id}/project`);
     const bot = bots.find((candidate: { name: string }) => candidate.name === "Current fixture");
     expect({ proposed, lead: project?.settings.leadBotId, members: group?.memberIds }).toEqual({
-      proposed: "Current fixture answers · add more bots later", lead: bot.id, members: [bot.id],
+      proposed: ["Current fixture answers", "Add more bots later"], lead: bot.id, members: [bot.id],
     });
   }, 60000);
+
+  async function editRoutingRoom(width = 1440) {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+    vi.stubGlobal("innerWidth", width);
+    const { bots } = await remote("GET", "/api/bots");
+    const idOf = (name: string) => bots.find((bot: { name: string }) => bot.name === name).id as string;
+    const a = idOf("Lead fixture"), b = idOf("Current fixture"), c = idOf("Extra fixture");
+    const { group } = await remote("POST", "/api/groups", { name: "Routing room", memberIds: width === 390 ? [a, b, c] : [a, b],
+      setup: { bulletin: "", defaultResponder: { kind: "member", botId: a } } });
+    const patches: Promise<Response>[] = [], bodies: unknown[] = [];
+    connectStore((input, init) => {
+      if (init?.method !== "PATCH" || !String(input).endsWith("/api/groups/" + group.id)) return transport(input, init);
+      bodies.push(JSON.parse(String(init.body)));
+      const response = transport(input, init);
+      patches.push(response);
+      return response;
+    });
+    mount(h(StoreProvider, null, h(Page, { id: group.id })));
+    await settle(() => Boolean(button("Details for Routing room")));
+    if (width === 1440) {
+      await press(button("Details for Routing room"));
+      await press(button("Add a bot"));
+    }
+    const saved = async () => {
+      await act(async () => { await Promise.all(patches); });
+      return roomOf(group.id);
+    };
+    return { a, b, c, group, saved, bodies };
+  }
+
+  const manage = () => press(document.querySelector<HTMLButtonElement>('header [aria-label^="Manage members:"]')!);
+  const modal = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label^="Manage members of"]')!;
+  const tick = (name: string, root: ParentNode = document) =>
+    [...root.querySelectorAll("label")].find(label => label.textContent?.includes(name))!.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  const radio = (value: string) => document.querySelector<HTMLInputElement>(`input[type="radio"][value="${value}"]`)!;
+  const header = () => button("Default responder")!;
+  const makeLead = async (root: ParentNode) => {
+    await press(root.querySelector<HTMLButtonElement>('button[aria-label="Current fixture"]')!);
+    expect(button("Make lead")).toBeDefined();
+    await press(button("Make lead"));
+  };
+
+  it.each(["header", "Details", "Manage members"])("applies the responder immediately with %s first", async first => {
+    const { b, saved, bodies } = await editRoutingRoom();
+    const mentions = { kind: "mentions" }, lead = { kind: "member", botId: b };
+    const chooseMentions = async () => {
+      if (first === "Details") return press(radio("mentions"));
+      await press(header());
+      await press(button("Only when mentioned"));
+    };
+    const leadFirst = first === "Manage members";
+    if (!leadFirst) await chooseMentions();
+    await manage();
+    await makeLead(modal());
+    const beforeSave = (await saved()).defaultResponder;
+    await press(button(/^Save ·/));
+    if (leadFirst) await chooseMentions();
+    const expected = leadFirst ? mentions : lead;
+    expect((await saved()).defaultResponder).toEqual(expected);
+    expect(header().textContent).toBe(leadFirst ? "Only when mentioned" : "Lead: Current fixture");
+    expect(radio(leadFirst ? "mentions" : "member:" + b).checked).toBe(true);
+    expect(beforeSave).toEqual(lead);
+    expect(button("Save members")?.disabled).toBe(true);
+    expect(bodies).toEqual((leadFirst ? [lead, mentions] : [mentions, lead]).map(defaultResponder => ({ defaultResponder })));
+    if (leadFirst) {
+      const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label^="Message "]')!;
+      const text = "A quiet note";
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, text);
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+      await settle(async () => (await saved()).messages.some(row => row.text === text));
+      expect((await saved()).messages.map(row => row.text)).toEqual([text]);
+    }
+  });
+
+  it.each(["Manage members", "Details"])("%s saves members only and offers Make lead after Save", async entry => {
+    const { a, b, c, saved, bodies } = await editRoutingRoom();
+    await press(tick("Extra fixture"));
+    await manage();
+    expect(tick("Extra fixture", modal()).checked).toBe(true);
+    expect(modal().querySelector('button[aria-label="Extra fixture"]')).toBeNull();
+    expect(radio("member:" + c)).toBeNull();
+    await makeLead(modal());
+    if (entry === "Details") {
+      await press(tick("Extra fixture", modal()));
+      await press(button("Cancel"));
+      expect(tick("Extra fixture").checked).toBe(true);
+    }
+    expect((await saved()).defaultResponder).toEqual({ kind: "member", botId: b });
+    await press(button(entry === "Details" ? "Save members" : /^Save ·/));
+    expect((await saved()).memberIds).toEqual([a, b, c]);
+    expect(bodies).toEqual([{ defaultResponder: { kind: "member", botId: b } }, { memberIds: [a, b, c] }]);
+    await manage();
+    await press(modal().querySelector<HTMLButtonElement>('button[aria-label="Extra fixture"]')!);
+    await press(button("Make lead"));
+    await press(button("Cancel"));
+    expect((await saved()).defaultResponder).toEqual({ kind: "member", botId: c });
+  });
+
+  it.each(["mentions", "everyone", "another bot", "Make lead"])("Details applies %s without saving pending membership", async last => {
+    const { a, b, c, saved } = await editRoutingRoom();
+    await press(tick("Extra fixture"));
+    if (last === "Make lead") await press(radio("mentions"));
+    await makeLead(document);
+    expect((await saved()).defaultResponder).toEqual({ kind: "member", botId: b });
+    const expected = last === "Make lead" ? { kind: "member", botId: b } : last === "another bot" ? { kind: "member", botId: a } : { kind: last };
+    const value = expected.botId ? "member:" + expected.botId : expected.kind;
+    if (last !== "Make lead") await press(radio(value));
+    expect(await saved()).toMatchObject({ defaultResponder: expected, memberIds: [a, b] });
+    expect(radio(value).checked).toBe(true);
+    await press(button("Save members"));
+    expect(await saved()).toMatchObject({ defaultResponder: expected, memberIds: [a, b, c] });
+  });
+
+  it("keeps the saved lead visible until Save and excludes unchecked bots from both menus", async () => {
+    const { a, b, saved } = await editRoutingRoom();
+    await press(tick("Lead fixture"));
+    expect(header().textContent).toBe("Lead: Lead fixture");
+    expect(radio("member:" + a).checked).toBe(true);
+    expect(radio("member:" + a).disabled).toBe(true);
+    await press(radio("member:" + b));
+    await press(header());
+    expect(button("Lead: Lead fixture")?.getAttribute("aria-disabled")).toBe("true");
+    await press(header());
+    await press(button("Save members"));
+    expect(await saved()).toMatchObject({ memberIds: [b], defaultResponder: { kind: "member", botId: b } });
+  });
+
+  it("shows Everyone responds after Save on the unticked lead in Manage members alone at 390", async () => {
+    const { a, b, c, saved, bodies } = await editRoutingRoom(390);
+    await manage();
+    const lead = tick("Lead fixture", modal());
+    await press(lead);
+    const hint = lead.closest("label")!.textContent;
+    expect(modal().querySelector('button[aria-label="Lead fixture"]')).toBeNull();
+    expect((await saved()).defaultResponder).toEqual({ kind: "member", botId: a });
+    expect(bodies).toEqual([]);
+    await press(button(/^Save ·/));
+    expect(await saved()).toMatchObject({ memberIds: [b, c], defaultResponder: { kind: "everyone" } });
+    expect(hint).toContain("Everyone responds after Save");
+    expect(bodies).toEqual([{ memberIds: [b, c] }]);
+    await settle(() => header().textContent === "Everyone responds");
+    expect(header().textContent).toBe("Everyone responds");
+  });
+
+  it("the server falls back to Everyone when a members-only change removes the lead", async () => {
+    const { b, c, group } = await editRoutingRoom(390);
+    await remote("PATCH", "/api/groups/" + group.id, { memberIds: [b, c] });
+    expect(await roomOf(group.id)).toMatchObject({ memberIds: [b, c], defaultResponder: { kind: "everyone" } });
+  });
+
+  it("reverts a refused responder change with one error and keeps the membership edit", async () => {
+    BrowserEvents.offline = true;
+    const { a, b, group, saved, bodies } = await editRoutingRoom();
+    await remote("PATCH", "/api/groups/" + group.id, { memberIds: [a] });
+    await press(tick("Extra fixture"));
+    await press(radio("member:" + b));
+    expect((await saved()).defaultResponder).toEqual({ kind: "member", botId: a });
+    expect(bodies).toEqual([{ defaultResponder: { kind: "member", botId: b } }]);
+    await settle(() => Boolean(button("Dismiss error")));
+    expect(header().textContent).toBe("Lead: Lead fixture");
+    expect(radio("member:" + a).checked).toBe(true);
+    expect(tick("Extra fixture").checked).toBe(true);
+    expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  });
+
+  it("applies Make lead in Project settings immediately to Main", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+    const { bots } = await remote("GET", "/api/bots");
+    const id = "lead-settings-fixture";
+    const members = ["Lead fixture", "Current fixture"].map(name => bots.find((bot: { name: string }) => bot.name === name).id);
+    await remote("POST", "/api/projects", { clientId: id, purpose: "Map the harbour", mode: "chat", members, leadBotId: members[0] });
+    await openPage(id);
+    await press(button("Project settings"));
+    await settle(() => Boolean(button("Members")));
+    await press(button("Members"));
+    await settle(() => button("Make lead")?.disabled === false);
+    await press(button("Make lead"));
+    await settle(() => Boolean(button("Current fixture answers")));
+    expect((await remote("GET", `/api/groups/${id}/project`)).settings.leadBotId).toBe(members[1]);
+    expect(button("Current fixture answers")).toBeDefined();
+  });
+
+  it("uses the saved roster and responder together when the live update is delayed", async () => {
+    BrowserEvents.offline = true;
+    const { a, b, c, saved } = await editRoutingRoom();
+    await press(tick("Lead fixture"));
+    await press(tick("Extra fixture"));
+    const release = Promise.withResolvers<void>();
+    const send = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "PATCH") await release.promise;
+      return send(input, init);
+    });
+    await manage();
+    await press(button(/^Save ·/));
+    const pending = { lead: header().textContent, newCandidate: !!radio("member:" + c) };
+    release.resolve();
+    await settle(() => Boolean(radio("member:" + c)));
+    expect(await saved()).toMatchObject({ memberIds: [b, c], defaultResponder: { kind: "everyone" } });
+    expect(header().textContent).toBe("Everyone responds");
+    expect(radio("everyone").checked).toBe(true);
+    expect(radio("member:" + a)).toBeNull();
+    expect(radio("member:" + c).disabled).toBe(false);
+    expect(pending).toEqual({ lead: "Lead: Lead fixture", newCandidate: false });
+  });
 
   it("archives from Project settings and renders the closed project", async () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -246,7 +457,7 @@ posixOnly("q1026-proj-ui through the real store and the booted server", () => {
     expect({ held, thread: (await roomOf("tap-project")).threadId }, "the owner's message in Main, on the server").toEqual({ held: ["Look through the sources and tell me what is there"], thread: main });
   }, 60000);
 
-  it("P08 suggestions start off; one member's switch turns them on and back off from Project settings", async () => {
+  it("P08 suggestions start on; one member's switch turns them off and back on from Project settings", async () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
     vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
     const { bots } = await remote("GET", "/api/bots");
@@ -269,17 +480,17 @@ posixOnly("q1026-proj-ui through the real store and the booted server", () => {
       return [lead, teammate].map(({ id: botId }) => current.find((bot: { id: string }) => bot.id === botId)?.suggestNextSteps);
     };
     await openMembers();
-    expect([rowSwitch(lead.name), rowSwitch(teammate.name)].map((item) => item?.getAttribute("aria-checked"))).toEqual(["false", "false"]);
-    await press(rowSwitch(lead.name));
-    await settle(() => rowSwitch(lead.name)?.getAttribute("aria-checked") === "true");
-    expect(await saved()).toEqual([true, undefined]);
-    await press(button("Close settings"));
-    await openMembers();
-    expect(rowSwitch(lead.name)?.getAttribute("aria-checked")).toBe("true");
-    expect(rowSwitch(teammate.name)?.getAttribute("aria-checked")).toBe("false");
+    expect([rowSwitch(lead.name), rowSwitch(teammate.name)].map((item) => item?.getAttribute("aria-checked"))).toEqual(["true", "true"]);
     await press(rowSwitch(lead.name));
     await settle(() => rowSwitch(lead.name)?.getAttribute("aria-checked") === "false");
     expect(await saved()).toEqual([false, undefined]);
+    await press(button("Close settings"));
+    await openMembers();
+    expect(rowSwitch(lead.name)?.getAttribute("aria-checked")).toBe("false");
+    expect(rowSwitch(teammate.name)?.getAttribute("aria-checked")).toBe("true");
+    await press(rowSwitch(lead.name));
+    await settle(() => rowSwitch(lead.name)?.getAttribute("aria-checked") === "true");
+    expect(await saved()).toEqual([true, undefined]);
   }, 60000);
 
   it("S7 ⋯ > Rename on a thread renames that thread on the server", async () => {
@@ -345,7 +556,7 @@ posixOnly("q1026-proj-ui through the real store and the booted server", () => {
   };
   const named = /^\W*New (thread|chat|conversation)/i;
 
-  it("S11a ＋ New thread in the Threads panel starts a new thread in the project, on the server, and opens it", async () => {
+  it("S11a New thread in the Threads panel starts a new thread in the project, on the server, and opens it", async () => {
     // On the 1.0.26 page only the Threads panel's own button counts; a page without that header (1.0.25) is searched whole.
     const inPanel = () => document.querySelector('header[aria-label="Project"]')
       ? [...document.querySelectorAll<HTMLButtonElement>("aside button")].find((el) => named.test(el.textContent ?? ""))
@@ -361,7 +572,7 @@ posixOnly("q1026-proj-ui through the real store and the booted server", () => {
     expect(held, "a new thread from the project page: on the server, open, shown").toEqual({ threads: 1, open: true, shown: true });
   }, 60000);
 
-  it("S11b ⋯ > ＋ New thread on Main starts a new thread in the project, on the server, and opens it", async () => {
+  it("S11b ⋯ > New thread on Main starts a new thread in the project, on the server, and opens it", async () => {
     const held = await startsNewThread("menu-new-project", async () => {
       await settle(() => Boolean(button("Thread menu")), 5000);
       await press(button("Thread menu"));
@@ -390,9 +601,11 @@ posixOnly("q1026-proj-ui through the real store and the booted server", () => {
       }
       return response;
     });
-    const picker = () => button("Chat list");
-    const nav = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("[data-task-nav]")].find(el => el.querySelector(".truncate")?.textContent === name);
-    const older = () => document.querySelector<HTMLButtonElement>("[data-show-older]") ?? undefined;
+    const picker = () => button("Project threads");
+    const list = () => document.querySelector('[role="dialog"][aria-label="Project threads"]');
+    const rows = () => [...(list()?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+    const nav = (name: string) => rows().find(el => el.querySelector(".truncate")?.textContent === name);
+    const older = () => rows().find(el => el.textContent === "Show older");
     const selected = (room: string) => roomOf(room).then(group => group.threadId);
     try {
       await press(picker());
@@ -411,7 +624,7 @@ posixOnly("q1026-proj-ui through the real store and the booted server", () => {
       await settle(async () => await selected(source) === moved, 3000);
       expect(await selected(source)).toBe(moved);
       await press(button("Thread menu"));
-      await press(button("→ Move to " + destination));
+      await press(button("Move to " + destination));
       await settle(async () => await selected(source) === "project-" + source, 5000);
       expect(await selected(source)).toBe("project-" + source);
       const target = await transport(server.info.url + `/api/groups/${destination}/tasks/${moved}`, { headers });
@@ -420,8 +633,9 @@ posixOnly("q1026-proj-ui through the real store and the booted server", () => {
       await act(async () => { release(); });
     }
 
-    await settle(() => !document.querySelector("[data-show-older]:disabled"), 3000);
-    if (!document.querySelector("[data-chat-list-menu]")) await press(picker());
+    if (!list()) await press(picker());
+    await settle(() => !older()?.disabled, 3000);
+    expect(list()).toBeTruthy();
     expect.soft(nav(title), "source chat picker after the Move and older page").toBeUndefined();
     if (timing === "loaded") expect(nav(other), "unrelated older source chat").toBeDefined();
 
@@ -460,7 +674,7 @@ posixOnly("q1026-proj-ui through the real store and the booted server", () => {
       await settle(() => !button("Archive"));
       const project = await remote("GET", `/api/groups/${group.id}/project`);
       expect({ effects, work: roomRequestById(db, request)?.state, lifecycle: project.lifecycle }).toEqual({
-        effects: "Open cards and requests will be cancelled. Running work will be interrupted and routines will be paused.",
+        effects: "It leaves the sidebar. You can bring it back. Open cards and requests will be cancelled. Running work will be interrupted and routines will be paused.",
         work: "cancelled",
         lifecycle: "closed",
       });

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { BOX_FRAME, BoxHead, BoxBody, BoxFoot } from "./ui/BoxShell";
 import { useEffect, useState } from "react";
 import { Switch } from "./SettingsPrimitives";
@@ -13,11 +14,13 @@ export function BrowserExternalClients() {
   const [error, setError] = useState("");
   const [review,setReview]=useState<{body:Record<string,unknown>;disclosure:{lines:string[];disclosureKey:string}}|null>(null);
   const [pending, setPending] = useState(false);
+  const [pairedLabel, setPairedLabel] = useState("");
+  useFrameDraft(Boolean(settings?.enabled && label && label !== pairedLabel));
   const load = async () => setSettings(await api("/api/browser-extension/clients"));
   useEffect(() => { let mounted = true; void api("/api/browser-extension/clients").then(value => { if (mounted) setSettings(value); }).catch(cause => { if (mounted) setError(String(cause.message ?? cause)); }); return () => { mounted = false; }; }, []);
   const act = async (body: Record<string, unknown>) => {
     setPending(true); setError(""); setConfig("");
-    try { if(body.action==='pair'&&!body.disclosureKey){const response=await api("/api/browser-extension/clients",{method:"POST",body:JSON.stringify({...body,action:"preview"})});setReview({body,disclosure:response.disclosure});return;} const response = await api("/api/browser-extension/clients", { method: "POST", body: JSON.stringify(body) }); setReview(null); if (response.config) setConfig(JSON.stringify(response.config, null, 2)); await load(); }
+    try { if(body.action==='pair'&&!body.disclosureKey){const response=await api("/api/browser-extension/clients",{method:"POST",body:JSON.stringify({...body,action:"preview"})});setReview({body,disclosure:response.disclosure});return;} const response = await api("/api/browser-extension/clients", { method: "POST", body: JSON.stringify(body) }); setReview(null); if (response.config) { setConfig(JSON.stringify(response.config, null, 2)); setPairedLabel(String(body.label)); } await load(); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "Could not change browser connections."); }
     finally { setPending(false); }
   };

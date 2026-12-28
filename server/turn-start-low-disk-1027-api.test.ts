@@ -6,6 +6,7 @@
 // owner sees that the message failed, and the next message is answered.
 // (A message typed while the chat is still taken waits for the ended turn's release, which is not this file's: SendStore.drainable.)
 import { expect, it } from "vitest";
+import { DISK_FLOOR_OWNER_COPY } from "./db-busy.ts";
 import { allowWrites, api, busy, endTurn, newBot, promptsWith, refusedCount, refuseWrites, registerOwedWritesFixture, send, sleep } from "./testing/owed-writes-fixture.ts";
 
 registerOwedWritesFixture();
@@ -24,7 +25,7 @@ for (const kind of ["full", "lock"] as const) it(`${kind === "full" ? "a full di
   await expect.poll(failures, { timeout: 45_000, interval: 250 }).toHaveLength(1);
   expect((await send(bot, next, `start-${kind}-02`)).status).toBe(202);
   await expect.poll(() => promptsWith(next).length, { timeout: 45_000, interval: 250 }).toBe(1);
-  expect(await failures()).toEqual([expect.stringContaining(kind === "full" ? "disk is full" : "database is locked")]);
+  expect(await failures()).toEqual([expect.stringContaining(kind === "full" ? DISK_FLOOR_OWNER_COPY : "database is locked")]);
   await expect.poll(() => busy(bot), { timeout: 20_000 }).toBe(false);
   expect(promptsWith(text).length, "never sent twice").toBeLessThanOrEqual(1);
 }, 180_000);

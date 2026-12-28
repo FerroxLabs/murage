@@ -4,9 +4,10 @@ import {it,expect,beforeAll,afterAll} from "vitest";
 import {execFileSync} from "node:child_process";
 import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
-import {dirname,join,resolve} from "node:path";
+import {join} from "node:path";
+import {stageNativeMeter} from "./memory/testing/native-meter-build.ts";
 let nativeRoot:string;
-beforeAll(()=>{nativeRoot=mkdtempSync(join(tmpdir(),"sentinel-regression-native-"));execFileSync("cc",["-std=c11","-D_GNU_SOURCE","-O2","-Wall","-Werror","-fPIC","-shared","-DNAPI_VERSION=9","-I",resolve(dirname(process.execPath),"../include/node"),"native/engine-exclusion/exclusion.c","native/engine-exclusion/meter.c","-o",join(nativeRoot,"engine-exclusion.node")]);});
+beforeAll(()=>{nativeRoot=mkdtempSync(join(tmpdir(),"sentinel-regression-native-"));stageNativeMeter(nativeRoot);});
 afterAll(()=>{if(nativeRoot)rmSync(nativeRoot,{recursive:true,force:true});});
 function run(body:string){
  const root=mkdtempSync(join(tmpdir(),"sentinel-regression-"));
@@ -54,19 +55,21 @@ it("inventory independently enumerates nested scanner spawn and Linux autostart"
 it("H2 real scheduler readback restores the old task while attached fallback coverage remains UNKNOWN",()=>{
  expect(run(`
   const boundary=await import('./server/health/host-boundary.ts');
-  const {reconcileSentinelRegistration,writeRegistrationRecord}=await import('./electron/sentinel-schedule.mjs');
+  const {reconcileSentinelRegistration,sentinelInvocation,writeRegistrationRecord}=await import('./electron/sentinel-schedule.mjs');
   const entry=(await import('node:path')).resolve('server/sentinel/cli.ts');
   const id=sentinelInstallationId(data);
   const current={version:1,installationId:id,installationRoot:data,inputRoot:join(data,'health'),outputRoot:output,sources:boundary.sourcePaths(join(data,'health')),executable:{path:process.execPath,entry,sha256:null},scheduleRevision:1};
   mkdirSync(join(root,'state'),{recursive:true,mode:0o700});
   if(!boundary.ensureOutputRoot(output).ok||!boundary.writeDescriptor(current).ok)throw Error('fixture descriptor');
-  writeRegistrationRecord(output,{installationId:id,state:'registered',mechanism:'systemd',revision:1,registeredAt:1,provenAt:null,current:{...current.executable,revision:1},previous:null,reason:null});
+  const mechanism=process.platform==='win32'?'task-scheduler':process.platform==='darwin'?'launchd':'systemd';
+  const {executable,args}=sentinelInvocation({platform:process.platform,descriptor:current,descriptorPath:descriptor});
+  writeRegistrationRecord(output,{installationId:id,state:'registered',mechanism,revision:1,registeredAt:1,provenAt:null,current:{...current.executable,revision:1},previous:null,reason:null});
   const installed=[];
-  const provider={install:async d=>{installed.push(d.scheduleRevision);},read:async()=>({registered:true,mechanism:'systemd',executable:process.execPath,args:[entry,descriptor,'--once'],owner:null,revision:1,lastResult:0})};
-  const result=await reconcileSentinelRegistration({platform:'linux',installationId:id,installationRoot:data,outputRoot:output,executable:process.execPath,entrySource:entry,provider,boundary,probe:async()=>0});
+  const provider={install:async d=>{installed.push(d.scheduleRevision);},read:async()=>({registered:true,mechanism,executable,args,owner:null,revision:1,lastResult:0})};
+  const result=await reconcileSentinelRegistration({installationId:id,installationRoot:data,outputRoot:output,executable:process.execPath,entrySource:entry,provider,boundary,probe:async()=>0});
   receiver.accept({type:'uncovered'});attach();
-  console.log(JSON.stringify({reason:result.reason,restored:installed.length===2&&installed[1]===1,covered:ioMeterCoverageKnown()}));
- `)).toEqual({reason:"readback",restored:true,covered:false});
+  console.log(JSON.stringify({reason:result.reason,installed,covered:ioMeterCoverageKnown()}));
+ `)).toEqual({reason:"readback",installed:[2,1],covered:false});
 });
 
 it("H2 legacy coverage export also refuses a partial attached writer set",()=>{

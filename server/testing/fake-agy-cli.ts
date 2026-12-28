@@ -15,6 +15,7 @@
 //     global MCP config, calls list_bots then ask_bot, and returns the peer's
 //     real reply. This pins the Antigravity/Gemini comms path end to end.
 //
+//   FAKE_AGY_TOOL_ERROR=<text>: that one tool ran and failed with this text
 //   FAKE_AGY_TOOL=<name>
 //     the tool step's name (default write_to_file).
 //   FAKE_AGY_TOOL_CALLS=<json [{name, args}]>
@@ -457,10 +458,10 @@ if (process.env.FAKE_AGY_DUMP && toolCalls) writeFileSync(`${process.env.FAKE_AG
 const denial = toolCalls ? null : hookDenial(toolName);
 if (toolCalls) {
   // the tool steps ran above
-} else if (denial !== null || process.env.FAKE_AGY_DENIED_COMMAND === "1") {
+} else if (denial !== null || process.env.FAKE_AGY_DENIED_COMMAND === "1" || process.env.FAKE_AGY_TOOL_ERROR) {
   // A native permission denial did not execute the tool. Reporting DONE
   // here fabricates an unapproved execution before the denied_actions result.
-  const message = denial !== null ? `tool call denied by pre-tool hook: ${denial}` : "command denied by native permissions";
+  const message = denial !== null ? `tool call denied by pre-tool hook: ${denial}` : process.env.FAKE_AGY_TOOL_ERROR ?? "command denied by native permissions";
   out({ event: "step_update", conversation_id: CONV, step_update: { conversation_id: CONV, step_index: 0, state: "ERROR", step_type: "tool", tool_name: toolName, tool_info: { name: toolName, parameters: {}, error: { type: "TOOL_ERROR", message } } } });
   if (process.env.FAKE_AGY_DUMP) writeFileSync(`${process.env.FAKE_AGY_DUMP}.hook.json`, JSON.stringify({ tool: toolName, denial }));
 } else {

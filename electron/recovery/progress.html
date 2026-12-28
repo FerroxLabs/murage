@@ -3,25 +3,26 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>Backing up your workspace</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Murage</title>
+  <link rel="stylesheet" href="../look.css">
   <link rel="stylesheet" href="progress.css">
   <script src="progress.js" defer></script>
 </head>
 <body>
   <main>
-    <p class="eyebrow">MURAGE</p>
-    <h1 id="heading">Backing up your workspace</h1>
-    <p id="lede">Murage closes so your whole workspace is copied while nothing is changing. This can take a while on a large workspace. It reopens by itself.</p>
-    <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="4" aria-valuenow="0" id="bar"><span id="fill"></span></div>
-    <ol id="steps">
-      <li data-step="1">Checking your backup folder and recovery key</li>
-      <li data-step="2">Copying and locking your workspace</li>
-      <li data-step="3">Checking the backup can be opened</li>
-      <li data-step="4">Reopening Murage</li>
-    </ol>
-    <p id="detail"></p>
-    <p id="status" role="status" aria-live="polite"></p>
+    <div class="top">
+      <svg class="fl" width="28" height="28" viewBox="-36 -8 260 272" aria-hidden="true"><defs><linearGradient id="flame" x1="1" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffa686"/><stop offset=".55" stop-color="#FF6B35"/><stop offset="1" stop-color="#c7532a"/></linearGradient></defs><path d="M187.899,164.809 C185.803,214.868 144.574,254.812 94.000,254.812 C42.085,254.812 -0.000,211.312 -0.000,160.812 C-0.000,154.062 -0.121,140.572 10.000,117.812 C16.057,104.191 19.856,95.634 22.000,87.812 C23.178,83.513 25.469,76.683 32.000,87.812 C35.851,94.374 36.000,103.812 36.000,103.812 C36.000,103.812 50.328,92.817 60.000,71.812 C74.179,41.019 62.866,22.612 59.000,9.812 C57.662,5.384 56.822,-2.574 66.000,0.812 C75.352,4.263 100.076,21.570 113.000,39.812 C131.445,65.847 138.000,90.812 138.000,90.812 C138.000,90.812 143.906,83.482 146.000,75.812 C148.365,67.151 148.400,58.573 155.999,67.813 C163.226,76.600 173.959,93.113 180.000,108.812 C190.969,137.321 187.899,164.809 187.899,164.809 Z" fill="url(#flame)"/><ellipse cx="70" cy="176" rx="11" ry="17" fill="#fff"/><ellipse cx="116" cy="176" rx="11" ry="17" fill="#fff"/><path d="M82 212 q11 9 22 0" stroke="#fff" stroke-width="8" stroke-linecap="round" fill="none"/></svg>
+      <div class="who"><b id="kind">Backup</b></div>
+      <span class="of" id="step"></span>
+    </div>
+    <div class="mid">
+      <h1 id="heading"></h1>
+      <p class="det"><span id="detail"></span><time id="started"></time></p>
+      <div class="seg" id="bar" role="progressbar" aria-labelledby="heading" aria-valuemin="1" aria-valuemax="4" aria-valuenow="1"></div>
+      <div class="lab" id="labels" aria-hidden="true"></div>
+    </div>
+    <p class="note" id="status" role="status" aria-live="polite"></p>
   </main>
 </body>
 </html>

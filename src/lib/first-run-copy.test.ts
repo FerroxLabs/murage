@@ -161,6 +161,12 @@ describe("first run copy: the house rules", () => {
 });
 
 describe("first run copy: the things the flow promises", () => {
+  // Full access deletes an ordinary folder without asking (server/capability-code-agreement-1027.test.ts), so the Chief never says it asks first.
+  it("names only what the Chief asks about at Full access", () => {
+    expect(FIRST_RUN_COPY.hire.lead).toContain("I normally ask before messaging someone new or posting in public.");
+    expect(FIRST_RUN_COPY.hire.lead).not.toMatch(/always ask|delet/);
+  });
+
   // THIS ASSERTED ON STRINGS NOBODY COULD READ, AND THAT IS WHY THEY WERE
   // STILL THERE.
   //
@@ -624,16 +630,16 @@ describe("first run copy: the 1.0.12 lines (UX-FIRSTRUN-SCALE-1012 §1)", () => 
   });
 
   it("reports what the look around found in one line, and only what it found", () => {
-    const reading = (over: Partial<{ agents: { name: string; installed: boolean; localModel?: { model: string } }[]; signedOutAgents: { name: string }[] }>) =>
+    const reading = (over: Partial<{ agents: { name: string; installed: boolean; localModel?: { model: string; place?: "here" | "elsewhere" } }[]; signedOutAgents: { name: string }[] }>) =>
       ({ agents: [], signedOutAgents: [], ...over });
     expect(probeLine(null)).toBeNull();
     expect(probeLine(reading({}))).toBeNull();
     expect(probeLine(reading({ agents: [{ name: "Claude Code", installed: true }] }))).toBe("Found Claude Code, signed in.");
     expect(probeLine(reading({ signedOutAgents: [{ name: "Codex" }] }))).toBeNull();
-    expect(probeLine(reading({ agents: [{ name: "Local", installed: true, localModel: { model: "Qwen3 27B" } }] })))
+    expect(probeLine(reading({ agents: [{ name: "Local", installed: true, localModel: { model: "Qwen3 27B", place: "here" } }] })))
       .toBe("Found Qwen3 27B running on this computer.");
     expect(probeLine(reading({ agents: [{ name: "Fuigo", installed: false }] }))).toBe("Found the engine that came in the box.");
-    expect(probeLine(reading({ agents: [{ name: "Claude Code", installed: true }, { name: "L", installed: true, localModel: { model: "q" } }] })))
+    expect(probeLine(reading({ agents: [{ name: "Claude Code", installed: true }, { name: "L", installed: true, localModel: { model: "q", place: "here" } }] })))
       .toBe("Found Claude Code and a local model. Details next.");
   });
 

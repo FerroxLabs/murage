@@ -1,3 +1,5 @@
+import "./settings/settings.css";
+import { newSettingsPages } from "@/lib/settings-new-pages";
 import { installerOffer } from "@/lib/update-card";
 import { openInstallerPage } from "@/lib/open-external";
 // App settings, as a real modal with sections rather than one long panel.
@@ -8,17 +10,23 @@ import { openInstallerPage } from "@/lib/open-external";
 // 0.1.62 (NAV-OVERHAUL.md, Option B): six group headings over short pages
 // that each do one job. The section ids, their groups and their search words
 // live in lib/settings-sections.ts; this file owns the icons and the pages.
-import { LazyBoundary, retryableLazy } from "./LazyBoundary";
-import { t } from "@/lib/i18n";
-import { DISCARD_SETTINGS_CHANGES, settingsDrafts } from "@/lib/settings-drafts";
+import { LazyBoundary, LOAD_FAILURE, retryableLazy } from "./LazyBoundary";
+import { t } from "@/lib/settings-words-pack";
+import { flushSync } from "react-dom";
+import { DISCARD_SETTINGS_CHANGES, FrameDrafts, settingsDrafts, useFrameDraft } from "@/lib/settings-drafts";
 import { waitForAnchor } from "@/lib/anchor-wait";
 import { landOnSetting, type LandingElement } from "@/lib/settings-landing";
-import { Fragment, Suspense, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { Archive, BookOpen, Bot, Brain, LayoutDashboard, MessageSquare, SlidersHorizontal, Coins, Globe, LifeBuoy, Monitor, Phone, Puzzle, Search, Smartphone, Trash2, User, Users, Wrench, X } from "lucide-react";
+import { Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { HardDrive, Archive, BookOpen, Bot, Brain, LayoutDashboard, MessageSquare, SlidersHorizontal, Coins, Globe, LifeBuoy, Monitor, Phone, Puzzle, Search, Smartphone, Trash2, User, Users, Wrench, X } from "lucide-react";
 import { api, useStore, type AppSettingsSection, type Bot as BotRecord, type ConfigStatus } from "@/state/store";
 import type { BotSettingsLeave } from "./BotSettingsPane";
 import { loadBotSettingsPane, loadedBotSettingsPane } from "@/lib/bot-settings-pane-load";
-import { leaveBotPage, registerBotPageLeave } from "@/lib/settings-leave";
+import { leaveBotPage, leaveSettingsPage, registerBotPageLeave, registerSettingsFrameLeave } from "@/lib/settings-leave";
+import { botSettingsLocation, hasBotSettingsReturn, restoreBotSettingsReturn } from "@/lib/open-settings-address";
+import type { BackWords } from "@/lib/settings-return";
+import { settingsRoster } from "@/lib/settings-roster";
+import { loadSectionOrder } from "@/lib/sidebar-preferences";
+import { FRAME_ICONS, PageSelectArrow, SettingsPageFrame } from "./settings/SettingsPageFrame";
 import { builtInBrowserEnabled, skillRecorderEnabled } from "@/lib/feature-flags";
 import { useUpdaterState, type UpdaterState } from "@/lib/updater";
 import { Card, Switch } from "./SettingsPrimitives";
@@ -29,6 +37,7 @@ import { cloudSectionBlocked, ON_YOUR_COMPUTER_ONLY, ON_YOUR_COMPUTER_ONLY_DETAI
 import { isCloudOrigin } from "@/lib/cloud-workspace";
 import { openFirstRun } from "@/lib/first-run";
 import { cn } from "@/lib/cn";
+import "./ui/page-area.css";
 import { BOX_PANES, BoxBody, BoxHead } from "./ui/BoxShell";
 import { useSurfaceState } from "@/lib/use-surface";
 import {
@@ -139,6 +148,8 @@ export function SetupAgainRow() {
 /** The Updates row's line. It leads with the running version: Linux has no
  * About panel, so this is the one place that version is shown. */
 export function updatesSubtitle(s: UpdaterState | null): string {
+  if (s?.action === "metered") return t("updates.metered");
+  if (s?.action === "backup-failed") return t("updates.backupFailed");
   if (s?.status === "error" && s.action === "download-from-murage") return t("updates.verificationRefused");
   const running = s?.currentVersion ? `Murage ${s.currentVersion}. ` : "";
   return running + updatesStatusLine(s);
@@ -146,6 +157,8 @@ export function updatesSubtitle(s: UpdaterState | null): string {
 
 /** Where the update stands, without the running version in front of it (the About card puts the version in its headline). */
 export function updatesStatusLine(s: UpdaterState | null): string {
+  if (s?.action === "backup-failed") return t("updates.backupFailed");
+  if (s?.action === "metered") return t("updates.metered");
   const installer=installerOffer(s);
   if(installer)return t("updates.installerSteps",{version:installer.version});
   if (s?.status === "error" && s.action === "download-from-murage") return t("updates.verificationRefused");
@@ -180,14 +193,16 @@ export function UpdateActionButton({ state: s }: { state: UpdaterState | null })
     Promise.resolve(window.muragebox?.openExternal?.(url)).catch(() => setOpenFailed(true));
   };
   if (!updater || s?.status === "deferred") return null;
+  const backupFailed = s?.status === "downloaded" && s.action === "backup-failed";
   return (
     <>
+    {backupFailed && <button type="button" className="px-3 py-1.5 text-[13px] text-ink-secondary hover:bg-control" onClick={() => void updater.install(true)}>{t("updates.withoutBackup")}</button>}
     <button
       onClick={() => {
         if(installer){ void openInstallerPage(installer.url, setOpenFailed); return; }
         if (s?.status === "error" && s.action === "download-from-murage") return openPage("https://murage.ai/download");
         if (s?.status === "available") return void updater.download();
-        if (s?.status === "downloaded") return void updater.install();
+        if (s?.status === "downloaded") return void updater.install(false);
         if (s?.status === "error") return void updater.retry();
         void updater.check();
       }}
@@ -198,7 +213,7 @@ export function UpdateActionButton({ state: s }: { state: UpdaterState | null })
       {installer ? t("updates.downloadInstaller",{version:installer.version}) : s?.status === "available"
         ? t("updates.download")
         : s?.status === "downloaded"
-          ? s.installMode === "handoff" ? "Install" : t("updates.restartInstall")
+          ? backupFailed ? t("updates.retry") : s.installMode === "handoff" ? "Install" : t("updates.restart")
           : s?.status === "installing" ? "Preparing…"
             : s?.status === "error" ? s.action === "download-from-murage" ? t("updates.downloadFromMurage") : t("updates.retry")
           : t("updates.check")}
@@ -284,6 +299,7 @@ export function BrowserProfilesRow() {
   const [busy, setBusy] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; name: string; expected: Array<{ id: string; name: string }> } | null>(null);
   const [error, setError] = useState("");
+  useFrameDraft(renaming !== null && renaming.name !== renaming.expected.find(profile => profile.id === renaming.id)?.name);
   // Windows temporarily gates the live browser surface, but upgraded users
   // must still be able to rename or permanently erase existing sessions.
   // The packaged server can perform that private lifecycle cleanup without
@@ -362,7 +378,7 @@ export function BrowserProfilesRow() {
       subtitle="Save a browser sign-in and choose which bots share it. Create a profile from a bot's Browser tab."
     >
       {profiles.length === 0 ? (
-        <div className="text-[13px] text-ink-secondary">No profiles yet. Pick "+ Add profile…" under a bot's browser.</div>
+        <div className="text-[13px] text-ink-secondary">{t("browser.noProfiles")}</div>
       ) : (
         <div className="flex flex-col divide-y divide-hairline/30">
           {profiles.map((profile) => {
@@ -481,7 +497,17 @@ export function inSettingsTabOrder(element: Pick<Element, "closest" | "parentEle
 
 /** The one Settings window. With `bot` it shows that bot's page under the Bots group (the bot opener, BotSettingsDialog,
  *  mounts it that way); without, the app's pages. Every way between them goes through the open page's unsaved-edit check. */
-export function SettingsModal({ bot, onBotClose }: { bot?: BotRecord; onBotClose?: () => void } = {}) {
+/** Settings as a page in the main area instead of the window (lib/settings-frame.ts decides who gets it). */
+export interface SettingsFrameHost {
+  /** Where Back goes, in words. */
+  back: BackWords;
+  /** The bot the person came from, for the bot cell on Murage's own pages. */
+  originBotId: string | null;
+  /** Closes settings and puts the person back; called once nothing unsaved is in the way. */
+  onReturn: () => void;
+}
+
+export function SettingsModal({ bot, onBotClose, frame }: { bot?: BotRecord; onBotClose?: () => void; frame?: SettingsFrameHost } = {}) {
   const { state, dispatch } = useStore();
   const botLeave = useRef<BotSettingsLeave | null>(null);
   const mode = useSettingsMode(state.config?.settingsDefaultMode);
@@ -558,12 +584,13 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
       startedAt,
       // A retained tab panel can already contain the anchor while still hidden. Wait for its tab to activate too.
       find: () => { const element = document.getElementById(anchor); return element?.closest("[hidden]") ? null : element; },
-      onFound: (element) => { anchorWaitRef.current = null; if (settingsLayerOwner?.handle?.active) revealAnchor(element); dispatch({ type: "appSettingsAnchorDone" }); },
+      onFound: (element) => { anchorWaitRef.current = null; if (frame || settingsLayerOwner?.handle?.active) revealAnchor(element); dispatch({ type: "appSettingsAnchorDone" }); },
       onGiveUp: () => { anchorWaitRef.current = null; paneRef.current?.scrollTo?.({ top: 0 }); dispatch({ type: "appSettingsAnchorDone" }); },
     });
   }, [anchor, query, advancedOpen, dispatch, bot, mode]);
 
-  const openCard = (card: SettingsCard) => dispatch({ type: "toggleAppSettings", open: true, section: card.section, anchor: card.anchor });
+  // In the frame, Storage replaces Backups. Use the same destination as the sidebar so leaving checks local drafts.
+  const openCard = (card: SettingsCard) => dispatch({ type: "toggleAppSettings", open: true, section: frame && card.id === "backups.storage" ? "storage" : card.section, anchor: card.anchor });
 
   // The open section stays in view in the list: a deep link to Skills
   // on a short window, or a chip at the far end of the phone strip.
@@ -583,23 +610,210 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
   // store's dispatch asks it too before any opener anywhere takes it away (lib/settings-leave.ts).
   const showsBot = Boolean(bot);
   useEffect(() => (showsBot ? registerBotPageLeave(() => botLeave.current) : undefined), [showsBot]);
+  // Shared text survives page changes. An editor’s local values only survive while it is mounted.
+  const [question, setQuestion] = useState<(() => void) | null>(null);
+  const [localDrafts] = useState(() => new Set<() => boolean>());
+  const framed = Boolean(frame);
+  const latestFrame = useRef(frame);
+  latestFrame.current = frame;
+  useLayoutEffect(() => {
+    if (!framed) return;
+    return registerSettingsFrameLeave((operation, out) => {
+      const appWords = (discarded = false) => {
+        // One question for one way out: after the bot page's own, the app page's words are kept and are there next time.
+        if (!discarded && ((out && settingsDrafts.anyUnsaved()) || [...localDrafts].some(check => check()))) {
+          setQuestion(() => () => { if (out) settingsDrafts.clear(); operation(); });
+        } else operation();
+      };
+      if (botLeave.current) botLeave.current(appWords); else appWords();
+    }, () => latestFrame.current?.onReturn());
+  }, [framed, localDrafts]);
   const leave = useCallback((operation: () => void) => {
     if (bot) { leaveBotPage(operation); return; }
+    if (framed) { leaveBotPage(operation); return; }
     if (settingsDrafts.anyUnsaved() && !window.confirm(DISCARD_SETTINGS_CHANGES)) return;
     settingsDrafts.clear();
     operation();
-  }, [bot]);
+  }, [bot, framed]);
   const closeBot = useCallback(() => { if (onBotClose) onBotClose(); else dispatch({ type: "toggleSettings", open: false }); }, [dispatch, onBotClose]);
   const closeSettings = useCallback(() => leave(bot ? closeBot : () => dispatch({ type: "toggleAppSettings", open: false })), [leave, bot, closeBot, dispatch]);
-  const openPage = (id: SettingsPage) => { setQuery(""); if (bot) leave(() => dispatch({ type: "toggleAppSettings", open: true, section: id })); else dispatch({ type: "toggleAppSettings", open: true, section: id }); };
+  const openPage = (id: SettingsPage | "storage") => { if (id === "backups") setLanded(null); setQuery(""); if (bot) leave(() => dispatch({ type: "toggleAppSettings", open: true, section: id })); else dispatch({ type: "toggleAppSettings", open: true, section: id }); };
   const openBot = (id: string) => { if (bot?.id === id) return; leave(() => dispatch({ type: "toggleSettings", open: true, botId: id })); };
-  const Pane = loadedBotSettingsPane() ?? BotPane.Component;
+  // As a page, a link inside a bot's own page that opens one of Murage's pages is a jump, and Esc goes back to that bot page
+  // first. The list, the two cells and the chooser are choices, not jumps: they clear it.
+  const botShown = useRef<string | null>(null);
+  const linkedFrom = useRef<ReturnType<typeof botSettingsLocation>>(null);
+  const jumpedFrom = useRef<ReturnType<typeof botSettingsLocation>>(null);
+  useEffect(() => {
+    if (!framed) return;
+    const onClick = (event: MouseEvent) => {
+      const at = event.target instanceof Element ? event.target : null;
+      if (!at?.closest("[role='alertdialog']")) linkedFrom.current = at?.closest("[data-settings-bot-body]") ? botSettingsLocation() : null;
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, [framed]);
+  useLayoutEffect(() => {
+    jumpedFrom.current = !bot && botShown.current && linkedFrom.current?.botId === botShown.current ? linkedFrom.current : null;
+    botShown.current = bot?.id ?? null;
+  }, [bot?.id, requested]);
+  const jumpBack = () => {
+    const from = jumpedFrom.current;
+    if (hasBotSettingsReturn()) restoreBotSettingsReturn(dispatch);
+    else if (from) dispatch({ type: "toggleSettings", open: true, botId: from.botId, intent: { section: from.section } });
+  };
+  // Chosen once: a page that swapped the loading form for the loaded one would lose what was typed in it.
+  const [Pane] = useState(() => loadedBotSettingsPane() ?? BotPane.Component);
 
   const layer = useLayerContainer(dialogRef, { onEscape: closeSettings, initialFocus: null, holdFocus: false });
 
   // A handful of sections (a paired phone sees four) read better as plain
   // chips on the phone strip than under headings that each hold one or two.
   const fewSections = visiblePages.length <= 4;
+
+  // Storage keeps its published address and Advanced gate, with its own destination in the desktop frame.
+  const showStorage = frame && desktop === true && !cloud && mode === "advanced";
+  const storage = Boolean(showStorage && navPage === "backups" && (requested === "storage" || anchor === "storage-heading" || (!anchor && pageLinkCard?.id === "backups.storage")));
+  const pageSelect = (className: string) => (
+          <select
+            data-settings-page-select
+            aria-label={t("settings.pageSelectAria")}
+            value={bot ? `bot:${bot.id}` : browsing ? BROWSE_BOTS_ROUTE : storage ? "storage" : navPage ?? ""}
+            onChange={(e) => {
+              const value = e.target.value;
+              if (value.startsWith("bot:")) openBot(value.slice(4));
+              else if (value === BROWSE_BOTS_ROUTE) { setQuery(""); leave(() => dispatch({ type: "toggleAppSettings", open: true, section: BROWSE_BOTS_ROUTE })); }
+              else openPage(value as SettingsPage);
+            }}
+            className={className}
+          >
+            {SETTINGS_GROUPS.map((group) => {
+              const entries = visiblePages.filter((entry) => entry.group === group);
+              // Each bot's own row sits under Bots, after its pages (BOT_ROWS_GROUP); Overview has no heading, so no optgroup.
+              const rows = group === BOT_ROWS_GROUP ? botRows.rows : [];
+              if (entries.length === 0 && rows.length === 0) return null;
+              const options = <>
+                {entries.map(({ id }) => <Fragment key={id}><option value={id} aria-label={selectorPageLabel(id, requested)}>{truncateAtWord(selectorPageLabel(id, requested))}</option>{showStorage && id === "backups" && <option value="storage">{settingsSectionLabel("storage")}</option>}</Fragment>)}
+                {rows.map((each) => <option key={`bot-${each.id}`} value={`bot:${each.id}`} aria-label={each.name}>{truncateAtWord(each.name)}</option>)}
+                {group === BOT_ROWS_GROUP && botRows.browse && desktop === true && <option value={BROWSE_BOTS_ROUTE}>{sw("settings.browse.toggle", { count: botRows.total })}</option>}
+              </>;
+              return UNHEADED_GROUPS.has(group) ? <Fragment key={group}>{options}</Fragment> : <optgroup key={group} label={settingsGroupLabel(group)}>{options}</optgroup>;
+            })}
+          </select>
+  );
+  const pageBody = (
+            <div data-settings-page-body hidden={q ? true : undefined} className={q ? "hidden" : "contents"}>
+            {blocked && (
+              <Card title={ON_YOUR_COMPUTER_ONLY} subtitle={ON_YOUR_COMPUTER_ONLY_DETAIL}>
+                <p data-cloud-computer-only={requested} className="text-[13px] text-ink-secondary">{settingsSectionLabel(requested)}</p>
+              </Card>
+            )}
+            {mountedPage === "overview" && !newSettingsPages(desktop) && (
+              <div className="grid gap-2 sm:grid-cols-2">
+                {visiblePages.filter(({ id }) => id !== "overview").map(({ id, icon: Icon }) => (
+                  <button key={id} type="button" onClick={() => openPage(id)} className="flex items-center gap-2 rounded-lg bg-card p-3 text-left text-sm hover:bg-raised">
+                    <Icon size={16} aria-hidden="true" />{settingsPageLabel(id)}
+                  </button>
+                ))}
+              </div>
+            )}
+            {mountedPage && <SettingsPageMount key={framed ? mountedPage : undefined} page={mountedPage} mode={mode} desktop={desktop} cloud={cloud} anchor={anchor} storageView={frame ? storage : undefined} />}
+            {browsing && (
+              <BrowseBotsPage
+                bots={state.bots}
+                openId={null}
+                onOpen={openBot}
+              />
+            )}
+
+
+            {/* Every page ends with the one quiet way out (SETTINGS-LOCKED-1019 section 10). */}
+            <SettingsAskLine />
+            </div>
+  );
+  const botBody = bot && (
+            <div data-settings-bot-body hidden={q ? true : undefined} className={q ? "hidden" : "contents"}>
+            <LazyBoundary inline onRetry={BotPane.retry} {...LOAD_FAILURE}>
+              <Suspense fallback={<p role="status" className="px-5 text-[13px] text-ink-secondary">Loading {bot.name}'s settings</p>}>
+                <Fragment key={bot.id}><Pane bot={bot} onClose={closeBot} leaveRef={botLeave} /></Fragment>
+              </Suspense>
+            </LazyBoundary>
+            </div>
+  );
+
+  if (frame) {
+    const cellBot = bot ?? state.bots.find((each) => each.id === frame.originBotId) ?? null;
+    const title = bot ? sw("settings.frame.botTitle", { name: bot.name }) : q ? t("settings.l1.resultsFor", { query: q })
+      : browsing ? t("settings.page.browseBots") : blocked ? settingsSectionLabel(requested) : requested === "channels" ? t("settings.page.channels") : storage ? settingsSectionLabel("storage") : current ? settingsPageLabel(current.id) : t("settings.title");
+    const note = q ? t("settings.l1.resultsNote") : browsing ? t("settings.pageNote.browseBots") : storage ? settingsSectionNote("storage") : current?.id === "backups" ? undefined : current ? settingsSectionNote(requested === "channels" ? "channels" : current.id) : undefined;
+    const listed = SETTINGS_GROUPS.map((group) => ({ group, entries: visiblePages.filter((entry) => entry.group === group) })).filter(({ entries }) => entries.length > 0);
+    const stop = storage ? "storage" : navPage && visiblePages.some((entry) => entry.id === navPage) ? navPage : visiblePages[0]?.id;
+    return (
+      <SettingsPageFrame
+        back={frame.back}
+        onBack={() => leaveSettingsPage(() => undefined)}
+        botId={bot?.id ?? null}
+        cellBot={cellBot}
+        roster={settingsRoster({ bots: state.bots, sidebarSectionOrder: loadSectionOrder() }, bot?.id)}
+        loaded={state.hydrated === true}
+        onMurage={() => { setQuery(""); leave(() => dispatch({ type: "toggleAppSettings", open: true })); }}
+        onPickBot={openBot}
+        chooserAsked={browsing}
+        query={query}
+        onQuery={setQuery}
+        jumped={() => hasBotSettingsReturn() || jumpedFrom.current !== null}
+        onJumpBack={() => leave(jumpBack)}
+        // Release the top layer before the palette checks whether it can focus the chosen message.
+        question={question && { onKeep: () => setQuestion(null), onLeave: () => { flushSync(() => setQuestion(null)); question(); } }}
+        listLabel={sw("settings.frame.murage")}
+        onListKeys={moveBetweenSections}
+        list={bot ? undefined : listed.map(({ group, entries }) => (
+          <div key={group} role="group" aria-label={settingsGroupLabel(group)} aria-description={settingsGroupNote(group)} className="mb-1.5">
+            {!UNHEADED_GROUPS.has(group) && <div aria-hidden="true" title={settingsGroupNote(group)} className="px-2.5 pt-2.5 pb-1.5 text-ink-secondary [font:var(--lk-t-meta)] font-semibold">{settingsGroupLabel(group)}</div>}
+            {entries.flatMap(({ id }) => showStorage && id === "backups" ? [id, "storage" as const] : [id]).map((id) => {
+              const Icon = id === "storage" ? HardDrive : FRAME_ICONS[id];
+              const label = id === "storage" ? settingsSectionLabel(id) : settingsPageLabel(id);
+              const here = storage ? id === "storage" : navPage === id;
+              return (
+                <button key={id} type="button" data-settings-section={id} aria-current={here ? "page" : undefined} tabIndex={id === stop ? 0 : -1} onClick={() => openPage(id)} title={label}
+                  className={cn(
+                    "flex h-[33px] w-full items-center gap-2.5 rounded-[10px] border px-2.5 text-start [font:var(--lk-t-strong)] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus",
+                    here && !q ? "border-hairline bg-raised text-ink" : "border-transparent text-ink-secondary hover:bg-raised/60 hover:text-ink",
+                  )}>
+                  <Icon aria-hidden="true" className="size-4 shrink-0" />
+                  <span className="min-w-0 truncate">{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        ))}
+        listFoot={mode === "simple"
+          ? <div className="px-1"><SetInAdvancedLine count={SECTION_PAGES.length - visiblePages.length} /></div>
+          : <button type="button" data-settings-mode-footer="" aria-label={`${t("settings.title")}: ${sw("settings.mode.footer")}. ${sw("settings.mode.footerChange")}`}
+              onClick={() => { setQuery(""); dispatch({ type: "toggleAppSettings", open: true, section: "general", anchor: ADVANCED_MODE_ANCHOR }); }}
+              className="flex min-h-8 w-full items-center justify-between gap-2 rounded-lg px-2 text-start text-ink-secondary [font:var(--lk-t-meta)] hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">
+              <span>{sw("settings.mode.footer")}</span><span className="font-medium text-ink underline underline-offset-2">{sw("settings.mode.footerChange")}</span>
+            </button>}
+        pageSelect={<>{pageSelect("h-8 w-full max-w-56 appearance-none truncate rounded-[10px] border border-hairline/60 bg-transparent ps-3 pe-8 text-ink [font:var(--lk-t-strong)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus")}<PageSelectArrow /></>}
+        title={title}
+        note={note}
+        link={bot || q || blocked ? null : browsing ? settingsPageLink(BROWSE_BOTS_ROUTE) : current ? settingsPageLink(current.id, pageLinkCard?.id) : null}
+        place={(bot ? state.botSettingsIntent && "anchor" in state.botSettingsIntent && state.botSettingsIntent.anchor : anchor) ? null : bot ? `bot:${bot.id}` : `app:${requested}`}
+        bodyRef={paneRef}
+        pageId={mountedPage || undefined}
+      >
+        <FrameDrafts.Provider value={localDrafts}>
+        {bot ? <>
+          {q && <div data-settings-bot-search-results="" className="mx-auto flex min-h-0 w-full max-w-[760px] flex-1 flex-col gap-4 overflow-y-auto px-10 pt-6 pb-16 @max-[820px]/settings:px-5"><SettingsSearchResults query={q} desktop={desktop} currentBotId={bot.id} onOpen={openCard} onLeave={() => setQuery("")} /></div>}
+          {botBody}
+        </> : <>
+          {q && <SettingsSearchResults query={q} desktop={desktop} onOpen={openCard} onLeave={() => setQuery("")} />}
+          {pageBody}
+        </>}
+        </FrameDrafts.Provider>
+      </SettingsPageFrame>
+    );
+  }
 
   return (
     <LayerSurface><div
@@ -690,31 +904,7 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
           </div>
           {/* The phone: one page selector beside the search, as the locked mockup draws it, in place of a strip of chips
             * that put Search off-screen. The chips below stay for the desktop list and are hidden here. */}
-          <select
-            data-settings-page-select
-            aria-label={t("settings.pageSelectAria")}
-            value={bot ? `bot:${bot.id}` : browsing ? BROWSE_BOTS_ROUTE : navPage ?? ""}
-            onChange={(e) => {
-              const value = e.target.value;
-              if (value.startsWith("bot:")) openBot(value.slice(4));
-              else if (value === BROWSE_BOTS_ROUTE) { setQuery(""); leave(() => dispatch({ type: "toggleAppSettings", open: true, section: BROWSE_BOTS_ROUTE })); }
-              else openPage(value as SettingsPage);
-            }}
-            className="hidden min-h-11 min-w-0 flex-1 rounded-lg border border-hairline/50 bg-control/70 px-2.5 text-[13.5px] text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus max-md:block"
-          >
-            {SETTINGS_GROUPS.map((group) => {
-              const entries = visiblePages.filter((entry) => entry.group === group);
-              // Each bot's own row sits under Bots, after its pages (BOT_ROWS_GROUP); Overview has no heading, so no optgroup.
-              const rows = group === BOT_ROWS_GROUP ? botRows.rows : [];
-              if (entries.length === 0 && rows.length === 0) return null;
-              const options = <>
-                {entries.map(({ id }) => <option key={id} value={id} aria-label={selectorPageLabel(id, requested)}>{truncateAtWord(selectorPageLabel(id, requested))}</option>)}
-                {rows.map((each) => <option key={`bot-${each.id}`} value={`bot:${each.id}`} aria-label={each.name}>{truncateAtWord(each.name)}</option>)}
-                {group === BOT_ROWS_GROUP && botRows.browse && desktop === true && <option value={BROWSE_BOTS_ROUTE}>{sw("settings.browse.toggle", { count: botRows.total })}</option>}
-              </>;
-              return UNHEADED_GROUPS.has(group) ? <Fragment key={group}>{options}</Fragment> : <optgroup key={group} label={settingsGroupLabel(group)}>{options}</optgroup>;
-            })}
-          </select>
+          {pageSelect("hidden min-h-11 min-w-0 flex-1 rounded-lg border border-hairline/50 bg-control/70 px-2.5 text-[13.5px] text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus max-md:block")}
           {SETTINGS_GROUPS.map((group) => {
             const entries = visiblePages.filter((entry) => entry.group === group);
             // Each bot (LOCKED 2.1): up to five rows, the Chief first, the open bot always one of them; past five, the
@@ -819,8 +1009,8 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
           )}
         </nav>
 
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <BoxHead className="items-start px-5 py-3">
+        <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", !bot && "lk-page-pane")}>
+          <BoxHead className={cn("items-start", bot && "px-5 py-3")}>
             <div className="min-w-0">
               {bot ? (
                 <>
@@ -861,38 +1051,14 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
                 <SettingsSearchResults query={q} desktop={desktop} currentBotId={bot.id} onOpen={openCard} onLeave={() => setQuery("")} />
               </BoxBody>
             )}
-            <div data-settings-bot-body hidden={q ? true : undefined} className={q ? "hidden" : "contents"}>
-            <LazyBoundary inline onRetry={BotPane.retry}>
-              <Suspense fallback={<p role="status" className="px-5 text-[13px] text-ink-secondary">Loading {bot.name}'s settings</p>}>
-                <Pane bot={bot} onClose={closeBot} leaveRef={botLeave} />
-              </Suspense>
-            </LazyBoundary>
-            </div>
+            {botBody}
             </>
           ) : (
-          <BoxBody ref={paneRef} className="flex flex-1 flex-col gap-4 px-5 pb-5 [--box-pad:1.25rem]" data-settings-page={mountedPage || undefined}>
+          <BoxBody ref={paneRef} className="flex flex-1 flex-col gap-4" data-settings-page={mountedPage || undefined}>
             {q && <SettingsSearchResults query={q} desktop={desktop} onOpen={openCard} onLeave={() => setQuery("")} />}
             {/* A search hides the open page instead of unmounting it, so words typed and not yet
               * saved there (a skill being written, House rules) are still there when the search clears. */}
-            <div data-settings-page-body hidden={q ? true : undefined} className={q ? "hidden" : "contents"}>
-            {blocked && (
-              <Card title={ON_YOUR_COMPUTER_ONLY} subtitle={ON_YOUR_COMPUTER_ONLY_DETAIL}>
-                <p data-cloud-computer-only={requested} className="text-[13px] text-ink-secondary">{settingsSectionLabel(requested)}</p>
-              </Card>
-            )}
-            {mountedPage && <SettingsPageMount page={mountedPage} mode={mode} desktop={desktop} cloud={cloud} anchor={anchor} />}
-            {browsing && (
-              <BrowseBotsPage
-                bots={state.bots}
-                openId={null}
-                onOpen={openBot}
-              />
-            )}
-
-
-            {/* Every page ends with the one quiet way out (SETTINGS-LOCKED-1019 section 10). */}
-            <SettingsAskLine />
-            </div>
+            {pageBody}
           </BoxBody>
           )}
         </div>

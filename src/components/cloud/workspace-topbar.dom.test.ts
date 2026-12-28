@@ -275,12 +275,12 @@ describe("W-INERT: the app under the Cloud home view cannot be reached, the Clou
 
 describe("W-SELECTED: the chosen segment reads as chosen in light and dark", () => {
   const cls = (label: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === label)?.className ?? "";
-  it("selected: brighter fill and full-white text, with a light-skin fill; unselected: transparent and muted; flips with the choice", async () => {
+  it("selected: raised fill, full ink and a shadow, from tokens every skin sets (1.0.28 design lock); unselected: transparent and muted; flips with the choice", async () => {
     const w = bridgeFor({ paired: [HOME, { homeId: "home-b", origin: "https://home-b.example" }] });
     mount(createElement(WorkspaceSwitch, { bridge: w.bridge }));
     await flush();
-    const selected = (c: string) => c.includes("bg-hairline") && c.includes("text-white") && c.includes("[[data-skin=light]_&]:bg-ink") && !c.includes("bg-inset");
-    const muted = (c: string) => c.includes("bg-transparent") && c.includes("text-ink-secondary") && !c.includes("text-white");
+    const selected = (c: string) => c.includes("bg-raised") && c.split(" ").includes("text-ink") && c.includes("shadow-[var(--ui-tab-shadow)]") && !c.includes("bg-transparent");
+    const muted = (c: string) => c.includes("bg-transparent") && c.includes("text-ink-secondary") && !c.includes("shadow-");
     const first = [selected(cls("This computer")), muted(cls("Murage Cloud"))];
     press("Murage Cloud");
     await flush();
@@ -318,13 +318,13 @@ describe("W-HIDDEN-INSET: with the strip hidden a Mac keeps its top band (window
 });
 
 describe("W-RING: the two segments do not clip each other's focus ring (the stray line between them)", () => {
-  it("no clipping group; each segment carries its own outer corner", async () => {
+  it("no clipping group; each segment carries its own corners", async () => {
     const w = bridgeFor({ paired: [HOME] });
     mount(createElement(WorkspaceSwitch, { bridge: w.bridge }));
     await flush();
     const [a, b] = [...(group()?.querySelectorAll("button") ?? [])];
     const clipped = [group(), group()?.parentElement].some((el) => /overflow-(hidden|clip)/.test(el?.className ?? ""));
-    expect([clipped, a?.className.includes("rounded-l-md"), b?.className.includes("rounded-r-md")]).toEqual([false, true, true]);
+    expect([clipped, a?.className.includes("rounded-[7px]"), b?.className.includes("rounded-[7px]")]).toEqual([false, true, true]);
   });
 
   it("the ring rule is inset (so it cannot run into the neighbour) and the strip adds no ring to plain :focus", async () => {

@@ -46,7 +46,7 @@ const THREAD = "finch-direct";
 const NOTEBOOK = `# Memory\n\n- Juniper is the spare-room code.\n- The plant on my desk is a fern.\n`;
 const WITHOUT = `# Memory\n\n- The plant on my desk is a fern.\n`;
 // q1026-forgetnote: Sean's approved sentence (MAIN :16940, "en.json:3918 forgetNote ... replace it by Sean's sentence, word for word")
-const NOTE = "Forget removes this memory. Your bots stop using it at once and it leaves their notebooks. Your chats are not changed: delete a chat to remove its messages.";
+const NOTE = "Forget looks for the same words. The same fact in other words can stay.";
 const roster: MemoryRoster = {
   bots: [{ id: "finch", threadId: THREAD, section: "Ops" }],
   // a project as every writer stores it (shared/project.ts channelProjectSchema: status, startedAt and updatedAt are required); without startedAt the
@@ -73,10 +73,11 @@ function fact(id: string, text: string, source: string, start: number, end: numb
   db.prepare("INSERT INTO memory_evidence VALUES(?,1,?,?,?,?)").run(id, source, Number(row.revision), start, end);
 }
 type Answer = { status: number; body: Record<string, unknown> };
+type Status = { forget: { pending: string[] } };
 type Action = (body: Record<string, unknown>) => Promise<Answer>;
 /** Closes this test's database, boots the real server on the same home (bots.json/groups.json from the roster) and hands `use` a caller of
  * POST /api/memory/action with the desktop's headers; the server is stopped before this returns. */
-async function onServer<T>(use: (action: Action, run: ReturnType<typeof startServer>) => Promise<T>, env: Record<string, string> = {}): Promise<T> {
+async function onServer<T>(use: (action: Action, run: ReturnType<typeof startServer>, status: () => Promise<Status>) => Promise<T>, env: Record<string, string> = {}): Promise<T> {
   closeDatabase(); await stopWalMaintenance();
   writeFileSync(join(DATA_DIR, "config.json"), JSON.stringify({ instances: {} }));
   writeFileSync(join(DATA_DIR, "bots.json"), JSON.stringify(roster.bots.map(bot => ({ ...bot, name: "Fixture bot", tasks: [] }))));
@@ -88,7 +89,7 @@ async function onServer<T>(use: (action: Action, run: ReturnType<typeof startSer
     return await use(async body => {
       const response = await fetch(`http://127.0.0.1:${port}/api/memory/action`, { method: "POST", headers, body: JSON.stringify(body) });
       return { status: response.status, body: await response.json() as Record<string, unknown> };
-    }, run);
+    }, run, async () => (await fetch(`http://127.0.0.1:${port}/api/memory/status`, { headers })).json() as Promise<Status>);
   } finally {
     run.child.kill("SIGTERM");
     expect(await waitExited(run), run.out().slice(-4000)).toBe(true);
@@ -264,6 +265,8 @@ it("W6 the Memory screen's Forget note is the ruling's sentence and Forgotten cl
   const en = pack("en");
   // the behavioural assertions: the en copy the screen renders (MemoryReview.tsx forgetNote, LearnAboutMe.tsx forgotten)
   expect(en["memoryReview.forgetNote"]).toBe(NOTE);
+  expect(en["memoryReview.forgotten"]).toBe("Memory forgotten. Recalled information that depends on it has been cleared.");
+  expect(en["memoryReview.error.notFound"]).toBe("This saved entry was not found.");
   expect(en["learnAboutMe.forgotten"]).toBe("Forgotten.");
   expect(en["learnAboutMe.forgotten"]).not.toMatch(/word/i);
   expect(Object.keys(en).filter(key => key === "memoryReview.forgottenNotebooksPending")).toEqual([]);
@@ -272,7 +275,7 @@ it("W6 the Memory screen's Forget note is the ruling's sentence and Forgotten cl
   const sha = (text: string) => createHash("sha256").update(text).digest("hex");
   for (const locale of LOCALES.slice(1)) {
     const translated = pack(locale);
-    for (const key of ["memoryReview.forgetNote", "learnAboutMe.forgotten"]) {
+    for (const key of ["memoryReview.forgetNote", "memoryReview.forgotten", "memoryReview.error.notebookNotCleaned", "memoryReview.error.notFound", "learnAboutMe.forgotten"]) {
       expect(hashes[locale]![key], `${locale} ${key}`).toBe(sha(en[key]!));
       expect(translated[key], `${locale} ${key}`).toBeTruthy();
       expect(translated[key], `${locale} ${key}`).not.toMatch(/[–—]/);
@@ -320,4 +323,47 @@ it("G4 guard: only the authorized paths sweep notebooks, with no owed rows or dr
   expect(sources.filter(file => /export function forgetCopyLinesHolding\([\s\S]*?\n\}/.exec(file.text)?.[0].includes("applyStoredLineKeysAtStart(")).map(file => file.path)).toEqual(["memory/restore.ts"]);
   // the Settings Forget (settings.ts) and the tool's forget of one memory (routes.ts) are the forgetMemory callers (MAIN-RULING n4:21287 doors)
   expect(sources.filter(file => /\bforgetMemory\(/.test(file.text) && !file.text.includes("export function forgetMemory(")).map(file => file.path).sort()).toEqual(["memory/routes.ts", "memory/settings.ts"]);
+});
+it("A1 failed notebook sweep stays on owner status until Try again finishes it", async () => {
+  writeMemoryFile("finch", NOTEBOOK);
+  fact("fixture-juniper", "Juniper is the spare-room code.", say("m-juniper", "Juniper is the spare-room code."), 0, 31);
+  await onServer(async (action, _run, status) => {
+    // A folder in place of the notebook also fails on hosts that ignore Unix write permissions.
+    const file = join(notebookRoot("finch"), "MEMORY.md"), aside = file + ".aside";
+    renameSync(file, aside); mkdirSync(file);
+    try {
+      const result = await action({ action: "forget", kind: "record", id: "fixture-juniper", revision: 1, expectedHead: { state: "record", recordId: "fixture-juniper", version: 1 } });
+      expect(JSON.stringify(result.body)).toContain("MEMORY_NOTEBOOK_NOT_CLEANED");
+      expect((await status()).forget.pending).toContain("notebook");
+      await action({ action: "forget-retry" });
+      expect((await status()).forget.pending).toContain("notebook");
+    } finally { rmSync(file, { recursive: true }); renameSync(aside, file); }
+    expect((await action({ action: "forget-retry" })).status).toBe(200);
+    expect((await status()).forget.pending).not.toContain("notebook");
+    expect(notebookBytes()).toBe(WITHOUT);
+  });
+  expect([...new Set(marks())]).toEqual(["notebook-complete"]);
+});
+
+it("R3 Try again shows a rescue file after a failed notebook pass", async () => {
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { createElement } = await import("react");
+  const view = "../../src/components/MemorySettings.tsx";
+  const { ForgetHeldCard } = await import(view);
+  writeMemoryFile("finch", NOTEBOOK);
+  const words = "Juniper is the spare-room code.";
+  fact("spare", words, say("line", words), 0, words.length);
+  await onServer(async (action, _run, status) => {
+    const file = join(notebookRoot("finch"), "MEMORY.md"), aside = file + ".aside";
+    const copy = "messages.pre-memory-v4.db";
+    writeFileSync(join(DATA_DIR, copy), words);
+    renameSync(file, aside); mkdirSync(file);
+    try {
+      const result = await action({ action: "forget", kind: "record", id: "spare", revision: 1, expectedHead: { state: "record", recordId: "spare", version: 1 } });
+      expect(JSON.stringify(result.body)).toContain("MEMORY_NOTEBOOK_NOT_CLEANED");
+    } finally { rmSync(file, { recursive: true }); renameSync(aside, file); }
+    const retry = await action({ action: "forget-retry" });
+    const draw = (held: unknown) => renderToStaticMarkup(createElement(ForgetHeldCard, { held: held as never, busy: false, onRetry() {} }));
+    expect([retry.status, draw(retry.body.forget).includes(copy), draw((await status()).forget).includes(copy), notebookBytes()]).toEqual([200, true, true, WITHOUT]);
+  });
 });

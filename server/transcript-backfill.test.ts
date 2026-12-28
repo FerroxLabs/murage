@@ -15,7 +15,7 @@ import { __setFreeDiskProbeForTests } from "./disk-space.ts";
 import { SWEEP_SLICE_MS } from "./slice-budget.ts";
 import { initializeMessageTables } from "./message-tables.ts";
 import { branchOracle, threadKey } from "./branch-index.ts";
-import { BACKFILL_UPGRADE_RECHECK_MS, BACKFILL_UPGRADE_YIELD_MAX_MS, holdTranscriptBackfillUntil, indexAttachmentNamesChunk, readIndexState, runTranscriptBackfill, transcriptBackfillWaitingOn, turnFirstRowid } from "./transcript-backfill.ts";
+import { BACKFILL_UPGRADE_RECHECK_MS, BACKFILL_UPGRADE_YIELD_MAX_MS, dropStepNamesChunk, holdTranscriptBackfillUntil, indexAttachmentNamesChunk, readIndexState, runTranscriptBackfill, transcriptBackfillWaitingOn, turnFirstRowid } from "./transcript-backfill.ts";
 
 /** One prepared INSERT per handle: an INSERT into messages compiles its triggers (about 200 KB native each) and V8 never sees that memory,
  * so a statement per row (90,000 in the slice test) grew the worker past 13 GB before any GC and the pool killed it on every box. */
@@ -494,4 +494,83 @@ describe("1.0.27: the background pass stops before the disk is full", () => {
     expect([threadKey(db, "u")?.state === 2, threadKey(db, "t")?.state === 2]).toEqual([true, false]);
     db.close();
   });
+});
+
+describe("the names an earlier build of 1.0.28 stored in a step", () => {
+  const SINCE = Date.UTC(2026, 11, 24), named = { kind: "read", ended: "done", file: "larkspur.md", folder: "larkspur" };
+  /** `at` and the step of each row; every other row is text. */
+  const filled = (rows: Array<{ at: number; json?: string; step?: object; kind?: string }>) => {
+    const db = new DatabaseSync(":memory:");
+    initializeMessageTables(db);
+    const add = db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES ('t',?,?,'bot',?,'x',?)");
+    db.exec("BEGIN");
+    rows.forEach(({ at, json, step, kind = "activity" }, i) => add.run(`m${i}`, at, kind, json ?? JSON.stringify({ id: `m${i}`, at, role: "bot", kind, parentId: i ? `m${i - 1}` : null, tool: { name: "Read", ok: true, summary: "larch", step } })));
+    db.exec("COMMIT");
+    return db;
+  };
+  const rows = (db: DatabaseSync) => (db.prepare("SELECT json FROM messages ORDER BY rowid").all() as Array<{ json: string }>).map((row) => row.json);
+  const withNames = (db: DatabaseSync) => Number((db.prepare("SELECT count(*) AS n FROM messages WHERE json LIKE '%larkspur%'").get() as { n: number }).n);
+
+  it("go in the background, whatever order the rows were stored in; nothing else of a row changes, and a row that can't be read stays as it is", async () => {
+    const db = filled([{ at: SINCE + 9, step: named }, { at: SINCE - 1, step: named }, { at: SINCE + 5, json: "{larkspur" }, { at: SINCE + 5, step: { ended: "failed", folder: "larkspur" } }, { at: SINCE, step: { ended: "done" } }, { at: SINCE + 7 }]);
+    const before = rows(db);
+    await runTranscriptBackfill(db, () => true, { gate: always, ready: null });
+    const after = rows(db), clean = JSON.parse(before[0]!);
+    delete clean.tool.step.file; delete clean.tool.step.folder;
+    expect(JSON.parse(after[0]!)).toEqual(clean);
+    expect(JSON.parse(after[3]!).tool.step).toEqual({ ended: "failed" });
+    // 1.0.28 wrote no step before that day: such a row is no business of this pass
+    for (const same of [1, 2, 4, 5]) expect(after[same]).toBe(before[same]);
+    expect(readIndexState(db, "step_names_gone")).toMatchObject({ done: 1, skipped: 2 });
+  });
+
+  it("a pass that is cut off goes on where it was, also between many rows of one time", async () => {
+    const db = filled(Array.from({ length: 3_000 }, (_, i) => ({ at: SINCE + Math.floor(i / 700), step: named })));
+    let looks = 0;
+    await runTranscriptBackfill(db, () => readIndexState(db, "step_names_gone").cursor === 0 || ++looks < 2, { gate: always, ready: null });
+    const left = withNames(db);
+    expect(left).toBeGreaterThan(0);
+    expect(left).toBeLessThan(3_000);
+    await runTranscriptBackfill(db, () => true, { gate: always, ready: null });
+    expect(withNames(db)).toBe(0);
+    expect(readIndexState(db, "step_names_gone")).toMatchObject({ done: 1, skipped: 3_000 });
+  });
+
+  it("20,000 rows of one time go in pieces too, and a pass cut off between them goes on after the last one", async () => {
+    const db = filled(Array.from({ length: 20_000 }, () => ({ at: SINCE, step: named })));
+    let last = 20_000, pieces = 0, seen = 0;
+    for (let more = true; more; pieces++) {
+      const piece = dropStepNamesChunk(db, 500, Infinity);
+      expect(piece.seen).toBeLessThanOrEqual(500);
+      seen += piece.seen; more = piece.more;
+      expect(withNames(db)).toBe(last -= piece.seen);
+    }
+    expect([seen, pieces, last]).toEqual([20_000, 40, 0]);
+    expect(readIndexState(db, "step_names_gone")).toMatchObject({ done: 1, skipped: 20_000 });
+    // the time bound holds between them as well
+    const slow = filled(Array.from({ length: 100 }, () => ({ at: SINCE, step: named })));
+    let clock = 0;
+    expect(dropStepNamesChunk(slow, 1_000, 10, () => clock++).seen).toBeLessThan(20);
+  });
+
+  it("20,000 rows of one time: the event loop never waits long on them", async () => {
+    const pad = "lorem ipsum ".repeat(100);
+    const db = filled(Array.from({ length: 20_000 }, () => ({ at: SINCE, step: { ...named, pad } })));
+    settleHeap();
+    const { worst } = await loopGaps(() => runTranscriptBackfill(db, () => readIndexState(db, "step_names_gone").done !== 1, { gate: always, ready: null }));
+    console.log(`STEP-NAMES-TIED worst_gap_ms=${worst.toFixed(1)} platform=${process.platform}`);
+    expect(withNames(db)).toBe(0);
+    expect(worst).toBeLessThan(GAP_BOUND_MS);
+  }, 60_000);
+
+  it("10,000 rows with a long result: the event loop never waits long on them", async () => {
+    const pad = "lorem ipsum ".repeat(300);
+    const db = filled(Array.from({ length: 10_000 }, (_, i) => ({ at: SINCE + i, step: { ...named, pad } })));
+    settleHeap();
+    // until this pass is through: what the thread fill after it takes has its own rows above
+    const { worst } = await loopGaps(() => runTranscriptBackfill(db, () => readIndexState(db, "step_names_gone").done !== 1, { gate: always, ready: null }));
+    console.log(`STEP-NAMES worst_gap_ms=${worst.toFixed(1)} platform=${process.platform}`);
+    expect(withNames(db)).toBe(0);
+    expect(worst).toBeLessThan(GAP_BOUND_MS);
+  }, 60_000);
 });

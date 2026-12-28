@@ -7,8 +7,9 @@
 // Fine control: one bot at a time, older pages, the note's place and state. With the core switched off the card draws nothing.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, useStore } from "@/state/store";
-import { t } from "@/lib/i18n";
-import { rescueText, coreSwitchedOff, decideHeld, forgetLines, forgetNotes, listNotes, placeKind, type AlsoLine, type CoreNote, type HeldSave } from "@/lib/memory-notes";
+import { t } from "@/lib/memory-words-pack";
+import { rescueText, coreSwitchedOff, decideHeld, forgetLines, forgetNotes, forgetSentence, listNotes, notePlace, noteReadback, type AlsoLine, type CoreNote, type HeldSave } from "@/lib/memory-notes";
+import { forgotten, memoryRevision, useMemoryRows } from "@/lib/memory-rows";
 import { Card } from "./SettingsPrimitives";
 import { memoryButtonClass, memoryInputClass } from "./MemoryReview";
 
@@ -17,14 +18,15 @@ type Loaded = { notes: CoreNote[]; before?: number; waiting: HeldSave[] };
 
 export function MemoryNotesCard() {
   const { state } = useStore();
-  const [loaded, setLoaded] = useState<Loaded | null>(null), [off, setOff] = useState(false), [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useMemoryRows<Loaded | null>(null), [off, setOff] = useState(false), [failed, setFailed] = useState(false);
   const [botId, setBotId] = useState(""), [busy, setBusy] = useState(false), [line, setLine] = useState<{ text: string; alert?: boolean } | null>(null);
-  const [confirming, setConfirming] = useState<string | null>(null), [also, setAlso] = useState<AlsoLine[] | null>(null);
+  const [confirming, setConfirming] = useState<string | null>(null), [also, setAlso] = useMemoryRows<AlsoLine[] | null>(null);
   const generation = useRef(0), mounted = useRef(true);
   // set again on every mount: StrictMode (src/main.tsx) runs mount, cleanup, mount, and a ref left false would drop every answer
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const load = useCallback(async (bot: string) => {
     const mine = ++generation.current;
+    setLoaded(null); setFailed(false);
     try {
       const page = await listNotes(api, { ...(bot ? { botId: bot } : {}), limit: PAGE });
       if (mounted.current && mine === generation.current) { setLoaded(page); setFailed(false); }
@@ -32,60 +34,51 @@ export function MemoryNotesCard() {
       if (!mounted.current || mine !== generation.current) return;
       if (coreSwitchedOff(cause)) setOff(true); else setFailed(true);
     }
-  }, []);
+  }, [setLoaded]);
   useEffect(() => { void load(botId); }, [botId, load]);
   if (off) return null;
-  // a workspace note belongs to no one bot (server/memcore/note-store.ts WORKSPACE_BOT = "")
-  const botName = (id: string) => id === "" ? t("memoryNotes.allBotsNote") : state.bots.find(bot => bot.id === id)?.name ?? t("memoryNotes.unknownBot");
-  const where = (place: string) => {
-    const at = placeKind(place);
-    if (at.kind === "direct") return t("memoryNotes.place.direct");
-    if (at.kind === "workspace") return t("memoryNotes.place.workspace");
-    if (at.kind === "guest") return t("memoryNotes.place.guest");
-    const name = at.id ? state.groups.find(group => group.id === at.id)?.name : undefined;
-    return name ? t("memoryNotes.place.named", { name }) : t("memoryNotes.place.shared");
-  };
   const when = (at: number) => new Date(at).toLocaleDateString();
   // One action at a time; the list is read again after it, so what is shown is what the core holds.
-  const run = async (work: () => Promise<string>) => {
+  const run = async (work: () => Promise<string>, item?: CoreNote | HeldSave) => {
     if (busy) return;
     setBusy(true); setLine(null);
     try { const done = await work(); if (mounted.current) setLine({ text: done }); }
-    catch { if (mounted.current) setLine({ text: t("memoryNotes.failed"), alert: true }); }
-    finally { if (mounted.current) { setBusy(false); setConfirming(null); } await load(botId); }
+    catch {
+      if (item && "noteId" in item) forgotten(item.noteId);
+      setLoaded(null);
+      const text = item ? await noteReadback(api, item) : t("memoryPanel.waiting.unsure");
+      if (mounted.current) setLine({ text, alert: true });
+    }
+    finally { if (mounted.current) { setBusy(false); setConfirming(null); if (!item || "heldId" in item) await load(botId); } }
   };
   const forget = (note: CoreNote) => run(async () => {
-    // the door never answers done (engine sessions still to end); `stored` false = the file's bytes are not proven gone yet. "Forgotten" only
-    // once no other copy holds the words: a 1.0.24 copy ("legacy-copy", legacy-v14.ts legacyCopyPending) is wiped at the next start, again at each start until done (MAIN D2, ASTRA :12518),
-    // unless the purge of it already failed at this start ("legacy-copy-removing", door.ts purgeFailed): it is tried again at each start, and only
-    // then (MAIN :12614, no purge while running), so the line says exactly that
+    const before = memoryRevision();
     const answer = await forgetNotes(api, [note.noteId]);
+    const fresh = before === memoryRevision();
+    const change = forgotten(note.noteId);
     // section C: other lines that still hold its words are listed, with one action on exactly those; never removed without the owner
-    if (mounted.current) setAlso(answer.also?.length ? answer.also : null);
-    const legacy = answer.pending.includes("legacy-copy-removing") ? t("memoryNotes.stillRemoving")
-      : answer.pending.includes("legacy-copy") ? t("memoryNotes.forgottenAtNextStart") : undefined;
-    if (answer.rescueCopies) return [legacy ?? t("memorySettings.forgetHeld.title"), rescueText(answer.rescueCopies)].join("\n");
-    if (legacy) return legacy;
-    return answer.stored && answer.pending.every(left => left === "engine-sessions") ? t("memoryNotes.forgotten") : t("memoryNotes.notFullyForgotten");
-  });
+    if (mounted.current && fresh) setAlso(answer.also?.length ? answer.also : null, change);
+    return forgetSentence(answer);
+  }, note);
   const forgetToo = (lines: AlsoLine[]) => run(async () => {
     const answer = await forgetLines(api, lines);
     if (mounted.current) setAlso(null);
     if (answer.rescueCopies) return [t("memorySettings.forgetHeld.title"), rescueText(answer.rescueCopies)].join("\n");
-    return answer.stored ? t("memoryNotes.forgotten") : t("memoryNotes.notFullyForgotten");
+    return answer.stored ? t("memoryReview.forgotten") : t("memoryNotes.notFullyForgotten");
   });
   const decide = (held: HeldSave, keep: boolean) => run(async () => {
     const answer = await decideHeld(api, keep ? "held-approve" : "held-decline", [held.heldId]);
     const result = answer.results.find(row => row.heldId === held.heldId);
     if (!result || result.error) throw new Error(result?.error ?? "MEMORY_HELD_UNKNOWN");
-    return keep ? t("memoryNotes.kept") : t("memoryNotes.declined");
-  });
+    return keep ? t("memoryReview.kept") + " " + notePlace(held, state) : t("memoryNotes.declined");
+  }, held);
   const more = async () => {
-    if (!loaded?.before || busy) return;
+    if (loaded?.before === undefined || busy) return;
+    const mine = generation.current;
     setBusy(true);
     try {
       const page = await listNotes(api, { ...(botId ? { botId } : {}), before: loaded.before, limit: PAGE });
-      if (mounted.current) setLoaded(previous => previous && { ...previous, notes: [...previous.notes, ...page.notes.filter(note => !previous.notes.some(row => row.noteId === note.noteId))], before: page.before });
+      if (mounted.current && mine === generation.current) setLoaded(previous => previous && { ...previous, notes: [...previous.notes, ...page.notes.filter(note => !previous.notes.some(row => row.noteId === note.noteId))], before: page.before });
     } catch { if (mounted.current) setLine({ text: t("memoryNotes.failed"), alert: true }); }
     finally { if (mounted.current) setBusy(false); }
   };
@@ -103,9 +96,9 @@ export function MemoryNotesCard() {
         <p className="text-ink-secondary">{t("memoryNotes.waiting.subtitle")}</p>
         <ul aria-label={t("memoryNotes.waiting.listLabel")} className="space-y-2">{loaded.waiting.map(held => <li key={held.heldId} data-held-id={held.heldId} className="rounded-lg border border-hairline/40 p-3">
           <p className="break-words">{held.text}</p>
-          <p className="mt-1 text-[12px] text-ink-secondary">{botName(held.botId)} · {where(held.place)} · {when(held.at)}</p>
+          <p id={`settings-place-${held.heldId}`} className="mt-1 break-words text-[12px] text-ink-secondary">{notePlace(held, state)} · {when(held.at)}</p>
           <div className="mt-2 flex flex-wrap gap-2">
-            <button type="button" className={memoryButtonClass} disabled={busy} onClick={() => void decide(held, true)} aria-label={t("memoryNotes.keepLabel", { text: held.text })}>{t("memoryNotes.keep")}</button>
+            <button type="button" className={memoryButtonClass} disabled={busy} onClick={() => void decide(held, true)} aria-describedby={`settings-place-${held.heldId}`} aria-label={t("memoryNotes.keepLabel", { text: held.text })}>{t("memoryNotes.keep")}</button>
             {confirming === `held:${held.heldId}`
               ? <><p className="basis-full">{t("memoryNotes.declineConfirm")}</p>
                   <button type="button" className={memoryButtonClass} disabled={busy} onClick={() => void decide(held, false)}>{t("memoryNotes.declineYes")}</button>
@@ -114,12 +107,12 @@ export function MemoryNotesCard() {
           </div>
         </li>)}</ul>
       </div>}
-      {state.bots.length > 1 && <label className="block space-y-1">{t("memoryNotes.filter")}<select className={`${memoryInputClass} min-h-11`} value={botId} disabled={busy} onChange={event => setBotId(event.target.value)}>
+      {state.bots.length > 1 && <label className="block space-y-1">{t("memoryNotes.filter")}<select className={`${memoryInputClass} min-h-11`} value={botId} disabled={busy} onChange={event => { setLoaded(null); setAlso(null); setLine(null); setConfirming(null); setBotId(event.target.value); }}>
         <option value="">{t("memoryNotes.allBots")}</option>{state.bots.map(bot => <option key={bot.id} value={bot.id}>{bot.name}</option>)}
       </select></label>}
-      {loaded.notes.length === 0 ? <p className="text-ink-secondary">{t("memoryNotes.empty")}</p> : <ul aria-label={t("memoryNotes.listLabel")} className="space-y-2">{loaded.notes.map(note => <li key={note.noteId} data-note-id={note.noteId} className="rounded-lg border border-hairline/40 p-3">
+      {loaded.notes.length === 0 && loaded.before === undefined ? <p className="text-ink-secondary">{t("memoryNotes.empty")}</p> : <ul aria-label={t("memoryNotes.listLabel")} className="space-y-2">{loaded.notes.map(note => <li key={note.noteId} data-note-id={note.noteId} className="rounded-lg border border-hairline/40 p-3">
         <p className="break-words">{note.text}</p>
-        <p className="mt-1 text-[12px] text-ink-secondary">{botName(note.botId)} · {where(note.place)} · {when(note.at)}{note.state === "replaced" ? ` · ${t("memoryNotes.state.replaced")}` : note.state === "archived" ? ` · ${t("memoryNotes.state.archived")}` : ""}</p>
+        <p className="mt-1 text-[12px] text-ink-secondary">{notePlace(note, state)} · {when(note.at)}{note.state === "replaced" ? ` · ${t("memoryNotes.state.replaced")}` : note.state === "archived" ? ` · ${t("memoryNotes.state.archived")}` : ""}</p>
         {confirming === note.noteId
           ? <div className="mt-2 space-y-2"><p>{t("memoryNotes.confirm")}</p><div className="flex flex-wrap gap-2">
               <button type="button" className={memoryButtonClass} disabled={busy} onClick={() => void forget(note)}>{t("memoryNotes.forgetConfirm")}</button>

@@ -35,10 +35,10 @@ afterEach(() => {
 const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
 const start = async () => { mount(createElement(CloudUnreachableBanner)); await settle(); };
 const reconnecting = () => {
-  expect(document.querySelector('[role="status"]')?.textContent).toBe("Reconnecting to your Cloud home");
+  expect(document.querySelector('[role="status"]')?.textContent).toBe("Reconnecting to your Cloud home What you type is kept. Murage reconnects by itself.Try again");
   expect(document.querySelector('[role="alert"]')).toBeNull();
 };
-const unreachable = () => expect(document.querySelector('[role="alert"]')?.textContent).toContain("Your Cloud home isn't reachable");
+const unreachable = () => expect(document.querySelector('[role="status"]')?.textContent).toContain("Your Cloud home isn't reachable");
 const networkChange = async () => { act(() => window.dispatchEvent(new Event("online"))); await settle(); };
 
 describe("Cloud reconnect grace in the mounted banner", () => {
@@ -49,6 +49,25 @@ describe("Cloud reconnect grace in the mounted banner", () => {
     await start();
     expect(document.querySelector('[role="status"]')?.textContent).toBe(words);
     expect(document.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("Try again checks at once without restarting the grace window", async () => {
+    await start();
+    await advance(149_900);
+    const retry = async () => {
+      const button = document.querySelector("button");
+      expect(button?.textContent).toBe("Try again");
+      act(() => button!.click());
+      await settle();
+    };
+    reachable.mockClear();
+    await retry();
+    expect(reachable).toHaveBeenCalledOnce();
+    await advance(100);
+    unreachable();
+    answer = { ok: true };
+    await retry();
+    expect(document.querySelector('[role="status"]')).toBeNull();
   });
 
   it("a refused connection at desktop startup reconnects until exactly 150 seconds, then stays unreachable", async () => {

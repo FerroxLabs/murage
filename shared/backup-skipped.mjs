@@ -6,7 +6,7 @@
 // out and listed after it, e.g.
 //   "Skipped 2 items in Mira's folder: site/node_modules (installed packages,
 //    reinstall them after a restore), notes 10:30.md (couldn't be read).
-//    Everything else was backed up."
+//    Backups exclude documents saved only inside a Local VM."
 // Paths are shown inside the bot's own folder, or inside Murage's data folder.
 
 const REASONS = Object.freeze({
@@ -24,6 +24,10 @@ const REASONS = Object.freeze({
 export const RECOVERED_ROWS = "recovered-rows";
 export const RECOVERED_ROWS_NOTICE = "Recovered database fragments were not included. They are still on this computer.";
 
+const notificationFile = item => item.reason !== "unrecognised" ? null
+  : item.path === "notify-origin.json" ? "notification defaults"
+  : item.path === "notify-surfaces.json" ? "your notification settings" : null;
+
 /** One sentence per folder, or [] when nothing was left out. `skipped` is
  * { count, items: [{ path, reason }], bots: { id: name } }. */
 export function backupSkippedLines(skipped) {
@@ -38,12 +42,46 @@ export function backupSkippedLines(skipped) {
     const where = bot ? (typeof bots[bot[1]] === "string" ? `${bots[bot[1]]}'s folder` : "a bot's folder") : "Murage's data folder";
     const shown = bot ? bot[2] : item.path;
     if (!groups.has(where)) groups.set(where, []);
-    groups.get(where).push(`${shown} (${REASONS[item.reason]})`);
+    groups.get(where).push(`${shown} (${notificationFile(item) ?? REASONS[item.reason]})`);
   }
   const lines = [...groups].map(([where, entries]) => `Skipped ${entries.length} ${entries.length === 1 ? "item" : "items"} in ${where}: ${entries.join(", ")}.`);
   const listed = [...groups.values()].reduce((total, entries) => total + entries.length, recovered);
   if (recovered) lines.unshift(RECOVERED_ROWS_NOTICE);
-  if (skipped.count > listed) lines.push(`${lines.length ? "And" : "Skipped"} ${skipped.count - listed} more ${skipped.count - listed === 1 ? "item" : "items"} for the same reasons.`);
-  if (lines.length) lines.push("Everything else was backed up.");
+  if (skipped.count > listed) lines.push(`${lines.length ? "And" : "Skipped"} ${skipped.count - listed} more ${skipped.count - listed === 1 ? "item" : "items"}. Murage has no reason listed for ${skipped.count - listed === 1 ? "it" : "them"}.`);
+  if (lines.length) lines.push("Backups exclude documents saved only inside a Local VM.");
   return lines;
+}
+
+/** The list was really read: a count with its items, or a count of 0 with none. No list, or half of one, is not an answer. */
+export function backupListRead(skipped) {
+  return Boolean(skipped) && typeof skipped === "object" && Number.isSafeInteger(skipped.count) && skipped.count >= 0 && Array.isArray(skipped.items) && (skipped.count > 0 || skipped.items.length === 0);
+}
+
+/** The same list in the three groups the Backups page shows, by what is known: couldn't be read, not copied by Murage, and
+ * what can be installed again. The list is cut at 50, so what is past it has no reason (`unlisted`). `calm` only when the
+ * list is whole and every reason is "can be installed again". Null when nothing was left out. */
+export function backupLeftOut(skipped) {
+  if (!skipped || typeof skipped !== "object" || !Number.isSafeInteger(skipped.count) || skipped.count < 1 || !Array.isArray(skipped.items)) return null;
+  const bots = skipped.bots && typeof skipped.bots === "object" ? skipped.bots : {};
+  const chats = new Set(), reasons = new Set(), notifications = [], again = new Set();
+  let unreadable = 0, messages = 0, other = 0, rebuildable = 0;
+  for (const item of skipped.items) {
+    if (!item || typeof item.path !== "string" || (item.reason !== RECOVERED_ROWS && !Object.hasOwn(REASONS, item.reason))) continue;
+    if (item.reason === "unreadable") {
+      unreadable++;
+      const message = /^messages\.db\/conversation (.+)\/message /.exec(item.path);
+      if (message) { messages++; chats.add(message[1]); }
+    } else if (item.reason === "rebuildable") {
+      rebuildable++;
+      const bot = /^workspaces\/([^/]+)\//.exec(item.path);
+      if (bot && typeof bots[bot[1]] === "string") again.add(bots[bot[1]]);
+    } else {
+      other++;
+      const notification = notificationFile(item);
+      if (notification) notifications.push(notification);
+      else reasons.add(item.reason);
+    }
+  }
+  const listed = unreadable + other + rebuildable, count = Math.max(skipped.count, listed);
+  return { count, listed, unlisted: count - listed, unreadable, messages, chats: chats.size, other, notifications, otherReasons: [...reasons], rebuildable, rebuildableBots: [...again], calm: rebuildable === count };
 }

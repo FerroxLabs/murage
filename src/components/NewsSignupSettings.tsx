@@ -5,10 +5,12 @@
 // anyone who skipped the Chief's ask on the first run, which is asked once
 // and never again. Desktop only. The post itself is the local server's job
 // (server/news-signup.ts); this card only ever talks to its own server.
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { useEffect, useState } from "react";
 import { api, useStore } from "@/state/store";
 import { NEWS_COPY } from "@/lib/news-consent";
 import { Card } from "./SettingsPrimitives";
+import { enterSaves } from "@/lib/composer-enter";
 
 export { NEWS_COPY };
 
@@ -42,6 +44,7 @@ export function NewsSignupSettings() {
 
   // The profile can arrive after the card mounts; prefill only an empty box.
   const profileEmail = state.config?.profile?.email ?? "";
+  useFrameDraft(onList === false && email !== profileEmail);
   useEffect(() => { if (profileEmail) setEmail((typed) => typed || profileEmail); }, [profileEmail]);
 
   useEffect(() => {
@@ -83,7 +86,7 @@ export function NewsSignupSettings() {
             value={email}
             disabled={busy}
             onChange={(event) => { setEmail(event.target.value); setError(""); }}
-            onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void join(); } }}
+            onKeyDown={(event) => { if (enterSaves(event)) { event.preventDefault(); void join(); } }}
             className="min-w-0 flex-1 rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[14px] text-ink placeholder:text-ink-secondary focus:border-hairline focus:outline-none"
           />
           <button

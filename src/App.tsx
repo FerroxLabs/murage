@@ -1,14 +1,20 @@
+import { BandOutlet, BandProvider } from "@/components/ui/Band";
+import { useLostAnswers } from "@/lib/lost-answer";
 import { ChatListDockSlot } from "@/lib/chat-list-mode";
+import { FirstBackupMessage } from "@/components/FirstBackupMessage";
 import { ReconnectAppsBanner } from "@/components/ReconnectAppsBanner";
-import { settingsOpener } from "@/lib/settings-leave";
+import { leaveSettingsPage, settingsOpener } from "@/lib/settings-leave";
+import { settingsCover, settingsFrameFor } from "@/lib/settings-frame";
+import { createSettingsOrigin, settingsBackWords } from "@/lib/settings-return";
 import { LazyOverlay } from "@/components/LazyOverlay";
 import { EngineChatLinkHost } from "@/components/EngineChatLink";
 import { adjacentSidebarBot, sidebarBotOrder, sidebarCycleDirection } from "@/lib/sidebar-layout";
 import { loadSectionOrder } from "@/lib/sidebar-preferences";
-import { imeComposing } from "@/lib/composer-enter";
+import { shortcutIsFree } from "@/lib/escape-layer";
 import { NARROW_MEDIA_QUERY } from "@/lib/media-query";
-import { Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
+import { MemoryDrafts } from "@/lib/memory-rows";
 import { api, StoreProvider, useStore } from "@/state/store";
 import { CallOverlaySlot } from "@/components/CallControls";
 import { BotCallRing } from "@/components/BotCallRing";
@@ -16,7 +22,6 @@ import { startupPrivacy } from "@/lib/legacy-analytics-cleanup";
 import { Sidebar } from "@/components/Sidebar";
 import { ChatView } from "@/components/ChatView";
 import { preloadConnectedApps } from "@/lib/connected-apps-preload";
-import { UpdateBanner } from "@/components/UpdateBanner";
 import { UpdateStaleNotice } from "@/components/UpdateStaleNotice";
 import { ServerLifecycleBanner } from "@/components/ServerLifecycleBanner";
 import { LazyMemoryIntegrityStrip } from "@/components/MemoryIntegrityStripLazy";
@@ -25,7 +30,6 @@ import { AppUnderCloud, WorkspaceSwitch } from "@/components/cloud/WorkspaceSwit
 import { isCloudHome, isCloudOrigin, notificationBridge } from "@/lib/cloud-workspace";
 import { RemoteConnectionBanner, useRemoteConnectionNotice } from "@/components/RemoteConnectionBanner";
 import { FluxKeyProblemBanner } from "@/components/FluxKeyProblemBanner";
-import { SignedOutCard } from "@/components/SignedOutCard";
 import { DesktopCapabilitiesProvider, useDesktopCapabilities } from "@/components/DesktopCapabilities";
 import { NoEngines } from "@/components/NoEngines";
 import { routeConnectionFor, useModelsKeyConnections } from "@/components/use-models-key";
@@ -36,8 +40,10 @@ import { DictationStatusBar } from "@/components/DictationStatusBar";
 import { FirstRunPhases } from "@/components/FirstRunPhases";
 import { FirstRunWelcome } from "@/components/FirstRunWelcome";
 import { pictureHeld } from "@/lib/first-run-welcome";
+import { roomThreadWorking } from "@/lib/room-thread-work";
 import { useRefreshSetupOnBotChange, useSetupView } from "@/components/FirstRunChrome";
 import { firstRunOwnsMainView, firstStartCardShows } from "@/lib/first-run";
+import { focusTarget } from "@/lib/return-focus";
 import { useNoticeTurn } from "@/lib/notice-lane";
 import { settleSendKeyForUpgrade } from "@/lib/send-key";
 import { BotListDrawerProvider, PhoneBotListBar, useBotListDrawer } from "@/components/OpenBotListButton";
@@ -53,7 +59,7 @@ import { usePresence } from "@/components/usePresence";
 import { LazyFallback } from "@/components/LazyFallback";
 import { loadPlainApproval } from "@/lib/plain-approval";
 import { canPrefetchWhenIdle, loadBotSettings, loadedBotSettings, preloadBotSettings, subscribeBotSettings } from "@/lib/preload-bot-settings";
-import { LazyBoundary, retryableLazy } from "@/components/LazyBoundary";
+import { LazyBoundary, LOAD_FAILURE, retryableLazy } from "@/components/LazyBoundary";
 import { loadGroupView, preloadGroupView } from "@/lib/group-view-preload";
 import { TermsGate } from "@/components/TermsGate";
 import { NoLimitsFollowers } from "@/components/NoLimitsFollowers";
@@ -66,11 +72,15 @@ import { OfflineBand } from "@/components/shell/OfflineBand";
 import { HealthPage, NeedsYouPage, PhoneTabs, useHealthStatus, useNeedsSummary } from "@/components/shell/lane-slots";
 import { calendarReturn, doorForView, healthReturn, shellNav, trackShellOrigins, type CalendarOrigin, type HealthOrigin } from "@/components/shell/shell-nav";
 import type { ShellDoor } from "@/components/shell/shell-contract";
-import { TodayView } from "@/components/today/TodayView";
 import { bandConnectivity, useConnectivity } from "@/lib/connectivity";
 import { NewBotSignInStep } from "@/components/cloud/BotSignInOffer";
 import { OwnerCodeDialog } from "@/components/cloud/OwnerCodeDialog";
 import { OwnerExpiredBanner } from "@/components/cloud/OwnerExpiredBanner";
+
+// Warm the landing page immediately, without delaying the shell or its notices.
+const TodayPage = retryableLazy(() => import("@/components/today/TodayView").then(module => ({ default: module.TodayView })));
+const TodayView = TodayPage.Component;
+void TodayPage.preload();
 
 // Opened by a tap, so loaded by one (spec §6). Settings alone pulls in every
 // settings page and, through House rules and the skill editor, Tiptap; a phone
@@ -78,8 +88,13 @@ import { OwnerExpiredBanner } from "@/components/cloud/OwnerExpiredBanner";
 // panel loading does not blank one that is already open. One LazyBoundary per
 // surface too, so a chunk that fails to arrive costs that panel a retry
 // button, not the whole app (LazyBoundary.tsx).
+// The card that comes up by itself when a bot needs an answer. Read once something waits, never with the first screen.
+const AnswerCardLazy = retryableLazy(() => import("@/components/AnswerCard"));
 const BotSettings = retryableLazy(() => loadBotSettings().then((module) => ({ default: module.BotSettingsDialog })));
 const Computer = retryableLazy(() => import("@/components/ComputerPanel").then((module) => ({ default: module.ComputerPanel })));
+const UpdateBannerPart = retryableLazy(() => import("@/components/UpdateBanner").then((module) => ({ default: module.UpdateBanner })));
+/** Its file is fetched only where there is an updater: the desktop app. */
+const UpdateBanner = () => window.muragebox?.updater ? <LazyBoundary inline onRetry={UpdateBannerPart.retry}><Suspense fallback={null}><UpdateBannerPart.Component /></Suspense></LazyBoundary> : null;
 const Settings = retryableLazy(() => import("@/components/SettingsModal").then((module) => ({ default: module.SettingsModal })));
 const BotSettingsDialog = BotSettings.Component;
 const ComputerPanel = Computer.Component;
@@ -140,6 +155,31 @@ function Shell() {
     settingsSession.current = typeof document === "undefined" ? null : settingsOpener(document.activeElement as HTMLElement | null);
   }
   settingsWasOpen.current = settingsIsOpen;
+  // Settings as a page (lib/settings-frame.ts): what stands in the main area stays mounted, laid out and inert under it.
+  const covered = settingsCover(state);
+  const settingsOrigin = useRef(createSettingsOrigin<HTMLElement>());
+  // "Cloud home" chosen on the workspace strip: its view stands where the main area is (WorkspaceSwitch.tsx).
+  const [cloudHomeView, setCloudHomeView] = useState(false);
+  // What came in under settings is read once its chat is in front again: after Back, and after the Cloud view if one was open (R4).
+  const readOwed = useRef(false);
+  if (covered) settingsOrigin.current.open(state, settingsSession.current);
+  useLayoutEffect(() => {
+    if (covered) return;
+    const origin = settingsOrigin.current.close();
+    // Back where it began (R1): the keyboard returns to what opened settings, else to the message box (R19). Somewhere
+    // else, or focus already placed: nothing is moved.
+    if (!origin || state.activeView !== origin.view || state.selectedId !== origin.selectedId) return;
+    readOwed.current = true;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    if (!focusTarget(origin.opener, document)) focusTarget(document.querySelector("[data-settings-main] [data-composer-pill] textarea"), document);
+  }, [covered]);
+  useLayoutEffect(() => {
+    if (covered || cloudHomeView || !readOwed.current) return;
+    readOwed.current = false;
+    const front = state.activeView === "chat" ? state.bots.find((each) => each.id === state.selectedId) ?? state.groups.find((each) => each.id === state.selectedId) : undefined;
+    if (front?.unread) dispatch({ type: "select", id: front.id });
+  }, [covered, cloudHomeView]);
   // #open=<thread>&msg=<message> and the phone app's notificationOpened.
   useDeepLinks();
   usePushEnrol();
@@ -156,6 +196,8 @@ function Shell() {
   // Same three-state answer the whole app uses, and the same rule: only a
   // CONFIRMED desktop gets a first-run surface. See the comment on App().
   const desktop = useDesktopSurface();
+  const settingsFrame = settingsFrameFor(desktop, isCloudHome() && !isCloudOrigin());
+  useLayoutEffect(() => { dispatch({ type: "settingsFrame", on: settingsFrame }); }, [dispatch, settingsFrame]);
   // Teach a skill records the screen on macOS only.
   const { capabilities } = useDesktopCapabilities();
   const unreadCount =
@@ -197,9 +239,11 @@ function Shell() {
   }, [language, configLoaded]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [localVmWorkspaceBotId, setLocalVmWorkspaceBotId] = useState<string | null>(null);
-  // "Cloud home" chosen on the workspace strip: its view stands where the main area is (WorkspaceSwitch.tsx).
-  const [cloudHomeView, setCloudHomeView] = useState(false);
   const [cloudSlot, setCloudSlot] = useState<HTMLDivElement | null>(null);
+  // The sidebar's top row while it shows one, and the Cloud plan's page for its menu while the switch is there.
+  const [sidebarTop, setSidebarTop] = useState<HTMLElement | null>(null);
+  const [planPage, setPlanPage] = useState<(() => void) | null>(null);
+  const keepPlanPage = useCallback((open: (() => void) | null) => setPlanPage(() => open), []);
   // the Browser tab, expanded into the main column (the small preview in
   // the panel hands off to this and back)
   const [browserWorkspaceBotId, setBrowserWorkspaceBotId] = useState<string | null>(null);
@@ -226,6 +270,10 @@ function Shell() {
   };
   // One read of each for the whole shell: the rail's door, Today and the phone tabs show the same numbers.
   const needs = useNeedsSummary();
+  // Today lists the rows, so it says Checking until they were read again after a lost connection; the rail shows the count alone.
+  const needsHere = needs.rowsStale ? { ...needs, stale: true } : needs;
+  const cardUsed = useRef(false);
+  const lostAnswers = useLostAnswers(desktop === true && state.connected);
   const health = useHealthStatus(needs.healthLevel);
   const connectivity = useConnectivity();
   const remoteNotice = useRemoteConnectionNotice(state.connected, state.signedOut === true);
@@ -246,8 +294,8 @@ function Shell() {
   // call up silently (.superpowers/sdd/2026-09-29-iphone-native-call-audio/
   // moss-approval-bug.md).
   const isCallTargetCovered = useCallback(
-    (id: string) => localVmWorkspaceBotId === id || browserWorkspaceBotId === id,
-    [localVmWorkspaceBotId, browserWorkspaceBotId],
+    (id: string) => covered || localVmWorkspaceBotId === id || browserWorkspaceBotId === id,
+    [covered, localVmWorkspaceBotId, browserWorkspaceBotId],
   );
   const uncoverCallTarget = useCallback(
     (id: string) => {
@@ -321,7 +369,7 @@ function Shell() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
-      if (!mod || e.defaultPrevented || imeComposing(e)) return;
+      if (!mod || !shortcutIsFree(e, document)) return;
       const bots = sidebarBotOrder(state.bots, state.groups.filter((group) => !group.hidden), sidebarLayout.current.sectionOrder, sidebarLayout.current.showHidden);
       const cycleDirection = sidebarCycleDirection(e);
       if (e.key === "n" && !e.shiftKey) {
@@ -330,7 +378,9 @@ function Shell() {
       } else if (e.key === "," && !e.shiftKey && !e.altKey) {
         // Settings, the way every Mac app opens its settings.
         e.preventDefault();
-        dispatch({ type: "toggleAppSettings", open: true });
+        if (!settingsCover(state)) dispatch({ type: "toggleAppSettings", open: true });
+        // The page: the same keys put it away again.
+        else leaveSettingsPage(closeSettingsPage);
       } else if (/^[1-9]$/.test(e.key)) {
         const target = bots[Number(e.key) - 1];
         if (target) {
@@ -352,7 +402,7 @@ function Shell() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [state.bots, state.groups, state.selectedId, state.activeView, dispatch, closeAllChats]);
+  }, [state.bots, state.groups, state.selectedId, state.activeView, covered, dispatch, closeAllChats]);
 
   useEffect(() => {
     notificationBridge()?.setUnreadCount?.(unreadCount);
@@ -451,6 +501,29 @@ function Shell() {
     dispatch({ type: "select", id });
   }, [dispatch]);
 
+  const closeSettingsPage = useCallback(() => {
+    dispatch({ type: "toggleSettings", open: false });
+    dispatch({ type: "toggleAppSettings", open: false });
+  }, [dispatch]);
+  // The panels beside the chat. Under the settings page they stay as they were, in the covered part (R11).
+  const panels = <>
+      {state.computerOpen && bot && (
+        <LazyOverlay name="computer" kind="window" covers="while-loading" onRetry={Computer.retry} onDismiss={() => dispatch({ type: "toggleComputer", open: false })} {...LOAD_FAILURE}>
+            <ComputerPanel
+              key={bot.id}
+              bot={bot}
+              onOpenVmWorkspace={openLocalVmWorkspace}
+              onExpandBrowser={openBrowserWorkspace}
+            />
+        </LazyOverlay>
+      )}
+      {state.inspectorOpen && bot && (
+        <LazyOverlay name="inspector" kind="window" covers="while-loading" onRetry={Inspector.retry} onDismiss={() => dispatch({ type: "toggleInspector", open: false })}>
+            <InspectorPanel bot={bot} />
+        </LazyOverlay>
+      )}
+  </>;
+
   const nativeViewOverlayOpen =
     drawerOpen ||
     paletteOpen ||
@@ -486,19 +559,29 @@ function Shell() {
     });
   }, [dispatch]);
 
+  // Choosing Murage Cloud goes out of settings as any other way does, asked before the strip changes; opened over it,
+  // settings lie above the Cloud view (R20).
+  const beforeCloud = useCallback((go: () => void) => {
+    if (settingsCover(leaveHealthState.current)) leaveSettingsPage(() => { closeSettingsPage(); go(); }); else go();
+  }, [closeSettingsPage]);
+  const cloudCovers = cloudHomeView && !covered;
   const cloudBrowser = isCloudHome() && !isCloudOrigin();
+  // The home switch sits in the sidebar, except where something covers the sidebar: the Cloud home view, and the first run.
+  const homeSlot = cloudHomeView || setupOwnsView ? null : sidebarTop;
+  const macInset = capabilities.windowChrome === "mac-inset";
   return (
     <div className="flex h-full flex-col">
       {/* ABOVE everything, and not dismissible while the engine is down. A
           dead server is indistinguishable from a dozen broken features from
           in here, and that cost the owner an hour on 2026-09-22. */}
+      <BandOutlet />
       <ServerLifecycleBanner />
       {/* After an update, later memory work runs while chat is open: say so, calmly, with the progress. */}
       {desktop === true && <LazyMemoryIntegrityStrip />}
       <CloudUnreachableBanner />
       <OwnerExpiredBanner />
       {/* Only for an owner with Cloud in hand. Its Cloud home view goes in cloudSlot, over the main area; the app stays mounted under it. */}
-      <WorkspaceSwitch macInset={capabilities.windowChrome === "mac-inset"} onViewChange={setCloudHomeView} cloudSlot={cloudSlot} />
+      <WorkspaceSwitch macInset={macInset} onViewChange={setCloudHomeView} beforeCloud={beforeCloud} cloudSlot={cloudSlot} homeSlot={homeSlot} onManagePlan={keepPlanPage} />
       {/* The remote counterpart: a phone or browser whose computer went quiet. */}
       {desktop === false && <RemoteConnectionBanner notice={remoteNotice} />}
       {/* An owner's browser on a Cloud home counts as the desktop surface, so it needs its own ask. The Cloud window has CloudUnreachableBanner. */}
@@ -507,8 +590,6 @@ function Shell() {
       {desktop === true && <FluxKeyProblemBanner />}
       {/* A connected app to sign in again: a band with the rest, so it never covers the rail or the composer. It can be put away (ReconnectAppsBanner.tsx). */}
       <ReconnectAppsBanner enabled />
-      {/* Only after the door itself said 401 (lib/session-check.ts). */}
-      {state.signedOut && <SignedOutCard />}
       {/* UX 1.0.13 band slot: no internet on this device. Bots on the computer keep working; it says what waits. */}
       {/* Not while RemoteConnectionBanner is showing (the phone cannot reach the computer): a slow line beside it would contradict it. */}
       <OfflineBand connectivity={bandConnectivity(connectivity, { canRender: desktop === false || (desktop === true && cloudBrowser), showing: remoteNotice !== null })} desktop={desktop} />
@@ -533,11 +614,11 @@ function Shell() {
           </Suspense>
         </LazyBoundary>
       )}
-      <div className="relative flex min-h-0 flex-1">
+      <div className="group/room relative flex min-h-0 flex-1" data-working={(group ? roomThreadWorking(group) : bot?.busy) || undefined}>
       {/* The Cloud home view's layer: over the rail and the main view (z-20), under the drawer, calls, dialogs, toasts and help (z-30 and up). */}
-      <div ref={setCloudSlot} data-cloud-home-slot="" className={cloudHomeView ? "absolute inset-0 z-20 flex bg-app" : "hidden"} />
+      <div ref={setCloudSlot} data-cloud-home-slot="" className={cloudCovers ? "absolute inset-0 z-20 flex bg-app" : "hidden"} />
       <BotListDrawerProvider value={drawerControl}>
-      <AppUnderCloud covered={cloudHomeView}>
+      <AppUnderCloud covered={cloudCovers}>
       {/* The "Open bot list" button is not drawn here. Each main view's header
           draws it as the first item of its own row (OpenBotListButton.tsx), so
           it is centred with the name and the ••• instead of floating over
@@ -557,6 +638,8 @@ function Shell() {
       </LazyBoundary>
       <Sidebar
         onLayoutChange={onSidebarLayout}
+        homeSlot={setSidebarTop}
+        onManagePlan={planPage}
         needs={needs}
         health={health}
         open={drawerOpen}
@@ -568,10 +651,18 @@ function Shell() {
         onReturnFocus={returnDrawerFocus}
       />
       {/* UX 1.0.13 main slot: Today (L2A), Needs you and Health (L2B through lane-slots), then the views as before. */}
+      {/* Settings as a page cover this part and only this part. Under them it is inert but keeps its size: no display:none, a
+          transcript measured at zero height loses its place (R8). Without the page this box is not there for the layout. */}
+      <div data-settings-main="" className={settingsFrame ? "relative flex h-full min-w-0 flex-1" : "contents"}>
+      <div data-settings-covered={covered ? "" : undefined} inert={covered || undefined} style={covered ? { isolation: "isolate" } : undefined} className={settingsFrame ? "flex h-full min-w-0 flex-1" : "contents"}>
       {state.activeView === "today" && !todayLandingOnHold ? (
-        <TodayView needs={needs} health={health} firstRun={setupOwnsView} chiefBotId={setupView?.chiefBotId ?? null} remote={desktop !== true} />
+        <LazyBoundary inline onRetry={TodayPage.retry}>
+          <Suspense fallback={<LazyFallback inline />}>
+            <TodayView needs={needsHere} health={health} firstRun={setupOwnsView} chiefBotId={setupView?.chiefBotId ?? null} remote={desktop !== true} />
+          </Suspense>
+        </LazyBoundary>
       ) : state.activeView === "needs-you" ? (
-        <NeedsYouPage tab={state.needsYouTab ?? "decisions"} onTabChange={(tab) => dispatch({ type: "setNeedsYouTab", tab })} onLeave={() => dispatch({ type: "showToday" })} onOpenChat={nav.openChat} health={health} />
+        <NeedsYouPage tab={state.needsYouTab ?? "decisions"} item={state.needsYouItem} onTabChange={(tab) => dispatch({ type: "setNeedsYouTab", tab })} onLeave={() => dispatch({ type: "showToday" })} onOpenChat={nav.openChat} health={health} />
       ) : state.activeView === "health" ? (
         <HealthPage onOpenNeedsYou={() => nav.showNeedsYou()} onLeave={leaveHealth} />
       ) : state.activeView === "all-chats" ? (
@@ -605,9 +696,9 @@ function Shell() {
       ) : noEngines ? (
         <NoEngines />
       ) : group ? (
-        <><LazyBoundary key={group.id} inline frame={roomFrame} onRetry={GroupViewLazy.retry}><Suspense fallback={<LazyFallback inline />}><GroupView group={group} /></Suspense></LazyBoundary><ChatListDockSlot /></>
+        <><ChatListDockSlot /><LazyBoundary key={group.id} inline frame={roomFrame} onRetry={GroupViewLazy.retry}><Suspense fallback={<LazyFallback inline />}><GroupView group={group} /></Suspense></LazyBoundary></>
       ) : bot ? (
-        <><ChatView bot={bot} /><ChatListDockSlot /></>
+        <><ChatListDockSlot /><ChatView bot={bot} /></>
       ) : (
         <main className="flex h-full min-w-0 flex-1 flex-col bg-app text-ink-secondary">
           <PhoneBotListBar />
@@ -628,28 +719,29 @@ function Shell() {
           </div>
         </main>
       )}
+      {settingsFrame && panels}
+      </div>
+      {covered && (
+        // The page's place, its loading shapes included: over the chat, never beside it.
+        <div className="absolute inset-0 z-10 flex min-w-0 bg-app">
+        <LazyOverlay name="settings-page" kind="page" covers="while-loading" opener={settingsSession.current} onRetry={Settings.retry} onDismiss={closeSettingsPage}>
+          <SettingsModal
+            bot={state.settingsOpen ? settingsBot : undefined}
+            onBotClose={closeSettingsPage}
+            frame={{ back: settingsBackWords(settingsOrigin.current.current()!, state), originBotId: state.bots.some((each) => each.id === settingsOrigin.current.current()!.selectedId) ? settingsOrigin.current.current()!.selectedId : null, onReturn: closeSettingsPage }}
+          />
+        </LazyOverlay>
+        </div>
+      )}
+      </div>
       </AppUnderCloud>
-      {state.settingsOpen && settingsBot && (
-        <LazyOverlay name="bot-settings" kind="window" covers="always" opener={settingsSession.current} holdFocus={false} onRetry={BotSettings.retry} onDismiss={() => dispatch({ type: "toggleSettings", open: false })}>
+      {!settingsFrame && state.settingsOpen && settingsBot && (
+        <LazyOverlay name="bot-settings" kind="window" covers="always" opener={settingsSession.current} holdFocus={false} onRetry={BotSettings.retry} onDismiss={() => dispatch({ type: "toggleSettings", open: false })} {...LOAD_FAILURE}>
             {LoadedBotSettings ? <LoadedBotSettings key={settingsBot.id} bot={settingsBot} /> : <BotSettingsDialog key={settingsBot.id} bot={settingsBot} />}
         </LazyOverlay>
       )}
-      {state.computerOpen && bot && (
-        <LazyOverlay name="computer" kind="window" covers="while-loading" onRetry={Computer.retry} onDismiss={() => dispatch({ type: "toggleComputer", open: false })}>
-            <ComputerPanel
-              key={bot.id}
-              bot={bot}
-              onOpenVmWorkspace={openLocalVmWorkspace}
-              onExpandBrowser={openBrowserWorkspace}
-            />
-        </LazyOverlay>
-      )}
-      {state.inspectorOpen && bot && (
-        <LazyOverlay name="inspector" kind="window" covers="while-loading" onRetry={Inspector.retry} onDismiss={() => dispatch({ type: "toggleInspector", open: false })}>
-            <InspectorPanel bot={bot} />
-        </LazyOverlay>
-      )}
-      {state.appSettingsOpen && (
+      {!settingsFrame && panels}
+      {!settingsFrame && state.appSettingsOpen && (
         <LazyOverlay name="settings" kind="window" covers="always" opener={settingsSession.current} holdFocus={false} onRetry={Settings.retry} onDismiss={() => dispatch({ type: "toggleAppSettings", open: false })}>
             <SettingsModal />
         </LazyOverlay>
@@ -663,12 +755,18 @@ function Shell() {
           palette on top when one of them is open underneath */}
       <CommandPaletteHost onOpenChange={setPaletteOpen} />
       {/* The stop control for composer dictation when no Composer can draw it (thread switch, another view, a layer on top). */}
-      <DictationStatusBar />
+      <DictationStatusBar pageCovers={covered} />
       {desktop === true && <NoLimitsTermsPrompt />}
       {desktop === true && <NoLimitsFollowers upgrade />}
       <EngineChatLinkHost />
       {/* Bot calls 1.0.9: the ring banner (call.ring hints re-read GET /api/calls/active) */}
       <BotCallRing />
+      {/* Not while the first run has the window. A phone has no count here, so the card reads its own. */}
+      {!setupOwnsView && (desktop === false || (desktop === true && (cardUsed.current ||= lostAnswers.length > 0 || Boolean(needs.rows?.some((row) => row.request))))) && (
+        <LazyBoundary inline onRetry={AnswerCardLazy.retry} frame={() => null}>
+          <Suspense fallback={null}><AnswerCardLazy.Component rows={needs.rows} lostAnswers={lostAnswers} desktop={desktop} /></Suspense>
+        </LazyBoundary>
+      )}
       <CallOverlaySlot
         state={state}
         dispatch={dispatch}
@@ -676,6 +774,11 @@ function Shell() {
         uncoverCallTarget={uncoverCallTarget}
       />
       <UndoToastHost />
+      {state.stopResult && (
+        <div data-stop-result="" role="status" className="pointer-events-none fixed inset-x-0 bottom-3 z-[100] mx-auto w-fit max-w-[90vw] rounded-xl border border-hairline bg-card px-4 py-2 text-sm text-ink shadow-xl">
+          {state.stopResult}
+        </div>
+      )}
       {/* 1.0.12 UX slice 4: the "?" help panel, its tab and keys (? and Cmd/Ctrl+/), on every surface. */}
       <HelpHost
         surface={feedbackSurface(desktop, isCloudOrigin())}
@@ -700,6 +803,7 @@ function Shell() {
 }
 
 export default function App() {
+  const [memoryDrafts] = useState(() => new Map());
   // A stable mark that the bundle loaded and React mounted (the Cloud door sets the same mark first).
   useEffect(() => { document.documentElement.dataset.murageMounted = "1"; }, []);
   // WHO IS ALLOWED TO SEE A FIRST-RUN SCREEN.
@@ -733,20 +837,23 @@ export default function App() {
   return (
     <DesktopCapabilitiesProvider>
       <StoreProvider>
+        <BandProvider>
         {/* Before the first-run flow and everything else: nothing is mounted,
             so nothing can be sent, until the terms are accepted (TermsGate). */}
         <TermsGate>
-          <Shell />
+          <MemoryDrafts.Provider value={memoryDrafts}><Shell /></MemoryDrafts.Provider>
         </TermsGate>
         {/* The 6-digit code step for an owner browser on a Cloud home (src/lib/owner-code.ts). Outside the terms gate: nothing in it can be sent without it. */}
         <OwnerCodeDialog />
         {/* The update pop-up (above the sidebar footer once it mounts; a top-layer popover inside an open modal window). Beside the gate, not behind it: an update that downloads
             while the terms screen is up still shows, and it sends nothing. It renders nothing without the updater bridge. */}
+        <FirstBackupMessage />
         <UpdateBanner />
         {/* A CONFIRMED remote surface only. The desktop app is already an app;
             `undefined` renders nothing, the same neutral answer the welcome
             gate above takes. */}
         {desktop === false && <InstallPrompt />}
+        </BandProvider>
       </StoreProvider>
     </DesktopCapabilitiesProvider>
   );

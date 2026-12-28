@@ -8,9 +8,13 @@
 // - A Markdown save: the editor has no Refresh, so its line says what happened and that Save tries again, and Save does.
 // Real WorkspacePaneSurface, real MarkdownEditor and DocumentSession, real workspaceApi; only fetch answers as the server would.
 import { act, createElement } from "react";
-import { afterEach, beforeEach, expect, it } from "vitest";
-import type { WorkspaceScopeRef } from "../../shared/workspace-files";
-import { installDOMHarness, mount, settle } from "@/testing/dom-harness";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import { StoreProvider, useStore, type Action } from "@/state/store";
+import { createIndexedDbDraftBackend, createMarkdownDraftStore } from "@/lib/markdown-drafts";
+import { fakeIndexedDb } from "@/testing/fake-indexed-db";
+import type { FileRevision, WorkspaceScopeRef } from "../../shared/workspace-files";
+import { cleanup, installDOMHarness, mount, settle } from "@/testing/dom-harness";
 import { initialWorkspacePaneState, workspacePaneReducer, workspaceApi, type WorkspacePaneAction, type WorkspaceTabMode } from "@/lib/workspace-pane";
 import { WorkspacePaneSurface } from "./WorkspacePane";
 
@@ -20,7 +24,7 @@ const scope: WorkspaceScopeRef = { botId: "research", threadId: "task" };
 const REV = "rev-1", REV2 = "rev-2";
 let clean: () => void;
 beforeEach(() => { clean = installDOMHarness(); });
-afterEach(() => clean());
+afterEach(() => { clean(); vi.unstubAllGlobals(); });
 
 type Answer = { status: number; body: unknown };
 const refused: Answer = { status: 409, body: { code: "root-changed", error: SERVER } };
@@ -39,10 +43,10 @@ function server(reads: Answer[], writes: Answer[] = []) {
   return { calls, api: (path: string, init?: RequestInit) => workspaceApi(path, init, fetchImpl) };
 }
 
-async function open(mode: WorkspaceTabMode, transport: ReturnType<typeof server>) {
+async function open(mode: WorkspaceTabMode, transport: ReturnType<typeof server>, drafts?: ReturnType<typeof createMarkdownDraftStore>) {
   const actions: WorkspacePaneAction[] = [{ type: "show" }, { type: "open", scope, relativePath: "notes.md", mode }];
   const pane = actions.reduce(workspacePaneReducer, initialWorkspacePaneState);
-  const view = mount(createElement(WorkspacePaneSurface, { scope, pane, dispatch: () => {}, labelForScope: () => "Research bot", api: transport.api, narrow: false, probeMs: 60_000 }));
+  const view = mount(createElement(WorkspacePaneSurface, { scope, pane, drafts, dispatch: () => {}, labelForScope: () => "Research bot", api: transport.api, narrow: false, probeMs: 60_000 }));
   // The editor is a lazy chunk: wait for it (or the document) to land.
   for (let i = 0; i < 100 && !view.container.querySelector('[data-testid="markdown-save-error"], textarea, [data-testid="workspace-document-error"]') && !view.container.textContent?.includes("Markdown text"); i++) {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
@@ -56,7 +60,7 @@ function button(root: HTMLElement, label: string) {
   if (!found) throw new Error(`no ${label} button`);
   return found;
 }
-const docError = (root: HTMLElement) => root.querySelector('[data-testid="workspace-document-error"]')?.textContent ?? null;
+const docError = (root: HTMLElement) => root.querySelector('[data-testid="workspace-document-error"] b')?.textContent ?? null;
 
 it("a document the server refused as changed-while-read is read again by the pane's Refresh the line names", async () => {
   const transport = server([refused, readOk("Hello from the folder")]);
@@ -72,7 +76,9 @@ it("Refresh leaves a document that loaded alone (no second read under an open fi
   const transport = server([readOk("Loaded once")]);
   const root = await open("preview", transport);
   expect(root.textContent).toContain("Loaded once");
-  await click(button(root, "Refresh"));
+  // The panel's Refresh is under its own dots now that the list reads itself.
+  await click(button(root, "More"));
+  await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === "Refresh")!);
   expect(transport.calls.read).toBe(1);
 });
 
@@ -98,8 +104,63 @@ it("a Markdown save refused as changed-while-read keeps the text and names Save,
 it("Save this version refused as changed-while-read names Save, never the pane Refresh that does not retry it", async () => {
   const transport = server([readOk("Kept text")], [refused]);
   const root = await open("preview", transport);
-  await click(button(root, "Save this version"));
+  await click(button(root.querySelector<HTMLElement>('[data-testid="workspace-document"]')!, "More"));
+  await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent?.startsWith("Save this version"))!);
   expect(transport.calls.write).toBe(1);
   const shown = [...root.querySelectorAll('[role="alert"]')].map(node => node.textContent);
   expect(shown).toEqual([SAVE_LINE]);
+});
+
+it("a removed file with an unsaved draft says the draft is shown, not what Murage last read", async () => {
+  const gone: Answer = { status: 200, body: { ...(listOk.body as object), entries: [] } };
+  const fetchImpl = async (input: string) => {
+    const answer = input.includes("/read") ? readOk("Draft one") : gone;
+    return { ok: true, status: answer.status, statusText: "", json: async () => answer.body };
+  };
+  const actions: WorkspacePaneAction[] = [{ type: "show" }, { type: "open", scope, relativePath: "notes.md", mode: "edit" }];
+  const clean = actions.reduce(workspacePaneReducer, initialWorkspacePaneState);
+  const dirty = workspacePaneReducer(clean, { type: "setDirty", id: clean.tabs[0]!.id, dirty: true });
+  const missingLine = async (pane: typeof clean) => {
+    const view = mount(createElement(WorkspacePaneSurface, { scope, pane, dispatch: () => {}, labelForScope: () => "Research bot", api: (path: string, init?: RequestInit) => workspaceApi(path, init, fetchImpl), narrow: false, probeMs: 30 }));
+    for (let i = 0; i < 100 && !view.container.querySelector('[data-testid="workspace-document-missing"]'); i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    const line = view.container.querySelector('[data-testid="workspace-document-missing"]')?.textContent;
+    view.unmount();
+    return line;
+  };
+  expect(await missingLine(clean)).toContain("What you see here is what Murage last read.");
+  const draft = await missingLine(dirty);
+  expect(draft).toContain("What you see here is your unsaved draft.");
+  expect(draft).not.toContain("last read");
+});
+
+it("UI-08 delete then close the pane and reload leaves neither draft", async () => {
+  const { factory } = fakeIndexedDb();
+  vi.stubGlobal("indexedDB", factory);
+  vi.stubGlobal("fetch", async () => Response.json({ ok: true }));
+  const connect = () => createMarkdownDraftStore(createIndexedDbDraftBackend());
+  const identity = { scope, relativePath: "notes.md" };
+  const drafts = connect();
+  for (const writer of ["first", "second"]) {
+    const saved = await connect().preserve(identity, { baseRevision: REV as FileRevision, content: writer, draftRevision: 1, writer }, { writer, stamps: [] });
+    expect(saved.ok).toBe(true);
+  }
+  const transport = server([readOk("On disk")]);
+  const root = await open("edit", transport, drafts);
+  await click(button(root, "Markdown text"));
+  await act(async () => { await drafts.list(); });
+  expect(root.querySelector('[data-testid="markdown-held-draft"]')).not.toBeNull();
+  const field = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Markdown text"]')!;
+  expect(field.value.trim()).toBe("second");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "Edited");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  let dispatch!: (action: Action) => void;
+  function Probe() { dispatch = useStore().dispatch; return null; }
+  renderToStaticMarkup(createElement(StoreProvider, null, createElement(Probe)));
+  dispatch({ type: "deleteTask", ...scope });
+  await expect.poll(async () => (await drafts.load(identity))).toEqual({ ok: true, record: null });
+  cleanup(); // Closing the pane unmounts its editor and flushes pending text.
+  await drafts.list();
+  expect(await connect().list()).toEqual({ ok: true, records: [], bytes: 0 });
 });

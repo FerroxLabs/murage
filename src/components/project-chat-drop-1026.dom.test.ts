@@ -103,7 +103,7 @@ async function dropFile(name: string, path: string, target: EventTarget) {
   target.dispatchEvent(event);
   await ticks();
 }
-const filePuts = () => fixture.api.mock.calls.filter(([path, init]) => String(path).includes("/project/files?path=") && init?.method === "PUT").map(([path]) => decodeURIComponent(String(path).split("?path=")[1]!));
+const filePuts = () => fixture.api.mock.calls.filter(([path, init]) => String(path).includes("/project/files?path=") && init?.method === "PUT").map(([path]) => new URL(String(path), "http://x").searchParams.get("path")!);
 // The chat and the details panel mounted together, as the room page shows them.
 async function startWithPanel(group: Group) {
   start(group);

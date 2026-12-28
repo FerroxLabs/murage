@@ -14,6 +14,7 @@
 // the shipped templates, never by a model, so it is the same on every engine.
 import type { DatabaseSync } from "node:sqlite";
 import { groupOf, pickTemplate } from "../../shared/learned-chip.ts";
+import { recordForgotten, threadExcluded } from "./deny.ts";
 import { previousTemplate, seedFor } from "./lessons.ts";
 
 export interface RememberedMoment {
@@ -125,6 +126,7 @@ function stampRememberedMoments(db: DatabaseSync, rows: Record<string, any>[], n
   for (const event of rows) {
     const source = db.prepare("SELECT thread_id,message_id,state FROM memory_sources WHERE id=?").get(String(event.source_id));
     if (!source || source.state !== "active" || !source.thread_id || !source.message_id) continue;
+    if (threadExcluded(db, String(source.thread_id)) || recordForgotten(db, String(event.record_id), Number(event.record_version))) continue;
     const record = db.prepare("SELECT text,state FROM memory_records WHERE id=? AND version=?").get(String(event.record_id), Number(event.record_version));
     const text = typeof record?.text === "string" ? record.text.trim() : "";
     if (!record || record.state !== "active" || !text) continue;
