@@ -15,6 +15,8 @@ import type { ReactNode } from "react";
 import { t } from "@/lib/i18n";
 import type { LocalEngineLoginBridge } from "@/lib/local-engine-login";
 import type { SignedOutEngineRow } from "@/lib/signed-out-engines";
+import { useStoreIfAny } from "@/state/store";
+import { fuigoCredit } from "./engine/UseFuigoInstead";
 import { EngineSignInButton, primary } from "./EngineSignInButton";
 
 /** "Scout", "Scout and Ember", "Scout, Ember and Ada", "Scout, Ember and 2 more". */
@@ -49,6 +51,7 @@ export function InboxEngineSignInRow({ engine, fuigoReady, busy = false, onUseFu
   bridge?: LocalEngineLoginBridge | null;
   children?: ReactNode;
 }) {
+  const instances = useStoreIfAny()?.state.instances ?? [];
   const names = [...new Set(engine.usedBy.map((user) => user.name))];
   return (
     <li className="rounded-xl border border-warning/30 bg-warning/[0.06] p-4 text-[13px]">
@@ -56,7 +59,7 @@ export function InboxEngineSignInRow({ engine, fuigoReady, busy = false, onUseFu
       <p className="mt-1 text-ink-secondary">{engineUsersLine(names, engine.name, fuigoReady)}</p>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         {fuigoReady
-          ? <button type="button" data-primary className={primary} disabled={busy} onClick={onUseFuigo}>Use Fuigo instead</button>
+          ? <button type="button" data-primary className={primary} disabled={busy} onClick={onUseFuigo}>Use Fuigo instead{fuigoCredit(instances)}</button>
           : <button type="button" data-primary className={primary} onClick={onOpenModels}>{t("ux.l2b.health.go.flux")}</button>}
         <EngineSignInButton secondary instanceId={engine.id} name={engine.name} command={engine.signInCommand} onDone={onDone} {...(bridge !== undefined ? { bridge } : {})} />
       </div>

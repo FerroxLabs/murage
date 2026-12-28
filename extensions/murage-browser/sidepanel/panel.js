@@ -7,10 +7,9 @@ const t = (key, subs) => chrome.i18n.getMessage(key, subs === undefined ? undefi
 const controller = createController({
   send: message => chrome.runtime.sendMessage(message),
   extensionId: chrome.runtime.id,
-  onChange: view => renderPanel(document, root, view, { t, act: (a, x) => controller.act(a, x), select: id => controller.select(id), share }),
+  onChange: view => renderPanel(document, root, view, { t, act: (a, x) => controller.act(a, x), select: id => controller.select(id), share: () => controller.share() }),
 });
 async function currentTab() { const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }); return tab; }
-async function share() { const tab = await currentTab(); if (tab?.id) await controller.act('share', { tabId: tab.id }); }
 const followTab = () => currentTab().then(tab => controller.setTab(tab?.id)).catch(() => {});
 document.title = t('spHeader');
 chrome.runtime.onMessage.addListener((message, sender) => { controller.push(message, sender); });

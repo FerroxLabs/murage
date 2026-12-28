@@ -4,15 +4,12 @@ import {it,expect,beforeAll,afterAll} from "vitest";
 import {execFileSync} from "node:child_process";
 import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
-import {dirname,join,resolve} from "node:path";
+import {join} from "node:path";
+import {stageNativeMeter} from "../memory/testing/native-meter-build.ts";
 let root:string;
 beforeAll(() => {
   root = mkdtempSync(join(tmpdir(), "sentinel-default-native-"));
-  // Node supplies the Node-API symbols when it loads the macOS bundle.
-  const linker = process.platform === "darwin" ? ["-bundle", "-undefined", "dynamic_lookup"] : ["-shared"];
-  execFileSync("cc", ["-std=c11", "-D_GNU_SOURCE", "-O2", "-Wall", "-Werror", "-fPIC", ...linker, "-DNAPI_VERSION=9",
-    "-I", resolve(dirname(process.execPath), "../include/node"), "native/engine-exclusion/exclusion.c", "native/engine-exclusion/meter.c",
-    "-o", join(root, "engine-exclusion.node")]);
+  stageNativeMeter(root);
 });
 afterAll(()=>{if(root)rmSync(root,{recursive:true,force:true});});
 function run(kind:string){

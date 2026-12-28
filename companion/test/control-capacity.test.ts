@@ -3,6 +3,7 @@
 // fix, in the order that makes the right choice obvious.
 
 import type { Server } from "node:http";
+import vm from "node:vm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createControlServer } from "../src/control.ts";
@@ -82,6 +83,27 @@ describe("replacing an old device from the pairing screen", () => {
     expect(after.status).toBe(200);
     expect(after.body.replaceCandidates).toEqual([]);
     expect(devices.redeem(opened.body.code, "New phone")).toHaveProperty("token");
+  });
+
+  it("says why when the list of phones cannot be read, and only then", async () => {
+    /** The page's own script, run on the state the companion answers with. */
+    const shown = async () => {
+      const script = /<script type="module">([\s\S]*?)<\/script>/.exec((await ask("GET", "/")).body)![1]!;
+      const nodes = new Map<string, { innerHTML: string; textContent: string; addEventListener: () => void }>();
+      const node = (id: string) => nodes.get(id) ?? nodes.set(id, { innerHTML: "", textContent: "", addEventListener: () => {} }).get(id)!;
+      const state = (await ask("GET", "/state")).body;
+      await vm.runInNewContext(`(async () => {${script}})()`, {
+        document: { getElementById: node, querySelectorAll: () => [], querySelector: node }, location: { hash: "#token=t", pathname: "/" }, history: { replaceState: () => {} },
+        URLSearchParams, setTimeout: () => 0, fetch: async () => ({ status: 200, json: async () => state }),
+      });
+      return { html: node("devices").innerHTML, state };
+    };
+    expect((await shown()).html).toContain("No phones are paired yet.");
+    vi.spyOn(devices, "registryStatus").mockReturnValue({ available: false, problem: "unreadable" } as ReturnType<DeviceRegistry["registryStatus"]>);
+    const { html, state } = await shown();
+    expect(state.error).toBeTruthy();
+    expect(html).not.toContain("No phones are paired yet.");
+    expect(html).toContain(state.error.split("'")[0]);
   });
 
   it("puts the replace list on the page, wired to the same revoke", async () => {

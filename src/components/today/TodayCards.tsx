@@ -97,7 +97,7 @@ export function TeamChips({ bots, onOpen, onHire }: { bots: readonly TeamChip[];
       {shown.map(({ bot, working }) => (
         <li key={bot.id}>
           <button type="button" className="t-bot" onClick={() => onOpen(bot.id)} data-working={working ? "" : undefined}>
-            <span aria-hidden="true" className="t-face"><BotAvatar bot={bot} size={24} /></span>
+            <span aria-hidden="true" className="t-face"><BotAvatar bot={bot} size={24} state="happy" animated={false} trackPointer={false} /></span>
             <span className="t-name">{bot.name}</span>
             {working && <><span aria-hidden="true" className="lk-dot" data-tone="ok" /><span className="sr-only">{t("ux.l2a.working.title")}</span></>}
           </button>

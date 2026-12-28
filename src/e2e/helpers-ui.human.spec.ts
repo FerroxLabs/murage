@@ -5,7 +5,7 @@
 // FAKE_CLAUDE_BG_STAGGER_DIR): the real frames for three helpers that finish at
 // different times, on the real server, through the real UI. Checked at phone
 // and desktop width, in a bot chat and in a room: the quiet live line, the
-// expanded rows, the folded "Worked for" summary, the same summary after a
+// expanded rows, the turn's folded steps line, the same summary after a
 // reload (stored with the turn), no horizontal scroll, a visible focus ring.
 //
 // Headless only. Own data folder, own port; MURAGE_E2E_SHOTS names where the
@@ -82,6 +82,9 @@ async function openEntry(page: Page, entry: string) {
 }
 
 /** Tab until the control has focus, then say whether a ring is drawn on it. */
+/** The turn's own line in the chat, once it is done: what it did, and that it opens (StepsLine). "Worked for" until 1.0.27. */
+const HELPED = /: Asked helpers 3 times\b.*\. (Show|Hide) steps\.$/;
+
 async function focusRing(page: Page, name: RegExp | string) {
   const control = page.getByRole("button", { name }).first();
   await control.focus();
@@ -140,13 +143,13 @@ for (const width of WIDTHS) {
       await shot(page, `${tag}-3-expanded-rows-mixed`);
       release(3);
 
-      // settled: folds into Worked for
-      const worked = page.getByRole("button", { name: /^Worked/ }).first();
+      // settled: folds into the turn's steps line
+      const worked = page.getByRole("button", { name: HELPED }).first();
       await expect(worked).toBeVisible();
       await expect(page.getByTestId("helpers-line")).toHaveCount(0);
       await noSideScroll(page, "folded");
-      await shot(page, `${tag}-4-folded-worked-for`);
-      await focusRing(page, /^Worked/);
+      await shot(page, `${tag}-4-folded-steps-line`);
+      await focusRing(page, HELPED);
       await shot(page, `${tag}-5-folded-focus-ring`);
       await page.keyboard.press("Enter");
       await expect(page.getByTestId("helper-row")).toHaveCount(3);
@@ -157,7 +160,7 @@ for (const width of WIDTHS) {
       // reload: the same summary comes back from the server, with no live state
       await page.reload();
       await openEntry(page, entry);
-      const again = page.getByRole("button", { name: /^Worked/ }).first();
+      const again = page.getByRole("button", { name: HELPED }).first();
       await expect(again).toBeVisible();
       await again.click();
       await expect(page.getByTestId("helper-row")).toHaveCount(3);
@@ -175,15 +178,15 @@ test("owner Stop preserves the stopped status of all three running helpers", asy
   await page.keyboard.press(SEND_KEY);
   await page.getByTestId("helpers-line").getByRole("button").click();
   await expect(page.getByTestId("helper-rows")).toContainText("Compare the pricing pages");
-  await page.getByTitle("Stop this turn", { exact: true }).click();
-  const worked = page.getByRole("button", { name: /^Worked/ }).first();
+  await page.getByRole("button", { name: "Stop this turn", exact: true }).click();
+  const worked = page.getByRole("button", { name: HELPED }).first();
   await worked.click();
   await expect(page.getByTestId("helper-row")).toHaveCount(3);
   await expect(page.getByTestId("helper-row").and(page.locator('[data-status="stopped"]'))).toHaveCount(3);
 
   await page.reload();
   await openEntry(page, "Stop Scout");
-  await page.getByRole("button", { name: /^Worked/ }).first().click();
+  await page.getByRole("button", { name: HELPED }).first().click();
   await expect(page.getByTestId("helper-row")).toHaveCount(3);
   await expect(page.getByTestId("helper-row").and(page.locator('[data-status="stopped"]'))).toHaveCount(3);
 });

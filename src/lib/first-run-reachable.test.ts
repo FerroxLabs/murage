@@ -22,7 +22,6 @@ const {
   flowStageFor,
   notesResult,
   parseLines,
-  researchResult,
   workingLines,
 } = await import("./first-run-flow");
 const {
@@ -34,6 +33,7 @@ const {
   chiefStatusLine,
   firstRunConnectScreen,
   firstRunJobRows,
+  firstRunJobWorld,
   typedMayShowWorking,
   typedReply,
 } = await import("./first-run-jobs");
@@ -114,7 +114,13 @@ function everyMachine(): FirstRunJobWorld[] {
         for (const appsUnreadable of [false, true]) {
           for (const search of ROUTINGS) {
             if (appsUnreadable && connected.length > 0) continue;
-            worlds.push({ fluxReady, nothingToThinkWith, nothingCanAnswer, connected, appsUnreadable, search });
+            const world = { fluxReady, nothingToThinkWith, nothingCanAnswer, connected, appsUnreadable, search };
+            worlds.push(world);
+            if (!nothingCanAnswer) {
+              const view = { ...world, connectedJobApps: appsUnreadable ? null : connected,
+                chiefInstanceId: "pi", agents: [{ id: "pi" }], chiefLocalModel: { place: "here" } };
+              worlds.push(firstRunJobWorld(view, search));
+            }
           }
         }
       }
@@ -173,11 +179,17 @@ describe("the Chief's own screen, on every machine", () => {
       const label = JSON.stringify(world);
       expect(said(chiefQuestion("Sean")), label).toBe(true);
       expect(said(chiefLead(world)), label).toBe(true);
-      expect(said(chiefStatusLine(world, "qwen3:8b on Ollama")), label).toBe(true);
-      // A machine whose engine has no name must still get a status line.
-      expect(said(chiefStatusLine(world, "")), label).toBe(true);
+      const named = chiefStatusLine(world, "Pi", "qwen3:8b");
+      const unnamed = chiefStatusLine(world);
+      expect(said(named), label).toBe(true);
+      expect(said(unnamed), label).toBe(true);
+      if (world.fluxReady || !world.nothingCanAnswer) {
+        expect(named, label).toBe("This chat uses Pi · qwen3:8b.");
+        expect(unnamed, label).toBe("I am ready.");
+      }
 
       const rows = firstRunJobRows(world);
+      expect([named, unnamed, ...rows.map(row => row.note)].join(" "), label).not.toMatch(/this computer|\bhere\b|local model/i);
       expect(rows.map((row) => row.id), label).toEqual([...FIRST_RUN_JOB_IDS]);
       for (const row of rows) {
         expect(said(row.title), `${label} ${row.id}`).toBe(true);
@@ -377,13 +389,10 @@ describe("every result has a body and a way on, whatever was typed", () => {
 
   it("fills the research result on every machine that can reach it", () => {
     for (const world of MACHINES) {
-      const result = researchResult(world);
-      expect(said(result.again), JSON.stringify(world)).toBe(true);
-      // The local-model line is an addition, never the whole body, so null
-      // here is correct rather than empty.
-      expect(result.onLocal === null || said(result.onLocal)).toBe(true);
-      const markup = renderToStaticMarkup(createElement(FirstRunResearchResultView, { result, onAgain: noop }));
-      saysAll(markup, "research", [result.again, result.onLocal]);
+      const markup = screenOf(createElement(FirstRunResearchResultView, { onAgain: noop }), JSON.stringify(world));
+      expect(markup.replace(/<[^>]+>/g, ""), JSON.stringify(world)).toBe("Take something else off my plate");
+      saysAll(markup, "research", [FIRST_RUN_COPY.flow["do-it"].again]);
+      expect(markup).not.toMatch(/local model|this computer|\bhere\b|Flux Router/i);
     }
   });
 
@@ -396,9 +405,8 @@ describe("every result has a body and a way on, whatever was typed", () => {
   it("says so on the research result when the question did not go through", () => {
     const refusal = "That did not go through. Try it again whenever you are ready.";
     for (const world of MACHINES) {
-      const result = researchResult(world);
       const markup = screenOf(
-        createElement(FirstRunResearchResultView, { result, failure: refusal, onAgain: noop }),
+        createElement(FirstRunResearchResultView, { failure: refusal, onAgain: noop }),
         "research refused",
       );
       expect(markup, JSON.stringify(world)).toContain(asHtml(refusal));

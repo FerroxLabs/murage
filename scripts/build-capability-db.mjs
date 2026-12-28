@@ -76,9 +76,9 @@ const PATH_CONTROLS = [
   // The plan sign-in block on Models & engines, above the Model connections card (ModelsSettings.tsx).
   { id: "models/plan-sign-in", root: "settings", page: "models", card: null, advanced: false, labelKey: "modelSignIn.heading",
     proof: [["src/components/ModelsSettings.tsx", "<SubscriptionSignIn"], ["src/components/SubscriptionSignIn.tsx", "modelSignIn.heading"]] },
-  // The Approvals block (the level new conversations start at) in a bot's Permissions section.
-  { id: "permissions/approvals", root: "bot", section: "permissions", label: "Approvals",
-    proof: [["src/components/BotPermissionDefault.tsx", 'text-ink">Approvals</div>'], ["src/components/bot-pages/BotPermissionsPage.tsx", "<BotPermissionDefault"]] },
+  // The Level for new chats block (the level new conversations start at) in a bot's Permissions section.
+  { id: "permissions/approvals", root: "bot", section: "permissions", labelKey: "ux.lcopyb.level.newChats",
+    proof: [["src/components/BotPermissionDefault.tsx", 'text-ink">{t("ux.lcopyb.level.newChats")}</div>'], ["src/components/bot-pages/BotPermissionsPage.tsx", "<BotPermissionDefault"]] },
   // The Name field in a bot's Identity & instructions section.
   { id: "identity/name", root: "bot", section: "identity", labelKey: "settings.bot.identity.name",
     proof: [["src/components/bot-pages/BotIdentityPage.tsx", 't("settings.bot.identity.name")']] },
@@ -106,15 +106,6 @@ export function entryRev(entry) {
 }
 export function dbRev(entries) {
   return sha256(entries.map((entry) => `${entry.id}:${entry.rev}`).sort().join("\n"));
-}
-
-function loadHelpIndex() {
-  const source = read("shared/help-index.ts");
-  const prefix = "export const HELP_INDEX: readonly HelpEntry[] = ";
-  const start = source.indexOf(prefix);
-  if (start < 0) throw new Error("shared/help-index.ts: cannot find HELP_INDEX");
-  const json = source.slice(start + prefix.length, source.lastIndexOf("];") + 1);
-  return JSON.parse(json);
 }
 
 async function loadSources(srcDir) {
@@ -292,7 +283,8 @@ export async function buildDatabase({ srcDir = join(root, "shared", "capabilitie
   const has = (kind, name) => inventory.some((item) => item.kind === kind && item.name === name);
   const navigation = buildNavigation();
   errors.push(...navigation.controlErrors);
-  const help = new Map(loadHelpIndex().map((entry) => [entry.id, entry]));
+  const { HELP_INDEX } = await import("../shared/help-index.ts");
+  const help = new Map(HELP_INDEX.map((entry) => [entry.id, entry]));
   const primer = read("server/capabilities-primer.ts");
   const labels = /const ENGINE_LABELS[^=]*= \{([\s\S]*?)\n\};/.exec(primer);
   if (!labels) errors.push("server/capabilities-primer.ts: cannot find ENGINE_LABELS");

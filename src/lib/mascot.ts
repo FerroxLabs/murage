@@ -142,15 +142,15 @@ export const PICKABLE_STATES: EmberState[] = [
 
 type MascotMessage = {
   kind: string;
-  tool?: { name?: string; ok?: boolean };
+  tool?: { name?: string; ok?: boolean; notRun?: true };
 };
 
 /** A settled, not-successful activity that is really a failure. A host-stop
  * notice (shared/host-stop.ts) is ok:false too, but it is a neutral stop —
  * the transcript shows a StoppedRow, not a red card — and the face must not
- * flinch at it. */
+ * flinch at it. A step the engine never ran is neutral too. */
 export function activityFailed(message: Pick<MascotMessage, "kind" | "tool"> | undefined): boolean {
-  return message?.kind === "activity" && message.tool?.ok === false && hostStoppedReason(message.tool.name) === undefined && sendNoticeCode(message.tool.name) === undefined;
+  return message?.kind === "activity" && message.tool?.ok === false && !message.tool.notRun && hostStoppedReason(message.tool.name) === undefined && sendNoticeCode(message.tool.name) === undefined;
 }
 
 export type MascotBotProfile = {

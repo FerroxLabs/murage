@@ -8,8 +8,8 @@ import { openInstallerPage } from "@/lib/open-external";
 // 0.1.62 (NAV-OVERHAUL.md, Option B): six group headings over short pages
 // that each do one job. The section ids, their groups and their search words
 // live in lib/settings-sections.ts; this file owns the icons and the pages.
-import { LazyBoundary, retryableLazy } from "./LazyBoundary";
-import { t } from "@/lib/i18n";
+import { LazyBoundary, LOAD_FAILURE, retryableLazy } from "./LazyBoundary";
+import { t } from "@/lib/settings-words-pack";
 import { DISCARD_SETTINGS_CHANGES, settingsDrafts } from "@/lib/settings-drafts";
 import { waitForAnchor } from "@/lib/anchor-wait";
 import { landOnSetting, type LandingElement } from "@/lib/settings-landing";
@@ -362,7 +362,7 @@ export function BrowserProfilesRow() {
       subtitle="Save a browser sign-in and choose which bots share it. Create a profile from a bot's Browser tab."
     >
       {profiles.length === 0 ? (
-        <div className="text-[13px] text-ink-secondary">No profiles yet. Pick "+ Add profile…" under a bot's browser.</div>
+        <div className="text-[13px] text-ink-secondary">{t("browser.noProfiles")}</div>
       ) : (
         <div className="flex flex-col divide-y divide-hairline/30">
           {profiles.map((profile) => {
@@ -862,7 +862,7 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
               </BoxBody>
             )}
             <div data-settings-bot-body hidden={q ? true : undefined} className={q ? "hidden" : "contents"}>
-            <LazyBoundary inline onRetry={BotPane.retry}>
+            <LazyBoundary inline onRetry={BotPane.retry} {...LOAD_FAILURE}>
               <Suspense fallback={<p role="status" className="px-5 text-[13px] text-ink-secondary">Loading {bot.name}'s settings</p>}>
                 <Pane bot={bot} onClose={closeBot} leaveRef={botLeave} />
               </Suspense>
@@ -879,6 +879,15 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
               <Card title={ON_YOUR_COMPUTER_ONLY} subtitle={ON_YOUR_COMPUTER_ONLY_DETAIL}>
                 <p data-cloud-computer-only={requested} className="text-[13px] text-ink-secondary">{settingsSectionLabel(requested)}</p>
               </Card>
+            )}
+            {mountedPage === "overview" && (
+              <div className="grid gap-2 sm:grid-cols-2">
+                {visiblePages.filter(({ id }) => id !== "overview").map(({ id, icon: Icon }) => (
+                  <button key={id} type="button" onClick={() => openPage(id)} className="flex items-center gap-2 rounded-lg bg-card p-3 text-left text-sm hover:bg-raised">
+                    <Icon size={16} aria-hidden="true" />{settingsPageLabel(id)}
+                  </button>
+                ))}
+              </div>
             )}
             {mountedPage && <SettingsPageMount page={mountedPage} mode={mode} desktop={desktop} cloud={cloud} anchor={anchor} />}
             {browsing && (

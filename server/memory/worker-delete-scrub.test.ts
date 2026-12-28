@@ -207,3 +207,55 @@ it("a denied scrub grant replaces the provisional retry with the parent's admiss
   await vi.advanceTimersByTimeAsync(1);
   expect(state.pending).toBe(false);
 });
+
+it("PROJECTDELETEWRITES keeps a large deletion scrub under the minute budget and resumes it on restart", async () => {
+  testExitThrows();
+  const { MemoryIndex } = await vi.importActual<typeof import("./index.ts")>("./index.ts");
+  const { IO_BUDGET_BYTES_PER_MINUTE } = await import("../io-budget.ts");
+  const root = mkdtempSync(join(tmpdir(), "worker-scrub-")), path = join(root, "index.db");
+  const marker = "orchiddeletedproject";
+  let index: InstanceType<typeof MemoryIndex> | undefined;
+  try {
+    index = await MemoryIndex.create(path, { charge: async () => true });
+    const db = (index as unknown as { db: DatabaseSync }).db;
+    await put(index, [row("gone", { deleted: false, text: marker }), row("1", { deleted: false, text: "term0record1" })]);
+    // Seed large FTS segments directly so the measured work is the scrub, not the projection feed.
+    const add = db.prepare("INSERT INTO lexical VALUES(?,1,?)");
+    for (let batch = 0; batch < 12; batch++) {
+      db.exec("BEGIN");
+      for (let n = 0; n < 2000; n++) {
+        const id = batch * 2000 + n + 2;
+        add.run(String(id), Array.from({ length: 240 }, (_, term) => (term * 50000 + id).toString(36)).join(" "));
+      }
+      db.exec("COMMIT");
+      await index.sealAndTruncate();
+    }
+    await index.prepareExit();
+    index.close();
+    const boot = () => fixture({ indexPath: path, indexFactory: async file => (index = await MemoryIndex.create(file, { charge: async () => true })) });
+    const { emit, sent } = await boot();
+    emit({ type: "index", requestId: "remove", records: [row("gone")] });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sent.find(m => m.requestId === "remove")?.scrubOwed).toBe(true);
+    const minute = async () => {
+      const start = index!.ioBytes(), blocks = process.resourceUsage().fsWrite;
+      await vi.advanceTimersByTimeAsync(60_000);
+      const bytes = index!.ioBytes() - start;
+      const written = (process.resourceUsage().fsWrite - blocks) * 512;
+      console.log("PROJECTDELETEWRITES WAL bytes", bytes, "OS bytes", written);
+      expect(bytes).toBeGreaterThan(0);
+      expect(Math.max(bytes, written)).toBeLessThanOrEqual(IO_BUDGET_BYTES_PER_MINUTE);
+    };
+    await minute();
+    expect(index.deletionScrubPending()).toBe(true);
+    vi.clearAllTimers();
+    await index.prepareExit();
+    index.close();
+    const resumed = await boot();
+    expect(resumed.sent.find(m => m.type === "initialised")?.scrubOwed).toBe(true);
+    for (let n = 0; n < 20 && index.deletionScrubPending(); n++) await minute();
+    expect(resumed.sent.some(m => m.type === "scrub-done")).toBe(true);
+    for (const file of [path, `${path}-wal`, `${path}-shm`]) expect(holdingApart([file], marker)).toEqual([]);
+    expect(index.search("term0record1", [{ id: "1", version: 1 }], null, "unused").hits).toHaveLength(1);
+  } finally { vi.clearAllTimers(); index?.close(); removeTempDirSync(root); }
+});

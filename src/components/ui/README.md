@@ -54,4 +54,36 @@ const check = useButtonAction(() => api("/api/engine-health"), { working: t("…
 **A lost answer is not a failure**: the line without `failed` says "That did not work. Try again." For an approval, a message or anything else that must not happen twice, that may be untrue: read the state again before you say how it ended, or give a `failed` line that says it is not known.
 
 **Your spec**: `src/e2e/look-rules.ts` has the shared checks: `await checkLook(page, page.getByRole("main"))` at each of `LOOK_WIDTHS`.
-**Not here**, because no 1.0.27 screen needs it: form row, switch, menu, dialog, progress bar, composer frame. Undo stays `UndoToast.tsx`. The quick panel's own page cannot load React: Y1 copies the sizes.
+**Not here**: progress bar, composer frame. Undo stays `UndoToast.tsx`. The quick panel's own page cannot load React: Y1 copies the sizes.
+
+## The second set (1.0.28): settings, menus, dialogs, side lists
+
+| Part (file) | Props (`?` = may be left out) | Use |
+|---|---|---|
+| `SettingsCard` | `title` `badge?` `action?` `help?` `info?` { name, text }; section props | One subject. `info` is the longer help behind (i). Inside: the rows below, `Rows`, a `Notice`. No card in a card. |
+| `FormRow` | `label` `help?` `error?` `save?` `inline?` `labelId?` `htmlFor?` children | Label left, control right; under 520 the control drops below. Children as a function get what to spread on the control: `{(says) => <Field label={…} {...says} />}`. `inline` for a tick or a switch. |
+| `SwitchRow` (Switch) | `label` `help?` `checked` `onSave` `words?` `disabled?` children? | A setting that works at once. Children: controls before the switch. |
+| `Switch` | `checked` `onChange` `busy?`; button props | In a `Row`'s `actions`. Give it `aria-label`. |
+| `useSaved` (use-saved) | `(saved, save, words?)` gives `value` `change` `retry` `action` | The same for a `Select`, `Segmented` or `RadioRows`: `<FormRow save={font}>` says how it went. |
+| `RadioRows` (RadioRow) | `label` `options` [{ value, title, meta?, lead?, trail?, off? }] `value` `onPick` | One of a few, each with its line. `off` cannot be chosen; say why in `meta`. |
+| `Checkbox` | `label` `meta?` `lead?` `trail?` or `bare` `label`; `onChange(next)`; input props | A list to pick from, or an agreement. `bare` in a `FormRow`. |
+| `Checkboxes` (Checkbox) | `label` children | The group round them. |
+| `Select` (Field) | as above | In a `FormRow` it is the settings select. |
+| `Menu` | `label` `trigger` `title?` `text?` `align?` children | `trigger={(props) => <Button {...props}>…</Button>}`. Also inside a `Dialog`. |
+| `MenuRow` (Menu) | `icon?` `label` `detail?` `keys?` `chosen?` `checked?` `off?` `danger?` `onSelect` | `detail` makes two lines. `chosen`: one of several. `checked`: on or off. |
+| `MenuLine` (Menu) | | Between two groups. |
+| `Dialog` | `title` `text?` `actions?` `wide?` `onClose` `layerLifecycle?` children | Draw it only while open. Escape and Close shut it before `onClose` runs, so `onClose` must always stop drawing it, also while something saves. `actions`: quiet Cancel, then the action; without them it draws Close. Only the body scrolls. |
+| `Tile` | `icon` `tone?` `title` `fact?` `trail?` `onOpen` | A fact that cannot be read is left out, never guessed. |
+| `TileGrid` (Tile) | `label` children | The grid round them. |
+| `BotFace` | `bot` `size?` 20, 28, 36, 48 `spoken?` | Silent, because the name is beside it. |
+| `BotFaces` (BotFace) | `bots` `size?` `max?` | A team, a channel. |
+| `SidebarRow` | `name` `lead` `mark?` `meta?` `selected?` `state?` { kind, word } `trail?` `actions?` `dense?` `editor?` `onOpen`; div props | `state` kinds: needs, working, unread. `dense` for the list in Settings. |
+
+**A save that fails.** `SwitchRow` and `useSaved` show the new value at once and, when `save` throws, go back to the last value known to be kept (the last `saved` read, or the last save that worked); the row says so where its help was, with Try again.
+- `save` resolves only when the change is known to be kept. A server that answers "started" has not kept it: wait for the result.
+- An answer can get lost after the server acted. So read the setting again after every save, also one that worked, and pass it as `saved` (the hook cannot tell a second reading of the same value from no reading): when it holds the wanted value, the failure line goes away by itself. Say "Nothing changed" in `words.failed` only where you did that.
+- Pass text, numbers or true and false, not objects.
+
+**Long words.** Labels, help and buttons in these parts wrap. In a side row the name and the state word end in an ellipsis; both are spoken in full. Width of a `Field` in a `FormRow` is 280; `className="lk-short"` is for a time or a number.
+
+**Your spec**: `LOOK_EDGES` in `look-rules.ts` adds 320, 360 and both sides of each step of the page; `noCutWords(root)` finds a word a button, card or menu cuts. Try one with German words.

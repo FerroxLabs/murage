@@ -296,7 +296,8 @@ describe("noFollowRmSync", () => {
     const swapped = { ...nodeTreeFs, lstatEntry: (path: string) => {
       const stat = nodeTreeFs.lstatEntry(path);
       if (path !== c.discovery || ++calls < 2) return stat;
-      return { isSymbolicLink: () => false, isDirectory: () => true, dev: stat.dev, ino: (stat.ino ?? 0) + 1 };
+      // Large Windows file IDs can round to the same Number after adding one.
+      return { isSymbolicLink: () => false, isDirectory: () => true, dev: stat.dev, ino: stat.ino === 1 ? 2 : 1 };
     } };
     expect(() => removeTreeWithoutFollowing(c.discovery, swapped)).toThrow("The folder changed");
     expect([gone(c.link), intact(c.target)]).toEqual([false, true]);

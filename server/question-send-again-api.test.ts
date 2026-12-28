@@ -61,7 +61,7 @@ beforeAll(async () => {
     registerHooks({load(url,context,next){
       const loaded=next(url,context);
       if(!url.endsWith('/server/decision/implementation.ts'))return loaded;
-      const anchor='let accepted=false,deliveryFailed=false';
+      const anchor='for(let attempt=0;attempt<2;attempt++){';
       const source=String(loaded.source);
       if(!source.includes(anchor))throw new Error('Question skip fixture anchor missing');
       return {...loaded,source:source.replace(anchor,"if(row?.why==='question'&&row.queue_kind==='peer'&&prior.behavior==='deny')await globalThis.fixtureHoldQuestionSkip(); "+anchor)};

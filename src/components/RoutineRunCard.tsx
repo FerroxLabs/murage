@@ -55,7 +55,7 @@ function goalVisualStatus(run: RoutineRunCardData): RoutineRunCardData["status"]
 
 function compactDetail(value: string | undefined): string {
   const clean = value?.replace(/\s+/g, " ").trim() ?? "";
-  return clean.length > DETAIL_LIMIT ? `${clean.slice(0, DETAIL_LIMIT - 1).trimEnd()}…` : clean;
+  return clean.length > DETAIL_LIMIT ? `${clean.slice(0, DETAIL_LIMIT - 1).replace(/[\uD800-\uDBFF]$/, "").trimEnd()}…` : clean;
 }
 
 /** A lifecycle receipt can outlive its isolated execution task. Only offer

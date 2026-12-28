@@ -1,4 +1,5 @@
 import { BOT_FIELDS, FLUX_FIELDS } from "../spend-gate.ts";
+import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
 
 const fields = new Set<string>([
   "code", "type", FLUX_FIELDS.limit, FLUX_FIELDS.keyId, BOT_FIELDS.id,
@@ -38,7 +39,7 @@ export async function read402Body(res: Response): Promise<unknown> {
       const part = await Promise.race([reader.read(), deadline]);
       if (part === null || performance.now() >= until) return null;
       if (part.done) {
-        const body: unknown = JSON.parse(text + decoder.decode());
+        const body: unknown = registerBusyloopPayloadSite("read", JSON.parse(text + decoder.decode()));
         return performance.now() < until ? project(body) : null;
       }
       bytes += part.value.byteLength;

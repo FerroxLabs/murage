@@ -69,7 +69,7 @@ describe("a chat with bots is a channel, everywhere", () => {
 });
 
 describe("a bot is a bot, never an agent", () => {
-  it.each(["./RenameTitle.tsx", "./ChatHeader.tsx", "./Sidebar.tsx", "./CallView.tsx", "./CallControls.tsx", "./SpeakButton.tsx", "./ChatView.tsx"])(
+  it.each(["./RenameTitle.tsx", "./ChatHeader.tsx", "./Sidebar.tsx", "./SidebarRowMenus.tsx", "./CallView.tsx", "./CallControls.tsx", "./SpeakButton.tsx", "./ChatView.tsx"])(
     "%s says bot in the words a person reads",
     (file) => {
       expect(visibleWords(read(file)).filter((text) => /\bagents?\b/i.test(text))).toEqual([]);
@@ -83,10 +83,12 @@ describe("a bot is a bot, never an agent", () => {
   it("opens one dialog under one name", () => {
     expect(read("./RenameTitle.tsx")).toContain('title="Bot settings"');
     expect(read("./RenameTitle.tsx")).toContain('title="Rename bot"');
-    expect(read("./ChatHeader.tsx")).toContain('title="Bot settings"');
-    expect(read("./Sidebar.tsx")).toContain('"Bot settings"');
+    expect(read("./ChatHeader.tsx")).toContain('title={withPossessive(t("chatHeader.allSettings", { name: bot.name }), bot.name)}');
+    expect(read("./SidebarRowMenus.tsx")).toContain("`${bot.name}'s settings`");
+    expect(read("./SidebarRowMenus.tsx")).not.toContain('"Edit Profile"');
     expect(read("./Sidebar.tsx")).not.toContain('"Edit Profile"');
-    expect(en["chatHeader.usageDetail"]).toContain("Bot settings");
+    // The words behind the bar and the phone menu row for the same window.
+    expect(en["settings.bot.header.title"]).toBe("Bot settings");
   });
 });
 
@@ -101,7 +103,7 @@ describe("skills are skills, and 'Add a skill' opens them", () => {
     // The sidebar opens that bot's window at Skills with the picker open; the
     // window's own button opens the same picker in place. Neither sends the
     // owner to a library behind the window they are in.
-    expect(read("./Sidebar.tsx")).toContain('intent: { section: "skills", addSkill: true }');
+    expect(read("./SidebarRowMenus.tsx")).toContain('intent: { section: "skills", addSkill: true }');
     expect(read("./BotSkillsPanel.tsx")).toContain("onBrowse={() => setAdding(true)}");
     expect(read("./BotSkillsPanel.tsx")).toContain("<SkillPicker");
     expect(settingsPanelSource()).not.toContain('showTeamLibrary", botId: bot.id, view: "skills"');
@@ -190,16 +192,19 @@ describe("the copy quick wins", () => {
     expect(starter).not.toContain("{profile.members} bots ·");
   });
 
-  it("asks about a bot's actions in possessive English", () => {
-    expect(read("./PermissionModeMenu.tsx")).toContain("How should {botName}’s actions be approved?");
+  it("names the chat and the bot whose default applies", () => {
+    const words = JSON.parse(read("../locales/lazy/levels/en.json"));
+    expect(words.title).toBe("Approvals for this chat");
+    expect(words.scope).toBe("This chat only. New chats with {bot} start at {level}.");
   });
 
   it("spells an effort level the same way in both places", () => {
     expect(effortLabel("xhigh")).toBe("X-High");
     expect(effortLabel("medium")).toBe("Medium");
     expect(effortLabel(undefined)).toBe("Default");
-    expect(read("./ModelPickerDialog.tsx")).toContain("{effortLabel(level)}");
-    expect(settingsPanelSource()).toContain("{effortLabel(level)}");
+    // one list of choices for the picker, a bot's settings and new bots (behaviour: effort-label.test.ts)
+    expect(read("./ModelPickerDialog.tsx")).toContain("effortChoices(");
+    expect(settingsPanelSource()).toContain("effortChoices(");
     expect(settingsPanelSource()).not.toContain("(Default: no level is sent)");
   });
 });

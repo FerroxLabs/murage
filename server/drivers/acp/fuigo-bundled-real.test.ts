@@ -19,7 +19,7 @@ const output = process.env.FUIGO_BUNDLED_SMOKE_OUT;
 useOutsideStoreFixture();
 
 it.skipIf(process.platform !== "linux" || !binary)("runs the pinned bundled Fuigo, reports it current, and completes an offline model turn", async () => {
-  const proof = JSON.parse(readFileSync(new URL("../../../scripts/fuigo-1.0.53-provenance.json", import.meta.url), "utf8"));
+  const proof = JSON.parse(readFileSync(new URL("../../../scripts/fuigo-1.0.54-provenance.json", import.meta.url), "utf8"));
   const pin = proof.packages.find((row: { target: string }) => row.target === "linux-x64");
   const digest = () => createHash("sha256").update(readFileSync(binary!)).digest("hex");
   expect(digest()).toBe(pin.binarySha256);

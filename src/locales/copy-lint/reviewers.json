@@ -533,6 +533,11 @@
     },
     {
       "kind": "agent",
+      "name": "cl-1028-sidebar-copyrev",
+      "account": "claude opus 5.6 subagent, fresh read-only copy seat for cl-1028-sidebar: the new and changed sidebar strings in eight languages and this reviewers list entry; wrote and proposed none of them"
+    },
+    {
+      "kind": "agent",
       "name": "cl-1027-cutnotice-copyrev",
       "account": "claude opus 5.6 subagent, second fresh read-only copy seat for cl-1027-cutnotice: the two lines for a step that was not carried out, in eight languages, seven of them as the first seat proposed, and this reviewers list entry; wrote and proposed none of them"
     },
@@ -593,6 +598,11 @@
     },
     {
       "kind": "agent",
+      "name": "cl-1028-sidebar-mergerev",
+      "account": "claude opus 5.6 subagent, fresh read-only merge seat for the cl-1028-sidebar merge of dev/1027-next: the reviewers list after the union of both sides' rows, and the same-as-english list without the two rows of a removed label"
+    },
+    {
+      "kind": "agent",
       "name": "cl-1027-fuigoaccounts-copyrev",
       "account": "claude subagent, fresh read-only copy seat for cl-1027-fuigoaccounts: the four model source lines and the two sign-in error lines in eight languages, and this reviewers list entry; wrote and proposed none of them"
     },
@@ -600,6 +610,246 @@
       "kind": "agent",
       "name": "cl-1027-signinwords-copyrev",
       "account": "claude subagent, fresh read-only copy seat for cl-1027-signinwords: the two Fuigo sign-in refusal lines in eight languages; wrote none of them; proposed the no Flux Router fix in the two pt-br lines, then passed the corrected text"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-ghsmall-copyrev",
+      "account": "claude subagent, fresh read-only copy seat for cl-1028-ghsmall: the three memory page reload strings in eight languages and this reviewers list entry; wrote and proposed none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-ghsmall-copyrev2",
+      "account": "claude subagent, second fresh read-only copy seat for cl-1028-ghsmall: the es and hi memorySettings.upToDate texts the first seat proposed, the other memory page reload strings again, and this reviewers list entry pair; wrote and proposed none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-ghsmall-mergerev",
+      "account": "claude opus subagent, fresh read-only merge seat for cl-1028-ghsmall: the reviewers list after the union of the cl-1028-ghsmall and 1.0.27 rows, and this entry; wrote none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-memfiles-copyrev",
+      "account": "claude subagent, fresh read-only copy seat for cl-1028-memfiles: the file state lines, file row kind words and memory list words in eight languages; wrote none of the drafts; proposed the fixes"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-wajournal-copyrev",
+      "account": "claude subagent, fresh read-only copy seat for cl-1028-wajournal: the two new WhatsApp lines in eight languages and this reviewers list entry; wrote none of the submitted text; proposed the corrected de, ja and pt-br otherPhone lines and the corrected hi setAside line"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-wajournal-r2-copyrev",
+      "account": "claude subagent, fresh read-only copy seat for cl-1028-wajournal-r2: two WhatsApp status lines in eight languages and this reviewers list entry; wrote none of the submitted text; proposed the corrected en, fr and pt-br setAside lines and the corrected fr and hi wipeFailed lines"
+    },
+    {
+      "kind": "agent",
+      "name": "q1028-trial-mergerev",
+      "account": "claude subagent, fresh read-only merge seat for the 1.0.28 trial merge: the reviewers list after the union of the 1.0.28 branch rows, and this entry; wrote none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-smallrest-copyrev",
+      "account": "claude subagent, fresh read-only copy seat for cl-1028-smallrest: the one line for a forgotten memory whose notebook is still to clean, in eight languages, and this reviewers list entry; wrote none of them; proposed the hi and ja fixes"
+    },
+    {
+      "kind": "agent",
+      "name": "cl1028channels3-copyrev",
+      "account": "claude opus subagent, independent read-only copy review of the Telegram waiting line in 8 languages; wrote none of the original lines; proposed the pt-br fix, then passed the corrected text"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-levels-copyrev",
+      "account": "claude subagent, fresh copy seat for cl-1028-levels: the level card's new and changed lines in eight languages; wrote none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-levels-r3-copyrev",
+      "account": "claude subagent, fresh copy seat for cl-1028-levels: the Full access claim lines and example table rows in eight languages; drafted none of them; suggested corrections to some hi, ja and zh lines, which the author applied and this seat re-checked"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-backupshow-copyrev",
+      "account": "claude subagent, fresh read-only copy seat for cl-1028-backupshow-r2: the waiting line for a backup folder that is not there, in eight languages; wrote none of the first texts; proposed the corrections in de, es, hi and ja, then passed the corrected text"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-upmodels-copyrev",
+      "account": "claude opus 5.6 subagent, fresh read-only copy seat for cl-1028-upmodels-r2: the dictation price line in eight languages and this reviewers list entry; wrote none of them; proposed the eingestellt fix in the German line and this entry's corrected wording"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-cards-copyrev",
+      "account": "claude opus subagent, fresh read-only copy seat for cl-1028-cards: the approval card lines in eight languages and this reviewers list entry; wrote and proposed none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-topbar-copyrev",
+      "account": "claude opus subagent, fresh read-only copy seat for cl-1028-topbar: the chat bar, side panel, Today and Usage page strings in eight languages; wrote none of them, and proposed the sixteen replacement texts that the cl-1028-topbar-copyrev2 seat reviewed"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-topbar-copyrev2",
+      "account": "claude opus subagent, second fresh read-only copy seat for cl-1028-topbar: the sixteen texts the first seat proposed and 38 later texts; wrote none of them, and proposed the pt-br browser.takeOverTip text that the cl-1028-topbar-copyrev seat reviewed"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-topbar-r2-copyrev",
+      "account": "claude opus subagent, fresh read-only copy seat for cl-1028-topbar-r2: the first and last texts of the two usage breakdown strings, and the two cl-1028-topbar-r2 entries of this reviewers list; wrote none of the texts, and proposed the two German ones that the cl-1028-topbar-r2-copyrev2 seat reviewed"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-topbar-r2-copyrev2",
+      "account": "claude opus subagent, second fresh read-only copy seat for cl-1028-topbar-r2: the two usage breakdown strings in eight languages; wrote none of them, and proposed the two Chinese replacement texts and this entry's wording, which the cl-1028-topbar-r2-copyrev seat reviewed"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-topbar-r2-copyrev3",
+      "account": "claude opus subagent, third fresh read-only copy seat for cl-1028-topbar-r2: the three bot settings panel strings in eight languages; wrote none of them, and proposed the two German replacement texts that the cl-1028-topbar-r2-copyrev4 seat reviewed"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-topbar-r2-copyrev4",
+      "account": "claude opus subagent, fourth fresh read-only copy seat for cl-1028-topbar-r2: the two German replacement texts of the bot settings panel, and the reviewers list after the merge, with this entry; wrote none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-picker-copyrev",
+      "account": "claude opus 5.6 subagent, fresh read-only copy seat for cl-1028-picker: the model picker strings in eight languages, their same-as-english entries and this reviewers list entry pair; wrote and proposed none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-picker-copyrev2",
+      "account": "claude opus 5.6 subagent, second fresh read-only copy seat for cl-1028-picker: only texts reworded after the first seat's fails; wrote, proposed and reviewed none of them before"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-picker-mergerev",
+      "account": "claude opus 5.6 subagent, fresh read-only merge seat for the cl-1028-picker merge of dev/1027-next: the reviewers list after the union of both sides' rows, and this entry; wrote none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-picker-r2-copyrev",
+      "account": "claude opus 5.6 subagent, fresh read-only copy seat for cl-1028-picker-r2: the picker words of the second round and links.json; wrote none of them; its proposals for ten strings are reviewed by cl-1028-picker-r2-copyrev2"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-picker-r2-copyrev2",
+      "account": "claude opus 5.6 subagent, second fresh read-only copy seat for cl-1028-picker-r2: only the ten strings reworded after the first seat's fails, and the reviewers list; wrote and proposed none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-picker-r2-mergerev",
+      "account": "claude opus 5.6 subagent, fresh read-only merge seat for the cl-1028-picker-r2 merge of dev/1027-next: only the reviewers list after the union of both sides' rows, and this entry; wrote none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-picker-r4-copyrev",
+      "account": "claude opus 5.6 subagent, fresh read-only copy seat for cl-1028-picker-r4: the two picker lines about a server on this computer in eight languages, and this reviewers list entry; wrote none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-words-copyrev",
+      "account": "claude sonnet subagent, fresh read-only copy seat for cl-1028-words: one shortened Connected apps sentence in eight languages; wrote none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-topbar-r7-copyrev1",
+      "account": "claude opus subagent, fresh read-only copy seat for cl-1028-topbar-r7: the ten find and inject strings in eight languages; wrote none of them, and proposed the two German inject texts that the cl-1028-topbar-r7-copyrev2 seat reviewed"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-topbar-r7-copyrev2",
+      "account": "claude opus subagent, second fresh read-only copy seat for cl-1028-topbar-r7: the two German inject texts, and the reviewers list with this entry; wrote none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-levels-r2-copyrev",
+      "account": "claude subagent, fresh read-only copy seat for cl-1028-levels-r2: the changed Level words in eight languages; drafted none of them; its corrections to four lines were applied word for word"
+    },
+    {
+      "kind": "agent",
+      "name": "levels-copy-reader",
+      "account": "Independent read-only review of the eight access level translations for 1.0.28"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-audience-copyrev",
+      "account": "claude subagent, fresh read-only copy seat for cl-1028-audience: the two Someone else lines of Memory review in eight languages, and this reviewers list entry; wrote none of them; proposed the pt-br line with the day in brackets, which ships as proposed"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-browser-app-copyrev",
+      "account": "claude opus subagent, fresh read-only copy seat for cl-1028-browser-app: the browser card, Browser tab, screen and attachment strings in eight languages; wrote none of them and proposed new wording for five, which the cl-1028-browser-app-copyrev2 seat reviewed"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-browser-app-copyrev2",
+      "account": "claude opus subagent, second fresh read-only copy seat for cl-1028-browser-app: the six strings worded anew after the cl-1028-browser-app-copyrev seat; wrote, proposed and reviewed none of them before"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-browser-app-copyrev3",
+      "account": "claude opus subagent, third fresh read-only copy seat for cl-1028-browser-app: Continue on the browser card, its message, the two short lines under More in the Browser tab, in eight languages; wrote none of them and proposed new wording for the site access line, which the cl-1028-browser-app-copyrev4 seat reviewed"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-browser-app-copyrev4",
+      "account": "claude opus subagent, fourth fresh read-only copy seat for cl-1028-browser-app: the site access line in eight languages after the cl-1028-browser-app-copyrev3 seat, and this reviewers list with the rows of the 1.0.27 lanes; wrote, proposed and reviewed none of them before"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-browser-app-r2-copyrev",
+      "account": "claude opus subagent, fresh read-only copy seat for cl-1028-browser-app-r2: the four new lines of My Chrome (direct) and the two reworded causes in eight languages, and this reviewers list entry; wrote none of them and proposed new wording for six, which the cl-1028-browser-app-r2-copyrev2 seat reviewed"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-browser-app-r2-copyrev2",
+      "account": "claude opus subagent, second fresh read-only copy seat for cl-1028-browser-app-r2: the three Hindi and three Chinese lines worded anew after the cl-1028-browser-app-r2-copyrev seat, and this reviewers list; wrote, proposed and reviewed none of them before"
+    },
+    {
+      "kind": "agent",
+      "name": "memory-notice-reader",
+      "account": "Independent read-only review of the memory notice in eight languages and this registry entry"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-screentruth-copyrev",
+      "account": "claude subagent, fresh read-only copy seat for cl-1028-screentruth: the five new sentences in eight languages, and this reviewers list entry; wrote none of them; proposed the wording of eight lines (the rename sentence in six languages, two pt-br lines), then passed the corrected text"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-smallrows-copyrev",
+      "account": "claude subagent, fresh read-only copy seat for cl-1028-smallrows: the restored sign-in and engine-closing lines and the stopped-threads line in eight languages, the reviewers list after the merge with this entry, and the same-as-English list; wrote none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "outlookwords-reader",
+      "account": "Independent read-only Astra review of Outlook guidance in eight languages"
+    },
+    {
+      "kind": "agent",
+      "name": "smallrows-repair-reader",
+      "account": "Independent read-only review of the draft choice and metered sign-in wording in eight languages"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-fullredse-copyrev",
+      "account": "claude subagent, fresh read-only copy seat for cl-1028-fullredse: the new and changed 1.0.28 lines in eight languages and the links and same-as-English lists; wrote none of them; failed fifteen lines and proposed new wording, which the cl-1028-fullredse-copyrev2 seat reviewed"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1028-fullredse-copyrev2",
+      "account": "claude subagent, second fresh read-only copy seat for cl-1028-fullredse: the fifteen lines worded anew after the cl-1028-fullredse-copyrev seat, and this reviewers list; wrote and proposed none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "approval-menu-reader",
+      "account": "Independent read-only review of the Ask first instructions in eight languages"
+    },
+    {
+      "kind": "agent",
+      "name": "wipe-help-reader",
+      "account": "Independent read-only review of wipe and deletion guidance in eight languages and the reviewer list"
     }
   ]
 }

@@ -1,6 +1,7 @@
 // H68 "Keep an eye on my day" (Sean 11-06): ON by default for the Chief once Gmail or Calendar is connected, after the
 // first run is finished. Entry point: the real GET /api/connectors/connected on a booted server with a fake broker.
 // Owners: server/day-watch.ts + this file = q1026-small-firstrun; the onboarding flow it must not touch = its own lanes.
+import { childExit, selfKillExit } from "./testing/self-kill.ts";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -301,7 +302,8 @@ describe("H68 the server dies right after the routine is saved, then starts agai
     await readConnected(box).catch(() => undefined);
     const child = box.fixture.child;
     for (let i = 0; i < 100 && child.exitCode === null && child.signalCode === null; i++) await new Promise(resolve => setTimeout(resolve, 100));
-    expect(child.signalCode, "setup: the server was killed right after the routine was saved").toBe("SIGKILL");
+    expect(childExit(child), "setup: the server was killed right after the routine was saved").toEqual(selfKillExit);
+    expect(existsSync(join(box.fixture.info.dataDir, "crash-after-day-watch"))).toBe(false);
     await box.fixture.restart();
     for (let i = 0; i < 3; i++) await readConnected(box);
     expect(await settledCount(box)).toBe(1);
@@ -426,14 +428,14 @@ describe("H68d a one-time offer after upgrading", () => {
 
   async function offers(box: Box) { return (await offerRows(box)).map(message => message.card); }
 
-  async function exitSignal(child: Fixture["child"]) {
+  async function waitForCrash(child: Fixture["child"]) {
     if (child.exitCode === null && child.signalCode === null) {
       await new Promise<void>(resolve => {
         const timer = setTimeout(resolve, 2_000);
         child.once("exit", () => { clearTimeout(timer); resolve(); });
       });
     }
-    return child.signalCode;
+    return childExit(child);
   }
 
   async function answer(box: Box, choice: "turn-on" | "not-now", options: { unsigned?: boolean; threadId?: string } = {}) {
@@ -493,14 +495,15 @@ describe("H68d a one-time offer after upgrading", () => {
     writeFileSync(join(box.fixture.info.dataDir, "crash-after-day-watch"), "");
     const child = box.fixture.child;
     await answer(box, "turn-on").catch(() => undefined);
-    const killed = await exitSignal(child);
+    const killed = await waitForCrash(child);
+    expect(existsSync(join(box.fixture.info.dataDir, "crash-after-day-watch"))).toBe(false);
     await box.fixture.restart();
     await readConnected(box);
     const retried = await answer(box, "turn-on");
     const routines = await dayWatches(box);
     const setup = JSON.parse(readFileSync(join(box.fixture.info.dataDir, "setup.json"), "utf8"));
     expect({ count: routines.length, recoveredMarker: Boolean(routines[0] && routines[0].id === setup.briefRoutineId), killed, retried, offers: await offers(box) }).toMatchObject({
-      count: 1, recoveredMarker: true, killed: "SIGKILL", retried: 200, offers: [{ answered: "Turn on", options: [] }],
+      count: 1, recoveredMarker: true, killed: selfKillExit, retried: 200, offers: [{ answered: "Turn on", options: [] }],
     });
   }, 180_000);
 
@@ -552,7 +555,7 @@ describe("H68d a one-time offer after upgrading", () => {
       const fs = (await import("node:fs")).default;
       const { syncBuiltinESMExports } = await import("node:module");
       const { renameSync } = fs;
-      const marker = process.env.MURAGE_DATA_DIR + "/day-watch.json";
+      const marker = (await import("node:path")).join(process.env.MURAGE_DATA_DIR, "day-watch.json");
       const flag = process.env.MURAGE_DATA_DIR + "/crash-after-day-watch-offer";
       fs.renameSync = function (from, to) {
         const cutting = to === marker && fs.existsSync(flag) && JSON.parse(fs.readFileSync(from, "utf8")).offeredThreadId;
@@ -567,11 +570,12 @@ describe("H68d a one-time offer after upgrading", () => {
     writeFileSync(join(box.fixture.info.dataDir, "crash-after-day-watch-offer"), "");
     const child = box.fixture.child;
     await readConnected(box).catch(() => undefined);
-    const killed = await exitSignal(child);
+    const killed = await waitForCrash(child);
+    expect(existsSync(join(box.fixture.info.dataDir, "crash-after-day-watch-offer"))).toBe(false);
     await box.fixture.restart();
     await readConnected(box);
     expect({ killed, offers: await offers(box), routines: await dayWatches(box) }).toMatchObject({
-      killed: "SIGKILL", offers: [{ title: NAME }], routines: [],
+      killed: selfKillExit, offers: [{ title: NAME }], routines: [],
     });
   }, 180_000);
 

@@ -3,19 +3,23 @@ import { loopNoticeDisplayName } from "../../shared/loop-notice.ts";
 import { sendNoticeDisplayName } from "../../shared/send-notice.ts";
 import { FOLDER_TRUST_PROCESS_NAME, folderTrustDisplayName } from "../../shared/folder-trust.ts";
 import { browserUnavailableDisplayName } from "../../shared/browser-unavailable.ts";
+import { browserNoteDisplayName } from "../../shared/browser-note.ts";
 import { imagesLeftOutDisplayName } from "../../shared/images-left-out.ts";
 import { imagesNotSentDisplayName } from "../../shared/turn-image-note.ts";
+import { notRunSentence } from "../../shared/message-visibility.ts";
 
 /** The persisted message fields this pure projection needs. Keeping this
  * structural avoids pulling the renderer's TSX store into server tests. */
 export interface TimelineMessage {
+  murageLine?: true;
+  from?: { botId: string; name: string };
   folderPrompt?: unknown;
   id: string;
   role: "bot" | "user";
   kind: "text" | "options" | "activity" | "screen" | "connector" | "mcpSignIn" | "secret" | "routine.run" | "goal.run";
   text?: string;
   /** unrecorded (1.0.18 U6 E15): the turn ended with the step still open, so it has no recorded end. */
-  tool?: { name: string; ok?: boolean; unrecorded?: boolean };
+  tool?: { name: string; ok?: boolean; unrecorded?: boolean; notRun?: true; notRunFile?: string };
   png?: string;
   at: number;
 }
@@ -60,9 +64,14 @@ export function timelineEvents(messages: TimelineMessage[]): TimelineEvent[] {
         continue;
       }
       // a folder-trust notice is observed the same way: not a run, not a failure
-      const trustNotice = folderTrustDisplayName(message.tool.name) ?? browserUnavailableDisplayName(message.tool.name) ?? imagesLeftOutDisplayName(message.tool.name, "This bot") ?? imagesNotSentDisplayName(message.tool.name);
+      const trustNotice = folderTrustDisplayName(message.tool.name) ?? browserUnavailableDisplayName(message.tool.name) ?? browserNoteDisplayName(message, message.from?.name ?? "This bot") ?? imagesLeftOutDisplayName(message.tool.name, "This bot") ?? imagesNotSentDisplayName(message.tool.name);
       if (trustNotice) {
         events.push({ id: message.id, at: message.at, label: trustNotice, state: "observed", kind: "tool" });
+        continue;
+      }
+      // a step the engine never ran: the chat's own words for it (ActivityChip), neither done nor failed
+      if (message.tool.notRun) {
+        events.push({ id: message.id, at: message.at, label: notRunSentence(message.tool.notRunFile), state: "observed", kind: "tool" });
         continue;
       }
       const failed = message.tool.ok === false || message.tool.name.startsWith("error:");

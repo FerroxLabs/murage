@@ -154,6 +154,9 @@ beforeEach(()=>{ambientExecutionStore=executionStore();});
 afterEach(async () => {
   try { await clearInternalAuthorityFixtures(); fixtureCleanup.splice(0).reverse().forEach(close => close()); fixtures.splice(0).forEach(f => f.close()); }
   finally { setExecutionStore(ambientExecutionStore); }
+  // Vitest holds every vi.fn() for the file's whole life, and each one holds its call arguments: here whole compiled server scopes.
+  // Without this the worker's heap grows row by row past 4 GB and the file ends with no result.
+  vi.clearAllMocks();
 });
 const fixture = (empty = false, threadId = "T") => {
   const verdicts: import("./memory/lineage-types.ts").LineageVerdict[] = [];
@@ -610,7 +613,7 @@ const LIVE_PROJECT_ROUTES: readonly string[] = ["accept", "brief-update", "summa
 function projectEffectRows(db: { prepare(sql: string): { all(): unknown[] } }): string {
   return JSON.stringify(["project_work_items", "room_requests", "project_activity"].map(table => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()));
 }
-it.each([0, 1])("T-ALL-RETURNS valid-capability concrete local and delegated producers (shard %s)", async shard => {
+it.each([0, 1, 2])("T-ALL-RETURNS valid-capability concrete local and delegated producers (shard %s)", async shard => {
   const dispatch = await internalDispatchFixture(true);
   const { CHANNEL_PERSON_INTERNAL_REFUSAL } = await import("./internal-route-authority.ts");
   const { MCP_REMOTE_OWNER_ONLY } = await import("./mcp-relay.ts");
@@ -758,7 +761,7 @@ it.each([0, 1])("T-ALL-RETURNS valid-capability concrete local and delegated pro
   expect(inline.map(route => `${route.method} ${route.path.slice("/api/internal/".length)}`).sort()).toEqual(Object.keys(recipes).sort());
   let cell = 0;
   // Keep all route and revocation cases within the shared test timeout.
-  const routes = inline.filter((_, index) => index % 2 === shard);
+  const routes = inline.filter((_, index) => index % 3 === shard);
   for (const route of routes) for (const authorizedDelegate of /^\/api\/internal\/(?:(?:box|email|mcp-remote|delegations)\/|skills(?:\/stage)?$|project\/propose$|connectors\/(?:request|mcp)$|access-request$|permission-status$|outcome-proposals$|routine-requests$|bot-management$)/.test(route.path) ? [false, true] : [false]) for (const delegatedStage of authorizedDelegate && route.path.endsWith("/skills/stage") ? [false, true] : [false]) for (const revoked of [false, true]) {
     cell++;
     let closeChannelDatabase: (() => void) | undefined;
@@ -2001,7 +2004,7 @@ it("T-ALL-RETURNS inventory publishing delegates after authorization", async () 
   for (const route of routes) for (const revoked of [false, true]) {
     const f = fixture(), sink = consumingResponseRecorder();
     const bot = { id: "B", threadId: "T", name: "Fixture", publishedSites: [] };
-    const store = { bot: () => bot };
+    const store = { bot: () => bot, activeLeaf: () => null };
     const remote = vi.fn(() => { throw new Error("validation must not publish"); });
     const publishOperations = new PublishOperations({ store: store as unknown as import("./store.ts").Store,
       token: () => "fixture", workspaceFor: () => undefined, waiting: () => {}, fetchImpl: remote });
@@ -2813,13 +2816,14 @@ it("T-ALL-RETURNS inventory phone delegate opens an authorized job", async () =>
     const registry = new PhoneRegistry(f.f.db, () => 1000), authorities = new PhoneAuthorities();
     expect(registry.put("11111111-1111-4111-8111-111111111111", registration).ok).toBe(true);
     authorities.mint({ threadId: "T", turnId: f.turn.turnId, generation: f.turn.turnId, origin: "desktop", botId: "B" });
-    const jobs=new PhoneJobs({authorityFor:producerAuthorityFor,now:Date.now,ids:()=>crypto.randomUUID(),leaseToken:()=>crypto.randomUUID().replaceAll("-","").padEnd(43,"x"),
+    const jobs=new PhoneJobs({ marked: () => false,authorityFor:producerAuthorityFor,now:Date.now,ids:()=>crypto.randomUUID(),leaseToken:()=>crypto.randomUUID().replaceAll("-","").padEnd(43,"x"),
       setTimer:(ms,fn)=>{const timer=setTimeout(fn,ms);timer.unref?.();return()=>clearTimeout(timer);},push:{park:()=>{},withdraw:()=>{}}});
     fixtureCleanup.push(()=>jobs.shutdown());
     const observations=fixtureObservers(["phoneJobs.request","store.markPhoneUsed"]);
     const setup=await validDispatchScope(f,route.path,route.method,{observers:observations,
       settings:{name:"Fixture",phoneApps:{calendar:"read"}},phone:{phoneRegistryOnce:registry,phoneAuthorities:authorities,phoneJobs:jobs},
-      engine:{profile:{instanceId:"fixture",driverKind:"fixture",adapter:{capabilities:{}},models:{default:"fixture",options:[]}},model:"fixture"}});
+      // a service Murage knows: an unknown one always asks on the phone itself (phones/jobs.ts maySkipCard)
+      engine:{profile:{instanceId:"claude",driverKind:"claudeAgent",adapter:{capabilities:{}},models:{default:"fixture",options:[]}},model:"fixture"}});
     const job=observations.spy("phoneJobs.request"),mark=observations.spy("store.markPhoneUsed");
     const controller=new AbortController();fixtureCleanup.push(()=>controller.abort());
     const device=(async()=>{const [offer]=await jobs.poll("11111111-1111-4111-8111-111111111111",controller.signal);
@@ -2859,7 +2863,7 @@ it("T-ALL-RETURNS phone delegate refuses a substituted approval factory", async 
   const f = fixture();
   initializePhones(f.f.db);
   const phoneRegistryOnce = new PhoneRegistry(f.f.db, Date.now), phoneAuthorities = new PhoneAuthorities();
-  const jobs=new PhoneJobs({authorityFor:producerAuthorityFor,now:Date.now,ids:()=>crypto.randomUUID(),leaseToken:()=>crypto.randomUUID(),
+  const jobs=new PhoneJobs({ marked: () => false,authorityFor:producerAuthorityFor,now:Date.now,ids:()=>crypto.randomUUID(),leaseToken:()=>crypto.randomUUID(),
     setTimer:()=>()=>{},push:{park:()=>{},withdraw:()=>{}}});
   fixtureCleanup.push(()=>jobs.shutdown());
   const own=Reflect.get(jobs,"createApprovalSource");

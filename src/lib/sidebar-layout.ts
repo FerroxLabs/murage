@@ -9,7 +9,7 @@ const USER_SECTION_PREFIX = "section:";
 
 export type SidebarSectionId = string;
 export type SectionDropPlace = "before" | "after";
-export type SidebarDensityMode = "comfortable" | "compact" | "icons";
+export type SidebarDensityMode = "comfortable" | "compact" | "names" | "icons";
 
 const GOAL_RUN_PREVIEW_LABEL = {
   working: "Working",
@@ -88,7 +88,7 @@ export function sidebarSectionCollapsed(
 
 /** Pinned bots are a virtual view. Their saved section is left untouched so
  * unpinning returns them to the context they came from. */
-export function partitionSidebarBots<T extends SidebarBot>(bots: T[]) {
+export function partitionSidebarBots<T extends SidebarBot>(bots: T[], cardBotId?: string) {
   const visible = bots.filter((bot) => !bot.hidden);
 
   // There is ONE top slot, and more than one bot can qualify for it.
@@ -104,11 +104,13 @@ export function partitionSidebarBots<T extends SidebarBot>(bots: T[]) {
   // So the slot goes to the workspace tier by role rather than to whoever came
   // first in the array, and every other leader is an ordinary row.
   const unsectionedLeaders = visible.filter((bot) => bot.chiefOfStaff && !bot.section);
+  // A filtered list (search) passes the id of whoever holds the card in the whole roster: the card does not move to a
+  // search match, so a match that is not that bot is listed.
   const unsectionedChief =
-    unsectionedLeaders.find((bot) => bot.chiefScope === "workspace") ?? unsectionedLeaders[0] ?? null;
+    unsectionedLeaders.find((bot) => (cardBotId ? bot.id === cardBotId : bot.chiefScope === "workspace")) ?? (cardBotId ? null : unsectionedLeaders[0] ?? null);
   // A leader that did not get the slot is listed like anything else. Chiefs
   // WITH a section are unaffected: they head their own section below.
-  const listed = (bot: T) => !bot.chiefOfStaff || (!bot.section && bot.id !== unsectionedChief?.id);
+  const listed = (bot: T) => !bot.chiefOfStaff || (!bot.section && bot.id !== (cardBotId ?? unsectionedChief?.id));
 
   const pinnedBots = visible.filter((bot) => listed(bot) && Boolean(bot.pinned));
   const pinnedIds = new Set(pinnedBots.map((bot) => bot.id));

@@ -25,6 +25,15 @@ describe("boundToThread: nothing outside the window, whatever the list, and noth
     const preview = { scope: "thread", threadId: T, batchId: null, eligible: [], later: [], excluded: [entry("ZZ")], closed: [entry("A"), entry("C")] };
     expect(boundToThread(preview, T, keys)).toEqual({ at: "protocol" });
   });
+  it("a card asked by its handle is bound by the message the handle names, and only in eligible", () => {
+    const shown = [chatRequestKey(T, { requestId: "p.m1" }), chatRequestKey(T, { requestId: "p.m2" })];
+    const native = (id: string, messageId: string) => ({ ...entry(id), messageId });
+    const answer = (eligible: unknown[], excluded: unknown[]) => boundToThread(base({ eligible, excluded }) as never, T, shown);
+    expect(answer([native("n1", "m1")], [native("p.m2", "m2")])).toMatchObject({ at: "cards", cards: [{ requestId: "n1" }], excluded: 1 });
+    expect(answer([native("n1", "m1"), native("n2", "other")], [])).toEqual({ at: "protocol" }); // another message
+    expect(answer([native("n1", "m1"), native("n2", "m1")], [])).toEqual({ at: "protocol" }); // one handle, two cards
+    expect(answer([native("n1", "m1")], [native("n2", "m2")])).toEqual({ at: "protocol" });
+  });
   it.each([null, undefined, 7, "x"])("a response of %s is a protocol error and never throws", (value) => {
     expect(boundToThread(value as never, T, keys)).toEqual({ at: "protocol" });
     expect(judgeThreadWindow(true, value as never, T, keys)).toEqual({ at: "protocol" });

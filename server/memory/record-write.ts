@@ -94,6 +94,7 @@ export function writeLineSuccessor(db: DatabaseSync, id: string, version: number
   const next = 1 + Math.max(version, Number((db.prepare("SELECT max(revision) AS m FROM memory_tombstones WHERE target_type='record' AND target_id=?").get(id) as { m?: number | null }).m ?? 0));
   insertMemoryRecord(db, { id, version: next, scopeId: String(v.scope), kind: String(v.kind), text: cut, assertion: String(v.assertion), state: v.state === "archived" ? "archived" : "active",
     ownerPinned: Number(v.pin) ? 1 : 0, validFrom: now, validTo: v.until == null ? null : Number(v.until), supersedesId: v.sup == null ? null : String(v.sup), createdAt: now });
+  if (v.kind === "checkpoint") db.prepare("UPDATE memory_checkpoint_heads SET record_version=? WHERE record_id=? AND record_version=?").run(next,id,version);
   db.prepare("INSERT INTO memory_evidence SELECT record_id,?,source_id,source_revision,start_byte,end_byte FROM memory_evidence WHERE record_id=? AND record_version=?").run(next, id, version);
   db.prepare("INSERT OR IGNORE INTO memory_derivations SELECT parent_id,parent_version,child_id,? FROM memory_derivations WHERE child_id=? AND child_version=? AND NOT (parent_id=child_id AND parent_version=?)").run(next, id, version, version);
   inheritEdges(db, { id, version: next });

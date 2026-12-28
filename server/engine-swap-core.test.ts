@@ -418,6 +418,8 @@ describe("CF-5 history is fixed (I-24)", () => {
       "limit-line.ts", // bb35b70564: rewrites the engine's refusal row with the limit line.
       "message-db.ts",
       "peer-approval.ts",
+      // a phone request's own approval card: its answer turns from waiting to Allowed; never its words, never another row
+      "phones/jobs.ts",
       // 8955d46313 (projects 1.0.26 P04 D1): only the project's own update line (projectUpdateLineId(groupId)), its answer and words; never another row
       "project-updates.ts",
       "publish/publish-ops.ts",

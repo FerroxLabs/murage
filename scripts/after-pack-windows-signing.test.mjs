@@ -215,6 +215,15 @@ function fixture() {
 // electron-builder after this hook and refused, if not validly ours, by the installer gate in release.yml.
 // The three addon cases of "independent Invalid trust" are kept below as "rejects signIf success without a valid signature".
 
+it("rejects a missing memory model before signing in the Windows test workflow", async () => {
+  const { package: job } = parse(fs.readFileSync(new URL("../.github/workflows/package-win.yml", import.meta.url), "utf8")).jobs;
+  const step = job.steps.find(s => s.run?.includes("pnpm package:win"));
+  vi.stubEnv("MURAGE_REQUIRE_BUNDLED_MODEL", { ...job.env, ...step.env }.MURAGE_REQUIRE_BUNDLED_MODEL);
+  const { context, signIf } = fixture();
+  await expect(afterPack(context)).rejects.toThrow("Packaged memory model failed verification for win32-x64");
+  expect(signIf).not.toHaveBeenCalled();
+});
+
 it("verifies pinned inventory before signing engines, updater helper and addons", async () => {
   const { context, executable, recovery, browser, helper, helperManifest, backupDirectory, backupHelper, signIf } = fixture();
   await afterPack(context);

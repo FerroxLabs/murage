@@ -13,6 +13,7 @@ import { dictationPress, resetDictationForTests, getDictationState } from '../li
 import { readComposerDraft, settleDraftSend } from '../lib/drafts';
 import { setDraftSubject } from "../lib/drafts";
 import { initialState, type Bot } from '../state/store';
+import { VoiceSettings } from './VoiceSettings';
 import { Composer } from './Composer';
 import { DictationStatusBar } from './DictationStatusBar';
 import { useTrayIntents } from './useTrayIntents';
@@ -820,4 +821,28 @@ describe('N12/N13: a voice action from a notify surface', () => {
     expect(getDictationState().kind).toBe('listening');
     expect(box.stopCalls.length).toBe(0);
   });
+});
+
+it("keeps a finished dictation local after switching cleanup off with blocked writes", async () => {
+  fixture.state.config = { profile: { subject: "owner" }, tts: { provider: "elevenlabs" } };
+  const panel = () => mount(h(VoiceSettings, { bot: current, onPatch: () => {} }));
+  const toggle = () => document.querySelector<HTMLButtonElement>('[aria-label="Clean up dictation"]')!;
+  const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw Error("blocked"); });
+  try {
+    const settings = panel();
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    await act(async () => toggle().click());
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    settings.unmount();
+    await listen();
+    await say("um keep these words");
+    box.emitEnd({ code: 0, reason: "completed", session: box.token() });
+    await flush();
+    expect(fetchCalls).toHaveLength(0);
+    expect(textarea().value).toBe("um keep these words");
+    panel();
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    await act(async () => toggle().click());
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+  } finally { write.mockRestore(); }
 });

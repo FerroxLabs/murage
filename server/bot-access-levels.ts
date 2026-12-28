@@ -1,3 +1,4 @@
+import { ownerLocaleText } from "./channels/reply-text.ts";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { CONNECTED_APP_TOOLS, ACCESS_LEVELS, connectedAppLevelsSchema, connectedAppDecisionsSchema, withAccountTools, type AccessGrant, type AccessLevel, type ConnectedAppAccess, type ConnectedAppDecision, type ConnectedAppLevels, type LevelCap, type LevelEntry } from "../shared/bot-access.ts";
@@ -169,6 +170,7 @@ function assertLevelsRow(levels: Levels, inventory: InventoryServices, row: { to
   if ("refused" in home) fail(home.refused);
   const toolkit = (home as { toolkit: string }).toolkit;
   const owner = slugToolkit(row.tool_slug);
+  if (owner === null) fail(ownerLocaleText("connectedApps.unverifiedAction"));
   if (owner !== toolkit) fail("Murage can't tell which app this is for. Murage can only use the operations it knows for this app.");
   const cap = capFor(levels, toolkit, row.account);
   if (cap.level === "none") fail("This bot has no access to this account.");

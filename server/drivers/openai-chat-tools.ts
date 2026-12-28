@@ -1,9 +1,10 @@
+import { STEPS_ALREADY_RAN } from "../../shared/flux-refusal-copy.ts";
 import { configuredValueRanges, redactConfiguredValues } from "../../shared/configured-value-redaction.cjs";
 import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
 // Tool calling for the OpenAI-chat engines (OPENAI-TOOLS-109): the pieces of the round loop that hold no runtime state of
 // their own — redaction, the per-turn tool catalog and its caps, provider refusal readers, the remembered text-only models and
 // the per-turn MCP child teardown set. The loop itself lives in openai-chat.ts.
-import { providerSafeInputSchema } from "../mcp-tool-schema.ts";
+import { completeObjectParameters, providerSafeInputSchema } from "../mcp-tool-schema.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { combine, type ChildTeardown, type TeardownWait } from "./child-teardown.ts";
 import type { ProviderStopResult } from "../contracts.ts";
@@ -23,7 +24,7 @@ export const MAX_TOOL_DESCRIPTION_CHARS = 1_024;
 export const TOOL_RESULT_MAX_BYTES = 50 * 1024;
 export const NATIVE_TOOL_RESULT_MAX_BYTES = 4 * 1024;
 
-export const STEPS_ALREADY_RAN = "The steps so far already ran, so ask only for what's left.";
+export { STEPS_ALREADY_RAN };
 export const STOPPED_REPEATING = `The model asked for the same tool call ${MAX_SAME_CALL_RUN} times in a row, so Murage stopped it. ${STEPS_ALREADY_RAN}`;
 export const stoppedAfter = (count: string) => `Stopped after ${count} without a final answer. ${STEPS_ALREADY_RAN}`;
 export const FENCE_AFTER_TOOLS = `Murage stopped this turn before its next step. ${STEPS_ALREADY_RAN}`;
@@ -297,7 +298,7 @@ export function chatToolCatalog(sessions: readonly ChatMcpSession[], secrets: re
     let serverBytes = 0;
     let why = "";
     for (const tool of session.tools) {
-      const parameters = scrubKnownLeaves(providerSafeInputSchema(tool.inputSchema), secrets);
+      const parameters = scrubKnownLeaves(providerSafeInputSchema(tool.inputSchema, false), secrets);
       // a secret in a schema's keys or in the tool's name cannot be removed without changing what the call is matched on: the
       // server is left out, never sent (Astra code-r2)
       if (namesSecret(JSON.stringify(parameters), secrets) || namesSecret(tool.name, secrets)) { why = `its tool ${replaceKnown(tool.name, secrets).slice(0, 64)} names a value Murage keeps secret`; break; }
@@ -316,6 +317,17 @@ export function chatToolCatalog(sessions: readonly ChatMcpSession[], secrets: re
     for (const name of taken) used.add(name);
     catalog.definitions.push(...defs);
     for (const [name, route] of routes) catalog.routes.set(name, route);
+  }
+  // Admit whole servers first so an optional map cannot displace a later mount.
+  for (const { function: fn } of catalog.definitions) {
+    const completed = completeObjectParameters(fn.parameters);
+    if (completed === fn.parameters) continue;
+    const json = JSON.stringify(completed);
+    const size = Buffer.byteLength(json);
+    const extra = size - Buffer.byteLength(JSON.stringify(fn.parameters));
+    if (size > MAX_TOOL_SCHEMA_BYTES || bytes + extra > MAX_TOOLS_JSON_BYTES || namesSecret(json, secrets)) continue;
+    fn.parameters = completed;
+    bytes += extra;
   }
   return catalog;
 }
@@ -372,7 +384,7 @@ export function parseTextToolCalls(text: string, mounted: ReadonlyMap<string, un
   let ok = true;
   const rest = text.replace(TEXT_CALL, (_whole, body: string) => {
     let value: unknown;
-    try { value = JSON.parse(body); } catch { ok = false; return ""; }
+    try { value = registerBusyloopPayloadSite("read", JSON.parse(body)); } catch { ok = false; return ""; }
     const record = object(value);
     const name = record && typeof record.name === "string" ? record.name : "";
     const args = record ? (record.arguments ?? record.parameters ?? {}) : undefined;
@@ -423,5 +435,5 @@ export function missingFields(schema: unknown, value: unknown, path = ""): strin
 export function callSignature(name: string, rawArguments: string): string {
   const canon = (value: unknown): unknown => Array.isArray(value) ? value.map(canon)
     : value && typeof value === "object" ? Object.fromEntries(Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => [k, canon(v)])) : value;
-  try { return `${name}\u0000${JSON.stringify(canon(JSON.parse(rawArguments.trim() || "{}")))}`; } catch { return `${name}\u0000${rawArguments.trim()}`; }
+  try { return `${name}\u0000${JSON.stringify(canon(registerBusyloopPayloadSite("read", JSON.parse(rawArguments.trim() || "{}"))))}`; } catch { return `${name}\u0000${rawArguments.trim()}`; }
 }

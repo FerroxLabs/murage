@@ -1,0 +1,11 @@
+{
+  "title": "Autorisations de cette discussion",
+  "scope": "Cette discussion uniquement. Les nouvelles discussions avec {bot} commencent au niveau {level}.",
+  "ask": "Demande avant chaque action qui nécessite ton accord.",
+  "auto": "Peut demander avant de payer, de publier en public ou de supprimer.",
+  "full": "Peut lire les clés et supprimer des fichiers sans demander.",
+  "unlimited": "Ne s’arrête qu’en cas de signes d’effacement complet.",
+  "compare": "Comparer les niveaux",
+  "change": "Modifier les autorisations de {bot} ?",
+  "payment": "Après la lecture de contenu externe, les paiements sont refusés."
+}

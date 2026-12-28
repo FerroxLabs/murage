@@ -183,8 +183,11 @@ posixOnly("q1026-p01bgate W16: a settled card frees the Projects page by itself 
 
   it("W16d an expired question (Stop on the idle room) frees New and the other threads", async () => {
     const { path, asked } = await askedProject("expire-project");
-    expect((await remote("POST", `${path}/interrupt`, { threadId: asked })).status).toBe(200);
-    await settle(async () => ((await remote("GET", `/api/threads/${asked}/messages?limit=200`)).body.messages as any[]).some((row) => row.card?.answerAsSend && row.card.expired), 10000);
+    expect(await remote("POST", `${path}/interrupt`, { threadId: asked })).toEqual({ status: 200, body: { ok: true, stopped: false } });
+    expect((await roomOf("expire-project")).tasks?.find(task => task.threadId === asked)?.projectStatus).toBe("waiting");
+    expect(await remote("POST", `${path}/interrupt`, {})).toEqual({ status: 200, body: { ok: true } });
+    await expect.poll(async () => ((await remote("GET", `/api/threads/${asked}/messages?limit=200`)).body.messages as any[])
+      .some(row => row.card?.answerAsSend && row.card.expired), { timeout: 10000 }).toBe(true);
     await freed("expire-project", asked);
   }, 90000);
 

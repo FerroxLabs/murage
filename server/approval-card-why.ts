@@ -9,6 +9,8 @@
 // the level menu.
 import type { CardClass } from "../shared/fold-scopes.ts";
 import type { StopHit } from "./stop-line.ts";
+import { ALWAYS_ASK_NO_LIMITS } from "./always-ask.ts";
+import { unnamedCallRule } from "./auto-approve.ts";
 import { engineSeenInFull } from "./email/external-marks.ts";
 import { localEngineLabel } from "../shared/local-models.ts";
 
@@ -25,6 +27,8 @@ export type WhyKey =
   | "ux.l1.why.payRoutine"
   | "ux.l1.why.askOwner"
   | "ux.l1.why.askRoutine"
+  | "ux.l1.why.askRoutineChat"
+  | "ux.l1.why.askTurn"
   | "ux.l1.why.webhook"
   | "ux.l1.why.channel"
   | "ux.l1.why.channelUnnamed"
@@ -33,6 +37,7 @@ export type WhyKey =
   | "ux.l1.why.unreadable"
   | "ux.l1.why.sensitiveGuard"
   | "ux.l1.why.unreadCall"
+  | "ux.l1.why.unnamedCall"
   | "ux.l1.why.destructiveGuard"
   | "ux.l1.why.promptGuard"
   | "ux.l1.why.outsideContent";
@@ -45,8 +50,13 @@ export interface CardWhy {
 export interface WhyInput {
   cardClass: CardClass;
   stopHit?: StopHit | null;
+  /** the level the card was judged at. It can be lower than the bot's own: a routine's ceiling, or a turn the owner did not start */
   level: CardLevel;
+  /** the bot's own level in this chat */
+  botLevel?: CardLevel;
   botName: string;
+  /** the routine whose Ask holds the chat this card is in, by name */
+  chatRoutine?: string;
   /** the routine whose run raised the card, by name */
   routineName?: string;
   /** where an unattended turn came from */
@@ -73,9 +83,13 @@ export function cardWhy(input: WhyInput): CardWhy | undefined {
   const bot = input.botName;
   switch (cardClass.reason) {
     // NOLIMITS-WIPE-WORD B: a text the reader could not follow is not said to wipe anything; it says what is true
-    case "always-ask": return { key: input.rule === "unreadable" ? "ux.l1.why.unreadable" : "ux.l1.why.alwaysAsk", params: {} };
+    // #30: only a wipe asks at every level. The other always-ask rules run on the owner's own turn at Full access or No limits,
+    // or ask for a reason of their own (an own tool, a command's folder), so their card says what the held note says and claims no wipe
+    case "always-ask":
+      if (input.rule === "unreadable") return { key: "ux.l1.why.unreadable", params: {} };
+      return input.rule === undefined || (ALWAYS_ASK_NO_LIMITS as Readonly<Record<string, "wipe" | "run">>)[input.rule] === "wipe" ? { key: "ux.l1.why.alwaysAsk", params: {} } : undefined;
     case "sensitive-guard": return { key: "ux.l1.why.sensitiveGuard", params: {} };
-    case "unread-call": return { key: "ux.l1.why.unreadCall", params: {} };
+    case "unread-call": return { key: unnamedCallRule(input.rule) ? "ux.l1.why.unnamedCall" : "ux.l1.why.unreadCall", params: {} };
     case "destructive-guard": return { key: "ux.l1.why.destructiveGuard", params: {} };
     case "prompt-guard": return { key: "ux.l1.why.promptGuard", params: {} };
     case "outside-turn": return { key: "ux.l1.why.outsideContent", params: {} };
@@ -100,7 +114,10 @@ export function cardWhy(input: WhyInput): CardWhy | undefined {
     return { key: level === "ask" ? "ux.l1.why.messageNewAsk" : "ux.l1.why.messageNew", params: { bot, name } };
   }
   if (cardClass.reason === "no-grant" && level === "ask") {
-    return cardClass.routine && input.routineName ? { key: "ux.l1.why.askRoutine", params: { bot, routine: input.routineName } } : { key: "ux.l1.why.askOwner", params: { bot } };
+    if (cardClass.routine && input.routineName) return { key: "ux.l1.why.askRoutine", params: { bot, routine: input.routineName } };
+    // #52, #44: "it is on Ask" is said of the bot only when the bot is; a card judged at Ask for another reason names that
+    if (input.botLevel === undefined || input.botLevel === "ask") return { key: "ux.l1.why.askOwner", params: { bot } };
+    return input.chatRoutine ? { key: "ux.l1.why.askRoutineChat", params: { bot, routine: input.chatRoutine } } : { key: "ux.l1.why.askTurn", params: { bot } };
   }
   return undefined;
 }

@@ -276,13 +276,12 @@ describe("the Computer/Browser panel on a phone (spec §6)", () => {
     const [first, second] = phoneComputerNoticeSentences("Kessler");
     expect(markup).toContain(first.replace(/'/g, "&#x27;"));
     expect(markup).toContain(second.replace(/'/g, "&#x27;"));
-    // The panel's own "Computer" title is a styled <span>, not a heading
-    // (ComputerPanel.tsx's header), so this empty state's heading is the
-    // only one in the panel's subtree — h1 fits, not a nested h2.
+    // The body on its own: the panel's name is in its head (SidePanelHead.tsx).
     expect(markup).toMatch(/<h1[^>]*>On your Mac<\/h1>/);
     for (const deadEnd of [
       "Runs on",
       "Take control",
+      "Take over",
       "Browser profile",
       "Web address",
       "no route:",
@@ -312,7 +311,9 @@ describe("the Computer/Browser panel on a phone (spec §6)", () => {
     // no phone build can fall through to a browser/android/computer branch,
     // and that the close button survives the phone branch untouched.
     expect(source).toMatch(/\{phone \? \(\s*<PhoneComputerPanelBody bot=\{bot\} \/>\s*\) : panelView === "browser"/);
-    expect(source).toMatch(/onClick=\{\(\) => dispatch\(\{ type: "toggleComputer", open: false \}\)\}[^]*?<X size=\{18\} \/>/);
+    expect(source).toMatch(/<PanelHead [^\n]*onClose=\{close\}/);
+    expect(source).toMatch(/const close = \(\) => \{[^}]*dispatch\(\{ type: "toggleComputer", open: false \}\);\s*\};/);
+    expect(source.indexOf("<PanelHead ")).toBeLessThan(source.indexOf("{phone ? (\n        <PhoneComputerPanelBody"));
   });
 });
 

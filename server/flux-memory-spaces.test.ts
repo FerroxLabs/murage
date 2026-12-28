@@ -19,8 +19,8 @@ import { FluxMemoryForget } from "./flux-memory-forget.ts";
 import { fluxMemoryContextForTurn, fluxMemoryDecision, setFluxMemorySettings } from "./flux-memory-headers.ts";
 import { FLUX_CODEX_TABLE_HEADERS } from "./flux-memory-wire.ts";
 import {
-  allFluxForgets, fluxBotSpace, fluxForgetsWaitingForKey, fluxKeyFingerprint, fluxKeyOff, fluxKeyOffReason, fluxLimitedBots, fluxRouteProven, fluxSpacesGone, fluxThreadTag,
-  initializeFluxSpaces, noteFluxCaptureAccepted, noteFluxSpaceUsed, setFluxKeyOff, setFluxSpaceLimit, tombstoneFluxSpace, tombstoneFluxThread,
+  allFluxForgets, fluxBotSpace, fluxDeletesWaiting, fluxForgetsWaitingForKey, fluxKeyFingerprint, fluxKeyOff, fluxKeyOffReason, fluxLimitedBots, fluxRouteProven, fluxSpacesGone, fluxThreadTag,
+  initializeFluxSpaces, noteFluxCaptureAccepted, noteFluxSpaceUsed, oweFluxMessageForget, setFluxKeyOff, setFluxSpaceLimit, tombstoneFluxSpace, tombstoneFluxThread,
   withdrawFluxForget, type FluxForgetRow,
 } from "./flux-memory-spaces.ts";
 import { threadMemoryCaptures } from "./memory/capture.ts";
@@ -1367,5 +1367,264 @@ describe("key_bound_to_other_principal on the forget worker (1.0.25)", () => {
     const reowed = noteFluxCaptureAccepted(database(), { threadId: "t1", botId: "moss", keyFp: fp, space, tag: fluxThreadTag(database(), "t1")!, sourceId: undefined }, clock);
     expect(reowed).toBe(false);
     expect(allFluxForgets(database())).toEqual([]);
+  });
+});
+
+describe("open deletes while the key is blocked, Flux is away or the app is closed (1.0.28)", () => {
+  const DAY = 24 * HOUR;
+  for (const status of [401, 403]) {
+    it(`a key answered ${status} for three days: the deletes stay owed, are asked at most every 6 h, and are done once the key works again`, async () => {
+      const flux = new FakeFlux();
+      const capture = captureRig(flux);
+      await turn(capture, "t1");
+      await turn(capture, "t2", "fern");
+      deleteConversation("t1");
+      deleteBotRecords("fern", ["t2"]);
+      afterGrace();
+      const forget = forgetRig(flux, capture);
+      let refused = 0;
+      const blocked = new FluxMemoryForget({ db: () => database(), key: () => key, busy: () => false, now: () => clock, setTimer: () => null, clearTimer: () => {}, log: () => {},
+        fetch: (async () => { refused++; return json(status, { error: { code: "invalid_api_key" } }); }) as unknown as typeof fetch });
+      for (const until = clock + 3 * DAY; clock < until; clock += HOUR) await blocked.tick();
+      expect(allFluxForgets(database())).toHaveLength(3);
+      expect(refused).toBeGreaterThanOrEqual(3 * 12);
+      expect(refused).toBeLessThanOrEqual(3 * 13);
+      clock += 6 * HOUR + 1;
+      await drain(forget);
+      expect(allFluxForgets(database())).toEqual([]);
+      expect(flux.events).toEqual([]);
+    });
+  }
+
+  it("Flux away for ten days: no delete is given up, and all are done after it is back", async () => {
+    const flux = new FakeFlux();
+    const capture = captureRig(flux);
+    await turn(capture, "t1");
+    await turn(capture, "t2", "fern");
+    deleteConversation("t1");
+    deleteBotRecords("fern", ["t2"]);
+    afterGrace();
+    let asked = 0;
+    const away = new FluxMemoryForget({ db: () => database(), key: () => key, busy: () => false, now: () => clock, setTimer: () => null, clearTimer: () => {}, log: () => {},
+      fetch: (async () => { asked++; if (asked % 2) throw new Error("connect refused"); return json(503, null); }) as unknown as typeof fetch });
+    for (const until = clock + 10 * DAY; clock < until; clock += HOUR) await away.tick();
+    expect(asked).toBeGreaterThan(3 * 30);
+    expect(allFluxForgets(database())).toHaveLength(3);
+    clock += 6 * HOUR + 1;
+    await drain(forgetRig(flux, capture));
+    expect(allFluxForgets(database())).toEqual([]);
+    expect(flux.events).toEqual([]);
+  });
+
+  it("the app closed for a week, one delete not sent and one accepted: the next start finishes both, also when Flux no longer knows the operation", async () => {
+    const flux = new FakeFlux();
+    const capture = captureRig(flux);
+    await turn(capture, "t1");
+    await turn(capture, "t2", "fern");
+    deleteConversation("t1");
+    afterGrace();
+    await forgetRig(flux, capture).tick();
+    expect(allFluxForgets(database()).map((r) => r.state)).toEqual(["polling"]);
+    deleteBotRecords("fern", ["t2"]);
+    flux.ops.clear();
+    closeDatabase();
+    clock += 7 * DAY;
+    const next = forgetRig(flux);
+    await next.start();
+    await drain(next);
+    expect(allFluxForgets(database())).toEqual([]);
+    expect(flux.events).toEqual([]);
+  });
+});
+
+describe("what is owed is asked before the owner's key goes (1.0.28)", () => {
+  it("a row in its grace, one in a 6 h backoff and a forgotten message all go now with the current key; another key's row is not sent", async () => {
+    const flux = new FakeFlux();
+    const capture = captureRig(flux);
+    key = KEY_B;
+    await turn(capture, "g1");
+    key = KEY_A;
+    await turn(capture, "t1");
+    await turn(capture, "t2", "fern");
+    transaction((db) => noteFluxCaptureAccepted(db, { threadId: "t2", botId: "fern", keyFp: fluxKeyFingerprint(KEY_A), space: fluxBotSpace(db, "fern"), tag: "", sourceId: "src_m", messageId: "m1" }, clock));
+    transaction((db) => oweFluxMessageForget(db, "t2", "m1", "", clock));
+    deleteConversation("g1");
+    deleteConversation("t1");
+    database().prepare("UPDATE flux_mem_owed SET next_at=?, attempts=9 WHERE thread_id='t1'").run(clock + 6 * HOUR);
+    const forget = forgetRig(flux, capture);
+    await forget.sendBeforeKeyGoes(KEY_A); // the same key saved again: nothing to hurry
+    expect(flux.of("POST", "/forget")).toEqual([]);
+    await forget.sendBeforeKeyGoes("");
+    expect(flux.of("POST", "/forget").map((c) => c.key)).toEqual([KEY_A, KEY_A]);
+    expect(allFluxForgets(database()).map((r) => [r.threadId, r.keyFp, r.state]).sort()).toEqual([["g1", fluxKeyFingerprint(KEY_B), "owed"]]);
+    expect(flux.events.map((e) => [e.key, e.tag]), "left at Flux: the other key's capture and the conversation that was kept").toEqual([[KEY_B, fluxThreadTag(database(), "g1")], [KEY_A, fluxThreadTag(database(), "t2")]]);
+    expect(count("SELECT COUNT(*) AS n FROM flux_mem_forget_msg WHERE state='owed'")).toBe(0);
+    expect(fluxDeletesWaiting(() => database(), null)).toEqual({ deletesWaiting: 1 });
+    expect(fluxDeletesWaiting(() => database(), KEY_B)).toEqual({});
+  });
+
+  it("a refused delete is sent once, its row stays, and the owner's count names it and a forgotten message", async () => {
+    const flux = new FakeFlux();
+    const capture = captureRig(flux);
+    await turn(capture, "t1");
+    transaction((db) => noteFluxCaptureAccepted(db, { threadId: "t2", botId: "fern", keyFp: fluxKeyFingerprint(KEY_A), space: fluxBotSpace(db, "fern"), tag: "", sourceId: "src_m", messageId: "m1" }, clock));
+    transaction((db) => oweFluxMessageForget(db, "t2", "m1", "", clock));
+    deleteConversation("t1");
+    flux.forced.POST = [{ status: 401 }, { status: 401 }];
+    const forget = forgetRig(flux, capture);
+    await forget.sendBeforeKeyGoes(null);
+    expect(flux.of("POST", "/forget")).toHaveLength(2);
+    expect(allFluxForgets(database())).toMatchObject([{ threadId: "t1", state: "owed", lastStatus: 401 }]);
+    expect(fluxDeletesWaiting(() => database(), null)).toEqual({ deletesWaiting: 2 });
+    expect(fluxDeletesWaiting(() => database(), KEY_A), "the key is still there: Murage keeps asking by itself").toEqual({});
+  });
+
+  /** A worker over its own answers; `cut` rejects when the request is ended. */
+  const worker = (answer: (call: { method: string; url: string; body: string }, cut: Promise<never>) => Promise<Response>) => {
+    const calls: string[] = [];
+    const forget = new FluxMemoryForget({ db: () => database(), key: () => key, busy: () => false, now: () => clock, setTimer: () => null, clearTimer: () => {}, log: () => {},
+      fetch: (async (url: string, init: RequestInit) => {
+        calls.push(`${init.method} ${String(init.body ?? "")}`);
+        const cut = new Promise<never>((_, reject) => { if (init.signal!.aborted) reject(new Error("cut")); else init.signal!.addEventListener("abort", () => reject(new Error("cut"))); });
+        cut.catch(() => {});
+        return answer({ method: String(init.method), url, body: String(init.body ?? "") }, cut);
+      }) as unknown as typeof fetch });
+    return { calls, forget };
+  };
+
+  it("an ordinary pass in flight ends first: its late answer starts no request with the removed key and does not undo an accepted delete", async () => {
+    await turn(captureRig(new FakeFlux()), "t1");
+    deleteConversation("t1");
+    afterGrace();
+    let late: (r: Response) => void = () => {}, n = 0;
+    // the first request answers only after the key is gone, as an older proxy does (404: the ids fallback would send again)
+    const { calls, forget } = worker((_call, cut) => ++n === 1 ? Promise.race([new Promise<Response>((resolve) => { late = resolve; }), cut]) : Promise.resolve(json(202, { operation_id: "op_x" })));
+    const ordinary = forget.tick();
+    await flush();
+    expect(calls).toHaveLength(1);
+    await forget.sendBeforeKeyGoes("", 700);
+    key = null;
+    const sent = calls.length;
+    late(json(404, { error: { code: "not_found" } }));
+    await ordinary; await flush();
+    expect(calls.length, "no request after the key is gone").toBe(sent);
+    expect(allFluxForgets(database())).toMatchObject([{ threadId: "t1", state: "polling", opId: "op_x" }]);
+    expect(fluxDeletesWaiting(() => database(), null), "accepted, not yet done").toEqual({ deletesWaiting: 1 });
+  });
+
+  it("one request that never answers does not hold back the others", async () => {
+    const capture = captureRig(new FakeFlux()), threads = Array.from({ length: 20 }, (_, i) => `many-${i}`);
+    extraThreads = new Set(threads);
+    for (const id of threads) { await turn(capture, id); deleteConversation(id); }
+    let n = 0;
+    const { calls, forget } = worker((call, cut) => call.method === "GET" ? Promise.resolve(json(200, { status: "done" })) : ++n === 1 ? cut : Promise.resolve(json(202, { operation_id: `op_${n}` })));
+    await forget.sendBeforeKeyGoes("", 300);
+    expect(calls.filter((call) => call.startsWith("POST"))).toHaveLength(20);
+    expect(fluxDeletesWaiting(() => database(), null)).toEqual({ deletesWaiting: 1 });
+  });
+
+  it("a delete that overtakes a bot's first capture is asked again until the capture has landed, and never dropped before that", async () => {
+    for (const lands of [true, false]) {
+      const flux = new FakeFlux(), capture = captureRig(flux), bot = lands ? "fern" : "moss";
+      flux.hold = { ignoreAbort: false };
+      startTurn(capture, "g1", bot); // a channel: only the bot's space is owed a delete
+      await flush();
+      deleteBotRecords(bot, []);
+      capture.forgetBot(bot);
+      await Promise.all([...capture.inflight]);
+      // the request was ended here, but Flux still has it: its DELETE answers 404 until the capture lands there
+      const remote = flux.hold.release!;
+      const deletes = () => flux.of("DELETE").length;
+      const forget = forgetRig(flux, capture), sent = forget.sendBeforeKeyGoes("", 1500);
+      await expect.poll(deletes).toBeGreaterThan(0);
+      if (lands) remote();
+      await sent;
+      if (!lands) remote();
+      if (lands) {
+        expect(flux.events, "nothing is left at Flux").toEqual([]);
+        expect(fluxDeletesWaiting(() => database(), null)).toEqual({});
+      } else {
+        expect(flux.events).toHaveLength(1);
+        expect(allFluxForgets(database()).filter((r) => r.kind === "bot"), "the delete is still owed").toMatchObject([{ botId: bot, state: "owed", lastStatus: 404, attempts: 1, nextAt: clock + 30_000 }]);
+        expect(deletes(), "asked again twice a second, not without a pause").toBeLessThanOrEqual(4);
+        expect(fluxDeletesWaiting(() => database(), null)).toEqual({ deletesWaiting: 1 });
+        // the owner connects the old key again: the next pass finishes it
+        forget.keySettled();
+        afterGrace(); clock += HOUR;
+        await drain(forget);
+        expect(flux.events).toEqual([]);
+        expect(allFluxForgets(database())).toEqual([]);
+      }
+    }
+  });
+
+  it("a delete accepted and then unknown to Flux while its capture may still land is asked again with a pause", async () => {
+    await turn(captureRig(new FakeFlux()), "t1");
+    deleteConversation("t1");
+    const calls: string[] = [];
+    const forget = new FluxMemoryForget({ db: () => database(), key: () => key, busy: () => true, now: () => clock, setTimer: () => null, clearTimer: () => {}, log: () => {},
+      fetch: (async (_url: string, init: RequestInit) => {
+        calls.push(String(init.method));
+        await flush();
+        return init.method === "GET" ? json(404, { error: { code: "memory_not_found" } }) : json(202, { operation_id: "op_gone" });
+      }) as unknown as typeof fetch });
+    await forget.sendBeforeKeyGoes("", 700);
+    expect(calls).toEqual(["POST", "GET", "POST", "GET"]);
+    expect(fluxDeletesWaiting(() => database(), null)).toEqual({ deletesWaiting: 1 });
+  });
+
+  it("nothing starts with the old key between the pass and the end of the key change; then the worker goes on", async () => {
+    const capture = captureRig(new FakeFlux()), threads = Array.from({ length: 9 }, (_, i) => `late-${i}`);
+    extraThreads = new Set(threads);
+    for (const id of threads) { await turn(capture, id); deleteConversation(id); }
+    afterGrace();
+    let armed = 0, hang = true;
+    const calls: string[] = [];
+    const forget = new FluxMemoryForget({ db: () => database(), key: () => key, busy: () => false, now: () => clock, setTimer: () => { armed++; return 1; }, clearTimer: () => {}, log: () => {},
+      fetch: (async (url: string, init: RequestInit) => {
+        calls.push(`${init.method} ${url}`);
+        if (!hang) return json(202, { operation_id: "op_late" });
+        return new Promise<never>((_, reject) => init.signal!.addEventListener("abort", () => reject(new Error("cut"))));
+      }) as unknown as typeof fetch });
+    await forget.sendBeforeKeyGoes("", 200);
+    expect(calls, "eight lines hang, the ninth row is overdue and was never asked").toHaveLength(8);
+    hang = false;
+    forget.poke();
+    await forget.tick();
+    expect(calls, "the desktop is still writing the new key").toHaveLength(8);
+    armed = 0;
+    forget.keySettled();
+    expect(armed).toBe(1);
+    await forget.tick();
+    expect(calls).toHaveLength(9);
+  });
+
+  it("a thousand older forgotten messages of another key do not keep this key's message from being sent", async () => {
+    const flux = new FakeFlux();
+    await turn(captureRig(flux), "t2", "fern");
+    const space = fluxBotSpace(database(), "fern"), capture = (fp: string, id: string) => (db: ReturnType<typeof database>) => {
+      noteFluxCaptureAccepted(db, { threadId: "t2", botId: "fern", keyFp: fp, space, tag: "", sourceId: `src_${id}`, messageId: id }, clock);
+      oweFluxMessageForget(db, "t2", id, "", clock);
+    };
+    transaction((db) => { for (let i = 0; i < 1000; i++) capture(fluxKeyFingerprint(KEY_B), `b${i}`)(db); });
+    clock += 1;
+    transaction(capture(fluxKeyFingerprint(KEY_A), "mine"));
+    await forgetRig(flux).sendBeforeKeyGoes("");
+    expect(flux.of("POST", "/forget").map((c) => [c.key, c.body!.source_ids])).toEqual([[KEY_A, ["src_mine"]]]);
+    expect(fluxDeletesWaiting(() => database(), null)).toEqual({ deletesWaiting: 1000 });
+  });
+
+  it("a delete Flux accepted is asked for its outcome before the key goes, and counts as open until Flux says it is done", async () => {
+    for (const [polls, open] of [[2, 0], [1000, 1]] as const) {
+      const flux = new FakeFlux();
+      flux.pollsToComplete = polls;
+      const thread = open ? "t1" : "t2";
+      await turn(captureRig(flux), thread);
+      deleteConversation(thread);
+      await forgetRig(flux).sendBeforeKeyGoes("", 1500);
+      expect(allFluxForgets(database()).map((r) => r.state)).toEqual(open ? ["polling"] : []);
+      expect(fluxDeletesWaiting(() => database(), null)).toEqual(open ? { deletesWaiting: 1 } : {});
+      expect(fluxDeletesWaiting(() => database(), KEY_A), "with the key still here Murage polls by itself").toEqual({});
+    }
   });
 });

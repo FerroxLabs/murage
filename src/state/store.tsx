@@ -47,6 +47,7 @@ import type { LocalSetupFailure, ProviderErrorInfo } from "../../shared/provider
 import type { RuntimeErrorDiagnostic } from "../../shared/error-diagnostic";
 import type { RoutineUsageMonth, UsageMonth } from "../../shared/usage-month";
 import { hostStoppedReason } from "../../shared/host-stop";
+import { LOCAL_SERVER_KIND_LABELS } from "../../shared/local-models";
 import { isSendNoticeCode, sendNoticeCode, type SendNoticeCode } from "../../shared/send-notice";
 import { sendNoticeFromBody } from "@/lib/send-notice";
 import { parseSidebarOrder } from "../../shared/sidebar-order";
@@ -99,7 +100,7 @@ import { knownComputer, surface } from "@/lib/surface";
 import { refreshAfterFluxKey } from "@/lib/flux-key-paste";
 import { fileDisplayOf, type FileDisplay } from "../../shared/file-display";
 import { createBotPatchQueue, type BotUpdatePatch } from "./bot-patch-queue";
-import { configReply, instancesReply, localOnlyEngineNames, openCardsReply, routinesReply, sidebarReply, webhooksReply } from "./hydrate-bodies";
+import { configReply, instancesReply, localOnlyEngineNames, openCardsReply, overtaken, routinesReply, sidebarReply, webhooksReply, type ListOrder } from "./hydrate-bodies";
 import type { ImageApprovalSetting } from "../../shared/image-approval-setting";
 import { fullAccessRefusalMessage } from "@/lib/permission-mode";
 import { createFirstPageTopUp, createScrollback, MESSAGE_PAGE_SIZE, needsFirstPage, type FirstPageAnswer } from "@/lib/scrollback";
@@ -113,9 +114,9 @@ import { skillRecorderEnabled } from "@/lib/feature-flags";
 import { desktopBridgePresent, desktopSurfaceHeaders, ensureDesktopSurfaceSecret, openLiveEvents, responderIsOurs, type LiveFramePosition } from "@/lib/live-events";
 import { newSendId } from "@/lib/send-id";
 import { setSlowSignal } from "@/lib/connectivity";
-import { heldForgetStamp, learnForgetStamp, loadForgetStamp, type ForgetStampAnswer } from "../lib/forget-stamp";
+import { detailsDropped, heldForgetStamp, learnForgetStamp, learnServerRun, loadForgetStamp, type ForgetStampAnswer } from "../lib/forget-stamp";
 import { ForgetStampHeld, forgetStampUnanswered, isForgetStampHeld, isForgetStampUnanswered, busyRetriesFor, busyRetryDelayMs, createOutbox, createSendDelivery, isHelpOrResend, listedSendIds, sendActionRequest, terminalSendReceipt, deliverEdit, isDatabaseBusyAnswer, retryWhileBusy, venuePostBody, type OutboxDraft, type OutboxEntry, type VenuePostPick } from "./send-delivery";
-import { currentDraft, resumeDrafts, setDraftSubject, claimKeptLines, draftJournal, hasKeptFailure, keepFailedWords, keptOwnerAccount, keptSendAllowed, matchesKeptAccount, noteRefusedChips, publishFailedSends, releaseRecoveredSend, retireKeptLine, retireUnheldRetryItems, setDraftOwnerCheck, setDraftSendLookup, settleDraftSend, subscribeFailedSends, withDraftLock, type DraftSendLookupResult, type KeptSendWords } from "@/lib/drafts";
+import { currentDraft, resumeDrafts, setDraftSubject, claimKeptLines, draftJournal, hasKeptFailure, keepFailedWords, keptOwnerAccount, keptSendAllowed, matchesKeptAccount, noteRefusedChips, hasPendingDrafts, persistPendingDrafts, publishFailedSends, releaseRecoveredSend, retireKeptLine, retireUnheldRetryItems, setDraftOwnerCheck, setDraftSendLookup, settleDraftSend, subscribeFailedSends, withDraftLock, type DraftSendLookupResult, type KeptSendWords } from "@/lib/drafts";
 import { manualSignOutPending } from "@/lib/remote-sign-out";
 import { checkSession, onSignedOut, sessionSignedOut } from "@/lib/session-check";
 import { onSaveFailed } from "@/lib/save-file";
@@ -412,6 +413,8 @@ export interface SecretRequestCardData {
 }
 
 export interface Message {
+  /** Murage wrote this row itself (server/murage-line.ts); an engine's own tool row never has it. */
+  murageLine?: true;
   /** Server-owned application receipt; never part of a card's signed action. */
   limitApplication?: { optionIndex: number; nextTime: boolean; routines: boolean };
 
@@ -442,7 +445,8 @@ export interface Message {
   actorKind?: "owner" | "person" | "bot" | "murage" | "routine";
   origin?: "desktop" | "companion" | "unproven";
   via?: "share" | "ask-intent";
-  routineRunPrompt?: { routineName: string; trigger?: string };
+  routineRunPrompt?: { routineName: string; trigger?: string; runId?: string };
+  automation?: { kind: string; routineId?: string };
   requestId?: string;
   workItemId?: string;
   to?: string[];
@@ -473,7 +477,7 @@ export interface Message {
   /** activity messages: tool name + outcome. `spoken` is the server's
    * narration of the same chip ("reading a file"), used by call mode. */
   /** `setup` marks an error fixed by installing something, not by retrying. */
-  tool?: { name: string; ok?: boolean; spoken?: string; summary?: string; setup?: boolean; handoff?: { id: string; state: string; to: string; detail?: string; /** H27: set once lines were lent; opens them (DelegationPack.tsx). */ pack?: string }; /** F2 S1: a "Continued from/in" or not-shared line; shown with Tool calls off. */ continuation?: boolean; authRequired?: boolean; claudeUpdate?: boolean; errorDetails?: string; errorKind?: string; providerError?: ProviderErrorInfo; busy?: { engine: string; reason: Exclude<import("../../shared/flux-busyloop").Reason, "other"> | "repeated"; resetsAt?: number; waitSeconds?: number; shortReason?: string; retryAt?: number }; localFailure?: LocalSetupFailure; localFailureEngine?: string; localFailureEngineKind?: string; diagnostic?: RuntimeErrorDiagnostic; /** Full access approvals collapsed into one line: each step, newest last (bounded), and how many in all. */ steps?: string[]; stepCount?: number; /** 1.0.18 U6 E15: the turn ended with this step still open ("No result"). */ unrecorded?: boolean; /** The engine never ran this step; always shown (shared/message-visibility.ts). */ notRun?: true; notRunFile?: string; /** An image made without an approval card: what was asked for and the whole prompt. */ imageRecord?: { summary: string; prompt: string }; /** U4 S3: a hand-off's "done when" line. */ doneWhen?: string };
+  tool?: { name: string; ok?: boolean; /** refused before it ran, as the server stored it */ denied?: true; /** What kind of step it was, when it ended and how. */ step?: import("../../shared/step-facts").StepFacts; /** Something is kept behind the step (server/step-detail.ts): its row opens. */ kept?: boolean; spoken?: string; summary?: string; setup?: boolean; handoff?: { id: string; state: string; to: string; detail?: string; /** H27: set once lines were lent; opens them (DelegationPack.tsx). */ pack?: string }; /** F2 S1: a "Continued from/in" or not-shared line; shown with Tool calls off. */ continuation?: boolean; authRequired?: boolean; claudeUpdate?: boolean; errorDetails?: string; errorKind?: string; providerError?: ProviderErrorInfo; busy?: { engine: string; reason: Exclude<import("../../shared/flux-busyloop").Reason, "other"> | "repeated"; resetsAt?: number; waitSeconds?: number; shortReason?: string; retryAt?: number }; localFailure?: LocalSetupFailure; localFailureEngine?: string; localFailureEngineKind?: string; diagnostic?: RuntimeErrorDiagnostic; /** Full access approvals collapsed into one line: each step, newest last (bounded), and how many in all. */ steps?: string[]; stepCount?: number; /** 1.0.18 U6 E15: the turn ended with this step still open ("No result"). */ unrecorded?: boolean; /** The engine never ran this step; always shown (shared/message-visibility.ts). */ notRun?: true; notRunFile?: string; /** An image made without an approval card: what was asked for and the whole prompt. */ imageRecord?: { summary: string; prompt: string }; /** U4 S3: a hand-off's "done when" line. */ doneWhen?: string; /** The engine's or the app's own notice, not a tool call. */ notice?: boolean };
   /** user messages sent into a running turn — the model saw it mid-turn */
   steered?: boolean;
   /** a steered message the bot has not confirmed yet; cleared when it does */
@@ -1136,6 +1140,8 @@ export interface ConfigStatus extends TurnStateCapabilities {
   /** Flux Router key. Presence only — the key itself is never sent to the
    * renderer. Write it with PATCH /api/config `{ flux: { apiKey } }`. */
   flux?: { configured: boolean; keyState?: FluxKeyState };
+  /** Whose account each saved model connection is, by id: old Flux ids too, and before any model list has loaded. */
+  modelConnections?: import("../../shared/provider-connections").KnownConnection[];
   /** Decision model switches (never a key). Absent from an older harness. */
   decider?: { enabled: boolean; /** false while this key's plan cannot use it */ available?: boolean; byoKeyConfigured?: boolean; jobs?: { roomRouting?: boolean } };
   webSearch?: { provider: "engine" | "auto" | "flux" | "tavily" | "exa" | "firecrawl" | "off"; readEnabled?: boolean; tavilyConfigured: boolean; exaConfigured: boolean; firecrawlConfigured: boolean; fluxConfigured?: boolean; lastProvider?: "engine" | "auto" | "flux" | "tavily" | "exa" | "firecrawl" | "off" };
@@ -1186,7 +1192,7 @@ export type FluxKeyState = "ok" | "missing" | "not-flux" | "refused";
 
 export type ConfigStatusFrame = Pick<
   ConfigStatus,
-  "turnStateContract" | "scopedTurnStop" | "sendActionContract" | "queueRemovable" | "settingsDefaultMode" | "xai" | "composio" | "box" | "vps" | "rooms" | "newBots" | "newBotComputer" | "claudeCodeImport" | "localVm" | "opencodeGo" | "tts" | "imageGen" | "flux" | "decider" | "webSearch" | "webRead" | "notifications" | "profile" | "language" | "spend" | "features" | "browserProfiles" | "harness" | "automaticNotice"
+  "turnStateContract" | "scopedTurnStop" | "sendActionContract" | "queueRemovable" | "settingsDefaultMode" | "xai" | "composio" | "box" | "vps" | "rooms" | "newBots" | "newBotComputer" | "claudeCodeImport" | "localVm" | "opencodeGo" | "tts" | "imageGen" | "flux" | "modelConnections" | "decider" | "webSearch" | "webRead" | "notifications" | "profile" | "language" | "spend" | "features" | "browserProfiles" | "harness" | "automaticNotice"
 >;
 
 export function configStatusFromFrame(frame: ConfigStatusFrame): ConfigStatus {
@@ -1212,6 +1218,7 @@ export function configStatusFromFrame(frame: ConfigStatusFrame): ConfigStatus {
     tts: frame.tts,
     imageGen: frame.imageGen,
     flux: frame.flux,
+    modelConnections: frame.modelConnections,
     decider: frame.decider,
     webSearch: frame.webSearch,
     webRead: frame.webRead,
@@ -1254,7 +1261,7 @@ export interface InstanceInfo {
     setUpOnHome?: boolean;
     renewSignIn?: boolean;
   };
-  models: { default: string; note?: string; options: Array<{ id: string; label: string; custom?: boolean; loaded?: boolean; provider?: string; variants?: Array<{ id: string; label: string }> }> };
+  models: { default: string; note?: string; otherService?: "all" | string[]; options: Array<{ id: string; label: string; custom?: boolean; loaded?: boolean; provider?: string; localServer?: string; localPlace?: "here" | "elsewhere"; variants?: Array<{ id: string; label: string }> }> };
   capabilities?: {
     computerMcp?: boolean;
     agentsMcp?: boolean;
@@ -1310,6 +1317,8 @@ export interface AppState {
   bots: Bot[];
   groups: Group[];
   instances: InstanceInfo[];
+  /** The latest engine list, or notice about one, that was taken in. */
+  instancesListed?: ListOrder;
   /** One plain line the engine list shows on a Cloud home (GET /api/instances engineNote); empty on the desktop. */
   engineNote: string;
   /** Engines that run only on the person's computer (Cline, Copilot), named by a Cloud home
@@ -1338,6 +1347,8 @@ export interface AppState {
   skillRecorderStart?: number;
   /** The Needs you page's tab; "decisions" (the Needs you umbrella) unless a door or a link asked for another. */
   needsYouTab?: import("../../shared/inbox").InboxView;
+  /** The item Needs you was opened on; gone with the next way in that names none. */
+  needsYouItem?: string;
   /** Today was chosen by the launch, not by the person. It holds only until the setup view answers: while first run
    *  owns the main view the launch landing gives way to the Chief's chat (cancelTodayLanding). */
   todayLanding?: boolean;
@@ -1408,7 +1419,10 @@ export interface AppState {
   /** The first REST snapshot has been applied. A deep link waits for it:
    * before then no thread can be placed. */
   hydrated?: boolean;
+  stopResult?: string;
   error: string | null;
+  /** Picks on their way to the server, by bot (its own model or one of its chats'): "Switch them too" waits for them. */
+  savingModels?: Record<string, number>;
   /** After a Delete: what could not be removed, in plain words (deletion-notes.ts). */
   deletionNote: { title: string; items: string[]; retry?: boolean; owed?: boolean; retryBotId?: string; ids?: string[]; covers?: string[]; lines?: OwedLine[] } | null;
   /** The server's owed list as one note (deletion-owed): what Settings > Engines sums up. Kept apart from `deletionNote`, so a note a
@@ -1443,6 +1457,8 @@ export interface AppState {
   settleOnVerify?: Record<string, ReadonlyArray<keyof Bot>>;
   /** Per bot: the latest page request this client made (§2.6). */
   pageIntent?: Record<string, number>;
+  /** The chats the server said are deleted in this run of it: no answer that was still on its way and no kept page shows one again. */
+  deletedThreads?: Record<string, true>;
   /** The server run the stream belongs to; undefined = an older server (legacy mode, today's merges). */
   streamEpoch?: string;
   /** `sentTick` of the roster that named `streamEpoch`: `admitTick` when that roster was asked for. Server runs succeed one another in
@@ -1754,7 +1770,8 @@ export type Action =
   | { type: "showRoutines" }
   /** UX 1.0.13 shell doors (HANDOFF-1013-UX-L2A.md, shell contract). */
   | { type: "showToday" }
-  | { type: "showNeedsYou"; tab?: import("../../shared/inbox").InboxView }
+  /** `item`: the one Inbox item to open there, by its id. */
+  | { type: "showNeedsYou"; tab?: import("../../shared/inbox").InboxView; item?: string }
   | { type: "setNeedsYouTab"; tab: import("../../shared/inbox").InboxView }
   | { type: "showHealth" }
   /** The launch landed on Today, but first run owns the main view: back to the chat (the Chief's), once. */
@@ -1782,7 +1799,7 @@ export type Action =
   | { type: "createRoutine"; input: RoutineInput }
   | { type: "updateRoutine"; routineId: string; patch: Partial<RoutineInput> }
   | { type: "deleteRoutine"; routineId: string }
-  | { type: "runRoutine"; routineId: string; settled?: DelegationActionSettled }
+  | { type: "runRoutine"; routineId: string; retryOf?: string; settled?: { resolve(run?: RoutineRun): void; reject(error: unknown): void } }
   | { type: "stopDelegation"; delegationId: string; settled?: DelegationActionSettled }
   | { type: "resendDelegation"; delegationId: string; threadId?: string; settled?: DelegationActionSettled }
   | { type: "dismissDelegation"; delegationId: string; threadId?: string; settled?: DelegationActionSettled }
@@ -1790,6 +1807,7 @@ export type Action =
   | { type: "markRoutineRunSeen"; runId: string }
   | { type: "markAllRoutineRunsSeen" }
   /** The server's statement about a room: an answer or a frame, never the client's own change (ROOM-ORDER-DESIGN §2.1). */
+  | { type: "threadDeleted"; threadId: string }
   | { type: "groupPatched"; origin: RoomOrigin; group: Partial<Group> & { id: string; removedTaskIds?: string[] }; removedTaskIds?: string[] }
   /** This client's own change to the keys only it writes. Applies to a held room; never inserts, never numbers, never touches a tombstone. */
   | { type: "groupEdited"; group: RoomEdit }
@@ -1860,8 +1878,11 @@ export type Action =
   | { type: "deleteGroupTask"; groupId: string; threadId: string }
   /** queueIds: an inject for these queued sends; a no-op once they started. */
   /** Stop, or Inject with `queueIds`, for ONE thread of a room: every caller names it. A request without a thread stops the whole room. */
-  | { type: "interruptGroup"; groupId: string; threadId: string; queueIds?: string[] }
-  | { type: "instances"; instances: InstanceInfo[]; shellEnvironment?: ShellEnvironment | null; engineNote?: string; localOnlyEngines?: string[] }
+  | { type: "interruptGroup"; groupId: string; threadId: string; queueIds?: string[]; turnStartedAt?: number }
+  /** `listed`: the server's order of the answer. Every answer that carries engines goes through this one action, which drops an overtaken one. */
+  | { type: "instances"; instances: InstanceInfo[]; listed?: ListOrder; shellEnvironment?: ShellEnvironment | null; engineNote?: string; localOnlyEngines?: string[] }
+  /** The server says the list is out of date: a saved local server was added, was asked, went, or (`moved`) has another address now. */
+  | { type: "instancesChanged"; listed?: ListOrder; moved?: boolean }
   | { type: "configStatus"; config: ConfigStatus; fileDisplaySeq?: number }
   | { type: "noLimitsTermsAccepted" }
   | { type: "automaticNoticeAnswered" }
@@ -2071,11 +2092,19 @@ export type Action =
   | { type: "provisioning"; botId: string; on: boolean }
   | { type: "computerControl"; botId: string; held: boolean; helpReason: string | null }
   | { type: "sidebarSectionOrder"; order: string[] }
-  | { type: "setModel"; botId: string; threadId?: string; selection: ModelSelection }
+  /** `saved` is called once the server has it: only then is a switch announced. */
+  | { type: "setModel"; botId: string; threadId?: string; selection: ModelSelection; saved?: () => void }
+  /** The server has answered a pick, either way. */
+  | { type: "modelSaveEnded"; botId: string }
+  /** Only the effort (or the thinking choice): the server lays it over the model it holds, so a press never brings back an earlier
+   * model or payer. Both absent: the engine's own setting. */
+  | { type: "setEffort"; botId: string; threadId?: string; effort?: ModelSelection["effort"]; variant?: string }
   | { type: "updateTask"; botId: string; threadId: string; patch: Partial<Pick<Task,"modelSelection"|"autoApprove"|"fullAccess"|"noLimits"|"cwd"|"unread"|"title">> & {link?:string|null;acknowledgeLocalAuto?:boolean;acknowledgeFullAccess?:boolean;acknowledgeNoLimits?:boolean} }
-  | { type: "interrupt"; botId: string; threadId?: string; queueIds?: string[] }
+  /** `turnStartedAt`: the turn the press was made on; the server leaves a later one alone. */
+  | { type: "interrupt"; botId: string; threadId?: string; queueIds?: string[]; turnStartedAt?: number }
   | { type: "connected"; value: boolean }
   | { type: "signedOut" }
+  | { type: "stopResult"; message?: string }
   | { type: "error"; message: string | null }
   /** `retryBotId`: a bot Delete that got no answer; "Try again" sends it again. */
   | { type: "deletionNote"; note: { title: string; items: string[]; retry?: boolean; owed?: boolean; retryBotId?: string; ids?: string[]; covers?: string[]; lines?: OwedLine[] } | null }
@@ -2169,6 +2198,7 @@ export function cachedPage(bot: Bot): CachedConversation {
 /** The held row fields a thread settings PATCH key decides (the server's answer row says what they are now). */
 const SAVED_THREAD_FIELDS: Record<string, readonly (keyof Task)[]> = {
   modelSelection: ["modelSelection", "followsBotModel"],
+  modelEffort: ["modelSelection", "followsBotModel"],
   autoApprove: ["autoApprove", "fullAccess", "noLimits"],
   fullAccess: ["autoApprove", "fullAccess", "noLimits"],
   noLimits: ["autoApprove", "fullAccess", "noLimits"],
@@ -2434,6 +2464,8 @@ function updateBot(state: AppState, botId: string, fn: (b: Bot) => Bot): AppStat
  * the transcript shows a StoppedRow, never a red card — so the avatar plays
  * nothing for it (STOP2). */
 function activityMotion(message: Message): Exclude<EmberMotion, "none"> | null {
+  // a step the engine never ran plays nothing: it neither worked nor failed
+  if (message.tool?.notRun) return null;
   if (message.tool?.ok === false) return hostStoppedReason(message.tool.name) === undefined && sendNoticeCode(message.tool.name) === undefined ? "failure" : null;
   // 1.0.18 U6 E15: a step marked "No result" has ended; it plays nothing
   if (message.tool?.unrecorded === true) return null;
@@ -3259,11 +3291,13 @@ function applyBotFrame(state: AppState, incoming: BotAnnouncement): AppState {
     : animated;
   const switchedThread =
     typeof bot.threadId === "string" && bot.threadId !== before.threadId &&
-    viewedThreadGone(before, bot);
+    (state.deletedThreads?.[before.threadId] === true || viewedThreadGone(before, bot));
   const deletedSelection = switchedThread && Array.isArray(bot.tasks);
+  const stays = (task: Task) => !state.deletedThreads?.[task.threadId];
   const fileDisplay = typeof bot.name === "string" ? { fileDisplay: bot.fileDisplay } : {};
   // An explicit mode carries the complete selection. JSON omits cleared Chrome fields.
   const browserSelection = bot.browserMode === undefined ? {} : {
+    browserProfile: bot.browserProfile,
     useMyChrome: bot.useMyChrome,
     browserTransport: bot.browserTransport,
     browserExtensionProfileId: bot.browserExtensionProfileId,
@@ -3293,7 +3327,7 @@ function applyBotFrame(state: AppState, incoming: BotAnnouncement): AppState {
     awaitingThreadSnapshot: deletedSelection || b.awaitingThreadSnapshot,
     deletedThreadId: deletedSelection ? b.threadId : b.deletedThreadId,
     pendingThreadEvents: deletedSelection ? [] : b.pendingThreadEvents,
-    ...extraTasksPatch(b, bot, { keepViewed: !deletedSelection }),
+    ...extraTasksPatch(state.deletedThreads ? { ...b, tasks: b.tasks?.filter(stays), extraTasks: b.extraTasks?.filter(stays) } : b, bot, { keepViewed: !deletedSelection }),
     // The store omits an unset messageAllow (My team is the default), so a frame without it means it was cleared: spreading `bot` alone would keep "Everyone" for ever.
     ...(typeof bot.name === "string" && !("messageAllow" in bot) ? { messageAllow: undefined } : {}),
     // Like the transcript they ride beside: another window's switch frame
@@ -3336,6 +3370,8 @@ let fileDisplaySaveMarks = 0;
 export const markFileDisplaySave = () => { fileDisplaySaveMarks += 1; };
 
 export function reducer(state: AppState, action: Action): AppState {
+  // Signed out is final for this page (lib/session-check.ts): an answer that was still on its way brings nothing back.
+  if (state.signedOut) return state;
   let next = reduceState(state, action);
   // TEACH-ENTRY D5 rule (b): the start token can only exist while the recorder is the view.
   if (next.skillRecorderStart !== undefined && next.activeView !== "skill-recorder") next = { ...next, skillRecorderStart: undefined };
@@ -3438,6 +3474,8 @@ function reduceState(state: AppState, action: Action): AppState {
         admission = {
           ...admission,
           streamEpoch: action.tasksEpoch,
+          // a restored folder can have a chat back, and it always starts another run
+          deletedThreads: undefined,
           // when this roster was asked for, not when it landed (Astra r7 H1); a caller without `sentTick` asks and applies at once
           streamEpochTick: action.sentTick ?? admission.admitTick ?? 0,
           pastEpochs: admission.streamEpoch === undefined ? admission.pastEpochs ?? [] : [...(admission.pastEpochs ?? []).filter((entry) => entry.epoch !== admission.streamEpoch), { epoch: admission.streamEpoch, seenAt: now }],
@@ -3649,10 +3687,11 @@ function reduceState(state: AppState, action: Action): AppState {
     case "threadSettingsSaved":
       return updateBot(state, action.botId, (b) => heldRecordSeq(b) === action.sentSeq ? withSavedThreadSettings(b, action.threadId, action.keys, action.task) : b);
     case "tasksFetched": {
-      if (action.owner === "bot") return updateBot(state, action.id, (b) => ({ ...b, extraTasks: withExtraTasks(b.extraTasks, action.tasks) }));
+      const found = action.tasks.filter((task) => !state.deletedThreads?.[task.threadId]);
+      if (action.owner === "bot") return updateBot(state, action.id, (b) => ({ ...b, extraTasks: withExtraTasks(b.extraTasks, found) }));
       return { ...state, groups: state.groups.map(g => {
         if (g.id !== action.id || action.room && (g.recordSeq !== action.room.recordSeq || g.recordEpoch !== action.room.recordEpoch)) return g;
-        return { ...g, extraTasks: withExtraTasks(g.extraTasks, action.tasks as GroupTask[]) };
+        return { ...g, extraTasks: withExtraTasks(g.extraTasks, found as GroupTask[]) };
       }) };
     }
     case "openCardsRefreshed": {
@@ -3743,7 +3782,7 @@ function reduceState(state: AppState, action: Action): AppState {
     case "cancelTodayLanding":
       return state.activeView === "today" && state.todayLanding ? { ...state, activeView: "chat", todayLanding: false } : state;
     case "showNeedsYou":
-      return { ...state, activeView: "needs-you", needsYouTab: action.tab ?? "decisions", ...SHELL_OVERLAYS_CLOSED };
+      return { ...state, activeView: "needs-you", needsYouTab: action.tab ?? "decisions", needsYouItem: action.item, ...SHELL_OVERLAYS_CLOSED };
     case "setNeedsYouTab":
       return state.needsYouTab === action.tab ? state : { ...state, needsYouTab: action.tab };
     case "showHealth":
@@ -3889,7 +3928,7 @@ function reduceState(state: AppState, action: Action): AppState {
       if (!heldGroup && incoming.threadId === undefined) return state;
       // A whole numbered statement sets every server-owned key, absent meaning cleared (r2); anything else sets the keys it carries.
       const whole = admitted.verdict !== "legacy" && wholeRoom(incoming);
-      const removedTaskIds = new Set(action.removedTaskIds ?? reportedRemovedTasks ?? []);
+      const removedTaskIds = new Set([...(action.removedTaskIds ?? reportedRemovedTasks ?? []), ...Object.keys(state.deletedThreads ?? {})]);
       // r4 T1-T4: the page unions into the held transcript (never replaces it); whether it may close a gap is decided by its origin.
       const page = roomPageOf(incoming);
       const closesGap = page !== undefined && pageClosesGap(state, action.origin);
@@ -3923,8 +3962,11 @@ function reduceState(state: AppState, action: Action): AppState {
     case "groupDeleted":
       return admitRoomRemoval(state, action, action.origin);
     case "instances":
-      if (!Array.isArray(action.instances)) return state;
-      return { ...state, instances: action.instances, engineNote: action.engineNote ?? "", localOnlyEngines: action.localOnlyEngines ?? state.localOnlyEngines,...(action.shellEnvironment !== undefined ? { shellEnvironment: action.shellEnvironment } : {}) };
+      if (!Array.isArray(action.instances) || overtaken(action.listed, state.instancesListed)) return state;
+      return { ...state, instances: action.instances, instancesListed: action.listed ?? state.instancesListed, engineNote: action.engineNote ?? "", localOnlyEngines: action.localOnlyEngines ?? state.localOnlyEngines,...(action.shellEnvironment !== undefined ? { shellEnvironment: action.shellEnvironment } : {}) };
+    // A scan can take a while: until its answer is here, nobody knows where an added server's models run, nor the address of one that moved when that is its name.
+    case "instancesChanged":
+      return overtaken(action.listed, state.instancesListed) ? state : { ...state, instances: withoutBilling(state.instances, action.moved === true), instancesListed: action.listed ?? state.instancesListed };
     case "configStatus": {
       const fileDisplay = state.config?.features?.fileDisplay;
       // A config answer or frame updates the choice only if no later-started request or frame already did.
@@ -4325,13 +4367,18 @@ function reduceState(state: AppState, action: Action): AppState {
         },
       };
     case "setModel":
-      if(action.threadId)return state; // publish only the server-confirmed thread selection
-      return updateBot(state, action.botId, (b) => ({ ...b, modelSelection: action.selection }));
+    case "modelSaveEnded":
+      // the model itself is published by the server's answer, never here
+      return { ...state, savingModels: { ...state.savingModels, [action.botId]: Math.max(0, (state.savingModels?.[action.botId] ?? 0) + (action.type === "setModel" ? 1 : -1)) } };
+    case "setEffort":
+      return state; // publish only the server-confirmed selection, for a chat and for a bot's own setting
     case "updateTask": return state;
     case "connected":
       return { ...state, connected: action.value };
     case "signedOut":
-      return { ...state, signedOut: true, connected: false };
+      // Nothing of the chats stays in memory. Whose device it was does: a send still on its way settles against that account, and the
+      // drafts keep their own copy on this device (lib/drafts.ts).
+      return { ...initialState, signedOut: true, config: state.config && ({ profile: state.config.profile } as ConfigStatus) };
     case "deletionNote":
       return { ...state, deletionNote: action.note };
     case "deletionOwed": {
@@ -4349,6 +4396,8 @@ function reduceState(state: AppState, action: Action): AppState {
       if (state.owedNote) return { ...state, owedRev, owedNote: null };
       return owedRev === state.owedRev ? state : { ...state, owedRev };
     }
+    case "stopResult":
+      return { ...state, stopResult: action.message };
     case "error":
       return {
         ...(action.message && state.selectedId
@@ -4706,6 +4755,8 @@ function reduceState(state: AppState, action: Action): AppState {
             : group,
         ),
       };
+    case "threadDeleted":
+      return { ...state, deletedThreads: { ...state.deletedThreads, [action.threadId]: true } };
     case "taskSwitched": {
       if (action.source === "http") {
         // §2.6: the record half is admitted like any answer; the page applies only under this bot's latest page intent, and never
@@ -4714,7 +4765,7 @@ function reduceState(state: AppState, action: Action): AppState {
         const admitted = admitRecord(state, action.bot, action);
         const held = admitted.state.bots.find((bot) => bot.id === id);
         if (admitted.verdict === "drop" || !held) return admitted.state;
-        const pageOk = (admitted.state.pageIntent?.[id] ?? 0) === action.intent && action.bot.threadId !== held.deletedThreadId;
+        const pageOk = (admitted.state.pageIntent?.[id] ?? 0) === action.intent && action.bot.threadId !== held.deletedThreadId && !admitted.state.deletedThreads?.[action.bot.threadId];
         if (!pageOk) {
           if (admitted.verdict === "stale") return admitted.state;
           if (admitted.verdict === "same") {
@@ -4757,7 +4808,7 @@ function reduceState(state: AppState, action: Action): AppState {
     case "conversationFromCache": {
       const entry = action.entry;
       const held = state.bots.find((bot) => bot.id === action.botId);
-      if (!held || !opensFromCache(held, entry)) return state;
+      if (!held || state.deletedThreads?.[entry.threadId] || !opensFromCache(held, entry)) return state;
       const opened = updateBot(bumpTranscriptGeneration(state, entry.threadId), held.id, (bot) => ({
         ...bot,
         threadId: entry.threadId,
@@ -5101,7 +5152,10 @@ async function apiCore(path: string, init: ApiInit | undefined, busyTries: numbe
     const withProof = res.status === 403 ? await ownerCodeRetryInit(init, res.status, body) : null;
     if (withProof) return apiCore(path, withProof, busyTries, RECONNECT_TRIES, run, listed, stillActive);
     const engineClose = typeof body.error === "string" ? localizedEngineClose(body.error) : undefined;
-    const error = Object.assign(new Error(sendNoticeFromBody(body) ?? refusalSentence(body) ?? engineClose ?? body.error ?? requestFailedSentence(res.status)), { status: res.status, body });
+    const message = typeof body.error === "string" && body.error.startsWith("no route:")
+      ? requestFailedSentence(res.status)
+      : sendNoticeFromBody(body) ?? refusalSentence(body) ?? engineClose ?? body.error ?? requestFailedSentence(res.status);
+    const error = Object.assign(new Error(message), { status: res.status, body });
     // A delete or a settings write (PUT, PATCH: repeating one changes nothing a first run did not) that met the server's busy answer (503
     // DATABASE_BUSY) is repeated after its Retry-After, a few times, before the failure reaches the caller (send-delivery.ts busyRetriesFor).
     // Only that answer: any other 503 is a real failure and reaches the caller on the first try.
@@ -5408,8 +5462,6 @@ export function BrowserStoreProvider({ botId, children }: { botId: string; child
     if (action.type === 'botPatched' && action.bot.id === botId) {
       revision.current++;
       setState(previous => ({ ...previous, bots: previous.bots.map(bot => ({ ...bot, ...action.bot })) }));
-    } else if (action.type === 'interrupt' && action.botId === botId) {
-      void api(`/api/bots/${encodeURIComponent(botId)}/interrupt`, { method: 'POST', body: '{}' }).catch(() => {});
     }
   }, [botId]);
   const value = useMemo(() => ({ state, dispatch, flushBotPatches: async () => {}, refreshInstances: async () => {}, refreshAfterKey: async () => {} }), [state, dispatch]);
@@ -5418,12 +5470,23 @@ export function BrowserStoreProvider({ botId, children }: { botId: string; child
 
 let attentionStreamGeneration = 0;
 
+/** A server's name without the address it goes by when nobody named it (localServerDisplayLabel): the address may be the old one. */
+const withoutAddress = (label: string): string => / on \S*[.:]\S*$/.test(label) ? label.replace(/ on \S+$/, "")
+  : /^\S*[.:]\S*$/.test(label) && !Object.values(LOCAL_SERVER_KIND_LABELS).includes(label) ? LOCAL_SERVER_KIND_LABELS.openai : label;
+const withoutBilling = (instances: InstanceInfo[], moved: boolean): InstanceInfo[] => instances.map((instance) => ({ ...instance, snapshot: { ...instance.snapshot, billing: undefined }, models: { ...instance.models,
+  options: instance.models.options.map((option) => {
+    if (!option.id.startsWith("srv_")) return option;
+    const old = option.localServer, unnamed = old && moved ? withoutAddress(old) : old;
+    return { ...option, localPlace: undefined, localServer: unnamed, label: option.label.replace(` · ${old}`, ` · ${unnamed}`) };
+  }) } }));
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, rawDispatch] = useReducer(reducer, initialState);
+  const latestStop = useRef(0);
   const [selections] = useState(() => createStoreSubscriptions(state));
   // Keep reducer batching; notify selective readers before paint, only after a committed render.
   useLayoutEffect(() => selections.publish(state), [selections, state]);
   const stateRef = useRef(state);
+  const refusedRetry = useRef({ id: "", count: 0 });
   stateRef.current = state;
   const syncReplyContext = (hydrated = Boolean(stateRef.current.hydrated)) => replyController.configure({ desktop: knownComputer() === true, hydrated, threadId: visibleNotificationThread(stateRef.current), botId: stateRef.current.bots.find(bot => bot.id === stateRef.current.selectedId)?.id, visible: document.visibilityState !== "hidden", call: currentCall() !== null });
   useEffect(() => { syncReplyContext(); }, [state.hydrated, state.selectedId, state.activeView, state.bots, state.groups]);
@@ -5821,6 +5884,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const persistCard = (botId: string, messageId: string, patch: Partial<OptionCardData>) => {
       persistCardPatch(botId, messageId, patch, desktopSurfaceHeaders()).catch(showError);
     };
+    // A model or an effort, of a chat or of the bot itself: one after the other, so an effort pressed after a pick lands on that pick.
+    const saveModel=({botId,threadId}:{botId:string;threadId?:string},patch:object)=>threadId?saveThread(botId,threadId,patch):threadWrites.write(`bot:${botId}`,async()=>{
+      const r:any=await api(`/api/bots/${botId}`,{method:"PATCH",body:JSON.stringify({...patch,settingsScope:"defaults"})});
+      if(r?.bot)rawDispatch({type:"botPatched",...fromAnswer(r.bot),bot:r.bot,overlay:botPatchQueue.overlayFor(r.bot.id) as Partial<BotAnnouncement>});
+    },async()=>{});
     const saveThread=(botId:string,threadId:string,patch:object)=>threadWrites.write(threadId,async()=>{
       const sending=stateRef.current.bots.find(bot=>bot.id===botId);const sentSeq=sending?heldRecordSeq(sending):undefined;
       const result=await api(`/api/bots/${botId}/tasks/${threadId}`,{method:"PATCH",body:JSON.stringify(patch)});
@@ -5993,11 +6061,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "deleteRoutine":
           api(`/api/routines/${action.routineId}`, { method: "DELETE" }).catch(showError);
           break;
-        case "runRoutine":
-          api(`/api/routines/${action.routineId}/run`, { method: "POST" })
-            .then(() => action.settled?.resolve())
+        case "runRoutine": {
+          const query = action.retryOf === undefined ? "" : `?retryOf=${encodeURIComponent(action.retryOf)}`;
+          api(`/api/routines/${action.routineId}/run${query}`, { method: "POST" })
+            .then(({ run }) => action.settled?.resolve(run))
             .catch((error) => { showError(error); action.settled?.reject(error); });
           break;
+        }
         case "stopDelegation":
           api(`/api/delegations/${action.delegationId}/stop`, { method: "POST" })
             .then(() => action.settled?.resolve())
@@ -6139,7 +6209,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             body: JSON.stringify({ text: action.text, threadId, sendId }),
             signal,
             ...stamped,
-          })), { sendId: action.sendId ?? newSendId(), onSent: action.onSent, onFailed: (error) => { action.onError?.(error); showError(error); } }, { signal: action.signal });
+          })), { sendId: action.sendId ?? newSendId(), onSent: action.onSent, onFailed: (error) => {
+            action.onError?.(error);
+            // Retry replays an existing line. Only the editor has a draft to keep.
+            if (!action.sendId && (error as { body?: { code?: string } })?.body?.code === "resend_unavailable") {
+              const id = action.messageId;
+              const count = refusedRetry.current.id === id ? refusedRetry.current.count + 1 : 1;
+              refusedRetry.current = { id, count };
+              raiseTransientError(rawDispatch, `${t("providerError.retry")} ${count}. ${t("sendNotice.sendAgainUsed")}`);
+            } else showError(error);
+          } }, { signal: action.signal });
           break;
         }
         case "switchBranch":
@@ -6569,19 +6648,38 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "setModel":
-          if(action.threadId){void saveThread(action.botId,action.threadId,{modelSelection:action.selection}).catch(showError);break;}
-          api(`/api/bots/${action.botId}`, {
-            method: "PATCH",
-            body: JSON.stringify({ modelSelection: action.selection,settingsScope:"defaults" }),
-          }).catch(showError);
+          void saveModel(action,{modelSelection:action.selection}).then(()=>action.saved?.()).catch(showError).finally(()=>rawDispatch({type:"modelSaveEnded",botId:action.botId}));
+          break;
+        case "setEffort":
+          void saveModel(action,{modelEffort:action.variant!==undefined?{variant:action.variant}:action.effort!==undefined?{effort:action.effort}:{}}).catch(showError);
           break;
         case "interrupt":
+        case "interruptGroup": {
           replyController.stop();
-          api(`/api/bots/${action.botId}/interrupt`, {
-            method: "POST",
-            body: JSON.stringify({ threadId: action.threadId ?? stateRef.current.bots.find(bot => bot.id === action.botId)?.threadId, queueIds: action.queueIds }),
-          }).catch(showError);
+          const room = action.type === "interruptGroup";
+          const path = room ? `/api/groups/${action.groupId}/interrupt` : `/api/bots/${action.botId}/interrupt`;
+          const threadId = room ? action.threadId : action.threadId ?? stateRef.current.bots.find(bot => bot.id === action.botId)?.threadId;
+          const body = JSON.stringify({ threadId, queueIds: action.queueIds, turnStartedAt: action.turnStartedAt });
+          if (action.queueIds?.length) {
+            void api(path, { method: "POST", body }).catch(showError);
+            break;
+          }
+          const press = ++latestStop.current;
+          rawDispatch({ type: "stopResult", message: "Stopping…" });
+          const signal = AbortSignal.timeout(30_000);
+          const finish = (message: string) => {
+            if (press !== latestStop.current) return;
+            rawDispatch({ type: "stopResult", message });
+            setTimeout(() => {
+              if (press === latestStop.current) rawDispatch({ type: "stopResult" });
+            }, 6000);
+          };
+          void api(path, { method: "POST", body, signal }).then(answer => {
+            if (answer?.ok !== true || answer.unconfirmed) finish("The engine did not confirm the stop.");
+            else finish(answer.stopped === false ? "That turn already ended." : "Stopped.");
+          }, error => finish(signal.aborted || !(error instanceof Error) ? "The engine did not confirm the stop." : error.message));
           break;
+        }
         // tasks: the server answers with the bot AND the live transcript,
         // because switching changes which conversation is on screen
         case "newTask": {
@@ -6622,7 +6720,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 if (r.bot.threadDelta) rawDispatch({ type: "threadDeltaApplied", ...fromAnswer(r.bot), bot: r.bot, intent });
                 else dispatch({ type: "taskSwitched", ...fromAnswer(r.bot), bot: r.bot, intent });
               }
-              void api(`/api/bots/${action.botId}/read`,{method:"POST",body:JSON.stringify({threadId:action.threadId})}).catch(showError);
+              // Read is what the person has in front of them: a conversation chosen in another bot's settings is not, and
+              // neither is one left before its answer came (another switch, or a new or deleted conversation, since).
+              const stillOn = switchSeq[action.botId] === seq && (stateRef.current.pageIntent?.[action.botId] ?? 0) <= intent;
+              if (stillOn && stateRef.current.selectedId === action.botId && stateRef.current.activeView === "chat")
+                void api(`/api/bots/${action.botId}/read`,{method:"POST",body:JSON.stringify({threadId:action.threadId})}).catch(showError);
             })
             .catch((error: unknown) => {
               // The switch did not happen: the conversation that was on screen comes back.
@@ -6696,13 +6798,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               if (r?.group) dispatch({ type: "groupPatched", origin: fromAnswer(r.group), group: r.group, removedTaskIds: Array.isArray(r.removedTaskIds) ? r.removedTaskIds : [action.threadId] });
             })
             .catch((e: unknown) => showError(new Error(deletionErrorSentence(e))));
-          break;
-        case "interruptGroup":
-          replyController.stop();
-          api(`/api/groups/${action.groupId}/interrupt`, {
-            method: "POST",
-            body: JSON.stringify({ threadId: action.threadId, ...(action.queueIds?.length ? { queueIds: action.queueIds } : {}) }),
-          }).catch(showError);
           break;
         case "updateTask":
           void saveThread(action.botId,action.threadId,action.patch).catch((error: unknown) => showError(fullAccessRefusalMessage(action.patch, error) ?? error));
@@ -6969,8 +7064,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       {
         key: "instances",
         request: async () => {
-          const { instances, shellEnvironment, engineNote, localOnlyEngines } = instancesReply<InstanceInfo>(await api("/api/instances"));
-          return () => rawDispatch({ type: "instances", instances, shellEnvironment: (shellEnvironment ?? null) as ShellEnvironment | null, engineNote, localOnlyEngines });
+          const { instances, listed, shellEnvironment, engineNote, localOnlyEngines } = instancesReply<InstanceInfo>(await api("/api/instances"));
+          return () => rawDispatch({ type: "instances", instances, listed, shellEnvironment: (shellEnvironment ?? null) as ShellEnvironment | null, engineNote, localOnlyEngines });
         },
       },
       {
@@ -7230,6 +7325,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (frame.kind === "config") bumpPeripheralVersion("config", "instances");
+      else if (frame.kind === "instances.changed") bumpPeripheralVersion("instances");
       else if (frame.kind === "routine" || frame.kind === "routine.deleted" || frame.kind === "routine.run" || frame.kind === "routine.run.deleted") {
         bumpPeripheralVersion("routines");
       } else if (
@@ -7300,6 +7396,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           // a rewind also invalidates any half-streamed text from the old branch
           clearStream(frame.threadId);
           updatePlans({ type: "turn.completed", threadId: frame.threadId });
+          break;
+        case "thread.deleted":
+          if (typeof frame.threadId !== "string") break;
+          conversationCache()?.applyFrame(frame);
+          rawDispatch({ type: "threadDeleted", threadId: frame.threadId });
+          // what was typed for it goes in every window, also when the one that deleted it was told that a later part failed
+          deliveryRef.current.forgetDeletedDrafts({ threadId: frame.threadId });
+          forgetDocumentDrafts({ threadIds: [frame.threadId] });
           break;
         case "bot": {
           let bot = frame.bot as BotAnnouncement;
@@ -7469,8 +7573,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         // a key changed and the fleet hot-reloaded — refresh the picker so
         // newly available providers un-dim immediately
+        case "instances.changed":
         case "config":
-          applyConfig(configStatusFromFrame(frame), nextFileDisplaySeq());
+          if (frame.kind === "config") applyConfig(configStatusFromFrame(frame), nextFileDisplaySeq());
+          rawDispatch({ type: "instancesChanged", listed: (frame as { listed?: ListOrder }).listed, moved: (frame as { moved?: boolean }).moved });
           {
             const instances = partByKey.get("instances");
             if (instances) {
@@ -7505,12 +7611,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         onOpen: () => { attentionGen = ++attentionStreamGeneration; forwardAttentionResync(attentionGen); rawDispatch({ type: "connected", value: true }); requestMemoryWake("RECONNECT"); refreshOwed(); deleteControl.current.kick(); },
         onError: () => { chatsGenUnproven(); replyController.disconnect(); streamProof.live = false; rawDispatch({ type: "connected", value: false }); },
         onHello: (resumed, chatsGen) => { chatsGenHello(chatsGen); streamProof.live = resumed; },
-        onConnection: identity => replyController.hello(identity.connectionId, identity.bootId),
+        onConnection: identity => { learnServerRun(identity.bootId); replyController.hello(identity.connectionId, identity.bootId); },
         onCaughtUp: () => { syncReplyContext(hydrated); replyController.caughtUp(); },
         onSnapshotRequired: () => {
           forwardAttentionResync(attentionGen);
           syncReplyContext(false);
           projectEvents.replayGap();
+          detailsDropped(); // a Forget that could not start says so once, and that word can be among what was missed
           clearTimeout(hydrationFallback);
           // Frames buffered before this non-resumable stream belong to an
           // abandoned generation. Keep the new generation behind hydrate().
@@ -7522,7 +7629,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         onFrame: (frame, delivery) => {
           forwardAttentionControl(frame);
           // H211 (b2) C1 (b): the owner stream's Forget stamp, live or replayed
-          if (frame.kind === "forget.stamp") { learnForgetStamp((frame as { stamp?: unknown }).stamp); return; }
+          if (frame.kind === "forget.stamp") { const { stamp } = frame as { stamp?: unknown }; if (stamp === null) detailsDropped(); else learnForgetStamp(stamp); return; }
           if (frame.kind === "chats.forgot") { if (frame.gen) chatsGenFrame(frame.gen, delivery?.replayed === true); return; }
           syncReplyContext(hydrated);
           replyController.receive(frame as unknown as Record<string, unknown>, delivery?.replayed === true);
@@ -7548,9 +7655,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (refresh.timer) clearTimeout(refresh.timer);
         refresh.timer = null;
       }
-      if (manualSignOutPending()) return;
+      alive = false;
+      deltaBuffer.dispose();
+      setStream(EMPTY_STREAM);
+      conversationCache()?.clear();
       rawDispatch({ type: "signedOut" });
-      void nativeAvailable("rePair")
+      // the page is closed; what this device still has to do comes after it. A sign-out made here goes on by itself (remote-sign-out.ts).
+      if (manualSignOutPending()) return;
+      // A draft that could not be saved keeps the card: its button tries once more before it leaves.
+      void persistPendingDrafts().catch(() => {})
+        .then(() => !hasPendingDrafts() && nativeAvailable("rePair"))
         .then((available) => (available ? callNative("rePair") : undefined))
         .catch(() => {});
     });
@@ -7580,8 +7694,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // (FOLLOW4). Callers with nothing to tell the user catch it themselves.
   const refreshInstances = useCallback(async () => {
     // An explicit refresh (Enable, Check again, a saved change) rechecks every CLI version.
-    const { instances, shellEnvironment, engineNote, localOnlyEngines } = await probeInstances("/api/instances?fresh=1", api);
-    rawDispatch({ type: "instances", instances, shellEnvironment: shellEnvironment ?? null, engineNote, localOnlyEngines: localOnlyEngineNames(localOnlyEngines) });
+    const { instances, listed, shellEnvironment, engineNote, localOnlyEngines } = await probeInstances("/api/instances?fresh=1", api);
+    rawDispatch({ type: "instances", instances, listed, shellEnvironment: shellEnvironment ?? null, engineNote, localOnlyEngines: localOnlyEngineNames(localOnlyEngines) });
   }, []);
   const refreshAfterKey = useCallback(
     () => refreshAfterFluxKey({ request: api, applyConfig, refreshInstances }),

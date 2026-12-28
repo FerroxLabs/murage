@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderDriver, ProviderInstance } from "../contracts.ts";
+import { handleHouseRulesApi, houseRulesPrompt, HOUSE_RULES_MAX_BYTES } from "../house-rules.ts";
 import { ensureDirs } from "../config.ts";
 import { invalidateCliVersions } from "../cli-version-cache.ts";
 import { fixtureBotFolder } from "../testing/bot-folder-fixture.ts";
@@ -73,6 +74,22 @@ async function claude(threadId: string) {
 }
 
 describe("Claude: the owner's text in an open chat", () => {
+  it("keeps a full multiline settings edit intact across resume", async () => {
+    const chat = await claude("settings-resume");
+    const dir = mkdtempSync(join(scratch, "Notes & plans"));
+    const prefix = 'Use "C:\\Work files\\notes" & 100% care.\r\n日本語\r\n';
+    const fill = "x".repeat(HOUSE_RULES_MAX_BYTES - Buffer.byteLength(prefix) - 1);
+    for (const suffix of ["A", "B"]) {
+      const text = prefix + fill + suffix;
+      const saved = await handleHouseRulesApi({ method: "PUT", path: "/api/house-rules",
+        readBody: async () => ({ text, enabled: true }) }, dir);
+      expect(saved).toMatchObject({ status: 200, body: { text } });
+      const sent = await chat.turn(houseRulesPrompt(dir) + "Context ".repeat(2000));
+      expect(sent.resumed).toBe(suffix === "B");
+      expect(sent.system).toContain(`<house-rules>\n${text}\n</house-rules>`);
+    }
+  }, 60_000);
+
   it("RF-CLAUDE-EDIT an edit reaches the next turn of the same session, and the second edit wins", async () => {
     const c = await claude("t-rf-edit");
     const first = await c.turn("Rule: code AAA.");

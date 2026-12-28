@@ -3,13 +3,12 @@
 // Room cancellation consumer owner: r3-room-interrupt. Provider teardown owner: r3-room-interrupt (fixture adapter).
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { launchVerificationServer } from "../scripts/control-murage.ts";
 import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 
 it("releases an interrupted room handshake after a void Stop when its exact teardown is confirmed", async () => {
-  const driver = fileURLToPath(new URL("./drivers/claude.ts", import.meta.url));
+  const driver = new URL("./drivers/claude.ts", import.meta.url).href;
   const fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
     const fs = await import('node:fs'), path = await import('node:path');
     process.env.FAKE_CLAUDE_MODE = 'hang';

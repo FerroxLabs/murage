@@ -1,6 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { childExit, selfKillExit } from "./testing/self-kill.ts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { setTimeout as sleep } from "node:timers/promises";
 import { existsSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
@@ -9,6 +10,10 @@ import { DatabaseSync } from "node:sqlite";
 import { TURN_INTERRUPTED_NOTE } from "./turn-outcome.ts";
 import { openSse } from "./testing/sse.ts";
 import { activeMessages, api, busyClaims, cardOnly, desktop, desktopProof, failure, fixture, flag, refuse, startFixture, words, zero } from "./testing/gateway-busy-resend-fixture.ts";
+
+function expectCrash(point: string) {
+  expect(readFileSync(flag("fixture-crash-hit"), "utf8")).toBe(point + ":" + fixture.child.pid);
+}
 
 describe("Desktop", () => {
   beforeAll(() => startFixture(false), 120_000);
@@ -231,7 +236,8 @@ describe("Desktop", () => {
     writeFileSync(flag("crash-after-fork"), "");
     try {
       const run = await refuse({ ...failure, usage: zero });
-      await expect.poll(() => fixture.child.signalCode, { timeout: 15_000 }).toBe("SIGKILL");
+      await expect.poll(() => childExit(fixture.child), { timeout: 15_000 }).toEqual(selfKillExit);
+      expectCrash("crash-after-fork");
       expect(run.prompts()).toHaveLength(1);
       await fixture.restart();
       await desktopProof();
@@ -268,7 +274,8 @@ describe("Desktop", () => {
     const notes = async (threadId: string) => (await activeMessages(threadId)).filter(row => row.tool?.name === TURN_INTERRUPTED_NOTE);
     try {
       const run = await refuse({ ...failure, usage: zero });
-      await expect.poll(() => fixture.child.signalCode, { timeout: 15_000 }).toBe("SIGKILL");
+      await expect.poll(() => childExit(fixture.child), { timeout: 15_000 }).toEqual(selfKillExit);
+      expectCrash("crash-after-chip");
       expect(run.prompts()).toHaveLength(1);
       for (let restart = 0; restart < 2; restart++) {
         await fixture.restart();
@@ -286,7 +293,8 @@ describe("Desktop", () => {
     writeFileSync(flag("crash-before-fork"), "");
     try {
       const run = await refuse({ ...failure, usage: zero });
-      await expect.poll(() => fixture.child.signalCode, { timeout: 15_000 }).toBe("SIGKILL");
+      await expect.poll(() => childExit(fixture.child), { timeout: 15_000 }).toEqual(selfKillExit);
+      expectCrash("crash-before-fork");
       await fixture.restart();
       await desktopProof();
       const rows = await activeMessages(run.bot.threadId);
@@ -300,7 +308,10 @@ describe("Desktop", () => {
     writeFileSync(flag(cut), "");
     try {
       const run = await refuse({ ...failure, usage: zero });
-      if (cut === "cut-after-claim") await expect.poll(() => fixture.child.signalCode, {timeout:10000}).toBe("SIGKILL");
+      if (cut === "cut-after-claim") {
+        await expect.poll(() => childExit(fixture.child), { timeout: 10_000 }).toEqual(selfKillExit);
+        expectCrash(cut);
+      }
       if (cut === "cut-rollback-fork") await expect.poll(() => existsSync(flag("fixture-rollback")), {timeout:10000}).toBe(true);
       if (cut === "cut-unknown-commit") await expect.poll(async () => (await activeMessages(run.bot.threadId)).filter(row => row.tool?.busy).map(row => row.tool.busy.retryAt)).toEqual([undefined]);
       await fixture.restart();
@@ -373,7 +384,8 @@ describe("Desktop", () => {
     writeFileSync(flag("crash-before-fork"), "");
     try {
       const run = await refuse({ ...failure, usage: zero });
-      await expect.poll(() => fixture.child.signalCode, { timeout: 15_000 }).toBe("SIGKILL");
+      await expect.poll(() => childExit(fixture.child), { timeout: 15_000 }).toEqual(selfKillExit);
+      expectCrash("crash-before-fork");
       await fixture.restart();
       await desktopProof();
       // at once: the first read after the start, no poll

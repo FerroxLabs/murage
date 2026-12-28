@@ -2,7 +2,7 @@
 // Fixtures ported from Hermes Agent scripts/whatsapp-bridge/allowlist.test.mjs (MIT, Nous Research).
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from "vitest";
-import { canonicalJid, displayPn, expandIdentifiers, humanUserId, isSelfChat, jidKind, matchesAllowList, matchesAllowListWithAlt, maskNumber, sameJid, normalizeIdentifier, parseAllowList, stripDevice, type LidMapping } from "./lid.ts";
+import { canonicalJid, displayPn, expandIdentifiers, humanUserId, isSelfChat, jidKind, matchesAllowList, matchesAllowListWithAlt, maskNumber, sameAccount, sameJid, normalizeIdentifier, parseAllowList, stripDevice, type LidMapping } from "./lid.ts";
 
 // Same pair Hermes writes as lid-mapping files, here behind the injected mapping.
 const mapping: LidMapping = {
@@ -108,6 +108,18 @@ describe("device suffix and hosted domains (Hermes 6bf1032609, OpenClaw dedupe)"
     expect(sameJid("123:4@s.whatsapp.net", "123@hosted")).toBe(true);
     expect(sameJid("123@s.whatsapp.net", "123@lid")).toBe(false);
     expect(canonicalJid(undefined)).toBe("");
+  });
+  it("names the same account by number, or by LID when a number is missing, and never lets a LID outweigh the number", () => {
+    const bound = { pn: "111@s.whatsapp.net", lid: "777@lid" };
+    expect(sameAccount({ pn: "111:4@hosted" }, bound)).toBe(true);
+    expect(sameAccount({ pn: "111:4@s.whatsapp.net", lid: "888@lid" }, bound)).toBe(true);
+    expect(sameAccount({ pn: "777:4@lid" }, bound)).toBe(true);
+    expect(sameAccount({ pn: "777@hosted.lid" }, bound)).toBe(true);
+    expect(sameAccount({ pn: "222@s.whatsapp.net", lid: "777@lid" }, bound)).toBe(false);
+    expect(sameAccount({ pn: "888@lid" }, bound)).toBe(false);
+    expect(sameAccount({ pn: "777@lid" }, { pn: "111@s.whatsapp.net" })).toBe(false);
+    expect(sameAccount({ pn: "111@lid" }, { pn: "111@s.whatsapp.net" })).toBe(false);
+    expect(sameAccount({ pn: "" }, { pn: "" })).toBe(false);
   });
   it("does not confuse a PN and a LID that share digits", () => {
     expect(isSelfChat("111@lid", { pn: "111@s.whatsapp.net" })).toBe(false);

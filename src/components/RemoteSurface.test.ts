@@ -183,8 +183,8 @@ describe("2. the phone-setup flow never reaches a phone", () => {
     // above. A status dot that opens an empty pane is worse than no dot.
     // Since 0.1.62 one site serves the rail and the full-width footer alike
     // (the footer row stacks on the rail), and it carries the guard.
-    // (Not on the rail: the You menu has Phone there.)
-    expect(sidebar.match(/desktop === true && density !== "icons" && \(\n\s*<SidebarPhoneButton/g) ?? []).toHaveLength(1);
+    // (1.0.28: on Pictures only too, as the design lock draws its foot.)
+    expect(sidebar.match(/desktop === true && <SidebarPhoneButton/g) ?? []).toHaveLength(1);
     expect(sidebar.match(/<SidebarPhoneButton/g) ?? []).toHaveLength(1);
   });
 });

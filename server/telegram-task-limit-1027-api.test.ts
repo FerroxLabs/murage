@@ -78,6 +78,8 @@ it("more requests than the task limit never keep the first one's approval from t
   await expect.poll(() => lines("keyboards.jsonl").length, { timeout: 20_000, interval: 200 }).toBe(1);
   // Two requests wait in the channel for a free place: that is no connection error.
   expect(await ok("GET", "/api/telegram/status")).toMatchObject({ error: null, pending: 5 });
+  // The sender is told once that those two wait.
+  await expect.poll(() => lines("sent.jsonl").filter(sent => String(sent.text).includes("earlier messages")).length, { timeout: 20_000, interval: 200 }).toBe(1);
 
   // The owner taps Allow on every offer (the fixture engine may ask again in a later request that repeats the first one's text).
   let tapped = 0;

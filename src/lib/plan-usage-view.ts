@@ -9,7 +9,7 @@ import type { PlanStatus } from "../../shared/plan-usage.ts";
 
 // The wire shape of GET /api/plan-usage (server/plan-usage-report.ts), only the fields this page reads.
 export interface PlanUsageWindowView { label: string; usedPercent: number | null; resetsAt: number | null; windowSeconds: number | null; limitReached: boolean }
-export interface PlanUsageRow { id: string; engine: string; bot: string | null; status: PlanStatus; checkedAt: number | null; freshUntil: number | null; windows: PlanUsageWindowView[]; refreshing: boolean }
+export interface PlanUsageRow { id: string; engine: string; /** Which of the engines, for a page that draws one engine at a time. */ instanceId?: string; bot: string | null; status: PlanStatus; checkedAt: number | null; freshUntil: number | null; windows: PlanUsageWindowView[]; refreshing: boolean }
 export interface PlanUsageReport { accounts: PlanUsageRow[]; serverNow: number; omitted: number; nextCursor: number | null; cloud: boolean }
 
 /** Server and device clocks further apart than this make every reset time "about". */

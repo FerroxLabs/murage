@@ -43,6 +43,7 @@ export interface ConsumingTurnBinding {
   readonly turn: TurnLineage;
   readonly db?: DatabaseSync;
   readonly isCurrent: () => boolean;
+  readonly onImagesLeftOut?: (count: number) => void;
   readonly ownerFollowUpQueued?: () => boolean;
   readonly onLedgerRefused: (verdict: LineageVerdict) => void;
 }

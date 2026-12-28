@@ -36,6 +36,7 @@ const FLUX = `
     if(method==='POST'&&p.endsWith('/messages'))return json(200,{status:'sent',message_id:'msg_fixture'});
     if(method==='POST'&&p.endsWith('/recipients')){
       if(fs.existsSync(path.join(dir,'recipients.down')))return json(503,{error:'unavailable'});
+      if(fs.existsSync(path.join(dir,'recipients.silent')))await new Promise((_done,fail)=>init.signal.addEventListener('abort',()=>fail(init.signal.reason)));
       await new Promise(done=>setTimeout(done,300));
       fs.appendFileSync(path.join(dir,'recipients.log'),String(init.body)+'\\n');return json(200,{});
     }
@@ -44,8 +45,8 @@ const FLUX = `
   };
 `;
 
-const ADD = "add.desktop@example.test", LATER = "not.now@example.test", PHONE = "add.phone@example.test", RETRY = "add.again@example.test", STOPPED = "stopped@example.test";
-const ALL = [ADD, LATER, PHONE, RETRY, STOPPED];
+const ADD = "add.desktop@example.test", LATER = "not.now@example.test", PHONE = "add.phone@example.test", RETRY = "add.again@example.test", STOPPED = "stopped@example.test", SILENT = "no.answer@example.test";
+const ALL = [ADD, LATER, PHONE, RETRY, STOPPED, SILENT];
 describe.skipIf(process.platform !== "linux")("the offer to trust an address, answered over HTTP", () => {
   let fixture: VerificationServer, desktop: Record<string, string>, bot: { id: string; threadId: string };
   const call = async (method: string, path: string, body?: unknown, headers = desktop) => {
@@ -114,7 +115,7 @@ describe.skipIf(process.platform !== "linux")("the offer to trust an address, an
     for (const entry of ALL) await ok("POST", `/api/email/bots/${bot.id}/trusted-remove`, { entry });
     expect(await trusted()).toEqual([]);
     await turn("TRUST_OFFERS", async tool => {
-      for (const address of [ADD, LATER, PHONE, RETRY]) { const told = await tool("email_trust_offer", { address, reason: "fixture" }); expect(told.isError, told.text).not.toBe(true); }
+      for (const address of [ADD, LATER, PHONE, RETRY, SILENT]) { const told = await tool("email_trust_offer", { address, reason: "fixture" }); expect(told.isError, told.text).not.toBe(true); }
       await tool("email_send", { to: ["a@fresh.test", "b@fresh.test", "c@fresh.test", "d@fresh.test"], subject: "Waiting", text: "Waiting" });
     });
   }, 120000);
@@ -186,6 +187,20 @@ describe.skipIf(process.platform !== "linux")("the offer to trust an address, an
     expect(answers, JSON.stringify(answers)).toMatchObject([{ status: 200, body: { outcome: "added" } }, { status: 200, body: { outcome: "added" } }]);
     expect(await trusted()).toContain(RETRY);
     expect(added(RETRY)).toBe(1);
+  }, 60000);
+
+  it("Add while Flux takes the request and never answers: the offer stays, and pressing Add again works", async () => {
+    const row = await offer(SILENT), silent = join(fixture.info.dataDir, "recipients.silent");
+    writeFileSync(silent, "");
+    try { expect((await respond(press(row, true)))).toMatchObject({ status: 502, body: { error: EMAIL_TRUST_COPY.failed } }); }
+    finally { rmSync(silent, { force: true }); }
+    expect(await trusted()).not.toContain(SILENT);
+    const again = await offer(SILENT);
+    expect({ ...again.card, ...again.emailDisplay }.emailTrustOffer.phase).toBe("open");
+    await vi.waitFor(async () => expect((await call("POST", `/api/email/bots/${bot.id}/trusted-remove`, { entry: "nobody@example.test" })).status).toBe(200), { timeout: 15000, interval: 250 });
+    expect(await respond(press(again, true))).toMatchObject({ status: 200, body: { outcome: "added" } });
+    expect(await trusted()).toContain(SILENT);
+    expect(added(SILENT)).toBe(1);
   }, 60000);
 
   it("Allow for an email from Needs you on a phone is proved over the card as the phone shows it", async () => {

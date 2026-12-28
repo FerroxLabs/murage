@@ -1,5 +1,5 @@
 // TENJOBS-APP-GAPS (1.0.17), ten-jobs job 7 "Connect Telegram": the token field takes the cursor on an empty
-// setup and Save token goes straight on to the pairing code. Source contracts, as UsagePopover.test.ts: the
+// setup and Save token goes straight on to the pairing code. Source contracts, as usage-and-skill-removal.test.ts: the
 // renderer suite runs in node with no DOM.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

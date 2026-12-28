@@ -65,7 +65,7 @@ async function openPip(page: Page) {
   });
   await page.goto(origin);
   const sidebar = await openSidebar(page);
-  await sidebar.locator('[data-sidebar-bot-row="pip"]').click();
+  await sidebar.locator('[data-sidebar-select="pip"]').click();
   await expectChatHeader(page, "Pip");
 }
 
@@ -110,7 +110,7 @@ test("W1 pick Glasses in the avatar editor: saved on the bot, worn in the sideba
   // From the server's record, not the page's memory.
   await page.reload();
   await openSidebar(page);
-  await page.locator('[data-sidebar-bot-row="pip"]').click();
+  await page.locator('[data-sidebar-select="pip"]').click();
   await expectChatHeader(page, "Pip");
   await expect(sidebarProp(page)).toHaveAttribute("data-mascot-prop", "glasses");
   await expect(headerProp(page)).toHaveAttribute("data-mascot-prop", "glasses");
@@ -120,7 +120,7 @@ test("W1 pick Glasses in the avatar editor: saved on the bot, worn in the sideba
   await expect(emptyRoomProps(page)).toHaveAttribute("data-mascot-prop", "glasses");
   await expect(teamFaces(page).locator('span[title="Wren"] [data-mascot-prop]')).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("avatar-props-team-faces-1440.png") });
-  await (await openSidebar(page)).locator('[data-sidebar-bot-row="pip"]').click();
+  await (await openSidebar(page)).locator('[data-sidebar-select="pip"]').click();
   await expectChatHeader(page, "Pip");
 
   await pickInEditor(page, "No prop");
@@ -129,7 +129,7 @@ test("W1 pick Glasses in the avatar editor: saved on the bot, worn in the sideba
   await expect(headerProp(page)).toHaveCount(0);
   await page.reload();
   await openSidebar(page);
-  await page.locator('[data-sidebar-bot-row="pip"]').click();
+  await page.locator('[data-sidebar-select="pip"]').click();
   await expectChatHeader(page, "Pip");
   await expect(sidebarProp(page)).toHaveCount(0);
   await expect(headerProp(page)).toHaveCount(0);

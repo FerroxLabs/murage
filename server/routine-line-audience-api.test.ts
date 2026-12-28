@@ -132,8 +132,9 @@ it("a routine line posted before the owner's phone request, which waits for the 
   await new Promise(resolve => setTimeout(resolve, 3_000));
   const waiting = userLines().map(line => line.who);
   const routineAudience = await audienceOf(routineToken);
-  // the routine's turn ends: the owner's request runs and answers the owner
-  await api("POST", `/api/groups/${room.id}/interrupt`, {});
+  // the routine's turn ends by itself: the owner's request runs and answers the owner (a Stop of the room would end the waiting request too,
+  // owner-room-queue-busy-1025-api.test.ts "room Stop keeps waiting words unsent across restart")
+  writeFileSync(join(fixture.fixtureFinishGateDir, String(JSON.parse(dumped("ROUTINE_FIRST_FIXTURE early notes")!).pid)), "finish");
   const askAudience = await audienceOf(await tokenFor("__fixture_hold_authority__ second-ask"));
   const requests = (db(database => database.prepare("SELECT verb, from_kind AS fromKind, origin, not_owner_audience AS notOwner, unattended, payload_text AS text FROM room_requests WHERE group_id=? ORDER BY created_at, rowid").all(room.id)) as any[])
     .map(row => ({ verb: row.verb, fromKind: row.fromKind, origin: row.origin, notOwner: Number(row.notOwner), unattended: Number(row.unattended), routine: String(row.text ?? "").includes("ROUTINE_FIRST_FIXTURE") }));

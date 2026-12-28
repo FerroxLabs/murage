@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Ferrox Labs
 import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
+import { decodeProxyFrame, serverMayAsk, validProtocolId } from "../mcp-frame.ts";
 //
 // The rules of the stdio proxy an engine talks to for a link server (spec
 // MCP-LINK 3.8), kept apart from the process so each is a function a test can
@@ -128,10 +129,13 @@ export function splitUpstreamFrames(text: string, contentType: string): JsonRpcM
 
 export type FrameKind = "answer" | "notification" | "server-request" | "other";
 
-/** What a frame in the answer to request `id` is. */
+/** What a frame in the answer to request `id` is. A notification or answer the release door does not take is "other": handed on,
+ * the door would end the whole reply over it (mcp-frame.ts). */
 export function classifyFrame(frame: JsonRpcMessage, id: unknown): FrameKind {
   const hasMethod = typeof frame.method === "string";
-  if (hasMethod && frame.id === undefined) return "notification";
+  let rpc;
+  try { rpc = decodeProxyFrame(JSON.stringify(frame)); } catch { return hasMethod && validProtocolId(frame.id) ? "server-request" : "other"; }
+  if (hasMethod && frame.id === undefined) return serverMayAsk(rpc) ? "notification" : "other";
   if (hasMethod) return "server-request";
   if (frame.id === id && id !== undefined && ("result" in frame || "error" in frame)) return "answer";
   return "other";

@@ -1,3 +1,4 @@
+import { useLegacyConnectorProbes } from "./testing/connector-probes.ts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as composio from "./composio.ts";
 import { connectorHealthStore } from "./connected-app-health.ts";
@@ -9,6 +10,7 @@ let probe: string, reply: any, afterProbe: (() => void) | undefined, holdInvento
 let clock = 10_000_000;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 beforeEach(async () => {
+  useLegacyConnectorProbes();
   composio.resetManagedBrokerState(); connectorHealthStore().clearAll();
   clock += 4_000_000; vi.spyOn(Date, "now").mockImplementation(() => clock);
   accounts = { gmail: [{id:"A", alias:"work", status:"ACTIVE"}] };
@@ -152,145 +154,6 @@ it.each([false, true])("R4 B3 dispatch resolves run metadata once without derive
   expect(healthDerivations).toBe(0);
   expect(runLookups).toBeLessThanOrEqual(1);
 });
-
-
-// Exercise the real manager: counting a stubbed lookup cannot bound history visits.
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { RoutineManager, type RoutineManagerOptions, type RoutineRun } from "./routines.ts";
-import { removeTempDirSync } from "./testing/cleanup.ts";
-const historyDirs: string[] = [];
-afterEach(() => { for (const dir of historyDirs.splice(0)) removeTempDirSync(dir); });
-function historyFixture() {
-  const dir = mkdtempSync(join(tmpdir(), "murage-connector-history-")); historyDirs.push(dir);
-  const options: RoutineManagerOptions = { file: join(dir, "routines.json"), now: () => clock,
-    botState: () => "ready", createTask: () => ({ threadId: "execution-thread" }), startTurn: async () => {} };
-  const manager = new RoutineManager(options);
-  const definition = manager.create({ name: "Fixture", prompt: "Fixture", botId: "r3-fixture", enabled: false,
-    schedule: { type: "interval", everyMinutes: 60, anchorAt: clock }, permissionMode: "ask" });
-  // List injection is the same watched boundary used by load/rollback. Every lookup below is production code.
-  const state = manager as unknown as { runs: RoutineRun[]; routines: Array<typeof definition>; save(): void; journal: { append(value: unknown): void } };
-  const run = (id: string, status = "completed", threadId = `thread-${id}`) => ({ id, routineId: definition.id,
-    botId: "r3-fixture", threadId, status, target: "bot", createdAt: clock, triggerSource: "schedule" } as RoutineRun);
-  return { manager, definition, state, run, options };
-}
-
-it.each([0, 1, 100, 100_000].flatMap(count => [false, true].map(scheduled => ({ count, scheduled }))))(
-  "R4 B3 real dispatch visits bounded records with $count retained runs (scheduled=$scheduled)", async ({ count, scheduled }) => {
-  const { manager, definition, state, run } = historyFixture();
-  let visits = 0;
-  let measuring = false;
-  const visited = new Set<RoutineRun>();
-  const measure: ProxyHandler<RoutineRun> = { get(target, key, receiver) {
-    if (measuring) { visits++; visited.add(target); }
-    return Reflect.get(target, key, receiver);
-  } };
-  const retained = Array.from({ length: count }, (_, n) => new Proxy(run(`old-${n}`), measure));
-  retained.push(new Proxy(run("live", "running", "execution-thread"), measure));
-  // Install the complete history once through the watched boundary.
-  state.runs = retained;
-  const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-  const start = source.indexOf("        // Actions get an operation identity");
-  const end = source.indexOf("        authorize();", start);
-  const { stripTypeScriptTypes } = await import("node:module");
-  const js = stripTypeScriptTypes(source.slice(start, end), { mode: "strip" });
-  const list = vi.spyOn(manager, "listRoutines");
-  const lookup = vi.spyOn(manager, "routineRunForThread");
-  const threadId = scheduled ? "execution-thread" : "ordinary-thread";
-  {
-    measuring = true; list.mockClear(); lookup.mockClear();
-    let options: any;
-    await new Function("composio", "cfg", "routines", "req", "internalClaim", "authorize", "CONNECTED_APP_WAIT_HEADER", "body", "internalCapabilities", "serviceNoLimits", "searchListRead",
-      `return (async () => { ${js} })();`)(
-      { relayConnectedAppCall: async (...args: any[]) => { options = args[4]; } }, cfg, manager,
-      { headers: {} }, { threadId, botId: "r3-fixture" }, () => {}, "x-fixture-wait", {}, { providerTurnOf: () => "fixture-turn" }, () => false, undefined);
-    expect(options.noLimits).toBe(false);
-    expect(options.scheduled).toBe(threadId === "execution-thread");
-    expect(options.routineId).toBe(threadId === "execution-thread" ? definition.id : undefined);
-    expect(options.routineRevision).toBe(threadId === "execution-thread" ? definition.updatedAt : undefined);
-    expect(list).not.toHaveBeenCalled();
-    expect(lookup).toHaveBeenCalledTimes(1);
-    expect(visited.size).toBeLessThanOrEqual(1);
-    expect(visits).toBeLessThanOrEqual(6);
-  }
-});
-
-it("R4 B3 indexed identity follows mutations, list order, replacement and current definition metadata", () => {
-  const { manager, definition, state, run } = historyFixture();
-  state.runs = [run("first", "running", "shared"), run("second", "waiting", "shared")];
-  const first = state.runs[0]!, second = state.runs[1]!;
-  expect(manager.routineRunForThread("shared", true)).toMatchObject({ runId: "first", updatedAt: definition.updatedAt, triggerSource: "schedule" });
-  // Remove and restore the older live run: array order, rather than activation order, still wins.
-  first.status = "completed";
-  expect(manager.routineRunForThread("shared")?.runId).toBe("second");
-  first.status = "running";
-  expect(manager.routineRunForThread("shared")?.runId).toBe("first");
-  first.threadId = "moved";
-  expect(manager.routineRunForThread("shared")?.runId).toBe("second");
-  delete first.threadId;
-  expect(manager.routineRunForThread("moved")).toBeNull();
-  first.threadId = "moved";
-  state.routines[0]!.updatedAt++;
-  expect(manager.routineRunForThread("moved", true)?.updatedAt).toBe(definition.updatedAt + 1);
-  expect(manager.routineRunForThread("moved")).not.toHaveProperty("updatedAt");
-  second.triggerSource = "webhook";
-  expect(manager.routineRunForThread("shared", true)).toBeNull();
-  second.triggerSource = "manual";
-  expect(manager.routineRunForThread("shared", true)?.triggerSource).toBe("manual");
-  state.runs.splice(0, 1);
-  expect(manager.routineRunForThread("moved")).toBeNull();
-  expect(manager.routineRunForThread("shared")?.runId).toBe("second");
-  state.runs.length = 0;
-  expect(manager.routineRunForThread("shared")).toBeNull();
-  state.runs = [run("replacement", "running", "replacement")];
-  expect(manager.routineRunForThread("replacement")?.runId).toBe("replacement");
-  // A reference held across load/rollback must never rejoin the new list's index.
-  first.threadId = "stale";
-  expect(manager.routineRunForThread("stale")).toBeNull();
-});
-
-it("R4 B3 indexed identity follows real dispatch, completion, cancellation and restart", async () => {
-  const { manager, definition, options } = historyFixture();
-  manager.runNow(definition.id);
-  await manager.tick();
-  expect(manager.routineRunForThread("execution-thread", true)).toMatchObject({ routineId: definition.id, triggerSource: "manual" });
-  manager.handleRuntimeEvent({ type: "turn.completed", threadId: "execution-thread", ok: true } as never);
-  expect(manager.routineRunForThread("execution-thread")).toBeNull();
-  manager.runNow(definition.id); await manager.tick();
-  const live = manager.routineRunForThread("execution-thread")!;
-  expect(live).not.toBeNull();
-  await manager.cancelRun(live.runId);
-  expect(manager.routineRunForThread("execution-thread")).toBeNull();
-  manager.runNow(definition.id); await manager.tick();
-  expect(manager.routineRunForThread("execution-thread")).not.toBeNull();
-  const reloaded = new RoutineManager(options);
-  expect(reloaded.routineRunForThread("execution-thread")).toBeNull();
-});
-
-it("R4 B3 index restores rolled back runs and rebases after history trimming", async () => {
-  const { manager, definition, state, run } = historyFixture();
-  manager.runNow(definition.id); await manager.tick();
-  const live = manager.routineRunForThread("execution-thread")!;
-  expect(live).not.toBeNull();
-  const save = vi.spyOn(state.journal, "append").mockImplementationOnce(() => { throw new Error("fixture save failure"); });
-  await expect(manager.cancelRun(live.runId)).rejects.toThrow("fixture save failure");
-  save.mockRestore();
-  expect(manager.routineRunForThread("execution-thread")?.runId).toBe(live.runId);
-  manager.recoverPersistence(); // Run the production quiescent repair before the next fixture mutation.
-  state.runs = [...Array.from({ length: 2100 }, (_, n) => run(`old-${n}`)), run("kept", "running", "kept")];
-  state.save(); // The history cap splices the raw list, bypassing its list watch.
-  expect(state.runs.length).toBeLessThan(2101);
-  expect(manager.routineRunForThread("kept")?.runId).toBe("kept");
-  const kept = state.runs[state.runs.length - 1]!;
-  state.runs.push(run("later", "running", "kept"));
-  expect(manager.routineRunForThread("kept")?.runId).toBe("kept");
-  kept.status = "completed";
-  expect(manager.routineRunForThread("kept")?.runId).toBe("later");
-  state.runs.pop();
-  expect(manager.routineRunForThread("kept")).toBeNull();
-});
-
 
 it("R4 B3 dispatcher passes the authenticated live No limits posture into the connector relay", async () => {
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");

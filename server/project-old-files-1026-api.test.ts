@@ -6,7 +6,7 @@
 // and files in each desk's own folder. Nothing here calls the copy step directly.
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 
@@ -24,7 +24,8 @@ const group = (id: string) => groups().find(g => g.id === id);
 /** Every path under a folder with its bytes ("link" for a link), sorted. */
 const tree = (root: string): string[] => !existsSync(root) ? [] : readdirSync(root, { recursive: true, encoding: "utf8" }).sort().map(rel => {
   const stat = lstatSync(join(root, rel));
-  return stat.isSymbolicLink() ? `${rel} link` : stat.isDirectory() ? `${rel}/` : `${rel} = ${readFileSync(join(root, rel), "utf8")}`;
+  const name = rel.replaceAll(sep, "/");
+  return stat.isSymbolicLink() ? `${name} link` : stat.isDirectory() ? `${name}/` : `${name} = ${readFileSync(join(root, rel), "utf8")}`;
 }).sort();
 /** Soft wait for the step to finish (it runs after boot): never throws, so a base without the step fails at the row's own assertion. */
 async function settled(ids: string[]) {

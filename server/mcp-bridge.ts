@@ -52,6 +52,7 @@ import {
   createControlClient,
 } from "./control-client.ts";
 import { augmentedPath, resolveCliSpawn } from "./env-path.ts";
+import { decodeProxyFrame, serverMayAsk } from "./mcp-frame.ts";
 import { textOnlyErrorResultLine } from "./mcp-error-result.ts";
 import { createToolListNormalizer } from "./mcp-tool-schema.ts";
 import { releaseProxyFrame, proxyTransportLost, reserveProxyUpstream } from "./proxy-turn-release.ts";
@@ -277,6 +278,8 @@ export function createMcpBridgeInterceptor(options: {
   answer: (line: string) => unknown;
   forward: (line: string) => unknown;
   gate?: { isHeld: () => Promise<boolean>; refusalText?: string; unavailableText?: string };
+  /** Answer the engine's `server/discover` here as unknown, so it goes on to `initialize`. */
+  noDiscover?: boolean;
 }): (line: string) => Promise<void> {
   const afterPing = options.gate
     ? createGateInterceptor({ ...options.gate, forward: options.forward, refuse: options.answer })
@@ -288,6 +291,10 @@ export function createMcpBridgeInterceptor(options: {
       if (frame.id !== undefined) {
         await options.answer(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: completeFor(frame.params?._meta, {}) }));
       }
+      return;
+    }
+    if (options.noDiscover && frame?.method === "server/discover" && frame.id !== undefined) {
+      await options.answer(JSON.stringify({ jsonrpc: "2.0", id: frame.id, error: { code: -32601, message: "Method not found: server/discover" } }));
       return;
     }
     await afterPing(line);
@@ -381,13 +388,14 @@ export function runMcpBridge(options: BridgeOptions): void {
   // KILLLIST-1025 L2: no start deadline of our own. How long the owner's server may take to answer `initialize` is the
   // engine's MCP timeout (or a Settings Test's own); a server the engine gives up on is ended with the bridge (close, SIGTERM).
   const ownerWipeBridge = options.releaseRole === "wipeMcp" && !!process.env.MURAGE_RELEASE_INSTANCE;
-  const dropDownstream = () => {
+  /** `reason`: a fixed word, never the server's own text (cli-mount-relay.ts says it in plain words). */
+  const dropDownstream = (reason: "closed" | "not-found" | "not-started" | "unreadable" | "newer" = "closed") => {
     if (!ownerWipeBridge || !process.connected || !process.send) return false;
     if (!downstreamUnavailable) {
       downstreamUnavailable = true;
       detach();
       try {
-        process.send({ type: "mcp-server-unavailable" }, error => { if (error) proxyTransportLost("wipeMcp"); });
+        process.send({ type: "mcp-server-unavailable", reason }, error => { if (error) proxyTransportLost("wipeMcp"); });
       } catch { proxyTransportLost("wipeMcp"); }
     }
     return true;
@@ -453,6 +461,10 @@ export function runMcpBridge(options: BridgeOptions): void {
   };
   const intercept = createMcpBridgeInterceptor({
     answer,
+    // Claude Code probes every server with `server/discover` before `initialize`. An older server exits on it, and a current one
+    // answers and then speaks a newer protocol than the release door knows. As for a link server (remote-mcp-proxy.ts), Murage
+    // answers it, and every server is spoken to in the protocol they all know.
+    noDiscover: options.releaseRole === "wipeMcp",
     forward: async (line) => {
       if (downstreamUnavailable) return;
       try {
@@ -482,10 +494,48 @@ export function runMcpBridge(options: BridgeOptions): void {
       }
       : {}),
   });
+  let engineSpoke = false;
+  /** The server's requests the engine has not answered yet: the release door ends the whole reply over a second one with the same id. */
+  const asked = new Set<string>();
+  /** The id the engine's `initialize` went on under: only its answer can say the server has no protocol Murage speaks. */
+  let handshake: unknown;
+  /** What an owner's server wrote, as the release door takes it; undefined when it is not for the engine. Servers print banners and log
+   * lines, speak before anyone listens and send messages of newer protocols; the door ends the whole reply over any of them. */
+  const forEngine = (written: string): string | undefined => {
+    const line = written.endsWith("\r") ? written.slice(0, -1) : written;
+    const { response, value } = shapeOf(line);
+    let rpc;
+    try { rpc = decodeProxyFrame(line); } catch {
+      // A malformed answer to a waiting request: the engine would wait for nothing, so this server is given up.
+      if (response && ids.isLive(value.id)) dropDownstream("unreadable");
+      return undefined;
+    }
+    if (!rpc.method) {
+      if (!ids.isLive(rpc.id)) return undefined;
+      // A server without the older protocols refuses `initialize` with "Unsupported protocol version" and names the ones it has
+      // (MCP 2026-07-28, "Versioning and Compatibility"). `supported` in any other error is the server's own word: it goes through.
+      const refusal = rpc.id === handshake ? rpc.error as { code?: unknown; data?: { supported?: unknown } } | null | undefined : undefined;
+      const supported = refusal?.code === -32022 ? refusal.data?.supported : undefined;
+      if (Array.isArray(supported) && supported.length && supported.every(version => typeof version === "string" && /^\d{4}-\d{2}-\d{2}$/.test(version) && version >= RESULT_TYPE_PROTOCOL)) { dropDownstream("newer"); return undefined; }
+      return line;
+    }
+    if (engineSpoke && serverMayAsk(rpc)) {
+      const id = ids.engineKeyOf(rpc.id);
+      if (id === undefined) return line;
+      // A repeat is dropped, not answered: an answer under this id would settle the first request.
+      if (asked.has(id)) return undefined;
+      asked.add(id);
+      return line;
+    }
+    if (rpc.id !== undefined) void writeMcpLine(child.stdin, JSON.stringify({ jsonrpc: "2.0", id: rpc.id, error: { code: -32601, message: "Method not found" } })).catch(() => {});
+    return undefined;
+  };
   const detach = pipeMcpLines(process.stdin, async (original) => {
+    engineSpoke = true;
     // 1. The catalog observer stays keyed on the engine's id.
     const req = catalog.observeRequest(original);
-    const { key, request, value } = shapeOf(original);
+    const { key, request, response, value } = shapeOf(original);
+    if (response) asked.delete(key!);
     let line = original;
     if (request && key !== undefined) {
       // 2. A request goes on under a bridge id. At the cap it is answered busy through its own tracked entry, and the next
@@ -500,7 +550,10 @@ export function runMcpBridge(options: BridgeOptions): void {
       }
       const spliced = issued?.admitted ? spliceTopLevelId(original, JSON.stringify(issued.bridgeId)) : undefined;
       if (issued?.admitted && spliced === undefined) ids.retire(issued.bridgeId);
-      if (spliced !== undefined) line = spliced;
+      if (spliced !== undefined) {
+        line = spliced;
+        if (value.method === "initialize") handshake = issued!.bridgeId;
+      }
     } else if (value?.method === "notifications/cancelled" && ids.engineKeyOf(value.params?.requestId) !== undefined) {
       // 3. A cancel names the child's id for the request, or nothing live: then it is dropped.
       const bid = ids.cancelByEngine(ids.engineKeyOf(value.params.requestId)!);
@@ -514,8 +567,10 @@ export function runMcpBridge(options: BridgeOptions): void {
     return intercept(line);
   }, () => child.stdin.end(), transportFailed);
   // The write of a child answer is not awaited before the next child line is read (the writer's own order is unchanged).
-  pipeMcpLines(child.stdout, (line) => {
+  pipeMcpLines(child.stdout, (written) => {
     if (downstreamUnavailable) return;
+    const line = ownerWipeBridge ? forEngine(written) : written;
+    if (line === undefined) return;
     if(!options.observeTools){answer(textOnlyErrorResultLine(toolLists.rewriteResponse(line))).catch(transportFailed);return;}
     return (async()=>{
       const frame=shapeOf(line).value,replace=effectLists.get(frame?.id);
@@ -564,7 +619,7 @@ export function runMcpBridge(options: BridgeOptions): void {
     // Name the launch failure before the release seals: code, syscall and the command's base name only.
     const command = typeof error?.path === "string" ? error.path.split(/[\\/]/).pop()!.slice(0, 60) : "-";
     process.stderr.write(`bridge failures=1 code=${String(error?.code ?? "-").slice(0, 32)} syscall=${String(error?.syscall ?? "-").split(" ")[0]!.slice(0, 32)} command=${command}\n`);
-    if (!dropDownstream() && options.releaseRole) proxyTransportLost(options.releaseRole);
+    if (!dropDownstream(error?.code === "ENOENT" ? "not-found" : "not-started") && options.releaseRole) proxyTransportLost(options.releaseRole);
     process.exitCode = 1;
     watchdog?.stop();
     detach();

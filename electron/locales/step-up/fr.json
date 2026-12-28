@@ -1,5 +1,5 @@
 {
-  "@source": "b2502cb0a3b2a6f69bb64a6f1dfa4e6f51e86e63",
+  "@source": "1876fba36f6f3582913cf636c617e04bafd7904a",
   "label.cloudPairing": "Ajouter un nouvel appareil à ton foyer Cloud",
   "label.cloudDevicesAccount": "Modifier les appareils ou le compte de ton foyer Cloud",
   "label.modelSigninStart": "Démarrer une connexion de modèle sur ton foyer Cloud",
@@ -141,7 +141,7 @@
   "label.backupRun": "Lancer une sauvegarde maintenant",
   "label.backupBeforeUpdate": "Faire une sauvegarde avant de mettre Murage à jour",
   "label.backupStop": "Arrêter la sauvegarde en cours",
-  "label.automaticNotice": "Confirmer ton choix concernant le mode Automatique",
+  "label.automaticNotice": "Confirmer ton choix concernant le mode Accès complet",
   "label.connectorRecovery": "Essayer de rétablir l’accès à tes applis connectées",
   "label.continueChat": "Continuer cette discussion dans une nouvelle conversation",
   "label.chiefTransfer": "Transférer le rôle de Chief et ses canaux connectés",

@@ -123,7 +123,12 @@ export function runWhatsNewAction(action: WhatsNewAction, dispatch: (action: Act
       return true;
     case "backups":
     case "storage":
+    case "general":
+    case "computer":
       dispatch({ type: "toggleAppSettings", open: true, section: action });
+      return true;
+    case "routines":
+      dispatch({ type: "showRoutines" });
       return true;
     // 1.0.15. Needs you, on its decisions: every request waiting on you.
     case "needsYou":

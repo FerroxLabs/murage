@@ -28,7 +28,8 @@ import {
 } from "../shared/setup.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
-import { decodeInjectId, localHost } from "./drivers/local-inject.ts";
+import type { ModelCatalog } from "./contracts.ts";
+import { decodeInjectId, localHost, localModelPlace, withPlacesNow } from "./drivers/local-inject.ts";
 import { resolveFuigoCli } from "./env-path.ts";
 
 export const SETUP_FILE = join(DATA_DIR, "setup.json");
@@ -82,7 +83,7 @@ export interface SetupInstanceReading {
   snapshot: { state: string; authenticated?: boolean };
   /** What it can actually be asked to think with. Empty is the whole point:
    *  see `setupAgentsReading`. */
-  models?: { default?: string };
+  models?: Partial<ModelCatalog>;
   /** The driver's own install descriptor. Only `signInCommand` is read, and
    *  only to tell the person which command signs them in. */
   install?: { signInCommand?: string };
@@ -146,56 +147,29 @@ export function isLoopbackBase(baseUrl: string): boolean {
   return host === "localhost" || host === "[::1]" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
 }
 
-/**
- * The local model the Chief's OWN turns run on, or undefined.
- *
- * Resolved the way a real Chief turn resolves it: the bot's own
- * `modelSelection.model` (never the engine's default, which the Chief may
- * have changed), with no provider connection on the selection (a connection
- * routes the turn elsewhere), decoded as `host::model` against a host Murage
- * knows, and that host on loopback. A LAN server is another computer, so
- * "running on this computer" would be false there. Anything short of all
- * four is undefined, and the card says the generic line.
- */
-export function chiefLocalModelOf(
-  selection: { instanceId: string; model: string; connectionId?: string | null } | undefined,
-): { model: string; host: string } | undefined {
-  if (!selection?.instanceId || selection.connectionId) return undefined;
-  const decoded = decodeInjectId((selection.model ?? "").trim());
+/** A loopback server can forward a model. Only the picker's exact catalog entry can confirm it runs here. */
+function localModelOf(id: string, instance?: SetupInstanceReading): SetupAgentReading["localModel"] {
+  const decoded = decodeInjectId(id);
   if (!decoded) return undefined;
   const host = localHost(decoded.host);
-  return host && isLoopbackBase(host.baseUrl) ? { model: decoded.model, host: host.label } : undefined;
+  if (!host || !isLoopbackBase(host.baseUrl)) return undefined;
+  const option = instance?.models?.options?.find(row => row.id === id);
+  const place = localModelPlace(host, decoded.model) ?? (option && withPlacesNow([option])[0].localPlace);
+  return { model: decoded.model, host: host.label, ...(place ? { id, place } : {}) };
 }
 
-/**
- * The model on this person's own hard disk, named the way they name it.
- *
- * WHAT THIS REPLACES. A person running llama.cpp or Ollama was told "you
- * already had OpenAI-compatible (OpenRouter / Groq) on this computer". That
- * is the generic connection's `displayName` (drivers/openai-compat.ts) put
- * into the Chief's mouth: an engine id, and two cloud vendors named at
- * somebody whose model is three feet away. It was the opening line.
- *
- * Nothing new had to be detected to fix it. A local pick is already encoded
- * as `host::model` and `decodeInjectId` already validates that the host is a
- * real one, so an engine whose default model decodes IS pointed at a local
- * server, and the decode hands over the model's name at the same time.
- * `localHost().label` then names the server the way its own UI does, which
- * is "Ollama" or "LM Studio" rather than a port number.
- *
- * Anyone who installed a local model will recognise it instantly, which is
- * the whole reason to say the model rather than the engine.
- */
-function localModelOf(instance: SetupInstanceReading): { model: string; host: string } | undefined {
-  const decoded = decodeInjectId((instance.models?.default ?? "").trim());
-  if (!decoded) return undefined;
-  const host = localHost(decoded.host);
-  return host && isLoopbackBase(host.baseUrl) ? { model: decoded.model, host: host.label } : undefined;
+/** A provider connection routes the turn elsewhere, even if the selection looks local. */
+export function chiefLocalModelOf(
+  selection: SetupBotReading["modelSelection"] | undefined,
+  instances?: readonly SetupInstanceReading[],
+): SetupAgentReading["localModel"] {
+  if (!selection?.instanceId || selection.connectionId) return undefined;
+  return localModelOf((selection.model ?? "").trim(), instances?.find(row => row.instanceId === selection.instanceId));
 }
 
 /** One engine, as a card may describe it. */
 function reading(instance: SetupInstanceReading): SetupAgentReading {
-  const local = localModelOf(instance);
+  const local = localModelOf((instance.models?.default ?? "").trim(), instance);
   return {
     id: instance.instanceId,
     name: instance.displayName?.trim() || instance.instanceId,
@@ -368,6 +342,7 @@ export interface SetupThreadFacts {
 }
 
 export interface SetupWorkspaceReading {
+  instances?: readonly SetupInstanceReading[];
   bots: readonly SetupBotReading[];
   /** Every channel, room and direct message with its tasks (the store's groups): a conversation lives here as well as in a bot's tasks. */
   channels?: readonly { threadId: string; tasks?: readonly SetupTaskReading[] }[];
@@ -484,7 +459,7 @@ export function readWorkspace(
       if (facts.hasMessages && threadId !== chief?.threadId) otherThreadHasMessages = true;
     }
   }
-  const chiefLocal = chiefLocalModelOf(chief?.modelSelection);
+  const chiefLocal = chiefLocalModelOf(chief?.modelSelection, workspace.instances);
   return {
     chiefInstanceId: chief?.modelSelection.instanceId ?? "",
     ...(chiefLocal ? { chiefLocalModel: chiefLocal } : {}),

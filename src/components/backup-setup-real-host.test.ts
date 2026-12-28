@@ -8,7 +8,7 @@
 // pending schedule, so after the one "Back up every day" confirmation daily
 // backups stayed OFF and no first backup ran (found in the packaged 0.1.60 app,
 // 2026-09-26). Every existing test mocked the bridge with pending:false.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -33,8 +33,9 @@ function realHost(options: { closedApp?: boolean } = {}) {
   let destination = folders.first, keyCount = 0;
   let binding: string | undefined;
   const calls: string[] = [];
+  const coordinator = new BackupCoordinator({ stateDirectory: path.join(root, "control") });
   const host = createBackupScheduleHost({
-    coordinator: new BackupCoordinator({ stateDirectory: path.join(root, "control") }),
+    coordinator,
     installation: () => installation, supported: () => true,
     readProtected: async () => binding, writeProtected: async (_key: string, value: string) => { binding = value; },
     chooseDestination: async () => { calls.push("folder"); return destination; },
@@ -56,7 +57,7 @@ function realHost(options: { closedApp?: boolean } = {}) {
     runNow: (revision: number) => host.runNow(revision),
     status: () => host.status(),
   } as unknown as BackupScheduleBridge;
-  return { host, bridge, calls, useSecondFolder: () => { destination = folders.second; } };
+  return { host, coordinator, bridge, calls, useSecondFolder: () => { destination = folders.second; } };
 }
 
 describe("Turn on backups through the real schedule host", () => {
@@ -180,4 +181,27 @@ describe("first run turns backups on by default and takes no backup at setup", (
     expect(result).not.toBe("verified");
     expect(result).toBe("scheduled");
   });
+});
+
+it("an interrupted first daily capture requires review on reopening", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 8, 12, 12));
+  const { host, coordinator, bridge, calls } = realHost();
+  const steps = { applyStatus: () => {}, createdKey: () => {} };
+  try {
+    expect(await ensureFirstRunBackup(bridge, steps)).toBe("scheduled");
+    host.stopPolling();
+    vi.setSystemTime(new Date(2026, 8, 13, 2, 1));
+    await host.tick();
+    const handoff = coordinator.status().job!.handoff!;
+    coordinator.claimHandoff(handoff.id, handoff.bindingRevision, handoff.installationIdentity);
+    coordinator.beginHandoffCapture(handoff.id);
+    // Reopen before the worker returns a receipt.
+    host.reconcileStartup();
+    expect(await host.status()).toMatchObject({ enabled: true, pending: false, phase: "needs-review", reviewReason: "interrupted" });
+    vi.setSystemTime(new Date(2026, 8, 14, 2, 1));
+    await host.tick();
+    expect(await ensureFirstRunBackup(bridge, steps)).toBe("attention");
+    expect(calls.filter(call => call === "relaunch:backup")).toHaveLength(1);
+  } finally { host.stopPolling(); vi.useRealTimers(); }
 });

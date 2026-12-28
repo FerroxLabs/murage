@@ -36,6 +36,12 @@ vi.mock("@/state/store", async (original) => {
   };
 });
 
+// Vite rewrites `new URL("./look.css", import.meta.url)` to a web address in a jsdom test; the same stylesheet is read by its path here.
+vi.mock("../../electron/look.mjs", async (original) => ({
+  ...(await original<Record<string, unknown>>()),
+  windowStyles: () => readFileSync(join(process.cwd(), "electron/look.css"), "utf8"),
+}));
+
 // jsdom has no modal dialogs; the What's new dialog opens with showModal and closes on unmount.
 HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };
 HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) { this.open = false; };

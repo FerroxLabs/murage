@@ -10,7 +10,7 @@
 import { useFocusTrap } from "@/lib/focus-trap";
 import { LayerSurface } from "./LayerSurface";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowDownToLine, Loader2, PackageOpen, RefreshCw, Sparkles, X } from "lucide-react";
+import { CircleArrowUp, Loader2, X } from "lucide-react";
 import { useUpdaterState, type UpdaterState } from "@/lib/updater";
 import { createPortal } from "react-dom";
 import { closeUpdateCard, closeUpdatePopup, installerOffer, popupFocusReturn, updatePopupPlace, useUpdateCardOpen, useUpdatePopup, useUpdatePopupAnchor, type UpdatePopupPlace } from "@/lib/update-card";
@@ -24,12 +24,8 @@ import { cn } from "@/lib/cn";
 import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "./ui/BoxShell";
 import { useOlderDrafts } from "@/lib/drafts";
 import { useNoticeTurn } from "@/lib/notice-lane";
-
-// The one action button in the card. Disabled drops the accent fill for the
-// flat raised grey — the "I heard you" the click needs while the main process
-// gets going.
-const primaryAction =
-  "flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent py-1.5 text-[13px] font-medium text-white transition-colors disabled:cursor-default disabled:bg-control disabled:text-ink-secondary";
+import "./ui/look.css";
+import "./update-banner.css";
 
 // electron-updater surfaces failures as a whole HTTP dump — status line,
 // every response header, stack trace. That is unreadable in a 300px popup,
@@ -75,7 +71,7 @@ function UpdateCardLayer({ s, dismiss }: { s: UpdaterState; dismiss: () => void 
   return <LayerSurface handle={layer}>
     <div className="overlay-inset fixed inset-0 flex items-center justify-center p-4" data-testid="update-card-layer">
       <div className="absolute inset-0 bg-black/40" onMouseDown={() => { if (!busy) dismiss(); }} />
-      <div ref={cardRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={updateTitle(s)} data-testid="update-card" className={cn(BOX_FRAME, "animate-panel-in relative max-h-[calc(var(--vvh,100dvh)-2rem)] w-[340px] max-w-full rounded-xl border border-hairline/40 bg-panel pb-4 shadow-2xl shadow-black/50 focus:outline-none")}>
+      <div ref={cardRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={updateTitle(s)} data-testid="update-card" className={cn(BOX_FRAME, "update-banner animate-panel-in relative max-h-[calc(var(--vvh,100dvh)-2rem)] max-w-full pb-4 focus:outline-none")}>
         <UpdateCardBody s={s} onDismiss={dismiss} />
       </div>
     </div>
@@ -88,6 +84,14 @@ function useModalHost(): HTMLElement | null {
   const [host, setHost] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => watchModalWindow(setHost), []);
   return host;
+}
+
+function popupPosition(anchor: HTMLElement | null): UpdatePopupPlace {
+  const rect = anchor?.getBoundingClientRect();
+  // Off to the left means the drawer is shut.
+  const footer = rect && rect.left >= 0 ? rect : null;
+  const toastHeight = document.querySelector("[data-undo-toast]")?.getBoundingClientRect().height ?? 0;
+  return updatePopupPlace({ footer, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight, toastHeight });
 }
 
 /** Bottom-left, no scrim, no focus. With no modal window open it is a fixed box under menus and overlays (z-40), as before.
@@ -126,16 +130,10 @@ function UpdatePopup({ s, onDismiss }: { s: UpdaterState; onDismiss: () => void 
       if (document.activeElement === back) break;
     }
   };
-  const [place, setPlace] = useState<UpdatePopupPlace>({ left: 16, width: 300, bottom: 16 });
+  const [place, setPlace] = useState(() => typeof document === "undefined" ? undefined : popupPosition(footer));
   useLayoutEffect(() => {
     const anchor = footer ?? document.querySelector<HTMLElement>("[data-update-popup-anchor]");
-    const measure = () => {
-      const rect = anchor?.getBoundingClientRect();
-      // Off to the left means the drawer is shut.
-      const footer = rect && rect.left >= 0 ? { left: rect.left, top: rect.top, width: rect.width } : null;
-      const toastHeight = document.querySelector("[data-undo-toast]")?.getBoundingClientRect().height ?? 0;
-      setPlace(updatePopupPlace({ footer, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight, toastHeight }));
-    };
+    const measure = () => setPlace(popupPosition(anchor));
     measure();
     const footerResize = anchor && typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
     if (anchor) footerResize?.observe(anchor);
@@ -163,9 +161,11 @@ function UpdatePopup({ s, onDismiss }: { s: UpdaterState; onDismiss: () => void 
       }}
       data-testid="update-popup"
       style={place}
-      className={cn(BOX_FRAME, "animate-panel-in fixed inset-auto z-40 m-0 w-auto max-h-[calc(var(--vvh,100dvh)-1.5rem)] rounded-xl border border-hairline/40 bg-panel px-0 pt-0 pb-3.5 text-ink shadow-2xl shadow-black/50")}
+      className={cn(BOX_FRAME, "update-banner animate-panel-in fixed inset-auto z-40 m-0 w-auto max-h-[calc(var(--vvh,100dvh)-1.5rem)] p-0 text-ink")}
     >
-      <UpdateCardBody s={s} popup onDismiss={close} />
+      <BoxBody className="pb-4">
+        <UpdateCardBody s={s} popup onDismiss={close} />
+      </BoxBody>
     </section>
   );
   return host ? createPortal(popup, host) : popup;
@@ -249,34 +249,46 @@ function UpdateCardBody({ s, popup = false, onDismiss }: { s: UpdaterState; popu
   const liveRegion = popup && s.status !== "error";
   const counting = popup && s.status === "downloading" && s.percent != null;
   const older = useOlderDrafts();
-  const side = popup ? "px-3.5" : "px-4";
 
   return (
     <>
-      <BoxHead className={cn("items-start justify-start gap-2.5", side, popup ? "pt-3.5" : "pt-4")}>
-        <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent">
-          <Sparkles size={14} />
+      <BoxHead className="items-start justify-start gap-[12px] px-[16px] pt-4">
+        <span className="flex size-[28px] shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent">
+          <CircleArrowUp size={16} aria-hidden />
         </span>
         <div className="min-w-0 flex-1" role={liveRegion ? "status" : undefined} aria-live={liveRegion ? "polite" : undefined}>
-          <div className="text-[13.5px] font-semibold text-ink">{title}</div>
-          <div className="mt-0.5 break-words text-[12.5px] text-ink-secondary" role={s.status === "error" ? "alert" : deferred && !liveRegion ? "status" : undefined} title={subtitle} aria-hidden={counting || undefined}>
+          <div className="text-[13px] font-medium text-ink">{title}</div>
+          <div className="lk-meta break-words" role={s.status === "error" ? "alert" : deferred && !liveRegion ? "status" : undefined} title={subtitle} aria-hidden={counting || undefined}>
             {subtitle}
           </div>
           {counting && <span className="sr-only">{spokenPercent(s.percent!)}</span>}
+          {s.status === "downloading" && (
+            <div className="mt-2 h-2 overflow-hidden rounded-full bg-control">
+              <div
+                className={cn(
+                  "h-full rounded-full bg-accent transition-[width]",
+                  // before the first progress report, a sliver that breathes beats
+                  // a zero-width bar that looks stalled
+                  s.percent == null && "w-1/4 animate-pulse",
+                )}
+                style={s.percent == null ? undefined : { width: `${Math.min(100, Math.max(0, s.percent))}%` }}
+              />
+            </div>
+          )}
         </div>
         {(popup || !busy) && (
           <button
             onClick={onDismiss}
-            className="shrink-0 rounded-md p-1 text-ink-secondary hover:bg-control hover:text-ink"
+            className="lk-btn" data-kind="quiet" data-icon-only=""
             title={t("ux.l5a.dismiss")}
             aria-label={t("ux.l5a.dismiss")}
           >
-            <X size={14} />
+            <X size={16} aria-hidden />
           </button>
         )}
       </BoxHead>
 
-      <BoxBody className={side}>
+      <BoxBody className="px-4">
         {older && <p role="status" className="text-[13px] text-ink-secondary">{t(older === "older" ? "composer.olderDrafts" : "composer.olderDraftsError")}</p>}
       {!popup && highlights.length > 0 && !verificationRefused && s.status !== "error" && (
         <div className="mt-3" data-testid="update-highlights">
@@ -293,27 +305,14 @@ function UpdateCardBody({ s, popup = false, onDismiss }: { s: UpdaterState; popu
         </code>
       )}
 
-      {s.status === "downloading" && (
-        <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-control">
-          <div
-            className={cn(
-              "h-full rounded-full bg-accent transition-[width]",
-              // before the first progress report, a sliver that breathes beats
-              // a zero-width bar that looks stalled
-              s.percent == null && "w-1/4 animate-pulse",
-            )}
-            style={s.percent == null ? undefined : { width: `${Math.min(100, Math.max(0, s.percent))}%` }}
-          />
-        </div>
-      )}
       {openFailed && <div role="alert" className="mt-2.5 text-[12px] text-danger">{t(installer ? "updates.openFailed" : "modelSignIn.error.browser")}</div>}
       </BoxBody>
 
       {installing && (
-        <BoxFoot className={cn("justify-start pt-2.5", side)}>
+        <BoxFoot className="flex-wrap px-4 pt-4">
           <button
             disabled
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-control py-1.5 text-[13px] font-medium text-ink-secondary"
+            className="lk-btn" data-kind="primary"
           >
             <Loader2 size={13} className="animate-spin" /> {handoff ? "Opening…" : "Restarting…"}
           </button>
@@ -321,7 +320,15 @@ function UpdateCardBody({ s, popup = false, onDismiss }: { s: UpdaterState; popu
       )}
 
       {!busy && !deferred && (
-        <BoxFoot className={cn("justify-start pt-2.5", side)}>
+        <BoxFoot className="flex-wrap px-4 pt-4">
+          <button
+            onClick={onDismiss}
+            disabled={pending !== null}
+            className="lk-btn" data-kind="quiet"
+          >
+            {/* after a hand-off there is nothing left to postpone */}
+            {s.status === "handed-off" ? "Done" : t("updates.later")}
+          </button>
           {s.status === "available" && (
             <button
               onClick={() => {
@@ -329,17 +336,13 @@ function UpdateCardBody({ s, popup = false, onDismiss }: { s: UpdaterState; popu
                 void updater.download().finally(() => setPending(null));
               }}
               disabled={pending !== null}
-              className={primaryAction}
+              className="lk-btn" data-kind="primary"
             >
               {pending === "download" ? (
                 <>
                   <Loader2 size={13} className="animate-spin" /> Starting…
                 </>
-              ) : (
-                <>
-                  <ArrowDownToLine size={13} /> {t("updates.download")}
-                </>
-              )}
+              ) : t("updates.download")}
             </button>
           )}
           {s.status === "downloaded" && (
@@ -349,24 +352,16 @@ function UpdateCardBody({ s, popup = false, onDismiss }: { s: UpdaterState; popu
                 void updater.install().finally(() => setPending(null));
               }}
               disabled={pending !== null}
-              className={primaryAction}
+              className="lk-btn" data-kind="primary"
             >
               {pending === "install" ? (
                 <>
                   <Loader2 size={13} className="animate-spin" /> {handoff ? "Opening…" : "Restarting…"}
                 </>
-              ) : handoff ? (
-                <>
-                  <PackageOpen size={13} /> Install
-                </>
-              ) : (
-                <>
-                  <RefreshCw size={13} /> {t("updates.restart")}
-                </>
-              )}
+              ) : handoff ? "Install" : t("updates.restart")}
             </button>
           )}
-          {installer && <button onClick={() => void openInstallerPage(installer.url, setOpenFailed)} className={primaryAction}><ArrowDownToLine size={13} /> {t("updates.downloadInstaller", { version: installer.version })}</button>}
+          {installer && <button onClick={() => void openInstallerPage(installer.url, setOpenFailed)} className="lk-btn" data-kind="primary">{t("updates.downloadInstaller", { version: installer.version })}</button>}
           {s.status === "error" && !installer && (
             <button
               onClick={() => {
@@ -378,7 +373,7 @@ function UpdateCardBody({ s, popup = false, onDismiss }: { s: UpdaterState; popu
                 void updater.retry().finally(() => setPending(null));
               }}
               disabled={pending !== null}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-control py-1.5 text-[13px] text-ink hover:bg-raised-hover disabled:text-ink-secondary disabled:hover:bg-control"
+              className="lk-btn" data-kind="primary"
             >
               {verificationRefused ? t("updates.downloadFromMurage") : pending === "check" ? (
                 <>
@@ -389,14 +384,6 @@ function UpdateCardBody({ s, popup = false, onDismiss }: { s: UpdaterState; popu
               )}
             </button>
           )}
-          <button
-            onClick={onDismiss}
-            disabled={pending !== null}
-            className="rounded-lg px-3 py-1.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink disabled:opacity-50 disabled:hover:bg-transparent"
-          >
-            {/* after a hand-off there is nothing left to postpone */}
-            {s.status === "handed-off" ? "Done" : t("updates.later")}
-          </button>
         </BoxFoot>
       )}
     </>

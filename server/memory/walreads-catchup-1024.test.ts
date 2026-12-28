@@ -60,7 +60,7 @@ describe.skipIf(process.platform === "win32")("the start's catch-up on the real 
       try { seedRevokeBacklog(new WritetimeFixture(seedDb).cert(true), SHAPE); total = owed(seedDb); seedDb.exec("DELETE FROM transcript_index_state WHERE name='attachment_name'; PRAGMA wal_checkpoint(TRUNCATE)"); }
       finally { seedDb.close(); }
       // start 1: the catch-up, and not one request after the health probe
-      const one = startServer(home, port);
+      const one = startServer(home, port, { NODE_OPTIONS: `--import=${new URL("../testing/idle-load-preload.mjs", import.meta.url).href}` });
       try {
         expect(await healthOk(port, one), one.out().slice(-4000)).toBe(true);
         const t0 = Date.now(); let peak = 0;

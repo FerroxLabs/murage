@@ -6,7 +6,7 @@ import { database, transaction } from "../database.ts";
 import { afterCommit } from "../tx-scope.ts";
 import { redactForgottenSourceInOwnerTurn } from "./lineage-write.ts";
 import { requireMemoryOwner } from "./authority.ts";
-import { applyForgetTombstones, forgetNotebookLines, storedLineKeys } from "./restore.ts";
+import { applyForgetTombstones, forgetNotebookLines, forgetRepetitions, storedLineKeys } from "./restore.ts";
 import { indexCleanupOwed } from "./index-reader.ts";
 import { addTarget, forgetRecordKeys, forgetSourceKeys, forgottenMessages, forgetLineRecords, forgetClosure, siblingKeptSources, keptSpanPairs, scrubForgottenSpans, setForgottenMessagesHook, supportingTombstones, wakeMemoryRevocation, type ForgottenMessagesHook, type RevocationJob } from "./memory-revocation.ts";
 import { notifyMemoryWork } from "./jobs.ts";
@@ -16,9 +16,10 @@ import type { ExpectedHead } from "../../shared/settings-v10/memory-head.ts";
 import { holdRevoke } from "./revoke-marker.ts";
 import { checkUpgradeCopies } from "./upgrade-copies.ts";
 import { DATA_DIR } from "../config.ts";
+import { recordQuoteKeys } from "./word-sequence.ts";
 import { forgottenLineKeys } from "./line-keys.ts";
 import { cleanSetAside, dropSetAsideFamilyMembers, linkedVersion, setAsideFamilyMembers, setAsideRecordExists, withDerivedIn, type Span } from "./set-aside.ts";
-import { FORGET_CLOSURE_SQL } from "./memory-revocation.ts";
+import { EDIT_CHAIN_SQL, FORGET_CLOSURE_SQL } from "./memory-revocation.ts";
 
 /** Told, inside the forget's own transaction (or the job step that ends more of its sources), which messages the forgotten
  * material came from: derived project text citing them goes stale (SPEC-P 15.3, project-tables.ts markProjectDerivedStale;
@@ -215,7 +216,10 @@ function forgetInTransaction(ticket: object, target: ForgetTarget, familyMember:
     db.exec("UPDATE memory_meta SET deletion_epoch=deletion_epoch+1,policy_revision=policy_revision+1 WHERE id=1");
     const epoch=Number(db.prepare("SELECT deletion_epoch FROM memory_meta WHERE id=1").get()!.deletion_epoch);
     const rev=target.revision??null;
+    // Follow edits of this version only. The same id can also have independent versions.
+    const chain=target.kind==="record"&&rev!==null?db.prepare(EDIT_CHAIN_SQL).all(target.id,rev).map(row=>Number(row.v)):[];
     db.prepare("INSERT INTO memory_tombstones VALUES(?,?,?,?,NULL,?,'owner-forget',?)").run(randomUUID(),target.kind,target.id,rev,epoch,Date.now());
+    for(const version of chain)db.prepare("INSERT OR IGNORE INTO memory_tombstones VALUES(?,'record',?,?,NULL,?,'owner-forget',?)").run(randomUUID(),target.id,version,epoch,Date.now());
     // ...and, in this same commit, one record tombstone per record version the kept links name (never deleted; the removal step removes those notes)
     tombstoneLinked(epoch);
     // Memory screen B2 (spec r3 2.3): the pin goes in this commit, not at the job's affect step (memory-revocation.ts), which a large
@@ -264,7 +268,14 @@ function forgetInTransaction(ticket: object, target: ForgetTarget, familyMember:
       // the notes forgets the notes, never the lines they quote)
       // a notebook chunk forgotten itself (D7): the WHOLE lines of each revision it cites that overlap its bytes (a line cut by the chunk edge
       // is keyed whole), read from the stored revision, never its record text; they leave every other notebook copy
-      lineKeys=notes?[]:target.id.startsWith("legacy:")?forgottenLineKeys(chunkLines(db,target.id,rev)):forgottenLineKeys(db.prepare(`SELECT group_concat(text,char(10)) AS t FROM memory_records WHERE id=?${rev===null?"":" AND version=?"}`).get(...(rev===null?[target.id]:[target.id,rev]))?.t as string??"");
+      const text=notes?"":target.id.startsWith("legacy:")?chunkLines(db,target.id,rev):String(db.prepare("SELECT group_concat(text,char(10)) AS t FROM memory_records WHERE id=? AND (? IS NULL OR version=? OR version IN (SELECT value FROM json_each(?)))").get(target.id,rev,rev,JSON.stringify(chain))?.t??"");
+      lineKeys=forgottenLineKeys(text);
+      if(notebookFiles && lineKeys.length) {
+        const lines=[...new Set(text.split("\n").map(line=>line.trim()).filter(line=>forgottenLineKeys(line).length))];
+        lineKeys.push(...lines.flatMap(recordQuoteKeys));
+        forgetRepetitions(db,new Set(lineKeys),epoch,target.id);
+      }
+      db.prepare("UPDATE memory_records SET state='deleted',owner_pinned=0,text='' WHERE id=? AND version IN (SELECT value FROM json_each(?)) AND (state!='deleted' OR owner_pinned!=0 OR text!='')").run(target.id,JSON.stringify(chain));
       // Forget means the words are gone from this commit on (Learn about me R5 C1): the record's newest versions lose their text here,
       // the rest in the expand phase; the state stays for that phase's affect, which reads it to queue what was derived from the record
       db.prepare(`UPDATE memory_records SET text='' WHERE rowid IN (SELECT rowid FROM memory_records WHERE id=?${rev===null?"":" AND version=?"} ORDER BY version DESC LIMIT ?) AND text!=''`).run(...(rev===null?[target.id]:[target.id,rev]),FORGET_INLINE_ROWS);
@@ -313,6 +324,7 @@ function forgetInTransaction(ticket: object, target: ForgetTarget, familyMember:
         }
       }
       for(const id of [target.id,...closure.members])flip.run(id,id===target.id?rev:null,id===target.id?rev:null);
+      for(const version of chain)flip.run(target.id,version,version);
       const last=rows[FORGET_INLINE_ROWS-1];
       job={record:{id:target.id,rev,notes,keys:true,...(rows.length>FORGET_INLINE_ROWS&&last?{after:[Number(last.v),String(last.s),Number(last.r),Number(last.b)]}:{}),...(span.next?{span:span.next}:{})}};
       if(rows.length>FORGET_INLINE_ROWS||span.next||orphansLeft)before=["supporting"];
@@ -332,18 +344,19 @@ function forgetInTransaction(ticket: object, target: ForgetTarget, familyMember:
     // held the line keeps its version. No source tombstone: the notebook is not refused, so a changed MEMORY.md imports again without the line.
     // D12 (MAIN-RULING :20083 (a)): EVERY stored line key, read after this Forget's own are written, and every Forget commit, also one that
     // keys nothing: a key an older build stored (1.0.25 keyed a plain line, never a heading with the same words) is applied by the next Forget
-    if(notebook)copies=forgetNotebookLines(db,storedLineKeys(db),epoch);
+    if(notebook)copies=forgetNotebookLines(db,new Set([...storedLineKeys(db),...lineKeys]),epoch);
     // Only this forget's targets are applied (restore.ts applyForgetTombstones): never the history of earlier forgets.
     const jobId=randomUUID();
     if(revokeId&&job.imports)holdRevoke(db,revokeId,jobId);
     // the job's affect walks each closure member version (index receipts, learning events, receipt targets); its words are already gone
     for(const id of closure.members)for(const row of db.prepare("SELECT version FROM memory_records WHERE id=?").all(id))addTarget(db,{id:jobId} as RevocationJob,"q",id,Number(row.version));
+    for(const version of chain)addTarget(db,{id:jobId} as RevocationJob,"q",target.id,version);
     // and each ended notebook copy version, that version only: the chunk's current version, which never held the line, shares its id
     // (DESIGN-FORGETHEADINGS-1026 D8, a 'p' target per ended version, is NOT built: it also ends an owner's correction derived from the
     // chunk that does not hold the forgotten line, ASTRA pre-check r7 pass 3; derived copies stay as before this lane)
     for(const [id,version] of copies)addTarget(db,{id:jobId} as RevocationJob,"q",id,version);
     // the closure's bring-in sources end and lose their payload here (blank), with the record's own; their message is not told forgotten
-    const applied=applyForgetTombstones(db,{sources:[...ended,...closure.sources.map(id=>({id,revision:null}))],records:target.kind==="record"?[{id:target.id,revision:rev}]:[]},{job:{...job,id:jobId,...(revokeId?{revokeId}:{})},before,blank:true,copiesOf});
+    const applied=applyForgetTombstones(db,{sources:[...ended,...closure.sources.map(id=>({id,revision:null}))],records:target.kind==="record"?[{id:target.id,revision:rev},...chain.map(revision=>({id:target.id,revision}))]:[]},{job:{...job,id:jobId,...(revokeId?{revokeId}:{})},before,blank:true,copiesOf});
     pending=applied.pending;
     // a turn that carried a message these sources were captured from no longer stands on it (server/turn-source-holds.ts): cause10 v2, every
     // source the record rested on (`told`), not only the inline rows'; the job's supporting phase holding them again later is harmless

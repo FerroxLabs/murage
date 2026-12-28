@@ -22,7 +22,8 @@ import { describe, expect, it, vi } from "vitest";
 let setupReply: unknown = {};
 vi.mock("@/state/store", () => ({
   api: async (path: string) => (path === "/api/setup" ? setupReply : {}),
-  useStore: () => ({ state: {}, dispatch: () => {} }),
+  useStore: () => ({ state: { instances: [{ instanceId: "ollama", displayName: "Pi",
+    models: { options: [{ id: "ollama::qwen3:8b", label: "qwen3:8b · Ollama" }] } }] }, dispatch: () => {} }),
 }));
 vi.mock("@/lib/use-surface", () => ({ useDesktopSurface: () => true }));
 vi.mock("@/lib/first-run-gate", () => ({ identifyEmail: () => {}, setEmailGateDone: () => {} }));
@@ -73,7 +74,7 @@ async function machine(view: Record<string, unknown>): Promise<void> {
   await readSetupView(true);
 }
 
-const bot = { id: "chief", threadId: "thread-1", name: "Chief of Staff" } as Parameters<typeof FirstRunCard>[0]["bot"];
+const bot = { id: "chief", threadId: "thread-1", name: "Chief of Staff", modelSelection: { instanceId: "ollama", model: "ollama::qwen3:8b" } } as Parameters<typeof FirstRunCard>[0]["bot"];
 const render = (variant: string, extra: Record<string, unknown> = {}) =>
   renderToStaticMarkup(createElement(FirstRunCard, {
     bot,
@@ -86,11 +87,11 @@ const render = (variant: string, extra: Record<string, unknown> = {}) =>
     } as unknown as Parameters<typeof FirstRunCard>[0]["message"],
   }));
 
-const LOCAL = { id: "ollama", name: "generic", installed: true, localModel: { model: "qwen3:8b", host: "Ollama" } };
+const LOCAL = { id: "ollama", name: "generic", installed: true, localModel: { model: "qwen3:8b", host: "Ollama", place: "here" } };
 
 /** The machines that used to earn the promise, and the ones that wrongly did. */
 const MACHINES: ReadonlyArray<[string, Record<string, unknown>]> = [
-  ["the Chief on a local model on this computer", { ownerName: "Sean", agents: [LOCAL], chiefInstanceId: "ollama", chiefLocalModel: { model: "qwen3:8b", host: "Ollama" } }],
+  ["the Chief on a local model on this computer", { ownerName: "Sean", agents: [LOCAL], chiefInstanceId: "ollama", chiefLocalModel: { id: "ollama::qwen3:8b", model: "qwen3:8b", host: "Ollama", place: "here" } }],
   ["a local engine, the Chief on a cloud model", { agents: [LOCAL], chiefInstanceId: "ollama" }],
   ["a local engine beside a cloud engine the Chief is on", { agents: [LOCAL, { id: "claude", name: "Claude Code", installed: true }], chiefInstanceId: "claude" }],
   ["a local engine, Flux connected", { agents: [LOCAL], fluxReady: true, chiefInstanceId: "ollama" }],
@@ -104,10 +105,27 @@ describe("first run makes no promise that typed text stays on this computer", ()
       for (const variant of SETUP_CARD_VARIANTS) {
         for (const extra of [{}, { settled: true }]) {
           const text = readable(render(variant, extra));
+          if (variant === "jobs") expect.soft(text, label).not.toMatch(/\bhere\b|this computer|local model|Ollama/i);
           expect.soft(found(text), `${variant} on ${label}: ${text.slice(0, 200)}`).toEqual([]);
         }
       }
     }
+  });
+
+  it("FIRSTJOBS shows only engine and model in every language, open or settled", async () => {
+    const { localeCodes } = await import("@/locales");
+    const { setLocale } = await import("@/lib/i18n");
+    await machine(MACHINES[0][1]);
+    try {
+      for (const code of localeCodes()) {
+        expect(await setLocale(code)).toBe(code);
+        for (const settled of [false, true]) {
+          const jobs = readable(render("jobs", { settled }));
+          expect(jobs, code).toContain("This chat uses Pi · qwen3:8b.");
+          expect(jobs, code).not.toMatch(/\bhere\b|this computer|local model|Ollama/i);
+        }
+      }
+    } finally { await setLocale("en"); }
   });
 
   it("in any first-run copy string, including the ones built from names", () => {

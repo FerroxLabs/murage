@@ -36,6 +36,7 @@ export function isolatedConfigFor(file) {
   if (file === "composer-mic-center.human.spec.ts") return "src/e2e/composer-mic-center.config.ts";
   if (file === "file-display.human.spec.ts") return "src/e2e/file-display.config.ts";
   if (file === "project-drop.human.spec.ts") return "src/e2e/project-drop.config.ts";
+  if (file === "look-kit.human.spec.ts") return "src/e2e/look-kit.config.ts";
   return null;
 }
 

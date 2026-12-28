@@ -68,4 +68,12 @@ describe("interface font", () => {
     const settings = readFileSync(join(here, "..", "components", "settings", "pages", "GeneralPage.tsx"), "utf8");
     expect(settings).toMatch(/<SkinPicker \/>\s*<FontRow \/>/);
   });
+
+  it("the app's own font comes with the app, in every weight, as a file on this machine", () => {
+    const css = readFileSync(join(here, "..", "styles.css"), "utf8");
+    const face = css.match(/@font-face \{[^}]*font-family: "Inter";[^}]*\}/)?.[0] ?? "";
+    expect(face).toContain("font-weight: 100 900;");
+    const file = /url\("\.\/([^"]+\.woff2)"\)/.exec(face)?.[1] ?? "";
+    expect(readFileSync(join(here, "..", file)).subarray(0, 4).toString("latin1")).toBe("wOF2");
+  });
 });

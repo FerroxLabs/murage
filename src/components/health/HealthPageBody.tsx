@@ -211,7 +211,7 @@ export function HealthPageBody({ onLeave }: HealthPageProps) {
   // the live engines are still those it read. Only then is anything on this page known, and only then does it get a tick.
   const settled = idle && !unread && shown.lastExit === "SETTLED" && shown.accepted?.epoch === ledger.epoch && server !== null && liveKey === shown.accepted.engineKey;
   const covered = settled && summary !== null && coverageOk(summary, now);
-  const backupKnown = !backup.waiting && !["checking", "failed", "paused", "off"].includes(backup.reading?.state ?? "");
+  const backupKnown = !backup.waiting && (!backup.reading || backup.reading.state === "onTime" || backup.reading.state === "look");
   const keyWorks = server?.flux === "ok" && !!server.fluxInfo;
   const keyKnown = keyWorks || server?.flux === "none";
   const affirmative = covered && backupKnown && keyKnown && status.level === "ok" && lead === null;

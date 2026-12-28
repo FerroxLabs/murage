@@ -86,7 +86,7 @@ function useFoldRows(pending: Pending, threadId: string, bot: Bot | undefined) {
   // app give them (a browser pairing writes no grant), and bot rows need the bot
   const owner = desktop === true || surface === "app";
   const rows = special || !owner || !bot || computerOnly ? [] : cardFoldRows(card);
-  const noFold = rows.length ? undefined : noFoldKey(card, { special, computerOnly, owner, browser: surface === "browser", bot: !!bot });
+  const noFold = rows.length ? undefined : noFoldKey(card, { special, computerOnly, desktop: desktop === true, owner, browser: surface === "browser", bot: !!bot });
   return { desktop, surface, computerOnly, owner, rows, special, noFold };
 }
 
@@ -126,7 +126,7 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
       aria-label={skill ? "Pending skill confirmation" : routine ? "Pending routine confirmation" : "Pending approval"}
       tabIndex={-1}
       {...{ [APPROVAL_PANEL_ATTR]: bar ? "bar" : "panel", [APPROVAL_PANEL_REQUEST_ATTR]: pending.requestId }}
-      className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-1 pt-3 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+      className="min-h-10 flex-1 overflow-y-auto overscroll-contain px-4 pb-1 pt-3 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
     >
       <h2 aria-live="polite" data-approval-title className={cn("break-words font-semibold text-ink", bar ? "text-[15px] leading-snug" : "text-[15px]")}>
         {approvalTitle(pending, who)}
@@ -470,7 +470,7 @@ export function PendingApprovalActions({
     };
     return (
       <div role="group" aria-label="Approval" data-approval-layout={bar ? "bar" : "panel"} data-approval-retry={card.deliveryRetry} className="flex shrink-0 flex-wrap items-center justify-end gap-2 px-4 pb-3 pt-1" aria-busy={sending}>
-        <p role="status" className="w-full text-right text-[13px] text-ink-secondary">{`Your answer (${card.answered === "Denied" ? "Deny" : "Allow"}) did not reach the bot. Nothing was run. The bot is still waiting.`}</p>
+        <p role="status" className="w-full text-right text-[13px] text-ink-secondary">{`Your answer${card.answered === "Denied" ? " (Deny)" : card.answered === "Allowed" ? " (Allow)" : ""} did not reach the bot. Nothing was run. The bot is still waiting.`}</p>
         {retryNote && <div role="alert" className="w-full text-right text-[13px] text-danger">{retryNote}</div>}
         <button type="button" data-approval-send-again disabled={sending} onClick={() => void sendAgain()} className={cn("inline-flex min-h-11 items-center justify-center rounded-full px-3.5 py-1.5 text-[13.5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent", "bg-accent text-white disabled:opacity-60")}>
           {sending ? "Sending..." : "Send again"}

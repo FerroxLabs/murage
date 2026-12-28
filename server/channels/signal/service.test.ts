@@ -1128,3 +1128,14 @@ test("SR19 Signal: a receipts ledger that cannot be opened no longer stops Disco
   expect(JSON.parse(readFileSync(f.record, "utf8"))).toMatchObject({ enabled: true, binding: { ownAci: ACI }, revoking: false });
   await service.stop();
 });
+
+test("delivers a long Signal answer across reservations in order once", async () => {
+  const f = fixture(), service = f.make(); await service.start();
+  const output = "y".repeat(11855) + "🌱" + "y".repeat(13000) + "last";
+  f.setResult({ status: "completed", output });
+  f.emit(); await service.tick(); await service.tick();
+  expect(f.sent.map(text => text.replace(/^\(\d+\/\d+\)\n/, "")).join("").length).toBe(output.length);
+  expect(f.sent.every(text => text.length <= 2000 && !/\p{Surrogate}/u.test(text))).toBe(true);
+  expect(f.sent.map(text => text.replace(/^\(\d+\/\d+\)\n/, "")).join("")).toBe(output);
+  expect(f.turns).toHaveLength(1);
+});

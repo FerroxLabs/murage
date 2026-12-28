@@ -37,8 +37,9 @@ export interface NeedsSummaryRow {
   /** Which Needs you list the item is in (approval, question, connection). Set on `rows`; `top` leaves it out. */
   segment?: InboxSegment;
   /** A waiting request (an approval or a question): where its card lives, so Today can read it after first paint
-   *  and answer it from the row (NEEDSYOU-INLINE-APPROVE). Set on `rows` only. */
-  request?: { threadId: string; messageId: string; version: string };
+   *  and answer it from the row (NEEDSYOU-INLINE-APPROVE). Set on `rows` only. `review`: it pays, sends or deletes, so
+   *  Today offers Review and the answer is given with the whole request in view (needsOneLook, 1.0.28). */
+  request?: { threadId: string; messageId: string; version: string; review?: boolean };
 }
 
 /** The one Needs you count (actionable cards only; snoozed rows still count) and the oldest rows. */
@@ -47,6 +48,8 @@ export interface NeedsSummary {
   count: number | undefined;
   /** the count could not be refreshed and may be out of date */
   stale: boolean;
+  /** the rows were not read again since this window lost and found the server */
+  rowsStale?: boolean;
   /** oldest first, at most three */
   top: NeedsSummaryRow[];
   /** Every owed item the one Inbox read returned (up to 25), oldest first, each with its `segment`, so a caller
@@ -79,6 +82,8 @@ export interface HealthStatus {
 
 export interface NeedsYouPageProps {
   tab: NeedsYouTab;
+  /** The item to open on arrival, by its id (Today's Review). */
+  item?: string;
   onTabChange: (tab: NeedsYouTab) => void;
   onOpenChat: (botId: string, threadId?: string) => void;
   /** Leaves the page (back to Today): what Esc and Close do on the overlay shown if the page body fails to load. */

@@ -9,6 +9,7 @@ import { ChevronLeft } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { api, useStore, type InstanceInfo } from "@/state/store";
+import type { ListOrder } from "@/state/hydrate-bodies";
 
 export interface HermesProfileRow {
   name: string;
@@ -25,6 +26,7 @@ export interface HermesImportResult {
   created: Array<{ profile: string; botId: string; name: string }>;
   skipped: Array<{ profile: string; reason: "already-imported" | "not-found" | "invalid" | "limit"; botName?: string }>;
   instances?: InstanceInfo[];
+  listed?: ListOrder;
 }
 
 /** One plain sentence per profile that was not made into a bot. */
@@ -74,7 +76,7 @@ export default function HermesImport({ onBack, onDone }: { onBack(): void; onDon
     setError("");
     try {
       const result = (await api("/api/hermes/profiles/import", { method: "POST", body: JSON.stringify({ profiles: [...chosen] }) })) as HermesImportResult;
-      if (result.instances) dispatch({ type: "instances", instances: result.instances });
+      if (result.instances) dispatch({ type: "instances", instances: result.instances, listed: result.listed });
       if (result.created[0]) dispatch({ type: "select", id: result.created[0].botId });
       // Anything left out is said before the dialog closes (audit, Kimi 6).
       if (!result.created.length || result.skipped.length) {

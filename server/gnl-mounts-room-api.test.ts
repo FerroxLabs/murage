@@ -24,19 +24,21 @@ registerHooks({load(url,context,next){
  if(!url.endsWith('/server/index.ts'))return next(url,context);
  const fs=process.getBuiltinModule('node:fs');let source=fs.readFileSync(new URL(url),'utf8');
  source="import {bindHumanThread as fixtureBind,observeVerifiedHuman as fixtureObserve,linkHumanBinding as fixtureLink,resolveHumanBinding as fixtureResolve} from './human-principals.ts';import {ownerMemoryTicket as fixtureTicket} from './memory/authority.ts';\\n"+source;
+ // Insert the path as source once so a nested template cannot consume Windows separators.
+ source='const fixtureOut='+JSON.stringify(${JSON.stringify(fixtureOut)})+';'+source;
  const taskAnchor='const task = store.createTask(bot.id, typeof body.title === "string" ? body.title : undefined);';
  if(!source.includes(taskAnchor))throw Error('switch task seed anchor missing');
  source=source.replace(taskAnchor,taskAnchor+\`
  if(task && (body.title==='R6 guest destination'||body.title==='R7 guest source')){const id=fixtureObserve({platform:'telegram',authorityId:'r6-fixture',userId:task.threadId,connectionId:'r6-fixture'});fixtureLink(fixtureTicket(),{bindingId:id,expectedRevision:1,as:'person'});fixtureBind(task.threadId,fixtureResolve(id));}
  if(task && body.title==='R6 shared destination'){task.sharedWork={teamId:'r6-other-team',createdAt:1};}
  if(task && body.title==='R7 guest source'){const text='__fixture_hold_authority__ R7_GUEST_DIRECT_SOURCE';const msg=store.appendMessage(task.threadId,{role:'user',kind:'text',text,origin:'unproven'});setTimeout(()=>void startTurn(bot.id,text,{threadId:task.threadId,notOwnerAudience:true,commsDepth:1,userMessage:msg}),0);
-  const mint=setInterval(()=>{const owner=internalTurnOwners.get(task.threadId);if(!owner)return;clearInterval(mint);process.getBuiltinModule('node:fs').writeFileSync(${JSON.stringify(fixtureOut)}+'/guest-agents-token',internalToken(bot.id,task.threadId,owner.generation,'agents'));},20);}
+  const mint=setInterval(()=>{const owner=internalTurnOwners.get(task.threadId);if(!owner)return;clearInterval(mint);process.getBuiltinModule('node:fs').writeFileSync(fixtureOut+'/guest-agents-token',internalToken(bot.id,task.threadId,owner.generation,'agents'));},20);}
  \`);
  const anchor='let group = store.createGroup(name, memberIds.filter(id => !stagedMembers.includes(id)), false, section, setup);';
  if(!source.includes(anchor))throw Error('guest seed anchor missing');
  source=source.replace(anchor,anchor+\`
  if(name.startsWith('R4 guest')){const id=fixtureObserve({platform:'telegram',authorityId:'r4-fixture',userId:group.id,connectionId:'r4-fixture'});fixtureLink(fixtureTicket(),{bindingId:id,expectedRevision:1,as:'person'});fixtureBind(group.threadId,fixtureResolve(id));store.appendMessage(group.threadId,{role:'user',kind:'text',text:'__fixture_hold_authority__ R4_GUEST_SOURCE_'+group.id,origin:'unproven'});setTimeout(()=>void runGroupMemberTurn(group.id,group.threadId,memberIds[0],0),0);
-  const mint=setInterval(()=>{const owner=internalTurnOwners.get(group.threadId);if(!owner)return;clearInterval(mint);process.getBuiltinModule('node:fs').writeFileSync(${JSON.stringify(fixtureOut)}+'/guest-room-token-'+group.id,internalToken(memberIds[0],group.threadId,owner.generation,'agents'));},20);}
+  const mint=setInterval(()=>{const owner=internalTurnOwners.get(group.threadId);if(!owner)return;clearInterval(mint);process.getBuiltinModule('node:fs').writeFileSync(fixtureOut+'/guest-room-token-'+group.id,internalToken(memberIds[0],group.threadId,owner.generation,'agents'));},20);}
  \`);
  // N1: an admitted project hand-off whose proof no longer matches. PUB tampers the proof the publish checks; ROW tampers only the proof
  // handed to the published row, after the publish check; each field is named in the ask's own words. The publish outcome is recorded.
@@ -48,7 +50,7 @@ registerHooks({load(url,context,next){
  fixtureHook('notOwnerAudience: narrow.notOwnerAudience || parent.notOwnerAudience,',
   \`notOwnerAudience: narrow.notOwnerAudience || parent.notOwnerAudience || String(message).includes('TAMPER_ROW_notOwner'),\`);
  fixtureHook('try { published = handoff.publish(); }',
-  \`try { published = ((log)=>{let out;try{out=handoff.publish();}catch(error){log({ id, published:'threw', why:String(error?.message??error) });throw error;}if(out!=='waiting')log({ id, published:out });return out;})((row)=>process.getBuiltinModule('node:fs').appendFileSync(${JSON.stringify(fixtureOut)}+'/publish.log', JSON.stringify(row)+String.fromCharCode(10))); }\`);
+  \`try { published = ((log)=>{let out;try{out=handoff.publish();}catch(error){log({ id, published:'threw', why:String(error?.message??error) });throw error;}if(out!=='waiting')log({ id, published:out });return out;})((row)=>process.getBuiltinModule('node:fs').appendFileSync(fixtureOut+'/publish.log', JSON.stringify(row)+String.fromCharCode(10))); }\`);
  return {format:'module-typescript',shortCircuit:true,source};
 }});
 `;

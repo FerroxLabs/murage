@@ -51,6 +51,7 @@ import { modShortcut } from "@/lib/mod-shortcut";
 import { createMarkdownExtensions, EMPTY_MARKDOWN_DOC } from "@/lib/markdown-fidelity";
 import { createSlashCommand, SlashMenuPopup, type SlashKeyHandle, type SlashState } from "./slashMenu";
 import { createEmittedValues } from "./emittedValues";
+import { enterSaves, escapeCancels } from "@/lib/composer-enter";
 import "./rich-markdown-editor.css";
 
 export const RICH_EDITOR_PLACEHOLDER = "Press '/' for commands, or just start typing…";
@@ -127,8 +128,8 @@ function LinkField({ editor, onDone }: { editor: Editor; onDone(): void }) {
   const remove = () => { editor.chain().focus().extendMarkRange("link").unsetLink().run(); onDone(); };
   const cancel = () => { editor.commands.focus(); onDone(); };
   const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Enter") { event.preventDefault(); apply(); }
-    if (event.key === "Escape") { event.preventDefault(); cancel(); }
+    if (enterSaves(event)) { event.preventDefault(); apply(); }
+    if (escapeCancels(event)) { event.preventDefault(); cancel(); }
   };
   return (
     <span className="rme-link" role="group" aria-label="Link">

@@ -100,18 +100,18 @@ describe("Approve all previews keep each sender context's cards", () => {
     expect(own.text).not.toContain(WORD);
   });
 
-  it("Inbox preview, no search word: the unsigned phone gets no words and no batch place", async () => {
+  it("Inbox preview, no search word: the unsigned phone gets no card at all", async () => {
     const seen = await api("POST", PREVIEW, screen(""), phone(false));
     expect(seen.status).toBe(200);
     expect(seen.text).not.toContain(WORD);
-    expect(placeOf(seen.body)).toBe("excluded:needs-look:");
+    expect(placeOf(seen.body)).toBe("absent");
   });
 
-  it("Inbox preview, with a search word: the unsigned phone gets no words and no batch place", async () => {
+  it("Inbox preview, with a search word: the unsigned phone gets no card at all", async () => {
     const seen = await api("POST", PREVIEW, screen("approval"), phone(false));
     expect(seen.status).toBe(200);
     expect(seen.text).not.toContain(WORD);
-    expect(placeOf(seen.body)).toBe("excluded:needs-look:");
+    expect(placeOf(seen.body)).toBe("absent");
   });
 
   it("chat preview: the unsigned phone gets no words and no batch place", async () => {
@@ -121,13 +121,13 @@ describe("Approve all previews keep each sender context's cards", () => {
     expect(placeOf(seen.body)).toBe("excluded:needs-look:");
   });
 
-  it("Inbox list (round 7): the Approve all count leaves the withheld card out for the unsigned phone, with no kind", async () => {
+  it("Inbox list: the unsigned phone gets none, the owner's devices see the card with its kind", async () => {
     const stamp = async (headers: Record<string, string>) => {
       const list = await api("GET", "/api/inbox?view=approvals", undefined, headers);
       const row = (list.body.items ?? []).find((item: any) => item.kind === "request" && item.link?.threadId === mate.threadId);
       return [list.status, row?.bulk, row?.toolKind !== undefined];
     };
-    expect(await stamp(phone(false))).toEqual([200, "needs-look", false]);
+    expect(await stamp(phone(false))).toEqual([404, undefined, false]);
     for (const headers of [desktop, phone(true)]) expect(await stamp(headers)).toEqual([200, "ok", true]);
   });
 

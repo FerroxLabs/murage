@@ -32,17 +32,17 @@ export function refreshProject(id: string): Promise<boolean> {
   })();
   return held.read;
 }
+function watchProject(id: string, listener: () => void): () => void {
+  const held = entry(id); held.listeners.add(listener);
+  held.stop ??= projectEvents.subscribe(id, (change) => { if (change.strip || change.replayGap) void refreshProject(id); });
+  return () => {
+    held.listeners.delete(listener);
+    if (!held.listeners.size) { held.stop?.(); held.stop = undefined; }
+  };
+}
 export function useProject(id: string, enabled: boolean): ProjectRead | null {
   const value = useSyncExternalStore(
-    useCallback((listener: () => void) => {
-      if (!enabled) return () => {};
-      const held = entry(id); held.listeners.add(listener);
-      held.stop ??= projectEvents.subscribe(id, (change) => { if (change.strip || change.replayGap) void refreshProject(id); });
-      return () => {
-        held.listeners.delete(listener);
-        if (!held.listeners.size) { held.stop?.(); held.stop = undefined; }
-      };
-    }, [id, enabled]),
+    useCallback((listener: () => void) => enabled ? watchProject(id, listener) : () => {}, [id, enabled]),
     () => enabled ? entry(id).value : null,
     () => null,
   );
@@ -50,4 +50,16 @@ export function useProject(id: string, enabled: boolean): ProjectRead | null {
     if (enabled && !entry(id).loaded) void refreshProject(id);
   }, [enabled, id]);
   return value;
+}
+/** What waits on the person in each of these projects, from the read its own row uses: for projects whose row is not drawn. */
+export function useProjectNeeds(ids: readonly string[]): (id: string) => number {
+  const key = ids.join("\n");
+  const list = useCallback(() => key ? key.split("\n") : [], [key]);
+  useSyncExternalStore(
+    useCallback((listener: () => void) => { const stops = list().map((id) => watchProject(id, listener)); return () => stops.forEach((stop) => stop()); }, [list]),
+    () => list().map((id) => entry(id).value?.strip.needsYou ?? 0).join(),
+    () => "",
+  );
+  useEffect(() => { for (const id of list()) if (!entry(id).loaded) void refreshProject(id); }, [list]);
+  return (id) => ids.includes(id) ? entry(id).value?.strip.needsYou ?? 0 : 0;
 }

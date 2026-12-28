@@ -31,7 +31,7 @@ const onWindows = expression => /matrix\.os == 'windows-latest' && '?([\w-]+)'?/
 function windowsShards() {
   const listed = JSON.parse(vitest.strategy.matrix.vitest_shard.match(/\|\| '(\[[^']+\])'/)[1]);
   const excluded = vitest.strategy.matrix.exclude.filter(row => row.os === 'windows-latest').map(row => row.vitest_shard);
-  const shards = listed.filter(shard => !excluded.includes(shard));
+  const shards = listed.filter(shard => !excluded.includes(shard)).sort((a, b) => a - b);
   const count = Number(onWindows(step.env.SHARD));
   expect(Number(onWindows(vitest.name)), 'job name and SHARD agree on the Windows shard count').toBe(count);
   expect(shards).toEqual(Array.from({ length: count }, (_, i) => i + 1));
@@ -83,7 +83,7 @@ it('runs every Ubuntu gate file exactly once over the shards ci.yml starts, each
   expect(Number(/\|\| (\d+)\) \}\}/.exec(vitest.name)[1]), 'job name and SHARD agree on the Ubuntu shard count').toBe(count);
   expect(/matrix\.os == 'ubuntu-24\.04' && '([\w-]+)'/.exec(step.env.PLAN)?.[1]).toBe('ubuntu');
   const excluded = vitest.strategy.matrix.exclude.filter(row => row.os === 'ubuntu-24.04').map(row => row.vitest_shard);
-  const listed = JSON.parse(vitest.strategy.matrix.vitest_shard.match(/\|\| '(\[[^']+\])'/)[1]).filter(shard => !excluded.includes(shard));
+  const listed = JSON.parse(vitest.strategy.matrix.vitest_shard.match(/\|\| '(\[[^']+\])'/)[1]).filter(shard => !excluded.includes(shard)).sort((a, b) => a - b);
   expect(listed).toEqual(Array.from({ length: count }, (_, i) => i + 1));
   const shards = listed.map(shard => select({ tier: 'gate', os: 'linux', scope: 'per-change', plan: 'ubuntu', shard: `${shard}/${count}`, skip: SKIPS }).files);
   expect(shards.every(files => files.length > 0)).toBe(true);

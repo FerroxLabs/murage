@@ -25,11 +25,13 @@ const read = (file: string) => readFileSync(fileURLToPath(new URL(file, import.m
 
 const GROUP_VIEW = read("./GroupView.tsx");
 const SIDEBAR = read("./Sidebar.tsx");
+const ROW_MENUS = read("./SidebarRowMenus.tsx");
 const DETAILS = read("./ChannelDetailsPanel.tsx");
 
 const LANE_FILES: Array<[string, string]> = [
   ["GroupView.tsx", GROUP_VIEW],
   ["Sidebar.tsx", SIDEBAR],
+  ["SidebarRowMenus.tsx", ROW_MENUS],
   ["ChannelDetailsPanel.tsx", DETAILS],
 ];
 
@@ -101,7 +103,7 @@ describe("making a channel a project", () => {
   });
 
   it("creates a project in one call, with its goal doubling as the instructions", () => {
-    const panel = SIDEBAR.slice(SIDEBAR.indexOf("function NewRoomPanel("), SIDEBAR.indexOf("/** Move-to-section popover"));
+    const panel = read("./NewRoomPanel.tsx");
     expect(panel).toContain("What is it about?");
     expect(panel).toContain("This becomes the instructions every bot in here follows.");
     expect(panel).toContain("bulletin: goal.trim(), channelProject: { goal: goal.trim() }");
@@ -192,11 +194,14 @@ describe("archiving a channel", () => {
   });
 
   it("gives them a way back, the way archived bots have one", () => {
-    expect(SIDEBAR).toContain("Archived channels");
-    expect(SIDEBAR).toContain("function ArchivedChannelsPanel(");
-    expect(SIDEBAR).toContain("Every message is still here. Restore one and it comes straight back.");
-    expect(SIDEBAR).toContain("void restore(group)");
-    expect(SIDEBAR).toContain("Restore all");
+    expect(ROW_MENUS).toContain("Archived channels");
+    // Its window loads when it opens (1.0.28).
+    expect(SIDEBAR).toContain("<ArchivedChannels.Component");
+    const panel = read("./SidebarArchived.tsx");
+    expect(panel).toContain("function ArchivedChannelsPanel(");
+    expect(panel).toContain("Every message is still here. Restore one and it comes straight back.");
+    expect(panel).toContain("void restore(group)");
+    expect(panel).toContain("Restore all");
   });
 
   it("offers Undo on the toast, so an accident costs one click", () => {
@@ -205,7 +210,7 @@ describe("archiving a channel", () => {
   });
 
   it("archives from the row menu too, above the line from Delete", () => {
-    const menu = SIDEBAR.slice(SIDEBAR.indexOf("function RoomContextMenu("), SIDEBAR.indexOf("function NewRoomPanel("));
+    const menu = ROW_MENUS.slice(ROW_MENUS.indexOf("function RoomContextMenu("), ROW_MENUS.indexOf("/** Move-to-section popover"));
     // The label is built from `conversationNoun(group)` now, because a row
     // under the PROJECTS heading used to offer "Delete Channel". This is a
     // source-text guard and it went red on the rename rather than on any
@@ -253,9 +258,9 @@ describe("one name for each thing", () => {
 
 describe("three nouns on the surface", () => {
   it("offers exactly two things to create with bots in them, each explained in one line", () => {
-    const menu = SIDEBAR.slice(
-      SIDEBAR.indexOf("export function SidebarCreateMenu("),
-      SIDEBAR.indexOf("export function sidebarBotVisible("),
+    const menu = ROW_MENUS.slice(
+      ROW_MENUS.indexOf("export function SidebarCreateMenu("),
+      ROW_MENUS.indexOf("/** Why this bot cannot be archived"),
     );
     expect(menu).toContain("A chat with some bots.");
     expect(menu).toContain("A place for work, files and chat. A goal is optional.");

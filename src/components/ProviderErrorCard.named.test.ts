@@ -69,7 +69,7 @@ describe("every engine and AI service error names who said it and leads with one
     expect(titleOf(html)).toBe(row.title);
     expect(html).toContain(`data-provider-lead="${row.lead}"`);
     expect(html.match(/data-provider-primary/g)).toHaveLength(1);
-    expect(primaryOf(html)).toContain(row.primary);
+    expect(primaryOf(html)).toContain(row.lead === "fuigo" ? `${row.primary} · Flux credit` : row.primary);
     if (row.href) expect(primaryOf(html)).toContain(`href="${row.href.replace(/&/g, "&amp;")}"`);
     else expect(html).not.toContain("<a ");
     if (row.account) expect(html).toContain(row.account);

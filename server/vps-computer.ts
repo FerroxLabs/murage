@@ -307,7 +307,7 @@ export function defaultRunner(args: string[], options: VpsCommandOptions = {}): 
       settle(() => {
         if (code === 0) return resolve({ stdout: stdout.text(), stderr: stderr.text() });
         // kept from its start and redacted whole before the shown 1,000 are cut
-        const detail = stderrCapture.redactedEnd(1000);
+        const detail = stderrCapture.cardEnd(1000);
         reject(new Error(detail || `Docker-over-SSH exited ${code ?? signal ?? "without a status"}`));
       });
     });
@@ -950,7 +950,7 @@ export async function vpsComputerJoin(
       clearTimeout(active.expiry);
       desktopTunnels.delete(botId);
     }
-    if (!failure) failure = stderr.redactedEnd(1000) || `SSH viewer tunnel exited ${code ?? "without a status"}`;
+    if (!failure) failure = stderr.cardEnd(1000) || `SSH viewer tunnel exited ${code ?? "without a status"}`;
   });
 
   const deadline = Date.now() + 10_000;
@@ -960,7 +960,7 @@ export async function vpsComputerJoin(
   }
   if (failure || !(await loopbackAnswers(localPort))) {
     if (child.exitCode === null && !child.killed) child.kill("SIGTERM");
-    const detail = failure || stderr.redactedEnd(1000) || "the SSH port forward did not become ready";
+    const detail = failure || stderr.cardEnd(1000) || "the SSH port forward did not become ready";
     throw Object.assign(new Error(`Could not open the VPS live desktop: ${detail}`), { status: 502 });
   }
 

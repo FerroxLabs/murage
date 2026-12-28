@@ -295,7 +295,8 @@ export function promoteRingRelease(id, run = execute) {
   checked("gh", ["api", "--method", "PATCH", `repos/${RELEASE_REPO}/releases/${id}`, "--field", "prerelease=false", "--raw-field", "make_latest=true"], run);
 }
 
-/** Section 6 pin-latest: the bad release goes back to prerelease, the previous one becomes latest, then verified.
+/** Section 6 pin-latest: the previous release becomes latest, the bad one goes back to prerelease, then both are verified.
+ * Each half is written only when it is still missing, so running it again finishes a try that stopped half way.
  * A rollback only goes back to an older release that was already promoted: never a D0/D1 prerelease (Astra r4). */
 export function pinLatest(bad, previous, run = execute) {
   assertSignalReleaseReady();
@@ -305,10 +306,15 @@ export function pinLatest(bad, previous, run = execute) {
   const previousRelease = apiGet(`repos/${RELEASE_REPO}/releases/tags/v${previous}`, { run });
   if (badRelease?.tag_name !== `v${bad}` || previousRelease?.tag_name !== `v${previous}` || previousRelease.draft !== false) throw new Error("ring-op refused: pin-latest needs both published releases");
   if (previousRelease.prerelease !== false) throw new Error(`ring-op refused: v${previous} is a prerelease; pin-latest never makes an unpromoted release latest`);
-  checked("gh", ["api", "--method", "PATCH", `repos/${RELEASE_REPO}/releases/${previousRelease.id}`, "--field", "prerelease=false", "--raw-field", "make_latest=true"], run);
-  checked("gh", ["api", "--method", "PATCH", `repos/${RELEASE_REPO}/releases/${badRelease.id}`, "--field", "prerelease=true", "--raw-field", "make_latest=false"], run);
+  // A rollback run again after a newer release became latest must never replace it.
+  const before = apiGet(`repos/${RELEASE_REPO}/releases/latest`, { run });
+  if (compareParsed(parseVersion(String(before?.tag_name ?? "").replace(/^v/, "")), parseVersion(bad)) > 0) throw new Error(`ring-op refused: releases/latest is ${before.tag_name}, newer than v${bad}; nothing was changed`);
+  if (![`v${bad}`, `v${previous}`].includes(before.tag_name)) throw new Error(`ring-op refused: releases/latest is ${before.tag_name}, neither v${bad} nor v${previous}; run it again with previous=${before.tag_name.replace(/^v/, "")}`);
+  if (before.tag_name !== `v${previous}`) checked("gh", ["api", "--method", "PATCH", `repos/${RELEASE_REPO}/releases/${previousRelease.id}`, "--field", "prerelease=false", "--raw-field", "make_latest=true"], run);
+  if (badRelease.prerelease !== true) checked("gh", ["api", "--method", "PATCH", `repos/${RELEASE_REPO}/releases/${badRelease.id}`, "--field", "prerelease=true", "--raw-field", "make_latest=false"], run);
   const latest = apiGet(`repos/${RELEASE_REPO}/releases/latest`, { run });
   if (latest?.tag_name !== `v${previous}`) throw new Error(`releases/latest is ${latest?.tag_name ?? "missing"}, not v${previous}`);
+  if (apiGet(`repos/${RELEASE_REPO}/releases/tags/v${bad}`, { run })?.prerelease !== true) throw new Error(`v${bad} is not a prerelease again; run it again`);
 }
 
 /** Write rings.json + rings.json.asc in ONE commit on the rings branch (git data API). `parent` = the commit the op

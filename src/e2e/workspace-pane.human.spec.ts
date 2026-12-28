@@ -205,9 +205,11 @@ for (const width of [390, 820, 1440]) for (const skin of ["light", "dark"]) test
   await page.route("**/api/artifacts/saved-old/preview", route => route.fulfill({ json: { artifact: SAVED, mode: "text", content: "Historical saved bytes" } }));
   await page.goto(`${origin}/__pane?joined=1`);
   await page.evaluate(value => { document.documentElement.dataset.skin = value; }, skin);
-  const folder = page.locator('[data-header-labelled="folder"]');
-  if (await folder.isVisible()) await folder.click();
-  else { await page.getByRole("button", { name: "More actions", exact: true }).click(); await page.getByRole("menuitem", { name: /Open files/i }).click(); }
+  // 1.0.28 bar: Files is a button beside the model on a wide window, and a checkable row of the "..." menu on a phone.
+  await expect(page.getByRole("button", { name: "More actions", exact: true })).toBeVisible();
+  const tools = page.locator("[data-chat-header-tools]");
+  if (await tools.isVisible()) await tools.getByRole("button", { name: /^Open files/ }).click();
+  else { await page.getByRole("button", { name: "More actions", exact: true }).click(); await page.getByRole("menuitemcheckbox", { name: /^Open files/ }).click(); }
   await expect(page.getByTestId("workspace-pane")).toBeVisible();
   await page.getByRole("button", { name: "Open notes.txt", exact: true }).click();
   await expect(page.getByTestId("workspace-text-preview")).toBeVisible();
@@ -305,7 +307,7 @@ test("a single click previews a file and the next click reuses the tab; Keep ope
   await expect(page.getByTestId("workspace-document")).toHaveAttribute("data-mode", "edit");
   await page.getByRole("button", { name: "Open deck.pptx" }).click();
   await expect(tabs(page)).toHaveCount(3);
-  await expect(page.getByText("No preview for this format.")).toBeVisible();
+  await expect(page.getByText("Murage can't show this kind of file here.")).toBeVisible();
   await page.screenshot({ path: test.info().outputPath("pane-tabs-light.png") });
 });
 

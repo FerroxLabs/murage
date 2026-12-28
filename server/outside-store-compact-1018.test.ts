@@ -488,7 +488,7 @@ describe("D11 a directory sync that was proven at the probe but is unavailable a
     writeFileSync(path, rich());
     const original = view(path);
     let calls = 0;
-    const d = disk(path, { dirSync: () => (++calls === 1 ? "synced" : "unsupported") });
+    const d = disk(path, { platform: "linux", dirSync: () => (++calls === 1 ? "synced" : "unsupported") });
     const store = fileOutsideStore(path, d.seams);
     expect(marks.wireOutsideStore(store)).toBe(false);
     expect(marks.outsideReady()).toBe(false);

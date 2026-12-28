@@ -12,7 +12,7 @@ describe("a room with Tool calls off (upstream 62f1c0264)", () => {
     const room = read("./GroupView.tsx");
     expect(room).not.toContain('m.tool.ok === false || m.tool.name.startsWith("error:") || showToolCalls');
     // U4 S3 also shows a step that carries a done-when line
-    expect(room).toContain(') : m.tool.name.startsWith("error:") || showToolCalls || hasDoneWhenLine(m.tool.doneWhen) ? (');
+    expect(room).toContain(') : m.tool.name.startsWith("error:") || showToolCalls || hasDoneWhenLine(m.tool.doneWhen) || m.tool.handoff || m.tool.continuation ? (');
   });
 });
 

@@ -67,7 +67,7 @@ describe("the confirm card's words (3.3)", () => {
     const shown = text(renderCard());
     expect(shown).toContain("Use Full access for Nova?");
     expect(shown).toContain("Full access lets Nova run commands, edit files and work with other bots without asking.");
-    expect(shown).toContain("It still asks before paying, emailing someone new, posting in public, deleting outside its folder, or reading your keys and passwords.");
+    expect(shown).toContain("May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.");
     expect(shown).toContain("This also raises 3 open conversations and the routine Morning brief (its level is set to Full access).");
     expect(shown).toContain("Keep Auto");
     expect(shown).toContain("Use Full access");
@@ -79,7 +79,7 @@ describe("the confirm card's words (3.3)", () => {
 
   it("No limits: its own text, the level and bot as parameters", () => {
     const shown = text(renderCard({ target: "unlimited", keep: "full", bot: "Ember" }));
-    expect(shown).toContain("No limits lets Ember run commands and tools without asking. Outside content and commands Murage cannot read also run. This can change protected files and read or send keys and passwords. Only a likely wipe or catastrophe asks first. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links from other apps and routines use the bot's level. Other people's chats stay at Ask. A setting carried over from 1.0.18 does not count.");
+    expect(shown).toContain("No limits lets Ember run commands and tools without asking. Outside content and commands Murage cannot read also run. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A setting carried over from 1.0.18 does not count as an explicit choice.");
     expect(shown).toContain("Keep Full access");
     expect(shown).not.toContain("Nova");
   });
@@ -426,4 +426,16 @@ describe("copy", () => {
       expect(source, file).not.toMatch(/>\s*[A-Z][a-z]+ [a-z]+/);
     }
   });
+});
+
+it("09 keeps the complete warning in order even with punctuation in the bot name", () => {
+  const bot = "A. B. 1.0.18";
+  const html = renderCard({ bot, target: "unlimited" });
+  expect(html.match(/<li\b/g)?.length ?? 0).toBeGreaterThanOrEqual(9);
+  expect(text(html)).toContain(l1["ux.l1.confirm.unlimitedBody"].replace("{bot}", bot).replace("{level}", "No limits"));
+  expect(text(html.split("<ul")[0])).toContain(`No limits lets ${bot} run commands and tools without asking.`);
+});
+
+it.each(["full", "unlimited"] as const)("09 %s makes the outside-content payment refusal explicit", (target) => {
+  expect(text(renderCard({ target, effect: { kind: "conversation" } }))).toContain("After outside content, payments are refused.");
 });

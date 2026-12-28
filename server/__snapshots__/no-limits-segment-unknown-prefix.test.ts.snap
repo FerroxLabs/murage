@@ -107,7 +107,7 @@ exports[`unknown word prefix routine > \${!unknown} > Full access snapshot prote
 {
   "action": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "value-path",
     "rule": "unreadable",
@@ -153,7 +153,7 @@ exports[`unknown word prefix routine > {1..513} > Full access snapshot protected
 {
   "action": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "value-path",
     "rule": "unreadable",

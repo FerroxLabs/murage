@@ -114,12 +114,12 @@ describe("a raw route/auth string cannot reach connectionError or error (fix rou
 
 describe("a browser that stopped answering, told to the owner", () => {
   const render = (held: boolean) => renderToStaticMarkup(createElement(BrowserRestartNotice, { botName: "Petra", held, pending: false, onReopen: () => {} }));
-  it("offers Reopen blank page once the owner holds the browser, and says to take control first otherwise", () => {
+  it("offers Reopen blank page once the owner holds the browser, and says to take over first otherwise", () => {
     const held = render(true), free = render(false);
     expect(held).toContain("Reopen a blank page to restart Petra&#x27;s browser.");
     expect(held).toContain("Reopen blank page</button>");
     expect(held).not.toContain('disabled=""');
-    expect(free).toContain("Take control, then reopen a blank page to restart Petra&#x27;s browser.");
+    expect(free).toContain("Take over, then reopen a blank page to restart Petra&#x27;s browser.");
     expect(free).toContain('disabled=""');
     for (const html of [held, free]) expect(html).not.toMatch(/\u2014|\bsafe|unsafe|safety/i);
   });

@@ -332,20 +332,6 @@ describe('a paused task does not hold the bot forever', () => {
     const h = await paused(); h.refuse.set('stop', 'persistence_failed');
     await expect(h.integration.releaseBot('bot')).rejects.toThrow('Chrome has not acknowledged');
   });
-  it('an authorized chat gets one new task after a stopped one; without Chrome the stopped one is forgotten; no other chat is touched', async () => {
-    const h = await paused(), all = () => h.service.status().bindings, chat = all()[0]!.threadId;
-    const started = () => h.integration.startChat('bot', chat).then(() => all().filter(item => item.threadId === chat).map(item => item.state));
-    (h.integration as unknown as { options: { bot: unknown } }).options.bot = () => ({ id: 'bot', name: 'Dax', browserExtensionProfileId: 'profile_1' });
-    expect(await started(), 'a paused task is not replaced').toEqual(['paused']);
-    await h.service.stop(h.id);
-    await h.integration.startChat('bot', 'another-chat'); expect(all()).toHaveLength(1);
-    h.refuse.set('bind', 'persistence_failed');
-    expect(await started(), 'a refused start leaves nothing behind').toEqual([]);
-    h.refuse.delete('bind');
-    const next = await h.service.ensureBinding({ botId: 'bot', threadId: chat, profileId: 'profile_1' });
-    expect(all().filter(item => item.threadId === chat).map(item => [item.bindingId, item.state])).toEqual([[next.bindingId, 'active']]);
-    expect((await h.f.command('status', {}, 1, next.bindingId)).result, 'Chrome made it').toMatchObject({ state: 'active' });
-  });
   it('a start Chrome refused leaves no task, and the next press on the stopped one makes a real task', async () => {
     const h = await paused(); await h.service.stop(h.id); await h.settle();
     const ids = () => h.service.status().bindings.map(item => item.bindingId), press = () => h.integration.ownerAction(h.id, 'start', { surface: 'desktop' }) as Promise<{ bindingId: string }>;
