@@ -28,9 +28,10 @@ const apps = {
   },
 } as const;
 
-it.each(["slack", "discord"] as const)("A-APPROVE-%s: paused, the DM is offered no card; resumed, the same card is offered", async (app) => {
+async function paired(app: keyof typeof apps, script = "") {
   const fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
     ${apps[app].env}
+    ${script}
     await import(${JSON.stringify(new URL(`./testing/${app}-sdk-preload.mjs`, import.meta.url).href)});
   ` });
   try {
@@ -59,6 +60,31 @@ it.each(["slack", "discord"] as const)("A-APPROVE-%s: paused, the DM is offered 
     const binding = (await ok("POST", "/api/memory/action", { action: "humans" })).bindings[0];
     await ok("POST", "/api/memory/action", { action: "human-link", bindingId: binding.id, expectedRevision: binding.revision, as: "owner" });
 
+    return { fixture, ok, api, chief, cards, traces };
+  } catch (error) { await fixture.close(); throw error; }
+}
+
+it("the Slack DM gets the whole answer while the run keeps a short summary", async () => {
+  const answer = "Paragraph ".repeat(950) + "last.";
+  const { fixture, ok, traces } = await paired("slack", `
+    process.env.FAKE_CLAUDE_SCRIPT = ${JSON.stringify(JSON.stringify([[["text", answer]]]))};
+    process.env.FAKE_CLAUDE_SCRIPT_STATE = process.env.MURAGE_DATA_DIR + "/script-turn";
+  `);
+  try {
+    apps.slack.dm(fixture.child, 2, "long reply");
+    const replies = () => traces.filter(t => t.op === "send" && t.text.includes("Paragraph")).map(t => t.text);
+    await expect.poll(() => replies().length, { timeout: 30_000 }).toBeGreaterThan(0);
+    const run = (await ok("GET", "/api/routines")).runs.find((r: any) => r.triggerSource === "channel");
+    expect(run.output).toBe(answer.slice(0, 2000));
+    const total = Number(replies()[0].match(/^\(1\/(\d+)\)/)?.[1] ?? 1);
+    await expect.poll(() => replies().length, { timeout: 30_000 }).toBe(total);
+    expect(replies().map(text => text.replace(/^\(\d+\/\d+\)\n/, "")).join("")).toBe(answer);
+  } finally { await fixture.close(); }
+}, 180_000);
+
+it.each(["slack", "discord"] as const)("A-APPROVE-%s: paused, the DM is offered no card; resumed, the same card is offered", async (app) => {
+  const { fixture, api, ok, chief, cards } = await paired(app);
+  try {
     // A DM opens the channel conversation the cards are offered from.
     apps[app].dm(fixture.child, 2, "REMOTE_APPROVE_HELLO hello");
     let threadId = "";

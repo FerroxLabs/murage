@@ -4,9 +4,10 @@ import { useEffect, useId, useRef, useState } from "react";
 import { t } from "@/lib/i18n";
 import { cleanAttentionText, type AttentionItem } from "./bridge";
 
-/** What is known about a message that is not simply sent: it arrived and its turn is over, or nobody can tell yet. */
+/** What is known about a message that is not simply sent: it is on hold, it was taken back, its bot is gone, it arrived and its turn is over,
+ * or nobody can tell yet. */
 export function deliveryMessage(reason?: string) {
-  return reason === "arrived" ? `${t("ux.l4b.submittedFailed")} ${t("ux.l4b.missing")}` : reason === "delivery-unknown" ? t("send.checkFailed") : null;
+  return reason === "held" ? t("trayPanel.sendHeld") : reason === "taken-back" ? t("ux.l1.added.takenBack") : reason === "gone" ? t("trayPanel.sendGone") : reason === "arrived" ? `${t("ux.l4b.submittedFailed")} ${t("ux.l4b.missing")}` : reason === "delivery-unknown" ? t("send.checkFailed") : null;
 }
 export function refusalMessage(reason?: string) {
   return reason === "locked" ? t("trayPanel.refusedLocked") : reason === "card" ? t("trayPanel.refusedCard") : t("trayPanel.refusedOpen");

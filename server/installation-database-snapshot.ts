@@ -312,6 +312,12 @@ function isSqliteRecoveryTable(item: SchemaRow): boolean {
   return made !== null && made[2] === item.name && made[3].slice(1).split(",").every((column, index) => column === `c${index}`);
 }
 
+/** The same table under a name the person chose for it (`.recover --lost-and-found NAME`): its columns alone tell it. */
+function isNamedSqliteRecoveryTable(item: SchemaRow): boolean {
+  const extra = item.type === "table" ? /^CREATE TABLE .+?\(rootpgno INTEGER,pgno INTEGER,nfield INTEGER,id INTEGER((?:,c\d+)+)\)$/.exec(normalizedSql(item.sql) ?? "")?.[1] : undefined;
+  return extra !== undefined && extra.slice(1).split(",").every((column, index) => column === `c${index}`);
+}
+
 function columnShape(db: DatabaseSync, table: string): string[] {
   return db.prepare(`PRAGMA table_xinfo("${table}")`).all()
     .map(column => `${column.name}:${String(column.type).toUpperCase()}:${column.notnull}:${column.dflt_value}:${column.pk}:${column.hidden}`);
@@ -593,10 +599,11 @@ function refuseObject(type: unknown, name: unknown, reason: "unknown" | "definit
 
 /** Drops the tables SQLite's recovery left (isSqliteRecoveryTable) from a STAGED copy and returns their names. Their rows can hold mail
  * bodies and deleted or forgotten words, so no backup carries them; the live file keeps them. The caller has secure_delete on and
- * vacuums after it, so no freed page keeps the bytes, and tells the owner (RECOVERED_ROWS_NOTICE). */
-export function dropSqliteRecoveryTables(db: DatabaseSync): string[] {
-  const names = (db.prepare("SELECT type,name,tbl_name,sql FROM main.sqlite_schema").all() as SchemaRow[]).filter(isSqliteRecoveryTable).map(item => item.name);
-  for (const name of names) db.exec(`DROP TABLE main."${name}"`);
+ * vacuums after it, so no freed page keeps the bytes, and tells the owner (RECOVERED_ROWS_NOTICE). `anyName`: also under a name of the
+ * person's own; a backup made while Murage is closed leaves such a table out as one Murage never made (dropForeignObjects). */
+export function dropSqliteRecoveryTables(db: DatabaseSync, options: { anyName?: true } = {}): string[] {
+  const names = (db.prepare("SELECT type,name,tbl_name,sql FROM main.sqlite_schema").all() as SchemaRow[]).filter(options.anyName ? isNamedSqliteRecoveryTable : isSqliteRecoveryTable).map(item => item.name);
+  for (const name of names) db.exec(`DROP TABLE main."${name.replaceAll('"', '""')}"`);
   return names;
 }
 

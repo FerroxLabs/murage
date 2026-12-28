@@ -116,7 +116,12 @@ export function LearnAboutMe({ desktop, memoryActive, request, initialReview, in
       const answer = await request({ action: "forget", kind: "record", id: line.recordId });
       patch(line.n, { busy: false, status: "forgotten", forgetNotice: rescueNotice(answer) });
     }
-    catch (error) { patch(line.n, { busy: false, error: lamErrorText(error) }); }
+    catch (error) {
+      const words = lamErrorText(error);
+      // This code comes after the memory itself is gone: only a bot's notebook is left to clean, so the words, Kept and Undo go too.
+      const forgotten = /MEMORY_NOTEBOOK_NOT_CLEANED/.test(error instanceof Error ? error.message : "");
+      patch(line.n, { busy: false, ...(forgotten ? { status: "forgotten", forgetNotice: words } : { error: words }) });
+    }
   };
   const edit = (line: LamReviewLine, draft: string) => patch(line.n, { draft, ...(line.sent === undefined ? { actionId: newActionId() } : {}) });
   const copy = () => { void navigator.clipboard?.writeText(LAM_EXPORT_PROMPT).then(() => setCopied(true), () => {}); };
@@ -129,7 +134,7 @@ export function LearnAboutMe({ desktop, memoryActive, request, initialReview, in
       {line.flags.length > 0 && <ul className="flex flex-wrap gap-2 text-[12px] text-ink-secondary">{line.flags.map(flag => <li key={flag} className="rounded bg-inset px-2 py-0.5">{t(FLAG_TEXT[flag])}</li>)}</ul>}
       {line.status === "waiting"
         ? <label className="block text-[13px]"><span className="sr-only">{t("learnAboutMe.lineText")}</span><textarea className={memoryInputClass} rows={2} value={line.draft} disabled={line.busy} onChange={event => edit(line, event.target.value)} /></label>
-        : <p className="whitespace-pre-wrap break-words text-[13px]">{line.status === "forgotten" ? line.forgetNotice ?? t("learnAboutMe.forgotten") : line.draft}</p>}
+        : <p className="whitespace-pre-wrap break-words text-[13px]">{line.status === "forgotten" ? line.forgetNotice ?? t("memoryReview.forgotten") : line.draft}</p>}
       {line.error && <p role="alert" className="break-words text-[12px] text-danger">{line.error}</p>}
       <div className="flex flex-wrap items-center gap-2">
         {line.status === "waiting" && <>

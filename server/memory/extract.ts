@@ -48,27 +48,22 @@ export type TextOnlyExtractor=((text:string,maximumOutputTokens:number,signal:Ab
  * unmetered on the month row (its true cost is unknown, see UNSEEN_EXCESS_CALLS). `replyBytes` is the body size received or declared,
  * kept for diagnostics only: body bytes are no measure of what a provider billed. */
 export interface MemoryUsageReport{prompt_tokens?:number;completion_tokens?:number;replyBytes?:number;
-  /** A run on an engine (a CLI or driver turn, Continuity's engine route), whose result may carry no usage at all as a matter of course.
-   * Without usage it keeps its reservation but is not counted unmetered: only the OpenAI-compatible HTTP transports, where a non-streaming
-   * reply always carries usage, count a reply without it (see UNSEEN_EXCESS_CALLS). */
+  /** Engine runs can omit usage by design. Only explicit extraUnseen counts those runs. */
   engineRun?:boolean;
   knownFloor?:{prompt_tokens?:number;completion_tokens?:number};
   extraUnseen?:number;
+  /** Only an interrupted request that kept its full reservation. */
+  atReserve?:boolean;
   estimatedRuns?:number;
   /** The send fence dropped the call before anything was written (learning-send-fence.ts): its tokens settle at nothing and the day
    *  row gives back its per-minute call (and Continuity's bytes). */
   unsent?:boolean}
-/** Calls whose excess over their reservation the month row cannot see: calls in flight, and paid replies that came back without the
- * provider's usage on an HTTP transport (malformed, over 64 KiB, not JSON, no usage block). Their cost is unknown, so no estimate can bound it. The ceiling
- * bound (at most two calls' positive excesses past it) holds only while at most two such calls exist in the month: an admission that
- * would make a third is refused with `spend-ceiling`, and once two unmetered replies are settled learning is paused (Needs you) until
- * the owner raises the limit on both sides, which clears them (their unknown excess is then the owner's accepted cost: a raise of one
- * side alone leaves them counted, since the excess may sit on the other).
- * Byte estimates see only our bytes, so tokenless routes may read low and the unseen-call bound does not cover that gap. */
+/** Bound concurrent settlements and unknown excess from malformed replies and multi-run retries.
+ * Fully reserved interruptions alone do not pause learning. */
 export const UNSEEN_EXCESS_CALLS=2;
 /** This process. A reservation still open from another boot never settles (that process is gone), so it counts as unmetered. */
 const RESERVATION_BOOT=randomUUID();
-export interface MonthSpendRow{input:number;output:number;unmetered?:number;open?:Record<string,number>;retryRecords?:Record<string,RetryRecord>;estimatedRuns?:number}
+export interface MonthSpendRow{input:number;output:number;unmetered?:number;atReserve?:number;open?:Record<string,number>;retryRecords?:Record<string,RetryRecord>;estimatedRuns?:number}
 const count=(value:unknown)=>Math.max(0,Math.trunc(Number(value))||0);
 /** `inFlight`: this process's open reservations; `settled`: unmetered replies plus reservations left open by an earlier boot. */
 export function unseenExcessCalls(spend:Partial<MonthSpendRow>|null|undefined):{inFlight:number;settled:number}{
@@ -77,8 +72,13 @@ export function unseenExcessCalls(spend:Partial<MonthSpendRow>|null|undefined):{
   for(const [boot,n] of Object.entries(open))if(boot===RESERVATION_BOOT)inFlight+=count(n);else stale+=count(n);
   return {inFlight,settled:count(spend?.unmetered)+stale};
 }
-/** True when unmetered replies alone hold learning paused for the month (in-flight calls never do). */
-export const unmeteredPause=(spend:Partial<MonthSpendRow>|null|undefined)=>unseenExcessCalls(spend).settled>=UNSEEN_EXCESS_CALLS;
+function pendingExcess(spend:Partial<MonthSpendRow>|null|undefined){
+  const {inFlight,settled}=unseenExcessCalls(spend);
+  // A retry can share one reservation across two bills. Never discount part of a mixed month.
+  const onlyInterruptions=settled===spend?.unmetered&&settled===spend.atReserve;
+  return {inFlight,settled:onlyInterruptions?0:settled};
+}
+export const unmeteredPause=(spend:Partial<MonthSpendRow>|null|undefined)=>pendingExcess(spend).settled>=UNSEEN_EXCESS_CALLS;
 /** A raise is the owner's answer to a pause: unmetered replies and reservations left by an earlier boot are cleared from the month row. */
 export function clearUnseenExcess(db:DatabaseSync,at=Date.now()){
   const id=learningSpendLedgerId(learningSpendMonth(at)),row=db.prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(id);
@@ -86,7 +86,7 @@ export function clearUnseenExcess(db:DatabaseSync,at=Date.now()){
   const spend=registerBusyloopPayloadSite("read", JSON.parse(String(row.intent))) as MonthSpendRow;
   reconcileDeadRetries(db,spend);
   const mine=count(spend.open?.[RESERVATION_BOOT]);
-  const {unmetered:_cleared,open:_open,...rest}=spend;
+  const {unmetered:_cleared,atReserve:_priced,open:_open,...rest}=spend;
   db.prepare("UPDATE memory_scope_bindings SET intent=? WHERE id=?").run(JSON.stringify({...rest,...mine?{open:{[RESERVATION_BOOT]:mine}}:{}}),id);
 }
 const usageObserver=new AsyncLocalStorage<{settle:(usage:MemoryUsageReport)=>void;handle?:ReservationHandle}>();
@@ -118,8 +118,8 @@ export async function requestMemoryExtraction(input:{url:string;apiKey:string;mo
 /** Report provider usage for the request in flight (the lease's settlement observer). A text-only
  * transport that does not go through requestMemoryTransport calls this with what the provider said. */
 export function reportMemoryUsage(usage:MemoryUsageReport){usageObserver.getStore()?.settle(usage);}
-/** Runs `call` with the usage reports made inside it handed to `sink`, not to the request's observer. The lease settles on the first report it
- *  sees, so a transport that makes more than one engine run for one request (the Flux schema retry, headless-text-only.ts) collects them here
+/** Runs `call` with the usage reports made inside it handed to `sink`, not to the request's observer. The lease takes one receipt,
+ *  so a transport that makes more than one engine run for one request (the Flux schema retry, headless-text-only.ts) collects them here
  *  and reports their sum once. */
 export function captureMemoryUsage<T>(sink:(usage:MemoryUsageReport)=>void,call:()=>T):T{return usageObserver.run({...usageObserver.getStore(),settle:sink},call);}
 /** A call the send fence dropped sent nothing: its reservation settles at nothing (run inside usageObserver.run, so the report reaches
@@ -162,13 +162,19 @@ async function requestMemoryTransport(input:Parameters<typeof requestMemoryExtra
   const declared=Number(response.headers.get("content-length"));
   // Every reply received from here on was paid for: it settles exactly once, and its settlement is taken before this returns or throws (so
   // before the caller frees its slot; a lock held elsewhere only delays the write), with what the provider reported, or, when nothing
-  // readable came back (over 64 KiB, not JSON, no usage block), its full reservation plus the body-size estimate.
+  // readable came back (over 64 KiB, not JSON, no usage block), its full reservation.
   let bytes=0,reported=false;
-  const report=(usage:{prompt_tokens?:number;completion_tokens?:number}={})=>{if(reported)return;reported=true;usageObserver.getStore()?.settle({...usage,replyBytes:Math.max(bytes,Number.isFinite(declared)?declared:0)});};
+  const report=(usage:MemoryUsageReport)=>{if(reported)return;reported=true;usageObserver.getStore()?.settle({...usage,replyBytes:Math.max(bytes,Number.isFinite(declared)?declared:0)});};
   try{
     if(Number.isFinite(declared)&&declared>65536){await response.body.cancel();throw new Error("MEMORY_EXTRACTION_RESPONSE_LIMIT");}
     const reader=response.body.getReader(),parts:Uint8Array[]=[];
-    try{while(true){const chunk=await reader.read();if(chunk.done)break;bytes+=chunk.value.byteLength;if(bytes>65536){await reader.cancel();throw new Error("MEMORY_EXTRACTION_RESPONSE_LIMIT");}parts.push(chunk.value);}}
+    try{while(true){
+      const chunk=await reader.read().catch(error=>{report({atReserve:true});throw error;});
+      if(chunk.done)break;
+      bytes+=chunk.value.byteLength;
+      if(bytes>65536){await reader.cancel();throw new Error("MEMORY_EXTRACTION_RESPONSE_LIMIT");}
+      parts.push(chunk.value);
+    }}
     finally{reader.releaseLock();}
     const body=Buffer.concat(parts).toString("utf8");
     if(!body.trim())throw new ExtractionReplyError("MEMORY_EXTRACTION_INVALID_RESPONSE","empty-reply");
@@ -176,7 +182,7 @@ async function requestMemoryTransport(input:Parameters<typeof requestMemoryExtra
     // A completed reply is paid whether or not its content is admitted: what the provider reported settles first, before any rejection
     // below (cut off at max_tokens, a tool call, a malformed choice).
     const usage=z.object({prompt_tokens:z.number().int().nonnegative().optional(),completion_tokens:z.number().int().nonnegative().optional()}).safeParse((result as {usage?:unknown}|null)?.usage);
-    report(usage.success?usage.data:{});
+    if(usage.success&&(usage.data.prompt_tokens!==undefined||usage.data.completion_tokens!==undefined))report({...usage.data,atReserve:false});
     // Inspect termination metadata before content validation: cut-off/refusal replies often have null content.
     const envelope=z.object({choices:z.array(z.object({finish_reason:z.string().nullable().optional(),stop_reason:z.string().nullable().optional(),message:z.unknown().optional()})).length(1),stop_reason:z.string().nullable().optional()}).safeParse(result);
     if(!envelope.success)throw new ExtractionReplyError("MEMORY_EXTRACTION_INVALID_RESPONSE","schema-mismatch");
@@ -184,6 +190,7 @@ async function requestMemoryTransport(input:Parameters<typeof requestMemoryExtra
     const stops=[choice.finish_reason,choice.stop_reason,envelope.data.stop_reason];
     if(stops.some(reason=>reason==="length"||reason==="max_tokens")){
       const visible=(choice.message as {content?:unknown}|null|undefined)?.content;
+      report({atReserve:true});
       throw new ExtractionReplyError("MEMORY_EXTRACTION_INVALID_RESPONSE","cut-off",typeof visible==="string"&&visible.trim()?undefined:"no-text");
     }
     const refusal=z.object({refusal:z.string().min(1)}).safeParse(choice.message);
@@ -193,7 +200,7 @@ async function requestMemoryTransport(input:Parameters<typeof requestMemoryExtra
     if(!message.success)throw new ExtractionReplyError("MEMORY_EXTRACTION_INVALID_RESPONSE","schema-mismatch");
     if(!message.data.content?.trim())throw new ExtractionReplyError("MEMORY_EXTRACTION_INVALID_RESPONSE","empty-reply");
     return message.data.content;
-  }finally{report();}
+  }finally{report({atReserve:false});}
 }
 /** One in-flight slot. Learning and evaluation share the default slot; Continuity (PIP) owns a second
  * one so a long reflection never blocks learning, or the reverse (design 3.1). */
@@ -366,10 +373,8 @@ const SETTLE_RETRY_MS=[100,250,500,1000,2000,5000,10000,30000];
  * No reserve derived from our bytes is a proof of what a provider will report (it adds text we never see), so the ceiling is held
  * this way: admitted spend is bounded by the ledger, and the overshoot by concurrency. At most two calls are in flight (every ordinary
  * call holds learningSlot, Continuity holds continuitySlot), so the row can pass the ceiling by at most the sum of those two calls'
- * positive excesses (reported minus reserved); once it is met every next admission, of any purpose, is refused. That holds only for
- * excesses the row eventually sees: a paid reply without usage keeps its reservation but its excess is never known, so the row counts
- * those calls (UNSEEN_EXCESS_CALLS) and refuses an admission that would leave more than two of them in the month. A call that ends
- * with no reply at all (refused, network error) keeps its reservation and is not unmetered. */
+ * positive excesses (reported minus reserved). Missing reports from interrupted requests keep the full reservation.
+ * Malformed replies and retries with unknown excess still consume the extra safety allowance. */
 export function reserveExtraction(messages:ReadonlyArray<Readonly<{role:string;content:string}>>,requestedOutput=2000,record?:ReservationRecord,purpose:"extraction"|"grounding"|"reflection"|"evaluation"|"continuity"="extraction",continuity?:ContinuityContext){
   const bytes=Buffer.byteLength(JSON.stringify(messages));
   const input=learningInputReserve(messages);
@@ -397,9 +402,7 @@ export function reserveExtraction(messages:ReadonlyArray<Readonly<{role:string;c
     reconcileDeadRetries(db,spend);
     if(monthRow)db.prepare("UPDATE memory_scope_bindings SET intent=? WHERE id=?").run(JSON.stringify(spend),monthLedgerId);
     if(!ceilingAdmits(settings.ceiling,{input:Number(spend.input)||0,output:Number(spend.output)||0},{input,output}))return "spend-ceiling";
-    // Unmetered replies alone at the limit: paused (Needs you). Otherwise the other slot's call is what fills it, so this is the
-    // ordinary busy wait and the work retries in a second, never next month.
-    const unseen=unseenExcessCalls(spend);
+    const unseen=pendingExcess(spend);
     if(unseen.settled>=UNSEEN_EXCESS_CALLS)return isContinuity?"unseen-calls":"spend-ceiling";
     if(unseen.inFlight+unseen.settled>=UNSEEN_EXCESS_CALLS)return "extractor-busy";
     const scope=ensureScope("workspace",memoryState().installationId), id=ledgerId;
@@ -418,16 +421,22 @@ export function reserveExtraction(messages:ReadonlyArray<Readonly<{role:string;c
     record?.(db,{day,input,output});return true as const;
   });
   const handle:ReservationHandle={id:randomUUID(),ledgerId,monthLedgerId,tokens:{input,output}};
-  // open: nothing recorded yet; pending: the first answer (a report, or the end of a call with none) is taken and its write is
-  // landing, at once or after a lock held elsewhere (a VACUUM, an index build) is gone; done: written.
-  let state:"open"|"pending"|"done"="open";
-  // `usage` is a paid reply's report; null is a call that ended with no reply (it keeps its reservation and is not unmetered).
-  // Never throws: it runs in finally blocks and promise handlers, where a throw would skip a slot release or end the server.
+  // A real receipt can replace a missing report once, including while its first write waits for a lock.
+  let receipt:MemoryUsageReport|null|undefined;
+  let pending=false;
   const close=(usage:MemoryUsageReport|null)=>{
-    if(reserved!==true||state!=="open")return;state="pending";
+    if(reserved!==true)return;
+    const previous=receipt;
+    if(previous!==undefined){
+      if(previous&&(!previous.atReserve||previous.prompt_tokens!==undefined||previous.completion_tokens!==undefined))return;
+      if(!usage||usage.engineRun||usage.unsent||usage.prompt_tokens===undefined||usage.completion_tokens===undefined)return;
+    }
+    receipt=usage;
+    if(pending)return;
+    pending=true;
     let logged=false;
     const attempt=(n:number)=>{
-      try{write(usage);state="done";}
+      try{write(receipt??null,previous);pending=false;}
       catch(error){
         // Retried until it commits (a lock held elsewhere, a full disk that frees up): until then the reservation stays open, so
         // admission keeps counting the call as in flight. A failure other than a held lock is logged once.
@@ -438,7 +447,7 @@ export function reserveExtraction(messages:ReadonlyArray<Readonly<{role:string;c
     };
     attempt(0);
   };
-  const write=(usage:MemoryUsageReport|null)=>{
+  const write=(usage:MemoryUsageReport|null,previous:MemoryUsageReport|null|undefined)=>{
     const metered=usage!==null&&(usage.engineRun===true||usage.prompt_tokens!==undefined&&usage.completion_tokens!==undefined);
     transaction(db=>{
       // Settle against the reserved ledger ids, never ones rebuilt later (a day or month boundary must not move them). Truthful both
@@ -456,14 +465,20 @@ export function reserveExtraction(messages:ReadonlyArray<Readonly<{role:string;c
           if(budget.minute===minute)budget.calls=Math.max(0,count(budget.calls)-1);
           if(purpose==="continuity"&&budget.bytes!==undefined)budget.bytes=Math.max(0,count(budget.bytes)-bytes);
         }
-        if(ledger===handle.monthLedgerId){
+        if(ledger===handle.monthLedgerId&&previous?.atReserve&&budget.atReserve){
+          budget.atReserve--;
+          budget.unmetered=Math.max(0,count(budget.unmetered)-1);
+          if(previous.estimatedRuns)budget.estimatedRuns=Math.max(0,count(budget.estimatedRuns)-previous.estimatedRuns);
+        }
+        if(ledger===handle.monthLedgerId&&previous===undefined){
           if(usage?.estimatedRuns)budget.estimatedRuns=count(budget.estimatedRuns)+count(usage.estimatedRuns);
           if(handle.id && budget.retryRecords)delete budget.retryRecords[handle.id];
           const open={...(budget.open&&typeof budget.open==="object"?budget.open:{})},left=count(open[RESERVATION_BOOT])-1;
           if(left>0)open[RESERVATION_BOOT]=left;else delete open[RESERVATION_BOOT];
           if(Object.keys(open).length)budget.open=open;else delete budget.open;
-          if(usage?.extraUnseen!==undefined)budget.unmetered=count(budget.unmetered)+count(usage.extraUnseen);
-          else if(usage!==null&&!metered)budget.unmetered=count(budget.unmetered)+1;
+          const unseen=usage?.extraUnseen??(usage!==null&&!metered?1:0);
+          if(unseen||usage?.extraUnseen!==undefined)budget.unmetered=count(budget.unmetered)+count(unseen);
+          if(unseen&&usage?.atReserve)budget.atReserve=count(budget.atReserve)+1;
         }
         db.prepare("UPDATE memory_scope_bindings SET intent=? WHERE id=?").run(JSON.stringify(budget),ledger);
       }

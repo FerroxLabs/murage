@@ -893,3 +893,32 @@ it("D24 a resumed stream with filtered final replay rows still has an explicit c
   stream.message({ kind: "speech.ready", messageId: "old" }, "run:8"); expect(onFrame).toHaveBeenLastCalledWith(expect.objectContaining({ messageId: "old" }), { replayed: true, position: { stream: "run", seq: 8 } }); expect(caughtUp).not.toHaveBeenCalled();
   stream.message({ kind: "caught-up", connectionId: "connection" }); expect(caughtUp).toHaveBeenCalledOnce(); stop();
 });
+
+it("a hidden desktop window gets its stream back after a drop, and a silent one is replaced; a hidden browser tab still waits", () => {
+  for (const desktop of [true, false]) {
+    const f = harness(); if (desktop) f.platform.runsHidden = () => true;
+    const stop = openLiveEvents({ onFrame: vi.fn(), onSnapshotRequired: async () => true, staleMs: 1_000, retryMinMs: 100, retryMaxMs: 100 }, f.platform);
+    f.setVisible(false); f.documentTarget.emit("visibilitychange");
+    f.sources[0].error(); vi.advanceTimersByTime(100);
+    expect(f.sources, `desktop ${desktop}: after a drop`).toHaveLength(desktop ? 2 : 1);
+    if (desktop) { f.setNow(5_000); vi.advanceTimersByTime(600); expect(f.sources, "a stream that went silent").toHaveLength(3); }
+    stop(); vi.advanceTimersByTime(10_000);
+    expect(f.sources).toHaveLength(desktop ? 3 : 1);
+  }
+});
+it("only the desktop app's own window counts as one that runs hidden", () => {
+  const opened: string[] = [];
+  class Native { onopen: unknown; onerror: (() => void) | null = null; onmessage: unknown; constructor(url: string) { opened.push(url); natives.push(this); } close() {} }
+  const natives: Native[] = [];
+  const target = () => ({ addEventListener() {}, removeEventListener() {} });
+  vi.stubGlobal("EventSource", Native); vi.stubGlobal("document", { visibilityState: "hidden", ...target() });
+  try {
+    for (const [bridge, streams] of [[{ muragebox: { platform: "darwin" } }, 2], [{ muragecloud: { platform: "win32" } }, 2], [{}, 1]] as const) {
+      opened.length = 0; natives.length = 0;
+      vi.stubGlobal("window", { ...target(), ...bridge });
+      const stop = openLiveEvents({ onFrame: vi.fn(), onSnapshotRequired: async () => true, retryMinMs: 100, retryMaxMs: 100 }, { isOnline: () => true });
+      natives[0]!.onerror?.(); vi.advanceTimersByTime(100);
+      expect(opened).toHaveLength(streams); stop();
+    }
+  } finally { vi.unstubAllGlobals(); }
+});

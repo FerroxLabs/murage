@@ -99,7 +99,7 @@ export async function endpoint(protocol: "imap" | "smtp", pair: ReturnType<typeo
         } else if (verb === "EHLO") {
           reply("250-server\r\n" + (upgrade ? "250-STARTTLS\r\n" : "") + "250 AUTH " + auth);
         } else if (verb === "CAPABILITY") {
-          reply("* CAPABILITY IMAP4rev1 NAMESPACE SPECIAL-USE " + (record.idle ? "IDLE " : "") + (upgrade ? "STARTTLS " : "") + (record.mode === "cram" ? "AUTH=CRAM-MD5" : ""));
+          reply("* CAPABILITY IMAP4rev1 NAMESPACE SPECIAL-USE " + (record.idle ? "IDLE " : "") + (upgrade ? "STARTTLS " : "") + (record.mode === "cram" ? "AUTH=CRAM-MD5" : record.mode === "oauth" ? "AUTH=XOAUTH2 LOGINDISABLED" : ""));
           done("capability");
         } else if (verb === "LOGIN" || verb === "AUTH") {
           if (record.mode === "reject") {

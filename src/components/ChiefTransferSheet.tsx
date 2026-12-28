@@ -194,7 +194,7 @@ export function ChiefTransferSheet() {
   // D4 "one outcome": a hand-over that finished while the app was closed (boot recovery) or in another window is shown once, here
   useEffect(() => {
     let alive = true;
-    void api("/api/chief-transfer/outcome").then((answer: { outcome?: Outcome | null } | null) => { if (alive && answer?.outcome) setLate(answer.outcome); }).catch(() => undefined);
+    void api("/api/chief-transfer/outcome").then((answer: { outcome?: Outcome | null } | null) => { if (alive && answer?.outcome) setLate(answer.outcome); }).catch(() => { /* a background read: the hand-over is already done, and a read that never reached the server is asked again at the next open */ });
     return () => { alive = false; };
   }, []);
   if (request) return <Sheet key={`${request.from}:${request.to ?? ""}`} request={request} />;

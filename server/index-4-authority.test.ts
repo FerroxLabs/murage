@@ -24,6 +24,7 @@ import { removeTempDirSync } from "./testing/cleanup.ts";
 // These cases need connected apps, which run through Flux Router only: the
 // harness points its build at a fake broker when this is set.
 vi.hoisted(() => { process.env.MURAGE_TEST_FAKE_FLUX_BROKER = "1"; });
+import { browserOwnerFields } from "../src/lib/browser-owner-request.ts";
 import { BASE, SERVER_DIR, indexDisplayApis, browserMount, browserNativeEvents, browserSession, fakeClaudeDump, home, readJsonFileWhenReady, startInternalFixtureTurn, stopFixtureTurn } from "./testing/index-harness.ts";
 import { browserEngineRefusesHost } from "./testing/index-harness.ts";
 
@@ -513,6 +514,24 @@ describe("internal capability authority", () => {
     }
   });
 
+  it("recognizes the running turn as retired after global browser disable", async () => {
+    const bot = (await desktopApi("POST", "/api/bots")).body.bot;
+    try {
+      expect((await desktopApi("PATCH", "/api/config", { features: { browser: true } })).status).toBe(200);
+      const { headers } = await startInternalFixtureTurn(bot.id, undefined, "__fixture_hold_authority__");
+      const save = () => fetch(`${BASE}/api/internal/tool-result`, { method: "POST", headers, body: JSON.stringify({ text: "fixture", truncated: false }) });
+      expect((await save()).status).toBe(201);
+      expect((await desktopApi("PATCH", "/api/config", { features: { browser: false } })).status).toBe(200);
+      const retired = await save();
+      expect(retired.status).toBe(401);
+      expect(await retired.json()).toEqual({ error: "internal turn owner is unavailable" });
+    } finally {
+      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("DELETE", `/api/bots/${bot.id}`);
+      await desktopApi("PATCH", "/api/config", { features: { browser: false } });
+    }
+  });
+
   it.skipIf(browserEngineRefusesHost)("binds the unified browser relay and exact-profile cleanup to its live computer claim on every platform", async () => {
     const bot = (await desktopApi("POST", "/api/bots")).body.bot;
     const offset = browserNativeEvents.length;
@@ -530,13 +549,20 @@ describe("internal capability authority", () => {
       const response = await request();
       expect(response.status).toBe(200);
       expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(await response.json()).toMatchObject({ tools: [expect.objectContaining({ name: "agent_browser_snapshot" })] });
+      expect(await response.json()).toMatchObject({ tools: [
+        expect.objectContaining({ name: "agent_browser_snapshot" }),
+        expect.objectContaining({ name: "agent_browser_upload", title: "Attach files" }),
+      ] });
       expect((await request(endpoint, turn.env.MURAGE_COMMS_TOKEN)).status).toBe(403);
       for (const key of ["botId", "threadId"]) {
         const mismatch = new URL(endpoint); mismatch.searchParams.set(key, "different-owner");
         expect((await request(mismatch.href)).status).toBe(403);
       }
-      const taken = await desktopApi("POST", `/api/bots/${bot.id}/browser`, { action: "take" });
+      const panel = `/api/bots/${bot.id}/browser`;
+      expect(await desktopApi("POST", panel, { action: "take" })).toMatchObject({ status: 409, body: { code: "client_outdated" } });
+      const current = await desktopApi("GET", panel);
+      expect(current.status).toBe(200);
+      const taken = await desktopApi("POST", panel, { action: "take", ...browserOwnerFields(current.body) });
       expect(taken.status).toBe(200);
       expect(taken.body.held).toBe(true);
       // While the owner holds the browser the bot keeps its tool list, so the
@@ -545,7 +571,7 @@ describe("internal capability authority", () => {
       const heldCall = await request(endpoint, token, "tools/call", { name: "agent_browser_snapshot", arguments: {} });
       expect(heldCall.status).toBe(409);
       expect(await heldCall.json()).toMatchObject({ code: "browser_held" });
-      expect((await desktopApi("POST", `/api/bots/${bot.id}/browser`, { action: "release", generation: taken.body.generation })).status).toBe(200);
+      expect((await desktopApi("POST", panel, { action: "release", generation: taken.body.generation, ...browserOwnerFields(taken.body) })).status).toBe(200);
       expect((await request()).status).toBe(200);
       await api("POST", `/api/bots/${bot.id}/interrupt`);
       expect((await request()).status).toBe(401);

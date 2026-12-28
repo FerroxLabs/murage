@@ -55,7 +55,7 @@ const FOCUS_RETURN_WINDOW_MS = 1000;
  *   the pick that keeps the same view (bot to bot), where nothing remounts.
  *
  * The flag also drops after FOCUS_RETURN_WINDOW_MS or at the person's next
- * pointer or key press. Opening the drawer never moves focus.
+ * pointer or key press. Opening the drawer moves focus only out of a text field.
  *
  * `enabled: false` (the calendar focus view) provides no control, so no
  * button is drawn. */
@@ -66,6 +66,9 @@ export function useBotListDrawer(enabled: boolean) {
   const [closeTick, setCloseTick] = useState(0);
   const openDrawer = useCallback(() => {
     returnFocus.current = false;
+    // An iPhone leaves the focus in the box somebody types in when a button is tapped, and the keyboard over the list.
+    const box = document.activeElement;
+    if (box instanceof HTMLElement && box.matches("input, textarea, [contenteditable]")) box.blur();
     setDrawerOpen(true);
   }, []);
   /** Close and send focus back to the bot-list button (a pick, or Escape). */

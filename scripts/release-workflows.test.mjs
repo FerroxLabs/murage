@@ -100,6 +100,82 @@ const workflows = join(dirname(dirname(fileURLToPath(import.meta.url))), ".githu
 const read = (name) => readFileSync(join(workflows, name), "utf8");
 const load = (name) => parse(read(name));
 
+describe("signed test builds", () => {
+  const release = load("release.yml").jobs;
+  const mac = load("package-mac-qualification.yml").jobs.mac;
+  const windows = load("package-win.yml").jobs.package;
+  const scripts = JSON.parse(readFileSync(join(workflows, "../../package.json"), "utf8")).scripts;
+  const signal = JSON.parse(readFileSync(join(workflows, "../../server/channels/signal/runtime-pin.json"), "utf8"));
+
+  it.each([["mac", mac], ["windows", windows]])("%s stages every release input before packaging", (os, job) => {
+    // Signing, publishing and update-feed setup stay release-specific. mac-inputs only prewarms verified caches.
+    const releaseOnly = new Set([
+      "Check the shipped Murage release key", "Write and check the ring build floor",
+      "Import the Developer ID certificate into a throwaway keychain",
+      "Fetch the build inputs staged by mac-inputs", "Put the staged inputs that match their pins in the caches",
+      "Clean generated output", "Rosetta for the x64 package checks", // inline in qualification
+    ]);
+    const beforePackage = ({ steps }) => {
+      const pack = steps.findIndex(s => /^\s*pnpm (?:package:(?:mac|win)\b|exec electron-builder --mac)/m.test(s.run));
+      expect(pack).toBeGreaterThan(0);
+      return steps.slice(0, pack);
+    };
+    const inputs = beforePackage(job).filter(s => s.if === undefined && !s["continue-on-error"]);
+    const lines = inputs.flatMap(s => (s.run ?? "").split("\n").map(line => line.trim()));
+    const missing = [];
+    for (const step of beforePackage(release[os])) {
+      if (releaseOnly.has(step.name)) continue;
+      // Only release runners may fetch Signal. A live pin must reopen this comparison.
+      if (signal.g0 === null && step.if === "needs.prepare.outputs.signal_enabled == 'true'" &&
+          step.run === `node scripts/stage-signal-runtime.mjs --target ${os === "mac" ? "darwin-arm64" : "win32-x64"} --release`) continue;
+      if (step.uses) {
+        const found = inputs.find(s => s.uses === step.uses && s.name === step.name);
+        if (!found) missing.push(step.name ?? step.uses);
+        else if (!step.uses.startsWith("actions/checkout@")) expect(found.with).toEqual(step.with);
+        continue;
+      }
+      for (const line of step.run.split("\n").map(s => s.trim())) {
+        if (!line || line.startsWith("#") || line === "mkdir -p qualification-evidence") continue;
+        if (!lines.includes(line.replace("/release.keychain-db", "/mac-qualification.keychain-db"))) missing.push(line);
+      }
+    }
+    // Qualification splits package:mac so it can sign and check each architecture separately.
+    if (os === "mac") for (const command of scripts["package:mac"].split(" && ").slice(0, -1)) {
+      if (!lines.includes(command)) missing.push(command);
+    }
+    expect(missing).toEqual([]);
+    const clean = lines.findLastIndex(line => line.startsWith("rm -rf "));
+    expect(clean).toBeGreaterThanOrEqual(0);
+    const model = inputs.find(s => s.run?.includes("node scripts/stage-memory-model.mjs "));
+    expect(model.shell).toBe("bash");
+    expect(model.run).toMatch(/^set -euo pipefail\n/);
+    expect(lines.findIndex(line => line.startsWith("node scripts/stage-memory-model.mjs "))).toBeGreaterThan(clean);
+  });
+
+  it.each([["mac", mac], ["windows", windows]])("%s checks the packaged Chrome identity", (os, job) => {
+    const checks = steps => steps.flatMap(s => (s.run ?? "").split("\n").map(line => line.trim()))
+      .filter(line => line.startsWith("node scripts/release-guard.mjs browser-extension-build "));
+    expect(checks(job.steps)).toEqual(checks(release[os].steps));
+  });
+
+  it.each(["mac", "windows", "linux"])("release %s requires the model before packaging", os => {
+    const step = release[os].steps.find(s => /^\s*pnpm package:(mac|win|linux)\b/m.test(s.run));
+    const setup = step.run.split(/\bpnpm package:/)[0];
+    expect(setup).toMatch(os === "windows" ? /^\s*\$env:MURAGE_REQUIRE_BUNDLED_MODEL = '1'$/m : /^\s*export MURAGE_REQUIRE_BUNDLED_MODEL=1$/m);
+  });
+
+  it.each([["mac", mac, 2], ["windows", windows, 1]])("%s requires the model for every test package", (_, job, count) => {
+    const packages = job.steps.filter(s => /^\s*pnpm (?:package:win|exec electron-builder --mac)/m.test(s.run));
+    expect(packages).toHaveLength(count);
+    for (const step of packages) expect({ ...job.env, ...step.env }.MURAGE_REQUIRE_BUNDLED_MODEL).toBe("1");
+  });
+
+  it("rebuilds the Intel ZIP from the stapled app before hashing it", () => {
+    const run = mac.steps.find(step => step.run?.includes("stapler staple release/mac/Murage.app")).run;
+    expect(run).toMatch(/stapler staple release\/mac\/Murage\.app[\s\S]*\n\s*ditto -c -k --sequesterRsrc --keepParent release\/mac\/Murage\.app "release\/Murage-\$v-x64\.zip"\s+shasum /);
+  });
+});
+
 describe("Linux Vitest cage preparation", () => {
   const repo = dirname(workflows);
   const action = name => parse(readFileSync(join(repo, "actions", name, "action.yml"), "utf8"));
@@ -400,6 +476,13 @@ describe("scoped CI confirmation", () => {
     // A red quality job must never skip the Vitest shards (rehearsal 51165613511 ran 0/32): the two run in parallel and
     // the required completion job still demands both.
     expect(vitest.needs).toBeUndefined();
+    const runtime = vitest.steps.find(step => step.uses === "./.github/actions/vitest-runtime");
+    expect(runtime.with.shard).toBe("${{ matrix.vitest_shard }}");
+    const action = load("../actions/vitest-runtime/action.yml");
+    expect(action.inputs.shard.default).toBe("1");
+    const build = action.runs.steps.find(step => step.run?.includes("pnpm build:server"));
+    expect(build.env.SHARD).toBe("${{ inputs.shard }}");
+    expect(build.run).toContain("node scripts/typecheck-budget.mjs server-emit\n  node scripts/bundle-server.mjs");
     expect(workflow.jobs.required.needs).toEqual(expect.arrayContaining(["quality", "vitest"]));
     expect(workflow.jobs.required.steps[0].run).toContain('test "$QUALITY" = success');
     expect(workflow.jobs.required.steps[0].run).toContain('test "$VITEST" = success');
@@ -415,7 +498,10 @@ describe("scoped CI confirmation", () => {
       .toBeLessThan(vitest.steps.findIndex(step => step.name === "Scoped Vitest confirmation"));
     expect(vitest.name).toContain("Scoped Vitest confirmation");
     const to = (from, last) => Array.from({ length: last - from + 1 }, (_, at) => from + at);
-    expect(vitest.strategy.matrix.vitest_shard).toBe(`\${{ fromJSON(inputs.vitest_file && '[1]' || '${JSON.stringify(to(1, 60))}') }}`);
+    expect(Object.keys(vitest.strategy.matrix)).toEqual(["vitest_shard", "os", "exclude"]);
+    const early = [1, 44, 46, 18, 19, 9, 7, 2, 6, 11, 14, 48, 22, 57, 53, 52, 55, 60, 59];
+    const order = [...early, ...to(1, 60).filter(n => !early.includes(n))];
+    expect(vitest.strategy.matrix.vitest_shard).toBe(`\${{ fromJSON(inputs.vitest_file && '[1]' || '${JSON.stringify(order)}') }}`);
     // Windows runs the 60 measured shards of ci/windows-plan.tsv (scripts/ci-windows-plan.test.mjs) and ubuntu the 24 of ci/ubuntu-plan.tsv; macOS runs five shards of
     // the Mac-specific set (MAIN-RULING r202, scripts/ci-mac-split.test.mjs). The rest are excluded.
     expect(vitest.strategy.matrix.exclude).toEqual([
@@ -436,10 +522,13 @@ describe("scoped CI confirmation", () => {
     expect(placeholderRoot.run).toContain("node_modules/vitest/vitest.mjs run --reporter=default --reporter=github-actions --reporter=json --outputFile.json=\"$RUNNER_TEMP/vitest-gate-root.json\" server/cloud-home/placeholder-launcher-root.test.ts");
     expect(placeholderRoot.run.startsWith("sudo -E ")).toBe(true);
     expect(full.run).toContain("node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' --reporter=default --reporter=github-actions --reporter=json --outputFile.json=\"$RUNNER_TEMP/vitest-gate.json\" --reporter=./scripts/ci-file-start-reporter.mjs \"${args[@]}\"");
+    expect(full.run).toContain("args+=(--fileParallelism --maxWorkers=3)");
+    expect(full.run).toContain("server/memory/learning-send-boundary.test.ts");
     expect(full.env.SHARD).toBe("${{ matrix.vitest_shard }}/${{ matrix.os == 'windows-latest' && 60 || matrix.os == 'macos-latest' && 5 || 24 }}");
     expect(full.env.MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE).toBe("${{ matrix.os == 'windows-latest' && '1' || '0' }}");
     // EXTENDED files run on Linux in a job that never fails the run, and `required` does not wait on it.
     const extended = workflow.jobs.extended;
+    expect(extended.steps.find(step => step.name === "Run extended shard").run).toContain("--fileParallelism --maxWorkers=3");
     expect(extended["continue-on-error"]).toBe(true);
     expect(extended["runs-on"]).toBe("ubuntu-24.04");
     expect(workflow.jobs.required.needs).not.toContain("extended");
@@ -591,6 +680,19 @@ describe("light ci/try runs and full runs (CIOPT-1019)", () => {
   });
 });
 
+// The shared parts' widths, touch sizes and real-browser focus: the full human job runs only on full runs.
+describe("shared look parts in CI", () => {
+  it("runs look-kit.human.spec.ts on every run, under its own config, in a job required waits on", () => {
+    const ci = load("ci.yml");
+    const step = ci.jobs.quality.steps.find(step => step.run === "pnpm exec playwright test -c src/e2e/look-kit.config.ts");
+    expect(step.if).toBe("${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}");
+    expect(step["continue-on-error"]).toBeUndefined();
+    expect(step.env.MURAGE_E2E_DATA_DIR).toBe("${{ runner.temp }}/murage-e2e-scratch");
+    expect(ci.jobs.quality.if).toBe("${{ !inputs.human_files }}");
+    expect(ci.jobs.required.needs).toContain("quality");
+  });
+});
+
 describe("scoped Ubuntu human confirmation", () => {
   it.each(["human", "human-confirmation"])("installs the browser engines used by %s specs", job => {
     const install = load("ci.yml").jobs[job].steps.find(step => step.run?.startsWith("pnpm exec playwright install "));
@@ -644,6 +746,8 @@ describe("scoped Ubuntu human confirmation", () => {
     const step = job.steps.find(item => item.name === "Run human specs");
     expect(step.env.HUMAN_SHARD).toBe(`\${{ matrix.human_shard }}/${shards.length}`);
     expect(step.run).toBe('pnpm test:human --shard="$HUMAN_SHARD"');
+    const isolated = job.steps.find(item => item.name === "Run the human specs that need a harness of their own");
+    expect(isolated.env.HUMAN_SHARD).toBe(step.env.HUMAN_SHARD);
     expect(job.name).toContain(`\${{ matrix.human_shard }}/${shards.length}`);
     // upload-artifact refuses a second artifact with the same name in a run.
     expect(job.steps.find(item => item.name === "Upload human spec traces on failure").with.name).toContain("${{ matrix.human_shard }}");
@@ -963,7 +1067,10 @@ describe("tests CI's shards leave out still run (nightly.yml)", () => {
   });
 
   it("shard caps sit above the slowest expected shard, and a cancelled shard is never the plan", () => {
-    expect(ci.jobs.vitest.strategy.matrix.vitest_shard).toContain(`[${Array.from({ length: 60 }, (_, i) => i + 1)}]`);
+    const plan = ci.jobs.vitest.strategy;
+    const ids = JSON.parse(plan.matrix.vitest_shard.match(/\|\| '(\[[^']+\])'/)[1]);
+    expect(ids.sort((a, b) => a - b)).toEqual(Array.from({ length: 60 }, (_, i) => i + 1));
+    expect(plan["max-parallel"]).toBe(30);
     expect(ci.jobs.vitest["timeout-minutes"]).toBe("${{ matrix.os == 'windows-latest' && 60 || matrix.os == 'macos-latest' && 45 || 330 }}");
     expect(nightly.jobs.slow["timeout-minutes"]).toBeGreaterThanOrEqual(120);
   });

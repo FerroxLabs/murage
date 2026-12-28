@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1028-browser-app-copyrev3",
+    "account": "claude opus subagent, third fresh read-only copy seat for cl-1028-browser-app: Continue on the browser card, its message, the two short lines under More in the Browser tab, in eight languages; wrote none of them and proposed new wording for the site access line, which the cl-1028-browser-app-copyrev4 seat reviewed"
+  },
+  "author": "cl-1028-browser-app",
+  "date": "2026-12-26",
+  "base": "c4618ad4b8e",
+  "scope": "strings and lint files without a valid review",
+  "strings": {
+    "en:browser.more.share": {
+      "text": "Share a tab from the Murage side panel in Chrome.",
+      "en": "Share a tab from the Murage side panel in Chrome.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.card.tapContinue": {
+      "text": "Tap Continue.",
+      "en": "Tap Continue.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.card.goOn": {
+      "text": "Continue with the task.",
+      "en": "Continue with the task.",
+      "verdict": "pass"
+    },
+    "de:browser.more.share": {
+      "text": "Teile einen Tab über den Murage-Seitenbereich in Chrome.",
+      "en": "Share a tab from the Murage side panel in Chrome.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.card.tapContinue": {
+      "text": "Tippe auf Fortfahren.",
+      "en": "Tap Continue.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.card.goOn": {
+      "text": "Mach mit der Aufgabe weiter.",
+      "en": "Continue with the task.",
+      "verdict": "pass"
+    },
+    "es:browser.more.share": {
+      "text": "Comparte una pestaña desde el panel lateral de Murage en Chrome.",
+      "en": "Share a tab from the Murage side panel in Chrome.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.card.tapContinue": {
+      "text": "Toca Continuar.",
+      "en": "Tap Continue.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.card.goOn": {
+      "text": "Continúa con la tarea.",
+      "en": "Continue with the task.",
+      "verdict": "pass"
+    },
+    "fr:browser.more.share": {
+      "text": "Partage un onglet depuis le panneau latéral de Murage dans Chrome.",
+      "en": "Share a tab from the Murage side panel in Chrome.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.card.tapContinue": {
+      "text": "Appuie sur Continuer.",
+      "en": "Tap Continue.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.card.goOn": {
+      "text": "Continue la tâche.",
+      "en": "Continue with the task.",
+      "verdict": "pass"
+    },
+    "hi:browser.more.share": {
+      "text": "Chrome में Murage साइड पैनल से कोई टैब साझा करें।",
+      "en": "Share a tab from the Murage side panel in Chrome.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.card.tapContinue": {
+      "text": "जारी रखें पर टैप करें।",
+      "en": "Tap Continue.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.card.goOn": {
+      "text": "काम जारी रखें।",
+      "en": "Continue with the task.",
+      "verdict": "pass"
+    },
+    "ja:browser.more.share": {
+      "text": "Chrome の Murage サイドパネルからタブを共有してください。",
+      "en": "Share a tab from the Murage side panel in Chrome.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.card.tapContinue": {
+      "text": "［続ける］をタップしてください。",
+      "en": "Tap Continue.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.card.goOn": {
+      "text": "作業を続けてください。",
+      "en": "Continue with the task.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.more.share": {
+      "text": "Compartilhe uma guia pelo painel lateral do Murage no Chrome.",
+      "en": "Share a tab from the Murage side panel in Chrome.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.card.tapContinue": {
+      "text": "Toque em Continuar.",
+      "en": "Tap Continue.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.card.goOn": {
+      "text": "Continue com a tarefa.",
+      "en": "Continue with the task.",
+      "verdict": "pass"
+    },
+    "zh:browser.more.share": {
+      "text": "从 Chrome 的 Murage 侧边栏共享标签页。",
+      "en": "Share a tab from the Murage side panel in Chrome.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.card.tapContinue": {
+      "text": "轻点“继续”。",
+      "en": "Tap Continue.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.card.goOn": {
+      "text": "请继续完成任务。",
+      "en": "Continue with the task.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

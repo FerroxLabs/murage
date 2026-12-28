@@ -5,7 +5,7 @@
 // Pure logic with an injected clock; core.ts feeds it frames and asks it, once a tick, whether a rule is due.
 //
 // - Progress (a model-rail frame, a hook frame, a fallback turn starting, an answer Murage writes to an engine
-//   request) resets lastProgress. Retry frames never do, on either rail; a `retry_state` "failed" opens a grace so
+//   request) resets lastProgress. A new retry counts once across rails; a `retry_state` "failed" opens a grace so
 //   Fuigo's own typed error lands first.
 // - Local work: compaction and memory flush each have their own clock, set by their start frame and cleared ONLY by
 //   their own end frame (r5-2: Fuigo's buffered model frames can arrive after a start, so no other frame clears one).
@@ -15,6 +15,7 @@
 //   counts and the clocks restart from the answer.
 // There is no connect rule: the live capture of 1.0.32 (design r4 "M3 RESULT") showed no "connection failed" reason.
 
+import { createHash } from "node:crypto";
 import { boundedEnvMs } from "../env-ms.ts";
 
 export type FuigoWatchRule = "silence" | "tool" | "compact";
@@ -56,7 +57,8 @@ export const fuigoWatchTickMs = (limits: FuigoWatchLimits): number => {
   return Math.max(20, Math.min(1000, Math.floor(Math.min(...active) / 4)));
 };
 
-export type FuigoFrame = "progress" | "compact_start" | "compact_end" | "flush_start" | "flush_end" | "failed" | null;
+type Retry = { attempt: number; reasonHash: string };
+export type FuigoFrame = Retry | "progress" | "compact_start" | "compact_end" | "flush_start" | "flush_end" | "failed" | null;
 
 /** Model-rail updates on `session/update` that are progress. */
 const SESSION_UPDATE_PROGRESS = new Set(["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "tool_call_delta_chunk", "plan"]);
@@ -70,7 +72,7 @@ const isRetryStatusThought = (params: any, update: any): boolean =>
   params?._meta?.["fuigo/retryStatus"] !== undefined || update?._meta?.["fuigo/retryStatus"] !== undefined;
 
 /** What one inbound notification means to the watch. Foreign-session and replayed frames mean nothing; so do steer
- *  echoes, retries (other than "failed"), command lists, titles and every other side channel. */
+ *  echoes, retry status thoughts, command lists, titles and every other side channel. */
 export function classifyFuigoFrame(msg: any, sessionId: string | null): FuigoFrame {
   if (!msg || typeof msg !== "object" || typeof msg.method !== "string" || msg.id !== undefined) return null;
   const params = msg.params ?? {};
@@ -78,6 +80,12 @@ export function classifyFuigoFrame(msg: any, sessionId: string | null): FuigoFra
   if (params._meta?.isReplay === true) return null;
   const update = params.update;
   const kind = typeof update?.sessionUpdate === "string" ? update.sessionUpdate : null;
+  if (kind === "retry_state" && update.type === "retrying" &&
+    (msg.method === "session/update" || msg.method === "_fuigo/session_notification" || msg.method === "_fuigo/session/update")) {
+    // A reason may contain private request data. Keep only a fingerprint for duplicate detection.
+    const reasonHash = createHash("sha256").update(typeof update.reason === "string" ? update.reason : "").digest("hex");
+    return { attempt: Number.isSafeInteger(update.attempt) ? update.attempt : 0, reasonHash };
+  }
   if (msg.method === "session/update") {
     if (!kind || !SESSION_UPDATE_PROGRESS.has(kind)) return null;
     if (kind === "agent_thought_chunk" && isRetryStatusThought(params, update)) return null;
@@ -111,6 +119,7 @@ export class FuigoSilenceWatch {
   compactSince: number | null = null;
   flushSince: number | null = null;
   failedAt: number | null = null;
+  private lastRetry: Retry | null = null;
   private runningPromptId: string | null = null;
   readonly limits: FuigoWatchLimits;
   private readonly now: () => number;
@@ -122,18 +131,25 @@ export class FuigoSilenceWatch {
     this.lastProgress = now();
   }
 
-  progress(): void { this.lastProgress = this.now(); }
+  progress(now = this.now()): void { this.lastRetry = null; this.lastProgress = now; }
 
   frame(kind: FuigoFrame): void {
     const now = this.now();
+    // Inner and outer retries can share an attempt number. Ignore echoes, including on the other rail.
+    if (kind && typeof kind === "object") {
+      if (this.lastRetry?.attempt === kind.attempt && this.lastRetry.reasonHash === kind.reasonHash) return;
+      this.lastRetry = kind;
+      this.lastProgress = now;
+      return;
+    }
     switch (kind) {
-      case "progress": this.lastProgress = now; break;
+      case "progress": this.progress(now); break;
       // a repeated start of an open operation keeps its first moment: one operation, one clock
       case "compact_start": if (this.compactSince === null) this.compactSince = now; break;
       case "flush_start": if (this.flushSince === null) this.flushSince = now; break;
       // an end is progress for the ordinary rules and clears only its own clock
-      case "compact_end": this.compactSince = null; this.lastProgress = now; break;
-      case "flush_end": this.flushSince = null; this.lastProgress = now; break;
+      case "compact_end": this.compactSince = null; this.progress(now); break;
+      case "flush_end": this.flushSince = null; this.progress(now); break;
       case "failed": this.failedAt = now; break;
     }
   }
@@ -144,7 +160,7 @@ export class FuigoSilenceWatch {
     if (typeof params.sessionId === "string" && sessionId && params.sessionId !== sessionId) return;
     if (params._meta?.isReplay === true) return;
     const running = typeof params.runningPromptId === "string" ? params.runningPromptId : null;
-    if (running !== null && running !== this.runningPromptId) this.lastProgress = this.now();
+    if (running !== null && running !== this.runningPromptId) this.progress();
     this.runningPromptId = running;
   }
 

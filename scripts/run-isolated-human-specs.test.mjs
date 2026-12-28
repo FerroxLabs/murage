@@ -18,6 +18,8 @@ describe("human specs that need a harness of their own run on it", () => {
     for (const file of all) expect(existsSync(new URL(`../${isolatedConfigFor(file)}`, import.meta.url)), file).toBe(true);
     const dealt = [1, 2, 3, 4, 5, 6].flatMap(n => isolatedSpecsForShard(e2e, `${n}/6`));
     expect(dealt.sort()).toEqual(all);
+    const shards = parse(read(".github/workflows/ci.yml")).jobs.human.strategy.matrix.human_shard;
+    expect(shards.flatMap(n => isolatedSpecsForShard(e2e, `${n}/${shards.length}`)).sort()).toEqual(all);
     expect(() => isolatedSpecsForShard(e2e, "7/6")).toThrow("--shard");
     expect(isolatedConfigFor("intake.human.spec.ts")).toBeNull();
   });
@@ -38,6 +40,12 @@ describe("human specs that need a harness of their own run on it", () => {
     const ci = parse(read(".github/workflows/ci.yml"));
     const steps = ci.jobs.human.steps.map(step => step.run ?? "").join("\n");
     expect(steps).toContain('node scripts/run-isolated-human-specs.mjs --shard="$HUMAN_SHARD"');
+  });
+
+  // Its page has its own Vite server, and two of its cases are wrong under the seeded config's phone project.
+  it("the shared parts' spec keeps its own config, also on a full run", () => {
+    expect(isolatedConfigFor("look-kit.human.spec.ts")).toBe("src/e2e/look-kit.config.ts");
+    expect(read("playwright.config.ts")).toContain('"**/look-kit.human.spec.ts"');
   });
 
   // A scoped confirmation names files by hand: the isolated ones must still

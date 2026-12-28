@@ -11,7 +11,7 @@ import type { TurnStateEnvelope, TurnStateCapabilities, SendActionTarget, Scoped
 // new Ask drops it within the same signed-in scope. Closing ends every request and timer of that opening; reopening follows it.
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, useStore, useStreaming, type AppState, type Bot, type Message } from "@/state/store";
-import { persistedHelpAction, isDefinitiveFailure, outboxHoldsSend } from "@/state/send-delivery";
+import { persistedHelpAction, isDefinitiveFailure, isUnconfirmedSend, outboxHoldsSend } from "@/state/send-delivery";
 import { draftAllowed } from "@/lib/drafts";
 import { useTurnLive, type TurnLive } from "@/state/turn-status";
 import { newSendId } from "@/lib/send-id";
@@ -23,6 +23,7 @@ import { en, type LocaleKey } from "@/locales";
 
 import { fixtureAskCopy } from "./help-ask-fixture-copy";
 import { BOX_FRAME, BoxHead, BoxBody, BoxFoot } from "../ui/BoxShell";
+import { enterSaves } from "@/lib/composer-enter";
 // The historical fixture uses its pinned copy; current Help copy and sender
 // contracts remain owned by A3. Production does not mount this component.
 const hx = (key: string, params?: Record<string, string | number>): string => {
@@ -125,9 +126,10 @@ export function askView(record: AskRecord, bot: Bot | undefined, live: TurnLive 
 }
 
 /** A send error the server meant (a 4xx refusal), or words that never left (the outbox is full): Try again is honest.
- *  Anything else (the outbox gave up, a timeout) may have reached the server, so it is never called refused. */
+ *  Anything else (the outbox gave up, a timeout, an answer the server could not confirm) may have reached the server, so
+ *  it is never called refused. */
 export function deliveryRefused(error: unknown): boolean {
-  return isDefinitiveFailure(error) || (error as { status?: unknown } | null)?.status === 507;
+  return (isDefinitiveFailure(error) && !isUnconfirmedSend(error)) || (error as { status?: unknown } | null)?.status === 507;
 }
 
 /** What a failed Remove from line means, from the 404's `state` (section 9.4, G-L1). "again": the row is still being
@@ -593,7 +595,7 @@ export default function HelpAsk({ screenTitle, onOpenChat }: HelpAskProps) {
       ) : (
         <form className="flex flex-col gap-2.5" onSubmit={(event) => { event.preventDefault(); if (valid) send(chief.id, chief.threadId, words, askText(words, screenTitle)); }}>
           <p className={line}>{hx("ux.l4b.answers", { name })}</p>
-          <textarea autoFocus ref={input} onKeyDown={event => { if (event.key !== "Enter" || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return; if (event.nativeEvent.isComposing) return; event.preventDefault(); if (event.repeat || enterHeld.current || !valid) return; enterHeld.current = true; send(chief.id, chief.threadId, words, askText(words, screenTitle)); }} aria-label={hx("ux.l4b.label")} placeholder={hx("ux.l4b.placeholder")} value={question} rows={3}
+          <textarea autoFocus ref={input} onKeyDown={event => { if (!enterSaves(event) || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return; event.preventDefault(); if (event.repeat || enterHeld.current || !valid) return; enterHeld.current = true; send(chief.id, chief.threadId, words, askText(words, screenTitle)); }} aria-label={hx("ux.l4b.label")} placeholder={hx("ux.l4b.placeholder")} value={question} rows={3}
             onChange={(event) => setQuestion(event.target.value)}
             className="w-full resize-y rounded-lg border border-hairline/60 bg-app px-3 py-2 text-[14px] text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border" />
           <p className="text-[12px] text-ink-secondary">{Array.from(words).length}/400</p>

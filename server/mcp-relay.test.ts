@@ -69,7 +69,7 @@ describe("validateRelayBody", () => {
 
 describe("small rules", () => {
   it("names the server and the kind of a protocol failure without upstream error text", async () => {
-    fake = await startFakeRemoteMcp({ auth: "none", mcpFailStatus: 418 });
+    fake = await startFakeRemoteMcp({ auth: "none", mcpFailStatus: 404 });
     const result = await relayMcpCall(context(rpc("tools/call", 1)));
     expect(result).toMatchObject({ ok: false, body: { code: "wrong-address" } });
     expect((result as { body: { error: string } }).body.error).toContain(new URL(fake.mcpUrl).hostname);
@@ -86,7 +86,7 @@ describe("small rules", () => {
     expect(relayFailure("wrong-address", "server").body.error).toBe("server: Nothing at this address answers as an MCP server. Check that you copied the whole link.");
   });
   it("identifies the configured server when several links use the same host", async () => {
-    fake = await startFakeRemoteMcp({ auth: "none", mcpFailStatus: 418 });
+    fake = await startFakeRemoteMcp({ auth: "none", mcpFailStatus: 404 });
     const result = await relayMcpCall(context(rpc("tools/call", 1), { name: "fixture-tools" }));
     expect(result).toMatchObject({ ok: false, body: { code: "wrong-address" } });
     expect((result as { body: { error: string } }).body.error).toContain("fixture-tools");
@@ -400,7 +400,9 @@ describe("relayMcpCall over streamable HTTP", () => {
     expect(failed).toMatchObject({ ok: false, status: 502, body: { code: "server-error" } });
     expect(JSON.stringify(failed)).not.toMatch(/UPSTREAM-BODY-TEXT|UPSTREAM-HEADER-TEXT/);
     fake.options.mcpFailStatus = 418;
-    expect(await relayMcpCall(context(rpc("tools/call", 1)))).toMatchObject({ ok: false, body: { code: "wrong-address" } });
+    const refused = await relayMcpCall(context(rpc("tools/call", 1)));
+    expect(refused).toMatchObject({ ok: false, status: 502, body: { code: "refused", error: expect.stringContaining("127.0.0.1 answered, but refused the request (code 418)") } });
+    expect(JSON.stringify(refused)).not.toMatch(/UPSTREAM-BODY-TEXT|UPSTREAM-HEADER-TEXT/);
     fake.options.mcpFailStatus = undefined;
     fake.options.mcpMovedTo = "https://elsewhere.example/mcp";
     expect(await relayMcpCall(context(rpc("tools/call", 1)))).toMatchObject({ ok: false, body: { code: "moved" } });

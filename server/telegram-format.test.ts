@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatTelegramHtml } from "./telegram-format.ts";
+import { formatTelegramHtml, telegramReplyParts } from "./telegram-format.ts";
 
 describe("Telegram Markdown formatting", () => {
   it("renders model bold and italic instead of literal Markdown delimiters", () => {
@@ -46,4 +46,20 @@ describe("Telegram Markdown formatting", () => {
     expect(formatTelegramHtml("391.")).toBe("391.");
     expect(formatTelegramHtml("3. third\n4. fourth")).toBe("3. third\n4. fourth");
   });
+});
+
+it("a code block cut between two messages is code in both, and what follows it is not", () => {
+  const code = Array.from({ length: 200 }, (_, i) => `const value${i} = "${"x".repeat(20)}";`).join("\n");
+  const parts = telegramReplyParts(`Before\n\n\`\`\`js\n${code}\n\`\`\`\nAfter`).map(part => formatTelegramHtml(part));
+  expect(parts.length).toBeGreaterThan(1);
+  for (const part of parts) expect(part.split("<pre>").length).toBe(part.split("</pre>").length);
+  expect(parts[1]).toMatch(/^\(2\/\d+\)\n<pre>const value/);
+  expect(parts.at(-1)).toMatch(/<\/pre>\nAfter$/);
+  expect(parts.join("").match(/const value\d+/g)).toHaveLength(200);
+});
+it("never cuts an emoji, and leaves a reply that fits as it is", () => {
+  expect(telegramReplyParts("x".repeat(4096))).toEqual(["x".repeat(4096)]);
+  const parts = telegramReplyParts("a" + "\u{1F600}".repeat(4000));
+  for (const part of parts) expect(part).not.toMatch(/\p{Cs}/u);
+  expect(parts.join("").match(/\u{1F600}/gu)).toHaveLength(4000);
 });

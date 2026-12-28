@@ -5,7 +5,7 @@ import { PullbackFixture, BOT, THREAD } from './pullback-layers.fixture';
 import type { Action } from '../state/store';
 import type { PullbackProbe } from './pullback-layers.observer';
 import { openSidebar } from './fixtures';
-import { headerMoreButton, phoneLayout } from './chat-controls';
+import { headerMoreButton, phoneLayout, modelPickerDialog, modelSearch } from './chat-controls';
 
 let fixture: PullbackFixture;
 let coldSettings: { requested: Promise<unknown>; release: () => Promise<void> } | undefined;
@@ -54,6 +54,14 @@ function settingsReturnTarget(page: Page) {
 }
 async function settings(page: Page) {
   await page.keyboard.press('Control+,');
+  await expect(page.getByRole('textbox', { name: 'Search settings', exact: true })).toBeVisible();
+}
+// 1.0.28: the window's shortcuts wait while a dialog is open (shortcutIsFree, src/lib/escape-layer.ts). Settings still
+// comes over one, from a link or a button that asks for it.
+async function settingsOverDialog(page: Page) {
+  await page.keyboard.press('Control+,');
+  expect(await names(page)).not.toContain('settings');
+  await dispatch(page, { type: 'toggleAppSettings', open: true });
   await expect(page.getByRole('textbox', { name: 'Search settings', exact: true })).toBeVisible();
 }
 async function palette(page: Page) {
@@ -193,7 +201,7 @@ test('B6: Routines loading cover paints below Settings and dismisses to Today', 
 for (const reverse of [false, true]) test(`H3/B7: equal-kind Team library and Settings agree on paint and Escape, reverse=${reverse}`, async ({ page }) => {
   if (reverse) await settings(page);
   await dispatch(page, { type: 'showTeamLibrary' }); await expect.poll(() => names(page)).toContain('team-library');
-  if (!reverse) await settings(page);
+  if (!reverse) await settingsOverDialog(page);
   const top = reverse ? 'team-library' : 'settings';
   await expect.poll(async () => (await layers(page))[0].name).toBe(top);
   await paint(page, top); const before = await layers(page);
@@ -219,7 +227,7 @@ for (const rejected of [false, true]) test(`B8: phone drawer Team library portal
     await page.getByRole('button', { name: 'New or share', exact: true }).click();
     await page.getByText('Browse templates…', { exact: true }).click();
     await expect.poll(() => names(page)).toEqual(['team-library']);
-    await settings(page); await page.keyboard.press('Escape');
+    await settingsOverDialog(page); await page.keyboard.press('Escape');
     await expect.poll(() => names(page)).toEqual(['team-library']);
     const geometry = await page.locator('#murage-layer-host > [data-layer-surface]').evaluate(node => {
       const box = node.getBoundingClientRect();
@@ -242,7 +250,7 @@ for (const rejected of [false, true]) test(`B8: phone drawer Team library portal
 
 for (const kind of ['bots', 'channels'] as const) test(`B9: actual archived ${kind} and nested ConfirmDelete outrank Settings`, async ({ page }) => {
   await auxiliary(page, kind); const archive = (await layers(page))[0];
-  await settings(page); await expect.poll(async () => (await layers(page))[0].id).toBe(archive.id);
+  await settingsOverDialog(page); await expect.poll(async () => (await layers(page))[0].id).toBe(archive.id);
   await paint(page, archive.name);
   await page.getByRole('button', { name: kind === 'bots' ? 'Delete Pullback bot' : 'Delete', exact: true }).click();
   await expect.poll(async () => (await layers(page)).length).toBe(3);
@@ -505,7 +513,7 @@ for (const control of ['model', 'revoke'] as const) for (const foreign of ['none
     await settings(page);
     await page.evaluate(control => window.dispatchEvent(new CustomEvent('pullback:control', { detail: control })), control);
     const trigger = page.locator('[data-pullback-controls] [aria-haspopup="dialog"]');
-    const target = control === 'model' ? page.getByRole('textbox', { name: 'Search models', exact: true }) : page.locator('[data-pullback-controls] [role="alertdialog"] button').first();
+    const target = control === 'model' ? modelSearch(modelPickerDialog(page)) : page.locator('[data-pullback-controls] [role="alertdialog"] button').first();
     if (control === 'model') { await trigger.click(); await target.fill('keep'); }
     await target.focus();
     for (const mode of ['composing', 'prevented']) {
@@ -714,7 +722,7 @@ for (const group of [false, true]) test(`R22-OWNERS: actual ${group ? 'group' : 
   await dispatch(page, { type: 'select', id });
   await expect.poll(() => page.evaluate(() => window.pullback.state.selectedId)).toBe(id);
   await expect(page.getByRole('log', { name: group ? 'Channel Pullback channel' : 'Conversation with Pullback bot', exact: true })).toBeVisible();
-  const menuFind = !group && await phoneLayout(page);
+  const menuFind = !group;
   const opener = menuFind ? headerMoreButton(page) : page.getByRole('button', { name: 'Find in conversation', exact: true });
   await expect(opener).toBeVisible();
   const release = await hold(page, 'ChatFindBar.tsx');
@@ -723,7 +731,7 @@ for (const group of [false, true]) test(`R22-OWNERS: actual ${group ? 'group' : 
     if (menuFind) {
       const menu = page.getByRole('menu', { name: 'More header actions', exact: true });
       await expect(menu).toBeVisible();
-      await menu.getByRole('menuitemcheckbox', { name: /^Find in conversation/ }).click();
+      await menu.getByRole('menuitemcheckbox', { name: /^Find in this chat/ }).click();
     }
     const name = group ? 'group-find' : 'chat-find';
     await expect.poll(() => names(page)).toEqual([name]);
@@ -824,7 +832,7 @@ for (const reverse of [false, true]) test(`R24-H1 / R24-AUDIT BF-24: Watch a fil
     await picker.getByRole('button', { name: 'Cancel', exact: true }).focus();
     await page.keyboard.press('c');
     expect((await names(page)).filter(name => name.startsWith('routine-') || name === 'new-routine-sheet')).toEqual(['routine-watch']);
-    await settings(page);
+    await settingsOverDialog(page);
   }
   await paint(page, 'settings');
   await page.keyboard.press('Escape'); await expect.poll(() => names(page)).not.toContain('settings');
@@ -884,7 +892,7 @@ test('R24-H1 BF-26: webhook editor Settings paint, editable Escape and opener re
   const editor = page.getByRole('dialog', { name: 'New local webhook', exact: true });
   await expect(editor).toBeVisible();
   await expect(editor.locator('button').first()).toBeFocused();
-  await settings(page); await paint(page, 'settings');
+  await settingsOverDialog(page); await paint(page, 'settings');
   await page.keyboard.press('Escape'); await expect.poll(() => names(page)).not.toContain('settings');
   await editor.getByText('Advanced options', { exact: true }).click();
   await editor.locator('input').first().focus(); await page.keyboard.press('Escape'); await expect(editor).toBeVisible();

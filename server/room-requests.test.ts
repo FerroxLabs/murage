@@ -6,6 +6,7 @@
 // restore handling, pruning.
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it } from "vitest";
+import { isLowDisk } from "./db-busy.ts";
 import { settleProjectUsage } from "./usage-ledger.ts";
 import { initializeProjectTables, prepareProjectTablesForRestore } from "./project-tables.ts";
 import { readyTeams } from "./shared-ready.ts";
@@ -41,6 +42,7 @@ import {
   requestReplyTarget,
   roomCardRequest,
   roomRequest,
+  roomRequestsTransaction,
   rootCounters,
   type RoomRequestLineage,
 } from "./room-requests.ts";
@@ -835,5 +837,20 @@ describe("whose turn raised a room card that names no request", () => {
     // an owner's turn that waited long for an answer outlives the other person's request that raised the card
     db.prepare("UPDATE room_requests SET created_at=?,dispatched_at=? WHERE id=?").run(month.at - 10, month.at - 10, owners);
     expect([raised(month), other(month, true), other(month, false)]).toEqual([null, true, false]);
+  });
+});
+
+describe("a full disk inside a room transaction", () => {
+  it("reaches the caller as a full disk, though SQLite has already rolled back, alone and inside another transaction", () => {
+    db.exec("CREATE TABLE disk_fill(v BLOB)");
+    const cap = Number(db.prepare("PRAGMA page_count").get()!.page_count) + 2;
+    db.exec(`PRAGMA max_page_count=${cap}`);
+    const fill = () => { for (let i = 0; i < 50; i++) db.prepare("INSERT INTO disk_fill VALUES (zeroblob(4000))").run(); };
+    const caught = (work: () => void): unknown => { try { work(); return undefined; } catch (error) { return error; } };
+    const outer = caught(() => roomRequestsTransaction(db, fill));
+    expect({ low: isLowDisk(outer), open: db.isTransaction, message: (outer as Error)?.message }).toEqual({ low: true, open: false, message: "database or disk is full" });
+    const nested = caught(() => roomRequestsTransaction(db, () => roomRequestsTransaction(db, fill)));
+    expect({ low: isLowDisk(nested), open: db.isTransaction }).toEqual({ low: true, open: false });
+    expect(Number(db.prepare("SELECT COUNT(*) AS n FROM disk_fill").get()!.n)).toBe(0);
   });
 });

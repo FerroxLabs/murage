@@ -215,12 +215,18 @@ async function readBoxJson(res: Response, signal?: AbortSignal): Promise<any> {
     return null;
   }
 }
-async function resumeBox(signal?: AbortSignal): Promise<boolean> {
+/** Why the provider would not start the computer, in its own words when it gave any. */
+function refusedToStart(status: number, body: any): string {
+  const said = [body?.message, body?.error?.message, body?.error].find((value) => typeof value === "string" && value.trim());
+  return `the computer did not start: its provider refused (HTTP ${status}${said ? `: ${said.replace(/\s+/g, " ").trim().slice(0, 300)}` : ""})`;
+}
+/** Null once the computer is awake, else the reason it is not. */
+async function resumeBox(signal?: AbortSignal): Promise<string | null> {
   const auth = { authorization: `Bearer ${token()}`, "content-type": "application/json" };
   const bounded = () => (signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000));
   const resumed = await proxyFetch("computer", `${BOX_API}/boxes/${boxId}/resume`, { method: "POST", headers: auth, signal: bounded() });
   if (resumed.status >= 500) { proxyTransportLost("computer"); throw new Error("MEMORY_CONTEXT_REVOKED"); }
-  if (!resumed.ok) return false;
+  if (!resumed.ok) return refusedToStart(resumed.status, await readBoxJson(resumed, signal));
   const deadline = Date.now() + WAKE_BUDGET_MS;
   while (Date.now() < deadline && !signal?.aborted) {
     await new Promise((r) => setTimeout(r, 2000));
@@ -229,11 +235,11 @@ async function resumeBox(signal?: AbortSignal): Promise<boolean> {
     const state = body?.box?.state;
     if (res.status >= 500 || !body || typeof body !== "object" || Array.isArray(body)
       || res.ok && typeof state !== "string") { proxyTransportLost("computer"); throw new Error("MEMORY_CONTEXT_REVOKED"); }
-    if (!res.ok) return false;
-    if (state && ["idle", "ready", "running"].includes(state)) return true;
-    if (state === "error") return false;
+    if (!res.ok) return refusedToStart(res.status, body);
+    if (state && ["idle", "ready", "running"].includes(state)) return null;
+    if (state === "error") return "the computer could not start: its provider reports an error state";
   }
-  return false;
+  return "the computer is asleep and did not wake in time";
 }
 
 async function runOnBox(command: string, timeoutMs = 60_000, allowWake = true, signal?: AbortSignal): Promise<RunOut> {
@@ -266,9 +272,9 @@ async function runOnBox(command: string, timeoutMs = 60_000, allowWake = true, s
   if (res.status === 409 && allowWake) {
     const code = body?.code ?? body?.error?.code ?? "";
     if (/machine_not_running|box_starting|not_running|starting/i.test(String(code))) {
-      const woke = await resumeBox(signal);
-      if (woke) return runOnBox(command, timeoutMs, false, signal);
-      return { ok: false, exitCode: null, stdout: "", stderr: "the computer is asleep and did not wake in time" };
+      const asleep = await resumeBox(signal);
+      if (asleep === null) return runOnBox(command, timeoutMs, false, signal);
+      return { ok: false, exitCode: null, stdout: "", stderr: asleep };
     }
   }
   return {
@@ -320,7 +326,7 @@ async function waitForNavigation(
 }
 
 const ENV = 'export DISPLAY=${DISPLAY:-:0}';
-const CUA_ENV = "CUA_DRIVER_INSTALL_CHANNEL=python_package CUA_DRIVER_RS_TELEMETRY_ENABLED=0";
+const CUA_ENV = "CUA_DRIVER_INSTALL_CHANNEL=python_package CUA_DRIVER_RS_TELEMETRY_ENABLED=0 CUA_DRIVER_RS_UPDATE_CHECK=false";
 /** Resolve the real display size into $W/$H for box-side click scaling. */
 const GEOMETRY = [
   "g=$(xdotool getdisplaygeometry 2>/dev/null)",
@@ -370,7 +376,7 @@ function captureBlock(settleMs = SETTLE_MS, crop: CropRegion | null = null): str
     'raw=/tmp/muragebox-shot.png',
     `rm -f "$f" 2>/dev/null || true`,
     `rm -f "$raw" 2>/dev/null || true`,
-    `if [ -x ${REMOTE_CUA_EXECUTABLE} ] && ${REMOTE_CUA_EXECUTABLE} status --socket ${REMOTE_CUA_SOCKET} >/dev/null 2>&1 && env ${CUA_ENV} ${REMOTE_CUA_EXECUTABLE} call get_desktop_state ${shellQuote(JSON.stringify({ scope: "desktop", session: REMOTE_CUA_SESSION }))} --socket ${REMOTE_CUA_SOCKET} --screenshot-out-file "$raw" >/dev/null 2>&1 && command -v convert >/dev/null 2>&1 && convert "$raw" -quality ${JPEG_QUALITY} "$f" 2>/dev/null; then echo "CAPTURE CUA"; else scrot -o -q ${JPEG_QUALITY} "$f" 2>/dev/null || import -window root -quality ${JPEG_QUALITY} "$f" 2>/dev/null || ffmpeg -y -f x11grab -i "$DISPLAY" -frames:v 1 -q:v 6 "$f" >/dev/null 2>&1; echo "CAPTURE X11"; fi`,
+    `if [ -x ${REMOTE_CUA_EXECUTABLE} ] && ${REMOTE_CUA_EXECUTABLE} status --socket ${REMOTE_CUA_SOCKET} >/dev/null 2>&1 && env ${CUA_ENV} ${REMOTE_CUA_EXECUTABLE} call get_desktop_state ${shellQuote(JSON.stringify({ session: REMOTE_CUA_SESSION }))} --socket ${REMOTE_CUA_SOCKET} --screenshot-out-file "$raw" >/dev/null 2>&1 && command -v convert >/dev/null 2>&1 && convert "$raw" -quality ${JPEG_QUALITY} "$f" 2>/dev/null; then echo "CAPTURE CUA"; else scrot -o -q ${JPEG_QUALITY} "$f" 2>/dev/null || import -window root -quality ${JPEG_QUALITY} "$f" 2>/dev/null || ffmpeg -y -f x11grab -i "$DISPLAY" -frames:v 1 -q:v 6 "$f" >/dev/null 2>&1; echo "CAPTURE X11"; fi`,
     // only re-encode when the display is bigger than the model's space —
     // ImageMagick startup is the most expensive step in the old pipeline
     downscale,
@@ -654,7 +660,7 @@ const TOOLS = [
   {
     name: "computer_request_help",
     description:
-      "Ask the person to take over this computer (a login, a CAPTCHA, anything you should not do alone) and wait until they hand control back. Also call it with no reason when an action was refused because a person is already driving. You cannot take control yourself: this only asks.",
+      "Ask the person to take over this computer (a login, a CAPTCHA, anything you should not do alone) and wait until they hand control back. Also call it with no reason when an action was refused because a person is already driving. You cannot take over yourself: this only asks.",
     inputSchema: {
       type: "object",
       properties: {
@@ -955,7 +961,7 @@ async function frameWithheld(id: Reply, note: string): Promise<boolean> {
   if (!driving.held && driving.available) return false;
   text(
     id,
-    `${note}\n(${driving.held ? "A person took control of this computer while this call was running" : "Murage could not confirm whether a person is controlling this computer"}, ` +
+    `${note}\n(${driving.held ? "A person took over this computer while this call was running" : "Murage could not confirm whether a person is controlling this computer"}, ` +
       "so the screen it captured is not shown to you. The action may already have happened: do not repeat it. " +
       `Call ${murageToolOnThisServer("computer_request_help")} (no reason needed) to wait for them to finish, ` +
       "then take a fresh screenshot before your next action.)",
@@ -999,14 +1005,14 @@ async function call(id: Reply, name: string, args: any, signal: AbortSignal = ne
           id,
           sawHold
             ? "The person has finished driving and handed control back. The screen may have changed while they drove: take a fresh screenshot before your next action."
-            : "The person saw your request and dismissed it without taking control. Carry on yourself.",
+            : "The person saw your request and dismissed it without taking over. Carry on yourself.",
         );
       }
     }
     if (requestId) await control.expireHelp(requestId);
     return text(
       id,
-      "Nobody took control within the wait window. Carry on carefully, or ask again if you are truly stuck.",
+      "Nobody took over within the wait window. Carry on carefully, or ask again if you are truly stuck.",
       true,
     );
   }

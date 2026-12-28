@@ -122,6 +122,26 @@ it("two owner turns on one thread: the second is process=reused, and a backgroun
   } finally { info.mockRestore(); }
 }, 40_000);
 
+it("a memory warning in one turn is not the reason a kept engine closes in the next (CRASHTEXT c)", async () => {
+  vi.stubEnv("MURAGE_WARM_POOL_BUDGET_MB", "100000"); vi.stubEnv("MURAGE_WARM_POOL_MIN_FREE_MB", "0");
+  vi.stubEnv("FAKE_CLAUDE_SCRIPT", JSON.stringify([
+    [["stderr", "starting up\n", 30_000], ["stderr", "tool process: JavaScript heap out of memory\n"], ["text", "done"]],
+    [["die", "", 5]],
+  ]));
+  const lines: string[] = [];
+  const info = vi.spyOn(console, "info").mockImplementation((line: unknown) => { if (typeof line === "string") lines.push(line); });
+  try {
+    const owner = await create();
+    const first = await turn(owner, "drv-warned");
+    await turn(owner, "drv-warned", { resumeCursor: first.sessionId });
+    expect(lines.filter(l => l.startsWith("claude dispatch thread=drv-warned ")).at(1)).toContain("process=reused");
+    const said = owner.recorder.events.flatMap(event => event.type === "runtime.error" ? [event.message] : []);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain("Claude closed");
+    expect(said[0]).not.toContain("memory");
+  } finally { info.mockRestore(); }
+}, 40_000);
+
 it("over budget retires idle children but never an active one", async () => {
   vi.stubEnv("MURAGE_WARM_POOL_BUDGET_MB", "100000"); vi.stubEnv("MURAGE_WARM_POOL_MIN_FREE_MB", "0");
   const owner = await create();

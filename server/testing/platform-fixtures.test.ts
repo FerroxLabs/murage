@@ -3,7 +3,12 @@
 import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
 import { expect, it, vi } from "vitest";
-import { denyFixtureRead, fixtureLink, fixturePlatformEnv, stopFixtureServer } from "./platform-fixtures.ts";
+import { wasSelfKilled, expectedInventoryRoot, denyFixtureRead, fixtureLink, fixturePlatformEnv, stopFixtureServer } from "./platform-fixtures.ts";
+
+it("inventory keys fold Windows drive paths and preserve Unix case", () => {
+  expect(expectedInventoryRoot("d:\\Temp\\Example", "win32")).toBe("D:/temp/example");
+  expect(expectedInventoryRoot("/Temp/Example", "linux")).toBe("/Temp/Example");
+});
 
 function childFixture() {
   const child = Object.assign(new EventEmitter(), {
@@ -84,4 +89,13 @@ it("uses mode 000 with a mode 600 undo on POSIX", () => {
 });
 it("keeps only fixture OS plumbing, without ambient credentials", () => {
   expect(fixturePlatformEnv({ SystemRoot: "C:\\Windows", Path: "untrusted", OPENAI_API_KEY: "fake-canary", TEMP: "C:\\tmp" })).toEqual({ SystemRoot: "C:\\Windows", TEMP: "C:\\tmp" });
+});
+
+it("a failed exit or timeout cannot stand in for a fixture self-kill", () => {
+  const exit = { signal: null, status: 1, stderr: "[fixture self SIGKILL]\n" };
+  expect(wasSelfKilled(exit, "win32")).toBe(true);
+  expect(wasSelfKilled({ ...exit, stderr: "" }, "win32")).toBe(false);
+  expect(wasSelfKilled({ ...exit, error: Error("timeout") }, "win32")).toBe(false);
+  expect(wasSelfKilled(exit, "linux")).toBe(false);
+  expect(wasSelfKilled({ status: null, signal: "SIGTERM", stderr: "" }, "linux")).toBe(false);
 });

@@ -17,6 +17,7 @@ import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import type { LearnedChipHandlers, ThreadChips } from "@/lib/learned-chips";
 import { KEEP_WINDOW_MS, buildChip, chipClause, keepAvailable, templateKey, type ChipItem, type ChipModel } from "../../shared/learned-chip";
+import { escapeCancels } from "@/lib/composer-enter";
 
 const key = (name: string) => `learnedChip.${name}` as LocaleKey;
 const LESSON_MAX = 280;
@@ -169,7 +170,7 @@ function LearnedChipBody({ botName, items, handlers, onChanged, defaultOpen = fa
   const closeSheet = () => { setOpen(false); setEditing(null); setFocusNext("chip"); };
 
   return (
-    <div className="mt-1.5 min-w-0" data-testid="learned-chip" onKeyDown={event => { if (event.key === "Escape" && open) { event.stopPropagation(); closeSheet(); } }}>
+    <div className="mt-1.5 min-w-0" data-testid="learned-chip" onKeyDown={event => { if (escapeCancels(event) && open) { event.stopPropagation(); closeSheet(); } }}>
       <button
         ref={chipButton} type="button" data-learned-focus="chip" className={CHIP}
         aria-expanded={open} aria-controls={sheetId} aria-label={t(key("chipLabel"), { bot: botName })}
@@ -187,7 +188,7 @@ function LearnedChipBody({ botName, items, handlers, onChanged, defaultOpen = fa
                     <input
                       ref={input} value={draft} maxLength={item.kind === "remembered" ? 1000 : LESSON_MAX} disabled={busy} aria-label={t(key("editLabel"), { bot: botName })}
                       onChange={event => setDraft(event.target.value)}
-                      onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setEditing(null); setFocusNext(`edit:${item.eventId}`); } }}
+                      onKeyDown={event => { if (escapeCancels(event)) { event.stopPropagation(); setEditing(null); setFocusNext(`edit:${item.eventId}`); } }}
                       className={`min-h-11 min-w-0 flex-1 rounded-lg border border-hairline bg-app px-3 text-[13px] ${FOCUS}`}
                     />
                     <button type="submit" disabled={busy || !draft.trim()} className={ACTION}>{t(key("save"))}</button>

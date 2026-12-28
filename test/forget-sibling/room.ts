@@ -17,9 +17,9 @@ import { raiseLevel } from '../../server/testing/raise-level.ts';
 export type EngineParts = { system: string; memoryContext: string; text: string };
 export type Dispatch = {
   kind: 'save' | 'answer' | 'error'; threadId: string; botId: string | null; instanceId: string; delegated?: { status: number; result: any }; parts: EngineParts; resumeCursor: string | null; sessionReset: boolean;
-  memoryMounted: boolean; saved?: Array<{ status: number; result: any }>; search?: { status: number; result: any }; get?: { status: number; result: any };
+  memoryMounted: boolean; saved?: Array<{ status: number; result: any }>; list?: { status: number; result: any }; thread?: { status: number; result: any }; search?: { status: number; result: any }; get?: { status: number; result: any };
 };
-export type Plan = { saves?: string[]; saveFrom?: string; query?: string; handles?: Array<{ id: string; version: number }>; reply?: string; delegate?: { toBotId: string; message: string }; limit?: string };
+export type Plan = { saves?: string[]; saveFrom?: string; query?: string; threadQuery?: string; handles?: Array<{ id: string; version: number }>; reply?: string; delegate?: { toBotId: string; message: string }; limit?: string };
 /** One plan for every bot, or (byBot) one per bot id, the rest falling back to the top level. */
 export type Plans = Plan & { byBot?: Record<string, Plan> };
 
@@ -59,6 +59,8 @@ const REPLACEMENT = `void (async () => {
       saveFs.appendFileSync(out, JSON.stringify({ kind: 'save', ...base, read, saved }) + '\\n');
     } else {
       const search = typeof plan.query === 'string' ? await call('/api/internal/memory/search', { query: plan.query, limit: 10 }) : undefined;
+      const thread = typeof plan.threadQuery === 'string' ? await call('/api/internal/memory/thread-search', { query: plan.threadQuery }) : undefined;
+      const list = typeof plan.threadQuery === 'string' ? await call('/api/internal/memory/thread-list', {}) : undefined;
       const get = Array.isArray(plan.handles) ? await call('/api/internal/memory/get', { handles: plan.handles }) : undefined;
       // a hand-off to a teammate, through the agents tool's own route with this turn's credential
       let delegated;
@@ -69,7 +71,7 @@ const REPLACEMENT = `void (async () => {
         const response = await fetch(new URL('/api/internal/delegate-bot', agents.MURAGE_HARNESS_URL), { method: 'POST', headers: {'content-type':'application/json', authorization:'Bearer ' + saveSecret('MURAGE_COMMS_TOKEN', agents)}, body: JSON.stringify({ fromBotId: botId, fromThreadId: turn.threadId, toBotId: plan.delegate.toBotId, message: plan.delegate.message, depth: 0 }) });
         delegated = { status: response.status, result: await response.json().catch(() => null) };
       }
-      saveFs.appendFileSync(out, JSON.stringify({ kind: 'answer', ...base, search, get, delegated }) + '\\n');
+      saveFs.appendFileSync(out, JSON.stringify({ kind: 'answer', ...base, search, thread, list, get, delegated }) + '\\n');
     }
     // limit: the engine ends this turn on its usage limit, after the prompt reached it (the owner's next message carries on)
     if (typeof plan.limit === 'string') {

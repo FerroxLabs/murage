@@ -406,9 +406,9 @@ describe("a spoken yes to a high-risk card (SEC-006 Decision 7)", () => {
     },
   );
 
-  it("a spoken yes for the rest of the call is an allow to the helper, never an allow-task", () => {
-    expect(approvalAnswer("yes for the rest of the call")).toBe("allow-for-call");
-    expect(approvalAnswer("yes for the rest of the call")).not.toBe("allow-task");
+  it("a spoken yes is only ever an allow, and none covers the rest of the call", () => {
+    expect(approvalAnswer("yes")).toBe("allow");
+    expect(approvalAnswer("yes for the rest of the call")).toBeNull();
   });
 
   it("a spoken no is posted once with no phone prompt", async () => {

@@ -637,8 +637,8 @@ describe("every limit-backup site asks the one gate", () => {
       const ticket=continuations.authorizeRaisedCard(snapshot,true)!;
       const application=applications.prepare(snapshot,kimi,'raised');
       expect(continuations.select(ticket,application)).toBe(true);expect(continuations.claim(ticket,application)).toBe(true);expect(applications.claim(application)).toBe(true);
-      const {validateOwnerLimitDispatch}=wiring(['validateOwnerLimitDispatch','ownerLimitSelectionCurrent','assertBackupStillUsable'],{
-        limitActiveDispatches:new Map([['fixture-generation',{ticket,application}]]),limitApplications:applications,ownerLimitContinuations:continuations,
+      const {validateOwnerLimitDispatch,requestEndedBeforeSubmission}=wiring(['requestEndedBeforeSubmission','validateOwnerLimitDispatch','ownerLimitSelectionCurrent','assertBackupStillUsable'],{
+        turnRequestByGeneration:new Map(),limitActiveDispatches:new Map([['fixture-generation',{ticket,application}]]),limitApplications:applications,ownerLimitContinuations:continuations,
         ownerLimitSnapshot:()=>({...snapshot,principal,epoch:applications.epoch('thread')}),DirectTurnSetupCancelled:Error,
         assertBackupAtDispatch,backupVerdict:verdict,backupRefusalOf:()=>"Kimi is hidden.",
         limitFailovers:{get:()=>({rowId:application.rowId,resendSendId:application.sendId,botId:'bot',threadId:'thread',sourceMessageId:'source',hop:1,state:'applied',to:kimi,from})},
@@ -646,7 +646,7 @@ describe("every limit-backup site asks the one gate", () => {
       });
       const context = vm.createContext({
         assertBackupAtDispatch, backupVerdict:verdict, backupRefusalOf:() => "Kimi is hidden.", submissionBoundary:boundary,
-        validateOwnerLimitDispatch, dispatchClaimId: 'fixture-generation',
+        validateOwnerLimitDispatch, requestEndedBeforeSubmission, dispatchClaimId: 'fixture-generation',
         providerRouteIsCurrent:() => true, activeProviderRouteIsCurrent:() => true, providerRoute:undefined, limitTurns:{assertCanSubmit(){}}, packGuard:{assertCurrent(){}},
         assertCursorNotSealed(){}, store:{taskByThread(){}}, bot:{id:"bot"}, threadId:"thread", instanceId:"engine", resumeCursor:undefined,
         turnSelection:selection, roomTurnSelection:selection, opts:undefined, trace:{mark(){}}, memoryReceipt:{accepted},

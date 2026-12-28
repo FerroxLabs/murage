@@ -84,12 +84,13 @@ describe("the composer on a phone", () => {
 
   it("mounts the + only on a phone and only while the composer is open", () => {
     // APPROVAL-ONE-CARD: and never while a card waits (the panel is the composer then)
-    expect(composer).toMatch(/phoneComposer && !locked && !approval && \(\s*<ComposerPlusMenu/);
+    expect(composer).toContain("const plus = !compact && phoneComposer && !locked && !approval;");
+    expect(composer).toMatch(/\{plus && \(\s*<ComposerPlusMenu/);
     expect(composer).toContain("const phoneComposer = narrowPlaceholder;");
   });
 
   it("hides the lower row's Attach, Goal and approval chip on a phone, and keeps them on every other screen", () => {
-    expect(composer).toMatch(/\{!locked && !phoneComposer && \(\s*<div className="flex items-center gap-1">/);
+    expect(composer).toMatch(/\{!locked && !phoneComposer && \(\s*<div className="flex min-w-0 flex-wrap items-center gap-1">/);
     // the desktop controls are still there for the wider layouts
     expect(composer).toContain('aria-label="Attach a file"');
     expect(composer).toContain('aria-label="Finish together"');
@@ -104,7 +105,7 @@ describe("the composer on a phone", () => {
 
   it("leaves Stop, Inject, dictation, the permission warnings and the send button outside every phone branch", () => {
     for (const marker of [
-      'aria-label="Stop this turn"',
+      "<StopTurn",
       "<ComposerInjectNow",
       'aria-label={stopControl === "mic" ? "Stop dictation" : "Start dictation"}',
       "<PushToTalk",
@@ -116,7 +117,9 @@ describe("the composer on a phone", () => {
       const before = composer.slice(Math.max(0, at - 220), at);
       expect(before, marker).not.toContain("phoneComposer");
     }
-    expect(composer).toMatch(/\{busy && !locked && \(!group \|\| !canInject\) && \(\s*<button\s+onClick=\{interruptTurn\}/);
+    // One Stop, whatever the box is doing: in the controls row, or under the card that has the box's place.
+    expect(composer).toContain("{!approval && <StopTurn bot={bot} group={group} noHeader={Boolean(compact)} />}");
+    expect(composer).toContain("{approval && <StopTurn bot={bot} group={group} alone />}");
     expect(composer).toContain("{canInject && <ComposerInjectNow");
   });
 
@@ -129,10 +132,10 @@ describe("the composer on a phone", () => {
 
   it("leaves the desktop and tablet composer's own classes as they were", () => {
     expect(composer).toContain('"flex-col rounded-3xl px-2"');
-    expect(composer).toContain('"flex items-center gap-1", phoneComposer && "contents"');
+    expect(composer).toContain('"flex flex-wrap items-center gap-1", phoneComposer && "contents"');
   });
 
   it("keeps the dock padding and the keyboard-aware wrapper untouched", () => {
-    expect(composer).toContain('data-composer className="pointer-events-none relative px-5 pb-3"');
+    expect(composer).toContain('data-composer className="pointer-events-none relative flex min-h-0 flex-col px-5 pb-3 [--spacing:4px]"');
   });
 });

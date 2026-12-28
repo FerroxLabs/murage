@@ -28,8 +28,9 @@ describe.skipIf(process.platform === "win32")("publish failure shown to the owne
         if (mode.startsWith('lost') || mode.startsWith('held')) {
           const { existsSync, writeFileSync } = await import('node:fs');
           const file = name => join(process.env.MURAGE_DATA_DIR, name);
-          if (method === 'DELETE') return new Response(null, {status: 500});
+          if (method === 'DELETE') return new Response(null, {status: mode === 'lost-missing' ? 404 : 500});
           if (deploy) {
+            if (existsSync(file('upload-sent'))) return new Response(null, {status: 429});
             writeFileSync(file('upload-sent'), '');
             while (!existsSync(file('upload-answer'))) await new Promise(resolve => setTimeout(resolve, 20));
             if (mode.startsWith('lost')) throw new TypeError('fetch failed');
@@ -135,6 +136,8 @@ describe.skipIf(process.platform === "win32")("publish failure shown to the owne
   }, 60000);
 
   it.each([
+    { label: "new site lost, rollback missing", update: false, mode: "lost-missing", end: "none", reason: "The site may be online at https://garden.netlify.app" },
+    { label: "new site lost, overlapping publish", update: false, mode: "lost-overlap", end: "none", reason: "The site may be online at https://garden.netlify.app" },
     { label: "new site lost, owner stop", update: false, mode: "lost", end: "stop", reason: "This turn ended before the site finished going up. The site may be online at https://garden.netlify.app, and it could not be removed yet." },
     { label: "new site lost, request cut", update: false, mode: "lost", end: "cut", reason: "The site may be online at https://garden.netlify.app, and it could not be removed yet." },
     { label: "update lost, owner stop", update: true, mode: "lost", end: "stop", reason: "so the new version may still go live. Open https://garden.netlify.app to check." },
@@ -167,10 +170,19 @@ describe.skipIf(process.platform === "win32")("publish failure shown to the owne
       const publish = fetch(fixture.info.url + "/api/internal/publish-site", { method: "POST", signal: request.signal, body: JSON.stringify(update ? { siteId: "site-fixture" } : { name: "garden" }),
         headers: { "content-type": "application/json", authorization: "Bearer " + dump.mcpConfig.mcpServers.agents.env.MURAGE_COMMS_TOKEN } }).catch(() => undefined);
       await expect.poll(() => existsSync(file("upload-sent")), { timeout: 15000 }).toBe(true);
+      if (mode === "lost-overlap") {
+        const second = await api("POST", "/api/internal/publish-site", { name: "garden" }, { authorization: "Bearer " + dump.mcpConfig.mcpServers.agents.env.MURAGE_COMMS_TOKEN });
+        expect(second.status).toBe(409);
+        expect(second.body.code).toBe("cancelled");
+      }
       if (end === "stop") expect((await api("POST", `/api/bots/${id}/interrupt`, { threadId })).status).toBe(200);
       if (end === "cut") { request.abort(); await new Promise(resolve => setTimeout(resolve, 300)); }
       writeFileSync(file("upload-answer"), "");
       await publish;
+      if (mode === "lost-missing") {
+        const sites = (await api("GET", `/api/bots/${id}/published-sites`)).body.sites;
+        expect(sites).toEqual([expect.objectContaining({ siteId: "site-fixture", needsAttention: true })]);
+      }
       await expect.poll(async () => (await rows()).filter(row => row.kind === "text" && row.text?.includes(reason)).length, { timeout: 10000 }).toBe(1);
       const transcript = await rows();
       expect(transcript.filter(row => /Nothing was|Nothing is/.test(row.text ?? ""))).toEqual([]);

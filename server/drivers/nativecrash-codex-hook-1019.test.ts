@@ -7,7 +7,7 @@ import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import { CodexHookGate } from './codex-hook.ts';
+import { CodexHookGate, hookSocketPath } from './codex-hook.ts';
 import { consumingFixture } from '../testing/consuming-fixture.ts';
 import { removeTempDir } from '../testing/cleanup.ts';
 import { watchEscapes } from '../testing/nativecrash-harness.ts';
@@ -28,7 +28,7 @@ it('codex hook: a fenced pretool answer closes the socket with no answer and rep
   const watch = watchEscapes(); cleanups.push(() => watch.stop());
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'nc-hook-'))); cleanups.push(() => removeTempDir(dir));
   const f = consumingFixture(undefined, { threadId: 'nc-hook' }); cleanups.push(() => f.close());
-  const gate = new CodexHookGate(join(dir, 'g.sock')); await gate.listen(); cleanups.push(() => { gate.close(); gate.release(); });
+  const gate = new CodexHookGate(process.platform === 'win32' ? hookSocketPath() : join(dir, 'g.sock')); await gate.listen(); cleanups.push(() => { gate.close(); gate.release(); });
   const receipts: boolean[] = [];
   gate.arm({ releaseBinding: f.binding, token: 'tok', onSession() {}, onPreTool: async () => ({ decision: 'allow', onTransport: (ok: boolean) => { receipts.push(ok); } }) });
   f.replace();

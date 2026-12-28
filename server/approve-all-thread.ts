@@ -8,6 +8,7 @@
 // the same code runs against the real Store in tests.
 import { bulkEligibility, bulkKindKey, type ApproveAllBatch, type ApproveAllBatches, type BatchCard, type BulkReasonKey, type BulkVerdict } from "./approve-all.ts";
 import { approvalDigestSync } from "./approval-fresh-auth.ts";
+import { cardHandle } from "../shared/approve-all-thread.ts";
 import type { Message, Store } from "./store.ts";
 import { senderWithheld } from "./transcript-page.ts";
 
@@ -25,6 +26,8 @@ export interface CardDeps {
 export interface PartitionDeps {
   /** The thread's open-card rows, oldest first, orphans merged, and whether that read is COMPLETE (V1). */
   openRows(threadId: string): { rows: Message[]; complete: boolean };
+  /** One stored row of this thread by its message id: the card a display handle names. */
+  rowById(threadId: string, messageId: string): Message | undefined;
   /** ONE batch read per window for the requested ids the rows do not hold (X2). */
   lookup(threadId: string, requestIds: string[]): OpenLookup;
   /** One bounded walker step for this thread (W2). */
@@ -37,7 +40,7 @@ export interface PartitionDeps {
 }
 export type ThreadDeps = PartitionDeps & CardDeps;
 
-export type ThreadStore = Pick<Store, "openRequestCardRowsStatus" | "openCardsForRequests" | "openCardForRequest" | "prepareOpenCardIndex" | "scanNewest" | "botByThread">;
+export type ThreadStore = Pick<Store, "openRequestCardRowsStatus" | "openCardsForRequests" | "openCardForRequest" | "prepareOpenCardIndex" | "scanNewest" | "botByThread" | "messageById">;
 
 /** The real dependencies over a Store. `sweepLimit` / `scanLimit` exist for tests that need a saturated index cheaply. */
 export function storeDeps(store: ThreadStore, opts: { sweepLimit?: number; scanLimit?: number } = {}): ThreadDeps {
@@ -46,6 +49,7 @@ export function storeDeps(store: ThreadStore, opts: { sweepLimit?: number; scanL
     lookupOne: (threadId, requestId) => store.openCardForRequest(threadId, requestId),
     scan: (threadId, visit) => store.scanNewest(threadId, visit, opts.scanLimit),
     openRows: (threadId) => store.openRequestCardRowsStatus(threadId, opts.sweepLimit),
+    rowById: (threadId, messageId) => store.messageById(threadId, messageId),
     lookup: (threadId, requestIds) => store.openCardsForRequests(threadId, requestIds),
     prepare: (threadId) => store.prepareOpenCardIndex(threadId),
     eligibility: bulkEligibility,
@@ -108,6 +112,7 @@ export interface ThreadPartition {
   eligible: Array<ThreadEntry & Record<string, unknown> & BatchCard>;
   later: ThreadEntry[];
   excluded: Array<ThreadEntry & { botId?: string; summary: string; reasonKey: BulkReasonKey }>;
+  /** Every list but `eligible` names a card by the id it was asked with. */
   closed: ThreadEntry[];
 }
 
@@ -133,43 +138,62 @@ function readWindow(deps: PartitionDeps, threadId: string, requestIds: string[])
   return { found, absent: new Set(missing.filter((id) => !found.has(id))), unknown: false };
 }
 
+/** The rows named by display handle, by the id they were asked with. The chat never holds an engine's own request id
+ *  (transcript-page.ts), so it asks with the handle, which names one stored row: that row is read, never looked up by request. */
+function rowsByHandle(deps: PartitionDeps, threadId: string, requestIds: string[]): Map<string, Message> {
+  const found = new Map<string, Message>();
+  for (const id of requestIds) {
+    const row = id.startsWith("p.") ? deps.rowById(threadId, id.slice(2)) : undefined;
+    if (row?.card?.requestId && cardHandle(row.id) === id) found.set(id, row);
+  }
+  return found;
+}
+
 /** U2, V1, V2, W1, W2: each requested id lands in EXACTLY ONE list. Throws PreviewUnavailable when completeness cannot be established. */
 export function partitionThread(deps: PartitionDeps, threadId: string, requestIds: string[]): ThreadPartition {
   let window: ReturnType<typeof readWindow>;
+  let handled: Map<string, Message>;
   try {
-    window = readWindow(deps, threadId, requestIds);
+    handled = rowsByHandle(deps, threadId, requestIds);
+    const native = requestIds.filter((id) => !handled.has(id));
+    window = native.length ? readWindow(deps, threadId, native) : { found: new Map(), absent: new Set(), unknown: false };
     if (window.unknown) {
       const prepared = deps.prepare(threadId);
       if (prepared !== "ready") throw new PreviewUnavailable(prepared);
-      window = readWindow(deps, threadId, requestIds);
+      window = readWindow(deps, threadId, native);
       if (window.unknown) throw new PreviewUnavailable("unknown");
     }
   } catch (error) {
     throw error instanceof PreviewUnavailable ? error : new PreviewUnavailable("lookup", error);
   }
-  const rows = [...window.found].map(([requestId, row], index) => ({ requestId, row, index }))
+  const rows = [...window.found, ...handled].map(([requestId, row], index) => ({ requestId, row, index }))
     .sort((a, b) => (a.row.at - b.row.at) || (a.index - b.index));
   const closedById = new Map<string, ThreadEntry>();
   const out: ThreadPartition = { eligible: [], later: [], excluded: [], closed: [] };
+  const read = new Set<string>();
   for (const { requestId, row } of rows) {
     const card = row.card!;
     // q1026-suitetimers: a card withheld from this reader (transcript-page.ts senderWithheld) carries no message id: its transcript omits the row
     const withheld = senderWithheld(row, deps.viewer);
     const entry = { threadId, requestId, messageId: withheld ? null : row.id };
     // judged on the row the preview resolved, never re-looked-up through the sweep (W1, X1)
-    if (!isOpen(card)) { closedById.set(requestId, entry); continue; }
+    // a card named twice (its handle and its request id) is answered once
+    if (!isOpen(card) || read.has(row.id)) { closedById.set(requestId, entry); continue; }
+    read.add(row.id);
     const botId = deps.botIdOf(threadId, row);
     const excludeWith = (reasonKey: BulkReasonKey) => out.excluded.push({ ...entry, ...(botId ? { botId } : {}), summary: card.summary ?? card.subtitle ?? "", reasonKey });
     // q1026-suitetimers: a card withheld from this reader's sender context (transcript-page.ts senderWithheld) stays, without its words
     if (withheld) { out.excluded.push({ ...entry, ...(botId ? { botId } : {}), summary: "", reasonKey: "needs-look" }); continue; }
     // V2: an orphaned row (answerable on its own) is excluded with its own reason; `not-open` is the closed list
     if (card.orphaned) { excludeWith("orphaned"); continue; }
-    const verdict = deps.eligibility(card, requestId);
+    // judged, frozen and applied under the card's own request id, as on the Inbox path; `messageId` says which handle it answers
+    const ownId = card.requestId!;
+    const verdict = deps.eligibility(card, ownId);
     if (!verdict.ok) { excludeWith(verdict.reasonKey); continue; }
     out.eligible.push({
-      ...entry, ...(botId ? { botId } : {}), kindLine: bulkKindKey(card.tool ?? ""),
+      ...entry, requestId: ownId, ...(botId ? { botId } : {}), kindLine: bulkKindKey(card.tool ?? ""),
       ...(typeof card.wants === "string" && card.wants ? { wants: card.wants } : {}),
-      digest: deps.digest(threadId, requestId, card as never),
+      digest: deps.digest(threadId, ownId, card as never),
       // what the phone shows and digests (design 7.3), as on the Inbox path
       card: { tool: card.tool, title: card.title, subtitle: card.subtitle, summary: card.summary, held: card.held,
         toolInputTruncated: card.toolInputTruncated, approvalScope: card.approvalScope, taskAllowKey: card.taskAllowKey },

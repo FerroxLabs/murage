@@ -93,7 +93,7 @@
 /* Drawn by other files with utility classes, which win over every layer. */
 .t-needs [data-needs-quick] { height: 36px; min-height: 0; padding: 0 14px; border: 1px solid var(--color-hairline); border-radius: var(--lk-r-control); background: var(--lk-btn); color: var(--color-ink); font: var(--lk-t-strong); }
 .t-needs [data-needs-quick]:hover { background: var(--lk-btn-hover); }
-.t-needs [data-first] [data-needs-quick]:first-child { border-color: var(--color-accent-border); background: var(--color-accent); color: var(--color-accent-ink); font-weight: 600; }
+.t-needs [data-first] [data-needs-quick]:first-child, .t-needs [data-first][data-review] .t-go > .lk-btn { border-color: var(--color-accent-border); background: var(--color-accent); color: var(--color-accent-ink); font-weight: 600; }
 .t-needs [data-needs-quick]:active { transform: scale(0.97); }
 .t-needs [data-needs-resolved] { border: 0; border-radius: var(--lk-r-row); background: transparent; }
 @media (pointer: coarse) { .t-needs [data-needs-quick] { height: 44px; } }

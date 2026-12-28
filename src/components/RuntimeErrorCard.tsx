@@ -9,7 +9,7 @@ import { localizedEngineClose } from "@/lib/plain-error";
 import { ENGINE_STOP_UNCONFIRMED_SENTENCE } from "../../shared/engine-close-copy.ts";
 import { inNativeShell, storeSafeText } from "@/lib/native-shell";
 import { isProviderSafetyBlock } from "../../shared/provider-safety";
-import { plainEngineError, withoutProviderSentence } from "../../shared/plain-engine-error";
+import { FUIGO_MODEL_STOP, plainEngineError, withoutProviderSentence } from "../../shared/plain-engine-error";
 import { describeTurnError } from "../../shared/turn-error-code";
 import { isMurageStartFailureLine, murageOwnFailureText } from "../../shared/murage-start-failure";
 import { DiagnosticDetails,type IncidentMessageSelection } from "./DiagnosticDetails";
@@ -26,10 +26,11 @@ export function RuntimeErrorCard({ message: rawMessage, details: rawDetails, err
   onOpenAppSettings?: (section: AppSettingsSection, anchor?: string) => void;
 }) {
   const titleId = useId();
-  if (rawMessage === REPLY_MEMORY_CHECK_FAILED) return (
+  const modelStopped = rawMessage.startsWith(FUIGO_MODEL_STOP);
+  if (modelStopped || rawMessage === REPLY_MEMORY_CHECK_FAILED) return (
     <div role="alert" className="flex max-w-full flex-wrap items-center gap-x-3 text-[13px] text-ink-secondary">
-      <span>{t("memoryRecall.replyCheckFailed")}</span>
-      {onRetry && <button type="button" onClick={onRetry} className={"min-h-11 rounded px-2 font-medium text-ink hover:bg-raised " + focus}>{retryLabel ?? t("providerError.retry")}</button>}
+      <span>{modelStopped ? storeSafeText(rawMessage) : t("memoryRecall.replyCheckFailed")}</span>
+      {onRetry && <button type="button" onClick={onRetry} className={"min-h-11 rounded px-2 font-medium text-ink hover:bg-raised " + focus}>{retryLabel ?? (modelStopped ? t("gatewayBusy.tryAgain") : t("providerError.retry"))}</button>}
     </div>
   );
   // The store apps show no provider-written payment wording (no purchase or top-up pointers), and (H116) no line of ours or

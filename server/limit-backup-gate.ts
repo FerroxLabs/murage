@@ -33,13 +33,15 @@ export function backupGate(deps: BackupGateDeps): (from: ModelSelection, to: Mod
   };
 }
 
+const sharedLimitEnd = ", so it did not take over. Pick an engine with its own limit.";
+
 /** One plain line per refusal, for the chat, the card answer, the PUT and the submit refusal. */
 export function backupRefusalLine(reason: BackupRefusal, engine: string, from: string): string {
   switch (reason) {
     case "hidden": return `${engine} is hidden in Settings, so it did not take over. Unhide it or pick another backup.`;
     case "removed": return `${engine} is no longer set up, so it did not take over. Pick another backup.`;
     case "route": return `${engine} cannot run right now, so it did not take over. Check it in Settings.`;
-    case "billing": return `${engine} shares a limit with ${from}, so it did not take over. Pick an engine with its own limit.`;
+    case "billing": return `${engine} shares a limit with ${from}${sharedLimitEnd}`;
     case "limit": return `${engine} is at its own limit, so it did not take over.`;
   }
 }
@@ -47,6 +49,17 @@ export function backupRefusalLine(reason: BackupRefusal, engine: string, from: s
 /** The engine Murage switched to turned the message down before any of it was sent. */
 export function backupNotStartedLine(engine: string): string {
   return `${engine} could not start, so it did not take over. Your message was not sent to it.`;
+}
+
+// Stored activity has only the sentence. Both engine labels can change after the refusal.
+const backupFailureEndings = [
+  backupNotStartedLine(""),
+  ...(["hidden", "removed", "route", "limit"] as const).map(reason => backupRefusalLine(reason, "", "")),
+];
+export function isBackupFailure(tool: { name: string; ok?: boolean }): boolean {
+  if (tool.ok !== false || tool.name.startsWith("error:")) return false;
+  return backupFailureEndings.some(end => tool.name.endsWith(end))
+    || (tool.name.includes(" shares a limit with ") && tool.name.endsWith(sharedLimitEnd));
 }
 
 /** A dispatch-boundary refusal of a limit backup. Its message is the owner's line, carried through a late settlement too (Codex and ACP

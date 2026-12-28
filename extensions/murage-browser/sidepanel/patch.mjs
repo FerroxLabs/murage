@@ -8,7 +8,8 @@ const keyOf = n => n.nodeType === 3 ? '#text' : `${n.tagName}|${n.getAttribute('
 function patchElement(live, next) {
   if (isSvg(live)) return; // the brand mark never changes
   const want = new Set(next.getAttributeNames());
-  for (const name of live.getAttributeNames()) if (!want.has(name)) live.removeAttribute(name);
+  // Whether a <details> is open is the owner's, not the view's.
+  for (const name of live.getAttributeNames()) if (!want.has(name) && !(name === 'open' && live.tagName === 'DETAILS')) live.removeAttribute(name);
   for (const name of want) { const v = next.getAttribute(name); if (live.getAttribute(name) !== v) live.setAttribute(name, v); }
   if (live.className !== next.className) live.className = next.className;
   if (live.disabled !== next.disabled) live.disabled = next.disabled;

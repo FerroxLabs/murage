@@ -1,7 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { OPEN_PALETTE_EVENT } from "@/lib/app-events";
+import { OPEN_PALETTE_EVENT, paletteShortcut } from "@/lib/app-events";
 import { imeComposing } from "@/lib/composer-enter";
 import { nextLayerSequence } from "@/lib/layers";
 import { openLayers, type TrapElement } from "@/lib/focus-trap";
@@ -43,7 +43,7 @@ export function CommandPaletteHost({ onOpenChange, palette = Palette }: {
     };
     const onKey = (e: KeyboardEvent) => {
       if (imeComposing(e)) return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && !e.shiftKey && !e.altKey && !e.isComposing) {
+      if (paletteShortcut(e)) {
         e.preventDefault();
         if (current.current) closeRequest(current.current.token); else if (!focusOpenSettingsSearch()) accept("");
       }

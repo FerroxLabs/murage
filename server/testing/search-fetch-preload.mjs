@@ -20,9 +20,9 @@ const IMAGE_POSTS = {
 };
 const OPENROUTER_QUALITY = { type: "enum", values: ["low", "medium", "high"] };
 const IMAGE_READS = {
-  "https://openrouter.ai/api/v1/images/models": () => ({ data: [{ id: "openai/gpt-image-2", name: "GPT Image 2", architecture: { output_modalities: ["image"] }, supported_parameters: { quality: OPENROUTER_QUALITY } }] }),
+  "https://openrouter.ai/api/v1/images/models": () => ({ data: [{ id: "openai/gpt-image-2.6-flare", name: "GPT Image 2", architecture: { output_modalities: ["image"] }, supported_parameters: { quality: OPENROUTER_QUALITY } }] }),
   // Mirrors the observed public record: no output_format key and a reference range.
-  "https://openrouter.ai/api/v1/images/models/openai/gpt-image-2/endpoints": () => ({ endpoints: [{ provider_tag: "openai", supported_parameters: { quality: OPENROUTER_QUALITY, input_references: { type: "range", min: 0, max: 16 }, n: { type: "range", min: 1, max: 10 } } }] }),
+  "https://openrouter.ai/api/v1/images/models/openai/gpt-image-2.6-flare/endpoints": () => ({ endpoints: [{ provider_tag: "openai", supported_parameters: { quality: OPENROUTER_QUALITY, input_references: { type: "range", min: 0, max: 16 }, n: { type: "range", min: 1, max: 10 } } }] }),
 };
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 function dataUrlHash(url) {

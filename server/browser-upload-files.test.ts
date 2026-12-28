@@ -93,5 +93,11 @@ describe("which files a bot may attach to a page", () => {
     expect(folders.given).toEqual([given]);
     expect(line(put(join(given, "cv.pdf")), put(join(own, "cv.pdf")))).toBe("attached");
   });
+  it("BROWSER-1028 U2: a refusal names the file and why, for the chat", () => {
+    put(join(own, "server.key")); put(join(top, "home", "tax.pdf"));
+    const why = (path: string) => { const read = readUploadFiles([path], folders); return read.ok ? "attached" : [read.name, read.code]; };
+    expect([why(join(own, "gone.pdf")), why(own), why(join(own, "server.key")), why(join(top, "home", "tax.pdf")), why("cv.pdf")])
+      .toEqual([["gone.pdf", "not_file"], ["bot-a", "not_file"], ["server.key", "murage"], ["tax.pdf", "outside"], ["cv.pdf", undefined]]);
+  });
   it("bounds how many files go at once", () => { expect(line(...Array.from({ length: UPLOAD_MAX_FILES + 1 }, () => join(own, "cv.pdf")))).toContain("At most"); });
 });

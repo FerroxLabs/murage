@@ -55,7 +55,12 @@ export function initializeApprovals(db:DatabaseSync):void {
  db.exec(`UPDATE messages SET json=json_set(json,'$.card.emailSend.draft.text','') WHERE kind='options' AND json_valid(json) AND json_extract(json,'$.card.approvalId') IS NULL AND json_type(json,'$.card.emailSend.draft.text') IS NOT NULL AND NOT (${termSql('messages')});`);
  db.exec(`UPDATE messages SET json=json_set(json,'$.card.orphaned',json('true'),'$.card.answered','Expired (upgrade)') WHERE (${cardClassSql('messages')}) AND json_extract(json,'$.card.approvalId') IS NULL AND NOT (${termSql('messages')});`);
  }
- // Refresh older trigger definitions without repeating the legacy migration.
+ refreshApprovalTriggers(db);
+ endWrite(db, 'approval_migration');
+ }catch(e){undoWrite(db, 'approval_migration');throw e;}
+}
+/** DDL only. Restore uses this before any archive trigger may run. */
+export function refreshApprovalTriggers(db:DatabaseSync):void {
  const guarded="EXISTS(SELECT 1 FROM pragma_function_list WHERE name='murage_approval_guard')";
  const clsN=cardClassSql('NEW'),clsO=cardClassSql('OLD'),termN=termSql('NEW'),termO=termSql('OLD'),poN=projectionSql('NEW'),poO=projectionSql('OLD');
  const rid="json_extract(NEW.json,'$.card.approvalId')";
@@ -88,8 +93,6 @@ export function initializeApprovals(db:DatabaseSync):void {
   if(installed&&(storedTriggerSql(String(installed.sql))!==storedTriggerSql(triggerSql[name as keyof typeof triggerSql])||(['approval_card_insert','approval_card_update'].includes(name)&&!String(installed.sql).includes('card-result-v4'))||(name==='approval_card_update'&&!String(installed.sql).includes('undo-progress'))||(name==='approval_card_update'&&!String(installed.sql).includes('answer-send-receipt'))||(name==='approval_card_update'&&!String(installed.sql).includes('late-send-receipt'))||!String(installed.sql).includes("'$.sentAsMessage'")||!String(installed.sql).includes("'$.undone'")||!String(installed.sql).includes('own-write')||!String(installed.sql).includes('murage_approval_guard')||String(installed.sql).includes('WHEN (EXISTS(SELECT 1 FROM pragma_function_list')))db.exec(`DROP TRIGGER ${name}`);
  }
  db.exec(APPROVAL_OBJECTS.triggers.map(name=>triggerSql[name as keyof typeof triggerSql]).join('\n'));
- endWrite(db, 'approval_migration');
- }catch(e){undoWrite(db, 'approval_migration');throw e;}
 }
 /** Each send may have several immutable presentations; patch every one. */
 export const EMAIL_CARD_MESSAGES_SQL = "SELECT chat_message_id AS messageId FROM approval_records WHERE source_kind='service' AND thread_id=? AND queue_kind='email' AND queue_ref=?";
@@ -296,6 +299,17 @@ export function deleteContinuationRecord(db:DatabaseSync,key:string){db.prepare(
 export function recordStats(db:DatabaseSync){const c=cache(db);return {cache:c.size,open:[...c.values()].filter(v=>v.state==='open').length};}
 
 export function failedEngineAnswers(db:DatabaseSync):RecordRow[]{return db.prepare("SELECT * FROM approval_records WHERE state='answered' AND delivery='failed' AND source_kind='engine'").all() as unknown as RecordRow[];}
+// A lease survives only as a warning for recovery. No token, arguments or replayable job.
+export const phoneLeaseKey=(id:string)=>'phone-lease:'+id;
+export function openPhoneLeases(db:DatabaseSync){
+ return db.prepare("SELECT key,value FROM decision_continuations WHERE key GLOB 'phone-lease:*'").all()
+  .map(row=>({key:String(row.key),id:String(row.key).slice(phoneLeaseKey('').length),threadId:String(row.value)}));
+}
+export function waitingPhoneApprovals(db:DatabaseSync,label:string):string[]{
+ return db.prepare(`SELECT r.id FROM approval_records r JOIN messages m ON m.thread_id=r.thread_id AND m.id=r.chat_message_id
+  WHERE r.source_kind='service' AND r.state='answered' AND r.queue_kind='phone'
+  AND json_valid(m.json) AND json_extract(m.json,'$.card.answered')=?`).all(label).map(row=>String(row.id));
+}
 export function pendingEngineAnswers(db:DatabaseSync):RecordRow[]{return db.prepare("SELECT * FROM approval_records WHERE state='answered' AND delivery='pending' AND source_kind='engine'").all() as unknown as RecordRow[];}
 
 /** Lazy historical imports are non-actionable before the INSERT seam. */

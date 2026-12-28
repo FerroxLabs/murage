@@ -1,5 +1,5 @@
 {
-  "@source": "b2502cb0a3b2a6f69bb64a6f1dfa4e6f51e86e63",
+  "@source": "1876fba36f6f3582913cf636c617e04bafd7904a",
   "label.cloudPairing": "Cloud ホームに新しいデバイスを追加する",
   "label.cloudDevicesAccount": "Cloud ホームのデバイスまたはアカウントを変更する",
   "label.modelSigninStart": "Cloud ホームでモデルのログインを開始する",
@@ -141,7 +141,7 @@
   "label.backupRun": "今すぐバックアップを開始",
   "label.backupBeforeUpdate": "Murageを更新する前にバックアップ",
   "label.backupStop": "実行中のバックアップを停止",
-  "label.automaticNotice": "自動モードについての選択を確認",
+  "label.automaticNotice": "フルアクセスモードについての選択を確認",
   "label.connectorRecovery": "連携アプリへのアクセスの復旧を試す",
   "label.continueChat": "この会話を新しいチャットで続ける",
   "label.chiefTransfer": "Chiefの役割と連携チャネルを引き継ぐ",

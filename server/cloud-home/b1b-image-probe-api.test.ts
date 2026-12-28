@@ -16,7 +16,7 @@ async function fixture(gated=false) {
     "secrets.updateServerCredentials("+JSON.stringify(gated?{openaiCompatKey:"sk-or-v1-FAKE_ONLY_PROBE_CREDENTIAL"}:{openaiImageApiKey:"sk-proj-FAKE_ONLY_PROBE_CREDENTIAL"})+");", // secret-scan: fixture
     gated?"const file=path.join(root,'config.json'),body=JSON.parse(fs.readFileSync(file,'utf8'));body.openaiCompat={url:'https://openrouter.ai/api/v1',key:''};fs.writeFileSync(file,JSON.stringify(body));":"",
     "const original=globalThis.fetch;globalThis.fetch=async(input,init)=>{const target=String(input);",
-    "if(target==='https://openrouter.ai/api/v1/images/models'){fs.writeFileSync(path.join(root,'probe-preparing'),'1');while(!fs.existsSync(path.join(root,'release-probe')))await new Promise(resolve=>setTimeout(resolve,5));return new Response(JSON.stringify({data:[{id:'openai/gpt-image-2',name:'GPT Image 2',architecture:{output_modalities:['image']},supported_parameters:{output_format:{type:'enum',values:['png','webp']},quality:{type:'enum',values:['low','medium','high']},size:{type:'enum',values:['1024x1024']}}}]}));}",
+    "if(target==='https://openrouter.ai/api/v1/images/models'){fs.writeFileSync(path.join(root,'probe-preparing'),'1');while(!fs.existsSync(path.join(root,'release-probe')))await new Promise(resolve=>setTimeout(resolve,5));return new Response(JSON.stringify({data:[{id:'openai/gpt-image-2.6-flare',name:'GPT Image 2',architecture:{output_modalities:['image']},supported_parameters:{output_format:{type:'enum',values:['png','webp']},quality:{type:'enum',values:['low','medium','high']},size:{type:'enum',values:['1024x1024']}}}]}));}",
     "if((target==='https://api.openai.com/v1/images/generations'||(target==='https://openrouter.ai/api/v1/images/generations'||target==='https://openrouter.ai/api/v1/images'))&&init?.method==='POST'){fs.appendFileSync(path.join(root,'probe-dispatches'),'render\\n');return new Response(JSON.stringify({model:'reported-image-model',data:[{b64_json:"+JSON.stringify(PNG)+"}],usage:{cost:0.04}}));}",
     "if(target.startsWith('https://openrouter.ai/')&&target.endsWith('/endpoints'))return new Response(JSON.stringify({endpoints:[{provider_tag:'openai',supported_parameters:{output_format:{type:'enum',values:['png','webp']},quality:{type:'enum',values:['low','medium','high']},size:{type:'enum',values:['1024x1024']}}}]}));",
     "if(target.startsWith('https://api.openai.com/')||target.startsWith('https://openrouter.ai/'))return new Response(JSON.stringify({data:[]}));",
@@ -35,7 +35,7 @@ async function fixture(gated=false) {
 }
 it.each(["stop","drain"])("B1b actual home dispatcher %s refuses a configured paid image probe",async action=>{
   const f=await fixture();try {
-    const body={connectionId:"openai",model:"gpt-image-2"};
+    const body={connectionId:"openai",model:"gpt-image-2.6-flare"};
     const positive=await f.api("POST","/api/images/probe",body,f.token);expect(positive.status).toBe(200);expect(positive.body.probe.ok).toBe(true);expect(f.dispatches()).toBe(1);
     expect((await f.control("/api/cloud/"+action)).status).toBe(200);
     const stopped=await f.api("POST","/api/images/probe",body,f.token);expect(stopped.status).toBe(403);expect(f.dispatches()).toBe(1);
@@ -43,7 +43,7 @@ it.each(["stop","drain"])("B1b actual home dispatcher %s refuses a configured pa
 },90_000);
 it("B1b actual home drain cancels a probe held in async preparation before paid dispatch or record",async()=>{
   const f=await fixture(true);try {
-    const probe=f.api("POST","/api/images/probe",{connectionId:"openrouter",model:"openai/gpt-image-2"},f.token);
+    const probe=f.api("POST","/api/images/probe",{connectionId:"openrouter",model:"openai/gpt-image-2.6-flare"},f.token);
     await expect.poll(()=>existsSync(join(f.server.info.dataDir,"probe-preparing")),{timeout:15_000}).toBe(true);
     expect((await f.control("/api/cloud/drain")).status).toBe(200);
     writeFileSync(join(f.server.info.dataDir,"release-probe"),"1");

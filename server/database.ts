@@ -360,7 +360,7 @@ export function database(): DatabaseSync {
     // q1025-cut3: the start's one wait for another writer is boot-writer-wait.ts, before the first write; the old server has exited by then
     // (electron/main.mjs awaits its exit), so every statement here waits the plain DEFAULT_BUSY_MS
     db.exec(`PRAGMA busy_timeout=${DEFAULT_BUSY_MS}`);
-    neverFinished ||= tablesNeverFinished(db);
+    neverFinished ||= tablesNeverFinished(db, file);
     if (freshInstallation) db.exec("PRAGMA auto_vacuum=INCREMENTAL");
     if (!isReadOnly()) db.exec("PRAGMA journal_mode=WAL");
     db.exec("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;");
@@ -488,7 +488,7 @@ export function database(): DatabaseSync {
         if (!isReadOnly()) settleSetAsideAtOpen(db);
         if (purgeFailure) throw purgeFailure.error;
         if (owesMigration && isReadOnly()) throw new DiskFloorRefusal("start-migration");
-        migrateMemorySchema(db, freshInstallation ? "active" : "off", { snapshotPath: join(DATA_DIR, MEMORY_PRE_V2_SNAPSHOT), snapshotV2Path: join(DATA_DIR, MEMORY_PRE_V3_SNAPSHOT), snapshotV3Path: join(DATA_DIR, MEMORY_PRE_V4_SNAPSHOT), onPhase: event => upgrade.phase(event), onValidating: () => upgrade.checking(), onBlocking: (first, from) => upgrade.blocking(first, from) });
+        migrateMemorySchema(db, neverFinished ? "active" : "off", { snapshotPath: join(DATA_DIR, MEMORY_PRE_V2_SNAPSHOT), snapshotV2Path: join(DATA_DIR, MEMORY_PRE_V3_SNAPSHOT), snapshotV3Path: join(DATA_DIR, MEMORY_PRE_V4_SNAPSHOT), onPhase: event => upgrade.phase(event), onValidating: () => upgrade.checking(), onBlocking: (first, from) => upgrade.blocking(first, from) });
         // H100: the Set aside place and its rows in messages.db are made whole again, after the memory tables a rebuild checks (set-aside.ts
         // SET_ASIDE_KEY); a failure is said and never ends the start
         if (!isReadOnly()) try { syncSetAsideAtOpen(db); } catch (error) { console.error(`[startup] set-aside rows not synced: ${error instanceof Error ? error.message : String(error)}`); } }
@@ -879,11 +879,12 @@ function recallPurgeInOpen(db: DatabaseSync, upgrade: ReturnType<typeof memoryUp
 /** The name schemaStep logs for whatever tables an older build's file lacks. */
 const NEWER_TABLES = "(newer than this file)";
 /** Whether no start ever finished this file's tables: the last one initializeTables makes is not there. A file from a version before that table is the
- * owner's: it has an older memory version, or messages. One that cannot be read counts as the owner's too. */
-function tablesNeverFinished(db: DatabaseSync): boolean {
+ * owner's: it has an older memory version, or messages, or the owner's bots stand beside it (a folder from before there was a memory, no message in
+ * it). One that cannot be read counts as the owner's too. */
+function tablesNeverFinished(db: DatabaseSync, file: string): boolean {
   const has = (name: string) => db.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=?").get(name) !== undefined;
   return !has("room_shares") && (memoryVersionOf(db) ?? MEMORY_SCHEMA_VERSION) === MEMORY_SCHEMA_VERSION
-    && !(has("messages") && db.prepare("SELECT 1 FROM main.messages LIMIT 1").get() !== undefined);
+    && !(has("messages") && (existsSync(join(dirname(file), "bots.json")) || db.prepare("SELECT 1 FROM main.messages LIMIT 1").get() !== undefined));
 }
 /** The tables of the features beside the messages and memory, made on every open. */
 function initializeTables(db: DatabaseSync): void {

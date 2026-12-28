@@ -1,6 +1,7 @@
 // Sean 2026-11-12 02:05Z: protected findings are evidence; admitted No limits permits these non-wipe writes.
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { fixtureLink, systemEtc, systemHosts } from './testing/platform-fixtures.ts';
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,7 +14,7 @@ const owner = { fullAccessOrigin: 'owner' as const, ownerStarted: true, outsideR
 const fixtures: string[] = [];
 afterEach(() => { for (const path of fixtures.splice(0)) rmSync(path, { recursive: true, force: true }); });
 function fixture() {
-  const cwd = mkdtempSync(join(tmpdir(), 'murage-block-policy-'));
+  const cwd = mkdtempSync(join(tmpdir(), 'murage-block-policy-')).replaceAll('\\', '/');
   fixtures.push(cwd);
   return cwd;
 }
@@ -40,24 +41,24 @@ describe('No limits review BLOCK reproductions', () => {
   it('BLOCK-2 relative cd changes directory once', () => {
     const cwd = fixture();
     mkdirSync(join(cwd, 'sub'));
-    symlinkSync('/etc/hosts', join(cwd, 'sub/h'));
+    symlinkSync(systemHosts, join(cwd, 'sub/h'));
     denied('cd sub && printf x > h', cwd);
   });
   it.each(['ln -s /tmp/blob ./etc-link', 'ln --symbolic /tmp/blob ./etc-link'])('BLOCK-3 directory symlink destination is followed: %s', command => {
     const cwd = fixture();
-    symlinkSync('/etc', join(cwd, 'etc-link'));
+    fixtureLink(systemEtc, join(cwd, 'etc-link'), 'dir');
     denied(command, cwd);
   });
   it('BLOCK-3 explicit no-target-directory replaces the link itself', () => {
     const cwd = fixture();
-    symlinkSync('/etc', join(cwd, 'etc-link'));
+    fixtureLink(systemEtc, join(cwd, 'etc-link'), 'dir');
     runs('ln -sfT /tmp/blob ./etc-link', cwd);
   });
   it.each(['-t /tmp', '-t/tmp', '--target-directory /tmp', '--target-directory=/tmp'])(
     'BLOCK-4 target-directory keeps protected source text as data: %s', option => runs(`ln -s ${option} /etc/hosts`, fixture()));
   it.each([9, 41])('BLOCK-5 %s dangling link substitutions cannot lose a protected target', count => {
     const cwd = fixture();
-    for (let i = 0; i < count; i++) symlinkSync(i === count - 1 ? '/etc/murage-fixture-absent' : `h${i + 1}`, join(cwd, `h${i}`));
+    for (let i = 0; i < count; i++) symlinkSync(i === count - 1 ? join(systemEtc, 'murage-fixture-absent') : `h${i + 1}`, join(cwd, `h${i}`));
     denied('printf x > h0', cwd);
   });
   it('BLOCK-5 ordinary dangling chains still run within the resolution budget', () => {
@@ -72,7 +73,16 @@ describe('No limits review BLOCK reproductions', () => {
   });
   it('BLOCK-6 pending relative link uses a resolved LINK parent', () => {
     const cwd = fixture();
-    symlinkSync('/tmp', join(cwd, 'tmp-link'));
+    let parent = '/tmp';
+    if (process.platform === 'win32') {
+      parent = join(cwd, 'real', 'ordinary');
+      mkdirSync(parent, { recursive: true });
+      fixtureLink(systemEtc, join(cwd, 'real', 'etc'), 'dir');
+    }
+    fixtureLink(parent, join(cwd, 'tmp-link'), 'dir');
+    // The destination alone is ordinary, so only the link text decides.
+    runs('printf x > ./tmp-link/h', cwd);
+    runs('ln -s ../ordinary/hosts ./tmp-link/h; printf x > ./tmp-link/h', cwd);
     denied('ln -s ../etc/hosts ./tmp-link/h; printf x > ./tmp-link/h', cwd);
   });
   it('BLOCK-6 relative source is not based at command cwd', () => {

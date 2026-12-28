@@ -30,7 +30,7 @@ test.beforeAll(async () => {
     vite = await createServer({ configFile: false, root, envFile: false, cacheDir: join(fixture.info.dataDir, "settings-vite-cache"), resolve: { alias: { "@": join(root, "src") } },
       server: { host: "127.0.0.1", watch: null, hmr: false, proxy: { "/api": { target: fixture.info.url } } }, plugins: [react(), tailwindcss(), {
         name: "bot-settings-fixture", resolveId(id) { if (id === "/__bot-settings.js") return "\0bot-settings-fixture"; },
-        load(id) { if (id !== "\0bot-settings-fixture") return; return `import React from 'react';import {createRoot} from 'react-dom/client';import {StoreProvider,useStore} from '/src/state/store.tsx';import {DesktopCapabilitiesProvider} from '/src/components/DesktopCapabilities.tsx';import {BotSettingsDialog} from '/src/components/BotSettingsDialog.tsx';import {LazyOverlay} from '/src/components/LazyOverlay.tsx';import {ComputerPanel} from '/src/components/ComputerPanel.tsx';import '/src/styles.css';function Surface(){const {state,dispatch}=useStore();const [open,setOpen]=React.useState(false);const shown=new URLSearchParams(location.search).get('bot')||'${botId}';const bot=state.bots.find(bot=>bot.id===shown);return React.createElement(React.Fragment,null,React.createElement('button',{disabled:!bot,onClick:()=>setOpen(true)},'Open bot settings'),React.createElement('button',{disabled:!bot,onClick:()=>dispatch({type:'toggleComputer',open:true})},'Open computer'),bot&&(open||state.settingsOpen)&&React.createElement(LazyOverlay,{name:'bot-settings',kind:'window',covers:'always',holdFocus:false,onDismiss:()=>{setOpen(false);dispatch({type:'toggleSettings',open:false});}},React.createElement(BotSettingsDialog,{bot,onClose:()=>{setOpen(false);dispatch({type:'toggleSettings',open:false});}})),bot&&state.computerOpen&&React.createElement(ComputerPanel,{bot}));}createRoot(document.getElementById('root')).render(React.createElement(StoreProvider,null,React.createElement(DesktopCapabilitiesProvider,null,React.createElement(Surface))));`; },
+        load(id) { if (id !== "\0bot-settings-fixture") return; return `import React from 'react';import {createRoot} from 'react-dom/client';import {StoreProvider,useStore} from '/src/state/store.tsx';import {DesktopCapabilitiesProvider} from '/src/components/DesktopCapabilities.tsx';import {BotSettingsDialog} from '/src/components/BotSettingsDialog.tsx';import {LazyOverlay} from '/src/components/LazyOverlay.tsx';import {ComputerPanel} from '/src/components/ComputerPanel.tsx';import '/src/styles.css';function Surface(){const {state,dispatch}=useStore();const [open,setOpen]=React.useState(false);const shown=new URLSearchParams(location.search).get('bot')||'${botId}';const bot=state.bots.find(bot=>bot.id===shown);return React.createElement(React.Fragment,null,React.createElement('button',{disabled:!bot,onClick:()=>setOpen(true)},'Open bot settings'),React.createElement('button',{disabled:!bot,onClick:()=>dispatch({type:'toggleComputer',open:true})},'Open computer'),React.createElement('button',{disabled:!bot,onClick:()=>dispatch({type:'toggleSettings',open:true})},'Settings as the chat bar opens them'),bot&&(open||state.settingsOpen)&&React.createElement(LazyOverlay,{name:'bot-settings',kind:'window',covers:'always',holdFocus:false,onDismiss:()=>{setOpen(false);dispatch({type:'toggleSettings',open:false});}},React.createElement(BotSettingsDialog,{bot,onClose:()=>{setOpen(false);dispatch({type:'toggleSettings',open:false});}})),bot&&state.computerOpen&&React.createElement(ComputerPanel,{bot}));}createRoot(document.getElementById('root')).render(React.createElement(StoreProvider,null,React.createElement(DesktopCapabilitiesProvider,null,React.createElement(Surface))));`; },
         configureServer(server) { server.middlewares.use((req, res, next) => { if (req.url?.split("?")[0] !== "/__bot-settings") return next(); res.setHeader("content-type", "text/html"); res.end('<meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script type="module" src="/__bot-settings.js"></script>'); }); },
       }] });
     await vite.listen(0); const address = vite.httpServer!.address(); if (!address || typeof address === "string") throw Error("Settings fixture did not bind"); origin = `http://127.0.0.1:${address.port}`;
@@ -41,16 +41,19 @@ test.afterAll(async () => { try { await vite?.close(); } finally { await fixture
 // would sit over the settings window. This spec is about bot settings.
 test.beforeEach(async ({ page }) => { await page.route("**/api/whats-new?*", route => route.fulfill({ json: { show: false } })); });
 
-test("Computer gear opens the same bot settings exclusively and allows reopening", async ({ page }, testInfo) => {
+// The computer's own gear went with 1.0.28: the bot's settings stand in the chat bar, for every panel. They still take the
+// computer's place, never beside it.
+test("the bot's settings opened over the computer take its place and allow reopening", async ({ page }, testInfo) => {
   for (const width of [390, 820, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(`${origin}/__bot-settings`);
-    const computer = page.locator('aside').filter({ has: page.getByTitle('Bot settings', { exact: true }) });
+    const computer = page.locator('aside').filter({ has: page.getByRole('button', { name: 'Close the Computer panel', exact: true }) });
     const settings = page.getByRole('dialog', { name: 'Bot settings: Settings proof bot', exact: true });
     for (const close of width < 640 ? ['button', 'escape'] : ['button', 'escape', 'backdrop']) {
       await page.getByRole('button', { name: 'Open computer', exact: true }).click();
       await expect(computer).toBeVisible();
-      await computer.getByTitle('Bot settings', { exact: true }).click();
+      // The panel may lie over the page here; the chat bar's button never lies under it.
+      await page.getByRole('button', { name: 'Settings as the chat bar opens them', exact: true }).evaluate((button: HTMLButtonElement) => button.click());
       await expect(computer).toHaveCount(0);
       await expect(settings).toBeVisible();
       // The breadcrumb names the bot twice: a button, and a span that takes its place while the phone keyboard is up.
@@ -216,6 +219,8 @@ for (const skin of ["light", "dark"]) for (const width of [390, 1440]) test(`sec
   await search.fill("personality"); await expect(dialog.getByRole("textbox", { name: /^Personality/ })).toBeVisible();
   await search.fill("folder"); await expect(folder).toHaveValue("/fixture-unsaved-folder");
   await search.fill("model"); await dialog.locator('[data-settings-section="model"] button[aria-haspopup="dialog"]').click();
+  // The accounts and keys are one press further in the picker, under "Add another".
+  await dialog.locator("[data-add-account]").click();
   page.once("dialog", confirm => confirm.dismiss()); await dialog.getByRole("button", { name: "Manage models and providers", exact: true }).click();
   await expect(dialog).toBeVisible();
   await dialog.locator('[data-settings-section="model"] button[aria-haspopup="dialog"]').click();
@@ -226,7 +231,6 @@ for (const skin of ["light", "dark"]) for (const width of [390, 1440]) test(`sec
   const notebook = dialog.getByRole("textbox", { name: "Legacy bot notebook", exact: true }); await expect(notebook).toBeVisible();
   const note = `Draft retained ${width} ${skin}`; await notebook.fill(note);
   await search.fill("permissions");
-  await dialog.locator("[data-level-advanced] summary").click();
   await expect(dialog.getByRole("radio", { name: "Auto", exact: true })).not.toBeChecked();
   await search.fill("notebook"); await expect(notebook).toHaveValue(note);
   let release: (() => void) | undefined;
@@ -261,13 +265,13 @@ test("a refused Full access snaps back to the saved level and says why; away fro
   await page.getByRole("button", { name: "Open bot settings", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Bot settings: Level proof bot", exact: true });
   await dialog.getByRole("searchbox", { name: "Search settings" }).fill("permissions");
-  const full = dialog.getByRole("radio", { name: "Automatic", exact: true });
+  const full = dialog.getByRole("radio", { name: "Full access", exact: true });
   await full.click();
   // The confirm card stands in place of the example table (3.3), and stays open with the refusal.
   await dialog.getByRole("button", { name: "Use Full access", exact: true }).click();
   await expect(dialog.getByRole("alert")).toHaveText(FULL_ACCESS_DESKTOP_ONLY);
   await dialog.getByRole("button", { name: "Keep Ask", exact: true }).click();
-  await expect(dialog.getByRole("radio", { name: "Ask first", exact: true })).toBeChecked();
+  await expect(dialog.getByRole("radio", { name: "Ask", exact: true })).toBeChecked();
   await expect(full).not.toBeChecked();
   await expect(dialog.getByRole("switch", { name: /^Also approve setup requests/ })).toBeDisabled();
   await expect(dialog.getByRole("switch", { name: /^Also skip approvals/ })).toBeDisabled();
@@ -284,8 +288,7 @@ test("a refused Full access snaps back to the saved level and says why; away fro
     await phone.getByRole("button", { name: "Open bot settings", exact: true }).click();
     const remote = phone.getByRole("dialog", { name: "Bot settings: Level proof bot", exact: true });
     await remote.getByRole("searchbox", { name: "Search settings" }).fill("permissions");
-    await expect(remote.getByRole("radio", { name: "Automatic", exact: true })).toBeDisabled();
-    await remote.locator("[data-level-advanced] summary").click();
+    await expect(remote.getByRole("radio", { name: "Full access", exact: true })).toBeDisabled();
     await expect(remote.getByRole("radio", { name: "Auto", exact: true })).toBeEnabled();
     await expect(remote.getByText(FULL_ACCESS_DESKTOP_ONLY, { exact: true })).toBeVisible();
   } finally { await context.close(); }
@@ -382,3 +385,69 @@ for (const width of [390, 1440]) for (const skin of ['light', 'dark'] as const) 
     await testInfo.attach('gh18-owner-requests', { body: JSON.stringify(requests, null, 2), contentType: 'application/json' });
   });
 }
+
+// 1.0.28: the way in from the sidebar, in the full app. Another bot's settings open over the chat the person is in.
+test("a bot's settings from its sidebar menu leave the chat, its draft and every unread mark as they were", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => { localStorage.setItem("murage-email-gate", "skipped"); localStorage.setItem("murage-flux-invite-dismissed", "1"); });
+  const spare = "spare-proof-bot", name = "Spare proof bot";
+  const read = async (unread: boolean) => fetch(`${fixture.info.url}/api/bots/${spare}/read`, { method: "POST", headers: { ...owner, "content-type": "application/json" }, body: JSON.stringify({ threadId: `${spare}-task`, ...(unread ? { unread: true } : {}) }) });
+  expect((await read(true)).ok).toBe(true);
+  try {
+    await page.goto(origin);
+    const row = page.locator(`[data-sidebar-bot-row="${spare}"]`), home = page.locator(`[data-sidebar-bot-row="${levelBotId}"]`);
+    await home.click();
+    const composer = page.locator("textarea").last();
+    await composer.fill("a sentence I have not sent");
+    await expect(row.locator("[data-sidebar-mark=unread]").first()).toBeVisible();
+    const reads: string[] = [];
+    page.on("request", request => { if (/\/read$/.test(new URL(request.url()).pathname)) reads.push(request.url()); });
+    await row.click({ button: "right" });
+    const first = page.locator("[data-bot-menu] [role=menuitem]").first();
+    await expect(first).toHaveText(`${name}'s settings`);
+    await page.screenshot({ path: testInfo.outputPath("bot-menu.png") });
+    await first.click();
+    const dialog = page.getByRole("dialog", { name: `Bot settings: ${name}`, exact: true });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Close bot settings", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(composer).toHaveValue("a sentence I have not sent");
+    await expect(home.locator('[aria-pressed="true"]').first()).toBeAttached();
+    await expect(row.locator("[data-sidebar-mark=unread]").first()).toBeVisible();
+    expect(reads).toEqual([]);
+    // A conversation chosen in that bot's History opens there, behind this chat: nobody has read it yet.
+    await row.click({ button: "right" });
+    await first.click();
+    await dialog.getByRole("button", { name: "History", exact: true }).click();
+    const switched = page.waitForResponse(response => new URL(response.url()).pathname === `/api/bots/${spare}/tasks/${spare}-task` && response.request().method() === "POST");
+    await dialog.locator("#bot-setting-history button").first().click();
+    await switched;
+    await page.waitForTimeout(500);
+    expect(reads, "nothing is read that is not shown").toEqual([]);
+    await dialog.getByRole("button", { name: "Close bot settings", exact: true }).click();
+    await expect(composer).toHaveValue("a sentence I have not sent");
+    await expect(row.locator("[data-sidebar-mark=unread]").first()).toBeVisible();
+    // Its chat on screen: now it is read.
+    await row.click();
+    await expect(row.locator("[data-sidebar-mark=unread]")).toHaveCount(0);
+    await expect.poll(() => reads.length).toBeGreaterThan(0);
+  } finally { await read(false); }
+});
+
+for (const [width, text] of [[320, 100], [390, 100], [1440, 100], [320, 200]] as const) test(`the Model row keeps its words readable beside a long model name at ${width}px, text ${text}%`, async ({ page }, testInfo) => {
+  await page.setViewportSize({ width, height: 900 });
+  await page.addInitScript(() => { localStorage.setItem("murage-email-gate", "skipped"); localStorage.setItem("murage-flux-invite-dismissed", "1"); localStorage.setItem("help.seen.chat.level-chip", "1"); });
+  await page.goto(origin);
+  await openBotProfile(page, "Settings proof bot");
+  const dialog = page.getByRole("dialog", { name: "Bot settings: Settings proof bot", exact: true });
+  await dialog.getByRole("searchbox", { name: "Search settings" }).fill("model");
+  const card = dialog.locator("#bot-setting-model"), button = card.locator('button[aria-haspopup="dialog"]');
+  await expect(button).toBeVisible();
+  // The owner's larger text: every rem in the page grows with it.
+  await page.evaluate((size) => { document.documentElement.style.fontSize = `${size}%`; }, text);
+  const [edge, words, name] = [(await card.boundingBox())!, (await card.getByText("Chats without a model of their own use this one.", { exact: true }).boundingBox())!, (await button.boundingBox())!];
+  await card.screenshot({ path: testInfo.outputPath(`model-row-${width}-${text}.png`) });
+  expect(words.width, "the words are not squeezed into a strip").toBeGreaterThanOrEqual(150);
+  expect(words.x + words.width, "the words stay inside their card").toBeLessThanOrEqual(edge.x + edge.width);
+  expect(name.x + name.width, "the name stays inside its card").toBeLessThanOrEqual(edge.x + edge.width);
+});

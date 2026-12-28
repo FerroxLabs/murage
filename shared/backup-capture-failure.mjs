@@ -135,7 +135,7 @@ const REASONS = {
   INVALID_SNAPSHOT_LIMITS:
     "The size or time limit set for backups isn't usable. Check both in Backups, then try again.",
   DATABASE_SNAPSHOT_FAILED:
-    "Murage couldn't make a consistent copy of your conversations. Close anything else that might be using Murage's data folder, then back up again.",
+    "Murage couldn't make a consistent copy of your conversations, so no backup was made. Back up again. If it stops here again, part of that data may be damaged: save a diagnostics file in Settings, About & help, and send it to support.",
   DATABASE_INTEGRITY_FAILED:
     "Murage's conversation database failed its own check, so it wasn't copied into a backup. Open the diagnostics folder from Backups and contact support; your data was not changed.",
   DATABASE_SCHEMA_UNSUPPORTED:
@@ -221,7 +221,7 @@ const REASONS = {
   BACKUP_RECOVERY_KEY_MISSING:
     "Murage couldn't find your recovery key file. Put it back where it was, or turn off daily backups and choose your key again. Then back up again.",
   BACKUP_REFERENCE_CHANGED:
-    "Your backup folder or your recovery key file has moved, changed or is no longer readable. Choose the folder and key again in Backups.",
+    "Your backup folder, your recovery key file or Murage's data folder is not what it was when backups were set up. Murage can't tell which. In Backups, clear the stopped backup, turn daily backups off, then choose Use a key I already have and pick the same folder and key.",
   BACKUP_BINDINGS_INVALID:
     "Murage's record of your backup folder and key can no longer be read. Choose the folder and key again in Backups.",
   BACKUP_BINDINGS_UNAVAILABLE:
@@ -521,7 +521,7 @@ export const BACKUP_WAIT_SENTENCES = Object.freeze({
   data: "Backups are waiting for space. Murage needs about {size} more on this computer's drive, where Murage keeps its data. Remove some files. The backup starts by itself when there's room.",
   dataUnknown: "Backups are waiting for space on this computer's drive, where Murage keeps its data. Remove some files. The backup starts by itself when there's room.",
   spaceUnknown: "Backups are waiting for space on the drive with your backup folder. Remove some files or choose a different folder. The backup starts by itself when there's room.",
-  drive: "Your backup drive isn't connected. Connect it and Murage backs up right away.",
+  drive: "Murage can't find your backup folder. If it is on a drive, connect it. If it was moved or renamed, put it back. The backup then starts by itself.",
   busy: "Backups are waiting because a file Murage needs was in use. Murage tries again by itself soon.",
   interrupted: "Murage starts a new backup by itself soon, so your latest changes get backed up.",
 });

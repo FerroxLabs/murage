@@ -32,9 +32,9 @@ export type CommandRunner = (
   timeout?: number,
 ) => Promise<{ stdout: string }>;
 
-// The managed container uses PyPI Linux wheels. Advance both wheel hashes and
+// The managed container uses the release's own Linux wheels (PyPI does not carry every version). Advance both wheel hashes and
 // IMAGE_LAYER_VERSION together after checking serve, status, call and MCP.
-export const CUA_DRIVER_VERSION = "0.73.1";
+export const CUA_DRIVER_VERSION = "0.84.1";
 export const BASE_IMAGE_REPOSITORY = "docker.io/trycua/xfce-cua";
 // Official multi-architecture Cua XFCE 0.1.0 manifest (amd64 + arm64).
 export const BASE_IMAGE_DIGEST = "sha256:274eb636f5cf3fc58f705916ee72b7a701270b3877369d08533a385c5325be9b";
@@ -45,7 +45,7 @@ export const BASE_IMAGE = `${BASE_IMAGE_REPOSITORY}@${BASE_IMAGE_DIGEST}`;
 // Image and container labels below remain the authoritative compatibility
 // check, not the mutable tag.
 export const IMAGE_REPOSITORY = "localhost/murage/cua-local-vm";
-export const IMAGE_LAYER_VERSION = "7";
+export const IMAGE_LAYER_VERSION = "8";
 export const IMAGE_LAYER_LABEL = "com.murage.image-layer";
 export const IMAGE = `${IMAGE_REPOSITORY}:driver-${CUA_DRIVER_VERSION}-v${IMAGE_LAYER_VERSION}`;
 export const CONTAINER = "murage-computer";
@@ -113,12 +113,12 @@ export function perBotLocalVmTarget(botId: string): LocalVmTarget {
 
 const LINUX_WHEELS = {
   x86_64: {
-    url: "https://files.pythonhosted.org/packages/88/cd/4f170ae78347a24a6bd44f503c4f14155babf21c380153a34c5bf5bba5d0/cua_driver-0.73.1-py3-none-manylinux_2_31_x86_64.whl",
-    sha256: "9b3cc6f56c9fe8d87ce3d3ebb49f0a4993eb1cb622a5a25c18d2c2f6f29a79fa",
+    url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.84.1/cua_driver-0.84.1-py3-none-manylinux_2_31_x86_64.whl",
+    sha256: "0fb99ccb25e56e4b890208162b24c1dc444332adad761f9fd96412202115fd53",
   },
   aarch64: {
-    url: "https://files.pythonhosted.org/packages/c6/c0/01a5fbd9699df4710cd476d105125bc82228dfa0dbca1cbb227df0e04b9d/cua_driver-0.73.1-py3-none-manylinux_2_31_aarch64.whl",
-    sha256: "c17c045487d673530cdec1c9d1b5768ab98e336f4f0618280a53689cf09b12ca",
+    url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.84.1/cua_driver-0.84.1-py3-none-manylinux_2_31_aarch64.whl",
+    sha256: "d7370b487875f4fa496544043cfeaa6adc62671b3e01f34a5c232d59a1a4020d",
   },
 } as const;
 
@@ -134,6 +134,7 @@ const LINUX_WHEELS = {
 export function managedImageDockerfile(): string {
   return `FROM ${BASE_IMAGE}
 USER root
+ENV CUA_DRIVER_RS_TELEMETRY_ENABLED=0 CUA_DRIVER_RS_UPDATE_CHECK=false
 RUN set -eux; \\
     arch="$(uname -m)"; \\
     case "$arch" in \\
@@ -200,7 +201,7 @@ RUN printf '%s\\n' \\
       '  if [ "$attempt" -ge 45 ]; then echo "X display :1 did not become ready within 45 seconds" >&2; exit 1; fi' \\
       '  sleep 1' \\
       'done' \\
-      'exec env CUA_DRIVER_INSTALL_CHANNEL=python_package CUA_DRIVER_RS_TELEMETRY_ENABLED=0 ${CUA_EXECUTABLE} serve --socket ${CUA_SOCKET} --permission-mode standard' \\
+      'exec env CUA_DRIVER_INSTALL_CHANNEL=python_package CUA_DRIVER_RS_TELEMETRY_ENABLED=0 CUA_DRIVER_RS_UPDATE_CHECK=false ${CUA_EXECUTABLE} serve --socket ${CUA_SOCKET} --permission-mode standard' \\
       > /usr/local/bin/start-murage-cua-driver.sh \\
     && chmod 0755 /usr/local/bin/start-murage-cua-driver.sh
 RUN printf '%s\\n' \\
@@ -306,6 +307,8 @@ export interface ContainerComputerStatus {
   /** An owned container's only bind is the exact constructor under a recorded previous data root. */
   workspaceMoved?: boolean;
   container: "running" | "stopped" | "missing";
+  /** Set when the runtime gave no usable answer about the container, so "missing" is not known. */
+  containerUnread?: true;
   network: "loopback" | "unsafe" | "unknown";
   security: "hardened" | "unsafe" | "unknown";
   persistence: "durable" | "unsafe" | "unknown";
@@ -459,6 +462,8 @@ export function cuaExecArgs(
     "CUA_DRIVER_INSTALL_CHANNEL=python_package",
     "-e",
     "CUA_DRIVER_RS_TELEMETRY_ENABLED=0",
+    "-e",
+    "CUA_DRIVER_RS_UPDATE_CHECK=false",
     options.container ?? CONTAINER,
     CUA_EXECUTABLE,
     ...args,
@@ -573,8 +578,9 @@ export async function containerComputerStatus(
       ) ? "hardened" : "unsafe";
       status.viewer_url = viewerUrl(viewerPassword(detail?.Config?.Env), status.viewer_port);
     }
-  } catch {
-    // No container with this name.
+  } catch (error) {
+    // No container with this name, or no answer about it.
+    if (!/no such|not found|does not exist/i.test(String(error))) status.containerUnread = true;
   }
 
   const canProbe =
@@ -943,6 +949,14 @@ async function prepareManagedImage(runtime: Runtime, runner: CommandRunner): Pro
   } finally {
     await rm(context, { recursive: true, force: true });
   }
+}
+
+/** What the idle timer does with an unused Local VM: remove its disposable container when it runs. It throws when it could not
+ * find out, so the timer tries again. */
+export async function removeIdleContainer(target: LocalVmTarget, runner: CommandRunner = sh, platform: NodeJS.Platform = process.platform): Promise<void> {
+  const status = await containerComputerStatus(runner, platform, target);
+  if (status.container === "running") await containerComputerAction("remove", runner, platform, target);
+  else if (status.runtime && !status.daemonUp || status.containerUnread) throw new Error("The Local VM could not be read");
 }
 
 export async function containerComputerAction(

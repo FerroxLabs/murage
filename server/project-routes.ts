@@ -4,7 +4,7 @@ import { beginRead, beginWrite, endWrite, undoWrite } from "./write-tx.ts";
 import { afterCommit } from "./tx-scope.ts";
 import { scopedTx } from "./tx-scope.ts";
 import { cardRequestIsReview } from "./project-card-executor.ts";
-import { roomRequest } from "./room-requests.ts";
+import { roomRequest, type CompletionHooks } from "./room-requests.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { audienceFingerprint, turnAudienceIsOwner } from "./owner-audience.ts";
@@ -51,6 +51,8 @@ export interface ProjectRouteInput {
   body: unknown;
   group: { id: string; memberIds: string[]; threadId: string; dm?: boolean; tasks?: GroupRecord["tasks"] } | undefined;
   now: number;
+  /** End project: an unsent message of the owner's goes back to them (never called for the rolled-back preview). */
+  ownerWords?: CompletionHooks["ownerWords"];
   flags?: ProjectFeatureFlags;
   budgetGate?: ProjectBudgetGate;
   openApprovals?: goals.GroupedDecisions["approvals"];
@@ -382,10 +384,10 @@ export async function handleProjectRouteWithInterrupt(db: DatabaseSync, input: P
   const route = projectRouteMatch(input.method, input.path);
   const end = input.method === "PATCH" && input.path === `/api/groups/${input.group?.id}` &&
     !!input.body && typeof input.body === "object" && "channelProject" in input.body && input.body.channelProject === null;
-  const apply = (): ProjectRouteResult | null => {
+  const apply = (final = false): ProjectRouteResult | null => {
     if (!end) return handleProjectRoute(db, input);
     if (!input.group || input.group.dm) return error(404, "not a project");
-    return outcome(endProjectRows(db, { groupId: input.group.id, now: input.now }));
+    return outcome(endProjectRows(db, { groupId: input.group.id, now: input.now, ...(final ? { ownerWords: input.ownerWords } : {}) }));
   };
   const goalPatch = route?.action === "goal-patch" ? goalPatchSchema.safeParse(input.body) : null;
   const stopping = end || (goalPatch?.success && goalPatch.data.action === "stop");
@@ -406,7 +408,7 @@ export async function handleProjectRouteWithInterrupt(db: DatabaseSync, input: P
   return applyProjectChangeWithInterrupt(db, apply, interrupt, { stopping: !readOnly && (stopping || cardAction), liveCard, roomThreadId: input.group?.threadId, readOnly });
 }
 
-export async function applyProjectChangeWithInterrupt<T extends { status: number } | null>(db: DatabaseSync, apply: () => T,
+export async function applyProjectChangeWithInterrupt<T extends { status: number } | null>(db: DatabaseSync, apply: (final?: boolean) => T,
   interrupt: ProjectInterrupt, options: { stopping: boolean; liveCard?: ProjectInterruptTarget | null; roomThreadId?: string; readOnly?: boolean }): Promise<T> {
   const prepared: PreparedProjectInterrupt[] = [];
   let committed = false;
@@ -456,7 +458,7 @@ export async function applyProjectChangeWithInterrupt<T extends { status: number
     return scopedTx(() => {
       if (options.readOnly) beginRead(db, "project_interrupt_apply"); else beginWrite(db, "project_interrupt_apply");
       try {
-        const result = apply();
+        const result = apply(true);
         if (result && result.status >= 400) db.exec("ROLLBACK TO project_interrupt_apply");
         endWrite(db, "project_interrupt_apply");
         committed = !!result && result.status < 400;

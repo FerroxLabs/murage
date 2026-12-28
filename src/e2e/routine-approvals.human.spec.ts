@@ -158,7 +158,10 @@ test("the chip in any other conversation says it changes that conversation only"
   const chip = page.getByRole("button", { name: /^No limits$/ });
   await expect(chip).toBeVisible();
   await chip.click();
-  await expect(page.getByRole("menu").getByText(/Changes this conversation only\. Routines keep their own level\./)).toBeVisible();
+  const menu = page.getByRole("menu");
+  await expect(menu.getByText("This chat only. New chats with Dax start at No limits.")).toBeVisible();
+  await menu.getByText("Compare the levels").click();
+  await expect(page.getByRole("dialog").getByText(/Changes this conversation only\. Routines keep their own level\./)).toBeVisible();
 });
 
 test("a card answered after its run ended offers Run again, which starts the routine", async ({ page }) => {

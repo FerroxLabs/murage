@@ -209,14 +209,19 @@ export async function removeTempDir(dir: string, options: RemoveTempDirOptions =
  * checkpointers to leave, but cannot wait for the exit event, so the backoff does that waiting. Throws when the
  * directory will not go (the removal it replaces threw too), unless `strict: false`.
  */
-export function removeTempDirSync(dir: string, options: RemoveTempDirOptions = {}): void {
+export function removeTempDirSync(dir: string, options: RemoveTempDirOptions & { keepRoot?: boolean } = {}): void {
   if (options.settle !== false) settleTestHandlesSync(dir);
   const delays = backoffDelays(options);
   let lastError: unknown;
   for (let attempt = 0; ; attempt++) {
     try {
       const { path } = admit(dir);
-      cleanupInternals.remove(path);
+      if (options.keepRoot) {
+        const root = lstatSync(dir, { throwIfNoEntry: false });
+        if (!root) return;
+        if (!root.isDirectory()) throw new Error("Expected a fixture directory");
+        for (const name of readdirSync(path)) cleanupInternals.remove(join(path, name));
+      } else cleanupInternals.remove(path);
       return;
     } catch (error) {
       lastError = error;

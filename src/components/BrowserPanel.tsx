@@ -22,9 +22,10 @@ import {
 import { usePageVisible } from "@/lib/page-visible";
 import { cn } from "@/lib/cn";
 import { transitionBrowserControlLease } from "@/lib/computer-control";
-import { api, useStore, type Bot, type BotAnnouncement, type BrowserProfile } from "@/state/store";
+import { api, useStore, type Bot, type BotAnnouncement } from "@/state/store";
 import { fromAnswer } from "@/state/answer-tag";
-import { browserProfilePartitionId, browserProfileReplacementPatch } from "@/lib/browser-profiles";
+export { profileIdFor } from "@/lib/browser-profiles";
+import { profileIdFor, browserProfilePartitionId, browserProfileReplacementPatch } from "@/lib/browser-profiles";
 import { useNativeViewObscured } from "@/hooks/use-native-view-obscured";
 import { aspectFitNativeViewBounds } from "@/lib/local-vm-workspace";
 import {
@@ -186,16 +187,6 @@ export function BrowserSurfacePlaceholder({
       <span>{presentation === "connecting" ? "Preparing browser…" : "Opening page…"}</span>
     </div>
   );
-}
-
-/** "Work Microsoft" → "work-microsoft"; collisions get a numeric suffix. */
-export function profileIdFor(name: string, taken: BrowserProfile[]): string {
-  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "profile";
-  let candidate = base;
-  for (let n = 2; candidate === GUEST_PROFILE || taken.some((profile) => profile.id === candidate); n += 1) {
-    candidate = `${base}-${n}`;
-  }
-  return candidate;
 }
 
 export type BrowserInteractionPlan = "ignore" | "expand" | "take" | "expand-and-take";
@@ -441,7 +432,7 @@ export function LegacyBrowserPanel({
           // The person may already be typing into the native page. Keep the
           // agent gated even though the durable lease endpoint failed; a
           // subsequent Take control click retries the server transition.
-          setError("Browser control could not be confirmed. The bot stays paused here. Retry Take control.");
+          setError("Browser control could not be confirmed. The bot stays paused here. Retry Take over.");
         } else if (result.failed === "durable-release") {
           setError("Control could not be handed back. The bot stays paused here. Retry Hand back.");
         } else if (result.failed === "native-release") {
@@ -746,7 +737,7 @@ export function LegacyBrowserPanel({
           )}
         >
           <Hand size={14} aria-hidden="true" />
-          {control.held ? "Hand back" : "Take control"}
+          {control.held ? "Hand back" : "Take over"}
         </button>
       </div>
 

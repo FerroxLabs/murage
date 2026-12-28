@@ -290,6 +290,12 @@ test.describe("setup is somewhere you go and ask for it", () => {
     await sidebar.getByRole("textbox", { name: "Rename", exact: true }).press("Enter");
     await sidebar.getByRole("button", { name: `More actions for ${FIXTURES.blank.name}`, exact: true }).click();
     await expect(menu).toHaveAttribute("aria-expanded", "true");
+    // Escape closes one thing at a time: the menu first, then the list.
+    const actions = app.getByRole("menu").filter({ visible: true });
+    await expect(actions).toHaveCount(1);
+    await app.keyboard.press("Escape");
+    await expect(actions).toHaveCount(0);
+    await expect(menu).toHaveAttribute("aria-expanded", "true");
     await app.keyboard.press("Escape");
     await expect(menu).toHaveAttribute("aria-expanded", "false");
     await openBotOverview(app, FIXTURES.blank.name);

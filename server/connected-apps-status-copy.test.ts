@@ -3,7 +3,7 @@
 import { createServer, type Server } from "node:http";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { connectedServices, connectionStatus, resetManagedBrokerState, connectionStatusFailureSentence, setManagedBrokerAccess } from "./composio.ts";
+import { removeAccount, removeService, connectedServices, connectionStatus, resetManagedBrokerState, connectionStatusFailureSentence, setManagedBrokerAccess } from "./composio.ts";
 
 let server: Server;
 let answer = { status: 503, body: "upstream connect error or disconnect/reset before headers. reset reason: connection failure, transport failure reason: /srv/broker/pool" };
@@ -35,6 +35,16 @@ describe("Connected apps status failures in plain words", () => {
       expect(warn.mock.calls.flat().join(" ")).toContain(`HTTP ${status}`);
     } finally { warn.mockRestore(); }
   });
+  it.each(["account", "service"])("a refused %s disconnect keeps the broker detail private", async kind => {
+    resetManagedBrokerState();
+    setManagedBrokerAccess({ url: `http://127.0.0.1:${(server.address() as { port: number }).port}/`, token: "a".repeat(64) });
+    answer = { status: 403, body: "private upstream detail" };
+    const call = kind === "account" ? removeAccount({}, "calendar", "account") : removeService({}, "calendar");
+    const error = await call.catch((e: Error) => e.message);
+    expect(error).toMatch(/disconnect.*sign-in.*Settings/i);
+    expect(error).not.toContain("private upstream detail");
+  });
+
   it("every sentence is a plain sentence", () => {
     for (const status of [400, 401, 403, 404, 408, 429, 500, 502, 503, 504]) expect(connectionStatusFailureSentence(status)).toMatch(/^[A-Z][^()]*\.$/);
   });

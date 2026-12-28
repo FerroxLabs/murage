@@ -16,6 +16,7 @@ import { WidgetTable } from "./WidgetTable";
 import {
   ALIGN, BACKGROUND, boxStyle, CAPTION_SIZE, ICON_SIZE, INK, JUSTIFY, kids, TEXT_ALIGN, TEXT_SIZE, TITLE_SIZE, WEIGHT, widthStyle,
 } from "./widget-style";
+import { enterSaves } from "@/lib/composer-enter";
 
 export interface WidgetWhere {
   axis: "row" | "col";
@@ -135,7 +136,7 @@ function Layout({ node, where }: { node: WidgetNode; where: WidgetWhere }) {
   if (!isForm || where.form) return <div className={className} style={style}>{children}</div>;
   const onKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
     const target = event.target;
-    if (event.key !== "Enter" || event.nativeEvent.isComposing || !(target instanceof HTMLInputElement) || target.type === "checkbox" || target.type === "radio") return;
+    if (!enterSaves(event) || !(target instanceof HTMLInputElement) || target.type === "checkbox" || target.type === "radio") return;
     event.preventDefault();
     const ref = submitRef(node, form);
     if (ref) form.press(ref);

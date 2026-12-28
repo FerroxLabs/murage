@@ -288,15 +288,15 @@ describe('Vultr L1/W2: a click that navigates does not pause the binding', () =>
 describe('Fable L1: sharing the current tab can ask for its site', () => {
   it('Share on an unapproved site tells the server to raise the site card, then still refuses until it is allowed', async () => {
     const f = await ready(); f.tabs.set(50, { id: 50, url: 'https://gmail.test/inbox' }); f.events.length = 0;
-    await expect(f.runtime.handlePanel({ action: 'share', bindingId: 'bot_a', tabId: 50 })).rejects.toMatchObject({ code: 'site_denied' });
+    await expect(f.runtime.handlePanel({ action: 'share', bindingId: 'bot_a', tabId: 50, generation: (await f.command('status')).result.generation })).rejects.toMatchObject({ code: 'site_denied' });
     expect(f.events.find(e => e.event === 'notice').data).toMatchObject({ kind: 'share_requested', origin: 'https://gmail.test' });
     expect(JSON.stringify(f.events)).not.toContain('inbox');
   });
   it('no notice for a protected site, and Share still works for an approved one', async () => {
     const f = await ready(); f.tabs.set(51, { id: 51, url: 'https://vault.bitwarden.com/login' }); f.events.length = 0;
-    await expect(f.runtime.handlePanel({ action: 'share', bindingId: 'bot_a', tabId: 51 })).rejects.toMatchObject({ code: 'human_handover' });
+    await expect(f.runtime.handlePanel({ action: 'share', bindingId: 'bot_a', tabId: 51, generation: (await f.command('status')).result.generation })).rejects.toMatchObject({ code: 'human_handover' });
     expect(f.events.some(e => e.event === 'notice')).toBe(false);
-    f.tabs.set(52, { id: 52, url: 'https://allowed.test/x' }); await f.runtime.handlePanel({ action: 'share', bindingId: 'bot_a', tabId: 52 });
+    f.tabs.set(52, { id: 52, url: 'https://allowed.test/x' }); await f.runtime.handlePanel({ action: 'share', bindingId: 'bot_a', tabId: 52, generation: (await f.command('status')).result.generation });
     expect((await f.command('status')).result.tabs.map(t => t.tabId)).toContain(52);
   });
 });

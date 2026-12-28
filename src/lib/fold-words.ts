@@ -123,19 +123,40 @@ export function foldRowWords(row: FoldScope, ctx: { bot: string }): string {
   }
 }
 
+/** #36: a card with no Stop asking row whose why-line gives the reason for asking, not for the missing choice: a guard that
+ * is read ahead of every saved choice, a stop with no place to keep one for, or a call no saved choice can name. The
+ * others already say it (a wipe, someone new, a payment, Ask, a turn nobody started) or stop asking at another level. */
+function savedChoiceMissing(card: FoldCard & { why?: { key?: unknown } }): boolean {
+  const cardClass = card.cardClass;
+  if (!cardClass || cardClass.unattended) return false;
+  switch (cardClass.reason) {
+    case "always-ask": return card.why?.key !== "ux.l1.why.alwaysAsk";
+    case "sensitive-guard": case "unread-call": case "prompt-guard": case "outside-turn": case "local-computer-block": case "no-grant": return true;
+    case "stop-line": return cardClass.stop?.kind === "delete" || cardClass.stop?.public === true;
+    default: return false;
+  }
+}
+
 /** #36: the one line a card says when it offers no Stop asking choice here.
+ * Once: on the owner's computer, the card has no rows at all (savedChoiceMissing).
  * Elsewhere: the card has rows, but this surface cannot give them (a browser
  * pairing; a surface not yet known says nothing). No card promises "every
  * time": a guard Full access skips and an unread call that is not a wipe (owner
  * No limits runs it) can all stop asking another way (1.0.24 grant-fold, 1.0.25
  * S10). Nothing for the special cards, for a card only the computer
  * may allow (its own notice says so), and for a card with no asking bot. */
-export function noFoldKey(card: (FoldCard & { why?: { key?: unknown } }) | undefined, ctx: { special: boolean; computerOnly: boolean; owner: boolean; browser: boolean; bot: boolean }): LocaleKey | undefined {
+export function noFoldKey(card: (FoldCard & { why?: { key?: unknown } }) | undefined, ctx: { special: boolean; computerOnly: boolean; desktop: boolean; owner: boolean; browser: boolean; bot: boolean }): LocaleKey | undefined {
   if (!card || ctx.special || ctx.computerOnly || !ctx.bot) return undefined;
-  return cardFoldRows(card).length > 0 && !ctx.owner && ctx.browser ? "ux.l1.card.noFoldElsewhere" : undefined;
+  if (cardFoldRows(card).length > 0) return !ctx.owner && ctx.browser ? "ux.l1.card.noFoldElsewhere" : undefined;
+  return ctx.desktop && savedChoiceMissing(card) ? "ux.l1.card.noFoldOnce" : undefined;
 }
 
 /** The level's frozen name. */
 export function levelName(mode: "ask" | "auto" | "full" | "unlimited"): string {
   return mode === "unlimited" ? "No limits" : mode === "full" ? "Full access" : mode === "auto" ? "Auto" : "Ask";
+}
+
+/** The composer spells out Ask on both the switch and its menu. */
+export function chatLevelName(mode: Parameters<typeof levelName>[0]): string {
+  return mode === "ask" ? "Ask first" : levelName(mode);
 }

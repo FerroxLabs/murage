@@ -1,19 +1,19 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// F33 (Sean 2026-11-27, owner q1024-autodefault): Murage starts in Automatic mode. A fresh install's bots start at Full access,
-// shown to the customer as "Automatic"; the edge guards under it (rulebook 12) keep asking at every level. The install shows one
-// notice, once. An upgraded install keeps every level it has and never sees the notice: nothing is widened without the owner.
+// F33 (Sean 2026-11-27, owner q1024-autodefault): A fresh install's bots start at Full access. The edge guards (rulebook 12) keep
+// asking at every level. The install shows one notice, once.
+// An upgraded install keeps every level it has and never sees the notice: nothing is widened without the owner.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { AppConfig } from "./config.ts";
 
-/** What still asks in Automatic, in plain words (rulebook 12 edge list). The notice and its help article name these. */
+/** Full access examples from docs/automatic-mode.md. */
 export const AUTOMATIC_ALWAYS_ASKS: readonly string[] = [
-  "Deleting a lot at once, like a whole folder or drive",
-  "Spending money because a web page, email or file told it to",
-  "Messaging someone new, or someone other than you",
-  "Posting where other people will see it",
+  "At every level, Murage asks before a wipe it recognizes, like deleting your home folder, a system folder or a whole disk. Full access and No limits can delete an ordinary folder without asking.",
+  "Murage refuses payments it recognizes after reading outside content or when someone else asks. In Full access, it asks about other payments it recognizes.",
+  "Full access asks before messaging someone new or someone other than you. An email you request can go to a new address without asking.",
+  "Full access asks before posting where others can see it.",
 ];
 
 /** A fresh install has neither a saved config nor a saved bot. Any one of them means an earlier version ran here: that is an
@@ -22,7 +22,7 @@ export function isFreshInstall(dataDir: string): boolean {
   return !existsSync(join(dataDir, "config.json")) && !existsSync(join(dataDir, "bots.json"));
 }
 
-/** The one write a fresh install gets: new bots start at Full access (Automatic) and the notice is pending. Never called on an
+/** The one write a fresh install gets: new bots start at Full access and the notice is pending. Never called on an
  * upgrade, and an owner's own new-bot level always wins (`??=`). Returns the patch to persist, or null when there is nothing to do. */
 export function automaticDefaultSeed(cfg: Pick<AppConfig, "newBots" | "automaticNotice">): Pick<AppConfig, "newBots" | "automaticNotice"> | null {
   if (cfg.newBots?.permissionLevel !== undefined && cfg.automaticNotice !== undefined) return null;

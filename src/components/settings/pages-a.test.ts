@@ -127,7 +127,7 @@ describe("Models & engines in Simple and Advanced", () => {
     const engines = read("../EnginesSettings.tsx");
     expect(engines).toContain("const route = routeState(null, instance, routeConnectionFor(instance, useModelsKeyConnections([instance])), creditFromHealth(useEngineHealthAnswer()));");
     expect(engines).toContain("<EngineRow name={instance.displayName} state={route} onFix={onFix}");
-    expect(read("../ModelPickerDialog.tsx")).toContain("<ModelRouteRow engine={engine} manage={manage}");
+    expect(read("../ModelPickerDialog.tsx")).toContain("<ModelRouteRow engine={route} manage={() => p.settings(\"engines\")}");
     expect(settingsPanelSource()).toContain("<ModelRouteRow engine={engine}");
     expect(read("../ModelRouteRow.tsx")).toContain("if (!route.fix) return null;");
   });

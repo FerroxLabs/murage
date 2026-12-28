@@ -6,7 +6,6 @@ import {
   sidebarGroupMark,
   sidebarMarkLabel,
   sidebarMarkNameClass,
-  sidebarMarkRowClass,
   sidebarSectionAttention,
   taskWaitsOnYou,
 } from "./sidebar-attention";
@@ -111,12 +110,5 @@ describe("what the row says when it cannot say it in colour", () => {
     }
     expect(sidebarMarkNameClass({ kind: "none" })).toContain("text-ink/70");
     expect(sidebarMarkNameClass({ kind: "unread" })).not.toContain("text-ink/70");
-  });
-
-  it("tints the row for waiting and for nothing else", () => {
-    expect(sidebarMarkRowClass({ kind: "waiting", count: 1 })).toContain("bg-warning/10");
-    expect(sidebarMarkRowClass({ kind: "working" })).toBe("");
-    expect(sidebarMarkRowClass({ kind: "unread" })).toBe("");
-    expect(sidebarMarkRowClass({ kind: "none" })).toBe("");
   });
 });

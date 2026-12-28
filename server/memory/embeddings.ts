@@ -13,6 +13,9 @@ export type { MemoryBackend } from "./embedding-runtime.ts";
 /** Qualification only (scripts/smoke-memory-packaged.mjs --backend wasm): run a real package's WebAssembly path on a
  * machine that also has the native binding. Not a setting: nothing in the app sets it, and any other value is ignored. */
 const forcedBackend=()=>process.env.MURAGE_MEMORY_BACKEND==="wasm"?"wasm":undefined;
+/** Windows of index text one model call takes (embed's `aside`): half a full call, so a search waits half as long. Smaller calls cost more
+ * processor time for the same text: measured +20 % at 8, +50 % at 4. */
+const ASIDE_WINDOWS=8;
 export class MemoryEmbeddings {
   private extractor: any;
   readonly identity: string;
@@ -80,18 +83,21 @@ export class MemoryEmbeddings {
     }
     throw first;
   }
-  async embed(texts: string[]): Promise<number[][]> {
+  /** `aside`: index text gives way to a waiting search. It runs before every model call but the first, and each call then takes at most
+   * ASIDE_WINDOWS windows (one on WebAssembly): a search that arrives waits for one short call, not for a call over sixteen windows. */
+  async embed(texts: string[], aside?: () => Promise<void>): Promise<number[][]> {
     if(texts.length>16)throw new Error("MEMORY_EMBEDDING_BATCH_LIMIT");
     await this.load();
     // Conservative byte-bound subchunks fit the selected 128-token model window.
     // No truncation may silently discard the tail of a record or query.
     const parts=texts.map(text=>chunksFor(text,0,120).map(c=>c.text));
     const flat=parts.flat(),vectors:number[][]=[];
-    for(let i=0;i<flat.length;i+=this.windowBatch){
+    const step=aside?Math.min(this.windowBatch,this.backend==="wasm"?1:ASIDE_WINDOWS):this.windowBatch;
+    for(let i=0;i<flat.length;i+=step){
       // A model call's promises settle without a turn of the event loop, so a long record would hold back every message until its
       // last window. One turn per call: a stop or a cancel is heard after one model call, not the record.
-      if(i>0)await new Promise<void>(resolve=>setImmediate(resolve));
-      const output=await this.extractor(flat.slice(i,i+this.windowBatch),{pooling:"mean",normalize:true,truncation:false});
+      if(i>0){await new Promise<void>(resolve=>setImmediate(resolve));await aside?.();}
+      const output=await this.extractor(flat.slice(i,i+step),{pooling:"mean",normalize:true,truncation:false});
       vectors.push(...output.tolist());
     }
     let cursor=0;

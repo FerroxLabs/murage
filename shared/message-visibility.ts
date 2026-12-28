@@ -11,6 +11,10 @@ export function notRunStep(update: { status?: unknown; _meta?: unknown }, locati
   const file = typeof path === "string" ? path.split(/[\\/]/).filter(Boolean).pop()?.slice(0, 200) : undefined;
   return { notRun: true, ...(file ? { notRunFile: file } : {}) };
 }
+/** The plain sentence for such a step. The renderer's locale catalog mirrors it (toolChip.notRun / notRunFile); this copy serves the task timeline. */
+export function notRunSentence(file?: string): string {
+  return file ? `This step was cut off and not carried out: ${file}. It changed nothing.` : "A step was cut off and not carried out. It changed nothing.";
+}
 
 /** Error activity is a visible system row even when ordinary tool activity is hidden. */
 export function isErrorActivity(message: { kind?: string; tool?: { name: string; ok?: boolean } }): boolean {

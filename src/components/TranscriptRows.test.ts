@@ -88,7 +88,6 @@ describe("transcript rows", () => {
   });
 
   it("marks the run toggles the lift ignores", () => {
-    expect(read("./ActivityRun.tsx")).toMatch(/aria-expanded\s+data-run-toggle/);
-    expect(read("./TurnNarrationRun.tsx")).toMatch(/aria-expanded=\{open\}\s+data-run-toggle/);
+    expect(read("./StepsLine.tsx")).toMatch(/data-run-toggle className="steps-line" aria-expanded=\{open\}/);
   });
 });

@@ -10,7 +10,9 @@ import { createElement as h } from "react";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { cleanup, installDOMHarness, mount, settle } from "../testing/dom-harness";
 import { MessagesList } from "./ChatView";
+import { SIGN_IN_CHANGED_LINE, SIGN_IN_KEY_LINE } from "../../shared/signin-resume-copy";
 import { murageStartFailureLine } from "../../shared/murage-start-failure";
+import { backupNotStartedLine, backupRefusalLine } from "../../server/limit-backup-gate";
 import { PROVIDER_STOP_UNCONFIRMED_LINE } from "../../server/direct-late-close";
 const fixture = vi.hoisted(() => ({ state: { config: { features: { showToolCalls: false } }, showToolCalls: false, instances: [{ instanceId: "fixture", driverKind: "claudeAgent", displayName: "Fixture engine" }], bots: [], focusMessage: null } as any, dispatch: vi.fn() }));
 vi.mock("@/state/store", async original => ({ ...(await original<typeof import("@/state/store")>()),
@@ -29,9 +31,13 @@ beforeAll(() => { restore = installDOMHarness(); });
 afterAll(() => restore());
 afterEach(async () => { cleanup(); await settle(); document.body.replaceChildren(); });
 
-function renderRow(name: string) {
-  const messages: any[] = [
-    { id: "row", role: "bot", kind: "activity", actorKind: "murage", at: 2, tool: { name, ok: false, errorDetails: "fixture-code" } },
+function renderRow(name: string, after?: string) {
+  return renderActivity({ actorKind: "murage", tool: { name, ok: false, errorDetails: "fixture-code" } }, after);
+}
+
+function renderActivity(row: { actorKind?: string; tool: { name: string; ok: boolean; errorDetails?: string } }, after?: string) {
+  const messages = [{ id: "row", role: "bot", kind: "activity", at: 2, ...row },
+    ...(after ? [{ id: "after", role: "bot", kind: "activity", actorKind: "murage", at: 3, tool: { name: after, ok: true } }] : []),
   ];
   const onRegenerate = vi.fn();
   const app = mount(h(MessagesList, { bot, messages, transcript: messages, editingId: null, editDrafts: {}, lastBotTextId: undefined, canRetryLast: true, engine: undefined,
@@ -93,4 +99,44 @@ it("SR11c keeps Retry and shows the approved stuck-chat sentence", async () => {
   (card!.querySelector("button") as HTMLButtonElement).click();
   expect(onRegenerate).toHaveBeenCalledTimes(1);
   app.unmount();
+});
+
+it.each([
+  ...(["hidden", "removed", "route", "billing", "limit"] as const).map(reason => backupRefusalLine(reason, "Backup engine", "Main engine")),
+  backupNotStartedLine("Backup engine"),
+])("shows a refused backup with Tool calls off: %s", async name => {
+  renderActivity({ tool: { name, ok: false } });
+  await settle();
+  expect(document.querySelector('[role="status"]')?.textContent).toBe(name);
+});
+
+it.each([
+  { name: "Read a file", ok: false },
+  { name: backupNotStartedLine("Backup engine"), ok: true },
+])("keeps other tool rows hidden with Tool calls off: $name", async tool => {
+  renderActivity({ tool });
+  await settle();
+  expect(document.body.textContent).not.toContain(tool.name);
+});
+
+it.each([[SIGN_IN_CHANGED_LINE], [SIGN_IN_KEY_LINE]])("the line that says why a sign-in did not send again leaves the button on the card above it (RETRYSMALL): %s", async (line) => {
+  const { app, onRegenerate } = renderRow(murageStartFailureLine("memory_not_ready"), line);
+  await settle();
+  expect(document.body.textContent).toContain(line);
+  expect(visibleCard().buttons).toEqual(["Retry"]);
+  (visibleCard().card!.querySelector("button") as HTMLButtonElement).click();
+  expect(onRegenerate).toHaveBeenCalledTimes(1);
+  app.unmount();
+});
+
+it("metered sign-in notices including saved rows explain the cost and keep Retry", async () => {
+  const prior = "You are signed in again, with an API key this time, so Murage didn't send your message again. Send it again if you still want it.";
+  for (const line of [prior, SIGN_IN_KEY_LINE]) {
+    const { app } = renderRow(murageStartFailureLine("memory_not_ready"), line);
+    await settle();
+    expect(document.body.textContent).toContain("This engine charges per use");
+    expect(document.body.textContent).not.toContain("API key");
+    expect(visibleCard().buttons).toEqual(["Retry"]);
+    app.unmount();
+  }
 });

@@ -94,7 +94,7 @@ At most two rig containers run at once on the host (`hz-scale.sh` refuses a thir
 
 `RIG_HOST=<ssh host>` (default `hetzner-dsm`) points `hz-scale.sh`, `baseline.sh` and `ci-check.sh` at another
 host; `RIG_MAX` (default 2) is how many rig containers that host may run at once. The host needs docker,
-`cc`, rsync, the `mcr.microsoft.com/playwright:v1.57.0-noble` image, and under `/root/mb-0161-hz`: `tools/`
+`cc`, rsync, the `mcr.microsoft.com/playwright:v1.66.1-noble` image, and under `/root/mb-0161-hz`: `tools/`
 (pnpm), `store/`, `passwd`, `group` and `perf102-rig/secrets/` (may be empty; the key is read only with
 `SCALE_FLUX=1`). An extreme run takes 6 cores and 24 GB per container and about 100 GB of disk per commit.
 

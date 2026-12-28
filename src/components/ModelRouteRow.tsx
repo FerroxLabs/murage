@@ -5,7 +5,7 @@
 // when that route needs something (off, not installed, needs a repair, needs a sign-in, credit used up). One EngineRow,
 // one fix, the same words as Settings > Models & engines. Nothing is drawn while the route is ready, or while there is
 // only a reading in progress (no fix to offer), so a working bot's card stays as quiet as it was.
-import { api, useStore, type InstanceInfo } from "@/state/store";
+import { api, useStore, type InstanceInfo, type ModelSelection } from "@/state/store";
 import { routeState, type RouteFixAction } from "@/lib/route-state";
 import { creditFromHealth } from "@/lib/flux-credit";
 import { claimEngineChange, useEngineChanging } from "@/lib/engine-change";
@@ -14,13 +14,13 @@ import { routeConnectionFor, useModelsKeyConnections } from "./use-models-key";
 import { EngineRow } from "./EngineRow";
 
 /** `manage` opens Settings > Models & engines, where install, repair, sign-in and renew steps live. */
-export function ModelRouteRow({ engine, manage, className }: { engine: InstanceInfo | undefined; manage: () => void; className?: string }) {
+export function ModelRouteRow({ engine, selection, manage, className }: { engine: InstanceInfo | undefined; selection?: ModelSelection; manage: () => void; className?: string }) {
   const { refreshInstances, dispatch } = useStore();
   const health = useEngineHealthAnswer();
   const connections = useModelsKeyConnections(engine ? [engine] : []);
   const changing = useEngineChanging(engine?.instanceId);
   if (!engine) return null;
-  const route = routeState(null, engine, routeConnectionFor(engine, connections), creditFromHealth(health));
+  const route = routeState(selection, engine, routeConnectionFor(engine, connections), creditFromHealth(health));
   if (!route.fix) return null;
   const onFix = (action: RouteFixAction) => {
     if (action === "turnOn") {

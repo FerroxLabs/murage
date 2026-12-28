@@ -16,6 +16,7 @@
 // The answer's shape is the shell contract's EngineHealthAnswer
 // (src/components/shell/shell-contract.ts); it is repeated here because the
 // server build does not read src/.
+import { healthEngineLabel } from "../shared/local-models.ts";
 import { checkFluxKey, fluxKeyRefused, requestFluxKeyRecheck, type FluxKeyCheck } from "./flux-key-health.ts";
 
 export const ENGINE_HEALTH_PATH = "/api/engine-health";
@@ -98,7 +99,7 @@ export function engineRow(instance: EngineHealthInstance, usedBy = 0): EngineHea
       ? "missing"
       : instance.snapshot.authenticated === false && instance.driverKind !== "fuigoAgent" ? "signed-out"
         : instance.snapshot.authUnverified === true ? "checking" : "ready";
-  return { id: instance.instanceId, label: instance.displayName, state, line: LINE[state], usedBy, ...(instance.driverKind === "fuigoAgent" ? { fuigo: true as const } : {}) };
+  return { id: instance.instanceId, label: healthEngineLabel(instance), state, line: LINE[state], usedBy, ...(instance.driverKind === "fuigoAgent" ? { fuigo: true as const } : {}) };
 }
 
 /** The Flux key in one word. "unknown" from Flux is "ok": a slow or failed check is never reported as a problem. */

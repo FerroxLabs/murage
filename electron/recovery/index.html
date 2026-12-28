@@ -3,85 +3,115 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Murage recovery</title>
+  <link rel="stylesheet" href="../look.css">
   <link rel="stylesheet" href="recovery.css">
   <script src="messages.js" defer></script>
   <script src="renderer.js" defer></script>
 </head>
-<body>
+<body class="window">
   <main>
-    <p class="eyebrow">MURAGE</p>
-    <h1 id="page-heading">Restore or recover Murage</h1>
-    <p id="reason">Checking Murage's data folder...</p>
-    <p class="location"><span>Murage data folder</span><br><code id="location">Checking...</code></p>
-    <div id="error" role="alert" hidden></div>
-    <p id="status" role="status" aria-live="polite"></p>
-    <section id="one-time-step" hidden><button data-action="retry" class="primary">Open Murage again</button></section>
-    <section id="encrypted-backup" aria-labelledby="encrypted-heading" hidden>
-      <h2 id="encrypted-heading">Restore from a backup</h2>
-      <p>A backup holds your settings, bots, conversations, files and channel history. It does not hold sign-ins to AI engines or messaging apps, the local VM, or folders outside Murage. A restore goes into a new folder and stays paused until you review it; you connect engines and messaging apps again afterwards.</p>
-      <p>You need the backup file (it ends in .age) and your recovery key (murage-recovery-key.txt, or your copy of it). Without the recovery key a backup can't be opened.</p>
-      <div class="actions"><button data-action="choose-encrypted-backup" class="primary">Choose backup to restore</button><button data-action="backup-encrypted">Make a backup now</button></div>
+    <p class="eyebrow"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="#ff6b35"><path d="M9 0c2 5 0 7-2 10L5 7c0 3-3 5-2 10a9 9 0 0 0 18-2c0-4-2-7-4-9l-1 3c-1-4-4-7-7-9"/><path stroke="white" stroke-width="2" d="M10 14v2m4-2v2"/></svg>MURAGE</p>
+    <section id="answer" class="card" aria-labelledby="page-heading">
+      <span class="mark" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path class="key" d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 7v6m0 4h.01"/>
+          <path class="warning" d="M12 3 2 21h20ZM12 9v5m0 3h.01"/>
+          <path class="check" d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M8 12l3 3 5-6"/>
+          <path class="spinner" d="M22 12a10 10 0 1 1-10-10"/>
+          <path class="database" d="M4 5a8 3 0 1 0 16 0 8 3 0 1 0-16 0m0 0v14c0 3 16 3 16 0V5M4 12c0 4 16 4 16 0"/>
+        </svg>
+      </span>
+      <div class="message">
+        <h1 id="page-heading" tabindex="-1">Restore or recover Murage</h1>
+        <p id="reason">Checking Murage's data folder...</p>
+        <p id="error" role="alert" hidden></p>
+        <p id="status" role="status" aria-live="polite"></p>
+        <p id="activation-summary" hidden></p>
+        <progress id="working" aria-labelledby="page-heading" hidden></progress>
+      </div>
+      <div id="one-time-step" hidden><button data-action="retry">Open Murage again</button></div>
+      <button data-action="choose-encrypted-backup" id="key-retry" hidden>Choose backup to restore</button>
+      <div id="activation-review" hidden><button data-action="activate">Approve and open</button></div>
     </section>
-    <section id="ownership" aria-labelledby="ownership-heading" hidden>
+    <section id="preview" class="card" hidden>
+        <div class="name"><h2 id="backup-name"></h2><span id="encrypted" class="ok" hidden><svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="10" width="16" height="12" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3"/></svg>Encrypted</span></div>
+        <p id="backup-summary"></p>
+        <p class="notice">After the restore, review the restored copy before opening it. AI engines and schedules stay off until you turn them on.</p>
+        <p class="location"><code id="separate-destination" hidden></code></p>
+        <div class="actions">
+          <button data-action="restore" id="restore">Restore</button>
+          <button data-action="restore-separate" id="restore-separate" hidden>Restore into a new folder</button>
+          <button data-action="restore-encrypted-new" id="restore-encrypted-new" hidden>Restore this backup</button>
+          <details><summary>Backup details for support</summary><p id="snapshot"></p><code id="hash"></code></details>
+          <button data-action="choose-encrypted-backup" id="another" class="quiet" hidden>Choose another backup</button>
+        </div>
+    </section>
+    <section id="ownership" class="card" aria-labelledby="ownership-heading" hidden>
       <h2 id="ownership-heading">This data folder was last used on another computer</h2>
       <p id="ownership-summary"></p>
       <p id="ownership-leave">Leave the folder and its files as they are, including any lock files. Renaming a computer and moving Murage to a new computer are fixed in different ways.</p>
       <div id="set-aside" hidden>
         <p id="set-aside-note">If Murage is used only on this computer, and this folder isn't shared with or synced from another computer, choose This is my computer, continue. Murage renames the old lock files beside the folder (it doesn't delete them) and opens again. Your data isn't changed.</p>
+        <p>Murage data folder: <span id="set-aside-location"></span></p>
         <button data-action="set-aside-foreign" id="set-aside-foreign" class="primary">This is my computer, continue</button>
       </div>
       <p>Open the diagnostics folder and contact support with the two computer names shown here. Don't send your conversations, keys or the whole data folder. To move Murage to a new computer, make a backup on the old one and restore it here.</p>
     </section>
-    <section id="capture-recovery" aria-labelledby="capture-heading" hidden>
-      <h2 id="capture-heading">Recover without a backup</h2>
-      <p>Make a recovery copy from the data on this computer. Windows asks once for administrator approval. Your current data stays as it is.</p>
-      <p>The copy is taken at one moment, so unfinished work may be missing. It opens paused for your review, and you connect engines and apps again.</p>
-      <button data-action="capture-separate" class="primary">Make a recovery copy</button>
-    </section>
-    <section id="separate-recovery" aria-labelledby="separate-heading" hidden>
-      <h2 id="separate-heading">Restore a backup into a new folder</h2>
-      <p>Restore a Murage backup into a new folder on this computer. Your current data stays as it is.</p>
-      <p>Only what is in the backup comes back. Anything newer in your current data is not copied. Leave your current data and its lock files as they are.</p>
-      <button data-action="choose-separate-backup" class="primary">Choose backup</button>
-    </section>
-    <p class="location"><code id="retained-destination" hidden></code></p>
-    <section id="legacy-recovery" aria-labelledby="backup-heading">
-      <h2 id="backup-heading">Older recovery files (.zip)</h2>
-      <p>Murage used to make unencrypted .zip recovery files that hold less than a backup. You can still restore one. Your current data is kept, and restored bots stay paused.</p>
-      <button data-action="choose-backup" class="primary">Choose .zip file</button>
-      <div id="preview" hidden>
-        <h3 id="backup-name"></h3>
-        <p id="backup-summary"></p>
-        <details><summary>Backup details for support</summary><p id="snapshot"></p><code id="hash"></code></details>
-        <p class="notice">After the restore, review the restored copy before opening it. AI engines and schedules stay off until you turn them on.</p>
-        <p class="location"><code id="separate-destination" hidden></code></p>
-        <button data-action="restore" id="restore">Restore</button>
-        <button data-action="restore-separate" id="restore-separate" hidden>Restore into a new folder</button>
-        <button data-action="restore-encrypted-new" id="restore-encrypted-new" hidden>Restore this backup</button>
+    <section id="activation-section" class="card" aria-labelledby="activation-heading">
+      <h2 id="activation-heading">Before you open it</h2>
+      <div class="row">
+        <span class="mark"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12Q12-4 22 12 12 28 2 12M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/></svg></span>
+        <div><h3>Review the restored copy</h3><p>See what comes back switched off. If anything changes after you review it, you review it again.</p></div>
+        <button data-action="review-installation">Review restored installation</button>
       </div>
-    </section>
-    <section id="activation-section" aria-labelledby="activation-heading">
-      <h2 id="activation-heading">Review the restored copy</h2>
-      <p>Murage checks the restored copy and shows what comes back switched off. If anything changes after you review it, you review it again.</p>
-      <button data-action="review-installation">Review restored installation</button>
-      <div id="activation-review" hidden>
-        <p id="activation-summary"></p>
-        <button data-action="activate" class="primary">Approve and open</button>
-      </div>
-    </section>
-    <section aria-labelledby="other-heading">
-      <h2 id="other-heading">Other recovery options</h2>
-      <p>If your data is damaged, leave the files as they are and open the diagnostics folder.</p>
-      <div class="actions">
-        <button data-action="backup">Save an older-style .zip recovery file</button>
+      <div class="row">
+        <span class="mark"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11h12a5 5 0 1 1 0 10h-3M9 5l-6 6 6 6"/></svg></span>
+        <div><h3>Undo a restore</h3><p>Your previous data is put back. Nothing is deleted.</p></div>
         <button data-action="rollback">Undo a restore</button>
-        <button data-action="retry" id="retry-startup">Retry startup</button>
-        <button data-action="diagnostics">Open diagnostics folder</button>
       </div>
     </section>
-    <p class="privacy">Backups hold your private conversations and files. Keep them private, and never attach them to a public bug report.</p>
+    <section id="ways" class="card" aria-labelledby="ways-heading">
+      <h2 id="ways-heading">Ways back</h2>
+      <section id="encrypted-backup" class="row" aria-labelledby="encrypted-heading" hidden>
+        <span class="mark"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a8 3 0 1 0 16 0 8 3 0 1 0-16 0m0 0v14c0 3 16 3 16 0V5M4 12c0 4 16 4 16 0"/></svg></span>
+        <div><h3 id="encrypted-heading">Restore from a backup</h3><p>You need the backup file and your recovery key. Without the recovery key a backup can't be opened.</p>
+          <p>A backup does not hold sign-ins to AI engines or messaging apps, the local VM, or folders outside Murage.</p></div>
+        <details>
+          <summary aria-label="About backups" title="About backups"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 11v6m0-10v2"/></svg></summary>
+          <p>A backup holds your settings, bots, conversations, files and channel history. A restore goes into a new folder and stays paused until you review it; you connect engines and messaging apps again afterwards.</p>
+          <p>You need the backup file (it ends in .age) and your recovery key (murage-recovery-key.txt, or your copy of it).</p>
+        </details>
+        <button data-action="choose-encrypted-backup" id="choose">Choose backup to restore</button>
+      </section>
+      <section id="capture-recovery" class="row" aria-labelledby="capture-heading" hidden>
+        <span class="mark"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 9h12v12H9zM15 5V3H3v12h2"/></svg></span>
+        <div><h3 id="capture-heading">Recover without a backup</h3><p>Copies the data on this computer. Unfinished work may be missing. Windows asks once for administrator approval. Your data stays as it is. The copy opens paused for review. Connect engines and apps again.</p></div>
+        <button data-action="capture-separate">Make a recovery copy</button>
+      </section>
+      <section id="separate-recovery" class="row" aria-labelledby="separate-heading" hidden>
+        <span class="mark"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h7l3 3h8v12H3z"/></svg></span>
+        <div><h3 id="separate-heading">Restore a backup into a new folder</h3><p>Your current data stays as it is. Anything newer is not copied. Leave the data and lock files as they are.</p></div>
+        <button data-action="choose-separate-backup">Choose backup</button>
+      </section>
+      <section id="legacy-recovery" class="row" aria-labelledby="backup-heading">
+        <span class="mark"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4h20v4H2zM4 8v12h16V8M10 12h4"/></svg></span>
+        <div><h3 id="backup-heading">Older recovery files (.zip)</h3><p>Older unencrypted .zip recovery files hold less than a backup. Your current data is kept, and restored bots stay paused.</p></div>
+        <button data-action="choose-backup">Choose .zip file</button>
+      </section>
+    </section>
+    <code id="retained-destination" hidden></code>
+    <div id="other" class="actions">
+      <button data-action="retry" id="retry-startup">Retry startup</button>
+      <button data-action="backup-encrypted" id="make-backup" hidden><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a8 3 0 1 0 16 0 8 3 0 1 0-16 0m0 0v14c0 3 16 3 16 0V5M4 12c0 4 16 4 16 0"/></svg>Make a backup now</button>
+      <button data-action="backup"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>Save an older-style .zip recovery file</button>
+      <button data-action="review-installation" id="review"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12Q12-4 22 12 12 28 2 12M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/></svg>Review restored installation</button>
+      <button data-action="rollback" id="undo"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11h12a5 5 0 1 1 0 10h-3M9 5l-6 6 6 6"/></svg>Undo a restore</button>
+      <button data-action="diagnostics"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h7l3 3h8v12H3z"/></svg>Open diagnostics folder</button>
+    </div>
+    <p id="context" class="privacy" hidden></p>
+    <p class="privacy">Murage data folder: <span id="location">Checking...</span>. If your data is damaged, leave the files as they are and open the diagnostics folder. Backups hold your private conversations and files. Keep them private, and never attach them to a public bug report.</p>
   </main>
 </body>
 </html>

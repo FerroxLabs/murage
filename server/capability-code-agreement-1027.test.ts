@@ -11,6 +11,7 @@ import { CAPABILITY_ENTRIES } from "../shared/capability-db.ts";
 import { capabilityFactLine } from "../shared/capability-facts.ts";
 import { autoVerdict, type AutoContext } from "./auto-approve.ts";
 import { providerApprovalEdge } from "./turn-policy.ts";
+import { classifyLevel } from "./browser-levels.ts";
 import { BuiltinFloorGate } from "./browser-floor-builtin.ts";
 import { builtinFloorLift } from "./browser-floor-lift.ts";
 import { fixture } from "./decision/fixture.ts";
@@ -49,7 +50,7 @@ describe("bots.automatic-mode says what No limits does", () => {
     const wipe = autoVerdict(NO_LIMITS, "Bash", "rm -rf ~", ownerTurn({ commandText: "rm -rf ~", stopLine: null }));
     expect(wipe.approve).toBeNull();
     expect(wipe.source).toBe("always-ask");
-    // the wipe check asks at Automatic too; an ordinary folder delete runs at Automatic and No limits
+    // the wipe check asks at Full access too; an ordinary folder delete runs at Full access and No limits
     const homeWipe = ownerTurn({ commandText: "rm -rf ~", stopLine: null });
     expect(autoVerdict(AUTOMATIC, "Bash", "rm -rf ~", homeWipe).approve).toBeNull();
     const folder = `${HOME}/Documents/old`;
@@ -72,8 +73,8 @@ describe("bots.automatic-mode says what No limits does", () => {
     expect(answer).toContain("your home folder, a system folder or a whole disk");
     expect(answer).not.toMatch(/whole folder|only deleting a lot at once asks/i);
     expect(answer).toContain("An email you ask for can go to someone new without a card.");
-    expect(answer).toContain("At No limits, sends you ask for in your chat run even after an outside read.");
-    expect(answer).toContain("Elsewhere, new-recipient or public sends are refused after an outside read, from someone else or from a routine.");
+    expect(answer).toContain("At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.");
+    expect(answer).not.toContain("or public sends are refused");
     expect(capabilityFactLine(record)).toContain(answer);
   });
 
@@ -134,8 +135,9 @@ describe("bots.automatic-mode says what No limits does", () => {
   it("the Automatic mode guide explains when deleting a folder asks", () => {
     const guide = flat(readFileSync(new URL("../docs/automatic-mode.md", import.meta.url), "utf8"));
     expect(guide).toContain("your home folder, a system folder or a whole disk");
-    expect(guide).toContain("An ordinary folder can be deleted without asking at Automatic and No limits.");
+    expect(guide).toContain("An ordinary folder can be deleted without asking at Full access and No limits.");
     expect(guide).not.toContain("a whole folder or drive");
+    expect(guide).toContain("At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.");
   });
 });
 
@@ -153,9 +155,25 @@ describe("engines.openai-compatible-tools says the built-in browser is there", (
     // index.ts mounts it for directOwnerAudience and roomOwnerAudience alike
     const where = "in chats and rooms where you're the only person";
     expect(flat(record.limits)).toContain(where);
+    const browser = entry("apps.own-browser");
+    expect(browser.engines).toContain("openai-compatible");
+    expect(capabilityFactLine(browser)).toContain(`OpenAI-compatible engines can use it ${where}`);
     expect(flat(readFileSync(new URL("../docs/custom-engines.md", import.meta.url), "utf8"))).toContain(where);
     expect(flat(record.limits)).toContain("Draft-only bots and text-only models run without tools");
   });
+});
+
+it("Help explains which files a bot can attach to a web page and when it asks", () => {
+  const upload = classifyLevel({
+    operation: "upload", facts: { operation: "upload", tag: "input", type: "file" },
+    floor: null, category: "normal", mode: "task", routine: false,
+    grants: { l1: true, l2: true }, siteAllowedAlways: true,
+  });
+  expect(upload.needsCard).toBe(true);
+  const files = CAPABILITY_ENTRIES.find(one => one.capability === "apps.browser-upload");
+  expect(files ? capabilityFactLine(files) : "").toContain("from its own folder or a folder you gave it");
+  expect(files?.answer).toContain("Below No limits, it asks you first.");
+  expect(files?.limits).toContain("keys and sign-in files it recognizes");
 });
 
 describe("the Forget help names the one copy that is safe to delete", () => {

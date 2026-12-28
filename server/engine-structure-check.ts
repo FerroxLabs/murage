@@ -30,6 +30,7 @@ export type Role = "reader" | "loader" | "leaf" | "planner" | "helper" | "execut
 /** Which role each deletion module plays. */
 export const ENGINE_FILES: Readonly<Record<string, Role>> = {
   "engine-fs.ts": "reader",
+  "engine-writers.ts": "reader",
   "owned-directory-walk.ts": "leaf",
   "engine-exclusion.ts": "loader",
   "engine-plan-core.ts": "planner",
@@ -57,7 +58,9 @@ const WORLD = /^(?:node:)?(?:fs|fs\/promises|sqlite|zlib|child_process|vm|module
 /** The modules each file may import as a value, and nothing else. Relative names are the deletion modules and the audited
  * single-purpose leaves, which are walked like the rest. */
 const ALLOWED: Readonly<Record<string, readonly string[]>> = {
-  "engine-fs.ts": ["node:child_process", "node:fs", "node:os", "./sqlite-open.ts", "node:zlib", "./engine-exclusion.ts", "./engine-plan-core.ts", "./owned-directory-walk.ts", "../shared/stored-root-path.mjs"],
+  "engine-fs.ts": ["node:child_process", "node:fs", "node:os", "./sqlite-open.ts", "node:zlib", "./engine-exclusion.ts", "./engine-writers.ts", "./engine-plan-core.ts", "./owned-directory-walk.ts", "../shared/stored-root-path.mjs"],
+  // the look at the other programs' open files on macOS, made by a short-lived process; it reads and writes only its own temp folder
+  "engine-writers.ts": ["node:child_process", "node:fs", "node:os", "node:path"],
   "owned-directory-walk.ts": ["node:path"],
   "engine-exclusion.ts": ["node:module", "node:fs", "node:path", "node:url"],
   "engine-plan-core.ts": ["node:path", "node:crypto"],

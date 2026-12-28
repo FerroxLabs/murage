@@ -1,0 +1,405 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1028-topbar-r7-copyrev1",
+    "account": "claude opus subagent, fresh read-only copy seat for cl-1028-topbar-r7: the ten find and inject strings in eight languages; wrote none of them, and proposed the two German inject texts that the cl-1028-topbar-r7-copyrev2 seat reviewed"
+  },
+  "author": "cl-1028-topbar-r7 builder",
+  "date": "2026-12-26",
+  "base": "ea9336a9f8b1ac0c33f9b6c8feba0b5c25f40e1f",
+  "scope": "find and inject labels",
+  "strings": {
+    "en:chatFind.label": {
+      "text": "Find in this conversation",
+      "en": "Find in this conversation",
+      "verdict": "pass"
+    },
+    "en:chatFind.previous": {
+      "text": "Previous result",
+      "en": "Previous result",
+      "verdict": "pass"
+    },
+    "en:chatFind.next": {
+      "text": "Next result",
+      "en": "Next result",
+      "verdict": "pass"
+    },
+    "en:chatFind.close": {
+      "text": "Close find",
+      "en": "Close find",
+      "verdict": "pass"
+    },
+    "en:chatFind.searching": {
+      "text": "Searching…",
+      "en": "Searching…",
+      "verdict": "pass"
+    },
+    "en:chatFind.none": {
+      "text": "No results",
+      "en": "No results",
+      "verdict": "pass"
+    },
+    "en:chatFind.position": {
+      "text": "{index} of {count}",
+      "en": "{index} of {count}",
+      "verdict": "pass"
+    },
+    "en:composer.inject.word": {
+      "text": "inject now",
+      "en": "inject now",
+      "verdict": "pass"
+    },
+    "en:composer.inject.label": {
+      "text": "Inject queued message now",
+      "en": "Inject queued message now",
+      "verdict": "pass"
+    },
+    "en:composer.inject.title": {
+      "text": "Interrupt this turn and send the queued message now",
+      "en": "Interrupt this turn and send the queued message now",
+      "verdict": "pass"
+    },
+    "de:chatFind.label": {
+      "text": "In dieser Unterhaltung suchen",
+      "en": "Find in this conversation",
+      "verdict": "pass"
+    },
+    "de:chatFind.previous": {
+      "text": "Vorheriges Ergebnis",
+      "en": "Previous result",
+      "verdict": "pass"
+    },
+    "de:chatFind.next": {
+      "text": "Nächstes Ergebnis",
+      "en": "Next result",
+      "verdict": "pass"
+    },
+    "de:chatFind.close": {
+      "text": "Suche schließen",
+      "en": "Close find",
+      "verdict": "pass"
+    },
+    "de:chatFind.searching": {
+      "text": "Suche läuft…",
+      "en": "Searching…",
+      "verdict": "pass"
+    },
+    "de:chatFind.none": {
+      "text": "Keine Ergebnisse",
+      "en": "No results",
+      "verdict": "pass"
+    },
+    "de:chatFind.position": {
+      "text": "{index} von {count}",
+      "en": "{index} of {count}",
+      "verdict": "pass"
+    },
+    "de:composer.inject.title": {
+      "text": "Diesen Durchgang unterbrechen und die vorgemerkte Nachricht jetzt senden",
+      "en": "Interrupt this turn and send the queued message now",
+      "verdict": "pass"
+    },
+    "es:chatFind.label": {
+      "text": "Buscar en esta conversación",
+      "en": "Find in this conversation",
+      "verdict": "pass"
+    },
+    "es:chatFind.previous": {
+      "text": "Resultado anterior",
+      "en": "Previous result",
+      "verdict": "pass"
+    },
+    "es:chatFind.next": {
+      "text": "Resultado siguiente",
+      "en": "Next result",
+      "verdict": "pass"
+    },
+    "es:chatFind.close": {
+      "text": "Cerrar la búsqueda",
+      "en": "Close find",
+      "verdict": "pass"
+    },
+    "es:chatFind.searching": {
+      "text": "Buscando…",
+      "en": "Searching…",
+      "verdict": "pass"
+    },
+    "es:chatFind.none": {
+      "text": "Sin resultados",
+      "en": "No results",
+      "verdict": "pass"
+    },
+    "es:chatFind.position": {
+      "text": "{index} de {count}",
+      "en": "{index} of {count}",
+      "verdict": "pass"
+    },
+    "es:composer.inject.word": {
+      "text": "enviar ya",
+      "en": "inject now",
+      "verdict": "pass"
+    },
+    "es:composer.inject.label": {
+      "text": "Enviar ya el mensaje en cola",
+      "en": "Inject queued message now",
+      "verdict": "pass"
+    },
+    "es:composer.inject.title": {
+      "text": "Interrumpir este turno y enviar ya el mensaje en cola",
+      "en": "Interrupt this turn and send the queued message now",
+      "verdict": "pass"
+    },
+    "fr:chatFind.label": {
+      "text": "Rechercher dans cette conversation",
+      "en": "Find in this conversation",
+      "verdict": "pass"
+    },
+    "fr:chatFind.previous": {
+      "text": "Résultat précédent",
+      "en": "Previous result",
+      "verdict": "pass"
+    },
+    "fr:chatFind.next": {
+      "text": "Résultat suivant",
+      "en": "Next result",
+      "verdict": "pass"
+    },
+    "fr:chatFind.close": {
+      "text": "Fermer la recherche",
+      "en": "Close find",
+      "verdict": "pass"
+    },
+    "fr:chatFind.searching": {
+      "text": "Recherche…",
+      "en": "Searching…",
+      "verdict": "pass"
+    },
+    "fr:chatFind.none": {
+      "text": "Aucun résultat",
+      "en": "No results",
+      "verdict": "pass"
+    },
+    "fr:chatFind.position": {
+      "text": "{index} sur {count}",
+      "en": "{index} of {count}",
+      "verdict": "pass"
+    },
+    "fr:composer.inject.word": {
+      "text": "envoyer maintenant",
+      "en": "inject now",
+      "verdict": "pass"
+    },
+    "fr:composer.inject.label": {
+      "text": "Envoyer maintenant le message en attente",
+      "en": "Inject queued message now",
+      "verdict": "pass"
+    },
+    "fr:composer.inject.title": {
+      "text": "Interrompre ce tour et envoyer maintenant le message en attente",
+      "en": "Interrupt this turn and send the queued message now",
+      "verdict": "pass"
+    },
+    "hi:chatFind.label": {
+      "text": "इस बातचीत में खोजें",
+      "en": "Find in this conversation",
+      "verdict": "pass"
+    },
+    "hi:chatFind.previous": {
+      "text": "पिछला परिणाम",
+      "en": "Previous result",
+      "verdict": "pass"
+    },
+    "hi:chatFind.next": {
+      "text": "अगला परिणाम",
+      "en": "Next result",
+      "verdict": "pass"
+    },
+    "hi:chatFind.close": {
+      "text": "खोज बंद करें",
+      "en": "Close find",
+      "verdict": "pass"
+    },
+    "hi:chatFind.searching": {
+      "text": "खोजा जा रहा है…",
+      "en": "Searching…",
+      "verdict": "pass"
+    },
+    "hi:chatFind.none": {
+      "text": "कोई परिणाम नहीं",
+      "en": "No results",
+      "verdict": "pass"
+    },
+    "hi:chatFind.position": {
+      "text": "{count} में से {index}",
+      "en": "{index} of {count}",
+      "verdict": "pass"
+    },
+    "hi:composer.inject.word": {
+      "text": "अभी भेजें",
+      "en": "inject now",
+      "verdict": "pass"
+    },
+    "hi:composer.inject.label": {
+      "text": "कतार का संदेश अभी भेजें",
+      "en": "Inject queued message now",
+      "verdict": "pass"
+    },
+    "hi:composer.inject.title": {
+      "text": "यह टर्न रोककर कतार का संदेश अभी भेजें",
+      "en": "Interrupt this turn and send the queued message now",
+      "verdict": "pass"
+    },
+    "ja:chatFind.label": {
+      "text": "この会話内を検索",
+      "en": "Find in this conversation",
+      "verdict": "pass"
+    },
+    "ja:chatFind.previous": {
+      "text": "前の結果",
+      "en": "Previous result",
+      "verdict": "pass"
+    },
+    "ja:chatFind.next": {
+      "text": "次の結果",
+      "en": "Next result",
+      "verdict": "pass"
+    },
+    "ja:chatFind.close": {
+      "text": "検索を閉じる",
+      "en": "Close find",
+      "verdict": "pass"
+    },
+    "ja:chatFind.searching": {
+      "text": "検索中…",
+      "en": "Searching…",
+      "verdict": "pass"
+    },
+    "ja:chatFind.none": {
+      "text": "結果なし",
+      "en": "No results",
+      "verdict": "pass"
+    },
+    "ja:chatFind.position": {
+      "text": "{count} 件中 {index} 件目",
+      "en": "{index} of {count}",
+      "verdict": "pass"
+    },
+    "ja:composer.inject.word": {
+      "text": "今すぐ送信",
+      "en": "inject now",
+      "verdict": "pass"
+    },
+    "ja:composer.inject.label": {
+      "text": "待機中のメッセージを今すぐ送信",
+      "en": "Inject queued message now",
+      "verdict": "pass"
+    },
+    "ja:composer.inject.title": {
+      "text": "このターンを中断して待機中のメッセージを今すぐ送信",
+      "en": "Interrupt this turn and send the queued message now",
+      "verdict": "pass"
+    },
+    "pt-br:chatFind.label": {
+      "text": "Localizar nesta conversa",
+      "en": "Find in this conversation",
+      "verdict": "pass"
+    },
+    "pt-br:chatFind.previous": {
+      "text": "Resultado anterior",
+      "en": "Previous result",
+      "verdict": "pass"
+    },
+    "pt-br:chatFind.next": {
+      "text": "Próximo resultado",
+      "en": "Next result",
+      "verdict": "pass"
+    },
+    "pt-br:chatFind.close": {
+      "text": "Fechar a busca",
+      "en": "Close find",
+      "verdict": "pass"
+    },
+    "pt-br:chatFind.searching": {
+      "text": "Buscando…",
+      "en": "Searching…",
+      "verdict": "pass"
+    },
+    "pt-br:chatFind.none": {
+      "text": "Nenhum resultado",
+      "en": "No results",
+      "verdict": "pass"
+    },
+    "pt-br:chatFind.position": {
+      "text": "{index} de {count}",
+      "en": "{index} of {count}",
+      "verdict": "pass"
+    },
+    "pt-br:composer.inject.word": {
+      "text": "enviar agora",
+      "en": "inject now",
+      "verdict": "pass"
+    },
+    "pt-br:composer.inject.label": {
+      "text": "Enviar agora a mensagem da fila",
+      "en": "Inject queued message now",
+      "verdict": "pass"
+    },
+    "pt-br:composer.inject.title": {
+      "text": "Interromper este turno e enviar agora a mensagem da fila",
+      "en": "Interrupt this turn and send the queued message now",
+      "verdict": "pass"
+    },
+    "zh:chatFind.label": {
+      "text": "在此对话中查找",
+      "en": "Find in this conversation",
+      "verdict": "pass"
+    },
+    "zh:chatFind.previous": {
+      "text": "上一个结果",
+      "en": "Previous result",
+      "verdict": "pass"
+    },
+    "zh:chatFind.next": {
+      "text": "下一个结果",
+      "en": "Next result",
+      "verdict": "pass"
+    },
+    "zh:chatFind.close": {
+      "text": "关闭查找",
+      "en": "Close find",
+      "verdict": "pass"
+    },
+    "zh:chatFind.searching": {
+      "text": "正在搜索…",
+      "en": "Searching…",
+      "verdict": "pass"
+    },
+    "zh:chatFind.none": {
+      "text": "无结果",
+      "en": "No results",
+      "verdict": "pass"
+    },
+    "zh:chatFind.position": {
+      "text": "第 {index} 个，共 {count} 个",
+      "en": "{index} of {count}",
+      "verdict": "pass"
+    },
+    "zh:composer.inject.word": {
+      "text": "立即发送",
+      "en": "inject now",
+      "verdict": "pass"
+    },
+    "zh:composer.inject.label": {
+      "text": "立即发送排队的消息",
+      "en": "Inject queued message now",
+      "verdict": "pass"
+    },
+    "zh:composer.inject.title": {
+      "text": "中断本轮并立即发送排队的消息",
+      "en": "Interrupt this turn and send the queued message now",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

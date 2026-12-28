@@ -10,7 +10,7 @@
 import { openTestIndex, put } from "./testing/open-index.ts";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { InternalCapabilities } from "../internal-capabilities.ts";
@@ -69,6 +69,7 @@ it.each([{ ownerTurn: true }, { ownerTurn: false }])("a turn's recall that start
   db.exec("COMMIT");
   for (const suffix of ["", "-wal", "-shm"]) rmSync(`${INDEX_PATH()}${suffix}`, { force: true });
   const index = await openTestIndex(INDEX_PATH());
+  onTestFinished(() => index.close());
   index.prepareModel("model");
   await index.sealAndTruncate();
   await put(index, [entry("kept", scope, TEXT)]);
@@ -88,6 +89,7 @@ it("guard: a helper that is already running is still asked before the word read 
   addRecord("kept", scope, TEXT, true);
   for (const suffix of ["", "-wal", "-shm"]) rmSync(`${INDEX_PATH()}${suffix}`, { force: true });
   const index = await openTestIndex(INDEX_PATH());
+  onTestFinished(() => index.close());
   index.prepareModel("model");
   await index.sealAndTruncate();
   await put(index, [entry("kept", scope, TEXT)]);

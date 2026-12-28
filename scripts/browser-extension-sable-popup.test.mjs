@@ -93,16 +93,16 @@ describe('SABLE-B test 26: an in-browser redirect to L (PIN)', () => {
     expect((await f.command('status')).result.state).toBe('paused');
     await expect(f.runtime.handlePanel({ action: 'resume', bindingId: 'bot_a' })).rejects.toThrow();
     expect((await f.command('status')).result.state).toBe('paused');
-    await expect(f.runtime.handlePanel({ action: 'share', bindingId: 'bot_a', tabId: 1 })).rejects.toThrow(/binding_inactive/);
+    await expect(f.runtime.handlePanel({ action: 'share', bindingId: 'bot_a', tabId: 1, generation: await generation(f) })).rejects.toThrow(/binding_inactive/);
     expect(f.events.some(e => e.event === 'notice' && e.data?.kind === 'share_requested')).toBe(false);
     await f.runtime.handlePanel({ action: 'unshare', bindingId: 'bot_a', tabId: 1 });
     await f.runtime.handlePanel({ action: 'resume', bindingId: 'bot_a' });
     expect((await f.command('status')).result.state).toBe('active');
-    await f.runtime.handlePanel({ action: 'share', bindingId: 'bot_a', tabId: 1 }).catch(() => undefined);
+    await f.runtime.handlePanel({ action: 'share', bindingId: 'bot_a', tabId: 1, generation: await generation(f) }).catch(() => undefined);
     expect(f.events.filter(e => e.event === 'notice' && e.data?.kind === 'share_requested').map(e => e.data.origin)).toEqual([L]);
     // The server granted L (Full: no card) and bound it; the owner's Share now adds the tab.
     await f.command('bind', { profileId: 'profile_1', botName: 'bot_a', approvedOrigins: ['https://allowed.test', L] }, await generation(f));
-    await f.runtime.handlePanel({ action: 'share', bindingId: 'bot_a', tabId: 1 });
+    await f.runtime.handlePanel({ action: 'share', bindingId: 'bot_a', tabId: 1, generation: await generation(f) });
     expect(await tabIds(f)).toContain(1);
   });
 });

@@ -161,12 +161,15 @@ const RESOURCE_PROOF = /ticketedResourceUrl|useDesktopResourceUrl|resourceNeedsT
 const NOT_HARNESS = /^\s*["'`](?:data:|blob:|https?:\/\/|about:|#)/;
 
 /** Resource sinks that may be loading a harness URL with no proof in the query. */
-const RESOURCE_ALLOW: ReadonlyArray<{ file: string; needle: string; why: string }> = [
+const RESOURCE_ALLOW: ReadonlyArray<{ file: string; needle: string; why: string; declaration?: string }> = [
   { file: "components/AndroidDevicePanel.tsx", needle: "src={frame}", why: "frame is the data: URL of a screenshot the bridge returned, never a harness path" },
   { file: "components/ImageMedia.tsx", needle: "srcSet={srcSet}", why: "srcSet is only built when desktop === false (a phone or paired browser holds no secret and proves itself another way); the desktop src is wrapped" },
   { file: "components/Announcements.tsx", needle: "imageUrl!", why: "imageUrl is a blob: object URL made from bytes fetched with the caller's headers (lib/announcements.ts)" },
   { file: "components/PluginsPanel.tsx", needle: "card.logo", why: "catalogue logos are external https URLs from the app catalogue, never harness paths" },
-  { file: "components/ComputerPanel.tsx", needle: "frameSrc", why: "frameSrc is a data: URL (base64 frame or the screenshot image), not an /api path" },
+  { file: "components/ComputerPanel.tsx", needle: 'window.open(viewerUrl, "_blank", "noopener")',
+    declaration: 'const viewerUrl = phase === "ready" ? (await api(`/api/bots/${bot.id}/computer/join`, { method: "POST" })).joinUrl'
+      + ' : phase === "vm" ? (await api(`/api/bots/${bot.id}/local-computer`)).viewer_url : null;',
+    why: "Box checkedDesktopUrl validates the join URL. vpsComputerJoin and the Local VM viewerUrl construct their own loopback links." },
   { file: "components/ArtifactCards.tsx", needle: "audio ref={audio}", why: "url is the signed /api/media/bytes capability the resolver returned, which route-policy leaves open (class media)" },
   { file: "components/MediaPlayer.tsx", needle: "src: source.url", why: "source.url is the signed /api/media/bytes capability the resolver returned (route class media), which carries its own proof in the URL" },
   { file: "components/MediaPlayer.tsx", needle: 'setAttribute("src", source.url)', why: "re-attaches that same signed /api/media/bytes capability after StrictMode's second effect run" },
@@ -264,7 +267,8 @@ export function findUnprovenResourceSinks(source: string, file: string): Resourc
     const text = lines[lineNo - 1] ?? "";
     if (/^\s*(\/\/|\*|\/\*)/.test(text)) return;
     if (resourceUrlIsFine(source, expr)) return;
-    if (RESOURCE_ALLOW.some((entry) => file.endsWith(entry.file) && `${text}\n${expr}\n${extra}`.includes(entry.needle))) return;
+    if (RESOURCE_ALLOW.some((entry) => file.endsWith(entry.file) && `${text}\n${expr}\n${extra}`.includes(entry.needle)
+      && (!entry.declaration || resolveTarget(source, expr).text.replace(/\s+/g, " ") === `${expr} ${entry.declaration}`))) return;
     found.push({ file, line: lineNo, kind, excerpt: text.trim().slice(0, 100) });
   };
 
@@ -375,6 +379,16 @@ describe("every raw request from src/ to the harness carries the desktop proof",
 
   describe("browser-loaded resource sinks", () => {
     const flagSinks = (source: string) => findUnprovenResourceSinks(source, "x.tsx").map((r) => `${r.kind}:${r.line}`);
+    it("allows only the checked computer viewer sources at the desktop open call", () => {
+      const file = "components/ComputerPanel.tsx";
+      const real = readFileSync(join(SRC, file), "utf8");
+      for (const source of ["computer/join", "local-computer"]) {
+        const changed = real.replaceAll(source, "other-route");
+        expect.soft(findUnprovenResourceSinks(changed, file).map(s => s.kind), source).toContain("window.open");
+      }
+      const raw = 'const viewerUrl = "/api/bots"; window.open(viewerUrl, "_blank", "noopener");';
+      expect(findUnprovenResourceSinks(raw, file).map(s => s.kind)).toEqual(["window.open"]);
+    });
     it("flags exactly the unproven <img>, not the proven one", () => {
       const api = "'/api/attachments/a.png'";
       expect(flagSinks(`const api = ${api};\nconst a = <img src={api + "/x"} alt="" />;`)).toEqual(["img:2"]);

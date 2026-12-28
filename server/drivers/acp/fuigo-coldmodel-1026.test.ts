@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { NOT_ON_PLAN_LINE } from "../../../shared/flux-refusal-copy.ts";
 import { ensureDirs } from "../../config.ts";
-import type { RuntimeEvent } from "../../contracts.ts";
+import type { RuntimeEvent, SendTurnInput } from "../../contracts.ts";
 import { FLUX_OPENAI_BASE } from "../../flux-routing.ts";
 import { recordEvents } from "../../testing/events.ts";
 import type { ProviderTurnRoute } from "../../provider-routing.ts";
@@ -232,7 +232,7 @@ function signedInHome(name: string): string {
 /** Turns of one new Fuigo process on `home`, one per entry of `models`, in one conversation (the later ones reuse the warm
  *  process); folder trust is answered as the owner would. */
 async function turnsOn(home: string, models: string[], name: string, modelsBase = base, stopOnWait = false, lingerMs = 0, tapStdin = false, splitAnnouncement = "",
-  more: { resumeCursor?: string; env?: Record<string, string>; conversation?: string; tap?: [mode: "answer" | "hold" | "prior-list" | "catalog-first", value: string]; providerRoute?: ProviderTurnRoute } = {}) {
+  more: { resumeCursor?: string; env?: Record<string, string>; conversation?: string; tap?: [mode: "answer" | "hold" | "prior-list" | "catalog-first", value: string]; providerRoute?: ProviderTurnRoute; turn?: Partial<SendTurnInput>; sameSession?: true } = {}) {
   const cwd = join(root, `${more.conversation ?? name}-work`);
   // tapStdin: the same engine behind a pass-through that copies what Murage writes to it, to count the requests it was sent
   const stdinLog = join(root, `${name}-stdin.log`);
@@ -263,18 +263,19 @@ async function turnsOn(home: string, models: string[], name: string, modelsBase 
   mkdirSync(cwd, { recursive: true });
   const driver = await FuigoAgentDriver.create({ instanceId: `fuigo-coldmodel-${name}`, displayName: "Fuigo", enabled: true,
     environment: { HOME: home, USERPROFILE: home, FUIGO_HOME: join(home, ".fuigo"),
-      FUIGO_API_BASE_URL: base, FUIGO_MODELS_BASE_URL: modelsBase, ...more.env },
+      FUIGO_API_BASE_URL: base, ...(modelsBase ? { FUIGO_MODELS_BASE_URL: modelsBase } : {}), ...more.env },
     config: { cli, fullAuto: false },
   });
   const events = recordEvents(driver.adapter);
   const results = [];
+  let open: string | undefined;
   try {
     for (const model of models) {
       const before = answered.length;
       const turnBefore = turnCalls.length;
       const fetchesBefore = catalogFetches;
       const startedAt = Date.now();
-      const started = await driver.adapter.sendTurn({ cwd, threadId, model, text: "Reply with the marker. Do not use tools.", ...(more.providerRoute ? { providerRoute: more.providerRoute } : {}), ...(more.resumeCursor ? { resumeCursor: more.resumeCursor } : {}) });
+      const started = await driver.adapter.sendTurn({ cwd, threadId, model, text: "Reply with the marker. Do not use tools.", ...(more.providerRoute ? { providerRoute: more.providerRoute } : {}), ...(more.resumeCursor ? { resumeCursor: more.resumeCursor } : {}), ...(more.sameSession && open ? { resumeCursor: open } : {}), ...more.turn });
       const trusted = events.until((e) => e.type === "request.opened" && e.turnId === started.turnId, 60_000).then(async (trust) => {
         if (trust.type === "request.opened" && trust.folderTrust) {
           await driver.adapter.respondToRequest(threadId, trust.requestId!, { behavior: "answer", answers: [{ id: "folderTrust", selected: ["Trust this folder"] }] });
@@ -297,6 +298,7 @@ async function turnsOn(home: string, models: string[], name: string, modelsBase 
       const visible = mine.flatMap((e) => e.type === "item.started" ? [String((e as { itemId?: string }).itemId)] : []);
       const waits = mine.filter((e) => e.type === "item.started" && String((e as { itemId?: string }).itemId).startsWith("models-wait-"));
       const sessionId = mine.flatMap((e) => e.type === "session.started" && e.sessionId ? [e.sessionId] : [])[0];
+      open = sessionId ?? open;
       const sentMethods = existsSync(stdinLog) ? readFileSync(stdinLog, "utf8").split("\n").flatMap((l) => /"method":"([^"]+)"/.exec(l)?.[1] ?? []) : [];
       const engineOut = existsSync(`${stdinLog}.out`) ? readFileSync(`${stdinLog}.out`, "utf8") : "";
       results.push({ sessionId, engineOut, sentMethods, visible, setModelsSent: sentSetModel(), completed, late, text, errors, waits, ms, answeredNow: answered.slice(before), turnNow: turnCalls.slice(turnBefore), fetches: catalogFetches - fetchesBefore, seen: hits.join(", ") });
@@ -477,6 +479,65 @@ describe.skipIf(process.platform !== "linux" || !binary)("H99 Fuigo cold home, p
     expect(r.setModelsSent).toBe(0);
     expect(r.turnNow).toEqual(["flux-auto"]);
     expect(r.text).toBe("COLDMODEL_OK");
+  }, 150_000);
+
+  /** The router's own host through the stand-in as a proxy, its model list answering 503. No separate address for the list, as the app starts
+   *  Fuigo: only then does the engine offer its own four rows, and answer set_model flux-auto with flux-standard. */
+  const outage = () => {
+    const endpoint = `http://${new URL(FLUX_OPENAI_BASE).host}/outage/v1`;
+    return { endpoint: "", env: { FUIGO_API_BASE_URL: endpoint, HTTP_PROXY: base, NO_PROXY: "localhost,127.0.0.1", FUIGO_TURN_SUMMARY: "0" } };
+  };
+
+  it("FLUXLISTDOWN: later messages of the chat are answered on flux-auto too while the router catalog is unavailable", async () => {
+    const { endpoint, env } = outage();
+    const rows = await turnsOn(signedInHome("later-auto-outage"), ["flux-auto", "flux-auto"], "later-auto-outage", endpoint, false, 0, true, "", { env, sameSession: true });
+    for (const r of rows) {
+      expect(r.completed.ok, r.errors || r.seen).toBe(true);
+      expect(r.turnNow, r.seen).toEqual(["flux-auto"]);
+    }
+  }, 150_000);
+
+  it("FLUXLISTDOWN: a chat opened again in a new process is answered on flux-auto while the router catalog is unavailable", async () => {
+    const { endpoint, env } = outage(), name = "again-auto-outage", home = signedInHome(name);
+    const [first] = await turnsOn(home, ["flux-auto"], `${name}-1`, endpoint, false, 0, false, "", { env, conversation: name });
+    expect(first.completed.ok, first.errors || first.seen).toBe(true);
+    const [r] = await turnsOn(home, ["flux-auto"], `${name}-2`, endpoint, false, 0, true, "", { env, conversation: name, resumeCursor: first.sessionId });
+    expect(r.sentMethods, r.seen).toContain("session/load");
+    expect(r.completed.ok, r.errors || r.seen).toBe(true);
+    expect(r.turnNow, r.seen).toEqual(["flux-auto"]);
+  }, 150_000);
+
+  it.each([
+    { name: "a group chat", slug: "room", turn: { roomMember: true as const } },
+    { name: "a chat whose engine session is gone", slug: "nocursor", turn: { transcript: [{ id: "m1", role: "user" as const, text: "earlier" }, { id: "m2", role: "assistant" as const, text: "answer" }], ownerMessageId: "m3" } },
+  ])("FLUXLISTDOWN: $name is answered on flux-auto while the router catalog is unavailable", async ({ slug, turn }) => {
+    const { endpoint, env } = outage();
+    const rows = await turnsOn(signedInHome(`${slug}-auto-outage`), ["flux-auto", "flux-auto"], `${slug}-auto-outage`, endpoint, false, 0, true, "", { env, turn });
+    for (const r of rows) {
+      expect(r.completed.ok, r.errors || r.seen).toBe(true);
+      expect(r.turnNow, r.seen).toEqual(["flux-auto"]);
+    }
+  }, 150_000);
+
+  it("FLUXLISTDOWN: with the router catalog up, a chat opened again in a new process is still answered on flux-auto", async () => {
+    const endpoint = `http://${new URL(FLUX_OPENAI_BASE).host}/v1`, name = "again-auto-listed", home = signedInHome(name);
+    const env = { ...outage().env, FUIGO_API_BASE_URL: endpoint };
+    const [first] = await turnsOn(home, ["flux-auto"], `${name}-1`, "", false, 0, false, "", { env, conversation: name });
+    const [r] = await turnsOn(home, ["flux-auto"], `${name}-2`, "", false, 0, true, "", { env, conversation: name, resumeCursor: first.sessionId });
+    for (const row of [first, r]) {
+      expect(row.completed.ok, row.errors || row.seen).toBe(true);
+      expect([...new Set(row.turnNow)], row.seen).toEqual(["flux-auto"]);
+    }
+    expect(r.seen).toContain("GET /v1/models");
+  }, 150_000);
+
+  it("FLUXLISTDOWN: a chat last on another Flux model never reaches that model when the owner picks flux-auto and the catalog is unavailable", async () => {
+    const { endpoint, env } = outage(), name = "fast-auto-outage", home = signedInHome(name);
+    const [first] = await turnsOn(home, ["flux-fast"], `${name}-1`, base, false, 0, false, "", { conversation: name, tap: ["catalog-first", ""] });
+    expect(first.completed.ok, first.errors).toBe(true);
+    rmSync(join(home, ".fuigo", "models_cache.json"), { force: true });
+    const [r] = await turnsOn(home, ["flux-auto"], `${name}-2`, endpoint, false, 0, true, "", { env, conversation: name, resumeCursor: first.sessionId });
+    expect(r.turnNow.filter((model) => model !== "flux-auto"), r.seen).toEqual([]);
   }, 150_000);
 
   // ASTRA r9 (fuigo.ts:817): a chat saved on flux-fast, the owner switches to flux-auto, the next turn is a fresh process on a cold

@@ -4,7 +4,7 @@
 // Settings v10 B0: moved out of SettingsPanel.tsx verbatim (behaviour unchanged).
 import { ChevronDown } from "lucide-react";
 import { notebookLastWrittenLine } from "../../lib/notebook-last-written";
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { api, type Bot } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
@@ -44,6 +44,8 @@ function MemoryCard({ bot }: { bot: Bot }) {
   const [topics, setTopics] = useState<MemoryTopic[]>([]);
   const [saving, setSaving] = useState(false);
   const [topic, setTopic] = useState<{ name: string; text: string } | null>(null);
+  // Set by a refused save (written elsewhere): reopening then reads the newer notebook, as the message says.
+  const outdated = useRef(false);
   useBotSettingsDraft("Legacy notebook", dirty, saving);
 
   const load = async () => {
@@ -63,6 +65,8 @@ function MemoryCard({ bot }: { bot: Bot }) {
       setLastWrittenAt(typeof result.lastWrittenAt === "number" ? result.lastWrittenAt : null);
       setTopics(result.topics);
       setDirty(false);
+      // only an answered read ends it: after a failed one, reopening reads again instead of leaving Save off (UI-15)
+      outdated.current = false;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -87,7 +91,7 @@ function MemoryCard({ bot }: { bot: Bot }) {
       setDirty(false);
     } catch (e) {
       // the notebook was written after this editor opened: the newer words are kept and this edit stays here, unsaved
-      if ((e as { status?: number } | null)?.status === 409) setError("This notebook was written after you opened it, so your edit was not saved over it. Your edit is still here: copy what you need, then close and reopen the notebook to see the newer version.");
+      if ((e as { status?: number } | null)?.status === 409) outdated.current = true, setError("This notebook was written after you opened it, so your edit was not saved over it. Your edit is still here: copy what you need, then close and reopen the notebook to see the newer version.");
       else setError(e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
@@ -111,7 +115,8 @@ function MemoryCard({ bot }: { bot: Bot }) {
         onClick={() => {
           const next = !open;
           setOpen(next);
-          if (next) void load();
+          // Unsaved typing stays: only a clean or outdated notebook is read again.
+          if (next && (!dirty || outdated.current)) void load();
         }}
       >
         <div>

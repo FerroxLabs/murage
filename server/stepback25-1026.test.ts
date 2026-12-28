@@ -749,8 +749,8 @@ it("W-PREVVERSION-SETTINGS-1027 at 1.0.27 the Settings button prepares for 1.0.2
 it("W-PREVVERSION-SETTINGS-UNKNOWN a version whose previous release has no step back: one plain refusal, nothing runs, the data stays as it is", async () => {
   seed(); seedLibrary(); await closed();
   const file = join(DATA_DIR, "messages.db"), was = readFileSync(file);
-  const seen = await pressSettingsPrepare(desktop(DATA_DIR), "1.0.28");
-  expect({ argv: seen.argv, only: seen.confirm, final: seen.final, quits: seen.quits, format: seen.format }).toEqual({ argv: [], only: "Murage can't go back to 1.0.27.", final: "Murage can't go back to 1.0.27.", quits: 0, format: 16 });
+  const seen = await pressSettingsPrepare(desktop(DATA_DIR), "1.0.29");
+  expect({ argv: seen.argv, only: seen.confirm, final: seen.final, quits: seen.quits, format: seen.format }).toEqual({ argv: [], only: "Murage can't go back to 1.0.28.", final: "Murage can't go back to 1.0.28.", quits: 0, format: 16 });
   expect(readFileSync(file).equals(was)).toBe(true);
 }, 120_000);
 it("W-PREVVERSION-SETTINGS the Settings button prepares for 1.0.25 on the real worker to the Ready dialog", async () => {
@@ -951,7 +951,8 @@ it("W-STEPBACK25-DESKTOP-MAILBOX a connected bot mailbox refuses the 1.0.25 step
 // main.mjs's own runDesktopRecovery gives it. The bundled worker (scripts/bundle-server.mjs's recovery bundle) runs from <resources>/server.
 // Windows runs the real addon; elsewhere a stand-in takes its place, .node files load as scripts and only process.platform is set.
 // RED on 3f4151c6c1: the worker got no resources folder, so the answered skill change refused every step back (STEP_BACK_SKILL_RECORD_UNSAVED).
-it.each([["1.0.26", "16"], ["1.0.25", "15"]])("W-STEPBACK-PACKAGED-ADDON the packaged Windows worker finds the addon in the resources folder, so an answered skill change does not stop the step back to %s", async (_release, to) => {
+// The third row is the command docs/memory.md gives for Windows, run by hand: no Electron worker, only what the page itself sets.
+it.each([["1.0.26", "16", "worker"], ["1.0.25", "15", "worker"], ["1.0.26 with the command in docs/memory.md", "16", "page"]])("W-STEPBACK-PACKAGED-ADDON the packaged Windows worker finds the addon in the resources folder, so an answered skill change does not stop the step back to %s", async (_release, to, how) => {
   const real = process.platform === "win32";
   // the folder's lease names it in small letters on Windows: a folder without capitals serves both
   let root = realpathSync(mkdtempSync(real ? join(tmpdir(), "stepback-packaged-") : "/tmp/stepback-packaged-"));
@@ -983,6 +984,22 @@ it.each([["1.0.26", "16"], ["1.0.25", "15"]])("W-STEPBACK-PACKAGED-ADDON the pac
     queue.refuseBeforeEffect(queue.stage(request, request.outcome.ref), "fixture", "Not run.");
     const changes = () => (JSON.parse(readFileSync(file, "utf8")).entries as unknown[]).length;
     expect(changes(), "setup: the answered change is in the queue").toBe(1);
+
+    if (how === "page") {
+      const page = readFileSync(fileURLToPath(new URL("../docs/memory.md", import.meta.url)), "utf8");
+      const command = /\bmemory-downgrade\b/, block = [...page.matchAll(/```(?:powershell|sh)\n([\s\S]*?)```/g)].map(match => match[1]!).find(text => command.test(text) && /Windows|LOCALAPPDATA|any platform/.test(text)) ?? "";
+      const place = (text: string) => text.replaceAll("$env:USERPROFILE\\.murage", data).replaceAll("$app\\resources", resources).replace(/\\server\\/, "/server/");
+      const env = Object.fromEntries([...block.matchAll(/^\$env:(\w+) = "([^"]*)"$/gm)].map(match => [match[1]!, place(match[2]!)]));
+      const system = join(root, "system.mjs");
+      writeFileSync(system, readFileSync(preload, "utf8").replace(/^Object\.defineProperty\(process, "resourcesPath".*?\}\);/, ""));
+      const child = spawn(process.execPath, ["--import", pathToFileURL(system).href, join(resources, "server", "installation-recovery.js"), "memory-downgrade", "--data-dir", data, "--to", to],
+        { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP, HOME: root, USERPROFILE: root, ...env }, windowsHide: true });
+      let said = ""; child.stdout.on("data", chunk => { said += String(chunk); }); child.stderr.on("data", chunk => { said += String(chunk); });
+      const code = await new Promise(resolve => child.on("close", resolve));
+      expect({ code, changes: changes(), said }, "W-STEPBACK-PACKAGED-ADDON page").toEqual({ code: 0, changes: 0, said: expect.stringContaining('"ok":true') });
+      expect(place(block), "the page's own words start the same command").toContain(`"${resources}/server/installation-recovery.js" memory-downgrade --data-dir "${data}"`);
+      return;
+    }
 
     const scope = {
       desktopRecoveryMode: true, desktopShutdownStarted: false, desktopSelectionActive: false, desktopDataDir: data, desktopDataOwner: { utilityServerLeaseEnvironment: () => ({}) },

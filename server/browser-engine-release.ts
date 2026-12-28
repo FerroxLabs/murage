@@ -1,10 +1,10 @@
 // The pinned agent-browser release the harness downloads for the bots'
 // browser (docs/plans/browser-engine.md). Digests were computed from the
 // official GitHub assets on 2026-09-06; the pins below are now all the Murage
-// vendor build (0.45.0-omb.1) with the control-token patch, hashed from its CI build assets. Update pins through a reviewed native end-to-end run.
+// vendor build (0.45.1-omb.3) with the control-token patch, hashed from its CI build assets. Update pins through a reviewed native end-to-end run.
 // The Dockerfile retains the official Linux version.
 import { CLOUD_BROWSER_PINS } from "./cloud-home/browser-pins.ts";
-export const AGENT_BROWSER_VERSION = "0.45.0";
+export const AGENT_BROWSER_VERSION = "0.45.1";
 
 export interface AgentBrowserReleaseAsset {
   /** `<platform>-<arch>`; Linux adds `-musl` on Alpine-style systems. */
@@ -21,10 +21,10 @@ export interface AgentBrowserReleaseAsset {
   url?: string;
 }
 
-/** The Murage vendor build of the pinned engine: agent-browser 0.45.0 plus the control-token patch (Windows adds the
+/** The Murage vendor build of the pinned engine: agent-browser 0.45.1 plus the control-token and session-file-name patches (Windows adds the
  * no-console patch; linux-x64 builds in the glibc 2.28 floor image), one revision for every target (release
- * browser-engine-v0.45.0-omb.1 on FerroxLabs/murage). */
-const VENDOR_REVISION = `${AGENT_BROWSER_VERSION}-omb.1`;
+ * browser-engine-v0.45.1-omb.3 on FerroxLabs/murage). */
+const VENDOR_REVISION = `${AGENT_BROWSER_VERSION}-omb.3`;
 function vendorAsset(target: string, bytes: number, sha256: string): AgentBrowserReleaseAsset {
   const revision = VENDOR_REVISION;
   const asset = `agent-browser-${target}-${revision}${target.startsWith("win32") ? ".exe" : ""}`;
@@ -35,31 +35,31 @@ function vendorAsset(target: string, bytes: number, sha256: string): AgentBrowse
 const RELEASES = new Map<string, AgentBrowserReleaseAsset>([
   [
     "darwin-arm64",
-    vendorAsset("darwin-arm64", 20467040, "e380931b335bd90d1cb9d96ed085afd9f5a036d5ff340b220aa047be3164c951"),
+    vendorAsset("darwin-arm64", 22865040, "dab37f552c33f1b5970a9d8983edafcb612eb06e81a8ae5f45222b87791f8ee1"),
   ],
   [
     "darwin-x64",
-    vendorAsset("darwin-x64", 22471492, "3362bd957d7a0beae0555bba75058efc72f995ef5ec699f411c49df5a3bdebcf"),
+    vendorAsset("darwin-x64", 25190948, "8a23b694051109a189cdc5482a07f2916bd399811a99dc6fbc41eadccc8c9d0b"),
   ],
   [
     "linux-arm64",
-    vendorAsset("linux-arm64", 20595984, "22037ef1f8457105e9ebd5ca908803ff67a72ee1ed5b94cda831adec489c8bb2"),
+    vendorAsset("linux-arm64", 23106992, "033f1ba54dab58bdfc8b1ae04a54dc298fcc424a11d8fbb1eab782b720788a43"),
   ],
   [
     "linux-musl-arm64",
-    vendorAsset("linux-musl-arm64", 20407032, "5e7f6ea0e7095d57fa8830d35c5d08615aafec5eb2054c56707a549ba0c20a55"),
+    vendorAsset("linux-musl-arm64", 22881176, "520d461cc1ca67e02eaae1c986495d641ddd08c7c746d0e70198db4123b88841"),
   ],
   [
     "linux-musl-x64",
-    vendorAsset("linux-musl-x64", 23688496, "6b16c2a2f60e2b63fd93f65c84d25d769c12b8ec221b69b659126e4c25c70db5"),
+    vendorAsset("linux-musl-x64", 26564080, "941156e9adc1d4bbfe38b226decca9e5032cd55082946f3d6bae1dbba26517e9"),
   ],
   [
     "linux-x64",
-    vendorAsset("linux-x64", 23485056, "a8265e3af1c76615ac360b97e18b4d3253abac815111c4363cb7c2299049d0d5"), // CI run 46495422607 (AlmaLinux 8 floor)
+    vendorAsset("linux-x64", 26351912, "7ed96768ad5bf458d2361e35dde4e67cffd12caa06cfe31eade47ccc1230551a"), // built in the AlmaLinux 8 floor image
   ],
   [
     "win32-x64",
-    vendorAsset("win32-x64", 22860288, "0c72d1218f54ba0299a1e9524a8cc190dcf322182268e37a7bd04b4bd6668943"),
+    vendorAsset("win32-x64", 25596928, "5e2856db4c55a24186a4ddcd0584ae67d83a8322e0f84528e4ad44707ded687f"),
   ],
 ]);
 
@@ -71,12 +71,11 @@ export function agentBrowserReleaseVersion(asset: AgentBrowserReleaseAsset | nul
   return asset?.version ?? AGENT_BROWSER_VERSION;
 }
 
-/** THE rule for what `agent-browser --version` may print for an asset: the upstream version or that asset's own
- * reviewed vendor version or explicitly declared reported version, and nothing else (an older vendor revision must not pass). The launch check and the
+/** THE rule for what `agent-browser --version` may print for an asset: the upstream version (for the Cloud home the one it declares) or that asset's own
+ * reviewed vendor version, and nothing else (an older vendor revision must not pass). The launch check and the
  * vendor smoke both call this one function, so they cannot drift apart. */
 export function agentBrowserVersionOutputAccepted(output: string, asset: AgentBrowserReleaseAsset | null): boolean {
-  return output === `agent-browser ${AGENT_BROWSER_VERSION}` || output === `agent-browser ${agentBrowserReleaseVersion(asset)}`
-    || (asset?.reportedVersion !== undefined && output === `agent-browser ${asset.reportedVersion}`);
+  return output === `agent-browser ${asset?.reportedVersion ?? AGENT_BROWSER_VERSION}` || output === `agent-browser ${agentBrowserReleaseVersion(asset)}`;
 }
 
 /** The asset for this machine, or null where Vercel publishes none. */
@@ -92,7 +91,7 @@ export function resolveAgentBrowserReleaseAsset(
   return RELEASES.get(key) ?? null;
 }
 
-/** The reviewed Cloud home asset, independent of the current process environment. */
+/** The reviewed Cloud home asset, which stays on 0.45.0-omb.1 (cloud-home/browser-pins.ts), independent of the current process environment. */
 export function cloudHomeReleaseAsset(arch: "x64" | "arm64"): AgentBrowserReleaseAsset {
   const pin = arch === "arm64" ? CLOUD_BROWSER_PINS.arm64 : CLOUD_BROWSER_PINS;
   return { target: `linux-${arch}`, asset: `agent-browser-linux-${arch}`, version: CLOUD_BROWSER_PINS.agentVersion,

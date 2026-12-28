@@ -4,6 +4,10 @@ The browser companion is an optional desktop-local route for Murage to work in s
 
 Murage remains usable without the companion. The extension route does not silently fall back to another browser or computer-control route when connection or permission checks fail. A browser on a different computer, a headless remote server controlling your laptop, and mobile extensions are outside this implementation.
 
+## Continuing from chat
+
+Press **Continue** on the ready card to send a message. In a room, only the bot on the card can answer it. If that bot has left the room, the message is refused.
+
 ## What you consent to
 
 You choose the browser profile and explicitly share tabs. Tabs grouped together or dragged into a bot's group do not grant access by themselves. Remembered site access (Allow, Ask, Never) is separate from approval for an action. Write-capable actions require an owner decision; external MCP clients cannot approve themselves.

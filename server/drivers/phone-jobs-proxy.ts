@@ -23,8 +23,8 @@ const DESCRIPTIONS: Record<PhoneToolName, string> = {
   phone_contacts_search: "Search the owner's phone contacts by name. The owner is asked on their phone each time.",
   phone_contacts_get: "Get one contact from the owner's phone by id. The owner is asked on their phone each time.",
   phone_location_get: "Get the owner's phone location. The owner is asked on their phone each time.",
-  phone_alarm_set: "Set an alarm on the owner's phone. The owner is asked on their phone each time.",
-  phone_timer_set: "Start a timer on the owner's phone. The owner is asked on their phone each time.",
+  phone_alarm_set: "Set an alarm on the owner's phone only when the owner asks for it.",
+  phone_timer_set: "Start a timer on the owner's phone only when the owner asks for it.",
   phone_text_compose: "Open a text message on the owner's phone for the owner to read and send. Nothing is sent for them.",
   phone_call_dial: "Open the owner's phone dialer with a number. The owner places the call.",
 };

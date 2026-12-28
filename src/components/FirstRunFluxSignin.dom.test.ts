@@ -6,6 +6,7 @@
 // driven through the card a person sees (FirstRunCard on the `key` variant)
 // against a stand-in for the desktop bridge; the flow behind that bridge has
 // its own tests in electron/flux-desktop-signin.node-test.mjs.
+import type { InstanceInfo } from "@/state/store";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,18 +15,20 @@ const mocks = vi.hoisted(() => ({
   api: vi.fn(),
   dispatch: vi.fn(),
   refresh: vi.fn(async () => {}),
+  instances: [] as { instanceId: string; snapshot: { authenticated?: boolean } }[],
   features: undefined as Record<string, unknown> | undefined,
 }));
 vi.mock("@/state/store", () => ({
   api: mocks.api,
-  useStore: () => ({ state: { config: { features: mocks.features } }, dispatch: mocks.dispatch, refreshAfterKey: mocks.refresh }),
+  useStore: () => ({ state: { instances: mocks.instances, config: { features: mocks.features } }, dispatch: mocks.dispatch, refreshAfterKey: mocks.refresh }),
 }));
 vi.mock("@/lib/use-surface", () => ({ useDesktopSurface: () => true }));
 vi.mock("@/lib/first-run-gate", () => ({ identifyEmail: () => {}, setEmailGateDone: () => {} }));
 vi.mock("@/lib/trusted-html", () => ({ trustedPreviewDocument: () => "", useSanitizerReady: () => false }));
 
 const { FirstRunCard } = await import("./FirstRunCard");
-const { forgetSetupView, readSetupView } = await import("./FirstRunChrome");
+const { forgetSetupView, readSetupView, useRefreshSetupOnBotChange, BOT_CHANGE_REREAD_MS } = await import("./FirstRunChrome");
+const { recheckFluxSignin } = await import("@/lib/flux-signin");
 const { setupCardKey } = await import("../../shared/setup-card");
 
 type Result = { ok: true; status: { configured: boolean; revision: string } } | { ok: false; code: string; message: string };
@@ -33,9 +36,13 @@ const DONE: Result = { ok: true, status: { configured: true, revision: "rev-2" }
 const CANCELLED: Result = { ok: false, code: "cancelled", message: "Sign-in was cancelled. Nothing was changed." };
 const REFUSED = { ok: false, code: "rejected", message: "Sign-in did not finish. Try again, or paste your key instead." } as const satisfies Result;
 
+const KEY_REFUSED = "Murage saved your new Flux Router key, but Flux Router does not accept it yet. Wait a moment, then try again.";
+
 const ENGINE = [{ id: "claude", name: "Claude Code", installed: true }];
 let view: Record<string, unknown>;
 let proof: Record<string, unknown>;
+/** Whether a Flux key is saved here: from the desktop's "done" on, until the owner removes it. */
+let saved = false;
 /** The open sign-in: what the desktop answers, and when. */
 let settle: (result: Result) => void, refuse: (cause: Error) => void;
 let host: HTMLDivElement, root: Root;
@@ -73,13 +80,15 @@ const close = () => act(async () => root.unmount());
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  mocks.instances = [];
   mocks.features = undefined;
   view = { steps: [], agents: [], signedOutAgents: [], ownerName: "Alex", nothingToThinkWith: true };
   proof = { modelCount: 3 };
+  saved = false;
   for (const mock of [mocks.api, mocks.dispatch, mocks.refresh, start, cancel]) mock.mockReset();
   mocks.api.mockImplementation(async (path: string) =>
-    path === "/api/setup" ? view : path === "/api/flux-connection" ? { configured: false, revision: "rev-1" } : path === "/api/flux-connection/test" ? proof : {});
-  start.mockImplementation(() => new Promise<Result>((resolve, reject) => { settle = resolve; refuse = reject; }));
+    path === "/api/setup" ? view : path === "/api/flux-connection" ? { configured: saved, revision: "rev-1" } : path === "/api/flux-connection/test" ? proof : {});
+  start.mockImplementation(() => new Promise<Result>((resolve, reject) => { settle = (result) => { if (result.ok) saved = true; resolve(result); }; refuse = reject; }));
   // The desktop ends an open flow as "cancelled"; with none open it does nothing.
   cancel.mockImplementation(async () => { if (start.mock.calls.length) settle(CANCELLED); });
   (window as { muragebox?: unknown }).muragebox = { fluxSignin: { start, cancel } };
@@ -89,6 +98,8 @@ beforeEach(() => {
 afterEach(async () => {
   if (start.mock.calls.length) await act(async () => settle(CANCELLED));
   await close();
+  // The refused key is remembered for the window, not for one card: the next row starts without it.
+  await recheckFluxSignin({ request: async () => ({ configured: true, modelCount: 1 }), refresh: async () => {}, answer: async () => {} });
   document.body.replaceChildren();
   delete (window as { muragebox?: unknown }).muragebox;
   vi.restoreAllMocks();
@@ -150,7 +161,58 @@ describe("the first run signs in to Flux Router in the browser", () => {
     await press("Sign in with Flux Router");
     await act(async () => settle(DONE));
     expect(calls("/api/setup/answer")).toHaveLength(0);
-    expect(host.querySelector('[role="alert"]')?.textContent).toBe(REFUSED.message);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(KEY_REFUSED);
+  });
+
+  it("Try again after Flux Router refused the new key asks about the saved key, and signs in no second time", async () => {
+    proof = { code: "unauthorized" };
+    await open();
+    await press("Sign in with Flux Router");
+    await act(async () => settle(DONE));
+    await press("Try again");
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(calls("/api/flux-connection/test")).toHaveLength(2);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(KEY_REFUSED);
+    // No answer this time: Flux's refusal stands, and the step is not called done.
+    proof = { code: "offline" };
+    await press("Try again");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(KEY_REFUSED);
+    expect(calls("/api/setup/answer")).toHaveLength(0);
+    // The card was closed and opened in between: the key is still the saved one.
+    await close();
+    await open();
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(KEY_REFUSED);
+    proof = { modelCount: 3 };
+    await press("Try again");
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(bodies("/api/setup/answer")).toEqual([{ step: "flux", answer: "key proved" }]);
+    expect(text()).toContain("Signed in. Flux Router is connected.");
+  });
+
+  it("the refused key was removed meanwhile: Try again signs in, and nothing is called saved", async () => {
+    proof = { code: "unauthorized" };
+    await open();
+    await press("Sign in with Flux Router");
+    await act(async () => settle(DONE));
+    saved = false;
+    await press("Try again");
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(text()).toContain("Finish in your browser");
+    expect(calls("/api/setup/answer")).toHaveLength(0);
+  });
+
+  it("after a refused key, a new sign-in is still there under Paste a key instead", async () => {
+    proof = { code: "forbidden" };
+    await open();
+    await press("Sign in with Flux Router");
+    await act(async () => settle(DONE));
+    await press("Paste a key instead");
+    await press("Sign in instead");
+    await press("Sign in with Flux Router");
+    expect(start).toHaveBeenCalledTimes(2);
+    await act(async () => settle(CANCELLED));
+    await press("Try again");
+    expect(start).toHaveBeenCalledTimes(3);
   });
 
   it("cancelled: says nothing changed and offers another try", async () => {
@@ -348,4 +410,120 @@ describe("the first run signs in to Flux Router in the browser", () => {
     await press("Use another AI tool");
     expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "toggleAppSettings", open: true, section: "engines" });
   });
+});
+
+it("FIRSTCARD follows a sign-in refusal and recovery after setup stops polling", async () => {
+  const codex = { id: "codex", name: "Codex", installed: true };
+  const bots = [{ id: "chief", modelSelection: { instanceId: codex.id } }];
+  function Report() {
+    useRefreshSetupOnBotChange(bots);
+    return createElement(FirstRunCard, {
+      bot: bots[0] as never,
+      message: { role: "bot", kind: "options", card: { title: "Setup", options: [], setup: { step: "detect", variant: "found", key: setupCardKey("detect", "found"), settled: true } } } as never,
+    });
+  }
+  vi.useFakeTimers();
+  try {
+    root = createRoot(host);
+    for (const authenticated of [true, false, true]) {
+      mocks.instances = [{ instanceId: codex.id, snapshot: { authenticated } }];
+      view = { ...view, chiefInstanceId: codex.id, agents: authenticated ? [codex, ...ENGINE] : ENGINE,
+        signedOutAgents: authenticated ? [] : [codex], complete: true, next: null };
+      if (!host.childElementCount) forgetSetupView();
+      await act(async () => root.render(createElement(Report)));
+      await act(async () => { await vi.advanceTimersByTimeAsync(BOT_CHANGE_REREAD_MS); });
+      expect(text()).toContain("Claude Code");
+      expect(text().includes("Codex")).toBe(authenticated);
+      expect(text().includes("using this now")).toBe(authenticated);
+    }
+  } finally { vi.useRealTimers(); }
+});
+
+const pick = { instanceId: "pi", model: "srv_fixture01::small" };
+const chief = { id: "chief", threadId: "t", modelSelection: pick };
+const cached = {
+  chiefInstanceId: pick.instanceId, chiefUsesFlux: false,
+  chiefLocalModel: { id: pick.model, model: "small", host: "Workshop", place: "here" },
+  agents: [{ id: "pi", name: "Pi", installed: true }], nothingToThinkWith: false, nothingCanAnswer: false,
+  connectedJobApps: [], complete: true, next: null,
+};
+
+it("FIRSTJOBS an address edit with the same model id cannot leave a location in idle Jobs", async () => {
+  const { initialState, reducer } = await vi.importActual<typeof import("@/state/store")>("@/state/store");
+  const engine: InstanceInfo = { instanceId: "pi", displayName: "Pi", driverKind: "pi", snapshot: { state: "available", authenticated: true },
+    models: { default: pick.model, options: [{ id: pick.model, label: "small · Workshop", localServer: "Workshop", localPlace: "here" }] } };
+  const before = reducer(initialState, { type: "instances", instances: [engine] });
+  const after = reducer(before, { type: "instancesChanged", moved: true });
+  const show = () => act(async () => root.render(createElement(FirstRunCard, {
+    bot: chief as never,
+    message: { role: "bot", kind: "options", card: { title: "Setup", options: [], setup: { step: "chat", variant: "jobs", key: setupCardKey("chat", "jobs") } } } as never,
+  })));
+  view = { ...view, ...cached, fluxReady: true };
+  forgetSetupView();
+  root = createRoot(host);
+  mocks.instances = before.instances;
+  await show();
+  expect(text()).toContain("small");
+  const reads = calls("/api/setup").length;
+  mocks.instances = after.instances;
+  expect(after.instances[0].models.options[0].localPlace).toBeUndefined();
+  await show();
+  expect(calls("/api/setup")).toHaveLength(reads);
+  expect(text()).not.toMatch(/\bhere\b|this computer|Workshop|local model/i);
+  expect(text()).toContain("This chat uses Pi · small.");
+});
+
+it.each([false, true])("FIRSTJOBS research after an acknowledged send adds no location, saved key %s", async fluxReady => {
+  view = { ...view, ...cached, fluxReady, steps: [{ id: "chat", note: "research", done: true }] };
+  mocks.dispatch.mockImplementation(action => action.onSent());
+  forgetSetupView();
+  root = createRoot(host);
+  vi.useFakeTimers();
+  try {
+    await act(async () => root.render(createElement(FirstRunCard, {
+      bot: chief as never,
+      message: { role: "bot", kind: "options", card: { title: "Setup", options: [], setup: { step: "flow", variant: "do-it", key: setupCardKey("flow", "do-it") } } } as never,
+    })));
+    const box = host.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "Weather patterns");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await press("Go on then");
+    await act(async () => { await vi.advanceTimersByTimeAsync(2300); });
+    expect(mocks.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "send", text: "Weather patterns" }));
+    expect(find("Take something else off my plate")).toBeDefined();
+    expect(text()).not.toMatch(/local model|this computer|\bhere\b|Flux Router/i);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each([
+  ["detect", "found", "Found small running on this computer"],
+  ["hello", "welcome", "Found small running on this computer"],
+  ["flux", "key", "Not yet, start me on the local model"],
+] as const)("DETECTMOVE %s drops a stale local claim when a server moves", async (step, variant, claim) => {
+  const agent = { ...cached.agents[0], localModel: cached.chiefLocalModel };
+  view = { ...view, ...cached, agents: [agent], fluxReady: false };
+  forgetSetupView();
+  root = createRoot(host);
+  const show = async (localPlace?: "here" | "elsewhere") => {
+    const engine: InstanceInfo = { instanceId: pick.instanceId, displayName: "Pi", driverKind: "pi", snapshot: { state: "available", authenticated: true },
+      models: { default: pick.model, options: [{ id: pick.model, label: "small", localPlace }, { id: "ollama::other", label: "other", localPlace: "here" }] } };
+    mocks.instances = [engine];
+    await act(async () => root.render(createElement(FirstRunCard, {
+      bot: chief as never,
+      message: { role: "bot", kind: "options", card: { title: "Setup", options: [], setup: { step, variant, key: setupCardKey(step, variant) } } } as never,
+    })));
+  };
+  await show("here");
+  expect(text()).toContain(claim);
+  const reads = calls("/api/setup").length;
+  for (const place of [undefined, "elsewhere"] as const) {
+    await show(place);
+    expect(text()).not.toMatch(/running on this computer|runs on this computer|start me on the local model/i);
+    expect(text()).toContain(step === "detect" ? "using this now" : step === "hello" ? "Welcome" : "Not now");
+  }
+  await show("here");
+  expect(text()).toContain(claim);
+  expect(calls("/api/setup")).toHaveLength(reads);
 });

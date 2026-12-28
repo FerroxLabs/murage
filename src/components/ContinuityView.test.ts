@@ -265,6 +265,8 @@ describe("PIP P2: reflection between conversations", () => {
       isolation: "Stopped: the engine did more than return text",
     };
     for (const [reason, line] of Object.entries(table)) { expect(refusalLine("refused", reason)).toBe(line); expect(refusalLine(`refused:${reason}`, "")).toBe(line); }
+    for (const reason of ["keyExpired", "keyNotAccepted"]) expect(refusalLine("refused", `unsupported:auth:${reason}`)).toBe("The provider did not accept this key. Change it in Settings or sign in again.");
+    expect(refusalLine("refused", "unsupported:auth:keyBlocked")).toBe("This Flux Router key is blocked. Contact support@fluxrouter.ai.");
     expect(refusalLine("refused", "mystery")).toBe("Stopped");
   });
   it("offers the template once, and hides it when it exists", () => {

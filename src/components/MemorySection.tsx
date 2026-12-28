@@ -108,6 +108,7 @@ export function MemorySectionContent({ status, bots, rosterLoaded = true, events
   const selected = stored === "@murage/flux-fast" ? "" : stored ?? "";
   const ceiling = learning?.ceiling, ceilingLine = ceiling ? ceilingStatusLine(ceiling) : null;
   const composite = settings ? learnAsWeTalk(settings) : null;
+  const memoryOn = status.mode === "active" || status.mode === "capture";
   const memories = status.records?.active ?? 0;
   return <div className="min-w-0 space-y-4" data-testid="memory-section">
     <Part id="memory.overview">
@@ -115,8 +116,8 @@ export function MemorySectionContent({ status, bots, rosterLoaded = true, events
       <div className="flex flex-wrap items-center justify-between gap-2"><h2 id="memory-status-heading" className="text-[15px] font-medium">{t("memoryPage.title")}</h2><ActionBtn label={t("memoryPage.refresh")} pending={t("memoryPage.refreshing")} blocked={busy || historyBusy} success={t("memoryPage.upToDate")} failure={t("memoryPage.refreshFailed")} run={onRefresh} /></div>
       <p className="mt-1 text-[13px] text-ink-secondary">{t("memoryPage.subtitle")}</p>
       <div className="mt-3 text-[13px]">
-        <ActionSwitch settingControl="memory-heading" id="memory-on-label" label={t("memoryPage.on.label")} hint={status.mode === "capture" ? t("memoryPage.on.captureHint") : undefined} checked={status.mode === "active"} disabled={busy}
-          run={setMode(status.mode === "active" ? "paused" : "active")} success={status.mode === "active" ? t("memoryPage.on.pausedDone") : t("memoryPage.on.onDone")} />
+        <ActionSwitch settingControl="memory-heading" id="memory-on-label" label={t("memoryPage.on.label")} hint={status.mode === "capture" ? modeSentence(status.mode) : undefined} checked={memoryOn} disabled={busy}
+          run={setMode(memoryOn ? "paused" : "active")} success={memoryOn ? t("memoryPage.on.pausedDone") : t("memoryPage.on.onDone")} />
         <p role="status" className="mt-3 text-[13px] text-ink-secondary">{t(memories === 1 && !status.recordsMore?.active ? "memorySettings.savedOne" : "memorySettings.savedOther", { count: countText(memories, status.recordsMore?.active), waiting })}. {overviewMode ?? modeSentence(status.mode)} {status.semantic && semanticPhrase(status.semantic)}{(!learning || !settings) && <> {t("memoryPage.learningUnavailable")}</>}</p>
         {learning && settings && <div className="mt-3 space-y-2">
           {ceilingLine && <p className="flex flex-wrap items-center gap-2 text-ink-secondary">{ceilingLine.text}
