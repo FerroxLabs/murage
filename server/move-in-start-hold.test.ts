@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { moveInHoldSource } from "./testing/move-in-hold.ts";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 
-// 1.0.23 row (dlscan): the owner's terms are already accepted, so the first setup read after a start looks for Grok Bot
+// 1.0.23 row (dlscan): the owner's terms are already accepted, and the owner asks to move Grok Bot
 // data. On a Mac the open of ~/Downloads is then held until the folder question is answered, and it was held on the main
 // thread: /api/health and /api/bots (the check Restart to update makes) timed out until the owner answered.
 //
@@ -41,6 +41,8 @@ afterAll(async () => { await fixture?.close(); });
 
 describe("terms accepted, Downloads listing never returns", () => {
   it("health and bots answer inside 500 ms while setup polls, the move-in step and a second poll pile up", async () => {
+    expect(holds()).toEqual([]);
+    const press = fetch(fixture.info.url + "/api/move-in/grok", { method: "POST", headers: { ...desktop, "content-type": "application/json" }, body: "{}" });
     const polls = [call("/api/setup?peek=1", 3000), call("/api/setup", 3000), call("/api/move-in/found", 3000)];
     const deadline = Date.now() + 15_000;
     while (holds().length === 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
@@ -61,5 +63,6 @@ describe("terms accepted, Downloads listing never returns", () => {
     // One held listing, however many polls asked, and on the worker: never on the main thread.
     expect(holds()).toEqual(["worker"]);
     await Promise.all(polls);
+    expect((await press).status).toBe(503);
   }, 60_000);
 });

@@ -19,13 +19,15 @@ const forced = vi.hoisted(() => ({ dispatch: vi.fn() }));
 vi.mock("@/state/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/state/store")>();
   const state = { ...actual.initialState, config: { surface: "desktop", browserProfiles: [] } };
-  return { ...actual, useStore: () => ({ state, dispatch: forced.dispatch }), useStoreIfAny: () => ({ state, dispatch: forced.dispatch }) };
+  return { ...actual, useStoreSnapshot: () => () => state, useStore: () => ({ state, dispatch: forced.dispatch }), useStoreIfAny: () => ({ state, dispatch: forced.dispatch }) };
 });
 const { BrowserPanel } = await import("./BrowserPanel");
 const { ComputerDestinationGrid } = await import("./ComputerPanel");
 const { BrowserExtensionPanel } = await import("./BrowserExtensionPanel");
 const { BrowserChoice } = await import("./BrowserChoice");
 const { BrowserUnavailableRow } = await import("./BrowserUnavailableRow");
+const { BrowserRecoveryAction } = await import("./BrowserRecoveryAction");
+const { selectComputerPanelView, useComputerPanelView } = await import("@/lib/computer-panel-view");
 const { BrowserSetupCard } = await import("./BrowserSetupCard");
 const { BrowserPreflight } = await import("./BrowserPreflight");
 const { useStore } = await import("@/state/store");
@@ -74,6 +76,8 @@ beforeEach(() => {
   vi.stubGlobal("fetch", ((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input), method = init?.method ?? "GET";
     calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    if (method === "PATCH" && url === "/api/config") return json(JSON.parse(String(init!.body)));
+    if (url === "/api/config") return json({ surface: "desktop" });
     if (url.startsWith("/api/browser-choice/setup-list")) return json({ bots: setupBots });
     // B16 class sites: the chat setup card (BrowserSetupCard.tsx) reads its card from this route (server browser-setup GET).
     if (url.startsWith("/api/threads/t1/browser-setup/")) return json({ setup: setupCard, profiles: [], storeUrl: "https://store.example/detail/murage", extensionBuild: "release" });
@@ -104,7 +108,7 @@ beforeEach(() => {
     // The Try again refused (browser-owner-session.ts checkRevision: the session changed between the read and the POST).
     if (url.split("?")[0] === "/api/bots/b1/browser" && method === "POST" && retryRefused) return Promise.resolve(new Response(JSON.stringify({ error: "changed", code: "revision_changed" }), { status: 409, headers: { "content-type": "application/json" } }));
     if (url.split("?")[0] === "/api/bots/b1/browser" && method === "GET" && pageFail > 0 && pageFail--) return Promise.resolve(new Response(JSON.stringify({ error: "fixture" }), { status: 500, headers: { "content-type": "application/json" } }));
-    if (/\/api\/bots\/b1\/browser(\?|$)/.test(url) && chromeDown === "409" || url === "/api/bots/b1/browser" && method === "POST" && chromeDown) return Promise.resolve(new Response(JSON.stringify({ error: USER_CHROME_SETUP_MESSAGE }), { status: 409, headers: { "content-type": "application/json" } }));
+    if (/\/api\/bots\/b1\/browser(\?|$)/.test(url) && chromeDown === "409" || url.split("?")[0] === "/api/bots/b1/browser" && method === "POST" && chromeDown) return Promise.resolve(new Response(JSON.stringify({ error: USER_CHROME_SETUP_MESSAGE }), { status: 409, headers: { "content-type": "application/json" } }));
     if (/\/api\/bots\/b1\/browser(\?|$)/.test(url)) return json(!chromeDown
       ? { generation: 1, held: false, connected: true, protectedDocument: false, url: "about:blank" }
       : { generation: 1, held: false, connected: false, protectedDocument: false, url: "", problem: USER_CHROME_SETUP_MESSAGE });
@@ -129,6 +133,8 @@ const freshPanel = async () => {
 const group = () => document.querySelector('[role="group"][aria-label="Browses with"]');
 const tiles = () => [...(group()?.querySelectorAll("button") ?? [])].map(b => b.textContent?.trim() ?? "");
 const connectRow = () => document.querySelector("[data-connect-row]");
+const line = () => document.querySelector("[data-chat-line]");
+const lineButtons = () => [...(line()?.querySelectorAll("button") ?? [])].map(b => b.textContent?.trim());
 const rowButtons = () => [...(connectRow()?.querySelectorAll("button") ?? [])].map(b => b.textContent?.trim());
 const click = async (el: Element | null | undefined) => { expect(el, "setup: element to click").toBeTruthy(); await act(async () => { (el as HTMLElement).click(); }); await settleAll(100); };
 const tile = (label: string) => [...(group()?.querySelectorAll("button") ?? [])].find(b => b.textContent?.includes(label));
@@ -150,7 +156,7 @@ describe("q1026-browser-ui: the Browses with tiles", () => {
     const preview = calls.find(c => c.url.includes("/browser-choice/preview"));
     expect(preview?.url).toContain("mode=chrome-direct");
     const patch = calls.find(c => c.method === "PATCH" && c.url === "/api/bots/b1");
-    expect(patch?.body).toEqual({ browserChoice: { mode: "chrome-direct", baseRevision: 4, disclosureKey: "k1", fromChat: "t1" } });
+    expect(patch?.body).toEqual({ browserChoice: { mode: "chrome-direct", baseRevision: 4, disclosureKey: "k1" } });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
   it("B03 paired extension uses the own-browser tile as the only switch back in the Browser tab", async () => {
@@ -183,14 +189,15 @@ describe("q1026-browser-ui: one connect row, only while the chosen mode is not r
     expect(connectRow()).toBeNull();
   });
   it("UI-W4 My Chrome not connected: one row, one Connect; Connect opens Chrome and asks again", async () => {
-    chromeDown = "status";
+    chromeDown = "status"; chromeReadiness = "allow_not_given";
     await render(directBot);
-    expect(rowButtons()).toEqual(["Connect"]);
-    await click(connectRow()?.querySelector("button"));
-    expect(posts().map(c => [c.url, (c.body as { action?: string })?.action]).filter(([u]) => u !== "/api/bots/b1/browser/frame")).toEqual([["/api/bots/b1/browser-choice/open-chrome", undefined], ["/api/bots/b1/browser", "retry"]]);
+    expect(connectRow(), "the line above the tab says it, once").toBeNull();
+    expect(lineButtons()).toEqual(["Connect"]);
+    await click(line()?.querySelector("button")); await settleAll(1600);
+    expect(posts().map(c => [c.url, (c.body as { action?: string })?.action]).filter(([u]) => u !== "/api/bots/b1/browser/frame")).toEqual([["/api/bots/b1/browser-choice/open-chrome", undefined], ["/api/bots/b1/browser?want=chrome-direct", "retry"]]);
   });
   it("GUARD-G2 My Chrome connected: no connect row, the tile says connected", async () => {
-    await render(directBot);
+    chromeReadiness = "ready"; await render(directBot);
     expect(group(), "setup: Browses with rendered").toBeTruthy();
     expect(connectRow()).toBeNull();
     expect(tile("My Chrome")?.textContent).toContain("connected");
@@ -292,7 +299,7 @@ describe("q1026-browser-ui: one connect row, only while the chosen mode is not r
     await render(extBot(false));
     expect(rowButtons()).toEqual(["Authorize connection"]);
     await click(connectRow()?.querySelector("button"));
-    expect(posts().map(c => [c.url, c.body])).toEqual([["/api/bots/b1", { browserChoice: { mode: "chrome-extension", profile: "p1", browser: "chrome", baseRevision: 4, disclosureKey: "k1", fromChat: "t1" } }]]);
+    expect(posts().map(c => [c.url, c.body])).toEqual([["/api/bots/b1", { browserChoice: { mode: "chrome-extension", profile: "p1", browser: "chrome", baseRevision: 4, disclosureKey: "k1" } }]]);
     expect(forced.dispatch.mock.calls.map(([a]) => a).find(a => a?.type === "botPatched")?.bot?.browserExtensionProfileId).toBe("p1");
     expect(document.querySelector('[data-browses-with] [role="alert"]')).toBeNull();
   });
@@ -305,10 +312,10 @@ describe("q1026-browser-ui: one connect row, only while the chosen mode is not r
 });
 
 describe("q1026-browser-ui: If a step needs your screen", () => {
-  it("UI-W9 Ask me first / Never; Never stores declined on this bot", async () => {
+  it("UI-W9 Use my screen, ask me first / Never; Never stores declined on this bot", async () => {
     await render({ ...builtinBot, hostComputerConsent: "ask" });
-    const select = document.querySelector('select[aria-label="If a step needs your screen"]') as HTMLSelectElement | null;
-    expect([...(select?.options ?? [])].map(o => o.textContent)).toEqual(["Ask me first", "Never"]);
+    const select = document.querySelector('select[aria-label="If the browser tools can\'t do a step"]') as HTMLSelectElement | null;
+    expect([...(select?.options ?? [])].map(o => o.textContent)).toEqual(["Use my screen, ask me first", "Never"]);
     await act(async () => { select!.value = "never"; select!.dispatchEvent(new Event("change", { bubbles: true })); });
     expect(forced.dispatch.mock.calls.map(([a]) => a).filter(a => a?.type === "updateBot")).toEqual([{ type: "updateBot", botId: "b1", patch: { hostComputerConsent: "declined" } }]);
   });
@@ -317,8 +324,9 @@ describe("q1026-browser-ui: If a step needs your screen", () => {
 describe("q1026-browser-ui: the old Browser-tab clutter is gone", () => {
   const FORBIDDEN = ["Profile", "Guest", "chrome://", "remote debugging", "Switch back", "still closing", "Take control before interacting", "connection method", "meets the version requirement", "Copy link"];
   it.each([["own browser", builtinBot, false], ["My Chrome, not connected", directBot, "status"], ["My Chrome, refused", directBot, "409"], ["extension, not installed", extBot(false), false]] as const)("UI-W10 %s: none of the removed words on the surface", async (_name, bot, down) => {
-    chromeDown = down;
-    await render(bot);
+    // Chrome let Murage in, so the page itself stands there with its own words.
+    chromeDown = down; if (down) chromeReadiness = "ready";
+    await render(bot); if (down) expect(document.querySelector(".browser-panel"), "setup: the page is there").toBeTruthy();
     const text = document.body.textContent ?? "";
     expect(FORBIDDEN.filter(word => text.includes(word))).toEqual([]);
   });
@@ -331,14 +339,13 @@ describe("q1026-browser-ui: review Highs", () => {
     chromeDown = "409";
     view.rerender(h(BrowserPanel, { bot: directBot } as never));
     await settleAll();
-    expect(rowButtons()).toEqual(["Connect"]);
+    expect(lineButtons()).toEqual(["Connect"]); expect(tile("My Chrome")?.textContent).not.toContain("connected");
   });
   it("UI-W13 a failed Connect never shows the server's Chrome setup sentence", async () => {
-    chromeDown = "status";
+    chromeDown = "status"; chromeReadiness = "allow_not_given";
     await render(directBot);
-    const connect = connectRow()?.querySelector("button") ?? [...document.querySelectorAll("button")].find(b => b.textContent?.includes("Try again"));
-    await click(connect);
-    expect(calls.some(c => c.method === "POST" && c.url === "/api/bots/b1/browser"), "setup: the retry was sent").toBe(true);
+    await click(line()?.querySelector("button")); await settleAll(1600);
+    expect(calls.some(c => c.method === "POST" && c.url === "/api/bots/b1/browser?want=chrome-direct"), "setup: the retry was sent").toBe(true);
     const text = document.body.textContent ?? "";
     expect(["chrome://", "remote debugging"].filter(word => text.includes(word))).toEqual([]);
   });
@@ -356,11 +363,26 @@ describe("q1026-browser-ui: Astra Highs", () => {
     await click(button);
     expect(posts().map(c => (c.body as { browserChoice?: { profile?: string } })?.browserChoice?.profile)).toEqual(["p2"]);
   });
-  it("UI-W17 a lone chromium profile (Chrome, Edge or Brave) is never paired without a pick", async () => {
+  it("UI-W17 the one Chrome with the extension is chosen by itself (MAIN 26 Dec); nothing is paired before the owner's Authorize", async () => {
     extProfiles = [{ profileId: "p1", browser: "chromium" }]; // a real extension's hello (extensions/murage-browser/runtime.mjs)
     await render(extBot(false));
-    expect(rowButtons()).toEqual(["Authorize connection"]);
-    expect((connectRow()!.querySelector("button") as HTMLButtonElement).disabled).toBe(true);
+    expect(rowButtons()).toEqual(["Authorize connection"]); expect(posts()).toEqual([]);
+    expect((connectRow()!.querySelector("button") as HTMLButtonElement).disabled).toBe(false);
+    await click(connectRow()!.querySelector("button"));
+    expect(posts().map(c => (c.body as { browserChoice?: { profile?: string } })?.browserChoice?.profile)).toEqual(["p1"]);
+  });
+  it.each(["picked", "picked, then the tab was closed and opened", "authorized before"])("the Chrome the owner chose (%s) goes away: the choice is shown again, the one that is left never takes its place", async how => {
+    const which = () => connectRow()!.querySelector('select[aria-label="Which Chrome?"]') as HTMLSelectElement | null, button = () => connectRow()!.querySelector("button") as HTMLButtonElement;
+    const pick = (id: string) => act(async () => { which()!.value = id; which()!.dispatchEvent(new Event("change", { bubbles: true })); });
+    const work = { profileId: how.startsWith("picked") ? "p2" : "p1", browser: "chromium" }, personal = { profileId: "p9", browser: "chromium" };
+    extProfiles = [work, personal]; await render(extBot(!how.startsWith("picked")));
+    if (how.startsWith("picked")) await pick("p2");
+    if (how.includes("closed")) { cleanup(); await render(extBot(false)); }
+    extProfiles = [personal]; await settleAll(6000);
+    await click(button()); expect(posts(), "the other Chrome was authorized").toEqual([]);
+    expect(which()?.value).toBe(""); expect(button().disabled).toBe(true);
+    await pick("p9"); await click(button());
+    expect(posts().map(c => (c.body as { browserChoice?: { profile?: string } })?.browserChoice?.profile)).toEqual(["p9"]);
   });
   it("UI-W16 a live pairing that drops never brings back the old extension setup", async () => {
     extProfiles = [{ profileId: "p1", browser: "Chrome" }];
@@ -395,7 +417,7 @@ describe("q1026-browser-ui: Astra a134fc2dda Highs", () => {
     await click(tile("My Chrome + extension"));
     const patch = calls.find(c => c.method === "PATCH" && c.url === "/api/bots/b1");
     expect(patch?.body, "setup: the tile sent the choice").toBeTruthy();
-    expect((patch!.body as { browserChoice: Record<string, unknown> }).browserChoice).toEqual({ mode: "chrome-extension", browser: "chrome", baseRevision: 4, disclosureKey: "k1", fromChat: "t1" });
+    expect((patch!.body as { browserChoice: Record<string, unknown> }).browserChoice).toEqual({ mode: "chrome-extension", browser: "chrome", baseRevision: 4, disclosureKey: "k1" });
   });
   it("UI-W19 the extension status cannot be read: the pairing is not shown as ready, the connect row comes back", async () => {
     extProfiles = [{ profileId: "p1", browser: "Chrome" }];
@@ -434,7 +456,7 @@ describe("q1026-browser-ui: Astra a134fc2dda Highs", () => {
     const choices = [];
     for (const [saved, next] of [[undefined, "never"], ["allowed", "never"], ["declined", "ask"]] as const) {
       await render({ ...builtinBot, hostComputerConsent: saved });
-      const select = document.querySelector<HTMLSelectElement>('select[aria-label="If a step needs your screen"]');
+      const select = document.querySelector<HTMLSelectElement>('select[aria-label="If the browser tools can\'t do a step"]');
       expect(select).toBeTruthy();
       choices.push([select!.value, select!.disabled, ...Array.from(select!.options, option => option.textContent)]);
       await act(async () => { select!.value = next; select!.dispatchEvent(new Event("change", { bubbles: true })); });
@@ -442,7 +464,8 @@ describe("q1026-browser-ui: Astra a134fc2dda Highs", () => {
     }
     const updates = forced.dispatch.mock.calls.map(([a]) => a).filter(a => a.type === "updateBot");
     expect({ choices, updates }, "B11ds Auto choices and writes").toEqual({
-      choices: ["ask", "ask", "never"].map(value => [value, false, "Ask me first", "Never"]),
+      // A saved Yes is not said to ask first; it is still one of the same two choices.
+      choices: [["ask", "Use my screen, ask me first"], ["ask", "Use my screen"], ["never", "Use my screen, ask me first"]].map(([value, words]) => [value, false, words, "Never"]),
       updates: ["declined", "declined", "ask"].map(hostComputerConsent => ({ type: "updateBot", botId: "b1", patch: { hostComputerConsent } })),
     });
   });
@@ -471,7 +494,7 @@ describe("q1026-browser-ui: LEDGER B15 client half (ASTRA 039de9df21 H2)", () =>
   it("UI-W27 My Chrome (Chrome not connected) -> Sable's browser while the old connection still closes: within 2 s the own view, 0 error lines", async () => {
     chromeDown = "status"; patchRefusals = ["release_pending"];
     const view = mount(h(BrowserPanel, { bot: directBot } as never)); await settleAll();
-    expect(document.body.textContent, "setup: My Chrome shows that Chrome is not connected").toContain("Unavailable");
+    expect(document.body.textContent, "setup: My Chrome shows that Chrome is not connected").toContain("Chrome hasn't let Murage in yet.");
     await click(tile("Sable's browser"));
     await settleAll(1000);
     const alerts = () => [...document.querySelectorAll('[role="alert"]')].map(a => a.textContent).filter(Boolean);
@@ -668,8 +691,10 @@ describe("q1026-browser-ui: Opus self-review High 1 (41a74205ab..5592525978)", (
 describe("q1026-browser-ui: the Computer tab", () => {
   it("UI-W11 Runs on keeps its destinations and drops the Browser tile", async () => {
     mount(h(ComputerDestinationGrid, { value: "auto", unavailable: {}, onSelect: () => {} }));
-    const labels = [...document.querySelectorAll('[aria-label="Computer destination"] button')].map(b => b.getAttribute("aria-label"));
-    expect(labels).toEqual(["Auto", "Cloud", "Local VM", "This computer", "Off"]);
+    const options = [...document.querySelectorAll<HTMLInputElement>('[aria-label="Computer destination"] input[type=radio]')];
+    expect(options.map(option => document.getElementById(option.getAttribute("aria-labelledby")!)?.textContent))
+      .toEqual(["Auto", "Cloud", "Separate desktop on this computer", "This computer", "Off"]);
+    expect(options.find(option => option.checked)?.value).toBe("auto");
   });
 });
 
@@ -815,13 +840,13 @@ describe("a chosen browser that waits", () => {
     expect(row()?.textContent).toContain("Older chat"); expect(row()?.textContent).not.toContain("Opening hours");
     expect(connectRow()).toBeNull();
     await click(row()?.querySelector("button"));
-    expect(posts().map(c => [c.url, c.body])).toEqual([["/api/bots/b1/browser-choice/switch-now", { baseRevision: 4, fromChat: "t1" }]]);
+    expect(posts().map(c => [c.url, c.body])).toEqual([["/api/bots/b1/browser-choice/switch-now", { baseRevision: 4 }]]);
   });
   it("a running turn: the row says when it switches, names the chat and offers the stop", async () => {
     await render({ ...waiting, busy: true, tasks: [{ threadId: "t1", title: "Opening hours", busy: true }, { threadId: "t2", title: "Older chat" }] });
     expect(row()?.textContent).toContain("Sable switches when this turn ends.");
     expect(row()?.textContent).toContain("Opening hours"); expect(row()?.textContent).not.toContain("Older chat");
-    expect(row()?.querySelector("button")?.textContent).toBe("Switch now (stops the turn)");
+    expect(row()?.querySelector("button")?.textContent).toBe("Switch now (stops all of Sable's running replies)");
   });
   it("pressing the waiting tile again sends the profile already chosen", async () => {
     extProfiles = [{ profileId: "p1", browser: "Chrome" }];
@@ -832,38 +857,34 @@ describe("a chosen browser that waits", () => {
     afterEach(() => { (useStore().state as { bots: unknown[] }).bots = []; });
     const here = { ...extBot(true), threadId: "t1" };
     const stopped = { bindingId: "new", threadId: "t1", profileId: "p1", clientId: "owner", state: "stopped", botId: "b1", sites: {} };
-    const startsNew = [["/api/bots/b1/browser-extension/start-task", { bindingId: "new" }]];
-    it("pressing the authorized extension again starts a new task in this chat only", async () => {
+    const startsNew = [["/api/bots/b1/browser-extension/start-task", { bindingId: "new", threadId: "t1" }]];
+    it("pressing the authorized extension again starts nothing: only Start again does", async () => {
       extProfiles = [{ profileId: "p1", browser: "Chrome" }]; extBindings = [{ ...stopped, bindingId: "old" }, stopped, { ...stopped, bindingId: "other", threadId: "t2" }];
       await render(here); await click(tile("My Chrome + extension"));
-      expect(posts().map(c => [c.url, c.body])).toEqual(startsNew);
+      expect(posts().map(c => [c.url, c.body])).toEqual([]);
     });
     it("a task that works is left alone", async () => {
       extProfiles = [{ profileId: "p1", browser: "Chrome" }]; extBindings = [stopped, { ...stopped, bindingId: "newer", state: "active" }];
       await render(here); await click(tile("My Chrome + extension")); expect(posts()).toEqual([]);
     });
-    it("each task in the panel names its chat, does not say who stopped it, and its button starts that very task", async () => {
+    it("the tab offers Start again for the open chat's newest stopped task only, and does not say who stopped it", async () => {
       extProfiles = [{ profileId: "p1", browser: "Chrome" }]; extRoute = "/api/bots/b1/browser-extension/start-task";
       extBindings = ["t1", "t2", "t1", "t2"].map((threadId, n) => ({ ...stopped, threadId, bindingId: `task${n}` }));
       await render({ ...here, tasks: [{ threadId: "t1", title: "Opening hours" }, { threadId: "t2", title: "Older chat" }] });
-      const buttons = () => [...document.querySelectorAll('[data-action="start-new-task"]')];
-      expect([...document.querySelectorAll("[data-task-chat]")].map(line => line.textContent)).toEqual(["Opening hours", "Older chat", "Opening hours", "Older chat"]);
-      expect(document.body.textContent).toContain("This task was stopped."); expect(document.body.textContent).not.toContain("Stopped by you");
-      for (const n of [0, 1, 2, 3]) await click(buttons()[n]);
-      expect(posts().map(c => [c.url, c.body])).toEqual([0, 1, 2, 3].map(n => [extRoute, { bindingId: `task${n}` }]));
+      const again = () => [...document.querySelectorAll("button")].filter(b => b.textContent === "Start again");
+      expect(document.body.textContent).toContain("Opening hours: stopped."); expect(document.body.textContent).not.toMatch(/Older chat|by you/);
+      expect(again()).toHaveLength(1); await click(again()[0]);
+      expect(posts().map(c => [c.url, c.body])).toEqual([[extRoute, { bindingId: "task2", threadId: "t1" }]]);
     });
     it("Start again on a line in another chat or a room starts the task of that chat", async () => {
+      extProfiles = [{ profileId: "p1", browser: "Chrome" }];
       extBindings = [stopped, { ...stopped, bindingId: "room", threadId: "room-1" }]; (useStore().state as { bots: unknown[] }).bots = [here];
       mount(h(BrowserUnavailableRow, { reason: codedBrowserReason("stopped", "raw", 0), botName: "Sable", botId: "b1", threadId: "room-1" } as never)); await settleAll();
       await click([...document.querySelectorAll("button")].find(b => b.textContent === "Start again"));
-      expect(posts().map(c => [c.url, c.body])).toEqual([["/api/bots/b1/browser-extension/start-task", { bindingId: "room" }]]);
-    });
-    it("Authorize names the chat it is pressed in", async () => {
-      extProfiles = [{ profileId: "p1", browser: "Chrome" }];
-      await render({ ...extBot(false), threadId: "t1" }); await click(connectRow()?.querySelector("button"));
-      expect((posts()[0]?.body as { browserChoice: { fromChat?: string } }).browserChoice.fromChat).toBe("t1");
+      expect(posts().map(c => [c.url, c.body])).toEqual([["/api/bots/b1/browser-extension/start-task", { bindingId: "room", threadId: "room-1" }]]);
     });
     it("Start again on the line in the chat starts it", async () => {
+      extProfiles = [{ profileId: "p1", browser: "Chrome" }];
       extBindings = [stopped]; (useStore().state as { bots: unknown[] }).bots = [here];
       mount(h(BrowserUnavailableRow, { reason: codedBrowserReason("stopped", "raw", 0), botName: "Sable", botId: "b1" } as never)); await settleAll();
       await click([...document.querySelectorAll("button")].find(b => b.textContent === "Start again"));
@@ -875,6 +896,41 @@ describe("a chosen browser that waits", () => {
     mount(h(BrowserUnavailableRow, { reason: codedBrowserReason(code, text, 0), botName: "Sable", botId: "b1" } as never)); await settleAll();
     const line = document.querySelector('[data-testid="browser-unavailable-row"]');
     expect(line?.textContent).toContain(text); expect(line?.textContent).not.toMatch(/couldn't start|isn't connected|checking the browser/);
-    expect([...line!.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Switch now (stops the turn)"]);
+    expect([...line!.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Switch now (stops all of This bot's running replies)"]);
   });
+});
+
+describe("a recovery that leads to the Browser opens the Browser (1.0.28)", () => {
+  it.each([
+    ["BrowserRecoveryAction.tsx", () => h(BrowserRecoveryAction, { botId: "b1", code: "handoff" })],
+    ["BrowserUnavailableRow.tsx", () => h(BrowserUnavailableRow, { reason: codedBrowserReason("browser_extension_setup_required", "raw", 0), botName: "Sable", botId: "b1" })],
+  ])("%s, also when the bar had the Computer chosen", async (_file, card) => {
+    const View = () => h("i", { "data-view": "" }, useComputerPanelView("b1"));
+    const { container } = mount(h("div", null, h(View), card()));
+    act(() => selectComputerPanelView("b1", "computer"));
+    await act(async () => { container.querySelector("button")!.click(); });
+    expect(forced.dispatch).toHaveBeenCalledWith({ type: "toggleComputer", open: true });
+    expect(container.querySelector("[data-view]")!.textContent).toBe("browser");
+  });
+});
+
+it("DAYFIX8 Add profile saves the trimmed name before previewing the switch", async () => {
+  await render(builtinBot, BrowserChoice);
+  const select = document.querySelector<HTMLSelectElement>("details select")!;
+  const last = select.options[select.length - 1];
+  expect(last.textContent).toContain("Add profile");
+  await act(async () => { select.value = last.value; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  const name = document.querySelector<HTMLInputElement>('input[aria-label="Profile name"]')!;
+  expect(name.maxLength).toBe(40);
+  const save = name.form!.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  expect(save.disabled).toBe(true);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(name, "  Guest  ");
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click(save);
+  const writes = calls.filter(c => c.method === "PATCH");
+  expect(writes).toEqual([{ url: "/api/config", method: "PATCH", body: { browserProfiles: [{ id: "guest-2", name: "Guest" }], expectedBrowserProfiles: [] } }]);
+  expect(calls.some(c => c.url.includes("browser-choice/preview?mode=builtin&profile=guest-2"))).toBe(true);
+  expect(document.querySelector('[role="dialog"]')).toBeTruthy();
 });

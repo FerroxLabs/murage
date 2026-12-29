@@ -41,6 +41,8 @@ export type StopKind = "delete" | "pay" | "message";
 
 export interface StopHit {
   kind: StopKind;
+  /** Policy needs both shell findings even when neither place can scope a grant for the whole command. */
+  shellFindings?: readonly StopHit[];
   /** Where the action lands, canonical: a folder path for a delete outside the
    * working folder, `git:<repo>`, `sql:<tool>`, `app:<app>`, a recipient list
    * or `public:<app>` for a message, `<app>:<payee>` for a payment. Absent when
@@ -374,7 +376,7 @@ function simpleSubstitution(line: string, start: number): number | undefined {
  * understands quotes and the usual separators, and marks anything it cannot
  * know (expansion, substitution) instead of guessing. `complex` is set when
  * the line uses syntax this does not model (subshells, here-docs, braces). */
-function splitShell(line: string): { commands: Word[][]; complex: boolean; scan: string; words: string } {
+function splitShell(line: string, windows = false): { commands: Word[][]; complex: boolean; scan: string; words: string } {
   const commands: Word[][] = [];
   // Here-docs waiting for the end of their line, and every body read, with
   // the command that reads it, so `scan` can leave out the bodies that are
@@ -426,7 +428,8 @@ function splitShell(line: string): { commands: Word[][]; complex: boolean; scan:
         if (quote === '"' && (ch === "$" || ch === "`")) dynamic = true;
         // a backslash before a line break inside double quotes joins the lines
         if (quote === '"' && ch === "\\" && line[i + 1] === "\n") { i += 1; continue; }
-        if (quote === '"' && ch === "\\" && i + 1 < line.length) { word += line[++i]; continue; }
+        // Bash keeps any other backslash there, so a quoted Windows path in Git Bash stays whole (`"D:\work\notes"`)
+        if (quote === '"' && ch === "\\" && i + 1 < line.length && (!windows || /[$`"\\]/.test(line[i + 1]!))) { word += line[++i]; continue; }
         word += ch;
       }
       continue;
@@ -718,7 +721,7 @@ function substitutionsIn(word: Word): string[] {
 }
 
 function shellHit(line: string, place: StopLinePlace, depth = 0): StopHit | null {
-  const { commands, complex, scan, words } = splitShell(line);
+  const { commands, complex, scan, words } = splitShell(line, WIN_CANON.test(place.home));
   let cwd = place.cwd;
   const found: Collected = { deletes: [] };
   const sql = SQL_DESTRUCTIVE.exec(scan);
@@ -2043,14 +2046,26 @@ function canonPlace(place: StopLinePlace): StopLinePlace {
   };
 }
 
+/** The card names both actions under the stricter kind. Only the whole command can be granted. */
+function bothHits(a: StopHit | null, b: StopHit | null, command: string, place: StopLinePlace): StopHit | null {
+  if (!a || !b) return a ?? b;
+  if (a.kind === b.kind && a.place === b.place && (a.place !== undefined || a.what === b.what)) return a;
+  const priority = { pay: 3, message: 2, delete: 1 };
+  const kind = priority[a.kind] >= priority[b.kind] ? a.kind : b.kind;
+  const exact = a.kind === "delete" && b.kind === "delete" && a.place && b.place ? unplacedPlace(command, place.cwd) : undefined;
+  const recipients = [...new Set([...(a.recipients ?? []), ...(b.recipients ?? [])])];
+  return { kind, ...(exact ? { place: exact } : { shellFindings: [a, b] }), what: `${a.what}. Also: ${b.what}`, ...(recipients.length ? { recipients } : {}) };
+}
+
 /** Does this permission request cross the stop line? Null means it does not
  * and Full access may approve it; a hit says which kind, where, and in plain
  * words what the bot is about to do. */
-export function classifyStopLine(tool: string, input: unknown, summary: string, given: StopLinePlace): StopHit | null {
+export function classifyStopLine(tool: string, input: unknown, summary: string, given: StopLinePlace, commandShell?: GrantCall["commandShell"]): StopHit | null {
   const place = canonPlace(given);
   const command = commandText(tool, input, summary);
-  // a Windows engine's commands run in PowerShell, and so do a PowerShell tool's anywhere
-  const powershell = POWERSHELL_TOOLS.has(tool.toLowerCase().replace(/^mcp__.+__/, "").split(/[./]/).pop()!);
+  const windows = WIN_CANON.test(place.home);
+  const powershell = commandShell === "pwsh" || POWERSHELL_TOOLS.has(tool.toLowerCase().replace(/^mcp__.+__/, "").split(/[./]/).pop()!)
+    || (windows && tool.toLowerCase() !== "bash");
   // ISSUE-PERMS-1010 G3 (1.0.10, designs/ISSUE-PERMS-DESIGN-1010.md section 3 item 4): Codex keeps an apply_patch helper on
   // the shell's PATH, and which input it applies depends on the shell around it. So any shell text that names it, in any
   // spelling and on any OS, is a delete nobody can place. No form is accepted; this only adds a stop to the 1.0.9 reader.
@@ -2058,7 +2073,12 @@ export function classifyStopLine(tool: string, input: unknown, summary: string, 
     const hit = deleteHit({ deletes: [], unknownDelete: short(command) }, place, command);
     return hit ? { ...hit, what: `Run a patch that can change or delete files Murage cannot place, so it may reach outside its folder: ${short(command)}` } : hit;
   }
-  if (command !== undefined) return powershell || WIN_CANON.test(place.home) ? psHit(command, place) : shellHit(command, place);
+  if (command !== undefined) {
+    if (powershell) return psHit(command, place);
+    const hit = shellHit(command, place);
+    // Git Bash can launch PowerShell or cmd, so on Windows both readers judge the command.
+    return windows ? bothHits(hit, psHit(command, place), command, place) : hit;
+  }
   const paths = deleteToolPaths(tool, input);
   if (paths) {
     const found: Collected = { deletes: [] };
@@ -2111,13 +2131,13 @@ export function classifyAsk(
   // Rule 25: a call its driver's contract cannot read whole stops too.
   if (!requiredFields(ask.engine, resolveCall(ask), ask).ok) return { kind: "delete", unread: true, what: "Murage could not read this call whole, so it is waiting for you." };
   if (unprovenOwnAlias(ask)) return { kind: "delete", what: "Murage could not read this call whole, so it is waiting for you." };
-  const first = stamped ? classifyStopLine(stamped.name, stamped.input, ask.summary, given) : null;
+  const first = stamped ? classifyStopLine(stamped.name, stamped.input, ask.summary, given, ask.commandShell) : null;
   // ISSUE-PERMS-1010 B: a stamped codex apply_patch is judged by what it does to each path: every file it deletes, and the
   // old name of every file it moves, is a delete for the stop line (an unreadable patch already stopped on its contract)
   const removed = !first && stamped?.name === "apply_patch" && ask.toolIdentity?.namespace === "codex" && stamped.input && typeof stamped.input === "object"
     ? parseApplyPatch((stamped.input as { patch?: unknown }).patch)?.removed : undefined;
   const patchHit = removed?.length ? classifyStopLine("delete", { paths: removed }, ask.summary, given) : null;
-  return first ?? patchHit ?? editHit ?? classifyStopLine(ask.toolCall?.name ?? ask.tool, ask.toolCall?.input, ask.summary, given);
+  return first ?? patchHit ?? editHit ?? classifyStopLine(ask.toolCall?.name ?? ask.tool, ask.toolCall?.input, ask.summary, given, ask.commandShell);
 }
 
 /** Whether a hit's place names several recipients at once. */

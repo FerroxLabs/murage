@@ -85,24 +85,23 @@ export function portableSpelling(name: string): string {
   return out;
 }
 
-/** Folders a bot's tools rebuild on demand: package installs, virtual
- * environments, compiler and framework caches. Left out of backups (and
- * listed), so a bot's ordinary `npm install` can neither fill the backup nor
- * push it past its file limit. Any folder a tool marked as its cache (a
- * CACHEDIR.TAG with the standard signature: Rust's target/, many tool caches)
- * is treated the same way. A Python virtual environment under any other name
- * is a folder of work: only the files its packages list as theirs stay out. */
-export const REBUILDABLE_FOLDERS: ReadonlySet<string> = new Set([
-  "node_modules", ".pnpm-store", ".yarn-cache", ".npm", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache",
-  ".tox", ".nox", ".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache", ".vite", ".angular", ".gradle",
-]);
-// A folder named .cache is not on the list (MAIN-RULING :32552 (8)): an owner project's .cache can hold the owner's own files. A tool's
-// cache inside it that carries CACHEDIR.TAG is still left out.
-function rebuildableFolder(absolute: string, name: string, workRoot: boolean): boolean {
-  if (REBUILDABLE_FOLDERS.has(name)) return true;
-  // A bot's own folder and a task's folder are never one tool's cache, whatever a tool left in them.
-  // An environment is walked (environmentFiles), also when its tool marked it as a cache.
-  return !workRoot && !isFile(join(absolute, "pyvenv.cfg")) && isCacheTag(join(absolute, "CACHEDIR.TAG"));
+/** A name alone says nothing about who made a folder. Walk Python
+ * environments too, keeping the files their installers cannot account for. */
+export function rebuildableFolder(absolute: string, stored: string): boolean {
+  if (WORK_ROOT.test(stored) || isFile(join(absolute, "pyvenv.cfg"))) return false;
+  if (isCacheTag(join(absolute, "CACHEDIR.TAG"))) return true;
+  if (basename(absolute) !== "node_modules") return false;
+  const manifest = join(dirname(absolute), "package.json");
+  try {
+    const stat = lstatSync(manifest);
+    if (!stat.isFile() || stat.size > 1024 * 1024) return false;
+    const project = JSON.parse(readFileSync(manifest, "utf8"));
+    return ["dependencies", "devDependencies", "optionalDependencies"].some(field => {
+      const list = project?.[field];
+      return list && typeof list === "object" && !Array.isArray(list) &&
+        Object.entries(list).some(([name, version]) => name && typeof version === "string" && version.trim());
+    });
+  } catch { return false; }
 }
 /** https://bford.info/cachedir/: only a tag that begins with this marks a cache; an owner's file of that name does not. */
 const CACHE_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55";
@@ -473,7 +472,7 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
         return;
       }
       if (before.isDirectory()) {
-        if (depth > 0 && bot && rebuildableFolder(absolute, basename(absolute), WORK_ROOT.test(portable(source)))) {
+        if (depth > 0 && bot && rebuildableFolder(absolute, portable(source))) {
           if (!packageFolders.some(folder => absolute.startsWith(folder + sep))) skip(source, "rebuildable");
           return;
         }

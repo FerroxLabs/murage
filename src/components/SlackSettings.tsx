@@ -1,3 +1,4 @@
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/state/store";
 import { HowThisWorks, InAdvanced, SetInAdvancedButton, SetupArea } from "./SettingsPrimitives";
@@ -77,6 +78,7 @@ export function SlackSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; ar
   const [status, setStatus] = useState<SlackStatus | null>(null);
   const [appToken, setAppToken] = useState(""), [botToken, setBotToken] = useState("");
   const [identity, setIdentity] = useState({ teamId: "", appId: "", ownerUserId: "" });
+  useFrameDraft(Boolean(appToken || botToken) || identity.teamId !== (status?.teamId ?? "") || identity.appId !== (status?.appId ?? "") || identity.ownerUserId !== (status?.ownerUserId ?? ""));
   const [pair, setPair] = useState<Pair | null>(null), [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState<string | null>(null), [error, setError] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState(false), [notice, setNotice] = useState<string | null>(null);

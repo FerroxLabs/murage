@@ -162,7 +162,7 @@ export const STEP_UP_LABELS = Object.freeze([
   { methods: ["POST"], path: rx("/api/backup/run"), label: "Start a backup now" },
   { methods: ["POST"], path: rx("/api/backup/before-update"), label: "Back up before updating Murage" },
   { methods: ["POST"], path: rx("/api/backup/stop"), label: "Stop the running backup" },
-  { methods: ["POST"], path: rx("/api/automatic-notice"), label: "Confirm your choice about Automatic mode" },
+  { methods: ["POST"], path: rx("/api/automatic-notice"), label: "Confirm your choice about Full access" },
   { methods: ["POST"], path: rx("/api/connectors/recovery/retry"), label: "Try to restore access to your connected apps" },
   { methods: ["POST"], path: rx(`/api/threads/${ID}/continue`), label: "Continue this conversation in a new chat" },
   { methods: ["POST"], path: rx("/api/chief-transfer"), label: "Hand over the Chief role and its connected channels" },

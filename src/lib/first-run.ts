@@ -27,7 +27,7 @@
 
 import { useSyncExternalStore } from "react";
 
-import { FIRST_RUN_COPY } from "@/lib/first-run-copy";
+import { SETTLED } from "@/lib/first-run-first-words";
 import type { SetupStep, SetupStepView, SetupView } from "../../shared/setup";
 import { readSetupCard } from "../../shared/setup-card";
 
@@ -69,7 +69,7 @@ export const FIRST_RUN_PHASES = {
   close: "Close this list",
   state: {
     now: "Now",
-    done: FIRST_RUN_COPY.settled,
+    done: SETTLED,
     skipped: "Passed over",
     /** Something else has to happen first. Said plainly, and never as a
      *  sentence about what Murage cannot do. */

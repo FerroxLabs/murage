@@ -11,7 +11,7 @@ import { openSse } from "./testing/sse.ts";
 import {
   fencePendingTurnHooks, fixture, headers, api, login, rows, messages, scenario, KEPT_FIXTURE_ANSWER, HELD_FIXTURE_LEAD, make, finished,
   LEDGER_REFUSAL_LINE, busy, ids, MESSAGE_ONLY_NOTE, memoryNotes, recoveryTiers, noticeFiles, leaveNotice, leaveLegacyMessageOnlyNotice,
-  savedCursor, directIdle, resets, FORGOTTEN_FIXTURE_LINE, SHORT_FORGOTTEN_FIXTURE_LINE,
+  savedCursor, directIdle, finishedIdle, repliesIdle, resets, FORGOTTEN_FIXTURE_LINE, SHORT_FORGOTTEN_FIXTURE_LINE,
 } from "./testing/fence-pending-turn-fixture.ts";
 describe("pending fence turns in an isolated server", () => {
   fencePendingTurnHooks();
@@ -177,8 +177,7 @@ describe("pending fence turns in an isolated server", () => {
   it("T3 IMGREAD [claudeAgent] a room chat under the same window still hands the engine its attached image", async () => {
     const f = await make(true);
     const roomFinished = async (want: number) => {
-      await expect.poll(() => rows("terminal-replies").filter(r => r.thread === f.thread).length, { timeout: 60000 }).toBe(want);
-      await expect.poll(() => busy(f, true)).toBe(false);
+      await repliesIdle(f, want, true);
     };
     await api("POST", f.route, { threadId: f.thread, text: "Previous fixture message" }); await roomFinished(1);
     const saved = await upload(f.thread);
@@ -317,10 +316,10 @@ describe("pending fence turns in an isolated server", () => {
   it("CTX-HEAL keeps a healthy tier-one cursor after restart", async () => {
     await api("POST", "/api/memory/action", { action: "configure", mode: "off" });
     const f = await make();
-    await api("POST", f.route, { threadId: f.thread, text: "EARLIER_CONVERSATION_LINE" }); await finished(f.thread); await directIdle(f);
+    await api("POST", f.route, { threadId: f.thread, text: "EARLIER_CONVERSATION_LINE" }); await finishedIdle(f);
     // A first rebuild carries history but uses the same left-out note as selective recovery: this cannot justify a heal.
     scenario(f.thread, { refusals: 1 });
-    await api("POST", f.route, { threadId: f.thread, text: "HEALTHY_REBUILD" }); await finished(f.thread, 2); await directIdle(f);
+    await api("POST", f.route, { threadId: f.thread, text: "HEALTHY_REBUILD" }); await finishedIdle(f, 2);
     await expect.poll(() => savedCursor(f)).toBeTruthy();
     const saved = savedCursor(f);
     expect(saved).toBeTruthy();
@@ -330,8 +329,7 @@ describe("pending fence turns in an isolated server", () => {
     expect(next).toHaveLength(1); expect(next[0].resumed).toBe(true); expect(next[0].cursor).toEqual(saved);
   }, 120000);
   const routeFinished = async (f: { bot: { id: string }; thread: string }, want: number) => {
-    await expect.poll(() => rows("terminal-replies").filter(r => r.thread === f.thread).length, { timeout: 60000 }).toBe(want);
-    await directIdle(f);
+    await repliesIdle(f, want);
     expect((await messages(f.thread)).filter(m => m.role === "bot" && m.kind === "text" && m.id !== "ctx-withheld").length).toBeGreaterThanOrEqual(want);
   };
   for (const route of ["grokAgent", "fuigoAgent", "claudeAgent"]) it.each([
@@ -996,7 +994,7 @@ describe("pending fence turns in an isolated server", () => {
     const selectiveDrop = !route && tier === 1;
     await api("POST", "/api/memory/action", { action: "configure", mode: selectiveDrop ? "active" : "off" });
     const f = await make();
-    const done=async(count:number)=>{if(route)await routeFinished(f,count);else {await finished(f.thread,count);await directIdle(f);}};
+    const done=async(count:number)=>{if(route)await routeFinished(f,count);else {await finishedIdle(f,count);}};
     const wire=()=>{
       const dump=JSON.parse(readFileSync(join(fixture.info.dataDir,'wire-'+(route==='claudeAgent'?'claude':route==='codex'?'codex':'acp')),'utf8'));
       return JSON.stringify(route==='claudeAgent'?dump.prompt:route==='codex'?dump.calls.filter((call:any)=>call.method==='turn/start').at(-1)?.params.input:dump);

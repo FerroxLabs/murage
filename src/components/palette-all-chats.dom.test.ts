@@ -178,3 +178,80 @@ describe('H45 palette leads to All chats', () => {
     for (const param of gone) expect(last).not.toContain(param);
   });
 });
+
+describe('Chats search recovery', () => {
+  async function emptySearch(withChief = true) {
+    const { chatsGenHello } = await import('../lib/chats-gen');
+    const { AllChatsPage } = await import('./AllChatsPage');
+    const gen = { epoch: 'search', rev: 1 };
+    chatsGenHello(gen);
+    const chief = { ...bots[0]!, id: 'lead', name: 'Sable', threadId: 'private', chiefOfStaff: true, chiefScope: 'workspace' as const, hidden: !withChief };
+    fixture.state = reducer({ ...initialState, bots: [...bots, chief] }, { type: 'showAllChats', query: 'supplier price list' });
+    fixture.api.mockResolvedValue({ gen, chats: [], total: 0, next: null, hits: [] });
+    mount(h(AllChatsPage));
+    const scope = document.querySelector<HTMLSelectElement>('[aria-label="Bot"]')!;
+    act(() => { scope.value = 'ember'; scope.dispatchEvent(new Event('change', { bubbles: true })); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
+    expect(scope.value).toBe('ember');
+    expect(document.querySelector<HTMLInputElement>('[aria-label="Search all chats"]')?.value).toBe('supplier price list');
+    return (name: string) => Array.from(document.querySelectorAll('button')).find(b => b.textContent === name);
+  }
+
+  it('only sends the search words to the workspace chief on an explicit press', async () => {
+    const button = await emptySearch();
+    expect(fixture.dispatch).not.toHaveBeenCalled();
+    const ask = button('Ask Sable to find it');
+    expect(ask).toBeDefined();
+    act(() => ask!.click());
+    expect(fixture.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'select', id: 'lead' }));
+    expect(fixture.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'send', botId: 'lead', threadId: 'private', noSteer: true,
+      text: 'Find the chat about “supplier price list”.',
+    }));
+  });
+
+  it('clears both the search and its scope without sending to a substitute bot', async () => {
+    const button = await emptySearch(false);
+    expect(document.body.textContent).not.toMatch(/Ask (Sable|Ember) to find it/);
+    const clear = button('Clear filters');
+    expect(clear).toBeDefined();
+    act(() => clear!.click());
+    expect(document.querySelector<HTMLInputElement>('[aria-label="Search all chats"]')?.value).toBe('');
+    expect(document.querySelector<HTMLSelectElement>('[aria-label="Bot"]')?.value).toBe('');
+    expect(fixture.dispatch).not.toHaveBeenCalled();
+  });
+  it('searches all chats with the words intact and no bot filter', async () => {
+    const button = await emptySearch();
+    const all = button('Search all chats');
+    expect(all).toBeDefined();
+    act(() => all!.click());
+    expect(document.querySelector<HTMLInputElement>('[aria-label="Search all chats"]')?.value).toBe('supplier price list');
+    expect(document.querySelector<HTMLSelectElement>('[aria-label="Bot"]')?.value).toBe('');
+    expect(fixture.dispatch).not.toHaveBeenCalled();
+  });
+});
+
+it('Escape leaves a search like Back, only after the top menu closes', async () => {
+  const { AllChatsPage } = await import('./AllChatsPage');
+  fixture.state = reducer({ ...initialState, bots }, { type: 'showAllChats', query: 'plans' });
+  const close = vi.fn();
+  mount(h<{ onClose: () => void }>(AllChatsPage, { onClose: close }));
+  const menu = document.createElement('div');
+  menu.setAttribute('role', 'menu');
+  document.body.append(menu);
+  press('Escape');
+  expect(close).not.toHaveBeenCalled();
+  menu.remove();
+  press('Escape');
+  expect(close).toHaveBeenCalled();
+});
+
+it('palette announces the option that Enter will open after an arrow key', async () => {
+  const input = await openPalette('');
+  press('ArrowDown', input);
+  const active = document.getElementById(input.getAttribute('aria-activedescendant') ?? '');
+  expect(active?.getAttribute('aria-selected')).toBe('true');
+  expect(active?.textContent).toContain('Ember');
+  press('Enter', input);
+  expect(fixture.dispatch).toHaveBeenCalledWith({ type: 'select', id: 'ember' });
+});

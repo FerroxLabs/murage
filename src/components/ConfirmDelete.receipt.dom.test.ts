@@ -77,6 +77,33 @@ describe('r3.2 receipt', () => {
     open(); await run(); typeName('Ada'); confirm(); await run();
     expect(items()).toEqual(['Cleanup incomplete']);
   });
+  const mixed = { ok: true, failed: ['attachments/locked.txt'], leftovers: [{ what: 'Files this conversation made', where: 'the folder "Shared"' }] };
+  function checkMixed(withReceipt = false) {
+    const notice = document.querySelector('#note [role="status"]')?.textContent;
+    if (withReceipt) expect(notice).toContain(RECEIPT('ada@example.com'));
+    expect(notice).toContain('Files this conversation made, in the folder "Shared".');
+    expect(notice).not.toContain('locked.txt');
+    expect(notice).not.toContain('Everything else was deleted.');
+  }
+  it.each([
+    { type: 'deleteTask', botId: 'b1', threadId: 'thread' },
+    { type: 'deleteGroupTask', groupId: 'room', threadId: 'thread' },
+    { type: 'deleteGroup', groupId: 'room' },
+  ] as const)('$type reports the shared folder without claiming a locked attachment was removed', async action => {
+    vi.stubGlobal('fetch', (_url: string, init?: RequestInit) => json(init?.method === 'DELETE' ? mixed : {}));
+    function Conversation() {
+      const { dispatch } = useStore();
+      return h('button', { onClick: () => dispatch(action) }, 'Delete');
+    }
+    mount(h(StoreProvider, null, h(Conversation), h(Note)));
+    act(() => document.querySelector('button')!.click()); await run();
+    checkMixed();
+  });
+  it('keeps the inbox receipt and shared folder without certifying a failed removal', async () => {
+    stub(() => json({ savedFiles: 1 }), { ...mixed, emailKept: { address: 'ada@example.com' } });
+    open(); await run(); typeName('Ada'); confirm(); await run();
+    checkMixed(true);
+  });
   it('the receipt is added to the existing deletion-note items', async () => {
     stub(() => json({ savedFiles: 0 }), { ok: true, leftovers: [{ what: 'Files this bot made', where: 'the folder "Taxes"' }], emailKept: { address: 'ada@example.com' } });
     open(); await run(); typeName('Ada'); confirm(); await run();

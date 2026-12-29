@@ -35,7 +35,7 @@ const engine = (instanceId: string, driverKind: string, displayName: string, mod
   instanceId, driverKind, displayName, enabled: true,
   snapshot: { state: "available" }, models: { default: "", options: models.map((id) => ({ id, label: id })) },
 } as InstanceInfo);
-const FUIGO = engine("fuigo", "fuigoAgent", "Fuigo", ["login/m1"]);
+const FUIGO = engine("fuigo", "fuigoAgent", "Fuigo", ["flux-auto"]);
 const KIMI = engine("kimi", "kimiAgent", "Kimi", ["k2"]);
 instances.list = [FUIGO, KIMI];
 
@@ -62,7 +62,12 @@ describe("the uncovered-engine card", () => {
     const html = panel(KIMI_CARD);
     expect(html).toContain(LINE.replace("{engine}", "Kimi"));
     expect(html).toContain("data-outside-engine");
-    expect(html).toMatch(/<button[^>]*data-switch-fuigo[^>]*>Switch to Fuigo<\/button>/);
+    expect(html).toMatch(/<button[^>]*data-switch-fuigo[^>]*>Switch to Fuigo · Flux credit<\/button>/);
+  });
+
+  it("names no Flux credit when Fuigo starts on another sign-in", () => {
+    instances.list = [engine("fuigo", "fuigoAgent", "Fuigo", ["login/m1"]), KIMI];
+    expect(panel(KIMI_CARD)).toMatch(/<button[^>]*data-switch-fuigo[^>]*>Switch to Fuigo<\/button>/);
   });
 
   it("names the engine the card carries", () => {

@@ -55,6 +55,23 @@ describe("Today's rows know which waiting request they are", () => {
   });
 });
 
+describe("what goes out for good is looked at first (1.0.28)", () => {
+  const rowsOf = (bulk?: InboxItem["bulk"]) => needsOwedRows([item("a", { bulk })], NOW, () => undefined);
+  it.each(["pay", "message", "delete", "always-ask", "sensitive", "unattended", "held"] as const)("a request the server marks %s asks for a look; the row says Review", (bulk) => {
+    const rows = rowsOf(bulk);
+    expect(rows[0]!.request).toMatchObject({ review: true });
+    const html = block(lines({ count: 1, rows }), verbs);
+    expect(html).toContain("data-review");
+    expect(html).toContain("Review");
+  });
+  it("any other request keeps its one click", () => {
+    const rows = rowsOf(undefined);
+    expect(rows[0]!.request?.review).toBeUndefined();
+    expect(block(lines({ count: 1, rows }), verbs)).not.toContain("data-review");
+    expect(rowsOf("ok")[0]!.request?.review).toBeUndefined();
+  });
+});
+
 describe("the Today row draws the one-click answer beside it", () => {
   it("a Decide request row: its answer sits beside the row's button, never inside it, named by the row's line", () => {
     const html = block(lines({ count: 1, rows: [row("a")] }), verbs);

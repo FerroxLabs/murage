@@ -23,6 +23,7 @@ vi.mock("./execution-audience.ts", async (original) => {
   return { ...real, requestSourceThread: (id: string, db?: DatabaseSync) => real.requestSourceThread(id, db ?? (fixtureDb.current as DatabaseSync | undefined) ?? undefined) };
 });
 import { boundaryStore } from "./boundary-ports.ts";
+import { stopCloseConfirmed } from "./contracts.ts";
 import { requestEnding } from "./room-request-status.ts";
 import { configureResultEgress } from "./result-egress.ts";
 import { applyCardRunEffect, cardGenerationCurrent, leadNextStep, projectTableExists } from "./project-turn-engine.ts";
@@ -501,6 +502,60 @@ it.each(["Stop all", "bot Stop"])("%s wiring drains live and backoff cards witho
   expect(f.starts).toHaveLength(2); expect(vi.getTimerCount()).toBe(0);
   f.executor.finish(a.requestId, { ok: false }); f.executor.finish(b.requestId, { ok: false });
   expect(f.rootReleases).toHaveLength(2);
+});
+it.each([["refuses the stop", async (): Promise<boolean> => { throw new Error("provider_stop_unconfirmed"); }], ["only acknowledges it", async (): Promise<boolean> => false],
+  ["does not say what became of it", async (): Promise<boolean | undefined> => undefined]] as const)("Stop all counts a card whose engine %s as not confirmed", async (_, answer) => {
+  const f = fixture(); f.card("a", "g", "/one"); f.executor.pump();
+  const stopped = await serverStop("stopProjectEverything", { projectCardExecutor: f.executor, workAdmission: f.admission, store: { groupByThread: () => undefined },
+    noteStopPressed: vi.fn(), interruptDirectThread: answer, groupSpeakers: new Map(), groupTurnOperations: new Map(),
+    database: () => f.db, listRoomRequests, cancelRoomRequest, roomCompletionHooks: f.hooks,
+    dropDelegationsOf: vi.fn(), projectContextFor: () => ({}), projectPartFlags: () => ({}), roomRequestsChanged: vi.fn(),
+    projectHooks: { setRunState: () => f.setOpen(false) } })({ id: "g" });
+  expect(stopped).toMatchObject({ turns: 0, unconfirmed: 1 });
+});
+it.each([["closed", { closeConfirmed: true }, { turns: 1, unconfirmed: 0 }], ["did not close", { closeConfirmed: false, reason: "timeout" }, { turns: 0, unconfirmed: 1 }],
+  ["only acknowledged the stop", undefined, { turns: 0, unconfirmed: 1 }]] as const)("Stop all counts a lead turn by its engine's own answer: it %s", async (_, answer, counted) => {
+  const f = fixture(), interruptTurn = vi.fn(async () => answer);
+  const engineStopConfirmed = serverStop("engineStopConfirmed", { stopCloseConfirmed });
+  const stopped = await serverStop("stopProjectEverything", { projectCardExecutor: f.executor, workAdmission: { liveTurns: () => [{ kind: "lead_turn", botId: "lead", threadId: "lead-desk", groupId: "g" }] },
+    store: { groupByThread: () => undefined, bot: () => ({ modelSelection: { instanceId: "fake" } }) }, registry: { get: () => ({ adapter: { interruptTurn } }) },
+    engineStopConfirmed, closeOpenApprovals: vi.fn(), noteStopPressed: vi.fn(), interruptDirectThread: vi.fn(), groupSpeakers: new Map(), groupTurnOperations: new Map(),
+    database: () => f.db, listRoomRequests, cancelRoomRequest, roomCompletionHooks: f.hooks,
+    dropDelegationsOf: vi.fn(), projectContextFor: () => ({}), projectPartFlags: () => ({}), roomRequestsChanged: vi.fn(),
+    projectHooks: { setRunState: () => f.setOpen(false) } })({ id: "g" });
+  expect(interruptTurn).toHaveBeenCalledExactlyOnceWith("lead-desk");
+  expect(stopped).toMatchObject(counted);
+});
+it("Stop all counts a lead turn as not confirmed when there is no engine to ask", async () => {
+  const f = fixture(), engineStopConfirmed = serverStop("engineStopConfirmed", { stopCloseConfirmed });
+  const stopped = await serverStop("stopProjectEverything", { projectCardExecutor: f.executor, workAdmission: { liveTurns: () => [{ kind: "lead_turn", botId: "lead", threadId: "lead-desk", groupId: "g" }] },
+    store: { groupByThread: () => undefined, bot: () => ({ modelSelection: { instanceId: "gone" } }) }, registry: { get: () => undefined },
+    engineStopConfirmed, closeOpenApprovals: vi.fn(), noteStopPressed: vi.fn(), interruptDirectThread: vi.fn(), groupSpeakers: new Map(), groupTurnOperations: new Map(),
+    database: () => f.db, listRoomRequests, cancelRoomRequest, roomCompletionHooks: f.hooks,
+    dropDelegationsOf: vi.fn(), projectContextFor: () => ({}), projectPartFlags: () => ({}), roomRequestsChanged: vi.fn(),
+    projectHooks: { setRunState: () => f.setOpen(false) } })({ id: "g" });
+  expect(stopped).toMatchObject({ turns: 0, unconfirmed: 1 });
+});
+it.each([["says it did not close", { closeConfirmed: false, reason: "timeout" }, "provider_stop_unconfirmed"], ["had no turn to answer for", undefined, { turns: 0, unconfirmed: 1 }],
+  ["closed", { closeConfirmed: true }, { turns: 1, unconfirmed: 0 }]] as const)("the Stop a Close needs is judged by the engine's own answer: it %s", async (_, answer, expected) => {
+  const f = fixture();
+  const stop = serverStop("stopProjectEverything", { projectCardExecutor: f.executor, workAdmission: { liveTurns: () => [{ kind: "lead_turn", botId: "lead", threadId: "lead-desk", groupId: "g" }] },
+    store: { groupByThread: () => undefined, bot: () => ({ modelSelection: { instanceId: "fake" } }) }, registry: { get: () => ({ adapter: { interruptTurn: async () => answer } }) },
+    engineStopConfirmed: serverStop("engineStopConfirmed", { stopCloseConfirmed }), closeOpenApprovals: vi.fn(), noteStopPressed: vi.fn(), interruptDirectThread: vi.fn(), groupSpeakers: new Map(), groupTurnOperations: new Map(),
+    database: () => f.db, listRoomRequests, cancelRoomRequest, roomCompletionHooks: f.hooks,
+    dropDelegationsOf: vi.fn(), projectContextFor: () => ({}), projectPartFlags: () => ({}), roomRequestsChanged: vi.fn(),
+    projectHooks: { setRunState: () => f.setOpen(false) } });
+  const result = await stop({ id: "g" }, true).catch((error: Error) => error.message);
+  if (typeof expected === "string") expect(result).toBe(expected); else expect(result).toMatchObject(expected);
+});
+it.each([["closed", async (): Promise<unknown> => ({ closeConfirmed: true }), { stopped: 1, unconfirmed: 0 }], ["refused the stop", async (): Promise<unknown> => { throw new Error("provider_stop_unconfirmed"); }, { stopped: 0, unconfirmed: 1 }],
+  ["only acknowledged it", async (): Promise<unknown> => undefined, { stopped: 0, unconfirmed: 1 }]] as const)("bot Stop counts a room turn by its engine's own answer: it %s", async (_, interruptTurn, counted) => {
+  const f = fixture(), room = { id: "room", threadId: "room-thread" };
+  const stopped = await serverStop("stopBotEverywhere", { projectCardExecutor: f.executor, workAdmission: { liveTurns: () => [{ botId: "a", threadId: "room-thread" }] }, markSendsStopped: vi.fn(),
+    store: { bot: () => ({ modelSelection: { instanceId: "fake" } }), groupByThread: () => room }, registry: { get: () => ({ adapter: { interruptTurn } }) },
+    engineStopConfirmed: serverStop("engineStopConfirmed", { stopCloseConfirmed }), cancelGroupTurnOperations: () => undefined, releaseBrowserCapabilityForThread: vi.fn(), closeOpenApprovals: vi.fn(),
+    noteStopPressed: vi.fn(), directRuns: { forBot: () => [] }, groupSpeakers: new Map(), stopHeldHandoffs: vi.fn() })("a");
+  expect(stopped).toEqual(counted);
 });
 it("shutdown and boot reconciliation park a mixed live/backoff pair with no timer or automatic rerun", () => {
   const f = fixture(), a = f.card("a"), b = f.card("b");

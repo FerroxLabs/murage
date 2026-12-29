@@ -17,7 +17,8 @@ test.beforeAll(async()=>{
   name:"backup-ui-fixture",resolveId(id){if(id==="/__backup.js")return "\0backup-ui";},load(id){if(id!=="\0backup-ui")return;return `import React from'react';import{createRoot}from'react-dom/client';import{BackupSettings}from'/src/components/BackupSettings.tsx';import{StoreProvider}from'/src/state/store.tsx';import'/src/styles.css';createRoot(document.getElementById('root')).render(React.createElement(StoreProvider,null,React.createElement(BackupSettings)));`;},
   configureServer(server){server.middlewares.use((req,res,next)=>{
    const path=new URL(req.url??"/","http://fixture").pathname;
-   if(path.startsWith("/__recovery/")){const name=path.slice("/__recovery/".length);if(!["index.html","recovery.css","renderer.js"].includes(name)){res.statusCode=404;res.end();return;}res.setHeader("content-type",name.endsWith("html")?"text/html":name.endsWith("css")?"text/css":"text/javascript");res.end(readFileSync(join(root,"electron/recovery",name)));return;}
+   if(path==="/look.css"){res.setHeader("content-type","text/css");res.end(readFileSync(join(root,"electron/look.css")));return;}
+   if(path.startsWith("/__recovery/")){const name=path.slice("/__recovery/".length);if(!["index.html","recovery.css","renderer.js","messages.js"].includes(name)){res.statusCode=404;res.end();return;}res.setHeader("content-type",name.endsWith("html")?"text/html":name.endsWith("css")?"text/css":"text/javascript");res.end(readFileSync(join(root,"electron/recovery",name)));return;}
    if(path!=="/__backup")return next();res.setHeader("content-type","text/html");res.end('<!doctype html><html lang="en" data-backup-fixture><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Backup settings fixture</title><style>html[data-backup-fixture],html[data-backup-fixture] body{height:auto;min-height:100%;position:static;overflow:auto}html[data-backup-fixture] #root{height:auto;overflow:visible}</style></head><body><main style="max-width:720px;margin:auto;padding:16px"><h1 class="text-ink text-lg">Settings</h1><h2 class="text-ink text-base">Backups</h2><div id="root"></div></main><script type="module" src="/__backup.js"></script></body></html>');
   });},
  }]});await vite.listen(0);const address=vite.httpServer!.address();if(!address||typeof address==="string")throw Error("No fixture port");origin=`http://127.0.0.1:${address.port}`;
@@ -64,4 +65,30 @@ test("actual recovery renderer distinguishes encrypted and ZIP actions with opaq
  await page.getByRole("button",{name:"Choose .zip file",exact:true}).click();await expect(page.getByRole("button",{name:"Restore this backup",exact:true})).toBeHidden();await page.getByRole("button",{name:"Restore",exact:true}).click();
  const calls=await page.evaluate(()=>(window as any).recoveryCalls);expect(calls).toContainEqual({name:"restore-encrypted-new",id:"encrypted-selection"});expect(calls).toContainEqual({name:"restore",id:"zip-selection"});
  expect(calls.every((call:any)=>["state","backup-encrypted","choose-encrypted-backup","restore-encrypted-new","choose-backup","restore"].includes(call.name)&&[undefined,"encrypted-selection","zip-selection"].includes(call.id))).toBe(true);expect(await page.locator('input').count()).toBe(0);
+});
+
+for (const skin of ["light", "dark"]) test(`paused update offers both backup choices in ${skin}`, async ({ page }, info) => {
+  const actions: string[] = [];
+  await page.exposeFunction("recordRecovery", (name: string) => actions.push(name));
+  await page.addInitScript(skin => {
+    const updateMessages = { "retry-backup": "Try again", "update-without-backup": "Update without a backup" };
+    (window as any).murageRecovery = { action: async (name: string) => {
+      await (window as any).recordRecovery(name);
+      return {
+        available: true, encryptedAvailable: false,
+        context: { skin, updatePause: true, reason: "Your backup did not finish.", updateMessages },
+        allowedActions: ["state", "diagnostics", "retry", "retry-backup", "update-without-backup"],
+      };
+    } };
+  }, skin);
+  await page.goto(origin + "/__recovery/index.html");
+  const retry = page.getByRole("button", { name: "Try again", exact: true });
+  const proceed = page.getByRole("button", { name: "Update without a backup" });
+  await expect(retry).toBeVisible();
+  await expect(proceed).toBeVisible();
+  await expect(page.getByRole("button", { name: "Undo a restore" })).toHaveCount(0);
+  await page.screenshot({path: info.outputPath(`update-${skin}.png`), fullPage: true});
+  await retry.click();
+  await proceed.click();
+  await expect.poll(() => actions).toEqual(["state", "retry-backup", "update-without-backup"]);
 });

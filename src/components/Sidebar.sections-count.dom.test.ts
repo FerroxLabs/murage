@@ -34,17 +34,16 @@ async function open(collapsed: boolean) {
 }
 
 describe('sidebar section header on the real Sidebar', () => {
-  it('a folded department with 18 bots shows its name, expand control and a count chip of 18', async () => {
+  it('a folded department with 18 bots shows its name, expand control and, in its tooltip, its 18 rows', async () => {
     await open(true);
     const el = header()!;
     expect(el).not.toBeNull();
     expect(el.querySelector('button')!.getAttribute('aria-expanded')).toBe('false');
     expect(el.textContent).toContain('Planning');
-    // MAIN-RULING 2026-12-22T16:06:48Z (:44601, r177(1), Sean :44603): the design's collapsed-only count chip
-    // (UI-SIDEBAR-PILLS-1222.md §4.1) supersedes the old "no folded total" assertion; the open section stays without one.
-    const chips = el.querySelectorAll('.sb-count');
-    expect(chips).toHaveLength(1);
-    expect(chips[0].textContent).toBe('18');
+    // The 1.0.28 design lock draws folded sections by name alone (it took over from the count chip of 1.0.26), so the
+    // number is in the tooltip; the open section stays without one.
+    expect(el.querySelector('button')!.getAttribute('title')).toContain('Expand Planning (18)');
+    expect(el.textContent).not.toContain('18');
     expect(el.textContent).not.toContain('·');
     expect(document.body.textContent).not.toContain('Bot 1');
   });

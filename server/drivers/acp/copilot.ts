@@ -30,7 +30,7 @@ export const COPILOT_DEFAULT_MODEL = "auto";
 const AUTO = COPILOT_DEFAULT_MODEL;
 const SPAWN_ARGS = [...COPILOT_SPAWN_ARGS];
 const TOKEN_ENV = ["COPILOT_GITHUB_TOKEN"] as const;
-const SIGNED_IN_FOR_MS = 300_000, SIGNED_OUT_FOR_MS = 60_000, UNPROVEN_FOR_MS = 15_000, SIGN_IN_WAIT_MS = 3_000;
+const SIGNED_IN_FOR_MS = 300_000, SIGNED_OUT_FOR_MS = 60_000, SIGN_IN_WAIT_MS = 3_000;
 
 /** A general GitHub token on this computer (gh, CI) would outrank the Copilot login. Copilot's own
  *  COPILOT_GITHUB_TOKEN is the one a person sets on purpose, so it is kept. */
@@ -121,35 +121,26 @@ const signInKey = (env: Record<string, string | undefined>, cli: string) => {
   const tokens = createHash("sha256").update(TOKEN_ENV.map((name) => env[name]?.trim() ?? "").join("\0")).digest("hex");
   return [cliIdentity(env, cli), copilotHome(env), env.GH_HOST ?? "", tokens].join("\0");
 };
-const signIns = new Map<string, { signedIn: Promise<boolean>; until: number }>();
-const lastSignIns = new Map<string, boolean>();
+type Login = boolean | undefined;
+const signIns = new Map<string, { signedIn: Promise<Login>; value?: boolean; until: number }>();
 
-interface SignInAnswer { signedIn: boolean; forMs: number }
-
-/** Shares one probe between concurrent callers, then keeps its answer for as long as it holds. */
-function rememberSignIn(key: string, answer: Promise<SignInAnswer>): Promise<boolean> {
-  const signedIn = answer.then((value) => value.signedIn);
-  signIns.set(key, { signedIn, until: Number.POSITIVE_INFINITY });
-  void answer.then(({ signedIn: value, forMs }) => {
-    lastSignIns.set(key, value);
-    if (signIns.get(key)?.signedIn === signedIn) signIns.set(key, { signedIn, until: Date.now() + forMs });
+function rememberSignIn(key: string, discovery: Promise<unknown>): Promise<Login> {
+  const signedIn = discovery.then(() => true, (error) =>
+    error instanceof AcpDiscoveryRpcError
+      && classifyCopilotError({ code: error.code, message: error.rpcMessage }) === "invalid_credentials" ? false : undefined);
+  signIns.set(key, { signedIn, until: Infinity });
+  void signedIn.then(value => {
+    if (signIns.get(key)?.signedIn !== signedIn) return;
+    if (value === undefined) signIns.delete(key);
+    else signIns.set(key, { signedIn, value, until: Date.now() + (value ? SIGNED_IN_FOR_MS : SIGNED_OUT_FOR_MS) });
   });
   return signedIn;
 }
 
-/** Only the refusal a turn would also report as a missing login proves one. Any other failure leaves the
- * engine offered, so the turn reports the real error, but is asked again soon. */
-const signedInAfter = (discovery: Promise<unknown>): Promise<SignInAnswer> => discovery.then(
-  () => ({ signedIn: true, forMs: SIGNED_IN_FOR_MS }),
-  (error) => error instanceof AcpDiscoveryRpcError
-    && classifyCopilotError({ code: error.code, message: error.rpcMessage }) === "invalid_credentials"
-    ? { signedIn: false, forMs: SIGNED_OUT_FOR_MS }
-    : { signedIn: true, forMs: UNPROVEN_FOR_MS });
-
 /** A refresh also answers the sign-in question, so the snapshot after it starts nothing. */
 export function resolveCopilotModels(env: Record<string, string | undefined>, config: Pick<AcpConfig, "cli">): Promise<ModelCatalog> {
   const catalog = discoverAcpModels(env, config.cli, SPAWN_ARGS, DISCOVERY);
-  void rememberSignIn(signInKey(env, config.cli), signedInAfter(catalog));
+  void rememberSignIn(signInKey(env, config.cli), catalog);
   return catalog;
 }
 
@@ -157,14 +148,20 @@ export function resolveCopilotModels(env: Record<string, string | undefined>, co
  * CLI checks them, so an empty session/new (no prompt, no premium request) answers. */
 export function copilotSignedIn(
   env: Record<string, string | undefined>, config: Pick<AcpConfig, "cli">, waitMs = SIGN_IN_WAIT_MS,
-): Promise<boolean> {
+): Promise<Login> {
   const key = signInKey(env, config.cli);
   const cached = signIns.get(key);
   const probe = cached && cached.until > Date.now() ? cached.signedIn
-    : rememberSignIn(key, signedInAfter(discoverAcpModels(env, config.cli, SPAWN_ARGS, { ...DISCOVERY, variants: false })));
+    : rememberSignIn(key, discoverAcpModels(env, config.cli, SPAWN_ARGS, { ...DISCOVERY, variants: false, timeoutMs: waitMs }));
   return new Promise((done) => {
-    const timer = setTimeout(() => done(lastSignIns.get(key) ?? true), waitMs);
-    void probe.then((signedIn) => { clearTimeout(timer); done(signedIn); });
+    const timer = setTimeout(() => {
+      if (signIns.get(key)?.signedIn === probe) signIns.delete(key);
+      done(undefined);
+    }, waitMs);
+    void probe.then((signedIn) => {
+      clearTimeout(timer);
+      done(signIns.get(key)?.signedIn === probe ? signedIn : undefined);
+    });
   });
 }
 
@@ -256,12 +253,15 @@ export const copilotSupport: AcpSupport = {
   mcpServersFromLaunch: true,
   pickAuthMethod: () => null,
   authFailure: "continue",
-  // The login sits in the OS credential store and only the CLI can check it; Murage does not start Copilot just
-  // to ask. The Engines screen says "sign-in not verified", and a turn refused for the login says how to sign in.
-  // Snapshots also run at startup. Only an explicit catalog refresh or sign-in check starts discovery.
-  isAuthenticated: (env, config) => {
+  // Startup reads only. A desktop sign-in can change the OS credential store without changing any file.
+  isAuthenticated: (env, config, checkLogin) => {
     const key = signInKey(env, config.cli);
-    return (signIns.get(key)?.until ?? 0) > Date.now() ? lastSignIns.get(key) : undefined;
+    if (checkLogin) {
+      signIns.delete(key);
+      return copilotSignedIn(env, config);
+    }
+    const cached = signIns.get(key);
+    return cached && cached.until > Date.now() ? cached.value : undefined;
   },
   authUnknownIsUnverified: true,
   classifyError: classifyCopilotError,

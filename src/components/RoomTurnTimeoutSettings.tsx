@@ -1,3 +1,4 @@
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -8,6 +9,7 @@ import {
   parseRoomTurnTimeoutMinutes,
 } from "@/lib/room-turn-timeout";
 import { api, useStore, type ConfigStatus } from "@/state/store";
+import { enterSaves } from "@/lib/composer-enter";
 
 export function RoomTurnTimeoutSettings() {
   const { state, dispatch } = useStore();
@@ -17,6 +19,7 @@ export function RoomTurnTimeoutSettings() {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const saveInFlight = useRef(false);
+  useFrameDraft(dirty && value !== String(confirmedMinutes));
 
   useEffect(() => {
     if (!dirty) setValue(String(confirmedMinutes));
@@ -77,7 +80,7 @@ export function RoomTurnTimeoutSettings() {
           }}
           onBlur={() => void save()}
           onKeyDown={(event) => {
-            if (event.key === "Enter") event.currentTarget.blur();
+            if (enterSaves(event)) event.currentTarget.blur();
           }}
           className="min-w-0 flex-1 bg-transparent px-3 py-2 text-[14px] tabular-nums text-ink focus:outline-none"
         />

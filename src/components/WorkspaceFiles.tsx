@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "@/state/store";
 import { t } from "@/lib/i18n";
 import {
-  canSaveEntry, entryNotice, formatFileSize, isHtmlPath, rootStateNotice, saveWorkspaceVersion, workspaceCrumbs, workspaceNativeAction, workspaceUrl,
+  canSaveEntry, entryNotice, formatFileSize, isHtmlPath, rootStateNotice, rootStateTitle, saveWorkspaceVersion, workspaceCrumbs, workspaceNativeAction, workspaceUrl,
   type SavedVersionResult, type WorkspaceNativeAction,
 } from "@/lib/files-view";
 import {
@@ -31,10 +31,11 @@ const statusOf = (reason: unknown) => (reason as { status?: unknown } | null)?.s
 
 export type WorkspaceOpenInPane = (scope: WorkspaceScopeRef, relativePath: string, mode: "preview" | "edit") => void;
 
-export function WorkspaceFiles({ scope, scopeLabel, refreshToken, renderHtml, onSaved, onRevealFolder, onNativeAction = workspaceNativeAction(), onOpenInPane }: {
+export function WorkspaceFiles({ scope, scopeLabel, savedEveryBot, refreshToken, renderHtml, onSaved, onRevealFolder, onNativeAction = workspaceNativeAction(), onOpenInPane }: {
   scope: WorkspaceScopeRef | null;
   /** "Bot · task" the owner chose; shown so the browsed workspace is explicit. */
   scopeLabel: string;
+  savedEveryBot?: boolean;
   /** Bumped by the Files Refresh button, which reloads both views. */
   refreshToken: number;
   renderHtml: (content: string) => TrustedMarkup;
@@ -130,7 +131,7 @@ export function WorkspaceFiles({ scope, scopeLabel, refreshToken, renderHtml, on
   const busy = loading || acting;
   const crumbs = workspaceCrumbs(place.directory, root?.label || t("filesWorkspace.root"));
   const entries = found ? found.entries : listing?.entries ?? [];
-  const notice = root ? rootStateNotice(root.state) : undefined;
+  const notice = root ? rootStateNotice(root.state, savedEveryBot) : undefined;
   const ready = root?.state === "ready";
   return <section aria-labelledby="files-workspace-title" data-testid="files-workspace" className="mt-4 rounded-xl border border-hairline/50 p-3 sm:p-4">
     <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
@@ -145,7 +146,7 @@ export function WorkspaceFiles({ scope, scopeLabel, refreshToken, renderHtml, on
       {t("filesWorkspace.location", { path: root.displayPath })}{" "}
       {onRevealFolder && <button type="button" className={quiet} onClick={() => onRevealFolder(scope)}>{t("filesWorkspace.showFolder")}</button>}
     </p>}
-    {notice && <p data-testid="files-workspace-state" data-state={root?.state} className="mt-3 rounded-lg bg-inset p-3 text-[13px]">{t(notice)}</p>}
+    {notice && <p data-testid="files-workspace-state" data-state={root?.state} className="mt-3 rounded-lg bg-inset p-3 text-[13px]"><b className="block font-semibold">{t(rootStateTitle(root!.state)!)}</b>{t(notice, { library: t("filesWorkspace.allBotsSaved") })}</p>}
     {error && <p role="alert" className="mt-3 text-[13px] text-danger">{error}</p>}
     {scope && loading && <p role="status" className="mt-3 text-[12px] text-ink-secondary">{t("filesWorkspace.loading")}</p>}
     {scope && ready && <>

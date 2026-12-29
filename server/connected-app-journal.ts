@@ -14,7 +14,7 @@ import { assertFileWriteAdmission, isReadOnly } from "./read-only-start.ts";
 // It lives in its own small file beside messages.db so the transcript
 // database and its backup shape are untouched.
 import { DEFAULT_BUSY_MS } from "./db-busy.ts";
-import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type DatabaseSync, openSqlite } from "./sqlite-open.ts";
 import type { ConnectedAppRequirement } from "../shared/connected-app-calls.ts";
@@ -87,7 +87,7 @@ export class SqliteOperationJournal implements OperationJournal {
     assertFileWriteAdmission(this.file);
     if (this.db) return this.db;
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
-    closeSync(openSync(this.file, "a", 0o600));
+    createWhenAbsent(this.file);
     try { chmodSync(this.file, 0o600); } catch { /* platform without modes */ }
     const db = openSqlite(this.file);
     try {
@@ -177,7 +177,7 @@ export class SqliteReceiptStore {
     if (!readOnly) assertFileWriteAdmission(this.file);
     if (!readOnly) {
       mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
-      closeSync(openSync(this.file, "a", 0o600));
+      createWhenAbsent(this.file);
       try { chmodSync(this.file, 0o600); } catch { /* platform without modes */ }
     }
     const db = openSqlite(this.file, { readOnly });
@@ -322,4 +322,16 @@ export function detachRestoredLedgerAccounts(candidate: string): number {
 
 export function defaultJournalFile(dataDir: string): string {
   return join(dataDir, "connected-app-ledger.db");
+}
+
+/** The ledger's file, made empty and private when it is not there. One that is there is never opened here: a connection of this process may
+ * stand on it, and closing any other descriptor on the file drops that connection's locks (io-written.ts keptShm). */
+function createWhenAbsent(file: string): void {
+  try { closeSync(openSync(file, "wx", 0o600)); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+  const there = statSync(file, { throwIfNoEntry: false });
+  if (there?.isFile()) return;
+  // a folder in its place says so here, before anything changes its mode; a link to nothing gets its file; anything else is refused
+  if (!there || there.isDirectory()) closeSync(openSync(file, "a", 0o600));
+  else throw Object.assign(new Error(`EINVAL: not a regular file, open '${file}'`), { code: "EINVAL" });
 }

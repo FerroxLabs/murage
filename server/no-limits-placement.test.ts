@@ -1,22 +1,19 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, describe, expect, it } from 'vitest';
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { linkSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { fixturePath as join, scratch, systemFile, physicalDir as etc } from './testing/no-limits-paths.ts';
 import { lex, literalText, type Word } from './shell/lex.ts';
 import { newContext, simpleCommand } from './shell/walk.ts';
 import { effectiveDestinations } from './no-limits-placement.ts';
-// macOS keeps /etc as a link to /private/etc; the resolver reports the real folder.
-const etc = process.platform === 'win32' ? '/etc' : realpathSync.native('/etc');
 const roots:string[]=[];
 afterEach(()=>{for(const root of roots.splice(0))rmSync(root,{recursive:true,force:true});});
 function fixture(protectedChild=false){
- const cwd=mkdtempSync(join(tmpdir(),'nl-place-'));roots.push(cwd);
+ const cwd=scratch('nl-place-');roots.push(cwd);
  for(const dir of ['d/src','src','home','safe'])mkdirSync(join(cwd,dir),{recursive:true});
  for(const file of ['blob','plain','src/blob','src/plain'])writeFileSync(join(cwd,file),'fixture');
- symlinkSync(protectedChild?'/etc/hosts':join(cwd,'plain'),join(cwd,'d/blob'));
- symlinkSync(protectedChild?'/etc/hosts':join(cwd,'plain'),join(cwd,'d/src/blob'));
+ symlinkSync(protectedChild?systemFile:join(cwd,'plain'),join(cwd,'d/blob'));
+ symlinkSync(protectedChild?systemFile:join(cwd,'plain'),join(cwd,'d/src/blob'));
  return {cwd,home:join(cwd,'home')};
 }
 function placed(text:string,ctx:ReturnType<typeof fixture>){
@@ -37,7 +34,7 @@ describe('C2b E32 effective destinations independently of taint',()=>{
   }
  });
  it.each(['cp','mv','install','ln'])('honors every GNU target-directory form and last source for %s',program=>{
-  const ctx=fixture(true);symlinkSync('/etc/hosts',join(ctx.cwd,'d/plain'));
+  const ctx=fixture(true);symlinkSync(systemFile,join(ctx.cwd,'d/plain'));
   for(const option of ['-t d','-td','--target-directory=d','--target-directory d']){
    const result=placed(`${program} ${option} blob plain`,ctx);
    expect(result.destinations.map(item=>item.path)).toEqual(['d/blob','d/plain']);
@@ -49,7 +46,7 @@ describe('C2b E32 effective destinations independently of taint',()=>{
   expect(placed('cp blob d/',ctx).destinations[0]!.path).toBe('d/blob');
   expect(placed('cp blob plain d',ctx).destinations.map(item=>item.path)).toEqual(['d/blob','d/plain']);
   expect(placed('cp -T blob d',ctx).destinations.map(item=>item.path)).toEqual(['d']);
-  symlinkSync('/etc/hosts',join(ctx.cwd,'entry'));
+  symlinkSync(systemFile,join(ctx.cwd,'entry'));
   expect(placed('mv -T blob entry',ctx).destinations[0]).toMatchObject({followFinal:false,decisions:[]});
   expect(placed('cp -T blob entry',ctx).destinations[0]!.decisions.some(decision=>decision.reason==='direct-path')).toBe(true);
  });
@@ -111,7 +108,7 @@ describe('C2b E32 effective destinations independently of taint',()=>{
  });
  it('retains quoted tilde as a literal directory, alongside the expanded home twin',()=>{
   const ctx=fixture();mkdirSync(join(ctx.cwd,'~/d'),{recursive:true});mkdirSync(join(ctx.home,'d'));
-  symlinkSync('/etc/hosts',join(ctx.home,'d/blob'));
+  symlinkSync(systemFile,join(ctx.home,'d/blob'));
   const literal=placed("cp blob '~/d'",ctx);
   expect(literal.destinations[0]!.observed).toMatchObject({kind:'known',physical:`${ctx.cwd}/~/d/blob`});
   expect(literal.decisions).toEqual([]);
@@ -122,7 +119,7 @@ describe('C2b E32 effective destinations independently of taint',()=>{
   expect(placed('cp blob ~/d',ctx).decisions.some(decision=>decision.reason==='effective-destination')).toBe(true);
  });
  it('uses each call location expansion instead of a command definition snapshot',()=>{
-  const ctx=fixture();symlinkSync('/etc/hosts',join(ctx.cwd,'d/plain'));
+  const ctx=fixture();symlinkSync(systemFile,join(ctx.cwd,'d/plain'));
   const definition=newContext(ctx.cwd),call=newContext(ctx.cwd);
   definition.bound.set('source',[{parts:[{kind:'lit',text:'blob',quote:'single'}]}]);
   call.bound.set('source',[{parts:[{kind:'lit',text:'plain',quote:'single'}]}]);
@@ -134,12 +131,12 @@ describe('C2b E32 effective destinations independently of taint',()=>{
  });
  it('fresh placement observation catches a child rebound after inspection',()=>{
   const ctx=fixture();expect(placed('cp blob d',ctx).destinations[0]!.decisions).toEqual([]);
-  unlinkSync(join(ctx.cwd,'d/blob'));symlinkSync('/etc/hosts',join(ctx.cwd,'d/blob'));
+  unlinkSync(join(ctx.cwd,'d/blob'));symlinkSync(systemFile,join(ctx.cwd,'d/blob'));
   expect(placed('cp blob d',ctx).destinations[0]!.decisions.some(decision=>decision.reason==='effective-destination')).toBe(true);
  });
  it('a glob-shaped variable does not invent known child writes after --',()=>{
   const ctx=fixture();writeFileSync(join(ctx.cwd,'*'),'fixture');writeFileSync(join(ctx.cwd,'h'),'fixture');
-  symlinkSync('/etc/hosts',join(ctx.cwd,'d/h'));
+  symlinkSync(systemFile,join(ctx.cwd,'d/h'));
   const walk=newContext(ctx.cwd);walk.bound.set('source',[{parts:[{kind:'glob',text:'*'}]}]);
   const args=lex('-- "$source" d').filter(token=>token.kind==='word').map(token=>(token as {kind:'word';word:Word}).word);
   const result=effectiveDestinations(simpleCommand('cp',args,walk),ctx,walk)!;

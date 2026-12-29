@@ -7,7 +7,8 @@ import { loadModelMetadata, lookupModelMetadata, modelMetadataLoads, preloadMode
 
 // The text arrives first (its own chunk since 1.0.18); the parse is what fails here.
 beforeAll(() => preloadModelMetadata());
-import { PRICE_UNKNOWN, isPriceUnknown, modelPriceLabel, pickerModels } from "./provider-model-picker.ts";
+import { pickerModels } from "./provider-model-picker.ts";
+import { PRICE_UNKNOWN, isPriceUnknown, modelPriceLabel } from "./provider-model-picker-dialog.ts";
 
 describe("when the snapshot cannot be parsed at all", () => {
   it("memoizes the failure as empty, retries nothing, and every row reads as unknown", () => {

@@ -9,9 +9,9 @@ import type { Message } from "./store.ts";
 import { murageLine } from "./murage-line.ts";
 import { redactSecretsInText } from "./redact.ts";
 
-export function recordRefusedStart(store: { appendMessage(threadId: string, message: Omit<Message, "id" | "at">): Message }, threadId: string, why: string, diagnosticId?: string): Message {
+export function recordRefusedStart(store: { appendMessage(threadId: string, message: Omit<Message, "id" | "at">): Message }, threadId: string, why: string, diagnosticId?: string, startFailure?: Message["startFailure"]): Message {
   const safe = scrubbedRefusal(why);
-  return store.appendMessage(threadId, murageLine({ role: "bot", kind: "activity", tool: { name: `error: ${safe.slice(0, ERROR_MESSAGE_MAX)}`, ok: false, errorDetails: refusalDetails(why, diagnosticId) } }));
+  return store.appendMessage(threadId, murageLine({ role: "bot", kind: "activity", ...(startFailure ? { startFailure } : {}), tool: { name: `error: ${safe.slice(0, ERROR_MESSAGE_MAX)}`, ok: false, errorDetails: refusalDetails(why, diagnosticId) } }));
 }
 
 // MAIN RULING 1115-C4D2-GROK C1: scrub the whole refusal before either field is stored or bounded.

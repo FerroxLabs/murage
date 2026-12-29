@@ -145,3 +145,21 @@ it("UM9 Memory highlights while something is over it", async () => {
   expect({ before, over: host.querySelector('[data-drop="memory"]')?.className.includes("outline-dashed") }).toEqual({ before: false, over: true });
 });
 
+
+it("Choose file reads into this project's memory and keeps its own Undo", async () => {
+  const zone = host.querySelector('[data-drop="memory"]')!;
+  const choose = [...zone.querySelectorAll("button")].find(node => node.textContent === "Choose file");
+  const input = zone.querySelector<HTMLInputElement>('input[type="file"]');
+  const opened = vi.fn();
+  input?.addEventListener("click", opened);
+  await act(async () => choose?.click());
+  expect(opened).toHaveBeenCalledOnce();
+  Object.defineProperty(input!, "files", { value: [fileEntry("notes.txt", "Use a blue cover").file] });
+  await act(async () => { input!.dispatchEvent(new Event("change", { bubbles: true })); });
+  await settle();
+  expect(drops).toEqual([{ path: "/api/groups/proj-m/project/memory-drop", body: { name: "notes.txt", text: "Use a blue cover" } }]);
+  expect(listedNow()).toEqual(ITEMS);
+  await act(async () => [...zone.querySelectorAll("button")].find(node => node.textContent === "Undo")?.click());
+  await settle();
+  expect(forgets).toEqual([UNDO]);
+});

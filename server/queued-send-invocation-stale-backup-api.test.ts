@@ -103,7 +103,13 @@ describe.skipIf(process.platform === "win32")("a backup resend whose replay proo
     const errorRows = async () => {
       const rows = await messages(bot.threadId);
       const tookOver = rows.findIndex((m) => m.role === "bot" && m.kind === "activity" && / took over until it resets$/.test(String(m.tool?.name ?? "")));
-      return rows.slice(tookOver + 1).filter((m) => m.role === "bot" && m.kind === "activity" && String(m.tool?.name ?? "").startsWith("error:")).map((m) => m.tool.name as string);
+      expect(tookOver).toBeGreaterThanOrEqual(0);
+      const refused = "fakeLateTerminal could not start, so it did not take over. Your message was not sent to it.";
+      return rows.slice(tookOver + 1).filter((m) => m.role === "bot" && m.kind === "activity"
+        && (String(m.tool?.name ?? "").startsWith("error:") || m.tool?.name === refused)).map((m) => {
+        expect(m.tool).toMatchObject({ name: refused, ok: false });
+        return m.tool.name as string;
+      });
     };
     const idle = async () => (await api("GET", `/api/bots/${bot.id}/tasks/${bot.threadId}`)).body.task?.busy === false;
     try {
@@ -134,6 +140,7 @@ describe.skipIf(process.platform === "win32")("a backup resend whose replay proo
       const end = { written: written(), errors: await errorRows() };
       const outcome = end.written === 1 && end.errors.length === 0 ? "answered once" : end.written === 0 && end.errors.length === 1 ? "refused" : `neither ${JSON.stringify(end)}`;
       expect(outcome).toMatch(/^(answered once|refused)$/);
+      expect(end).toEqual({ written: 0, errors: ["fakeLateTerminal could not start, so it did not take over. Your message was not sent to it."] });
     } finally {
       clearInterval(pump);
       console.info(`[qsbak] sends=${sends} resets=${resets} revokedInSetup=${revokedInSetup} rows=${JSON.stringify((await messages(bot.threadId).catch(() => [])).map((m) => [m.role, m.kind, m.tool?.name, String(m.text ?? "").slice(0, 60)]))}`);

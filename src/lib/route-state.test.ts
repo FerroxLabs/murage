@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import "@/lib/settings-copy";
+import { accountStatus } from "./model-picker-view";
 import { EngineRow } from "@/components/EngineRow";
 import { CREDIT_MAX_AGE_MS, isFluxRouted, routeState, type RouteInstance } from "./route-state";
 
@@ -175,4 +176,35 @@ describe("EngineRow", () => {
     expect(out).toContain('data-route-tone="warning"');
     expect(out).toContain("Low credit: Fuigo runs one thing at a time.");
   });
+});
+
+it("a local Fuigo selection needs neither a Flux login nor credit", () => {
+  const instance = fuigo({ snapshot: { authenticated: false } });
+  for (const model of ["ollama::small", "llamacpp::small"]) {
+    expect(routeState({ instanceId: "fuigo", model }, instance, null, fresh("out"))).toMatchObject({ state: "ready", fix: null });
+  }
+  expect(routeState({ instanceId: "fuigo", model: "flux::small" }, instance).state).toBe("signIn");
+});
+
+it("local evidence leaves Settings and picker selectable and not checked", () => {
+  const row = engine({ snapshot: { authenticated: undefined, authUnverified: true, signInAnswerIsLocalHint: true } });
+  expect.soft(rs(row)).toMatchObject({ state: "checking", selectable: true, line: "not checked" });
+  expect.soft(accountStatus({ id: "fixture", kind: "engine", payer: "unknown", state: "ready", name: row.displayName,
+    engine: { ...row, models: { default: "", options: [] } } }, { elsewhere: false }).text).toBe("not checked");
+});
+
+it.each([["copilotAgent", "Copilot"], ["museCode", "Muse Code"]])("a completed %s timeout leaves no endless sign-in check", (driverKind, displayName) => {
+  const row = engine({ driverKind, displayName, snapshot: { authenticated: undefined, authUnverified: true } });
+  const expected = `Murage could not check ${displayName} just now. It will try again.`;
+  expect.soft(rs(row)).toMatchObject({ selectable: true, line: expected, fix: null });
+  expect.soft(accountStatus({ id: "fixture", kind: "engine", payer: "unknown", state: "ready", name: displayName,
+    engine: { ...row, models: { default: "", options: [] } } }, { elsewhere: false }).text).toBe(expected);
+});
+
+it("an unavailable version check blocks the route without offering an install", () => {
+  const row = engine({ driverKind: "museCode", displayName: "Muse Code", snapshot: { state: "unavailable", authenticated: undefined, authUnverified: true } });
+  const expected = "Murage could not check Muse Code just now. It will try again.";
+  expect.soft(rs(row)).toMatchObject({ selectable: false, line: expected, fix: null });
+  expect.soft(accountStatus({ id: "fixture", kind: "engine", payer: "unknown", state: "not-working", name: row.displayName,
+    engine: { ...row, models: { default: "", options: [] } } }, { elsewhere: false }).text).toBe(expected);
 });

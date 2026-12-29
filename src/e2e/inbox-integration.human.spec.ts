@@ -70,6 +70,10 @@ for (const scenario of [{ width: 1440, skin: "light" }, { width: 390, skin: "dar
     await page.screenshot({ path: testInfo.outputPath(`inbox-tools-${scenario.width}-${scenario.skin}.png`), fullPage: true });
     await needsYou.click();
     await expect(page.getByRole("main", { name: "Needs you", exact: true })).toBeVisible();
+    const results = page.getByRole("region", { name: "Last results" });
+    const title = results.getByRole("heading"), report = results.getByRole("button", { name: /Inbox historical report/ }).locator(".lk-row-main");
+    await expect(report).toBeVisible();
+    expect((await report.boundingBox())!.x, "Last results lines up with its heading").toBe((await title.boundingBox())!.x);
     // Routines counts runs that worked in the routine's own conversation too
     // the Inbox's own Routines view, not the sidebar place of the same name
     await page.getByRole("navigation", { name: "Inbox views" }).getByRole("button", { name: "Routines", exact: true }).click();

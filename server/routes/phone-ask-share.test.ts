@@ -434,6 +434,19 @@ describe("POST /api/phones/self/share (S36)", () => {
       expect(w.saveImage).not.toHaveBeenCalled();
     });
 
+    it("a chat that stops being private while the files arrive is refused: no line is queued and no file is left", async () => {
+      const w = world();
+      const before = files();
+      let saved = 0;
+      w.hooks.checkpoint = (stage) => { if (stage === "saved") { saved = files().length - before.length; w.tasks.splice(0); } };
+      const out = await w.share(manifest([IMG1, DOC], { threadId: THREAD }), [IMG1, DOC]);
+      expect(saved).toBe(2);
+      expect(out).toMatchObject({ status: 409, body: { code: "target_gone" } });
+      expect(sendStore.queuedRows(THREAD, "bot")).toHaveLength(0);
+      expect(w.runs).toHaveLength(0);
+      expect(files()).toEqual(before);
+    });
+
     it("no caller is 403 and a route that is not offered is 404", async () => {
       const w = world();
       expect((await w.share(manifest([IMG1]), [IMG1], null)).status).toBe(403);

@@ -2,7 +2,7 @@ import { backupScheduleSchema,backupClosedResultSchema, type BackupSchedule } fr
 import { BACKUP_FOLDER_REFUSALS } from "../../shared/backup-folder-refusals.mjs";
 import { backupFolderMissingReason } from "../../shared/backup-capture-failure.mjs";
 
-export interface ScheduleDraft { time: string; timezone: string; catchup: string; size: string; duration: string; preUpgrade:boolean; closedApp:boolean }
+export interface ScheduleDraft { time: string; timezone: string; catchup: string; size: string; duration: string; preUpgrade:boolean; closedApp:boolean; closedAppSet?:boolean }
 const fields = { catchup: ["catchupMs", 3600000], size: ["maxBytes", 1024 ** 3], duration: ["maxDurationMs", 60000] } as const;
 /** First-setup limits, shown filled in so setup needs no guesswork: a Mac
  * asleep at the backup time still catches up within the day, the size cap
@@ -29,7 +29,7 @@ export function enabledSchedule(draft: ScheduleDraft, status: BackupScheduleStat
     // Preserve exact saved integers even when decimal display cannot round-trip.
     values[key] = draft[field] === saved[field] && status.schedule[key] !== undefined ? status.schedule[key]! : Number(draft[field]) * unit;
   }
-  const parsed = backupScheduleSchema.safeParse({ enabled: true, preUpgrade:draft.preUpgrade,...(draft.closedApp||status.schedule.closedApp!==undefined?{closedApp:draft.closedApp}:{}),
+  const parsed = backupScheduleSchema.safeParse({ enabled: true, preUpgrade:draft.preUpgrade,...(draft.closedApp||draft.closedAppSet||status.schedule.closedApp!==undefined?{closedApp:draft.closedApp}:{}),
     installationRef: status.refs.installationRef, destinationRef: status.refs.destinationRef, recoveryRef: status.refs.recoveryRef,
     time: draft.time, timezone: draft.timezone.trim(), ...values,
     selection: { scope: "application-data", credentialPolicy: "preserve-in-encrypted-fidelity" } });
@@ -76,15 +76,16 @@ export function scheduleError(cause: unknown, { folderName }: { folderName?: str
     BACKUP_CLOSED_JOB_WONT_RUN:"Murage set up its background job, but your system couldn't start it, so backups run only while Murage is open. Tick \"Also back up when Murage is closed\" again to retry.",
     BACKUP_CLOSED_REVIEW_REQUIRED:"The closed-app job needs review. Refresh status before trying again; saved backup data is unchanged.",
     CLOSED_JOB_REVIEW_REQUIRED:"The closed-app job needs review. Refresh status before trying again; saved backup data is unchanged.",
+    BACKUP_RECORD_UNWRITABLE: "Murage couldn't write down that a backup starts, so it didn't start one. Check that this computer's disk has room and that Murage's data folder can be changed, then try again.",
     BACKUP_BUSY: "A backup is running. Wait for it to finish, then try again.",
     BACKUP_WORK_ACTIVE: "Work is still active. Scheduling will wait for an idle workspace.",
     BACKUP_SCHEDULE_CHANGED: "Settings changed. The latest saved state is shown after refresh; review your draft before trying again.",
     BACKUP_FOLDER_MISSING: backupFolderMissingReason(folderName),
     BACKUP_RECOVERY_KEY_MISSING: "Murage couldn't find your recovery key file. Put it back where it was, or turn off daily backups and choose your key again. Then back up again.",
-    BACKUP_REFERENCE_CHANGED: "Your backup folder or recovery key has moved or changed. Turn off daily backups, then choose the backup folder and your recovery key again.",
+    BACKUP_REFERENCE_CHANGED: "Your backup folder, your recovery key or Murage's data folder is not what it was when backups were set up. Murage can't tell which. Turn off daily backups, then choose Use a key I already have and pick the same folder and key.",
     BACKUP_SCHEDULE_CONSENT_REQUIRED: "Murage still needs your permission to close and reopen its own window when it's idle, so it can take the backup. Murage does that itself, so you never need to quit it.",
-    BACKUP_REVIEW_REQUIRED: "The last backup didn't finish, so daily backups are paused. Choose Clear and try again. Your existing backups are kept.",
-    BACKUP_SCHEDULE_REVIEW_REQUIRED: "The last backup didn't finish, so daily backups are paused. Choose Clear and try again. Your existing backups are kept.",
+    BACKUP_REVIEW_REQUIRED: "The last backup didn't finish, so daily backups are paused. Choose Clear and try again.",
+    BACKUP_SCHEDULE_REVIEW_REQUIRED: "The last backup didn't finish, so daily backups are paused. Choose Clear and try again.",
     BACKUP_HANDOFF_DEFERRED: "The backup didn't start because Murage was busy. Finish what is running, then try again.",
     BACKUP_WAITING_ON_YOU: "The backup can't start because a bot is waiting for your answer. Answer it, or end that run, then back up again.",
     BACKUP_RELEASE_UNCONFIRMED: "Murage couldn't close everything it needed to for the backup. Your workspace is unchanged. Wait a moment, then try again.",

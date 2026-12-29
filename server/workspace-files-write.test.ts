@@ -692,3 +692,44 @@ describe("write and save-version routes", () => {
     expect(f.artifactCount()).toBe(1);
   });
 });
+
+it.each(["plan.md", "image.png"])("CB3 Restore keeps the displaced bytes before replacing %s", async relativePath => {
+  const f = fixture();
+  const old = relativePath.endsWith(".md") ? Buffer.from("First") : Buffer.from([137, 80, 78, 71, 0, 255]);
+  const path = f.put(relativePath, old);
+  const revision = () => listWorkspaceDirectory(f.deps, { scope: f.scope, directory: "" }).entries.find(entry => entry.relativePath === relativePath)!.revision!;
+  const { artifact } = saveWorkspaceVersion(f.deps, { scope: f.scope, relativePath, revision: revision() });
+  f.put(relativePath, "Second");
+  const body = { scope: f.scope, relativePath, baseRevision: revision(), requestId: "restore", artifactId: artifact.id };
+  const restore = (desktop = true, data = body) => call(f.deps, "/api/workspace-files/restore", { method: "POST", desktop, body: data });
+  const result = await restore();
+  expect(result).toMatchObject({ status: 200, body: { artifactId: expect.any(String) } });
+  expect(readFileSync(path)).toEqual(old);
+  expect(readArtifact(f.db, f.storage, (result.body as SaveReceipt).artifactId!, f.access).bytes.toString()).toBe("Second");
+  f.put(relativePath, "Third");
+  expect((await restore()).status).toBe(409);
+  expect((await restore(false, { ...body, baseRevision: revision() })).status).toBe(404);
+  const other = f.put("other.md", "Untouched");
+  expect((await restore(true, { ...body, relativePath: "other.md", baseRevision: f.read("other.md").revision })).status).not.toBe(200);
+  expect(readFileSync(other, "utf8")).toBe("Untouched");
+  expect(readFileSync(path, "utf8")).toBe("Third");
+});
+
+it("CB3 refuses a failed backup and restores missing and large files without losing bytes", async () => {
+  const f = fixture(), relativePath = "large.png";
+  const old = Buffer.alloc(WORKSPACE_TEXT_MAX_BYTES + 1, 23);
+  const path = f.put(relativePath, old);
+  const revision = () => listWorkspaceDirectory(f.deps, { scope: f.scope, directory: "" }).entries.find(entry => entry.relativePath === relativePath)!.revision!;
+  const { artifact } = saveWorkspaceVersion(f.deps, { scope: f.scope, relativePath, revision: revision() });
+  const restore = (baseRevision: FileRevision | null) => call(f.deps, "/api/workspace-files/restore", { method: "POST",
+    body: { scope: f.scope, relativePath, baseRevision, requestId: "restore", artifactId: artifact.id } });
+  f.put(relativePath, "Keep this");
+  f.db.exec("CREATE TRIGGER refuse_copy BEFORE INSERT ON artifacts BEGIN SELECT RAISE(ABORT,'Full'); END");
+  expect((await restore(revision())).status).toBe(500);
+  expect(readFileSync(path, "utf8")).toBe("Keep this");
+  expect((await restore(null)).status).toBe(409);
+  expect(readFileSync(path, "utf8")).toBe("Keep this");
+  unlinkSync(path);
+  expect((await restore(null)).status).toBe(200);
+  expect(readFileSync(path).equals(old)).toBe(true);
+});

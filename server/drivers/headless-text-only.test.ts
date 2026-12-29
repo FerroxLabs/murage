@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { spawn } from "node:child_process";
 import { spawnCli } from "../procs.ts";
 import { claudeLoginNamespace, claudeTextOnlyTurn, headlessTextOnlyTurn, type ClaudeTextOnlyConfig, type HeadlessEngineConfig } from "./headless-text-only.ts";
@@ -30,17 +30,20 @@ const posix = describe.skipIf(process.platform === "win32");
 const STUB = fileURLToPath(new URL("../testing/pip-stub-cli.mjs", import.meta.url));
 const SCHEMA = { type: "object", required: ["ok"], properties: { ok: { type: "boolean" } }, additionalProperties: false };
 // macOS stamps __CF_USER_TEXT_ENCODING onto every exec'd process; it is not something the driver passed.
+const account = process.platform === "win32" ? ["USERNAME", "USERDOMAIN"] : ["USER", "LOGNAME"];
 const envKeys = (env: Record<string, string>) => Object.keys(env).filter((key) => key !== "__CF_USER_TEXT_ENCODING").sort();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 let base: string, out: string, etc: string, home: string;
 beforeEach(() => {
+  vi.stubEnv(account[0], "Ü fixture");
+  vi.stubEnv(account[1], "session");
   base = mkdtempSync(join(tmpdir(), "pip-b2-"));
   out = join(base, "rec.jsonl"); etc = join(base, "etc"); home = join(base, "home");
   mkdirSync(etc); mkdirSync(home); mkdirSync(join(base, "bot"));
 });
 // Windows: a child still exiting can hold the folder for a moment (EPERM/EBUSY); rm retries those.
-afterEach(() => removeTempDirSync(base));
+afterEach(() => { vi.unstubAllEnvs(); removeTempDirSync(base); });
 // The 1.0.0 Windows job supervisor compiles its C# (Add-Type) on every launch and every stop, a
 // second or more each on a loaded runner; Windows gets the room that costs (the native job helper removes it).
 const WIN_SLOW = process.platform === "win32";
@@ -63,6 +66,20 @@ const records = (): Rec[] => existsSync(out) ? readFileSync(out, "utf8").trim().
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code !== "ESRCH"; } };
 const route: ProviderTurnRoute = { connectionId: "conn-a", preset: "openai", protocol: "openai", baseUrl: "http://127.0.0.1:49999/v1", apiKey: "route-key-1", model: "route-model", revision: "r1" };
 
+it.each([
+  ["small routed", { ...route, contextWindow: 32768 }, undefined, "24576"],
+  ["native", undefined, undefined, "131072"],
+  ["routed", route, "65536", "65536"],
+  ["larger owner value", route, "262144", "262144"],
+] as const)("MCP output bytes reach the %s text-only process", async (_, providerRoute, owner, expected) => {
+  vi.stubEnv("FUIGO_MAX_MCP_OUTPUT_BYTES", owner);
+  vi.stubEnv("MAX_MCP_OUTPUT_BYTES", undefined);
+  try {
+    await headlessTextOnlyTurn(input({ providerRoute }), cfg("ok"));
+    expect(records()[0].env.FUIGO_MAX_MCP_OUTPUT_BYTES).toBe(expected);
+  } finally { vi.unstubAllEnvs(); }
+});
+
 posix("headless text-only: stub binary (group 1)", () => {
   it("passes the full A.1 argv, the env allowlist and nothing else, with binding files under T/home", async () => {
     const result = await headlessTextOnlyTurn(input({ providerRoute: route }), cfg("ok"));
@@ -79,7 +96,9 @@ posix("headless text-only: stub binary (group 1)", () => {
       "--tools", "mcp__murage__none", "--disallowed-tools", "search_tool,use_tool,Agent", "--disable-web-search", "--no-memory", "--no-auto-update", "--verbatim",
       "--output-format", "streaming-messages-json", "--json-schema", JSON.stringify(SCHEMA), "--prompt-file", `${T}/prompt.txt`, "--debug-file", `${T}/debug.log`,
     ]);
-    expect(envKeys(r.env)).toEqual(["FUIGO_API_BASE_URL", "FUIGO_HOME", "FUIGO_MODELS_BASE_URL", "HOME", "MURAGE_PROVIDER_API_KEY", "PATH", "USERPROFILE", ...Object.keys(FUIGO_OFF_SWITCHES), ...Object.keys(FUIGO_REFLECTION_COMPAT_OFF)].sort());
+    expect(r.env.FUIGO_DEFAULT_MODEL).toBe("murage_selected");
+    expect([r.env[account[0]], r.env[account[1]]]).toEqual(["Ü fixture", "session"]);
+    expect(envKeys(r.env)).toEqual([...account, "FUIGO_API_BASE_URL", "FUIGO_DEFAULT_MODEL", "FUIGO_HOME", "FUIGO_MAX_MCP_OUTPUT_BYTES", "FUIGO_MODELS_BASE_URL", "HOME", "MURAGE_PROVIDER_API_KEY", "PATH", "USERPROFILE", ...Object.keys(FUIGO_OFF_SWITCHES), ...Object.keys(FUIGO_REFLECTION_COMPAT_OFF)].sort());
     // Fuigo 1.0.50: telemetry and error reporting are off only for non-empty DISABLE_* values (the child's own env, literals)
     expect([r.env.FUIGO_TELEMETRY_ENABLED, r.env.DISABLE_TELEMETRY, r.env.DISABLE_ERROR_REPORTING]).toEqual(["0", "1", "1"]);
     expect(r.env.FUIGO_ENVRC_TIMEOUT_SECS).toBe("0"); // a trusted folder's .envrc never runs in reflection
@@ -103,6 +122,8 @@ posix("headless text-only: stub binary (group 1)", () => {
     const ok = await headlessTextOnlyTurn(input(), cfg("ok"));
     expect(ok.verdict.state).toBe("validated");
     expect(records()[0].env.FUIGO_API_KEY).toBe(fixtureCredentialFingerprint("flux-test-key"));
+    expect(records()[0].argv[records()[0].argv.indexOf("-m") + 1]).toBe("model-1");
+    expect(records()[0].env.FUIGO_DEFAULT_MODEL).toBe("model-1");
     // H102: no route config here, so reflection writes the title pin itself (pip-transport.ts pinReflectionFuigoConfig), exactly once
     expect(records()[0].fuigoConfig!.split('[session]\ntitle_policy = "host"\n')).toHaveLength(2);
     rmSync(out);
@@ -118,7 +139,8 @@ posix("headless text-only: stub binary (group 1)", () => {
     expect(result.verdict.state).toBe("validated");
     const [r] = records();
     expect(r.homeFiles).toEqual(["auth.json"]);
-    expect(envKeys(r.env)).toEqual(["GROK_HOME", "HOME", "PATH", "USERPROFILE", ...Object.keys(GROK_OFF_SWITCHES), ...Object.keys(GROK_REFLECTION_COMPAT_OFF)].sort());
+    expect([r.env[account[0]], r.env[account[1]]]).toEqual(["Ü fixture", "session"]);
+    expect(envKeys(r.env)).toEqual([...account, "GROK_HOME", "HOME", "PATH", "USERPROFILE", ...Object.keys(GROK_OFF_SWITCHES), ...Object.keys(GROK_REFLECTION_COMPAT_OFF)].sort());
     expect(r.env.GROK_ENVRC_TIMEOUT_SECS).toBe("0");
     rmSync(out); rmSync(join(parent, "auth.json"));
     const missing = await headlessTextOnlyTurn(input(), cfg("ok", { engine: "grok", parentGrokHome: parent }));
@@ -227,7 +249,8 @@ posix("headless text-only: stub binary (group 1)", () => {
     ]);
     // The settings ride in a per-attempt file whose path names the temp root (finding 4), carrying the same hook switch.
     expect(r.settingsContent).toBe('{"disableAllHooks":true}');
-    expect(envKeys(r.env)).toEqual(["ANTHROPIC_API_KEY", "CLAUDE_CODE_MAX_OUTPUT_TOKENS", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "DISABLE_AUTOUPDATER", "DISABLE_TELEMETRY", "HOME", "PATH"]);
+    expect([r.env[account[0]], r.env[account[1]]]).toEqual(["Ü fixture", "session"]);
+    expect(envKeys(r.env)).toEqual([...account, "ANTHROPIC_API_KEY", "CLAUDE_CODE_MAX_OUTPUT_TOKENS", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "DISABLE_AUTOUPDATER", "DISABLE_TELEMETRY", "HOME", "PATH"].sort());
     expect(r.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe("2000");
     // the account's own folder, verbatim: the CLI reads the login where it lives
     expect(r.env.CLAUDE_SECURESTORAGE_CONFIG_DIR).toBe(claudeLoginNamespace(full, "linux"));

@@ -24,7 +24,7 @@ for (const outcome of ['timeout', 'exited']) test(`BF-B2: ${outcome} during upgr
   const owner = { utilityServerLeaseEnvironment:()=>({MURAGE_INTERNAL_DATA_DIR_LEASE:"private-fixture-capability"}) };
   const scope = {
     MEMORY_INDEX_STOPPED, upgradeTimeoutCode, withHideInherit, readDataVersion, showsNewerDataScreen,
-    path, process:{platform:"linux",env:{},resourcesPath:"/fixture/resources"},restoredConnections:null,restoredHarnessEnvironment:env=>env,
+    path, process:{platform:"linux",execPath:process.execPath,env:{},resourcesPath:"/fixture/resources"},restoredConnections:null,restoredHarnessEnvironment:env=>env,
     app:{isPackaged:true,getVersion:()=>"1.0.0",getPath:()=>"/fixture/user-data",getAppPath:()=>"/fixture/resources/app.asar"}, companionToken:"private-companion",
     modelProviderCommitToken:"private-model-provider-commit",
     mcpCommitToken:"private-mcp-commit",

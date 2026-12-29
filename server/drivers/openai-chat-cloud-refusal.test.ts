@@ -39,7 +39,7 @@ describe("R1.4 ProviderHttpError sites share the Cloud-first constructor", () =>
 
 describe("the ACP path: a Cloud refusal suppresses the desktop budget memo and the gateway fields", () => {
   it("guards the memo, the card, the engine text, the gateway fields and the reset date with the same flag", () => {
-    expect(core).toContain("const providerError = fluxRefusal ? undefined : classifyProviderError({ data: rpcData }, flux ? \"acp\" : false);");
+    expect(core).toContain("const providerError = fluxRefusal ? undefined : classifyProviderError({ data: rpcData, fluxDecision: decision }, flux ? \"acp\" : false);");
     expect(core).toContain("if (!fluxRefusal && providerError?.fluxBudget && budgetKey) markBudgetReached(");
     // 3110d04b5 groups all desktop fields beneath one Cloud-ownership guard.
     const guarded = core.slice(core.indexOf("...(fluxRefusal ? {} : {"));

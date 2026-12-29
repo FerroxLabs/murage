@@ -1781,7 +1781,8 @@ function conclude(deps: ReflectDeps, bot: ReflectBot, runId: string, family: Fam
           return { status: "refused", reason: "transient", runId, botId: bot.id };
         }
         noteRefusal(s, now, runId, `refused:${verdict.reason}`, verdict.detail);
-        if (verdict.counted && paidCallsOf(s, s.run!, f) < MAX_PAID_CALLS) return retryOrStop(s, f, `${verdict.reason}:${verdict.detail}`, "unstable");
+        // A reply cut off at the output limit would be cut off, and paid for, again: the run ends with that one call.
+        if (verdict.counted && verdict.detail !== "truncated" && paidCallsOf(s, s.run!, f) < MAX_PAID_CALLS) return retryOrStop(s, f, `${verdict.reason}:${verdict.detail}`, "unstable");
         if (verdict.counted) s.cooldownUntil = now + COOLDOWN_MS;
         f.state = `refused:${verdict.reason}`; f.reason = verdict.detail;
         return { status: "refused", reason: verdict.reason, runId, botId: bot.id };

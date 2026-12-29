@@ -227,7 +227,9 @@ describe("PIP kind list", () => {
       // replay-lineage.ts +1: every read audited, 13 ADMIN-POINT (I15-AUDIT q1026-gg3 r6)
       // restore.ts +13: every read audited, 21 ADMIN-POINT (I15-AUDIT q1026-gg3 r6)
       // restore.ts +4: the forgotten-copy walk's three version lookups and the checkpoint exclusion of ownerForgetSpans; ids and versions for the offline scrub only
-      "memory/replay-lineage.ts": 13, "memory/restore.ts": 25, // revoke-bounded r2: the forget's record seeds moved to memory-revocation.ts, RECORD_TOMBSTONE_AFFECTED to revocation.ts; +1: the status scan counts records by state and adds up text lengths, never returning text
+      // restore.ts +1 (f3a8cd8adb9): forgetRepetitions reads the separate saves of a forgotten line to cut that line out of them; it excludes
+      // PIP_ALL_KINDS_SQL in its own statement and hands nothing to a model or the owner
+      "memory/replay-lineage.ts": 13, "memory/restore.ts": 26, // revoke-bounded r2: the forget's record seeds moved to memory-revocation.ts, RECORD_TOMBSTONE_AFFECTED to revocation.ts; +1: the status scan counts records by state and adds up text lengths, never returning text
       // routes.ts +3: every read audited, 13 ADMIN-POINT, 1 EXCLUDES-PIP (I15-AUDIT q1026-gg3 r6)
       "memory/retention.ts": 10, "memory/reveal-capture.ts": 2, "memory/routes.ts": 14,
       // +1 write-time v10: the memory_flow_derivation trigger reads the parent's and the child's scope ids (no text)
@@ -237,7 +239,8 @@ describe("PIP kind list", () => {
       // settings +1 (1.0.16 memory screen B2, MEMORY-UI-BUILD-SPEC r3 2.2): forget-pip reads the row's scope and kind by id (no text) and
       // goes on only for a PIP kind, through deletePipRecord's version fence
       // settings.ts +1: every read audited, 7 ADMIN-POINT (I15-AUDIT q1026-gg3 r6)
-      "memory/schema.ts": 8, "memory/settings.ts": 7,
+      // settings.ts +1 (77f2b2ab5f9): the owner's own press on a separately saved copy reads that row's scope by id and version for its notebook pass; no text
+      "memory/schema.ts": 8, "memory/settings.ts": 8,
       // the background integrity pass checks that a learning event's record exists (a key lookup, no text), and the upgrade counts use max(rowid) (fast upgrade)
       "memory/integrity-pass.ts": 1, "memory/upgrade-counts.ts": 1, "memory/worker-controller.ts": 3, "skills.ts": 6, "human-principals.ts": 1,
       // B3: the lived family, episodes and reflection read only PIP kinds, named in their own statements.

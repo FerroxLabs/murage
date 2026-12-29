@@ -13,7 +13,8 @@
 import table from "./model-vision.json" with { type: "json" };
 
 const VISION = new Set<string>(table.vision);
-const TEXT_ONLY = new Set<string>(table.textOnly);
+// table.textOnly counts silent listings. Only the exact G11 IDs have a confirmed refusal.
+const TEXT_ONLY = new Set(["deepseek-v4-pro", "flux-pinned-deepseek-v4-pro", "deepseek-ai/deepseek-v4-pro", "deepseek-official/deepseek-v4-pro"]);
 
 /** The table's key for an id as an engine or catalog spells it: lower case,
  * without a `provider::` qualifier, a vendor path or a Flux pinned route. */
@@ -22,20 +23,26 @@ export function modelVisionKey(id: string): string {
   return bare.startsWith("flux-pinned-") ? bare.slice("flux-pinned-".length) : bare;
 }
 
-/** true or false when every listing of the model agrees; undefined otherwise. */
+/** Only exact IDs can establish a text-only match. */
 export function knownModelVision(id: string | null | undefined): boolean | undefined {
   if (!id) return undefined;
-  const key = modelVisionKey(id);
-  return VISION.has(key) ? true : TEXT_ONLY.has(key) ? false : undefined;
+  if (TEXT_ONLY.has(id.toLowerCase())) return false;
+  return VISION.has(modelVisionKey(id)) ? true : undefined;
 }
 
-/** The vision fact a turn goes by. A catalog row that declares image input
- * (or its absence) wins. A row that is silent falls back to the table and,
- * failing that, to "no", as it always has: a BYOK connection that lists a
- * model without the fact is not evidence the model sees. With no catalog row
- * at all (an engine-managed model, which is every Flux turn through Fuigo)
- * the table is the only fact Murage has, and "don't know" stays undefined. */
+/** Only an explicit catalog fact overrides the known model. */
 export function turnModelVision(row: { capabilities: { vision?: boolean } } | undefined, modelId: string | null | undefined): boolean | undefined {
-  if (row) return typeof row.capabilities.vision === "boolean" ? row.capabilities.vision : knownModelVision(modelId) ?? false;
-  return knownModelVision(modelId);
+  return row?.capabilities.vision ?? knownModelVision(modelId);
+}
+
+/** Only edit the outgoing copy, never the chat, attachments or tool result on disk. */
+export function omitPictures(item: Record<string, unknown>, format: "mcp" | "chat" | "responses"): number {
+  const field = format === "responses" && item.type === "function_call_output" ? "output" : "content";
+  const parts = item[field];
+  if (!Array.isArray(parts)) return 0;
+  const type = format === "mcp" ? "image" : format === "chat" ? "image_url" : "input_image";
+  const kept = parts.filter(part => part?.type !== type);
+  const count = parts.length - kept.length;
+  if (count) item[field] = [...kept, { type: format === "responses" ? "input_text" : "text", text: "This model cannot see pictures." }];
+  return count;
 }

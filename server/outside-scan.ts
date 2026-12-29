@@ -992,7 +992,10 @@ function runnerResolves(text: string, g: OutsideScanHooks, at: Probe): boolean {
   const edited = (file: string): boolean => g.sessionEdits?.has(file) === true;
   let lookups = 0;
   const looked = new Map<string, string | null | undefined>();
-  for (const segment of listBMemo(decodeAnsiC(text).normalize("NFKC"))) {
+  const raw = decodeAnsiC(text).normalize("NFKC");
+  const segments = listBMemo(raw);
+  // Windows paths also use literal backslashes. Both readings share the lookup and probe budgets.
+  for (const segment of path.sep === "\\" && raw.includes("\\") ? segments.concat(listBW(raw)) : segments) {
     let i = 0;
     while (i < segment.length && ASSIGNMENT.test(segment[i]!)) i++;
     const first = segment[i];

@@ -12,12 +12,13 @@ import {
   SESSION_EDITS_OVERFLOW, turnBegunAt, turnOutsideExempt, turnOutsideRead, turnReadOutsideContent, type OutsideSource,
 } from "./email/external-marks.ts";
 import { engineEnvDenied, enginePathOf, installPrograms, scanFailClosed, noteEnginePath, outsideScanMarks, readOnlyShape, type DiskProbe, type OutsideScanHooks, type ReadOnlyHooks } from "./outside-scan.ts";
-import { closeSync, existsSync, openSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { TextBudget, type DlLabel, type DownloadRegistry, type FsHooks, type MatchOptions, type RegistryEntry } from "./download-registry.ts";
 import { nodeFsHooks, scanRegistryHook, scanRepoHook } from "./outside-dl.ts";
 import { registerText, registerToolWrite } from "./outside-register.ts";
+import { fileHead } from "./io-written.ts";
 
 /** M2 LOCAL_TOOLS (closed): Claude names, Codex item types (lower case). */
 const LOCAL_NAMES: ReadonlySet<string> = new Set([
@@ -35,7 +36,7 @@ const LOCAL_KINDS: ReadonlySet<string> = new Set(["read", "edit", "delete", "mov
 const SHELL_NAMES: ReadonlySet<string> = new Set(["bash", "commandexecution", "shell", "run_terminal_command", "run_terminal_cmd"]);
 /** 1.0.19 O1: the engine's own stamp namespaces (Fuigo; Grok Build's three map to these, grok.ts toolStamp). A tool stamped
  *  with one is the engine's builtin, never an outside server. */
-const ENGINE_OWN_NAMESPACES: ReadonlySet<string> = new Set(["fuigo_build", "fuigo_build_concise", "fuigo_build_hashline"]);
+export const ENGINE_OWN_NAMESPACES: ReadonlySet<string> = new Set(["fuigo_build", "fuigo_build_concise", "fuigo_build_hashline"]);
 /** O1: the builtin's canonical stamp kind (fuigo-tools ToolKind, snake_case) as an ACP kind, or the source it marks. */
 const ENGINE_OWN_KINDS: Readonly<Record<string, string | OutsideSource>> = {
   read: "read", list_dir: "search", list: "search", search: "search", lsp: "read", memory_search: "read", memory_get: "read",
@@ -201,7 +202,7 @@ export function scanDisk(threadId: string, cwd: string | undefined): ScanDisk {
   const begun = turnBegunAt(threadId);
   const probe = (absolute: string, magic: boolean): DiskProbe | null => {
     const stat = (() => {
-      try { return statSync(absolute); } catch (error) {
+      try { return statSync(absolute, { bigint: true }); } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code === "ENOENT" || code === "ENOTDIR") return null;
         throw error;
@@ -209,15 +210,13 @@ export function scanDisk(threadId: string, cwd: string | undefined): ScanDisk {
     })();
     if (stat === null) return null;
     const kind = stat.isFile() ? "file" : stat.isDirectory() ? "dir" : "other";
-    const fresh = begun !== undefined && Math.max(stat.mtimeMs, stat.ctimeMs) >= begun - 2000;
+    const fresh = begun !== undefined && Math.max(Number(stat.mtimeNs), Number(stat.ctimeNs)) / 1e6 >= begun - 2000;
     let zip = false;
     let native = false;
     if (magic && kind === "file") {
-      const fd = openSync(absolute, "r");
-      try {
-        const head = Buffer.alloc(2);
-        if (readSync(fd, head, 0, 2, 0) === 2) { zip = head[0] === 0x50 && head[1] === 0x4b; native = NATIVE_HEADS.has(head.toString("hex")); }
-      } finally { closeSync(fd); }
+      // a file this process has open (a database, its log) is never opened and closed here: that would drop the locks on it (fileHead)
+      const head = fileHead(absolute, 2, stat);
+      if (head.length === 2) { zip = head[0] === 0x50 && head[1] === 0x4b; native = NATIVE_HEADS.has(head.toString("hex")); }
     }
     return { kind, real: realpathSync.native(absolute), fresh, zip, native };
   };
@@ -965,6 +964,16 @@ function cwdAndAncestorsMark(cwd: string | undefined, registry: DownloadRegistry
   try {
     const cwdLabel = registry.matchPath(cwd, options);
     if (cwdLabel) return budget.failed() || budget.spent() ? "cloned folder" : cwdLabel;
+    return ancestorInstructionMark(registry, fsHooks, options);
+  } catch {
+    return "cloned folder";
+  }
+}
+
+/** Check engine instructions even when the working folder itself already matched. */
+export function ancestorInstructionMark(registry: DownloadRegistry, fsHooks: FsHooks, options: MatchOptions): OutsideSource | null {
+  const { cwd, budget } = options;
+  try {
     for (let folder = cwd; ; ) {
       for (const name of INSTRUCTION_NAMES) {
         const file = join(folder, name);

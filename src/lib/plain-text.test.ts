@@ -54,6 +54,13 @@ describe("plainText", () => {
     expect(plainText("2 * 3 * 4")).toBe("2 * 3 * 4");
   });
 
+  it("unwraps code held by more than one backtick, and keeps a backtick that is part of the code", () => {
+    expect(plainText("Run ``npm test`` now")).toBe("Run npm test now");
+    expect(plainText("The mark is `` ` `` here")).toBe("The mark is ` here");
+    expect(plainText("Use ``a `b` c`` and `d`")).toBe("Use a `b` c and d");
+    expect(plainText("a lone ` stays")).toBe("a lone ` stays");
+  });
+
   it("drops fenced code and horizontal rules", () => {
     expect(plainText("before\n\n```\nconst x = 1;\n```\n\n---\n\nafter")).toBe("before after");
   });

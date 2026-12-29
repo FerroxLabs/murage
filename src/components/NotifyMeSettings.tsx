@@ -8,11 +8,12 @@ import { useEffect, useState } from "react";
 import { Switch } from "./SettingsPrimitives";
 import { useStore } from "@/state/store";
 import { t } from "@/lib/i18n";
+import { botRole } from "@/lib/bot-role";
 import { chiefFor } from "@/lib/help-ask-chief";
 import { notifySurfacesBridge, type NotifyCapabilities, type NotifySurfaces } from "@/lib/notify-surfaces";
 import { chooserRows, surfacesOnCount } from "@/lib/notify-chooser";
 import { resolveNotificationPreferences } from "../../shared/notification-preferences";
-import { MAX_DOCK_BOTS, suggestedShortcut } from "../../shared/notify-surfaces.mjs";
+import { dockBotIds, MAX_DOCK_BOTS, suggestedShortcut } from "../../shared/notify-surfaces.mjs";
 import { ShortcutRecorder, type ShortcutRecordResult } from "./ShortcutRecorder";
 
 const REFUSAL = { taken: "notifyMe.shortcut.taken", invalid: "notifyMe.shortcut.invalid", unsupported: "notifyMe.shortcut.unsupported" } as const;
@@ -43,7 +44,7 @@ export function NotifyMeSettings() {
     };
     void Promise.all([bridge.get().then(saved => { if (alive) setSurfaces(saved); }), readCaps()])
       .catch(() => { if (alive) setError(t("notifyMe.errorLoad")); });
-    const refreshMac = () => { if (platform === "darwin") void readCaps().catch(() => {}); };
+    const refreshMac = () => { if (platform === "darwin") void readCaps().catch(() => { /* a background read on focus: the last answer stays, the next focus asks again */ }); };
     window.addEventListener("focus", refreshMac);
     const unsubscribe = window.muragebox?.startup?.onChange(refreshMac);
     return () => { alive = false; window.removeEventListener("focus", refreshMac); unsubscribe?.(); };
@@ -82,6 +83,7 @@ export function NotifyMeSettings() {
   const { on, of } = surfacesOnCount(surfaces, caps);
   const bots = state.bots.filter(bot => !bot.hidden);
   const suggested = chiefFor(bots);
+  const picked = dockBotIds(surfaces, bots.map(bot => bot.id), suggested && botRole(suggested) === "chief" ? suggested.id : undefined);
   const pinChoice = bots.some(bot => bot.id === pinPick) ? pinPick : suggested?.id ?? "";
   const completionOn = resolveNotificationPreferences(state.config?.notifications).completion;
   return <section aria-labelledby="notify-me-title" className="mt-4 rounded-xl border border-hairline/40 bg-card p-4">
@@ -122,11 +124,11 @@ export function NotifyMeSettings() {
                 <legend className="text-[12px] text-ink">{t("notifyMe.dockBots")}</legend>
                 <span className="block text-[11px] text-ink-secondary">{t("notifyMe.dockBotsNote", { max: MAX_DOCK_BOTS })}</span>
                 {bots.map(bot => {
-                  // Only picks still listed count: a removed or hidden bot's pick never blocks a new one.
-                  const picked = (surfaces.dockBots ?? []).filter(id => bots.some(row => row.id === id)), checked = picked.includes(bot.id);
+                  const checked = picked.includes(bot.id);
+                  const disabled = checked ? picked.length === 1 : picked.length >= MAX_DOCK_BOTS;
                   return <label key={bot.id} className="mt-1 flex min-h-11 items-center gap-2 text-[13px]">
-                    <input type="checkbox" checked={checked} disabled={!checked && picked.length >= MAX_DOCK_BOTS} className={focus}
-                      onChange={() => void change(() => bridge.set("dockBots", checked ? picked.filter(id => id !== bot.id) : [...picked, bot.id]))} />
+                    <input type="checkbox" checked={checked} disabled={disabled} className={focus}
+                      onChange={disabled ? undefined : () => void change(() => bridge.set("dockBots", checked ? picked.filter(id => id !== bot.id) : [...picked, bot.id]))} />
                     {bot.name}
                   </label>;
                 })}

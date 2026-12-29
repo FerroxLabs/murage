@@ -17,6 +17,8 @@ export interface DelegatedRequest {
    * `maxBytes` raises or lowers the default 1,000,000-byte bound for one
    * route (F4-T1: a 2 MiB Markdown save is larger once JSON-escaped). */
   readBody: (maxBytes?: number) => Promise<unknown>;
+  /** The unread request, for the one route that takes a file's bytes. */
+  body?: Readable;
 }
 
 export interface DelegatedResult {

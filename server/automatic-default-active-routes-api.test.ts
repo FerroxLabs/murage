@@ -26,8 +26,8 @@ const instrumentation = `
 const fs = await import('node:fs'), path = await import('node:path');
 fs.mkdirSync(path.join(process.env.HOME, '.fuigo'), { recursive: true });
 fs.writeFileSync(path.join(process.env.HOME, '.fuigo', 'auth.json'), '{}');
-fs.mkdirSync(path.join(process.env.MURAGE_DATA_DIR, 'browser-extension'), { recursive: true, mode: 0o700 });
-if (!fs.existsSync(path.join(process.env.MURAGE_DATA_DIR, 'browser-extension', 'approvals.json'))) fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR, 'browser-extension', 'approvals.json'), '{}', { mode: 0o600 });
+const { seedBrowserApprovals } = await import(${JSON.stringify(new URL('./testing/private-test-dir.ts', import.meta.url).href)});
+seedBrowserApprovals(process.env.MURAGE_DATA_DIR);
 const file = path.join(process.env.MURAGE_DATA_DIR, 'config.json');
 if (fs.existsSync(file)) {
   const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));

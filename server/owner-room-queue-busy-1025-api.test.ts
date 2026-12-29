@@ -88,7 +88,7 @@ function harness(features: string, seam = "") {
     const answered = fetch(`${fixture.info.url}/api/health`).then(() => true, () => true);
     return !(await Promise.race([answered, new Promise<boolean>(resolve => setTimeout(() => resolve(false), ms))]));
   };
-  return { api, apiOwnConnection, start, stop: async () => { await fixture?.close(); }, busyRoom, underLock, sql, stored, heldLead, loopBlocked, dataDir: () => fixture.info.dataDir };
+  return { api, apiOwnConnection, start, restart: () => fixture.restart(), stop: async () => { await fixture?.close(); }, busyRoom, underLock, sql, stored, heldLead, loopBlocked, dataDir: () => fixture.info.dataDir };
 }
 
 posixOnly("W-S5-RQ working room, roomsQueue on", () => {
@@ -137,5 +137,25 @@ posixOnly("W-S5-FQ working room, roomsQueue off (fallback queue)", () => {
     const after = h.stored(room);
     const added = { lines: after.lines - before.lines, sends: after.sends - before.sends, requests: after.requests - before.requests };
     expect({ stored: added, status: sent.status }).toEqual({ stored: { lines: 0, sends: 1, requests: 0 }, status: 202 });
+  }, 60000);
+});
+
+posixOnly("Default room queue", () => {
+  const h = harness("");
+  beforeAll(h.start, 60000);
+  afterAll(h.stop);
+
+  it("room Stop keeps waiting words unsent across restart", async () => {
+    const { id, threadId } = await h.busyRoom();
+    const text = "waiting room message", sendId = "room-stop-waiting";
+    expect((await h.api("POST", `/api/groups/${id}/messages`, { threadId, text, sendId })).body.queued).toBe(true);
+    const state = () => h.sql("SELECT state FROM room_requests WHERE send_id=?", sendId);
+    expect(state()).toEqual([{ state: "queued" }]);
+    expect((await h.api("POST", `/api/groups/${id}/interrupt`, { threadId })).status).toBe(200);
+    expect.soft(state()).toEqual([{ state: "cancelled" }]);
+    await h.restart();
+    expect(state()).toEqual([{ state: "cancelled" }]);
+    expect(h.sql("SELECT status FROM owner_sends WHERE send_id=?", sendId)).toEqual([{ status: "refused" }]);
+    expect(h.heldLead(text)).toBeUndefined();
   }, 60000);
 });

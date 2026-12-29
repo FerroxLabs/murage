@@ -88,7 +88,7 @@ function elements(node: ReactNode): El[] {
   if (Array.isArray(node)) return node.flatMap(elements);
   if (!isValidElement(node)) return [];
   const el = node as El;
-  return [el, ...elements(el.props.children as ReactNode)];
+  return [el, ...elements(el.props.children as ReactNode), ...elements(el.props.action as ReactNode), ...elements(el.props.text as ReactNode)];
 }
 const buttons = (node: unknown) => elements(node as ReactNode).filter((el) => el.type === "button");
 /** The door's buttons: CloudDoor answers with its view (a plain function, no hooks), run here to see what it draws. */

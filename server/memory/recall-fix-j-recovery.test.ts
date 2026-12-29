@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Receipt/current-evidence owner: recall-fix-j. Restart driver owner: recall-prod-x; MAIN integrates.
+import { selfKillArgs, wasSelfKilled } from "../testing/platform-fixtures.ts";
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
@@ -26,12 +27,12 @@ async function crashAt(cut: string) {
   closeDatabase();
   const reached = join(DATA_DIR, 'fixture-cut.json');
   const child = fork(join(import.meta.dirname, 'testing/recall-fix-j-crash-child.ts'), [cut, reached], {
-    execArgv: ['--experimental-strip-types', '--no-warnings'], env: { ...process.env, MURAGE_DATA_DIR: DATA_DIR }, stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+    execArgv: [...selfKillArgs, '--experimental-strip-types', '--no-warnings'], env: { ...process.env, MURAGE_DATA_DIR: DATA_DIR }, stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
   });
   let stderr = ''; child.stderr!.on('data', chunk => { stderr += String(chunk); });
   const deadline = setTimeout(() => child.kill('SIGKILL'), 30_000);
-  const [code, signal] = await once(child, 'exit').finally(() => clearTimeout(deadline));
-  expect({ code, signal }, stderr).toEqual({ code: null, signal: 'SIGKILL' });
+  const [code, signal] = await once(child, 'close').finally(() => clearTimeout(deadline));
+  expect(wasSelfKilled({ status: code, signal, stderr }), stderr).toBe(true);
   const trace = JSON.parse(readFileSync(reached, 'utf8'));
   expect(trace.cut).toBe(cut);
   expect(new InternalCapabilities().resolve(`Bearer ${trace.token}`)).toBeNull();

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // The chat links a bot may write for engine sign-in, set-up and plans (ENGINE-SIGNIN-SIMPLE-1014, "Chat, no bot power").
-// Message text starts nothing: a link can only show a box or a Settings page, and only a press in there starts anything.
+// Message text alone starts nothing. A press on an explicit sign-in button can start the matching engine.
 //
 //   murage://engine/sign-in?engine=<word>   murage://engine/set-up?engine=<word>   murage://plan/chatgpt   murage://plan/supergrok
 //

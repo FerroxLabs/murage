@@ -1408,13 +1408,13 @@ export class SendStore {
    * A line already steered into the stopped turn ("delivered") is marked too: if that turn ends without answering it, it goes back in line
    * (requeueDelivered) as one of these, so a restart before it ran again holds it instead of sending it on its own.
    */
-  markStopped(threadId: string, keepWaiting?: readonly string[]): number {
+  markStopped(threadId: string, keepWaiting?: readonly string[], stopTurn = true): number {
     // Each Stop mints its own token: only a Send again pressed after it (on the held chip that carries it) can present it.
     const mark = () => this.atomically(db => {
       const token = randomUUID();
       const waiting = "status IN ('sending','queued') AND dispatched=0";
-      // Every Stop marks the steers already delivered into the stopped turn; the list only decides which waiting sends stay.
-      const delivered = "status='delivered' AND stopped=0";
+      // A queue-only hold leaves steers already delivered to another sender's turn alone.
+      const delivered = stopTurn ? "status='delivered' AND stopped=0" : "0";
       const scope = keepWaiting === undefined ? `((${waiting}) OR status='delivered') AND stopped=0`
         : `(${waiting}${keepWaiting.length ? ` AND queue_id NOT IN (${keepWaiting.map(() => "?").join(",")})` : ""}) OR (${delivered})`;
       const marked = db.prepare(`UPDATE owner_sends SET stopped=1, stop_gen=? WHERE thread_id=? AND (${scope}) RETURNING seq`)

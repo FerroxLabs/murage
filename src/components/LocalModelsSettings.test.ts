@@ -63,7 +63,8 @@ describe("one name, one place (spec UX rule)", () => {
     for (const source of [section, engines, setup]) {
       expect(source).toContain("LOCAL_MODELS_TITLE");
     }
-    expect(picker).toContain("LOCAL_MODELS_GROUP");
+    // 1.0.28: the picker lists accounts, and this computer is one of them; its door opens this section.
+    expect(picker).toContain('door("local", "local", Monitor)');
   });
 
   it("puts no protocol jargon in the section's own copy", () => {

@@ -7,7 +7,7 @@ export function hasCustomUpdaterProfile(environment) {
 /** A refusal with the plain card message and a reason code the updater log carries (never shown on the card). */
 const refusal = (code, message, cause) => Object.assign(new Error(message), { code, ...(cause === undefined ? {} : { cause }) });
 
-export async function prepareUpdaterRestart({ environment, isClosing, isCleanedUp, readActivity, cleanup }) {
+export async function prepareUpdaterRestart({ environment, isClosing, isCleanedUp, readActivity, checkRestart, cleanup }) {
   if (hasCustomUpdaterProfile(environment)) {
     throw refusal("UPDATER_CUSTOM_PROFILE", "This session uses a custom profile. Close it, update Murage with the installer, then reopen it with the same profile launcher.");
   }
@@ -28,6 +28,7 @@ export async function prepareUpdaterRestart({ environment, isClosing, isCleanedU
   if (activity.bots.some((bot) => bot.busy) || activity.groups.some((group) => group.working)) {
     throw refusal("UPDATER_WORK_ACTIVE", "Finish or stop current work, then restart to update.");
   }
+  checkRestart?.();
   try { await cleanup(); }
   catch (error) { throw refusal("UPDATER_CLEANUP_FAILED", "Murage could not finish closing, so the update was not started. Quit Murage, reopen it, then try again.", error); }
 }

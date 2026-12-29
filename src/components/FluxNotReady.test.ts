@@ -47,10 +47,24 @@ describe("Flux refusals on a Cloud home", () => {
     expect(text(html)).toBe(`${REFUSED} Retry`);
     expect(html).not.toMatch(/key|fluxrouter|Provider settings|<details/i);
   });
-  it("the chat error row hands a server-worded Flux line to the card alone, on a Cloud home only (ChatView renders in a browser, so this reads the source)", () => {
-    const source = readFileSync(new URL("./ChatView.tsx", import.meta.url), "utf8");
-    expect(source).toContain("if (isCloudHome() && isCloudFluxLine(message)) return <FluxNotReadyCard");
-    expect(source.indexOf("isCloudFluxLine(message)")).toBeLessThan(source.indexOf("if (providerError) return <ProviderErrorCard"));
+  it("the chat error row gives a server-worded Flux line priority over a provider card on a Cloud home only", async () => {
+    await setLocale("en");
+    const { ErrorRow } = await import("./ChatView");
+    const render = () => renderToStaticMarkup(createElement(ErrorRow, {
+      message: REFUSED, providerError: { kind: "payment", httpStatus: 402 },
+      details: "HTTP 402: Provider settings", onRetry: () => {}, onOpenProviderSettings: () => {},
+    }));
+    cloud.on = true;
+    const home = render();
+    expect(home).toContain("data-flux-not-ready");
+    expect(text(home)).toBe(`${REFUSED} Retry`);
+    expect(home).not.toMatch(BANNED);
+    expect(home).not.toContain("<details");
+    cloud.on = false;
+    const desktop = render();
+    expect(desktop).toContain("Payment or account access needed");
+    expect(desktop).toContain("402");
+    expect(desktop).not.toContain("data-flux-not-ready");
   });
   it("the desktop card and copy are unchanged", async () => {
     await setLocale("en");

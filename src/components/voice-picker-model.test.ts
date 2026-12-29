@@ -227,14 +227,14 @@ describe("one preview at a time", () => {
     expect(rowPreview(speaker.state, second).state).toBe("idle");
 
     const secondDone = speaker.speak("Morning.", { voiceId: "cedar", botId: "b", messageId: second });
-    await expect(firstDone).resolves.toBeUndefined();
+    await expect(firstDone).resolves.toBe(false);
     await vi.waitFor(() => expect(rowPreview(speaker.state, second).state).toBe("playing"));
     expect(rowPreview(speaker.state, first).state).toBe("idle");
     expect(FakeAudio.all[0]!.pause).toHaveBeenCalled();
     expect(voices).toEqual(["marin", "cedar"]);
 
     FakeAudio.all.at(-1)!.onended?.();
-    await secondDone;
+    await expect(secondDone).resolves.toBe(true);
     expect(rowPreview(speaker.state, second).state).toBe("idle");
   });
 

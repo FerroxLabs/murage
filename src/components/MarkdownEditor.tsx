@@ -2,7 +2,7 @@
 //
 // The `.md` file on disk is canonical. This surface edits it through a
 // DocumentSession (save state machine) and never writes by itself:
-// - Rich mode uses the pinned Tiptap 3.31.3 editor with `contentType:
+// - Rich mode uses the pinned Tiptap 3.35.3 editor with `contentType:
 //   'markdown'`, and only when the fidelity gate proves the file round-trips
 //   byte for byte. Everything else opens in Source mode, which edits the
 //   exact text. Frontmatter, BOM, CRLF and surrounding blank lines are opaque
@@ -48,7 +48,10 @@ import {
 import {
   MARKDOWN_DRAFT_MAX_BYTES,
   MARKDOWN_DRAFT_MAX_COUNT,
+  draftRecord,
   draftStamp,
+  draftVersions,
+  nestDrafts,
   type MarkdownDraftErrorCode,
   type MarkdownDraftRecord,
   type MarkdownDraftStore,
@@ -175,7 +178,7 @@ export class MarkdownEditorController {
   /** The record the stored-draft lookup found, from an earlier session. Once
    * it is restored or given up, a bounded clear removes it: its revision
    * counter is not this session's and cannot be compared with it. */
-  private seenStoredDraft: StoredDraftStamp | null = null;
+  private seenStoredDraft: StoredDraftStamp[] = [];
   private readonly draftWriter: string;
   private snapshot: MarkdownEditorSnapshot;
   private editor: Editor | null = null;
@@ -192,6 +195,8 @@ export class MarkdownEditorController {
    * Set when the request leaves, not when it lands, so a document that goes
    * clean while a preserve is in flight still clears it afterwards. */
   private draftMayExist = false;
+  /** The store holds the found draft together with what was typed after it. */
+  private typingStored = false;
   private disposed = false;
 
   constructor(options: MarkdownEditorControllerOptions) {
@@ -427,25 +432,39 @@ export class MarkdownEditorController {
     const drafts = this.options.drafts;
     if (!drafts || this.disposed) return false;
     const loaded = await drafts.load(this.session.getState().identity);
-    if (this.disposed) return false;
     if (!loaded.ok) {
+      if (this.disposed) return false;
       this.setView({ draftStatus: "failed", draftError: loaded.code });
       return false;
     }
     const record = loaded.record;
     if (!record) return false;
     this.draftMayExist = true;
-    this.seenStoredDraft = draftStamp(record);
     const state = this.session.getState();
-    if (hasUnsavedChanges(state) && record.content !== state.draft && record.content !== state.savedContent) {
+    const versions = draftVersions(record);
+    this.seenStoredDraft = versions.map(draftStamp);
+    const open = versions.filter(item => item.content !== state.savedContent);
+    const others = nestDrafts(open.filter(item => item.content !== state.draft));
+    if (hasUnsavedChanges(state) && others) {
       // Typing started before the stored draft was read. Restoring it would
       // replace that typing and preserving the typing would replace it: hold
       // it, never write over it, and let the user choose.
-      this.heldDraft = record;
-      this.setView({ heldDraftAt: record.updatedAt });
+      this.heldDraft = others;
+      if (!this.disposed) this.setView({ heldDraftAt: others.updatedAt });
       return false;
     }
-    return this.applyStoredDraft(record, false);
+    // A closed document takes no restored text. The stored draft stays.
+    if (this.disposed) return false;
+    // Several were kept (closed before the user chose, or two windows): show the newest, and ask about the others (UI-08).
+    const newest = open.reduce<MarkdownDraftRecord | null>((best, item) => (best && best.updatedAt > item.updatedAt ? best : item), null);
+    const rest = nestDrafts(open.filter(item => item !== newest));
+    if (newest && rest && this.applyStoredDraft(newest, false)) {
+      this.typingStored = true;
+      this.heldDraft = rest;
+      this.setView({ heldDraftAt: rest.updatedAt });
+      return true;
+    }
+    return this.applyStoredDraft(newest ?? record, false);
   }
 
   private applyStoredDraft(record: MarkdownDraftRecord, replaceUnsaved: boolean): boolean {
@@ -457,7 +476,7 @@ export class MarkdownEditorController {
     }, { replaceUnsaved });
     if (!result.restored) {
       // A stored draft equal to the file holds nothing to recover.
-      if (!hasUnsavedChanges(this.session.getState())) void this.clearDraft();
+      if (!hasUnsavedChanges(this.session.getState())) void this.clearDraft(this.session.getState().draftRevision);
       return false;
     }
     // The restored text is what the store already holds.
@@ -473,24 +492,38 @@ export class MarkdownEditorController {
   restoreHeldDraft(): boolean {
     const record = this.heldDraft;
     if (!record || this.disposed) return false;
-    return this.applyStoredDraft(record, true);
+    if (!this.applyStoredDraft(record, true)) return false;
+    // Several texts were stored: every choice writes, so that the store keeps the chosen one alone (unless another is still
+    // to be chosen), also after an earlier choice in this window left the given-up texts there.
+    if (this.typingStored || record.typing || this.seenStoredDraft.length > 1) {
+      this.typingStored = false;
+      this.askNext(record.typing);
+      this.attemptedDraftRevision = null;
+      this.scheduleDraft(this.session.getState());
+    }
+    return true;
   }
 
   /** Keep the current text; the held earlier draft is replaced by it. */
   keepCurrentOverHeldDraft(): boolean {
     if (!this.heldDraft || this.disposed) return false;
-    this.heldDraft = null;
+    this.typingStored = false;
+    this.askNext(this.heldDraft.typing);
     this.attemptedDraftRevision = null;
-    this.setView({ heldDraftAt: null });
     this.scheduleDraft(this.session.getState());
     return true;
+  }
+
+  private askNext(next: MarkdownDraftRecord | undefined): void {
+    this.heldDraft = next ?? null;
+    this.setView({ heldDraftAt: next?.updatedAt ?? null });
   }
 
   /** Flush a pending draft, stop listening and refuse further edits. */
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
-    const flush = this.cancelDraftTimer ? this.preserveDraft() : Promise.resolve();
+    const flush = this.cancelDraftTimer || this.heldDraft || (this.restoreCheck && !this.restoreSettled) ? this.preserveDraft() : Promise.resolve();
     this.cancelDraftTimer?.();
     this.cancelDraftTimer = null;
     this.cancelAnalyzeTimer?.();
@@ -537,8 +570,18 @@ export class MarkdownEditorController {
     // settled, the preserve is requested synchronously so it stays ordered
     // before any clear that follows it.
     if (this.restoreCheck && !this.restoreSettled) await this.restoreCheck;
-    if (this.heldDraft) return;
     const state = this.session.getState();
+    const found = this.heldDraft;
+    if (found) {
+      // Not chosen between yet. While open the found draft is left alone; on closing, what was typed since is stored with it (UI-08).
+      const typed = hasUnsavedChanges(state);
+      if (!this.disposed || (!typed && !this.typingStored)) return;
+      // Nothing typed since the stored texts were read: another window may have stored newer words since.
+      if (this.typingStored && this.attemptedDraftRevision === state.draftRevision) return;
+      const typing = typed ? draftRecord(state.identity, { baseRevision: state.baseRevision, content: state.draft, draftRevision: state.draftRevision, mode: state.mode, writer: this.draftWriter, typing: found.typing }, Date.now()) : found.typing;
+      await drafts.preserve(state.identity, { ...found, typing }, { writer: this.draftWriter, stamps: this.seenStoredDraft });
+      return;
+    }
     if (!hasUnsavedChanges(state)) return;
     this.attemptedDraftRevision = state.draftRevision;
     this.draftMayExist = true;
@@ -548,7 +591,7 @@ export class MarkdownEditorController {
       draftRevision: state.draftRevision,
       mode: state.mode,
       writer: this.draftWriter,
-    });
+    }, { writer: this.draftWriter, stamps: this.seenStoredDraft });
     if (this.disposed) return;
     const current = this.session.getState();
     // Report only on text that is still unsaved; a newer revision has its

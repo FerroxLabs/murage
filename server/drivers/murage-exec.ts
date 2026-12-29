@@ -18,6 +18,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { wipeGuardShimDirectory } from "../env-path.ts";
 import { readFlagHead } from "../shell-proof.ts";
+import { wipeShimStart } from "../wipe-guard/shim-start.ts";
 
 /** Names the wrapper reads from the file itself; never part of the command's environment. */
 export const EXEC_CWD = "MURAGE_EXEC_CWD";
@@ -58,7 +59,12 @@ export function installWipeGuardShim(realTools: Readonly<Record<string, string>>
     mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
     cpSync(source, target, { recursive: true, dereference: true });
     chmodSync(target, 0o700);
-    for (const name of readdirSync(target)) chmodSync(join(target, name), 0o755);
+    for (const name of readdirSync(target)) {
+      const path = join(target, name);
+      chmodSync(path, 0o755);
+      const shipped = statSync(path).isFile() ? readFileSync(path, "utf8") : "", text = wipeShimStart(shipped);
+      if (text !== shipped) writeFileSync(path, text);
+    }
   }
   for (const tool of Object.keys(realTools)) {
     if (!/^mkfs\.[a-zA-Z0-9_-]+$/.test(tool) || existsSync(join(target, tool))) continue;

@@ -19,7 +19,6 @@ import {exitWithChildIoReceipt} from "../../io-child-receipts.ts";
 // erasable TypeScript syntax (no parameter properties, no enums), because dev runs it with
 // --experimental-strip-types.
 import { createHash } from "node:crypto";
-import { writeSync } from "../../counted-fs.ts";
 import { constants as fsConstants, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { createRequire } from "node:module";
@@ -35,8 +34,9 @@ import { decide } from "./core/access.ts";
 import { envelopeOf } from "./core/content.ts";
 import { parseOutboundJournal, createEchoLedger, SENT_RING_MAX, type EchoLedger, type ReservedRecord } from "./core/echo.ts";
 import { formatForWhatsApp } from "./core/format.ts";
-import { compactJournal, foldJournal, journalKey, JOURNAL_COMPACT_BYTES, JOURNAL_REPLAY_BATCH, JOURNAL_RESEND_MS, parseJournal, type JournalRow } from "./core/journal.ts";
-import { canonicalJid, jidKind, stripDevice } from "./core/lid.ts";
+import { compactJournal, foldJournal, journalKey, journalLine, JOURNAL_COMPACT_BYTES, JOURNAL_REPLAY_BATCH, JOURNAL_RESEND_MS, parseJournal, type JournalRow } from "./core/journal.ts";
+import { asideFile, journalFile, keepAside, writeWhole } from "./aside.ts";
+import { canonicalJid, jidKind, sameAccount, stripDevice, type SelfIdentity } from "./core/lid.ts";
 import { MAX_PENDING_INBOUND, parseHostMessage, PROTOCOL_VERSION, type ChildMessage, type HostMessage, type InboundEnvelope, type QuoteRef, type SendErrorWire } from "./core/protocol.ts";
 
 // ---------------------------------------------------------------------------------------------
@@ -63,6 +63,9 @@ export interface SocketLike {
   signalRepository?: { lidMapping?: { getPNForLID(lid: string): Promise<string | null | undefined>; getLIDForPN(pn: string): Promise<string | null | undefined> } };
 }
 
+/** Why a connection ended. `data` is WhatsApp's own message when it closed the link, and the socket's Error when the connection failed (Baileys mapWebSocketError). */
+interface CloseError { output?: { statusCode?: number }; data?: unknown }
+
 export type MediaStream = AsyncIterable<Uint8Array> & { destroy?: (error?: Error) => void };
 
 export interface BaileysLib {
@@ -80,6 +83,8 @@ export const VERSION_FETCH_TIMEOUT_MS = 15_000;
 export const LAST_SEEN_INTERVAL_MS = 5 * 60_000;
 export const WATCHDOG_CHECK_MS = 60_000;
 export const LOGOUT_DEADLINE_MS = 10_000;
+/** Credentials that could not be deleted are tried again after this long. */
+export const WIPE_RETRY_MS = 30_000;
 export const AUDIO_CLIP_MAX_BYTES = 4 * 1024 * 1024;
 export const MEDIA_FILE_MAX_BYTES = 20 * 1024 * 1024;
 export const MEDIA_CONNECTION_MAX_BYTES = 200 * 1024 * 1024;
@@ -107,6 +112,16 @@ export interface BridgeDeps {
 
 const chatKeyOf = (jid: string): string => createHash("sha256").update(canonicalJid(jid) || jid).digest("hex").slice(0, 24);
 const describeError = (error: unknown): string => (error instanceof Error ? error.message : String(error)).slice(0, 300);
+
+/**
+ * The account that accepted this pairing, or null while none has. `account` is the identity the phone signs, and both
+ * ways of linking store it together with the phone's own `me`. `registered` proves nothing: only the phone-code exchange
+ * sets it, and before the phone answers `me` is the number as the owner typed it.
+ */
+const pairedAccount = (creds: { account?: unknown; me?: unknown } | undefined): SelfIdentity | null => {
+  const me = creds?.me as { id?: string; lid?: string } | undefined;
+  return creds?.account && me?.id ? { pn: stripDevice(me.id), ...(me.lid ? { lid: stripDevice(me.lid) } : {}) } : null;
+};
 
 // ---------------------------------------------------------------------------------------------
 // Ingress journal (design 3.4, 5.5)
@@ -152,16 +167,14 @@ export class IngressJournal {
 
   private writeLine(row: JournalRow): void {
     if (this.fd === null) this.fd = openSync(this.file, "a", 0o600);
-    const line = `${JSON.stringify(row)}\n`;
-    writeSync(this.fd, line);
+    this.bytes += writeWhole(this.fd, journalLine(row));
     fsyncSync(this.fd);
-    this.bytes += Buffer.byteLength(line);
   }
 
   /** Throws when the disk refuses; the caller reports it. Returns null for a redelivery of a journaled message. */
-  append(remoteJid: string, id: string, payload: IngressPayload): JournalRow | null {
+  append(remoteJid: string, id: string, payload: IngressPayload, provenFor?: string): JournalRow | null {
     if (this.keys.has(journalKey(remoteJid, id))) return null;
-    const row: JournalRow = { seq: this.nextSeq, receivedAt: this.now(), remoteJid, id, done: false, payload };
+    const row: JournalRow = { seq: this.nextSeq, receivedAt: this.now(), remoteJid, id, done: false, ...(provenFor ? { provenFor } : {}), payload };
     this.writeLine(row);
     this.index(row);
     return row;
@@ -181,6 +194,13 @@ export class IngressJournal {
   pendingIds(): Set<string> { return new Set(this.pending().map((row) => row.id)); }
   rowCount(): number { return this.rows.size; }
 
+  /** Moves waiting rows to `file`: on disk there first, then out of this journal. They no longer count as received, so the same message can come again. */
+  moveAside(file: string, rows: readonly JournalRow[]): void {
+    keepAside(file, rows);
+    for (const row of rows) this.rows.delete(row.seq);
+    this.compact();
+  }
+
   /** Rewrites through a temp file and rename. Only finished rows can be dropped (core/journal.ts). */
   compact(): void {
     const kept = compactJournal([...this.rows.values()], this.now());
@@ -189,7 +209,7 @@ export class IngressJournal {
     const fd = openSync(tmp, "w", 0o600);
     let written = 0;
     try {
-      for (const row of kept) { const line = `${JSON.stringify(row)}\n`; writeSync(fd, line); written += Buffer.byteLength(line); }
+      for (const row of kept) written += writeWhole(fd, journalLine(row));
       fsyncSync(fd);
     } finally { closeSync(fd); }
     renameSync(tmp, this.file);
@@ -280,7 +300,7 @@ export class MediaStore {
       for await (const chunk of stream) {
         bytes += chunk.byteLength;
         if (bytes > budget) { stream.destroy?.(); return null; }
-        writeSync(fd, chunk);
+        writeWhole(fd, chunk);
       }
       fsyncSync(fd);
       ok = true;
@@ -340,7 +360,9 @@ export class Bridge {
   private auth: EncryptedAuthState | null = null;
   private generation = 0;
   private open = false;
-  private self: { pn: string; lid?: string } | null = null;
+  private self: SelfIdentity | null = null;
+  /** The account this connection belongs to: the saved binding, or on a first link the account that opened (the service binds that one). */
+  private bound: SelfIdentity | null = null;
   private failures = 0;
   private recoveredAt: number | null = null;
   private postPairingRestarted = false;
@@ -418,16 +440,17 @@ export class Bridge {
   private async onInit(message: InitMessage): Promise<void> {
     if (this.init) return;
     this.init = { ...message, lastSeenAtMs: message.lastSeenAtMs ?? this.now() };
+    this.bound = message.bound ?? null;
     this.authDir = join(message.dataDir, "auth");
     this.outboundFile = join(message.dataDir, "outbound", `${message.connectionId}.json`);
     try {
       this.authKey = parseAuthKey(message.authKeyHex);
-      this.journal = IngressJournal.open(join(message.dataDir, "ingress", `${message.connectionId}.ndjson`), this.now);
+      this.journal = IngressJournal.open(journalFile(message.dataDir, message.connectionId), this.now);
       this.media = new MediaStore(join(message.dataDir, "media", message.connectionId), this.now);
       this.ledger = this.openLedger();
     } catch (error) {
       this.init = null;
-      if (error instanceof AuthStoreError) this.block(error.code === "bad-key" ? "key-missing" : "auth-dir");
+      if (error instanceof AuthStoreError) this.startedBlocked(message, () => this.block(error.code === "bad-key" ? "key-missing" : "auth-dir"));
       else this.emit({ kind: "fatal", message: `bridge could not open its files: ${describeError(error)}` });
       return;
     }
@@ -437,21 +460,23 @@ export class Bridge {
     this.scheduleReconnect = createReconnectScheduler(() => this.startSocket(), { log: (line) => this.emit({ kind: "log", level: "warn", message: line }) });
     this.resendTimer = setInterval(() => { void this.resendStale(); }, Math.max(1000, Math.floor(JOURNAL_RESEND_MS / 3)));
     this.resendTimer.unref?.();
-    this.emit({ kind: "connection", state: "idle" });
-    // A restore needs no QR: registered credentials start the socket straight away.
-    let registered = false;
+    if (!message.dryRun) this.sortWaiting();
+    // A restore needs no QR: a paired phone's credentials start the socket straight away.
+    let account: SelfIdentity | null = null;
     try {
       const peek = await useEncryptedAuthState(this.authDir, this.authKey!, { initCreds: () => this.deps.lib.initAuthCreds() });
-      registered = peek.hadCreds && peek.state.creds.registered === true;
-      const me = peek.state.creds.me as { id?: string; lid?: string } | undefined;
-      if (me?.id) this.self = { pn: stripDevice(me.id), ...(me.lid ? { lid: stripDevice(me.lid) } : {}) };
+      account = peek.hadCreds ? pairedAccount(peek.state.creds) : null;
     } catch (error) {
-      this.onAuthError(error);
+      if (error instanceof AuthStoreError) this.startedBlocked(message, () => this.onAuthError(error));
+      else this.onAuthError(error);
       return;
     }
-    if (registered && !existsSync(this.outboundFile)) { this.emit({ kind: "fatal", message: "WhatsApp outbound journal needs recovery" }); this.init = null; return; }
+    const paired = account !== null, right = account !== null && this.accept(account);
+    if (right && !existsSync(this.outboundFile)) { this.emit({ kind: "fatal", message: "WhatsApp outbound journal needs recovery" }); this.init = null; return; }
     if (!existsSync(this.outboundFile)) await this.persistOutbound(this.ledger!.records());
     // Old media is swept by the service (service.ts), which knows which files an unfinished receipt still needs.
+    // A linked owner is not told "idle" (Not linked) while the connection opens.
+    if (!paired || message.dryRun) this.emit({ kind: "connection", state: "idle" });
     if (message.dryRun) {
       if (this.deps.lib.qualify) {
         try { this.emit({ kind: "ready", v: PROTOCOL_VERSION, ...await this.deps.lib.qualify(), platform: process.platform, arch: process.arch, electronVersion: process.versions.electron }); }
@@ -460,10 +485,66 @@ export class Bridge {
       this.emit({ kind: "initialized" });
       return;
     }
-    if (!registered && message.retainedBinding) this.setState("logged-out");
+    if (!paired && message.bound) this.setState("logged-out");
     this.emit({ kind: "initialized" });
-    if (registered) await this.startSocket();
+    if (right) await this.startSocket();
+    else if (paired) await this.refusePhone();
     await this.pump();
+  }
+
+  /** Blocked, but up: a host that never hears `initialized` restarts the child for ever, and the owner's Relink goes away with each "reconnecting". */
+  private startedBlocked(message: InitMessage, block: () => void): void {
+    block();
+    if (!message.dryRun) this.emit({ kind: "initialized" });
+  }
+
+  /** False when the connection belongs to another account. */
+  private mine(account: SelfIdentity): boolean { return !this.bound || sameAccount(account, this.bound); }
+
+  /** Takes `account` as this connection's own identity, unless the connection belongs to another one. */
+  private accept(account: SelfIdentity): boolean {
+    if (!this.mine(account)) return false;
+    this.bound ??= account;
+    const lid = account.lid ?? this.bound.lid;
+    // Known by its LID alone, the account keeps the number it is bound to: chats and replies are addressed by number.
+    this.self = { pn: jidKind(account.pn) === "pn" ? account.pn : stripDevice(this.bound.pn), ...(lid ? { lid: stripDevice(lid) } : {}) };
+    return true;
+  }
+
+  /** Another phone answered. Nothing of it stays: with its credentials on disk an earlier version would connect to it. */
+  private async refusePhone(): Promise<void> {
+    this.closeSocket();
+    this.self = null;
+    await this.wipeAuth(() => this.block("identity-mismatch"));
+  }
+
+  /** Reports `gone` only once the credentials are deleted. Until then it says that they are not, and tries again; a new link, a logout or Stop ends that. */
+  private async wipeAuth(gone: () => void): Promise<void> {
+    const gen = this.generation;
+    await this.auth?.flush().catch(noop);
+    try { await wipeAuthDir(this.authDir); }
+    catch (error) {
+      this.emit({ kind: "log", level: "error", message: `auth wipe failed: ${describeError(error)}` });
+      if (gen !== this.generation) return;
+      this.block("wipe-failed");
+      setTimeout(() => { if (gen === this.generation) void this.wipeAuth(gone); }, WIPE_RETRY_MS).unref?.();
+      return;
+    }
+    if (gen === this.generation) gone();
+  }
+
+  /** The mark a waiting row needs to run. */
+  private proof(): string | undefined { return this.bound ? canonicalJid(this.bound.pn) : undefined; }
+
+  /** The rows that may run. Every other waiting row is moved aside, before anything else reads the journal. */
+  private sortWaiting(): JournalRow[] {
+    const proof = this.proof();
+    if (!this.journal || !this.init || !proof) return [];
+    const waiting = this.journal.pending(), unproven = waiting.filter((row) => row.provenFor !== proof);
+    if (!unproven.length) return waiting;
+    try { this.journal.moveAside(asideFile(this.init.dataDir, this.init.connectionId), unproven); }
+    catch { this.emit({ kind: "status", ingressWriteFailed: { remoteJid: unproven[0].remoteJid, id: unproven[0].id } }); }
+    return waiting.filter((row) => row.provenFor === proof);
   }
 
   private onAuthError(error: unknown): void {
@@ -532,7 +613,13 @@ export class Bridge {
     this.sock = sock;
     this.open = false;
     this.lastFrameAt = this.now();
-    sock.ev.on("creds.update", () => { if (gen === this.generation) void auth.saveCreds().catch(noop); });
+    sock.ev.on("creds.update", () => {
+      if (gen !== this.generation) return;
+      // Checked before the credentials are saved and before the phone is told the link worked.
+      const account = pairedAccount(auth.state.creds);
+      if (account && !this.mine(account)) { void this.refusePhone(); return; }
+      void auth.saveCreds().catch(noop);
+    });
     sock.ev.on("connection.update", (update: Record<string, unknown>) => { if (gen === this.generation) void this.onConnectionUpdate(gen, sock, update); });
     sock.ev.on("messages.upsert", (event: { messages?: unknown[]; type?: string }) => { if (gen === this.generation) this.onUpsert(event); });
     sock.ws?.on("frame", () => {
@@ -570,8 +657,7 @@ export class Bridge {
   private async onConnectionUpdate(gen: number, sock: SocketLike, update: Record<string, unknown>): Promise<void> {
     const qr = update.qr;
     if (typeof qr === "string" && qr) {
-      const registered = this.auth?.state.creds.registered === true;
-      if (this.linkMethod === "code" && this.pairingPhone && !registered) {
+      if (this.linkMethod === "code" && this.pairingPhone && !pairedAccount(this.auth?.state.creds)) {
         if (!this.pairingRequested) {
           this.pairingRequested = true;
           try {
@@ -586,21 +672,24 @@ export class Bridge {
         this.emit({ kind: "qr", text: qr, version: this.qrVersion, issuedAt: this.now() });
       }
     }
-    if (update.connection === "open") await this.onOpen(gen, sock);
+    if (update.connection === "open") await this.onOpen(gen);
     if (gen === this.generation && update.receivedPendingNotifications === true) { this.catchUpComplete = true; this.checkpointAdmission(); }
-    if (update.connection === "close") await this.onClose(gen, (update.lastDisconnect as { error?: unknown } | undefined)?.error);
+    if (update.connection === "close") await this.onClose(gen, (update.lastDisconnect as { error?: CloseError } | undefined)?.error);
   }
 
-  private async onOpen(gen: number, sock: SocketLike): Promise<void> {
+  private async onOpen(gen: number): Promise<void> {
     if (gen !== this.generation) return;
+    const account = pairedAccount(this.auth?.state.creds);
+    if (!account || !this.mine(account)) { await this.refusePhone(); return; }
     this.open = true;
     this.recoveredAt = this.now();
     this.lastFrameAt = this.now();
-    this.self = sock.user?.id ? { pn: stripDevice(sock.user.id), ...(sock.user.lid ? { lid: stripDevice(sock.user.lid) } : {}) } : this.self;
     this.linkMethod = null;
     // Report `connected` only after the credentials of a fresh link are on disk (OpenClaw connection-controller).
     await this.auth?.flush().catch(noop);
     if (gen !== this.generation) return;
+    // On a first link nothing is bound, and so nothing runs, until the service hears `connected` and saves the binding.
+    this.accept(account);
     this.setState("connected", { ...(this.lastGoodVersion ? { webVersion: this.lastGoodVersion } : {}) });
     this.emit({ kind: "status", credsPersisted: true });
     if (!this.lastSeenTimer) {
@@ -611,11 +700,11 @@ export class Bridge {
     await this.pump();
   }
 
-  private async onClose(gen: number, error: unknown): Promise<void> {
+  private async onClose(gen: number, error: CloseError | undefined): Promise<void> {
     if (gen !== this.generation) return;
-    const code = (error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
+    const code = error?.output?.statusCode;
     this.closeSocket();
-    const decision = decideClose(code, { postPairingRestarted: this.postPairingRestarted, ...(this.restartedAtMs !== undefined ? { restartedAtMs: this.restartedAtMs } : {}), nowMs: this.now() });
+    const decision = decideClose(code, { connectionFailed: error?.data instanceof Error, postPairingRestarted: this.postPairingRestarted, ...(this.restartedAtMs !== undefined ? { restartedAtMs: this.restartedAtMs } : {}), nowMs: this.now() });
     await this.applyDecision(decision);
   }
 
@@ -623,8 +712,9 @@ export class Bridge {
     if (this.stopped) return;
     if (decision.wipeAuth) {
       // A remote logout (401) or a bad session (500): the credentials are dead. Wipe them now so that no respawn can restart-loop on them.
-      try { await wipeAuthDir(this.authDir); } catch (error) { this.emit({ kind: "log", level: "error", message: `auth wipe failed: ${describeError(error)}` }); }
       this.self = null;
+      await this.wipeAuth(() => this.setState(decision.state, { decision }));
+      return;
     }
     if (!decision.reconnect) {
       this.setState(decision.state, { decision, ...(decision.blockedReason ? { blockedReason: decision.blockedReason } : {}) });
@@ -672,11 +762,9 @@ export class Bridge {
       if (timer) clearTimeout(timer);
     }
     this.closeSocket();
-    await this.auth?.flush().catch(noop);
-    try { await wipeAuthDir(this.authDir); } catch (error) { this.emit({ kind: "log", level: "error", message: `auth wipe failed: ${describeError(error)}` }); }
     this.self = null;
     this.failures = 0;
-    this.setState("idle");
+    await this.wipeAuth(() => this.setState("idle"));
   }
 
   // -- inbound ----------------------------------------------------------------------------------
@@ -703,8 +791,10 @@ export class Bridge {
     if (forms.some(jid => journal.has(jid, id))) return;
     // The first durable write, before classification, download or forwarding (design 5.5).
     let row: JournalRow | null;
+    const account = pairedAccount(this.auth?.state.creds);
+    const provenFor = account && this.mine(account) ? canonicalJid((this.bound ?? account).pn) : undefined;
     try {
-      row = journal.append(identity, id, { type, msg: JSON.parse(JSON.stringify(msg, bufferJSON.replacer)) });
+      row = journal.append(identity, id, { type, msg: JSON.parse(JSON.stringify(msg, bufferJSON.replacer)) }, provenFor);
     } catch {
       this.emit({ kind: "status", ingressWriteFailed: { remoteJid, id } });
       return;
@@ -776,7 +866,7 @@ export class Bridge {
     try {
       do {
         this.pumpAgain = false;
-        for (const row of this.journal.pending()) {
+        for (const row of this.sortWaiting()) {
           if (this.inflight.size >= MAX_PENDING_INBOUND) break;
           if (this.inflight.has(row.seq)) continue;
           let envelope: InboundEnvelope | null;

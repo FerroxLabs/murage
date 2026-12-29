@@ -127,6 +127,6 @@ describe("a backup taken before the repaired start keeps memory: the copy takes 
     expect(refused).toBeNull();
     expect(restored.manifest.skipped).toEqual([{ path: `messages.db/memory/${MEMORY_LEFT_OUT_ITEM}`, reason: "unreadable" }]);
     expect(backupSkippedLines(skippedSummary(restored.manifest).skipped)).toEqual([
-      `Skipped 1 item in Murage's data folder: messages.db/memory/${MEMORY_LEFT_OUT_ITEM} (couldn't be read).`, "Everything else was backed up."]);
+      `Skipped 1 item in Murage's data folder: messages.db/memory/${MEMORY_LEFT_OUT_ITEM} (couldn't be read).`, "Backups exclude documents saved only inside a Local VM."]);
   }, 120_000);
 });

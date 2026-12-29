@@ -87,3 +87,12 @@ export async function openPhoneDoor(serverUrl: string, companionToken: string) {
     },
   };
 }
+
+export async function stopEverywhereFromPhone(serverUrl: string, botId: string) {
+  const door = await openPhoneDoor(serverUrl, process.env.MURAGE_TEST_DOOR_TOKEN!);
+  try {
+    const phone = await door.pair("own");
+    const { status, body } = await phone.api("POST", `/api/bots/${botId}/interrupt`, { all: true });
+    return { status, body };
+  } finally { await door.close(); }
+}

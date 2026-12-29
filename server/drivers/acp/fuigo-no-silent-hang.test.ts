@@ -70,20 +70,21 @@ const notify = (at: number, update: Record<string, unknown>, meta: Record<string
 const tool = (at: number, status: string, id = "t1"): Step => ({ at, update: { sessionUpdate: status === "start" ? "tool_call" : "tool_call_update", toolCallId: id, title: "run", kind: "execute", status: status === "start" ? "in_progress" : status } });
 const endTurn = (at: number): Step => ({ at, result: { stopReason: "end_turn" } });
 
-async function start(script: Step[], options: { environment?: Record<string, string>; driver?: "grok" } = {}) {
+async function start(script: Step[], options: { environment?: Record<string, string>; driver?: "grok"; model?: string; routine?: boolean; beforeRound?: () => void } = {}) {
   const home = mkdtempSync(join(tmpdir(), "murage-fuigo-hang-"));
   homes.push(home);
   const log = join(home, "script.log");
+  const wire = join(home, "prompts.log");
   const driver = (options.driver === "grok" ? GrokAgentDriver : FuigoAgentDriver) as unknown as ProviderDriver<AcpConfig>;
   instance = await driver.create({ instanceId: "fuigo-hang", displayName: "Fuigo", enabled: true,
     config: driver.decodeConfig({ cli, fullAuto: true }),
-    environment: { HOME: home, USERPROFILE: home, FAKE_ACP_MODE: "fuigo-script", FAKE_ACP_SCRIPT: JSON.stringify(script), FAKE_ACP_SCRIPT_LOG: log,
+    environment: { HOME: home, USERPROFILE: home, FAKE_ACP_MODE: "fuigo-script", FAKE_ACP_SCRIPT: JSON.stringify(script), FAKE_ACP_SCRIPT_LOG: log, FAKE_ACP_PROMPT_SERVERS_LOG: wire,
       FAKE_ACP_MCP_READY: "1", FAKE_ACP_MODELS: "fixture-model", FUIGO_API_KEY: FLUX, ...options.environment } });
   recorder = recordEvents(instance.adapter);
   const startedAt = Date.now();
-  await instance.adapter.sendTurn({ threadId: "fhang", text: "hello", cwd: home });
+  await instance.adapter.sendTurn({ threadId: "fhang", text: "hello", cwd: home, model: options.model, ...(options.routine ? { usageFeature: "routine" as const, beforeRound: options.beforeRound } : {}) });
   const answers = () => { try { return readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)); } catch { return []; } };
-  return { home, startedAt, answers, adapter: instance.adapter };
+  return { home, startedAt, answers, adapter: instance.adapter, prompts: () => readFileSync(wire, "utf8").trim().split("\n").length };
 }
 const completed = (timeoutMs = 15_000) => recorder!.until((e) => e.threadId === "fhang" && e.type === "turn.completed", timeoutMs) as Promise<RuntimeEvent & { ok: boolean; stopReason: string | null }>;
 const errors = () => recorder!.events.filter((e) => e.type === "runtime.error").map((e) => (e as { message: string }).message);
@@ -99,6 +100,27 @@ describe("the silence rule through the driver", () => {
     expect(errors()).toEqual(["Fuigo did not start answering within 1 second. Flux Router may be out of reach. Try again in a moment."]);
     await sleep(500);
     expect(turnsCompleted()).toBe(1);
+  }, 20_000);
+
+  it.each(["session/update", "_fuigo/session_notification"])("a live retry buys one silence interval on %s", async rail => {
+    await start([{ at: 550, rail, update: { sessionUpdate: "retry_state", type: "retrying", attempt: 1, reason: "connection reset" } },
+      chunk(1100), endTurn(1150)]);
+    expect(await completed()).toMatchObject({ ok: true, stopReason: null });
+    expect(errors()).toEqual([]);
+  });
+
+  it("a live retry resets silence once even with status thoughts every 100 ms (tests 2, 5)", async () => {
+    const reason = "Connection problem; retrying request";
+    const steps: Step[] = [];
+    for (let at = 50; at < 4000; at += 100) {
+      if (at === 550) steps.push(notify(at, { sessionUpdate: "retry_state", type: "retrying", attempt: 1, reason, error_type: "http" }));
+      steps.push({ at, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Retrying the model (1/3)" } }, meta: { "fuigo/retryStatus": { type: "retrying" } } });
+    }
+    const { startedAt } = await start(steps);
+    const done = await completed();
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1350);
+    expect(Date.now() - startedAt).toBeLessThan(2500);
+    expect(done).toMatchObject({ ok: false, stopReason: "no_first_response" });
   }, 20_000);
 
   it("connect retries on both rails every 100 ms never reset it (tests 2, 5)", async () => {
@@ -294,3 +316,59 @@ describe("the compaction pin (test 29)", () => {
 
 // Adapter turns in this suite use an isolated durable store.
 useOutsideStoreFixture();
+
+it("DAYFIX5 a silent local turn names Ollama and never blames Flux", async () => {
+  await start([], { model: "ollama::fixture" });
+  const done = await completed();
+  expect([done.stopReason, errors(), turnsCompleted()]).toEqual(["no_first_response", ["Ollama did not answer in time. Try again in a moment."], 1]);
+});
+
+describe("routine first connection", () => {
+  const data = { error_kind: "http", message: "request error: error sending request for url (https://example.invalid/v1/chat/completions): client error (Connect): tcp connect error: Connection refused" };
+  const failed = { at: 50, error: { code: -32603, message: "Internal error", data } };
+  const recovers = { ...failed, nextPrompt: [chunk(10), endTurn(30)] };
+
+  it("tries the first failed connection once and completes the same turn", async () => {
+    const { prompts, startedAt } = await start([recovers], { routine: true });
+    const done = await completed();
+    expect([done.ok, prompts(), turnsCompleted(), errors()]).toEqual([true, 2, 1, []]);
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(500);
+  });
+
+  it("stops after the second failed connection with one safe line", async () => {
+    const { prompts } = await start([failed], { routine: true });
+    const done = await completed();
+    expect([done.ok, prompts(), turnsCompleted(), errors()]).toEqual([false, 2, 1, ["Fuigo couldn't connect to the model. Check your connection and try again."]]);
+  });
+
+  it.each([
+    ["a tool", [tool(5, "start"), tool(15, "completed"), recovers]],
+    ["an answer", [chunk(10), recovers]],
+    ["a helper", [notify(10, { sessionUpdate: "subagent_spawned", agent_id: "helper" }), recovers]],
+    ["an engine retry", [notify(10, { sessionUpdate: "retry_state", type: "retrying", attempt: 1 }), recovers]],
+    ["a response", [{ ...recovers, error: { ...failed.error, data: { ...data, http_status: 401 } } }]],
+    ["an uncertain send", [{ ...recovers, error: { ...failed.error, data: { ...data, message: "error sending request for url (https://example.invalid/): connection reset" } } }]],
+    ["a chat", [recovers]],
+  ] as const)("never resubmits after %s", async (why, script) => {
+    const { prompts } = await start([...script], { routine: why !== "a chat" });
+    const done = await completed();
+    expect([done.ok, prompts(), turnsCompleted()]).toEqual([false, 1, 1]);
+  });
+
+  it("rechecks permission to send before the second prompt", async () => {
+    const beforeRound = vi.fn(() => { throw new Error("MEMORY_CONTEXT_REVOKED"); });
+    const { prompts } = await start([recovers], { routine: true, beforeRound });
+    const done = await completed();
+    expect([done.ok, prompts(), beforeRound.mock.calls.length, turnsCompleted()]).toEqual([false, 1, 1, 1]);
+  });
+
+  it("Stop during the connection wait prevents another prompt", async () => {
+    const { adapter, prompts } = await start([recovers], { routine: true });
+    await expect.poll(() => { try { return prompts(); } catch { return 0; } }).toBe(1);
+    await sleep(120);
+    await adapter.interruptTurn("fhang");
+    const done = await completed();
+    await sleep(600);
+    expect([done.stopReason, prompts(), turnsCompleted()]).toEqual(["cancelled", 1, 1]);
+  });
+});

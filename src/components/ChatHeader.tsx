@@ -2,38 +2,35 @@
 // computes can be measured on its own, in a real browser, at real container
 // widths (src/e2e/chat-header.human.spec.ts).
 //
-// What was wrong: every control in the shipped header was `shrink-0`, so the
-// identity cluster absorbed the whole shortage and the bot's name measured
-// 0px in a 390px column — six unlabelled icons and no conversation name.
+// One row, 56 high (the 1.0.28 bar). Left: the bot, its open chat, a new chat.
+// Right: the model, what the bot works with (Files, Browser, Computer), Call,
+// "{name}'s settings" and "...". The menu holds what is about the bot but not
+// needed on every screen: Memory, Teach, Find, Usage, Inspector.
 //
-// What it does now: the header decides its own layout from what it can
-// measure (`@/lib/chat-header-layout`). Bot identity, Stop, the task/model
-// context and the call button keep their place at every width. Secondary
-// metadata (role label, usage, Inspector) is RELOCATED into one
-// keyboard-reachable More menu first, then the chips fold to icons (the task
-// keeps its title one step longer), then the header takes a deliberate
-// second row — with the labels back — and only then do real controls move
-// into the menu. Nothing is clipped and nothing is silently dropped.
-//
-// It answers to the CHAT CONTAINER, not the window: the same shortage happens
-// in a 1600px window with the sidebar and the computer panel open.
+// It answers to the CHAT COLUMN, not the window (`@/lib/chat-header-layout`):
+// words fold to icons first, then the three tools move into the menu, and only
+// a phone-wide column gets the phone form. Nothing is clipped, nothing is
+// dropped without a place in the menu.
 import { preloadBotSettings } from "@/lib/preload-bot-settings";
-import { useMemo, useRef, useState } from "react";
-import { Bug, Cpu, Folder, Monitor, Plus, Search, Sparkles, Square, UserRound } from "lucide-react";
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Brain, Bug, ChevronDown, Gauge, Cpu, Folder, Globe, Monitor, Plus, Search, SlidersHorizontal, Sparkles, UserRound } from "lucide-react";
 
+import { BAR_BUTTON, FOCUS, PICKED, ToolChip, Trough } from "./chat-bar/BarParts";
 import { cn } from "@/lib/cn";
 import { browserIsThePlace } from "@/lib/browser-is-the-place";
 import { OpenBotListButton } from "./OpenBotListButton";
-import { COMPACT_BUBBLE, COMPACT_SQUARE } from "@/lib/compact-chip";
 import { t } from "@/lib/i18n";
-import { possessive } from "@/lib/possessive";
+import { withPossessive } from "@/lib/possessive";
+import { selectComputerPanelView, useComputerPanelView } from "@/lib/computer-panel-view";
+import { botRole, BOT_ROLE_TITLE } from "@/lib/bot-role";
 import { isMascotAnimated, stateForBot } from "@/lib/mascot";
 import { useDesktopSurface } from "@/lib/use-surface";
 import { useNarrowViewport } from "@/lib/media-query";
 import { OPEN_MODEL_PICKER_EVENT } from "@/lib/local-models-view";
-import { formatTokens, formatUsd, freshTokens, hasFiniteCost, usageChip, usageReport } from "@/lib/usage";
-import { HEADER_FLOOR_PX, HEADER_HYSTERESIS_PX, HEADER_RELOCATION_ORDER, PHONE_MENU_SLOTS, chatHeaderContentKey, headerNeedsPhoneForm, useChatHeaderLayout, type HeaderSlot } from "@/lib/chat-header-layout";
-import { skillRecorderAvailable } from "@/lib/feature-flags";
+import { isPhoneClient } from "@/lib/phone-client";
+import { usageChip } from "@/lib/usage";
+import { chatHeaderContentKey, useChatHeaderLayout } from "@/lib/chat-header-layout";
+import { builtInBrowserEnabled, skillRecorderAvailable } from "@/lib/feature-flags";
 import { isCloudOrigin } from "@/lib/cloud-workspace";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
 import { useStore, type AppState, type Bot, type InstanceInfo, type Message } from "@/state/store";
@@ -41,20 +38,23 @@ import { useStore, type AppState, type Bot, type InstanceInfo, type Message } fr
 import { BotAvatar } from "./Avatar";
 import { CallButton } from "./CallControls";
 import { ChatHeaderMenu, type HeaderMenuItem } from "./ChatHeaderMenu";
-import { StillWorkingLine } from "./shell/StillWorkingLine";
+import { LazyBoundary, LOAD_FAILURE, retryableLazy } from "./LazyBoundary";
+import { usePanelButton } from "@/lib/side-panel-room";
 import { openFiles } from "@/lib/open-files";
-import { MemoryLauncher } from "./MemoryLauncher";
 import { modShortcut } from "@/lib/mod-shortcut";
+import { ModelChipLine, useChatInstances } from "./ModelChip";
 import { ModelPicker } from "./ModelPicker";
-import { RenameTitle } from "./RenameTitle";
-import { RoleBadge } from "./RoleBadge";
+import { RoleIcon } from "./RoleBadge";
+import { StopTurn, useStopInHeader } from "./StopTurn";
 import { TaskPicker } from "./TaskPicker";
-import { UsagePopover } from "./UsagePopover";
 import { findTask, taskCount } from "@/lib/task-window";
-import { WorkingDots } from "@/components/WorkingIndicator";
 import { catalogModelLabel } from "../../shared/catalog-model-label";
 import { useKnownModels } from "@/lib/use-known-models";
 import { useWindowDrag } from "@/hooks/use-window-drag";
+
+// Shown after ten quiet minutes of one turn, so it loads once a bot works.
+const { Component: MemoryLauncher, retry: retryMemory } = retryableLazy(() => import("./MemoryLauncher").then(module => ({ default: module.MemoryLauncher })));
+const StillWorking = retryableLazy(() => import("./shell/StillWorkingLine").then((module) => ({ default: module.StillWorkingLine })));
 
 export interface EffectiveWorkspace {
   path?: string;
@@ -88,100 +88,11 @@ export function workspaceDetail(workspace: EffectiveWorkspace): string {
   return t("chatHeader.noDedicatedWorkspace");
 }
 
-const folderName = (path: string) => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
-const GENERATED_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** What the folder chip reads. A folder Murage made for a task is named by
- * an id nobody chose or recognises, so the chip says Files for it; a folder
- * the person picked keeps its own name. The full location is always in the
- * chip's title and accessible name. */
-export function workspaceChipLabel(workspace: EffectiveWorkspace): string {
-  const name = workspace.path ? folderName(workspace.path) : "";
-  return name && !GENERATED_ID.test(name) ? name : t("chatHeader.files");
-}
-
-/** Opens this bot/task's deliverables — the effective workspace, never the
- * agent's folder SETTING. Working-folder configuration stays in the profile
- * and is not changed by file navigation. */
-export function WorkingFolderChip({ bot }: { bot: Bot }) {
-  const desktop = useDesktopSurface();
-  const workspace = effectiveWorkspace(bot);
-  if (desktop !== true) return null;
-  const detail = workspaceDetail(workspace);
-  return (
-    <button
-      data-header-labelled="folder"
-      onClick={() => openFiles({ botId: bot.id, threadId: bot.threadId })}
-      className={cn(
-        "flex max-w-[180px] items-center gap-1.5 rounded-full border border-hairline/40 bg-raised/60 px-2.5 py-1 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink",
-        COMPACT_SQUARE,
-      )}
-      title={detail}
-      // Friendly action first, resolved location second: a screen reader
-      // hears both, and the folded icon-only form is still self-describing.
-      aria-label={`${workspaceActionLabel(workspace)}: ${detail}`}
-    >
-      <Folder size={12} className="chip-trim:size-[14px]" />
-      <span className="truncate chip-trim:hidden">{workspaceChipLabel(workspace)}</span>
-    </button>
-  );
-}
-
-/** What the open task has spent — quiet until the first turn settles.
- *
- * Click still opens the bot's settings, where the Usage card lives. The
- * breakdown is no longer only there: hovering or focusing the chip opens
- * `UsagePopover` beside it, which is the affordance a native `title` could
- * never be (see the note at the top of that file). */
-export function UsageChip({ bot }: { bot: Bot }) {
-  const { state, dispatch } = useStore();
-  const usage = findTask(bot, bot.threadId)?.usage;
-  const billing = state.instances.find((i) => i.instanceId === bot.modelSelection.instanceId)?.snapshot.billing;
-  const text = usage ? usageChip(usage, billing) : "";
-  if (!usage || !text) return null;
-  // Every line, always the same shape — including the honest sentences for an
-  // engine that reports no cache or no cost, and the caveat that says these
-  // are the LAST SETTLED turn's figures while a turn is still running.
-  const lines = usageReport(usage, { billing, busy: bot.busy, activity: bot.activity });
-  // folded: one figure — cost when the engine reports one, else tokens
-  // Folded, the same rule: money only where money is owed.
-  const short = billing === "metered" && hasFiniteCost(usage.costUsd)
-    ? formatUsd(usage.costUsd)
-    : formatTokens(freshTokens(usage));
-  return (
-    <UsagePopover
-      lines={lines}
-      onAllBots={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })}
-      // Leaving the header entirely is the layout's decision now (the chip is
-      // relocated into the More menu, figure intact), so the wrapper has no
-      // fold of its own; the button keeps its `chip-trim:px-2`, and the two
-      // spans keep the swap between the full figure and `short`.
-      trigger={({ describedBy }) => (
-        <button
-          onClick={() => dispatch({ type: "toggleSettings", open: true })}
-          // Read-only status whose click target is the agent profile — the same
-          // place the header name goes. In a narrow column it is a duplicate that
-          // costs the conversation its name.
-          className="whitespace-nowrap rounded-full border border-hairline/40 bg-raised/60 px-2.5 py-1 text-[12px] tabular-nums text-ink-secondary hover:bg-raised hover:text-ink chip-trim:px-2"
-          aria-describedby={describedBy}
-          aria-label={`Usage: ${text}`}
-        >
-          <span className="chip-trim:hidden">{text}</span>
-          <span className="hidden chip-trim:inline">{short}</span>
-        </button>
-      )}
-    />
-  );
-}
-
-/** The chip's one-line figure, for the More menu. The hover popover needs an
- * anchor the menu cannot give it, so the relocated item carries the same
- * figure and the same destination as the chip's own click. */
+/** What the open chat has used, for the menu's Usage row. Empty until the first turn settles; the row opens the page
+ *  with the whole report. */
 function usageMenuText(bot: Bot, instances: readonly InstanceInfo[]): string {
   const usage = findTask(bot, bot.threadId)?.usage;
-  if (!usage) return "";
-  const billing = instances.find((i) => i.instanceId === bot.modelSelection.instanceId)?.snapshot.billing;
-  return usageChip(usage, billing);
+  return usage ? usageChip(usage, instances.find((i) => i.instanceId === bot.modelSelection.instanceId)?.snapshot.billing) : "";
 }
 
 export function ChatHeader({
@@ -190,36 +101,95 @@ export function ChatHeader({
   mascotMotion,
   findOpen,
   onToggleFind,
+  settingsPanelOpen,
+  onToggleSettingsPanel,
+  settingsButtonRef,
+  moreButtonRef,
 }: {
   bot: Bot;
   messages: Message[];
   mascotMotion: AppState["mascotMotion"];
   findOpen: boolean;
   onToggleFind: () => void;
+  /** "{name}'s settings", the panel beside the chat (BotSidePanel.tsx). ChatView owns it. */
+  settingsPanelOpen: boolean;
+  onToggleSettingsPanel: () => void;
+  settingsButtonRef?: RefObject<HTMLButtonElement | null>;
+  /** "...", the one control at every width: where focus goes when what opened a panel is no longer in the bar. */
+  moreButtonRef?: RefObject<HTMLButtonElement | null>;
 }) {
   const { state, dispatch } = useStore();
   const windowDrag = useWindowDrag();
   const headerRef = useRef<HTMLDivElement>(null);
-  const moreRef = useRef<HTMLButtonElement>(null);
-  const [memoryOpen, setMemoryOpen] = useState(false);
+  const ownMoreRef = useRef<HTMLButtonElement>(null);
+  const moreRef = moreButtonRef ?? ownMoreRef;
+  const pillRef = useRef<HTMLButtonElement>(null);
+  const openedBy = useRef<HTMLButtonElement>(null);
+  const modelOpener = useMemo(() => ({ get current() { return openedBy.current?.isConnected ? openedBy.current : pillRef.current; } }), []);
+  const [modelsOpen, setModelsOpen] = useState(false);
+  const openModels = (opener: HTMLButtonElement | null) => {
+    openedBy.current = opener;
+    window.dispatchEvent(new CustomEvent(OPEN_MODEL_PICKER_EVENT));
+  };
+  const [memoryFor, setMemoryFor] = useState<string | null>();
+  const memoryOpen = memoryFor === bot.id;
+  useEffect(() => { setMemoryFor(undefined); }, [bot.id]);
   const desktop = useDesktopSurface();
-  // A phone: the header is a back circle, the bot's name pill and one round
-  // "..." menu. The model, the bot's computer and the bot's profile live in
-  // that menu, along with every control the row would otherwise fold. The
-  // tablet and desktop headers do not change.
+  // A phone: a back circle, the bot's name pill, its chats, Call and one round
+  // "..." menu, which also holds the model, the tools and the bot's settings.
   const narrowViewport = useNarrowViewport();
+  const stopInHeader = useStopInHeader();
   const { capabilities } = useDesktopCapabilities();
   // TEACH-ENTRY D1: the same gate the You menu uses (desktop app, macOS, not Cloud, switch on).
   const teachAvailable = skillRecorderAvailable(state.config, desktop, isCloudOrigin(), capabilities.host?.platform);
   const workspace = effectiveWorkspace(bot);
-  const usageText = usageMenuText(bot, state.instances);
+  const instances = useChatInstances(state.instances, bot.threadId, workspace.path, modelsOpen, JSON.stringify([bot.modelSelection.instanceId, bot.modelSelection.connectionId]));
+  const usage = usageMenuText(bot, instances);
   const task = findTask(bot, bot.threadId);
 
   const computerLive = Boolean(bot.busy) && bot.browserMounted === true && browserIsThePlace(bot, state.config,
     state.instances.find(instance => instance.instanceId === bot.modelSelection.instanceId));
-  const computerLabel = computerLive
-    ? t("chatHeader.computerInUse", { label: t("chatHeader.computer") })
-    : t("chatHeader.computer");
+  // On a phone the panel says where the bot's computer is and shows no browser (ComputerPanel.tsx), so none is offered.
+  const browserEnabled = builtInBrowserEnabled(state.config) && bot.browser !== false && !isPhoneClient();
+  const savedView = useComputerPanelView(bot.id);
+  const panel = !state.computerOpen ? null : savedView === "browser" && browserEnabled ? "browser" : "computer";
+  const pane = state.workspacePane;
+  const closeFiles = () => dispatch({ type: "workspacePane", action: { type: "setOpen", open: false } });
+  const closeComputer = () => dispatch({ type: "toggleComputer", open: false });
+  useLayoutEffect(() => {
+    if (bot.busy && pane.open && (pane.expanded || (pane.compact && pane.compactView === "workspace"))) {
+      dispatch({ type: "workspacePane", action: { type: "setCompactView", view: "chat" } });
+    }
+  }, [bot.busy, pane.open, pane.expanded, pane.compact, pane.compactView, dispatch]);
+  const showPanel = (view: "browser" | "computer") => {
+    selectComputerPanelView(bot.id, view);
+    dispatch({ type: "toggleComputer", open: true });
+  };
+  // The pane shows the files of one chat. Pressed means this chat's; memory or another chat's files leave the button free
+  // to turn the pane to these. A pane opened from here goes along when another chat is shown; a saved file or the file
+  // library, opened for itself, stays until the button is pressed.
+  const request = pane.filesRequest;
+  const workspaceShown = pane.open && !(pane.compact && pane.compactView === "chat");
+  const filesShown = workspaceShown && pane.section === "files";
+  // Asked for with no bot of its own, a saved file or the library is nobody's chat.
+  const filesOpen = filesShown && !(!request?.botId && (request?.artifactId || request?.library)) && (request?.botId ?? bot.id) === bot.id && (request?.threadId ?? bot.threadId) === bot.threadId;
+  const filesFollow = useRef(false);
+  filesFollow.current = filesShown && !filesOpen && !request?.artifactId && !request?.library;
+  const toggleFiles = () => {
+    openFiles({ botId: bot.id, threadId: bot.threadId });
+  };
+  useEffect(() => { if (filesFollow.current) toggleFiles(); }, [bot.id, bot.threadId]);
+  const files = usePanelButton("workspace", filesOpen, toggleFiles, closeFiles);
+  const memory = usePanelButton("workspace", workspaceShown && pane.section === "memory", () => setMemoryFor(bot.id), closeFiles);
+  const browser = usePanelButton("computer", panel === "browser", () => showPanel("browser"), closeComputer);
+  const computer = usePanelButton("computer", panel === "computer", () => showPanel("computer"), closeComputer);
+  const toggleInspector = () => dispatch({ type: "toggleInspector" });
+  const inspector = usePanelButton("inspector", state.inspectorOpen, toggleInspector, toggleInspector);
+  const settingsName = withPossessive(t("chatHeader.botSettings", { name: bot.name }), bot.name);
+  const openProfile = withPossessive(t("chatHeader.openProfile", { name: bot.name }), bot.name);
+  const ownBrowser = withPossessive(t("browser.ownBrowser", { name: bot.name }), bot.name);
+  const browserName = computerLive ? t("chatHeader.computerInUse", { label: ownBrowser }) : ownBrowser;
+  const chats = taskCount(bot);
 
   // Anything that changes what the header has to fit restarts the ladder at
   // its richest layout, so a shorter name or a settled turn gives relocated
@@ -229,142 +199,53 @@ export function ChatHeader({
     bot.threadId,
     bot.name,
     String(bot.busy ?? false),
-    usageText,
-    workspace.origin,
-    workspace.path ?? "",
     String(desktop),
+    String(browserEnabled),
+    String(computerLive),
     // The chips' own labels: a task switch or a model change widens or
     // narrows the secondary track without changing the header's box, which
     // is the one thing the ResizeObserver cannot see.
     task?.title ?? "",
-    String(taskCount(bot)),
+    String(chats),
+    String(stopInHeader),
     bot.modelSelection.instanceId,
     bot.modelSelection.model,
     String(bot.modelSelection.effort ?? ""),
-  ], teachAvailable);
-  const { layout, slots, contentWidth } = useChatHeaderLayout(headerRef, contentKey);
-  // D7d: a column too narrow for the two-row never-move set (a right panel open) takes the phone form,
-  // and leaves it only 16 px past the floor so a wobble cannot flip it.
-  const floorPhone = useRef(false);
-  if (!floorPhone.current && headerNeedsPhoneForm(contentWidth)) floorPhone.current = true;
-  else if (floorPhone.current && contentWidth >= HEADER_FLOOR_PX + HEADER_HYSTERESIS_PX) floorPhone.current = false;
-  const phone = narrowViewport || floorPhone.current;
-  const twoRow = layout.twoRow;
-  // On a phone every relocatable slot is in the menu, whatever the measured
-  // layout says; `roleLabel` still folds to its icon in place.
-  const menuSlots = useMemo<ReadonlySet<HeaderSlot>>(() => (phone ? new Set<HeaderSlot>(PHONE_MENU_SLOTS) : slots), [phone, slots]);
-  const inHeader = (slot: HeaderSlot) => !menuSlots.has(slot);
+  ]);
+  const { layout, step, hidePayer } = useChatHeaderLayout(headerRef, contentKey);
+  const phone = narrowViewport || layout.phone;
+  // A later desktop opening that rotates back to phone belongs to the pill, even if More is still mounted.
+  useEffect(() => { if (!phone) openedBy.current = null; }, [phone]);
+  const toolsInMenu = phone || layout.toolsInMenu;
 
   useKnownModels();
   const modelLabel = phone ? catalogModelLabel(bot.modelSelection.model) : undefined;
-  const menuItems = useMemo<HeaderMenuItem[]>(() => {
-    const byId: Partial<Record<HeaderSlot, HeaderMenuItem>> = {
-      // roleLabel folds to its icon in place — the badge keeps its accessible
-      // name, so there is no action to relocate.
-      usage: usageText
-        ? {
-            id: "usage",
-            label: t("chatHeader.usageMenu", { usage: usageText }),
-            description: t("chatHeader.usageDetail"),
-            onSelect: () => dispatch({ type: "toggleSettings", open: true }),
-          }
-        : undefined,
-      inspector: {
-        id: "inspector",
-        label: t("chatHeader.inspector"),
-        description: t("chatHeader.inspectorDetail"),
-        icon: <Bug size={16} />,
-        checked: state.inspectorOpen,
-        onSelect: () => dispatch({ type: "toggleInspector" }),
-      },
-      computer: {
-        id: "computer",
-        label: computerLabel,
-        icon: <Monitor size={16} />,
-        checked: state.computerOpen,
-        onSelect: () => dispatch({ type: "toggleComputer" }),
-      },
-      find: {
-        id: "find",
-        label: t("chatHeader.find"),
-        description: modShortcut("F"),
-        icon: <Search size={16} />,
-        checked: findOpen,
-        onSelect: onToggleFind,
-      },
-      teach: teachAvailable
-        ? {
-            id: "teach",
-            label: t("chatHeader.teach", { name: bot.name }),
-            description: t("chatHeader.teachDetail"),
-            icon: <Sparkles size={16} />,
-            onSelect: () => dispatch({ type: "showSkillRecorder", via: "entry", forBotId: bot.id }),
-          }
-        : undefined,
-      memory: {
-        id: "memory",
-        label: t("chatHeader.memory"),
-        onSelect: () => setMemoryOpen(true),
-      },
-      folder:
-        desktop === true
-          ? {
-              id: "folder",
-              label: workspaceActionLabel(workspace),
-              description: workspaceDetail(workspace),
-              icon: <Folder size={16} />,
-              onSelect: () => openFiles({ botId: bot.id, threadId: bot.threadId }),
-            }
-          : undefined,
-    };
-    // Menu order follows the header's own priority order, so the control that
-    // moved most recently is always last in the list.
-    const order: readonly HeaderSlot[] = phone ? PHONE_MENU_SLOTS : HEADER_RELOCATION_ORDER;
-    const relocated = order.filter((slot) => menuSlots.has(slot))
-      .map((slot) => byId[slot])
-      .filter((item): item is HeaderMenuItem => Boolean(item));
-    if (!phone) return relocated;
-    // The phone header drops the profile click target, the model chip and the
-    // computer button; each is an entry here instead. The computer entry is
-    // already in `relocated` (it is a slot), so it is not added twice.
-    const profile: HeaderMenuItem = {
-      id: "profile",
-      label: t("settings.bot.header.title"),
-      description: `Open ${possessive(bot.name)} profile`,
-      icon: <UserRound size={16} />,
-      onSelect: () => dispatch({ type: "toggleSettings", open: true }),
-    };
-    const model: HeaderMenuItem = {
-      id: "model",
-      label: t("settings.bot.model.title"),
-      description: modelLabel,
-      icon: <Cpu size={16} />,
-      // The picker stays mounted (hidden chip) and opens on this event, so
-      // the model list, search and engine switch are the same ones as ever.
-      onSelect: () => window.dispatchEvent(new CustomEvent(OPEN_MODEL_PICKER_EVENT)),
-    };
-    return [profile, model, ...relocated];
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    menuSlots,
-    phone,
-    teachAvailable,
-    bot.id,
-    bot.name,
-    modelLabel,
-    usageText,
-    state.inspectorOpen,
-    state.computerOpen,
-    computerLabel,
-    findOpen,
-    onToggleFind,
-    dispatch,
-    desktop,
-    workspace.origin,
-    workspace.path,
-    bot.id,
-    bot.threadId,
-  ]);
+  const menuGroups: (HeaderMenuItem | false)[][] = [
+    // What the phone form has no room for.
+    phone ? [
+      { id: "profile", label: t("settings.bot.header.title"), description: openProfile, icon: <UserRound size={16} />, onSelect: () => dispatch({ type: "toggleSettings", open: true }) },
+      // The picker stays mounted (hidden chip) and opens on this event: the same list, search and engine switch as ever.
+      { id: "model", label: t("settings.bot.model.title"), description: modelLabel, icon: <Cpu size={16} />, onSelect: () => openModels(moreRef.current) },
+      { id: "new-chat", label: t("chatHeader.newChatWith", { name: bot.name }), icon: <Plus size={16} />, onSelect: () => dispatch({ type: "newTask", botId: bot.id }) },
+    ] : [],
+    toolsInMenu ? [
+      desktop === true && { id: "folder", label: workspaceActionLabel(workspace), description: workspaceDetail(workspace), icon: <Folder size={16} />, checked: files.pressed, onSelect: files.click },
+      browserEnabled && { id: "browser", label: t("settings.bot.browser.title"), description: computerLive ? browserName : undefined, icon: <Globe size={16} />, checked: browser.pressed, onSelect: browser.click },
+      { id: "computer", label: t("chatHeader.computer"), icon: <Monitor size={16} />, checked: computer.pressed, onSelect: computer.click },
+    ] : [],
+    [
+      { id: "memory", label: t("chatHeader.memory"), description: t("chatHeader.memoryDetail", { name: bot.name }), icon: <Brain size={16} />, checked: desktop ? memory.pressed : undefined, onSelect: memory.click },
+      teachAvailable && { id: "teach", label: t("chatHeader.teachWord"), description: t("chatHeader.teachDetail", { name: bot.name }), icon: <Sparkles size={16} />, onSelect: () => dispatch({ type: "showSkillRecorder", via: "entry", forBotId: bot.id }) },
+    ],
+    [
+      { id: "find", label: t("chatHeader.find"), description: modShortcut("F"), icon: <Search size={16} />, checked: findOpen, onSelect: onToggleFind },
+      { id: "usage", label: t("settings.section.usage"), description: [t("chatHeader.usageDetail"), usage].filter(Boolean).join(" · "), icon: <Gauge size={16} />, onSelect: () => dispatch({ type: "toggleSettings", open: true, intent: { section: "usage" } }) },
+      !phone && { id: "settings", label: settingsName, description: t("chatHeader.botSettingsDetail"), icon: <SlidersHorizontal size={16} />, checked: settingsPanelOpen, onSelect: onToggleSettingsPanel },
+    ],
+    [{ id: "inspector", label: t("chatHeader.inspector"), description: t("chatHeader.inspectorDetail"), icon: <Bug size={16} />, checked: inspector.pressed, onSelect: inspector.click }],
+  ];
+  const menuItems = menuGroups.map((group) => group.filter((item): item is HeaderMenuItem => item !== false)).filter((group) => group.length > 0)
+    .flatMap((group, at) => group.map((item, first) => (at > 0 && first === 0 ? { ...item, line: true } : item)));
 
   const avatar = (
     <BotAvatar
@@ -377,275 +258,122 @@ export function ChatHeader({
     />
   );
 
+  const role = botRole(bot) !== "member" && <span className="flex shrink-0 text-ink-secondary" title={BOT_ROLE_TITLE[botRole(bot)]}><RoleIcon bot={bot} size={15} /></span>;
+  const identity = (
+    <>
+      <span className="flex size-[28px] shrink-0 items-center justify-center">{avatar}</span>
+      <span data-chat-header-name dir="auto" className="block min-w-0 truncate text-[14.5px] font-semibold text-ink">{bot.name}</span>
+    </>
+  );
+
   return (
     <>
     <div
       ref={headerRef}
       data-chat-header
-      data-chat-header-rows={twoRow ? "2" : "1"}
       data-chat-header-phone={phone ? "" : undefined}
-      // The stamp `chip-trim:`/`chip-trim:` utilities answer to
-      // (src/styles.css): chips fold to icons when the LAYOUT says so, not at
-      // a container breakpoint.
-      data-chat-header-chips={layout.chips}
-      data-chat-header-relocated={menuSlots.size}
+      // `chip-trim:` and `chip-fold:` (src/styles.css) answer to this stamp, not to a container breakpoint.
+      data-chat-header-chips={phone ? "compact" : layout.chips}
+      data-chat-header-short={layout.toolWords ? undefined : ""}
+      data-chat-header-step={step}
       {...windowDrag}
       className={cn(
-        "flex items-center gap-2 px-5 py-3",
-        twoRow ? "flex-wrap" : "flex-nowrap",
-        // The menu's ModelPicker anchors to the header's bottom edge.
-        phone && "relative",
-        // Below md the drawer button is this row's first item, so the row
-        // starts nearer the edge; the desktop keeps its px-5.
-        "pl-3 md:pl-5",
-        // The status bar sits over this row in a standalone install. calc()
-        // rather than a bare pt-[env()] so the desktop keeps its py-3 top
-        // padding when the inset resolves to 0px.
-        "pt-[calc(0.75rem+env(safe-area-inset-top))]",
+        // Words, icons and gaps are in px here, and so are the buttons: at a larger root size they would run over each other.
+        "relative flex shrink-0 items-center gap-[8px] border-b border-(--lk-line) [--spacing:4px] px-[12px] pb-2",
+        !phone && "md:pl-3.5 md:pr-4",
+        // The status bar sits over this row in a standalone install; 0px elsewhere.
+        "min-h-[calc(56px+env(safe-area-inset-top))] pt-[calc(0.5rem+env(safe-area-inset-top))]",
       )}
     >
-      {/* Identity. `min-w-0 flex-1` is the fix: this cluster now TAKES the
-          space the controls leave instead of being the only thing that gives.
-          `nameTrackMinimum` in the layout hook is what stops "what is left"
-          from meaning zero. */}
-      {/* Phones only: the way into the bot list, on this row so it is centred
-          with the avatar, the name and the ••• (OpenBotListButton.tsx). */}
+      {/* Phones only: the way into the bot list (OpenBotListButton.tsx). */}
       <OpenBotListButton circle={phone} />
-      <div
-        data-chat-header-pill={phone ? "" : undefined}
-        className={cn(
-          "flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 py-1 chip-trim:gap-1.5 chip-trim:px-0",
-          // Phone: the identity is a pill, and it is a label, not a button.
-          phone && "h-9 gap-2 rounded-full border border-hairline bg-card px-2 py-0 chip-trim:gap-2 chip-trim:px-2",
-        )}
-      >
-        {phone ? (
+      {/* The left part takes what the right part leaves; the name in it gives way first, down to `nameTrackMinimum`. */}
+      <div className="flex min-w-0 flex-1 items-center gap-[8px]">
+      {phone ? (
+        <button ref={pillRef} type="button" data-chat-header-pill aria-haspopup="dialog" aria-expanded={modelsOpen}
+          onClick={() => openModels(pillRef.current)}
+          className={cn("flex h-11 -my-1 min-w-0 flex-1 items-center gap-0.5 rounded-full border border-hairline bg-card px-1 text-left", FOCUS, modelsOpen && PICKED)}>
           <span className="flex size-7 shrink-0 items-center justify-center">{avatar}</span>
-        ) : (
-        <button
-          onClick={() => dispatch({ type: "toggleSettings", open: true })}
-          onPointerEnter={preloadBotSettings} onFocus={preloadBotSettings} onPointerDown={preloadBotSettings}
-          // Folded, the 40px button and the 10px gaps beside it are 20px the
-          // NAME needs more: measured at a 320px column, the guaranteed track
-          // came out one pixel short of its 96px floor with the desktop
-          // sizes. The 28px mascot is unchanged; only its padding and the
-          // gaps shrink, and the target stays a 32px square.
-          className="flex size-10 shrink-0 items-center justify-center rounded-lg hover:bg-raised/50 chip-trim:size-8"
-          title="Bot settings"
-          aria-label={`Open ${possessive(bot.name)} profile`}
-        >
-          {avatar}
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-1">
+              <span data-chat-header-name="plain" dir="auto" className="block min-w-0 truncate text-[15px] font-semibold leading-5 text-ink">{bot.name}</span>
+              {role}
+            </span>
+            <ModelChipLine bot={bot} named={modelLabel} instances={instances} />
+          </span>
+          <ChevronDown size={14} aria-hidden="true" className="shrink-0 text-ink-secondary" />
         </button>
-        )}
-        {/* min-w-0 but NOT flex-1: the cluster around it already takes the
-            leftover width, so leaving the name at its natural size keeps the
-            role badge and the working dots beside the name instead of pushing
-            them to the far edge of an empty track. */}
-        <div data-chat-header-name className="min-w-0">
-          <RenameTitle
-            key={bot.id}
-            value={bot.name}
-            onCommit={(name) => dispatch({ type: "updateBot", botId: bot.id, patch: { name } })}
-            // A phone opens the profile from the ... menu, so the name is not a second way in.
-            onActivate={phone ? undefined : () => dispatch({ type: "toggleSettings", open: true })}
-            showEditButton={!phone}
-            // block on a phone: with no profile button the name is a plain span, and only a block clips.
-            className={cn("truncate text-[15px] font-semibold text-ink", phone && "block")}
-            inputClassName="max-w-[220px] rounded bg-inset px-1.5 py-0.5 text-[15px] font-semibold"
-            // 40px of shrink-0 pencil beside a name that has no width left to
-            // give. Rename is the Name field in the agent profile, which the
-            // name button itself opens.
-            editButtonClassName="chip-trim:hidden"
-          />
+      ) : (
+        <div className="flex min-w-0 items-center gap-[6px]">
+          <button
+            type="button"
+            onClick={() => dispatch({ type: "toggleSettings", open: true })}
+            onPointerEnter={preloadBotSettings} onFocus={preloadBotSettings} onPointerDown={preloadBotSettings}
+            title={withPossessive(t("chatHeader.allSettings", { name: bot.name }), bot.name)}
+            aria-label={openProfile}
+            className={cn("flex h-9 min-w-0 items-center gap-2 rounded-[10px] px-1.5 hover:bg-(--tile)", FOCUS)}
+          >
+            {identity}
+          </button>
+          {role}
         </div>
-        {/* Three tiers, one mark. Without shrink-0 and nowrap this pill was
-            measured at 390px wrapping to three lines, taking the header from
-            72px to 85.5px, overlapping the Find button by 79.4px and leaving
-            the bot name 0px wide — both live on the badge itself. Folded, the
-            icon carries the signal and the chip's accessible name stays whole. */}
-        <RoleBadge
-          bot={bot}
-          labelClassName={inHeader("roleLabel") ? undefined : "hidden"}
-          className={inHeader("roleLabel") ? undefined : "px-1"}
-        />
-        {bot.busy && <WorkingDots className="text-ink-secondary" />}
-      </div>
+      )}
 
-      {/* Secondary track. ONE flex item, so the second row is a class change
-          (`w-full` cannot share a line) rather than a re-parent: TaskPicker
-          and ModelPicker keep their React identity, their open menus and the
-          task they have selected across every relayout. */}
-      <div
-        data-chat-header-secondary
-        className={cn(
-          "flex min-w-0 shrink-0 items-center gap-2",
-          twoRow ? "order-last w-full justify-end pt-1.5" : "w-auto",
-          // A chip that cannot fit must OVERFLOW so the layout hook can see
-          // it and take the next step, rather than squash its label to
-          // nothing and report a fit. So: `shrink-0` children everywhere,
-          // except on the labelled second row, where the chips that still
-          // carry a label (all of them when "full", the task alone when
-          // "titled") may truncate down to a 5.5rem floor — that row exists
-          // to show their names, and a truncated name beats an icon.
-          !twoRow || layout.chips === "compact"
-            ? "*:shrink-0"
-            : layout.chips === "full"
-              ? "[&>[data-header-labelled]]:min-w-[5.5rem]"
-              : "[&>*:not([data-header-labelled=task])]:shrink-0 [&>[data-header-labelled=task]]:min-w-[5.5rem]",
-        )}
-      >
-        {/* The wrappers carry the floor above, and `*:min-w-0` lets the
-            pickers' own roots shrink to it so their labels truncate instead
-            of holding their full width; the roots stay `relative` and keep
-            their menus anchored exactly as before. */}
-        {/* New chat beside the chip, in the chip's track: one tap to start fresh (chats design 2.6). On one row it
-            folds away once the chips trim (chip-trim), so its width never pushes a long name onto a second row that a
-            short name would not get (chat-header.human.spec, "a short name keeps the controls that a long one
-            costs"); the list's own New chat row and Mod+Shift+N remain. On two rows (a phone) the name has its own
-            row, so the button stays and the chip's label gives way instead. */}
-        <div data-header-labelled="task" className="flex min-w-0 items-center *:min-w-0">
-          <TaskPicker bot={bot} dock />
-          <button type="button" aria-label="New chat" title={`New chat (${modShortcut("N", { shift: true })})`}
-            onClick={() => dispatch({ type: "newTask", botId: bot.id })}
-            className={cn("shrink-0 !min-w-fit rounded-md p-1 text-ink-secondary", !twoRow && "chip-trim:hidden",
-              "hover:bg-raised hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus")}>
+      {/* One chat list at every width, in the same place in the tree (as the model button below): the open list, its search
+          and a half-typed name survive a window dragged across the phone width. */}
+      <div data-header-labelled="task" className={cn("flex shrink-0 items-center gap-[6px]", phone ? "-mr-[2px]" : "ml-[6px]")}>
+        <TaskPicker bot={bot} dock />
+        {!phone && (
+          <button type="button" aria-label={t("chatHeader.newChatWith", { name: bot.name })} title={`${t("chatHeader.newChatWith", { name: bot.name })} (${modShortcut("N", { shift: true })})`} onClick={() => dispatch({ type: "newTask", botId: bot.id })} className={BAR_BUTTON}>
             <Plus size={16} aria-hidden="true" />
           </button>
-        </div>
-        {/* One picker at every width, in the same place in the tree, so a
-            phone turned past md (or a window dragged narrow) keeps an open
-            picker, its search and its focus. On a phone the chip is not
-            drawn: the ... menu's Model entry opens this picker, anchored
-            under the header, and focus comes back to the ... button. */}
-        <div data-header-labelled={phone ? undefined : "model"} className={phone ? "contents" : "flex min-w-0 *:min-w-0"}>
+        )}
+      </div>
+      </div>
+
+      {/* `shrink-0` children: what does not fit must run over, so the layout hook sees it and takes the next step. */}
+      <div data-chat-header-secondary className="flex shrink-0 items-center gap-[6px] *:shrink-0">
+        {/* The model button is cl-1028-picker's: this is its slot. One picker at every width, in the same place in the
+            tree, so an open one keeps its search and focus. On a phone the pill and the menu open the same sheet. */}
+        <div data-header-labelled={phone ? undefined : "model"} className={phone ? "contents" : "flex"}>
           <ModelPicker
             key={`model-${bot.threadId}`}
             bot={bot}
             threadId={bot.threadId}
             hideTrigger={phone}
             className={phone ? "absolute right-3 top-full" : undefined}
-            returnFocusRef={phone ? moreRef : undefined}
+            returnFocusRef={phone ? modelOpener : undefined}
+            payer={layout.settingsWords && !hidePayer}
+            chatInstances={instances}
+            onOpenChange={setModelsOpen}
           />
         </div>
-        {inHeader("folder") && <WorkingFolderChip bot={bot} />}
-        {inHeader("usage") && <UsageChip bot={bot} />}
-        {inHeader("find") && (
-          <button
-            onClick={onToggleFind}
-            aria-label={t("chatHeader.find")}
-            aria-pressed={findOpen}
-            className={cn(
-              "shrink-0 rounded-md p-1.5 hover:bg-raised",
-              findOpen ? "text-accent" : "text-ink-secondary hover:text-ink",
-            )}
-            title={`${t("chatHeader.find")} (${modShortcut("F")})`}
-          >
-            <Search size={18} />
-          </button>
+        {!toolsInMenu && (
+          <Trough data-chat-header-tools aria-label={withPossessive(t("chatHeader.toolsOf", { name: bot.name }), bot.name)} className="flex items-center gap-0.5 rounded-[10px] bg-inset p-0.5">
+            {desktop === true && <ToolChip icon={Folder} word={t("chatHeader.files")} name={`${workspaceActionLabel(workspace)}: ${workspaceDetail(workspace)}`} tip={workspaceDetail(workspace)} worded={layout.toolWords} open={files.pressed} onClick={files.click} />}
+            {browserEnabled && <ToolChip icon={Globe} word={t("settings.bot.browser.title")} name={browserName} tip={browserName} worded={layout.toolWords} open={browser.pressed} live={computerLive} onClick={browser.click} />}
+            <ToolChip icon={Monitor} word={t("settings.bot.computer.title")} name={t("chatHeader.computer")} tip={t("chatHeader.computerTip")} worded={layout.toolWords} open={computer.pressed} onClick={computer.click} />
+          </Trough>
         )}
-        {/* Call never relocates: its availability, label and voice-setup
-            fallback live inside CallTargetButton, and a menu copy would be a
-            second implementation of that logic rather than the same control.
-            It is already one icon at these widths. */}
+        <StopTurn bot={bot} header />
+        {/* Call never moves: its availability, words and voice setup live inside CallTargetButton. */}
         <CallButton bot={bot} />
-        {inHeader("computer") && (
-          <button
-            onClick={() => dispatch({ type: "toggleComputer" })}
-            aria-label={computerLabel}
-            aria-pressed={state.computerOpen}
-            className={cn(
-              "relative shrink-0 rounded-md p-1.5 hover:bg-raised",
-              state.computerOpen ? "text-accent" : "text-ink-secondary hover:text-ink",
-            )}
-            title={t("chatHeader.computerTip")}
-          >
-            <Monitor size={18} />
-            {computerLive && (
-              <span
-                data-testid="computer-button-live"
-                aria-hidden="true"
-                className="pointer-events-none absolute right-0.5 top-0.5 size-1.5 animate-pulse rounded-full bg-accent motion-reduce:animate-none"
-              />
-            )}
+        {!phone && (
+          <button ref={settingsButtonRef} type="button" onClick={onToggleSettingsPanel} aria-label={settingsName} aria-expanded={settingsPanelOpen} title={settingsName}
+            className={cn(BAR_BUTTON, layout.settingsWords && "px-2.5", settingsPanelOpen && PICKED)}>
+            <SlidersHorizontal size={16} aria-hidden="true" className="shrink-0" />
+            {layout.settingsWords && <span dir="auto" className="max-w-[170px] truncate">{settingsName}</span>}
           </button>
         )}
-        {inHeader("inspector") && (
-          <button
-            onClick={() => dispatch({ type: "toggleInspector" })}
-            aria-label={t("chatHeader.inspector")}
-            aria-pressed={state.inspectorOpen}
-            className={cn(
-              "shrink-0 rounded-md p-1.5 hover:bg-raised",
-              state.inspectorOpen ? "text-accent" : "text-ink-secondary hover:text-ink",
-            )}
-            title={t("chatHeader.inspectorDetail")}
-          >
-            <Bug size={18} />
-          </button>
-        )}
-        {/* TEACH-ENTRY D1: beside the other "about this bot" controls, directly before Memory. The word folds with the chips. */}
-        {teachAvailable && inHeader("teach") && (
-          <button
-            onClick={() => dispatch({ type: "showSkillRecorder", via: "entry", forBotId: bot.id })}
-            aria-label={t("chatHeader.teach", { name: bot.name })}
-            className="flex shrink-0 items-center gap-1 rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink"
-            title={t("chatHeader.teachTip", { name: bot.name })}
-          >
-            <Sparkles size={18} />
-            <span className="text-[13px] chip-trim:hidden">{t("chatHeader.teachWord")}</span>
-          </button>
-        )}
-        {/* Mounted at every width: only the TRIGGER moves into the menu, so a
-            memory edit in progress survives a resize. It lives in the
-            secondary track so the two-row header keeps row one to identity,
-            Stop and More, the way the design draws it. */}
-        <MemoryLauncher
-          key={`memory-${bot.id}`}
-          botId={bot.id}
-          botName={bot.name}
-          compact
-          showTrigger={inHeader("memory")}
-          // Controlled at every width, so relocating the trigger while the
-          // dialog is open cannot close it.
-          open={memoryOpen}
-          onOpenChange={setMemoryOpen}
-          returnFocusRef={moreRef}
-        />
-      </div>
-
-      {/* Row one, always, in this order: Stop, then More. */}
-      <div className="flex shrink-0 items-center gap-2">
-        {bot.busy && (
-          <button
-            onClick={() => dispatch({ type: "interrupt", botId: bot.id, threadId: bot.threadId })}
-            className={cn(
-              "flex shrink-0 items-center gap-1.5 rounded-full border border-hairline/40 bg-raised/60 px-2.5 py-1 text-[13px] text-ink-secondary hover:bg-raised hover:text-ink",
-              COMPACT_BUBBLE,
-            )}
-            title={t("chatHeader.stop")}
-            // The label survives the fold to an icon bubble, so Stop is
-            // reachable by name at every width.
-            aria-label={t("chatHeader.stop")}
-          >
-            <Square size={12} className="fill-current" />
-            <span className="chip-trim:hidden">{t("chatHeader.stopShort")}</span>
-          </button>
-        )}
-        {/* No relocation, no menu: an empty overflow button would be a control
-            that does nothing. It appears with the first relocated item. */}
-        {menuItems.length > 0 && (
-          <ChatHeaderMenu
-            items={menuItems}
-            label={t("chatHeader.more")}
-            menuLabel={t("chatHeader.moreMenu")}
-            triggerRef={moreRef}
-            variant={phone ? "phone-more" : "header"}
-          />
-        )}
+        <ChatHeaderMenu items={menuItems} label={t("chatHeader.more")} menuLabel={t("chatHeader.moreMenu")} triggerRef={moreRef} variant={phone ? "phone-more" : "header"} />
+        {/* No button of its own; mounted at every width, so a memory edit in progress survives a resize. */}
+        {memoryFor !== undefined && <LazyBoundary inline onRetry={retryMemory} {...LOAD_FAILURE}><Suspense fallback={null}>
+          <MemoryLauncher key={`memory-${bot.id}`} botId={bot.id} botName={bot.name} showTrigger={false} open={memoryOpen} onOpenChange={open => setMemoryFor(open ? bot.id : null)} returnFocusRef={moreRef} />
+        </Suspense></LazyBoundary>}
       </div>
     </div>
-    {/* UX 1.0.13 (L2A): after ten quiet minutes, Stop and "Ask what is taking long" under the header. */}
-    {bot.busy && <StillWorkingLine bot={bot} messages={messages} />}
+    {/* UX 1.0.13 (L2A): after ten quiet minutes, "Ask what is taking long" under the header. */}
+    {bot.busy && <LazyBoundary inline onRetry={StillWorking.retry}><Suspense fallback={null}><StillWorking.Component bot={bot} messages={messages} /></Suspense></LazyBoundary>}
     </>
   );
 }

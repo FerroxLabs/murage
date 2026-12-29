@@ -139,7 +139,7 @@ export function SettingsSearchResults({ query, desktop, onOpen, onLeave, current
     if (entry.scope === "app") { onOpen(entry.card); onLeave?.(); return; }
     if (entry.scope === "explainer") { leaveFor(() => { dispatch(entry.open); onLeave?.(); }); return; }
     const name = entry.id.slice(`bot.${entry.section}.`.length);
-    const opened = openSettingsAddress({ scope: "bot", botId: hit.bot?.id ?? null, section: entry.section, name }, { botIds: state.bots.map((bot) => bot.id), selectedBotId: state.selectedId }, dispatch);
+    const opened = openSettingsAddress({ scope: "bot", botId: hit.bot?.id ?? null, section: entry.section, name }, { botIds: state.bots.map((bot) => bot.id), selectedBotId: currentBotId ?? state.selectedId }, dispatch);
     if (opened) onLeave?.();
   };
   const toggles: Readonly<Record<string, ToggleRow | undefined>> = {

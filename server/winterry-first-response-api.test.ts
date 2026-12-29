@@ -124,6 +124,9 @@ it("a routine run whose engine never gives a first response is stopped at five m
   // five simulated minutes: not sooner, and long before the 60-minute silence limit
   expect(Date.now() - sentAt).toBeGreaterThanOrEqual(sim(4));
   await expect.poll(() => botBusy(bot.id), { timeout: 20_000 }).toBe(false);
+  await new Promise(resolve => setTimeout(resolve, sim(3))); // let a late engine close reach the run
+  const runs = (await api("GET", "/api/routines")).body.runs.filter((run: any) => run.botId === bot.id);
+  expect(runs.map((run: any) => [run.status, run.error])).toEqual([["failed", expect.stringContaining("no first response")]]);
 }, 60_000);
 
 it("an owner's own chat on the same silent engine is not on the routine clock: no stop line after ten simulated minutes", async () => {

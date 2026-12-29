@@ -2,6 +2,7 @@
 // vendor's own sign-in on the home (one tab to the vendor, one paste back); in the Cloud window it asks the local window, the same
 // route the new-bot offer takes (runOfferSignIn). Codex, Grok and Kimi sign in per bot: one bot is used without asking, several
 // get the Connect panel's picker. Claude is the home's own, so any bot will do.
+import { Notice } from "../ui/Notice";
 import { useState } from "react";
 
 import { releaseSignInTab, reserveSignInTab } from "@/lib/signin-tab";
@@ -13,7 +14,7 @@ import { onCloudHomePage } from "@/lib/owner-code";
 import { engineLoginNeedsBot, type EngineLoginEngine } from "@/lib/engine-login-terminal";
 import { api } from "@/state/store";
 
-const button = "rounded-md bg-control px-3 py-1.5 text-[13px] font-medium text-ink hover:bg-inset disabled:opacity-50";
+const button = "lk-btn max-w-full h-auto min-h-[var(--lk-h)] whitespace-normal";
 export const NO_BOTS_COPY = "This home has no bots yet. Add one, then sign in here.";
 export const signInButtonLabel = (name: string) => `Sign in to ${name}`;
 
@@ -33,12 +34,12 @@ export interface InboxEngineSignInViewProps { row: Pick<SignedOutEngineRow, "id"
 export function InboxEngineSignInView({ row, env, busy, error, choices, onSignIn, onChoose, onCancel }: InboxEngineSignInViewProps) {
   const plan = cloudSignInPlan(row, env);
   if (!plan) return null;
-  if (plan.kind === "words") return <p className="mt-2 text-ink-secondary">{plan.text}</p>;
+  if (plan.kind === "words") return <Notice tone="warn" title={plan.text} />;
   return (
-    <div className="mt-2 flex flex-col gap-2">
+    <Notice tone="warn" title={row.name}>
       {choices ? <BotChoice bots={choices} onChoose={onChoose} onCancel={onCancel} /> : <div><button type="button" className={button} disabled={busy} onClick={onSignIn}>{signInButtonLabel(row.name)}</button></div>}
       {error ? <p role="alert" className="text-danger">{error}</p> : null}
-    </div>
+    </Notice>
   );
 }
 

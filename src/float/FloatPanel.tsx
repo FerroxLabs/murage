@@ -10,6 +10,7 @@ import { deliveryMessage } from "../attention-ui/AttentionCard";
 import { cleanAttentionText, type FloatBot } from "../attention-ui/bridge";
 import { useAttentionItems } from "../attention-ui/useAttentionItems";
 import { usePanelClickGuard } from "../attention-ui/usePanelClickGuard";
+import { escapeCancels } from "@/lib/composer-enter";
 import "../attention-ui/attention-panel.css";
 import "./float.css";
 
@@ -143,22 +144,21 @@ export function FloatPanel({ kind }: { kind: "bubble" | "dock" }) {
     aria-label={t(kind === "bubble" ? "float.bubble" : "float.dock")}
     onContextMenu={event => { event.preventDefault(); void expand(null); }}
     onKeyDown={event => {
-      if (event.key === "Escape") { event.preventDefault(); void collapse(); }
+      if (escapeCancels(event)) { event.preventDefault(); void collapse(); }
       if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); void expand(null); }
     }}>
     <div className="float-strip">{bots?.map(bot => <BotButton key={bot.key} bot={bot} size={kind === "bubble" ? 48 : 44} disabled={refreshing} onClick={() => void expand(bot)} />)}</div>
     {expanded && <div className="float-card" onClickCapture={guard}><div ref={content} className="float-card-content">
       {menu && <div role="menu" aria-label={t(kind === "bubble" ? "float.bubble" : "float.dock")}>
-        <button type="button" role="menuitem" onClick={() => void hide()}>{t("float.hideHour")}</button>
+        <button type="button" role="menuitem" onClick={() => void hide()}><Clock size={16} aria-hidden="true" />{t("float.hideHour")}</button>
+        <button type="button" role="menuitem" onClick={() => void collapse()}><X size={16} aria-hidden="true" />{t("float.collapse")}</button>
       </div>}
-      <header className="float-card-header">
-        {selected && <>
-          <Face bot={selected} size={28} />
-          <div className="float-card-identity"><strong>{botName(selected)}</strong><span>{botStatus(selected)}</span></div>
-          <button type="button" aria-label={t("float.hideHour")} title={t("float.hideHour")} onClick={() => void hide()}><Clock size={15} aria-hidden="true" /></button>
-        </>}
+      {selected && <header className="float-card-header">
+        <Face bot={selected} size={28} />
+        <div className="float-card-identity"><strong>{botName(selected)}</strong><span>{botStatus(selected)}</span></div>
+        <button type="button" aria-label={t("float.hideHour")} title={t("float.hideHour")} onClick={() => void hide()}><Clock size={15} aria-hidden="true" /></button>
         <button type="button" aria-label={t("float.collapse")} title={t("float.collapse")} onClick={() => void collapse()}><X size={15} aria-hidden="true" /></button>
-      </header>
+      </header>}
       {selected && (selectedCard
         ? <AttentionCard key={selectedCard.cardId} item={selectedCard} showBotName={!selected.name} refreshing={refreshing || stalled} onAnswered={() => void refresh()}
           draft={drafts[selectedCard.cardId]} onDraft={next => next ? setDraft(selectedCard.cardId, next) : clearDraft(selectedCard.cardId)} />

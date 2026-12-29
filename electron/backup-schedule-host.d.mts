@@ -5,3 +5,4 @@ export declare function setUpBackupsRequest(args: unknown[]): { existingKey: boo
 export declare function createBackupScheduleHost(host: Record<string, any>): any;
 export declare function skippedOutcomeLine(job: unknown, skipped: unknown): string | null;
 export declare function captureFailureDiagnostic(stage: string, error: unknown): import("../shared/backup-capture-failure.mjs").BackupCaptureFailure;
+export declare function forgetAttemptOfOlderVersion(coordinator: { forgetAttempt(): void }, from: { userData: string; appVersion: string }): void;

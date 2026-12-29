@@ -8,10 +8,9 @@
 import { Suspense, type ComponentProps, type ComponentType } from "react";
 import { BotCallMessage } from "./BotCallMessage";
 import { LazyFallback } from "./LazyFallback";
-import { LazyBoundary, retryableLazy } from "./LazyBoundary";
+import { LazyBoundary, LOAD_FAILURE, retryableLazy } from "./LazyBoundary";
 import type { FirstRunCard as FirstRunCardView } from "./FirstRunCard";
 import type { PublishCard as PublishCardView } from "./PublishCard";
-import type { BrowserSetupCard as BrowserSetupCardView } from "./BrowserSetupCard";
 import type { McpSignInCard as McpSignInCardView } from "./McpSignInCard";
 import type { McpEnableCard as McpEnableCardView } from "./McpEnableCard";
 import type { RoomShareAsk as RoomShareAskView, RoomShareCard as RoomShareCardView } from "./RoomShareCard";
@@ -22,14 +21,9 @@ const McpSignIn = retryableLazy(() => import("./McpSignInCard").then((module) =>
 const McpEnable = retryableLazy(() => import("./McpEnableCard").then((module) => ({ default: module.McpEnableCard })));
 const RoomShare = retryableLazy(() => import("./RoomShareCard").then((module) => ({ default: module.RoomShareCard })));
 const RoomShareEntry = retryableLazy(() => import("./RoomShareCard").then((module) => ({ default: module.RoomShareAsk })));
-const BrowserSetup = retryableLazy(() => import("./BrowserSetupCard").then((module) => ({ default: module.BrowserSetupCard })));
 
 export function PublishCard(props: ComponentProps<typeof PublishCardView>) {
   return <LazyBoundary inline retryInPlace onRetry={Publish.retry}><Suspense fallback={null}><Publish.Component {...props} /></Suspense></LazyBoundary>;
-}
-
-export function BrowserSetupCard(props: ComponentProps<typeof BrowserSetupCardView>) {
-  return <LazyBoundary inline retryInPlace onRetry={BrowserSetup.retry}><Suspense fallback={null}><BrowserSetup.Component {...props} /></Suspense></LazyBoundary>;
 }
 
 export function McpEnableCard(props: ComponentProps<typeof McpEnableCardView>) {
@@ -60,20 +54,24 @@ export function OwnWriteCard(props: ComponentProps<typeof import("./OwnWriteCard
   return <LazyBoundary inline retryInPlace onRetry={OwnWrite.retry}><Suspense fallback={null}><OwnWrite.Component {...props} /></Suspense></LazyBoundary>;
 }
 
-function lazyCard<T extends ComponentType<any>>(load: () => Promise<{ default: T }>, fallbackText?: (props: ComponentProps<T>) => string | undefined) {
+function lazyCard<T extends ComponentType<any>>(load: () => Promise<{ default: T }>, fallbackText?: (props: ComponentProps<T>) => string | undefined, retryLabel?: string) {
   const Card = retryableLazy(load);
   return function ChatCard(props: ComponentProps<T>) {
     const card = <Suspense fallback={<LazyFallback pane />}><Card.Component {...props} /></Suspense>;
-    return <LazyBoundary inline retryInPlace onRetry={Card.retry} errorLabel={fallbackText?.(props)}>{card}</LazyBoundary>;
+    return <LazyBoundary inline retryInPlace onRetry={Card.retry} retryLabel={retryLabel} errorLabel={fallbackText?.(props)}>{card}</LazyBoundary>;
   };
 }
 
+export const BotReviewSheet = lazyCard(() => import("./BotReviewSheet").then(module => ({ default: module.BotReviewSheet })));
+export const EngineChoice = lazyCard(() => import("./EngineChoice").then(module => ({ default: module.EngineChoice })));
 export const ArtifactCards = lazyCard(() => import("./ArtifactCards").then(module => ({ default: module.ArtifactCards })));
 const BotCallActions = lazyCard(() => import("./BotCallCard").then(module => ({ default: module.BotCallActions })));
 export function BotCallCard(props: ComponentProps<typeof BotCallActions>) {
   return <BotCallMessage message={props.message}><BotCallActions {...props} /></BotCallMessage>;
 }
-export const BrowserUnavailableRow = lazyCard(() => import("./BrowserUnavailableRow").then(module => ({ default: module.BrowserUnavailableRow })));
+const browserLoadError = () => LOAD_FAILURE.errorLabel;
+export const BrowserSetupCard = lazyCard(() => import("./BrowserSetupCard").then(module => ({ default: module.BrowserSetupCard })), browserLoadError, LOAD_FAILURE.retryLabel);
+export const BrowserUnavailableRow = lazyCard(() => import("./BrowserUnavailableRow").then(module => ({ default: module.BrowserUnavailableRow })), browserLoadError, LOAD_FAILURE.retryLabel);
 export const ConnectorCard = lazyCard(() => import("./ConnectorCard").then(module => ({ default: module.ConnectorCard })));
 export const EmailSendCard = lazyCard(() => import("./EmailSendCard").then(module => ({ default: module.EmailSendCard })));
 export const EmailTrustOfferCard = lazyCard(() => import("./EmailSendCard").then(module => ({ default: module.EmailTrustOfferCard })));

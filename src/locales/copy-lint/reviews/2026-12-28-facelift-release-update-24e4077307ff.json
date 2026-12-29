@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "facelift-wording-reader",
+    "account": "Independent read-only review of the joined facelift wording corrections and reviewer list"
+  },
+  "author": "facelift-copy-reader",
+  "date": "2026-12-28",
+  "base": "bc05d87393ce66157f9de5786064ed0827245dee",
+  "scope": "Release page bot position, model availability and Calendar grouping",
+  "strings": {
+    "en:ux.relwords.body": {
+      "text": "Your lead bot stays just below Search in the sidebar. Click its name to open the chat. In New bot, you can also describe a job to create a bot.",
+      "en": "Your lead bot stays just below Search in the sidebar. Click its name to open the chat. In New bot, you can also describe a job to create a bot.",
+      "verdict": "pass"
+    },
+    "en:ux.relwords.modelsBody": {
+      "text": "The model picker lists Fuigo first. Look for \"With Flux Router\" where Flux models are available.",
+      "en": "The model picker lists Fuigo first. Look for \"With Flux Router\" where Flux models are available.",
+      "verdict": "pass"
+    },
+    "en:ux.relwords.calendarBody": {
+      "text": "Open a group of routines that run in the same half hour. Switch to List to search your routines.",
+      "en": "Open a group of routines that run in the same half hour. Switch to List to search your routines.",
+      "verdict": "pass"
+    },
+    "de:ux.relwords.body": {
+      "text": "Dein leitender Bot steht in der Seitenleiste direkt unter „Suchen“. Klick auf seinen Namen, um den Chat zu öffnen. Unter „Neuer Bot“ kannst du auch eine Aufgabe beschreiben, um einen Bot zu erstellen.",
+      "en": "Your lead bot stays just below Search in the sidebar. Click its name to open the chat. In New bot, you can also describe a job to create a bot.",
+      "verdict": "pass"
+    },
+    "de:ux.relwords.modelsBody": {
+      "text": "Fuigo steht an erster Stelle. Wo Flux-Modelle verfügbar sind, siehst du „Mit Flux Router“.",
+      "en": "The model picker lists Fuigo first. Look for \"With Flux Router\" where Flux models are available.",
+      "verdict": "pass"
+    },
+    "de:ux.relwords.calendarBody": {
+      "text": "Öffne eine Gruppe von Routinen, die in derselben halben Stunde laufen. Wechsle zu „Liste“, um deine Routinen zu durchsuchen.",
+      "en": "Open a group of routines that run in the same half hour. Switch to List to search your routines.",
+      "verdict": "pass"
+    },
+    "es:ux.relwords.body": {
+      "text": "Tu bot principal queda justo debajo de «Buscar» en la barra lateral. Haz clic en su nombre para abrir el chat. En «Nuevo bot» también puedes describir una tarea para crear un bot.",
+      "en": "Your lead bot stays just below Search in the sidebar. Click its name to open the chat. In New bot, you can also describe a job to create a bot.",
+      "verdict": "pass"
+    },
+    "es:ux.relwords.modelsBody": {
+      "text": "Fuigo aparece primero. Busca «Con Flux Router» donde haya modelos de Flux disponibles.",
+      "en": "The model picker lists Fuigo first. Look for \"With Flux Router\" where Flux models are available.",
+      "verdict": "pass"
+    },
+    "es:ux.relwords.calendarBody": {
+      "text": "Abre un grupo de rutinas programadas para la misma media hora. Cambia a «Lista» para buscar tus rutinas.",
+      "en": "Open a group of routines that run in the same half hour. Switch to List to search your routines.",
+      "verdict": "pass"
+    },
+    "fr:ux.relwords.body": {
+      "text": "Ton bot principal reste juste sous « Rechercher » dans la barre latérale. Clique sur son nom pour ouvrir la discussion. Dans « Nouveau bot », tu peux aussi décrire une tâche pour créer un bot.",
+      "en": "Your lead bot stays just below Search in the sidebar. Click its name to open the chat. In New bot, you can also describe a job to create a bot.",
+      "verdict": "pass"
+    },
+    "fr:ux.relwords.modelsBody": {
+      "text": "Fuigo arrive en tête. Cherche « Avec Flux Router » là où des modèles Flux sont disponibles.",
+      "en": "The model picker lists Fuigo first. Look for \"With Flux Router\" where Flux models are available.",
+      "verdict": "pass"
+    },
+    "fr:ux.relwords.calendarBody": {
+      "text": "Ouvre un groupe de routines prévues dans la même demi-heure. Passe à « Liste » pour chercher tes routines.",
+      "en": "Open a group of routines that run in the same half hour. Switch to List to search your routines.",
+      "verdict": "pass"
+    },
+    "hi:ux.relwords.body": {
+      "text": "तुम्हारा मुख्य बॉट साइडबार में “खोजें” के ठीक नीचे रहता है। चैट खोलने के लिए उसके नाम पर क्लिक करो। “नया बॉट” में तुम काम का ब्यौरा देकर भी बॉट बना सकते हो।",
+      "en": "Your lead bot stays just below Search in the sidebar. Click its name to open the chat. In New bot, you can also describe a job to create a bot.",
+      "verdict": "pass"
+    },
+    "hi:ux.relwords.modelsBody": {
+      "text": "मॉडल चुनते समय Fuigo सबसे पहले दिखता है। जहाँ Flux मॉडल उपलब्ध हैं, वहाँ “Flux Router के साथ” देखो।",
+      "en": "The model picker lists Fuigo first. Look for \"With Flux Router\" where Flux models are available.",
+      "verdict": "pass"
+    },
+    "hi:ux.relwords.calendarBody": {
+      "text": "एक ही आधे घंटे में चलने वाले रूटीन का समूह खोलो। अपने रूटीन खोजने के लिए “सूची” पर जाओ।",
+      "en": "Open a group of routines that run in the same half hour. Switch to List to search your routines.",
+      "verdict": "pass"
+    },
+    "ja:ux.relwords.body": {
+      "text": "サイドバーの「検索」のすぐ下にリーダーのボットが表示されます。名前をクリックするとチャットが開きます。「新しいボット」では、仕事の内容を書いてボットを作ることもできます。",
+      "en": "Your lead bot stays just below Search in the sidebar. Click its name to open the chat. In New bot, you can also describe a job to create a bot.",
+      "verdict": "pass"
+    },
+    "ja:ux.relwords.modelsBody": {
+      "text": "先頭は Fuigo です。Flux のモデルが使える場合は「Flux Router を使用」と表示されます。",
+      "en": "The model picker lists Fuigo first. Look for \"With Flux Router\" where Flux models are available.",
+      "verdict": "pass"
+    },
+    "ja:ux.relwords.calendarBody": {
+      "text": "同じ30分枠で実行されるルーティンのグループを開けます。「リスト」に切り替えるとルーティンを検索できます。",
+      "en": "Open a group of routines that run in the same half hour. Switch to List to search your routines.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.relwords.body": {
+      "text": "Seu bot principal fica logo abaixo de “Buscar” na barra lateral. Clique no nome dele para abrir a conversa. Em “Novo bot”, você também pode descrever uma tarefa para criar um bot.",
+      "en": "Your lead bot stays just below Search in the sidebar. Click its name to open the chat. In New bot, you can also describe a job to create a bot.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.relwords.modelsBody": {
+      "text": "O Fuigo aparece primeiro. Procure “Com o Flux Router” onde houver modelos do Flux disponíveis.",
+      "en": "The model picker lists Fuigo first. Look for \"With Flux Router\" where Flux models are available.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.relwords.calendarBody": {
+      "text": "Abra um grupo de rotinas agendadas para a mesma meia hora. Mude para “Lista” para buscar suas rotinas.",
+      "en": "Open a group of routines that run in the same half hour. Switch to List to search your routines.",
+      "verdict": "pass"
+    },
+    "zh:ux.relwords.body": {
+      "text": "你的主机器人始终在侧边栏的“搜索”正下方。点击它的名字就能打开聊天。在“新建机器人”中，你也可以描述一项任务来创建机器人。",
+      "en": "Your lead bot stays just below Search in the sidebar. Click its name to open the chat. In New bot, you can also describe a job to create a bot.",
+      "verdict": "pass"
+    },
+    "zh:ux.relwords.modelsBody": {
+      "text": "Fuigo 排在首位。有可用的 Flux 模型时，会显示“使用 Flux Router”。",
+      "en": "The model picker lists Fuigo first. Look for \"With Flux Router\" where Flux models are available.",
+      "verdict": "pass"
+    },
+    "zh:ux.relwords.calendarBody": {
+      "text": "打开同一半小时内运行的例行任务组。切换到“列表”即可搜索例行任务。",
+      "en": "Open a group of routines that run in the same half hour. Switch to List to search your routines.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

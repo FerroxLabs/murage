@@ -1,3 +1,8 @@
+import { BOX_FRAME, BoxHead, BoxBody, BoxFoot } from "./ui/BoxShell";
+import { Lead } from "./ui/Row";
+import "./ui/look-more.css";
+import { Button } from "./ui/Button";
+import { t } from "@/lib/i18n";
 // SIGNED OUT, SAID ONCE, WITH THE WAY BACK.
 //
 // Reached only after the door itself answered GET /session with 401
@@ -7,13 +12,24 @@
 //
 // Inside the phone app the store has already asked native to re-pair; this
 // card is what shows underneath while it does, and the fallback if it cannot.
+import { useEffect, useState } from "react";
 import { LogIn } from "lucide-react";
 
+import { persistPendingDrafts } from "@/lib/drafts";
 import { callNative, nativeHas } from "@/lib/native-shell";
+import { afterSignOut, finishLocalSignOut, manualSignOutPending } from "@/lib/remote-sign-out";
 import { PAIR_AGAIN_PATH } from "@/lib/session-check";
-import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "./ui/BoxShell";
 
-export async function pairAgain(): Promise<void> {
+/** Leaves for pairing once this device is done here: a sign-out made on it has removed what it kept, any other has saved the draft (a device
+ * that can't save at all still leaves: it could never pair again). Answers what to say when the first can't be done. */
+export async function pairAgain(): Promise<string | undefined> {
+  if (manualSignOutPending()) {
+    const cleaned = await finishLocalSignOut();
+    if (!cleaned.ok) return cleaned.error;
+    await afterSignOut();
+    return;
+  }
+  await persistPendingDrafts().catch(() => { /* a device that can't save still leaves for pairing (see above) */ });
   if (nativeHas("rePair")) {
     try {
       await callNative("rePair");
@@ -26,41 +42,25 @@ export async function pairAgain(): Promise<void> {
 }
 
 export function SignedOutCard() {
-  return (
-    <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-app/95 p-4"
-      style={{ paddingTop: "calc(env(safe-area-inset-top, 0px) + 1rem)" }}
-    >
-      <div
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="signed-out-title"
-        aria-describedby="signed-out-body"
-        className={`${BOX_FRAME} max-h-full w-full max-w-[420px] rounded-2xl border border-hairline/60 bg-panel`}
-      >
-        <BoxHead className="px-6 pt-6">
-        <h2 id="signed-out-title" className="text-[16px] font-medium text-ink">
-          Signed out. Pair again
-        </h2>
-        </BoxHead>
-        <BoxBody className="px-6 pt-1">
-        <p id="signed-out-body" className="text-[13px] leading-relaxed text-ink-secondary">
-          This device is no longer signed in to your Murage. Your conversations are still on your computer.
-          Pair again with the code Murage shows on your computer.
-        </p>
+  const [error, setError] = useState<string>();
+  // the cleanup of a sign-out made here runs behind this card
+  useEffect(() => { void finishLocalSignOut().then((cleaned) => { if (!cleaned.ok) setError(cleaned.error); }); }, []);
+  const title = t(nativeHas("rePair") || (typeof matchMedia === "function" && matchMedia("(max-width: 519px)").matches)
+    ? "ux.face-g6c.err.signedOut.phone" : "ux.face-g6c.err.signedOut.browser");
+  return <div className="fixed inset-0 z-[60] flex bg-app/95 p-4" style={{ paddingTop: "calc(env(safe-area-inset-top, 0px) + 1rem)", paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 1rem)" }}>
+    <div className="lk-error my-auto max-h-full w-full" data-standalone="">
+      <Lead icon={LogIn} />
+      <div role="alertdialog" aria-modal="true" aria-label={title} aria-describedby="signed-out-body"
+        className={`lk-error-main ${BOX_FRAME}`}>
+        <BoxHead><h3 dir="auto">{title}</h3></BoxHead>
+        <BoxBody id="signed-out-body" className="lk-error-text" dir="auto">
+          {t("ux.face-g6c.err.signedOut.text")}
+          {error && <p role="alert" className="lk-meta">{error}</p>}
         </BoxBody>
-        <BoxFoot className="px-6 pb-6 pt-4">
-        <button
-          type="button"
-          autoFocus
-          onClick={() => void pairAgain()}
-          className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-accent px-4 text-[14px] font-medium text-white focus-visible:ring-2 focus-visible:ring-accent/70"
-        >
-          <LogIn size={16} aria-hidden="true" />
-          Pair again
-        </button>
+        <BoxFoot className="lk-error-actions justify-start">
+          <Button kind="primary" autoFocus onClick={() => void pairAgain().then(setError)}>{t("ux.face-g6c.err.pair")}</Button>
         </BoxFoot>
       </div>
     </div>
-  );
+  </div>;
 }

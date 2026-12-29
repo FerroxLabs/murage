@@ -250,13 +250,16 @@ describe("the Inbox, calls and image uploads open only to a proven companion", (
     expect(inboxThreads(desktop.body).has("test-inbox-open-room-thread")).toBe(true);
     expect(inboxThreads(desktop.body).has("test-inbox-dm-thread")).toBe(true);
 
-    const phone = await send("GET", "/api/inbox?view=all&pageSize=100", PAIRED_PHONE);
+    // the proven door without the owner's proof is another person: no list. The owner's phone carries both.
+    expect((await send("GET", "/api/inbox?view=all", PAIRED_PHONE)).status).toBe(404);
+    const OWNER_PHONE = { ...PAIRED_PHONE, "x-murage-paired-profile": PAIRED_PHONE["x-murage-companion-token"] };
+    const phone = await send("GET", "/api/inbox?view=all&pageSize=100", OWNER_PHONE);
     expect(phone.status).toBe(200);
     expect(inboxThreads(phone.body).has("test-inbox-open-room-thread")).toBe(true);
     // the private room is absent, not merely unlabeled, and not searchable
     expect(inboxThreads(phone.body).has("test-inbox-dm-thread")).toBe(false);
     expect(JSON.stringify(phone.body)).not.toContain("Inbox private channel");
-    const searched = await send("GET", "/api/inbox?view=all&query=private", PAIRED_PHONE);
+    const searched = await send("GET", "/api/inbox?view=all&query=private", OWNER_PHONE);
     expect(inboxThreads(searched.body).has("test-inbox-dm-thread")).toBe(false);
 
     // A state write is scoped the same way: the private room's item is not
@@ -265,12 +268,12 @@ describe("the Inbox, calls and image uploads open only to a proven companion", (
     const openItem = phone.body.items.find((item: { id: string }) => inboxThreads({ items: [item] }).has("test-inbox-open-room-thread"));
     const mark = (item: { id: string; version: string }) => ({ id: item.id, version: item.version, read: true });
     expect((await send("POST", "/api/inbox/state", MARKER_ONLY, mark(openItem))).status).toBe(404);
-    expect(await send("POST", "/api/inbox/state", PAIRED_PHONE, mark(privateItem))).toEqual({ status: 404, body: { error: "Inbox item is unavailable." } });
-    expect(await send("POST", "/api/inbox/state", PAIRED_PHONE, mark(openItem))).toEqual({ status: 200, body: { ok: true } });
+    expect(await send("POST", "/api/inbox/state", OWNER_PHONE, mark(privateItem))).toEqual({ status: 404, body: { error: "Inbox item is unavailable." } });
+    expect(await send("POST", "/api/inbox/state", OWNER_PHONE, mark(openItem))).toEqual({ status: 200, body: { ok: true } });
 
     // the rest of the /api/inbox prefix stays desktop-only for the phone too
     // (0.1.61: a proven phone hears why, route-policy.ts)
-    expect(await send("GET", "/api/inbox/other", PAIRED_PHONE)).toEqual({ status: 403, body: { error: "This needs the Murage app on your computer." } });
+    expect(await send("GET", "/api/inbox/other", OWNER_PHONE)).toEqual({ status: 403, body: { error: "This needs the Murage app on your computer." } });
   });
 
   it("answers a call to a hidden bot exactly like a missing one, and refuses the marker alone", async () => {

@@ -308,8 +308,9 @@ export interface FluxMessageForgetRow { threadId: string; messageId: string; tur
 export function dueFluxMessageForgets(db: DatabaseSync, now: number, limit = 20): FluxMessageForgetRow[] {
   initializeFluxSpaces(db);
   return (db.prepare("SELECT * FROM flux_mem_forget_msg WHERE state='owed' AND next_at<=? ORDER BY next_at, created_at LIMIT ?").all(now, limit) as Array<Record<string, unknown>>)
-    .map((row) => ({ threadId: String(row.thread_id), messageId: String(row.message_id), turnId: String(row.turn_id ?? ""), afterAt: num(row.after_at), beforeAt: num(row.before_at), attempts: Number(row.attempts) || 0, nextAt: Number(row.next_at) || 0, lastStatus: num(row.last_status) }));
+    .map(messageRowOf);
 }
+const messageRowOf = (row: Record<string, unknown>): FluxMessageForgetRow => ({ threadId: String(row.thread_id), messageId: String(row.message_id), turnId: String(row.turn_id ?? ""), afterAt: num(row.after_at), beforeAt: num(row.before_at), attempts: Number(row.attempts) || 0, nextAt: Number(row.next_at) || 0, lastStatus: num(row.last_status) });
 
 /** Every capture of a forgotten message that names it: the receipts of its thread carrying the message, or its turn. A receipt with neither id
  * (written before this build) is never placed by a time window: the thread is forgotten whole instead (forgotten-messages-hook.ts;
@@ -346,6 +347,19 @@ export interface FluxForgetRow {
 export function dueFluxForgets(db: DatabaseSync, now: number, limit = 20): FluxForgetRow[] {
   initializeFluxSpaces(db);
   return (db.prepare("SELECT * FROM flux_mem_owed WHERE next_at<=? ORDER BY next_at, created_at LIMIT ?").all(now, limit) as Array<Record<string, unknown>>).map(rowOf);
+}
+
+/** The forgotten messages owed with a capture under this key, the longest due first. */
+export function fluxMessageForgetsOfKey(db: DatabaseSync, keyFp: string, limit = 1000): FluxMessageForgetRow[] {
+  initializeFluxSpaces(db);
+  return (db.prepare("SELECT * FROM flux_mem_forget_msg m WHERE state='owed' AND EXISTS(SELECT 1 FROM flux_mem_receipt r WHERE r.thread_id=m.thread_id AND r.key_fp=? " +
+    "AND ((m.message_id<>'' AND r.message_id=m.message_id) OR (m.turn_id<>'' AND r.turn_id=m.turn_id))) ORDER BY next_at, created_at LIMIT ?").all(keyFp, limit) as Array<Record<string, unknown>>).map(messageRowOf);
+}
+
+/** The row as it is now (null once it is finished). */
+export function currentFluxForget(db: DatabaseSync, row: RowKey): FluxForgetRow | null {
+  const current = db.prepare(`SELECT * FROM flux_mem_owed WHERE ${PK}`).get(...pk(row)) as Record<string, unknown> | undefined;
+  return current ? rowOf(current) : null;
 }
 
 export function allFluxForgets(db: DatabaseSync): FluxForgetRow[] {
@@ -455,4 +469,20 @@ export function fluxForgetsWaitingForKey(db: DatabaseSync, currentFp: string | n
   initializeFluxSpaces(db);
   const row = db.prepare("SELECT COUNT(DISTINCT CASE WHEN kind='thread' THEN 't:' || thread_id ELSE 'b:' || space END) AS n FROM flux_mem_owed WHERE key_fp<>?").get(currentFp ?? "") as { n?: number } | undefined;
   return Number(row?.n) || 0;
+}
+
+/** What the owner deleted or forgot that Flux has not said is done (an accepted delete can still fail) and only a key other than `key` can ask for: conversations and bots (a
+ * deleted bot's own conversations go with its space) and single forgotten messages. {} with none, or when it cannot be read. */
+export function fluxDeletesWaiting(db: () => DatabaseSync, key: string | null): { deletesWaiting?: number } {
+  try {
+    const at = db(), fp = key ? fluxKeyFingerprint(key) : "";
+    initializeFluxSpaces(at);
+    const rows = at.prepare("SELECT COUNT(DISTINCT CASE WHEN kind='thread' THEN 't:' || thread_id ELSE 'b:' || space END) AS n FROM flux_mem_owed o WHERE key_fp<>? " +
+      "AND NOT (kind='thread' AND EXISTS(SELECT 1 FROM flux_mem_owed b WHERE b.space=o.space AND b.key_fp=o.key_fp AND b.kind='bot'))").get(fp) as { n?: number };
+    const messages = at.prepare("SELECT COUNT(*) AS n FROM flux_mem_forget_msg m WHERE state='owed' AND EXISTS(SELECT 1 FROM flux_mem_receipt r WHERE r.thread_id=m.thread_id AND r.key_fp<>? " +
+      "AND ((m.message_id<>'' AND r.message_id=m.message_id) OR (m.turn_id<>'' AND r.turn_id=m.turn_id))) " +
+      "AND NOT EXISTS(SELECT 1 FROM flux_mem_tombstone t WHERE t.kind='thread' AND t.subject=m.thread_id)").get(fp) as { n?: number };
+    const deletesWaiting = (Number(rows.n) || 0) + (Number(messages.n) || 0);
+    return deletesWaiting > 0 ? { deletesWaiting } : {};
+  } catch { return {}; }
 }

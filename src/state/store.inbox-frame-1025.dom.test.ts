@@ -32,7 +32,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal("EventSource", Stream);
   vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
-    if (String(input).includes("/api/inbox")) { reads++; return Response.json({ items: [], total: 0, page: 0, pageSize: 1, unread: 0, approvals: 0, questions: 0, connections: 0, decisions: owed }); }
+    if (String(input).includes("/api/inbox")) { reads++; return Response.json({ items: [], total: owed, page: 0, pageSize: 1, unread: 0, approvals: owed, questions: 0, connections: 0, decisions: owed }); }
     return Response.json({ bots: [], groups: [] });
   });
 });

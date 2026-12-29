@@ -1,7 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0601
+#define _WIN32_WINNT 0x0602
 #endif
 #ifndef WINVER
 #define WINVER _WIN32_WINNT
@@ -10,6 +10,8 @@
 #define NOMINMAX
 #include <windows.h>
 #include <shellapi.h>
+#include <objbase.h>
+#include <netlistmgr.h>
 #include <condition_variable>
 #include <thread>
 #include "lifetime.h"
@@ -135,9 +137,25 @@ static napi_value OnChange(napi_env env, napi_callback_info info) {
   }
 }
 
+// Only the cost of the system route, never its address or network name.
+static napi_value Metered(napi_env env, napi_callback_info) {
+  DWORD cost = NLM_CONNECTION_COST_UNKNOWN;
+  const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  INetworkCostManager* manager = nullptr;
+  if ((SUCCEEDED(init) || init == RPC_E_CHANGED_MODE) &&
+      SUCCEEDED(CoCreateInstance(__uuidof(NetworkListManager), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&manager)))) {
+    if (FAILED(manager->GetCost(&cost, nullptr))) cost = NLM_CONNECTION_COST_UNKNOWN;
+    manager->Release();
+  }
+  if (SUCCEEDED(init)) CoUninitialize();
+  napi_value result;
+  return napi_get_boolean(env, cost != NLM_CONNECTION_COST_UNKNOWN && cost != NLM_CONNECTION_COST_UNRESTRICTED, &result) == napi_ok ? result : nullptr;
+}
+
 NAPI_MODULE_INIT() {
   // Exports: read(), onChange(callback) -> unsubscribe(). No thread starts until subscribed.
   napi_property_descriptor properties[] = {
+    {"metered", nullptr, Metered, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"read", nullptr, Read, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"onChange", nullptr, OnChange, nullptr, nullptr, nullptr, napi_default, nullptr},
   };

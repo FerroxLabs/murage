@@ -16,6 +16,7 @@ import {
   codexPlanUsageLeanRead,
   codexPlanUsageSupported,
   limitCoversModel,
+  normalizeClaudeRateLimits,
   normalizeCodexRateLimits,
   observedLimitDecision,
   type NativeUsageHandle,
@@ -765,5 +766,88 @@ describe("limit kind, model windows and guessed resets (upstream 0.1.130 fold-in
     expect(billsEachUse("api")).toBe(true);
     expect(billsEachUse("native-plan")).toBe(false);
     expect(billsEachUse("flux")).toBe(false);
+  });
+});
+
+describe("Claude's own word about its plan (rate_limit_event)", () => {
+  const key = "claude:claudeAgent:owner";
+  const info = (five: unknown, seven: unknown = undefined, extra: Record<string, unknown> = {}) => ({ status: "allowed", rateLimitType: "five_hour",
+    unifiedWindows: { five_hour: { utilization: five, resetsAt: 10_000 }, ...(seven === undefined ? {} : { seven_day: { utilization: seven, resetsAt: 900_000 } }) }, ...extra });
+  const used = (service: PlanUsageService) => service.observation(key).windows.map((w) => [w.windowId, w.usedPercent, w.resetsAt, w.limitKind]);
+
+  it("reads a share of 1 as percent, and only the two plan windows", () => {
+    expect(normalizeClaudeRateLimits(info(0.314, 1.2)).map((w) => [w.windowSeconds, w.usedPercent, w.resetsAt])).toEqual([[18_000, 31, 10_000_000], [604_800, 100, 900_000_000]]);
+    expect(normalizeClaudeRateLimits({ status: "rejected", rateLimitType: "seven_day", resetsAt: 900_000 }).map((w) => [w.windowId, w.usedPercent, w.limitKind])).toEqual([["seven_day", null, "engine"]]);
+    for (const none of [null, [], "x", {}, { status: "allowed", rateLimitType: "five_hour" }, { status: "rejected", rateLimitType: "seven_day_opus", utilization: 1 }, info("0.4"), info(-1), info(NaN)])
+      expect(normalizeClaudeRateLimits(none)).toEqual([]);
+  });
+
+  it("keeps it with the time it was heard, never past its reset or an hour, and never asks for it", async () => {
+    const clock = fakeClock();
+    const service = new PlanUsageService(clock);
+    expect(service.observation(key)).toMatchObject({ status: "unavailable", windows: [] });
+    service.hearClaude(key, info(0.4, 0.2));
+    expect(service.observation(key)).toMatchObject({ status: "current", source: "native-event", observedAt: 1_000_000, lastSuccessAt: 1_000_000 });
+    expect(used(service)).toEqual([["five_hour", 40, 10_000_000, null], ["seven_day", 20, 900_000_000, null]]);
+    expect(service.demand([key], { owner: true })).toBeUndefined();
+    expect(service.refreshing(key)).toBe(false);
+    await clock.advance(1_800_000);
+    service.hearClaude(key, info(0.5));
+    // the older window keeps its own time
+    expect(service.observation(key).observedAt).toBe(1_000_000);
+    await clock.advance(1_800_000);
+    expect(used(service)).toEqual([["five_hour", 50, 10_000_000, null]]);
+    await clock.advance(1_800_000);
+    expect(service.allSubjectKeys()).toEqual([]);
+    await clock.advance(600_000);
+    service.hearClaude(key, info(0.9, 0.3));
+    await clock.advance(10_000_000 - clock.t);
+    expect(used(service)).toEqual([["seven_day", 30, 900_000_000, null]]);
+  });
+
+  it("stops saying used up when Claude says that window is open again, also without a share", () => {
+    const service = new PlanUsageService(fakeClock());
+    service.hearClaude(key, { status: "rejected", rateLimitType: "seven_day", resetsAt: 900_000 });
+    service.hearClaude(key, { status: "rejected", rateLimitType: "five_hour", resetsAt: 10_000 });
+    service.hearClaude(key, { status: "allowed", rateLimitType: "five_hour" });
+    expect(used(service)).toEqual([["seven_day", null, 900_000_000, "engine"]]);
+    service.hearClaude(key, { status: "allowed_warning", rateLimitType: "seven_day" });
+    expect(service.allSubjectKeys()).toEqual([]);
+    // a share it did give stays: only "used up" ends
+    service.hearClaude(key, info(0.4));
+    service.hearClaude(key, { status: "allowed", rateLimitType: "five_hour" });
+    expect(used(service)).toEqual([["five_hour", 40, 10_000_000, null]]);
+  });
+
+  it("does not take the word of a turn that began on the sign-in before", () => {
+    const service = new PlanUsageService(fakeClock());
+    service.claudeSignIn(key, "a");
+    const began = service.claudeSignInRev(key);
+    service.hearClaude(key, info(0.4), began);
+    expect(used(service)).toHaveLength(1);
+    service.claudeSignIn(key, "b");
+    service.hearClaude(key, info(0.4), began);
+    expect(service.allSubjectKeys()).toEqual([]);
+    // signed out and in again as the first one: still another sign-in
+    service.claudeSignIn(key, undefined);
+    service.claudeSignIn(key, "a");
+    service.hearClaude(key, info(0.4), began);
+    expect(service.allSubjectKeys()).toEqual([]);
+    service.hearClaude(key, info(0.4), service.claudeSignInRev(key));
+    expect(used(service)).toHaveLength(1);
+  });
+
+  it("drops it when Claude Code names another sign-in, or none", () => {
+    const service = new PlanUsageService(fakeClock());
+    service.hearClaude(key, info(0.4));
+    service.claudeSignIn(key, "a");
+    expect(used(service)).toHaveLength(1);
+    service.claudeSignIn(key, "a");
+    expect(used(service)).toHaveLength(1);
+    service.claudeSignIn(key, "b");
+    expect(used(service)).toEqual([]);
+    service.hearClaude(key, info(0.4));
+    service.claudeSignIn(key, undefined);
+    expect(service.allSubjectKeys()).toEqual([]);
   });
 });

@@ -1,4 +1,5 @@
 import { markProjectDerivedStale } from "./project-tables.ts";
+import { dropStepDetails } from "./step-detail.ts";
 import { noteProjectForget } from "./project-forget.ts";
 import { deleteFolderTrustActivity } from "./folder-trust-activity.ts";
 import { routineMessageAnchor } from "./routine-message-links.ts";
@@ -93,8 +94,8 @@ export interface ThreadRows {
   activeLeafId: string | null;
 }
 
-/** Read one thread, importing its legacy JSON file on first touch. */
-export function readThread(threadId: string, legacyFile: string): ThreadRows {
+/** Read one thread, importing its legacy JSON file on first touch, unless `mayImport` says the owner deleted it. */
+export function readThread(threadId: string, legacyFile: string, mayImport: () => boolean = () => true): ThreadRows {
   // a numbered thread in its number order, a legacy one in storage order (ROOM-ORDER-DESIGN r7 R2): one probe picks the statement
   const rows = (threadNumbered(db(), threadId)
     ? db().prepare(`SELECT seq, json FROM messages INDEXED BY ${SEQ_INDEX} WHERE thread_id = ? ORDER BY seq`)
@@ -107,7 +108,7 @@ export function readThread(threadId: string, legacyFile: string): ThreadRows {
     const messages = rows.map(rowToMessage);
     return { messages, activeLeafId: state?.active_leaf_id ?? null };
   }
-  return importLegacy(threadId, legacyFile);
+  return mayImport() ? importLegacy(threadId, legacyFile) : { messages: [], activeLeafId: null };
 }
 
 /** A bounded, chronological slice of one thread's rows, untransformed.
@@ -281,9 +282,12 @@ function ownerOnlySoFar(threadId: string): { at: Map<string, { rowid: number; id
   return { at: ownerOnlyUpTo.at, after: held && messageRowid(threadId, held.id) === held.rowid ? held.rowid : 0 };
 }
 
+/** A line whose sender can't be read counts as another person's: nothing says it is the owner's (AUDIENCEBADJSON-1028). */
 function personLineBetween(threadId: string, after: number, upTo: number): boolean {
   return db().prepare(`SELECT 1 FROM messages WHERE thread_id = ? AND rowid > ? AND rowid <= ? AND role = 'user'
-    AND CASE WHEN json_valid(json) THEN json_extract(json, '$.origin') = 'unproven' OR json_extract(json, '$.senderSubject') = '' END
+    AND CASE WHEN NOT json_valid(json) THEN 1 WHEN json_type(json) <> 'object' THEN 1
+      WHEN json_type(json, '$.origin') IS NOT NULL AND coalesce(json_extract(json, '$.origin'), '') NOT IN ('desktop','companion') THEN 1
+      ELSE json_extract(json, '$.senderSubject') = '' END
     ORDER BY rowid DESC LIMIT 1`).get(threadId, after, upTo) !== undefined;
 }
 
@@ -1247,7 +1251,7 @@ function writeMessage(threadId: string, message: Message, lineage: LineageToken,
   captureMessage(db(), threadId, message);
   // The engine's reply is evidence for the hand-off, recorded in this transaction.
   noteHandoffEvidence(db(), threadId, message, reply);
-  bumpForMessage(message);
+  bumpForMessage(db(), threadId, message);
   noteThreadChanged(threadId);
 }
 
@@ -1340,7 +1344,7 @@ export function updateMessage(threadId: string, message: Message, within?: () =>
     assertStillClassified(database, threadId, message);
     const cardKind = message.kind === 'options' || ['secret','mcpSignIn','connector'].includes(message.kind);
     const prior = database.prepare(
-      "SELECT rowid AS position, seq, kind, text, CASE WHEN json_valid(json) THEN json_extract(json,'$.copyOf') ELSE 'invalid' END AS prior_copy, CASE WHEN kind='activity' AND json_valid(json) THEN json_extract(json, '$.tool.name') END AS tool_name, CASE WHEN json_valid(json) THEN json_type(json, '$.parentId') END AS parent_type, CASE WHEN json_valid(json) THEN json_extract(json, '$.parentId') END AS parent, CASE WHEN kind='options' OR ? THEN json END AS card_json, CASE WHEN json_valid(json) THEN json_remove(json, '$.dispatchedIn', '$.turnTerminal', '$.turnHelpers') END AS replay_json, CASE WHEN json_valid(json) THEN json_extract(json, '$.memoryOff') END AS memory_off FROM messages WHERE thread_id=? AND id=?",
+      "SELECT rowid AS position, seq, kind, text, CASE WHEN json_valid(json) THEN json_extract(json,'$.copyOf') ELSE 'invalid' END AS prior_copy, CASE WHEN kind='activity' AND json_valid(json) THEN json_extract(json, '$.tool.name') END AS tool_name, CASE WHEN json_valid(json) THEN json_type(json, '$.parentId') END AS parent_type, CASE WHEN json_valid(json) THEN json_extract(json, '$.parentId') END AS parent, CASE WHEN kind='options' OR ? THEN json END AS card_json, CASE WHEN json_valid(json) THEN json_remove(json, '$.dispatchedIn', '$.turnTerminal', '$.turnSucceeded', '$.turnHelpers') END AS replay_json, CASE WHEN json_valid(json) THEN json_extract(json, '$.memoryOff') END AS memory_off FROM messages WHERE thread_id=? AND id=?",
     ).get(cardKind ? 1 : 0, threadId, message.id) as { memory_off: number | null; position: number; seq: number | null; kind: string; text: string | null; tool_name: string | null; parent_type: string | null; parent: string | null; card_json: string | null; replay_json: string | null; prior_copy: string | null } | undefined;
     // A card introduction/erasure remains kind-gated here and is independently
     // enforced by the SQL trigger.
@@ -1362,7 +1366,7 @@ export function updateMessage(threadId: string, message: Message, within?: () =>
     // shape under this writer lock; only receipt metadata may be ignored.
     const replayUnchanged = prior?.replay_json !== null && prior !== undefined
       && (message.copyOf || message.kind === "text" || prior.kind === "text")
-      && prior.replay_json === database.prepare("SELECT json_remove(?, '$.dispatchedIn', '$.turnTerminal', '$.turnHelpers') AS shape").get(encoded)?.shape;
+      && prior.replay_json === database.prepare("SELECT json_remove(?, '$.dispatchedIn', '$.turnTerminal', '$.turnSucceeded', '$.turnHelpers') AS shape").get(encoded)?.shape;
     messageWrite(database, MESSAGE_PATCH_SQL)
       .run(message.at,message.role,message.kind,message.text??null,encoded,threadId,message.id);
     // A generated line patched inside its turn (a streamed reply growing) also rests on what its turn was shown since it was first written:
@@ -1387,7 +1391,7 @@ export function updateMessage(threadId: string, message: Message, within?: () =>
     noteFluxCaptureHold(database,threadId,message);
     captureMessage(database,threadId,message);
     setupFactsCache(database).touch(threadId);
-    bumpForMessage(message);
+    bumpForMessage(database, threadId, message);
     within?.();
   });
   // a patched message (new words, withheld from bots, a copy) is a change to its thread (thread-activity.ts)
@@ -2143,7 +2147,7 @@ export function deleteThread(threadId: string): void {
   });
   // 1.0.26 capture: the chat's windows go with it (memcore/chat-windows.ts), after the outermost messages.db COMMIT (a store delete wraps this
   // one in its own transaction), so the win_fts rewrite never runs under its write lock (r158 (b))
-  afterCommit(() => chatWindowsPurged([threadId]));
+  afterCommit(() => { dropStepDetails(threadId); chatWindowsPurged([threadId]); });
   // H104 (1) M4: the chat's memory server name goes with it
   forgetFuigoMemoryAlias(threadId);
   forgetFuigoRoutedHome(threadId);
@@ -2394,8 +2398,10 @@ export function searchMessagesWithMeta(
   const hits = rows.map((row) => {
     const haystack = row.kind === "activity" ? (row.tool_name ?? "") : (row.text ?? "");
     const hitAt = Math.max(0, haystack.toLowerCase().indexOf(needle));
-    const start = Math.max(0, hitAt - 60);
-    const end = Math.min(haystack.length, hitAt + needle.length + 90);
+    // Never between the two halves of an emoji.
+    const whole = (at: number, step: 1 | -1) => /[\uD800-\uDBFF]/.test(haystack[at - 1] ?? "") && /[\uDC00-\uDFFF]/.test(haystack[at] ?? "") ? at + step : at;
+    const start = whole(Math.max(0, hitAt - 60), -1);
+    const end = whole(Math.min(haystack.length, hitAt + needle.length + 90), 1);
     const head = start > 0 ? "…" : "";
     const body = haystack.slice(start, end).replace(/\s+/g, " ").trim();
     const snippet = head + body + (end < haystack.length ? "…" : "");

@@ -191,3 +191,10 @@ describe("commit, stale, cancel", () => {
     expect(document.querySelector<HTMLButtonElement>("button[data-primary]")!.disabled).toBe(false);
   });
 });
+
+it("G3 labels the destination choice and cancelling keeps the chief", async () => {
+  await open();
+  expect(document.querySelector('select[aria-label="Choose a bot"]')).toBeTruthy();
+  await press("Cancel");
+  expect(posts()).toEqual([]);
+});

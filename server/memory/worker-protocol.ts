@@ -55,5 +55,14 @@ export interface MemorySearchResult{
   /** The embedding model the vectors above were looked up under: with `unvectoredMore`, the main process reads on past the names it was
    * given, through the eligible records, and needs to know which of them have no vector for this model (search.ts). */
   vectorModel?:string;
+  /** Worker send time in monotonic milliseconds shared with the parent, before any delay reading the channel. */
+  sentAtMs?:number;
   workerPeakRssBytes?:number;profile?:unknown;timings?:unknown;
+}
+
+/** Process time origins can diverge across suspend. Keep microsecond precision on the shared clock. */
+export const queryClockMs=()=>Number(process.hrtime.bigint()/1000n)/1000;
+export function queryReplyMs(sent:number|undefined,requested:number){
+  const received=queryClockMs();
+  return typeof sent==="number"&&sent>=requested&&sent<=received?sent:received;
 }

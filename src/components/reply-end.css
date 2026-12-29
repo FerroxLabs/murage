@@ -1,0 +1,125 @@
+/* The settled row replaces the idle mascot spacer. The dock already reserves .75rem. */
+[role=log]:has(.reply-end[data-latest]) > [data-turn-room] { display: none }
+[role=log] .turn-presence:has(.turn-answer) { padding-bottom: 15px }
+.reply-end {
+  --answer-height: 32px;
+  width: 100%; min-width: 0; display: flex; align-items: center; flex-wrap: wrap;
+  column-gap: 24px; color: var(--color-ink); text-align: left;
+}
+.reply-end[data-latest] {
+  margin: 20px 0 calc(20px - .75rem); min-height: var(--answer-height);
+}
+.reply-end:not([data-latest]):has(.reply-line) { margin-top: 8px }
+.reply-end:has(.reply-card) {
+  flex-direction: column; align-items: start; margin-top: 16px; row-gap: 20px;
+}
+.reply-end[data-latest]:has(.reply-card):not(:has(.reply-answers))::after {
+  content: ""; height: var(--answer-height);
+}
+.reply-end:has([data-own-row]):has(.reply-line) { margin-top: 8px; row-gap: 20px }
+.reply-end:has([data-own-row]) .reply-line { width: 100% }
+.reply-end:has([data-offer]) { flex-wrap: nowrap }
+.reply-end:has(.reply-card) .reply-answers { align-self: end }
+.reply-end button:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px }
+.reply-end button:disabled { opacity: .6 }
+.reply-line { min-width: 0; max-width: 100%; animation: reply-in 240ms ease }
+.reply-head, .reply-memory { display: flex; align-items: center; min-width: 0 }
+.reply-head { gap: 12px }
+.reply-memory {
+  gap: 6px; height: 28px; padding: 0 6px 0 8px; margin-left: 6px; border-radius: 8px;
+  font: 400 13px/18px var(--font-sans); color: var(--color-ink-secondary);
+}
+.reply-line .reply-memory:not([data-quiet]) { animation: reply-fresh 2.6s ease }
+.reply-memory svg, .reply-error svg, .reply-answers svg { flex: none }
+.reply-memory svg:last-child { opacity: .7 }
+.reply-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.reply-memory:is(:hover,:focus-visible) { background: var(--tile); color: var(--color-ink) }
+.reply-card {
+  width: min(100%,600px); padding: 12px 16px 16px; box-sizing: border-box;
+  max-height: 60dvh; overflow-y: auto; overflow-wrap: anywhere; border-radius: 16px;
+  border: 1px solid var(--lk-line); font: 400 13.5px/20px var(--font-sans); animation: reply-in 160ms ease-out;
+}
+.reply-card .reply-head { min-height: 36px }
+.reply-card .reply-memory {
+  margin-left: 0; min-height: 32px; height: auto; padding: 4px 8px 4px 12px;
+  font: 600 13.5px/20px var(--font-sans); color: var(--color-ink);
+}
+.reply-card .reply-label { white-space: normal; text-align: left }
+.reply-link {
+  margin: 0 8px 0 auto; color: var(--color-ink-secondary); text-decoration: underline;
+  text-decoration-color: var(--sel-line); text-underline-offset: 3px; font: 500 12.5px/18px var(--font-sans);
+  min-height: 28px; padding: 0 4px; border-radius: 6px; flex: none; max-width: 44%;
+}
+.reply-link:hover { color: var(--color-ink) }
+.reply-item { margin-top: 4px; padding: 12px 8px 12px 12px; border-radius: 12px }
+.reply-item[data-lesson] { margin-top: 12px }
+.reply-item:is(:hover,:focus-within,[data-edit]) { background: var(--tile) }
+.reply-row { display: flex; align-items: start; gap: 16px }
+.reply-text { flex: 1; min-width: 0 }
+.reply-text p { margin: 0; font-weight: 500; white-space: pre-wrap }
+.reply-card small { display: block; font: 400 12px/16px var(--font-sans); color: var(--color-ink-secondary); margin-bottom: 2px }
+.reply-actions { display: flex; gap: 4px; margin: -4px 0; opacity: 0; flex-wrap: wrap; max-width: 55% }
+.reply-item:is(:hover,:focus-within,[data-undone]) .reply-actions { opacity: 1 }
+.reply-actions button, .reply-edit button, .reply-error button {
+  min-height: 28px; padding: 0 10px; border-radius: 8px; font: 500 12.5px/18px var(--font-sans); color: var(--color-ink-secondary);
+}
+.reply-actions button:hover, .reply-edit button:hover, .reply-error button:hover { background: var(--tile-h); color: var(--color-ink) }
+.reply-item[data-undone] { padding-block: 8px; color: var(--color-ink-secondary); font-size: 13px; background: none }
+.reply-item[data-undone] .reply-row { align-items: center; gap: 10px }
+.reply-item[data-undone] .reply-actions { margin: 0 }
+.reply-item[data-undone] p { font-weight: 400 }
+.reply-item[data-undone] svg { color: var(--color-success) }
+.reply-item[data-undone] button, .reply-error button { background: var(--lk-btn); border: 1px solid var(--color-hairline); color: var(--color-ink) }
+.reply-item:is([data-edit],:has(.reply-error)) { padding-right: 12px }
+.reply-item input {
+  width: 100%; padding: 10px 12px; border-radius: 10px; caret-color: var(--color-focus); background: var(--color-inset);
+  box-shadow: inset 0 0 0 1px var(--sel-line); font: 400 13.5px/20px var(--font-sans);
+}
+.reply-edit, .reply-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px }
+.reply-edit small, .reply-error span { flex: 1 1 140px }
+.reply-edit button[type=submit] { background: var(--color-accent); border: 1px solid var(--color-accent-border); color: var(--color-accent-ink); font-weight: 600 }
+.reply-error { gap: 10px; align-items: start; padding: 12px; border-radius: 10px; background: var(--tile); font: 400 12.5px/18px var(--font-sans) }
+.reply-error svg { color: var(--color-danger); margin-top: 2px }
+.reply-error button { margin: -3px 0 }
+.reply-answers {
+  pointer-events: none; opacity: 0; transition: opacity 120ms ease; display: flex; gap: 8px;
+  margin-left: auto; align-items: center; flex: none; width: max-content; max-width: 100%;
+}
+.reply-answers[data-ready] { pointer-events: auto; opacity: 1; transition-duration: 160ms }
+.reply-answers button:not([hidden]) {
+  display: inline-flex; align-items: center; gap: 8px; min-height: var(--answer-height,32px); padding: 0 10px 0 14px;
+  border-radius: 10px; background: var(--tile); box-shadow: inset 0 0 0 1px var(--lk-line);
+  font: 500 13px/18px var(--font-sans); color: var(--color-ink); white-space: nowrap;
+}
+.reply-answers button svg { color: var(--color-ink-secondary) }
+.reply-answers button[data-quiet]:not([hidden]) { background: none; color: var(--color-ink-secondary); padding: 0 14px }
+.reply-answers button:not([hidden]):is(:hover,:focus-visible) { background: var(--sel); box-shadow: inset 0 0 0 1px var(--sel-line); color: var(--color-ink) }
+.reply-answers[data-stack] { flex-direction: column; align-items: stretch }
+.reply-answers[data-stack] button:not([hidden]) {
+  white-space: normal; text-align: left; overflow-wrap: anywhere; justify-content: space-between; padding-block: 6px;
+}
+@keyframes reply-in { from { opacity: 0 } }
+@keyframes reply-fresh { 0%,77% { color: var(--color-ink) } }
+@media (max-width: 519px) {
+  .reply-end { --answer-height: 40px }
+  .reply-memory { height: 32px }
+  .reply-card { width: 100%; padding: 8px 8px 12px; font-size: 14.5px; line-height: 21px }
+  .reply-card .reply-head { min-height: 44px }
+  .reply-card .reply-memory { min-height: 40px; font-size: 14.5px }
+  .reply-link { font-size: 13.5px; min-height: 40px }
+  .reply-answers button:not([hidden]) { position: relative; border-radius: 12px; font-size: 14px }
+  .reply-answers button::after { content: ""; position: absolute; inset: -2px 0 }
+  .reply-answers[data-stack] { width: 100% }
+}
+@media (hover: none), (max-width: 519px) {
+  .reply-item:not([data-undone]) .reply-row { flex-wrap: wrap; gap: 0 }
+  .reply-item:not([data-undone]) .reply-text { flex-basis: 100% }
+  .reply-item:not([data-undone]) .reply-actions { max-width: 100%; height: 0; overflow: hidden; margin: 0; gap: 8px }
+  .reply-item:not([data-undone]):is([data-active],:focus-within) { background: var(--tile) }
+  .reply-item:not([data-undone]):is([data-active],:focus-within) .reply-actions { height: auto; overflow: visible; margin: 8px 0 -4px -12px; opacity: 1 }
+  .reply-actions button, .reply-edit button, .reply-error button { min-height: 44px; padding-inline: 12px; font-size: 14px }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reply-line, .reply-card, .reply-line .reply-memory:not([data-quiet]) { animation: none }
+  .reply-answers, .reply-answers[data-ready] { transition: none }
+}

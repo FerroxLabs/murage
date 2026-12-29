@@ -4,3 +4,4 @@ export function currentUserSid(options?: object): string;
 export function readAcl(target: string, options?: object): WindowsAclListing;
 export function aclIsOwnerOnly(acl: WindowsAclListing, sid: string): boolean;
 export function restrictToOwner(target: string, options?: { directory?: boolean }): void;
+export function restrictToOwnerAsync(target: string, options?: { directory?: boolean }): Promise<void>;

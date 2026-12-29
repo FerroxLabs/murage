@@ -110,3 +110,96 @@ it("a save the server refuses, or that never reaches it, keeps both typed fields
   await save();
   await vi.waitFor(async () => { expect(await held(id)).toEqual({ name: "Short title", bulletin: "My rules" }); }, { timeout: 5_000 });
 });
+
+const tab = async (label: string) => {
+  await act(async () => { [...document.querySelectorAll<HTMLButtonElement>("nav button")].find(button => button.textContent?.trim() === label)!.click(); });
+  await flush();
+};
+
+it("typed name and instructions stay after another tab, a refused save and closing the dialog (UI-15, PROJECTSAVETEXT)", async () => {
+  const { id, group, view, show } = await open("Kept fixture");
+  await type("name", "Half typed");
+  await type("instructions", "Half typed rules");
+  await tab("Members");
+  await tab("General");
+  expect([field("name").value, field("instructions").value]).toEqual(["Half typed", "Half typed rules"]);
+  // Offline: the save is refused while another tab is open, then the dialog is closed.
+  vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+  await act(async () => { [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Save")!.click(); });
+  await tab("Members");
+  view.unmount();
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => transport(typeof input === "string" && input.startsWith("/") ? server.info.url + input : input, init));
+  const again = mount(show(group));
+  await flush();
+  expect([field("name").value, field("instructions").value]).toEqual(["Half typed", "Half typed rules"]);
+  expect(document.body.textContent).toContain("Unsaved changes");
+  // Saved, then reopened on the saved project: nothing is left over.
+  await save();
+  again.unmount();
+  mount(show({ ...group, ...(await held(id)) }));
+  await flush();
+  expect(document.body.textContent).not.toContain("Unsaved changes");
+});
+
+it("another save of the same project's instructions leaves what was typed here alone (PROJECTSAVETEXT)", async () => {
+  const { id, group, view, show } = await open("Pinned fixture");
+  await type("name", "Half typed");
+  await type("instructions", "Half typed rules");
+  view.unmount();
+  const { saveChannelInstructions } = await import("./ChannelDetailsPanel");
+  // The room's pinned line saves, and the dialog is opened before the answer.
+  await act(async () => { saveChannelInstructions(fixture.dispatch, id, "Pinned rules"); });
+  mount(show(group));
+  await vi.waitFor(async () => { expect((await held(id)).bulletin).toBe("Pinned rules"); }, { timeout: 5_000 });
+  await vi.waitFor(async () => { await flush(); expect((field("name") as HTMLInputElement).readOnly).toBe(false); }, { timeout: 5_000 });
+  expect([field("name").value, field("instructions").value]).toEqual(["Half typed", "Half typed rules"]);
+  expect(document.body.textContent).toContain("Unsaved changes");
+});
+
+it("a name kept from before a rename elsewhere does not undo that rename (PROJECTSAVETEXT)", async () => {
+  const { id, group, view, show } = await open("Renamed fixture");
+  await type("name", "Half typed");
+  await type("instructions", "My rules");
+  view.unmount();
+  await remote("PATCH", `/api/groups/${id}`, { name: "Newer title" });
+  mount(show({ ...group, ...(await held(id)) }));
+  await flush();
+  expect([field("name").value, field("instructions").value]).toEqual(["Newer title", "My rules"]);
+  await save();
+  expect(await held(id)).toEqual({ name: "Newer title", bulletin: "My rules" });
+});
+
+it("a rename that arrives after opening again wins over a kept name nobody changed since (PROJECTSAVETEXT)", async () => {
+  const { id, group, view, show } = await open("Late rename fixture");
+  await type("name", "Half typed");
+  await type("instructions", "My rules");
+  view.unmount();
+  const again = mount(show(group));
+  await flush();
+  expect(field("name").value).toBe("Half typed");
+  await remote("PATCH", `/api/groups/${id}`, { name: "Newer title" });
+  again.rerender(show({ ...group, ...(await held(id)) }));
+  await flush();
+  expect([field("name").value, field("instructions").value]).toEqual(["Newer title", "My rules"]);
+  await save();
+  expect(await held(id)).toEqual({ name: "Newer title", bulletin: "My rules" });
+});
+
+it("the warning that the instructions changed elsewhere stays on another tab and after closing, until the next save (PROJECTSAVETEXT)", async () => {
+  const { id, group, view, show } = await open("Warned fixture");
+  await remote("PATCH", `/api/groups/${id}`, { bulletin: "Newer rules" });
+  await type("instructions", "My rules");
+  await save();
+  const warning = document.querySelector('[role="alert"]')?.textContent;
+  expect(warning).toContain("changed");
+  await tab("Members");
+  await tab("General");
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe(warning);
+  view.unmount();
+  mount(show({ ...group, ...(await held(id)) }));
+  await flush();
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe(warning);
+  await save();
+  await vi.waitFor(async () => { expect(await held(id)).toMatchObject({ bulletin: "My rules" }); }, { timeout: 5_000 });
+  await vi.waitFor(async () => { await flush(); expect(document.querySelector('[role="alert"]')).toBeNull(); }, { timeout: 5_000 });
+});

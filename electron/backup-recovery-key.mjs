@@ -178,10 +178,13 @@ export function createRecoveryKeyFile({ file, installation, destination = null, 
  * installation it unlocks, and never inside the backup folder — a key filed
  * beside the archives is lost with them, which is a total loss dressed up as
  * a backup. */
-export function copyRecoveryKeyFile({ from, to, installation, destination = null }) {
+export function copyRecoveryKeyFile({ from, to, installation, destination = null, recipient }) {
   // Parsing `from` first refuses to copy anything that is not a usable key.
   const source = readBackupIdentity(from, installation);
   if (!source.recipient) throw new Error("BACKUP_IDENTITY_HEADER_REQUIRED");
+  // Check the secret itself. The public header alone can survive a replacement.
+  const secret = source.identity.split(/\r?\n/).map(line => line.trim()).find(line => line && !line.startsWith("#"));
+  if ((recipient !== undefined && source.recipient !== recipient) || ageIdentityRecipient(secret) !== source.recipient) throw new Error("BACKUP_RECOVERY_KEY_UNVERIFIED");
   if (typeof to !== "string" || !path.isAbsolute(to) || to.includes("\0")) throw locationInvalid();
   const name = path.basename(to);
   if (!name || name === "." || name === "..") throw locationInvalid();
@@ -190,7 +193,7 @@ export function copyRecoveryKeyFile({ from, to, installation, destination = null
   catch { throw locationInvalid(); }
   const target = path.join(parent, name);
   assertIndependent(target, installation, destination);
-  const content = Buffer.from(readFileSync(realpathSync.native(from)));
+  const content = Buffer.from(source.identity, "utf8");
   let fd, created, verified = false;
   try {
     try { fd = openSync(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW), 0o600); }
@@ -342,7 +345,7 @@ export function recoveryKeyFolderStore(file) {
 
 /** Refusals the person can fix by choosing again. Answered as a value so
  * Electron does not print them as a crash; anything else still throws. */
-const EXPECTED_REFUSALS = new Set(["BACKUP_RECOVERY_KEY_EXISTS", "BACKUP_RECOVERY_KEY_INSIDE_DESTINATION", "BACKUP_RECOVERY_KEY_MUST_BE_INDEPENDENT", "BACKUP_RECOVERY_KEY_LOCATION_INVALID", "BACKUP_RECOVERY_KEY_UNKNOWN", "BACKUP_BUSY", "BACKUP_UNAVAILABLE", "BACKUP_BINDINGS_UNAVAILABLE"]);
+const EXPECTED_REFUSALS = new Set(["BACKUP_RECOVERY_KEY_EXISTS", "BACKUP_RECOVERY_KEY_INSIDE_DESTINATION", "BACKUP_RECOVERY_KEY_MUST_BE_INDEPENDENT", "BACKUP_RECOVERY_KEY_LOCATION_INVALID", "BACKUP_RECOVERY_KEY_UNVERIFIED", "BACKUP_RECOVERY_KEY_UNKNOWN", "BACKUP_BUSY", "BACKUP_UNAVAILABLE", "BACKUP_BINDINGS_UNAVAILABLE"]);
 export async function settleRecoveryKeyRequest(work, log = line => console.warn(line)) {
   try { return await work(); }
   catch (error) {
@@ -381,7 +384,7 @@ const COPY_TARGET_REFUSALS = new Set(["BACKUP_RECOVERY_KEY_EXISTS", "BACKUP_RECO
 
 /** Native-dialog orchestration. The secret never leaves this process: the
  * caller receives only the chosen file's name and the public recipient. */
-export function createRecoveryKeyFlow({ chooseFile, installation, selectedDestination, isUsable = () => true, now = () => Date.now(), folderStore = null, defaultFolder = () => null, chooseCopyFile = null, defaultFolders = null, isUsableDuringSetup = null, confirmCloudFolder = null, cloudFolder = hostCloudFolder, boundKeyFile = null, rebindKeyFile = null, noticeStore = null, neverAutomatic = () => [] }) {
+export function createRecoveryKeyFlow({ chooseFile, installation, selectedDestination, isUsable = () => true, now = () => Date.now(), folderStore = null, defaultFolder = () => null, chooseCopyFile = null, defaultFolders = null, isUsableDuringSetup = null, confirmCloudFolder = null, cloudFolder = hostCloudFolder, boundKeyFile = null, keyForCopy = null, rebindKeyFile = null, noticeStore = null, neverAutomatic = () => [] }) {
   let pending = false, folder = null, keyFile = null;
   /** A picker answer, asked about first when its folder syncs to the cloud:
    * the person either saves there knowing it, or picks again. */
@@ -464,27 +467,27 @@ export function createRecoveryKeyFlow({ chooseFile, installation, selectedDestin
     },
     /** Saves a second copy of the key somewhere the person picks. The secret
      * never leaves this process: they get back only the new file's name. */
-    async saveCopy(file = lastKeyFile()) {
+    async saveCopy() {
       if (pending) throw new Error("BACKUP_BUSY");
       if (!isUsable()) throw new Error("BACKUP_UNAVAILABLE");
-      if (typeof file !== "string" || !path.isAbsolute(file)) throw new Error("BACKUP_RECOVERY_KEY_UNKNOWN");
-      // Whether this process watched that file being written, or only read
-      // its location back from the last launch. A file from a previous launch
-      // may since have been replaced by something that is not a key, and that
-      // is "we no longer know where your key is", not a failure of the copy.
-      const fromMemory = keyFile === file;
       pending = true;
       try {
+        // A scheduled copy uses only protected references. Picker history may
+        // belong to a different setup, even across a restart.
+        let source;
+        try {
+          source = keyForCopy ? await keyForCopy() : { file: await boundKeyFile?.() ?? lastKeyFile(), destination: await selectedDestination() };
+        } catch { throw new Error("BACKUP_BINDINGS_UNAVAILABLE"); }
+        const { file, destination, recipient } = source;
+        if (typeof file !== "string" || !path.isAbsolute(file)) throw new Error("BACKUP_RECOVERY_KEY_UNKNOWN");
         const to = await pick(chooseCopyFile ?? chooseFile, suggestRecoveryKeyPath(lastFolder() ?? defaultFolder()));
         if (!to) return { cancelled: true };
         if (!isUsable()) throw new Error("BACKUP_UNAVAILABLE");
-        let destination;
-        try { destination = await selectedDestination(); } catch { throw new Error("BACKUP_BINDINGS_UNAVAILABLE"); }
         let copied;
-        try { copied = copyRecoveryKeyFile({ from: file, to, installation: installation(), destination }); }
+        try { copied = copyRecoveryKeyFile({ from: file, to, installation: installation(), destination, recipient }); }
         catch (error) {
           const code = error instanceof Error ? error.message : "";
-          if (fromMemory || COPY_TARGET_REFUSALS.has(code)) throw error;
+          if (COPY_TARGET_REFUSALS.has(code)) throw error;
           throw new Error("BACKUP_RECOVERY_KEY_UNKNOWN");
         }
         return { saved: true, label: copied.label, publicKey: copied.publicKey };

@@ -155,16 +155,19 @@ describe("Claude Code native install", () => {
   });
 });
 
+const accountName = process.platform === "win32" ? "USERNAME" : "USER";
 describe("the binary's environment", () => {
   it("is an explicit list: no NODE_OPTIONS, ELECTRON_*, MURAGE_*, keys or proxies", async () => {
+    const secondary = process.platform === "win32" ? "USERDOMAIN" : "LOGNAME"; vi.stubEnv(secondary, "session"); vi.stubEnv(accountName, "Ü fixture");
     vi.stubEnv("NODE_OPTIONS", "--require /evil.js"); vi.stubEnv("ELECTRON_RUN_AS_NODE", "1"); vi.stubEnv("MURAGE_DATA_DIR", "/data");
     vi.stubEnv("ANTHROPIC_API_KEY", "key"); vi.stubEnv("HTTPS_PROXY", "http://p"); vi.stubEnv("HOME", "/home/owner");
     const root = await scratch(), f = claudeFixture();
     await f.make(root).install("claude");
     const env = f.seen[0]!.env!;
+    expect(env[accountName]).toBe("Ü fixture");
     expect(env.PATH).toBe("/usr/bin"); expect(env.HOME).toBe("/home/owner");
     expect(Object.keys(env).filter(name => /^(NODE_|ELECTRON_|MURAGE_|ANTHROPIC_)|PROXY/i.test(name))).toEqual([]);
-    expect(Object.keys(nativeInstallEnv({ temp: "/t", source: { NODE_OPTIONS: "x", FOO: "y" } })).sort()).toEqual(["PATH", "TEMP", "TMP", "TMPDIR"]);
+    expect(Object.keys(nativeInstallEnv({ temp: "/t", source: { NODE_OPTIONS: "x", FOO: "y" } })).sort()).toEqual(["PATH", "TEMP", "TMP", "TMPDIR", accountName, secondary].sort());
   });
 });
 
@@ -345,11 +348,13 @@ describe("Codex native install", () => {
     expect(f.run).toHaveBeenCalled(); expect(calls).toBe(2); expect(f.activate).not.toHaveBeenCalled(); expect(await readdir(root)).toEqual([]);
   });
   it("runs --version with a pinned env and an empty home", async () => {
+    vi.stubEnv(accountName, "Ü fixture");
     vi.stubEnv("NODE_OPTIONS", "x"); vi.stubEnv("ELECTRON_RUN_AS_NODE", "1"); vi.stubEnv("MURAGE_SECRET", "x"); vi.stubEnv("OPENAI_API_KEY", "x");
     const root = await scratch(), f = codexFixture({ platform: HOST_PACKAGE });
     await f.make(root).install("codex");
     const env = f.seen[0]!.env!;
     expect(Object.keys(env).filter(name => /^(NODE_|ELECTRON_|MURAGE_|OPENAI_)/.test(name))).toEqual([]);
+    expect(env[accountName]).toBe("Ü fixture");
     // the download folder sits under realpath(root): on a Windows runner that is the long form of an 8.3 temp path
     expect(env.HOME).toContain(await realpath(root)); expect(env.CODEX_HOME).toContain("codex-home");
   });

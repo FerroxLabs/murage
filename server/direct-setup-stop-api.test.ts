@@ -1,6 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Fixture and HTTP consumer owner: r7orph-fx3. Behavior authority: MAIN G17.
+import { browserProfileReplacementPatch } from "../src/lib/browser-profiles.ts";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ENGINE_CLOSED_LATE_NOTE } from "./direct-late-close.ts";
@@ -443,7 +444,8 @@ it("W13: sentinel-blocked Claude reservation replays the active-profile Stop and
     await expect.poll(() => busy(bot), { timeout: 5_000 }).toBe(true);
     await expect.poll(async () => existsSync(sentinel + ".waiting") || { events: threadEvents(bot.threadId), messages: (await api("GET", `/api/threads/${bot.threadId}/messages`)).body }, { timeout: 5_000 }).toBe(true);
     expect(threadEvents(bot.threadId).filter(event => event.kind === "reservation")).toEqual([expect.objectContaining({ hasSession: true })]);
-    const blocked = await api("PATCH", "/api/config", { browserProfiles: [], expectedBrowserProfiles: [{ id: "active", name: "Active" }] });
+    const removeProfile = browserProfileReplacementPatch([], (await api("GET", "/api/config")).body.browserProfiles);
+    const blocked = await api("PATCH", "/api/config", removeProfile);
     expect(blocked.status).toBe(409);
     expect(blocked.body.error).toMatch(/stop .* turn/i);
     const switched = await api("PATCH", `/api/bots/${bot.id}`, { browserProfile: null });
@@ -457,6 +459,6 @@ it("W13: sentinel-blocked Claude reservation replays the active-profile Stop and
     writeFileSync(sentinel, "");
     await expect.poll(() => busy(bot), { timeout: 5_000 }).toBeFalsy();
     expect((await api("DELETE", `/api/bots/${bot.id}`)).status).toBe(200);
-    expect((await api("PATCH", "/api/config", { browserProfiles: [], expectedBrowserProfiles: [{ id: "active", name: "Active" }] })).status).toBe(200);
+    expect((await api("PATCH", "/api/config", removeProfile)).status).toBe(200);
   } finally { writeFileSync(sentinel, ""); }
 });

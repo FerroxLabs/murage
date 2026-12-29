@@ -249,7 +249,10 @@ it("keeps the hidden folder process out of search candidates and results", async
   try {
     const { container } = mount(h(SearchResults, { query: "folder", onLanded() {} }));
     await act(async () => { await vi.advanceTimersByTimeAsync(250); });
-    expect.soft(container.textContent).toContain("Messages · 1");
+    const heading = container.querySelector("h3");
+    expect.soft(heading?.firstChild?.textContent).toBe("Messages");
+    expect.soft(heading?.querySelector("span")?.textContent).toBe("1");
+    expect.soft(container.querySelectorAll("[data-message-result]")).toHaveLength(1);
     expect.soft(container.textContent).toContain(notices[0]!.tool!.name);
     expect(container.textContent).not.toContain(folderTrustProcessName());
   } finally {
@@ -275,4 +278,72 @@ it("draws the engine divider on the first drawn row after a hidden folder proces
   expect.soft(dividers.map(divider => divider.closest("[data-mid]")?.getAttribute("data-mid"))).toEqual(["answer"]);
   expect.soft(dividers[0]?.textContent ?? "").toContain("Engine changed: Fuigo.");
   expect(container.querySelector("[data-mid=process], [data-mid=process-only]")).toBeNull();
+});
+
+// #10185: Ctrl or Cmd+F in an open dialog opened the find bar of the chat behind it.
+it.each(["chat", "room"] as const)("Find in a %s waits for an open dialog and for a key somebody already used", async where => {
+  const bot = botWith("An answer");
+  const group: Group = {
+    id: "fixture-room", threadId: "fixture-room-thread", name: "Fixture Room", memberIds: [bot.id],
+    defaultResponder: { kind: "mentions" }, bulletin: "", unread: false, createdAt: 1, messages: bot.messages,
+  };
+  fixture.state = { ...initialState, bots: [bot], groups: [group] };
+  const { container } = mount(where === "chat" ? h(ChatView, { bot }) : h(GroupView, { group }));
+  await settle();
+  const find = () => {
+    const event = new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true });
+    act(() => { document.body.dispatchEvent(event); });
+    return { bar: container.querySelector('[placeholder="Find in this conversation"]') !== null, taken: event.defaultPrevented };
+  };
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog"); dialog.setAttribute("aria-modal", "true");
+  document.body.append(dialog);
+  expect(find()).toEqual({ bar: false, taken: false });
+  dialog.remove();
+  const used = (event: Event) => event.preventDefault();
+  document.body.addEventListener("keydown", used);
+  expect(find().bar).toBe(false);
+  document.body.removeEventListener("keydown", used);
+  expect(find().taken).toBe(true);
+  await vi.waitFor(async () => { await settle(); expect(container.querySelector('[placeholder="Find in this conversation"]')).not.toBeNull(); }, 15_000);
+  // the open find bar is no dialog: the window's keys go on working beside it
+  expect(find()).toEqual({ bar: true, taken: true });
+});
+
+for (const where of ["chat", "room"]) it.each(["recovered", "signed in again", "changed engine", "another turn", "still refused"])(`saved Codex 401 belongs to the failed ${where} turn (%s)`, async state => {
+  const bot = botWith("");
+  vi.stubGlobal("muragebox", { localEngineLogin: {} });
+  const engine = { instanceId: "fixture", driverKind: "codex", model: "fixture", capabilityHash: "fixture" };
+  bot.messages = [{ id: "error", at: 1, role: "bot", kind: "activity", engine, turnId: "refused", from: { botId: bot.id, name: bot.name, color: bot.color },
+    tool: { name: "error: 401 Unauthorized", ok: false, setup: true, authRequired: true } }];
+  if (state === "recovered" || state === "another turn") bot.messages.push({ id: "reply", at: 2, role: "bot", kind: "text", text: "Ready", turnId: "next" });
+  if (state === "changed engine") bot.modelSelection = { instanceId: "other", model: "other" };
+  const selected = state === "changed engine" ? { instanceId: "other", driverKind: "claudeAgent" } : engine;
+  const group: Group = { id: "room", threadId: "room-thread", name: "Room", memberIds: [bot.id],
+    defaultResponder: { kind: "mentions" }, bulletin: "", unread: false, createdAt: 1, messages: bot.messages };
+  fixture.state = { ...initialState, bots: [bot], groups: [group], instances: [{ ...selected, displayName: "Fixture engine", install: { signInCommand: "fixture login", command: {} },
+    snapshot: { state: "available", authenticated: state !== "still refused" && state !== "another turn" },
+  }] as unknown as AppState["instances"] };
+  const { container } = mount(where === "chat" ? h(ChatView, { bot }) : h(GroupView, { group }));
+  await settle();
+  expect(container.textContent).toContain("401 Unauthorized");
+  if (where === "room") expect(container.textContent?.includes("Sign in to ")).toBe(state === "still refused");
+  else {
+    const plan = () => [...container.querySelectorAll("[data-engine-choices] button")].some(b => b.textContent === "Use my ChatGPT plan");
+    if (state === "still refused") await vi.waitFor(() => expect(plan()).toBe(true));
+    else {
+      expect(container.querySelector("[data-engine-choices]")).toBeNull();
+      expect(container.textContent).not.toContain("Sign in to ");
+    }
+  }
+});
+
+it("OpenClaw refusal is visible with tool calls hidden", async () => {
+  const bot = botWith("Hello");
+  const name = "OpenClaw works only with No limits for now. Murage can't yet check that it keeps to your protected folders. Pick another AI for this bot, or read about No limits first.";
+  bot.messages = [{ id: "refusal", at: 2, role: "bot", kind: "activity", tool: { name, ok: true, notice: true } }];
+  fixture.state = { ...initialState, bots: [bot] };
+  const chat = mount(h(ChatView, { bot }));
+  await settle();
+  expect([...chat.container.querySelectorAll('[role="status"]')].map(node => node.textContent)).toContain(name);
 });

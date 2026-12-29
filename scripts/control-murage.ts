@@ -429,6 +429,8 @@ async function launchVerificationServerOnce(
     /** Give the child a HOME outside its data folder, so everything at the
      * data folder's root is Murage's own (data-dir-inventory.test.ts). */
     separateHome?: boolean;
+    /** Uploads require a real data/tmp directory, separate from Windows scratch. */
+    separateWindowsTemp?: boolean;
     /** "seen" (the default): this build's What's new page counts as already
      * shown, as it would be for anyone past their first day on it. A fixture
      * workspace otherwise reads as an update from before 0.1.59 and the page
@@ -477,7 +479,9 @@ async function launchVerificationServerOnce(
   // (48 bytes on a Mac) fits both. So there the server gets a short link to the same folder; tests still read <data>/tmp.
   const shortTemp = process.platform !== "win32" && Buffer.byteLength(join(fixtureTemp, "murage-exec-XXXXXX", "wg-XXXXXX", "s.sock")) > 103
     ? mkdtempSync(join(realpathSync("/tmp"), "mbt-scratch-")) : undefined;
-  const childTemp = shortTemp ? join(shortTemp, "t") : fixtureTemp;
+  // Windows has no second temp candidate for the native meter outside the protected data folder.
+  const windowsTemp = process.platform === "win32" ? mkdtempSync(join(tmpdir(), "murage-verify-temp-")) : undefined;
+  const childTemp = shortTemp ? join(shortTemp, "t") : windowsTemp ?? fixtureTemp;
   // A Cloud fixture listens on its door's Unix socket too (cloud-home/proxy-socket.ts). Under macOS's per-user temp folder that path
   // passes 104 bytes, the listen fails and the server exits before it is ready, so there the socket gets a short folder of its own.
   const proxyRoot = options.cloud && process.platform !== "win32" && Buffer.byteLength(join(dataDir, ".verification-proxy.sock")) > 103
@@ -487,14 +491,18 @@ async function launchVerificationServerOnce(
     if (home !== dataDir) await removeTempDir(home);
     if (runtimeRoot) await removeTempDir(runtimeRoot);
     if (shortTemp) await removeTempDir(shortTemp);
+    if (windowsTemp) await removeTempDir(windowsTemp);
     if (proxyRoot) await removeTempDir(proxyRoot);
   };
   const fixtureDumpPath = join(dataDir, "fake-claude-dump.json");
   const fixtureTurnLogPath = join(dataDir, "fake-claude-turns.jsonl");
   const fixtureDumpLogPath = join(dataDir, "fake-claude-dumps.jsonl");
   const fixtureFinishGateDir = join(dataDir, "finish-fake");
-  mkdirSync(fixtureTemp, { recursive: true });
-  if (shortTemp) symlinkSync(fixtureTemp, childTemp);
+  try {
+    if (windowsTemp && !options.separateWindowsTemp) symlinkSync(windowsTemp, fixtureTemp, "junction");
+    else mkdirSync(fixtureTemp, { recursive: true });
+    if (shortTemp) symlinkSync(fixtureTemp, childTemp);
+  } catch (error) { await removeFixtureDirs(); throw error; }
   mkdirSync(fixtureFinishGateDir, { recursive: true });
   const evidenceDir = join(tmpdir(), "murage-verification-evidence");
   mkdirSync(evidenceDir, { recursive: true });

@@ -278,7 +278,8 @@ export class EmailRuntime {
         if (!inboxId) return { ok: false, code: "no_inbox" };
         const ownerRef = bindingsRef.current?.ownerRefFor(botId);
         if (!ownerRef) return { ok: false, code: "try_later" };
-        const answer = await this.client.addRecipient(inboxId, address, "allow", ownerRef);
+        // Given up before the approval queue's own ten seconds (decision/implementation.ts, deliver): a late answer there loses the offer.
+        const answer = await this.client.addRecipient(inboxId, address, "allow", ownerRef, 8_000);
         return answer.kind === "ok" ? { ok: true } : { ok: false, code: answer.kind === "refused" ? answer.code : "unavailable" };
       },
     }) : null;

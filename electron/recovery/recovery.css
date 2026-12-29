@@ -1,34 +1,57 @@
-:root {
-  color-scheme: dark;
-  --color-app:#0a0a0a; --color-card:#1f1f1f; --color-ink:#f5f5f5;
-  --color-ink-secondary:#a8a8a8; --color-accent:#ff6b35; --color-accent-ink:#2a1207;
-  --color-focus:#ff8255; --color-danger:#f87171; --color-control:#2a2a2a;
+@font-face { font-family:Inter; src:url("../../scripts/sidepanel-mock/fonts/Inter-Variable.ttf") format("truetype"); font-weight:100 900; font-display:swap; }
+main { max-width:956px; margin:auto; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:16px; }
+#answer { display:flex; align-items:center; gap:16px; }
+#answer h1 { font-size:18px; line-height:24px; }
+.message { flex:1; min-width:0; }
+.message p:not(:empty) { margin-top:4px; }
+#answer svg path { display:none; }
+#answer[data-tone=""] .database, #answer[data-tone=key] .key, #answer[data-tone=bad] .warning, #answer[data-tone=ok] .check, #answer[data-tone=busy] .spinner { display:block; }
+#answer[data-tone=""] .mark { background:var(--secondary); }
+#answer:is([data-tone=bad],[data-tone=key]) .mark { color:var(--color-danger); background:light-dark(#fbe7e6,#3d1c1c); }
+#answer[data-tone=ok] .mark { color:var(--color-success); background:light-dark(#e1f2ea,#123326); }
+progress { display:block; width:min(420px,100%); height:8px; border:0; border-radius:8px; margin-top:10px; appearance:none; overflow:hidden; }
+progress::-webkit-progress-bar { background:var(--color-control); }
+progress:indeterminate { background:linear-gradient(var(--color-accent) 0 0) 0 / 38% 100% no-repeat var(--color-control); }
+progress:indeterminate::-webkit-progress-bar { background:none; }
+@media (prefers-reduced-motion:no-preference) {
+  .spinner { transform-origin:center; animation:turn 1s linear infinite; }
+  progress:indeterminate { animation:move 1.8s ease-in-out alternate infinite; }
 }
-[data-skin="light"] {
-  color-scheme: light;
-  --color-app:#f7f7f7; --color-card:#fff; --color-ink:#0d0d0d;
-  --color-ink-secondary:#555; --color-accent:#b8481f; --color-accent-ink:#fff;
-  --color-focus:#b8481f; --color-danger:#b3261e; --color-control:#d4d4d4;
+@keyframes turn { to { transform:rotate(360deg); } }
+@keyframes move { to { background-position:100%; } }
+h2,h3 { font-size:13px; line-height:20px; font-weight:600; }
+h3 { font-weight:500; }
+.row { display:flex; align-items:center; gap:12px; padding-block:6px; }
+.row + .row { border-top:1px solid color-mix(in srgb,var(--color-hairline) 25%,transparent); }
+.row > div { flex:1; min-width:0; }
+.row p, #preview p, .privacy, code { font-size:12px; line-height:16px; color:var(--color-ink-secondary); }
+.row button { flex:none; }
+.row .mark { width:28px; height:28px; background:var(--secondary); }
+#ways, #activation-section { padding-bottom:8px; }
+#ways > h2, #activation-section > h2 { margin-bottom:4px; }
+#encrypted-backup summary { padding:0; }
+#encrypted-backup:has(details[open]) { flex-wrap:wrap; }
+#encrypted-backup details[open] { order:1; flex-basis:100%; }
+#encrypted-backup details[open] p { margin-bottom:8px; }
+#other { margin:0; gap:2px; justify-content:flex-start; }
+#other button { background:none; border-color:transparent; color:var(--color-ink-secondary); padding-inline:10px; }
+#other button:hover { color:var(--color-ink); background:var(--secondary); }
+
+#preview p,#ownership p,#set-aside, #set-aside button { margin-top:8px; }
+.name { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+#encrypted { display:inline-flex; align-items:center; gap:4px; font-size:11px; font-weight:600; border-radius:99px; padding:0 8px; }
+#preview .actions { margin-top:16px; }
+/* The checked restore comes first by keyboard and stays on the right. */
+#preview button:not(#another) { order:1; }
+#preview details { margin-right:auto; min-width:0; }
+#preview summary::before { content:""; width:6px; height:6px; border:solid currentColor; border-width:1px 1px 0 0; transform:rotate(45deg); }
+#preview details[open] summary::before { transform:rotate(135deg); }
+#preview details[open] { flex-basis:100%; }
+@media (max-width:600px) {
+  #answer, .row { flex-wrap:wrap; gap:8px; }
+  #answer > :is(button,div:not(.message)), #answer button { width:100%; }
+  .row > div { flex-basis:calc(100% - 88px); }
+  .row button { width:100%; }
+  #other button { width:100%; justify-content:flex-start; }
 }
-* { box-sizing:border-box; }
-body { margin:0; background:var(--color-app); color:var(--color-ink); font:15px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif; }
-main { max-width:760px; margin:auto; padding:32px; }
-.eyebrow { color:var(--color-ink-secondary); font-size:12px; letter-spacing:.08em; }
-h1 { font-size:28px; line-height:1.2; margin:8px 0 16px; }
-h2 { font-size:18px; margin:0 0 8px; } h3 { font-size:16px; overflow-wrap:anywhere; }
-p { margin:8px 0 16px; }
-section { padding:22px; margin:20px 0; border-radius:12px; background:var(--color-card); }
-section p,.privacy,.location { color:var(--color-ink-secondary); }
-code,#snapshot { font-size:12px; overflow-wrap:anywhere; }
-.location { margin:16px 0; }
-button { min-height:44px; padding:9px 14px; border:1px solid var(--color-ink-secondary); border-radius:8px; font:inherit; color:var(--color-ink); background:var(--color-control); cursor:pointer; }
-button.primary { background:var(--color-accent); color:var(--color-accent-ink); border-color:var(--color-accent); }
-button:disabled { cursor:wait; opacity:.65; }
-button:focus-visible,summary:focus-visible { outline:3px solid var(--color-focus); outline-offset:3px; }
-.actions { display:flex; flex-wrap:wrap; gap:10px; }
-#preview { margin-top:20px; padding-top:12px; border-top:1px solid var(--color-ink-secondary); }
-#error { padding:12px; border:1px solid var(--color-danger); border-radius:8px; color:var(--color-danger); overflow-wrap:anywhere; }
-#status { min-height:24px; overflow-wrap:anywhere; }
-.notice { border-left:3px solid var(--color-focus); padding-left:12px; }
-details { margin:12px 0; } summary { cursor:pointer; }
-@media(max-width:520px) { main { padding:20px; } section { padding:16px; } .actions button { width:100%; } }

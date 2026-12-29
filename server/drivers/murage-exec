@@ -99,6 +99,8 @@ cwd=""
 shell=""
 murage_exec_guard=""
 murage_exec_path=""
+murage_exec_home=""
+murage_exec_config=""
 proven=""
 [ "$murage_exec_no_limits" != 1 ] || proven=0
 while IFS= read -r -d '' pair; do
@@ -117,6 +119,8 @@ while IFS= read -r -d '' pair; do
   esac
   case "$pair" in
     MURAGE_WIPE_GUARD=*) murage_exec_guard="${pair#*=}" ;;
+    HOME=*) murage_exec_home="${pair#*=}" ;;
+    CLAUDE_CONFIG_DIR=*) murage_exec_config="${pair#*=}" ;;
     PATH=*) murage_exec_path="${pair#*=}" ;;
   esac
   [[ "$pair" =~ ^[A-Za-z_][^=]*= ]] || murage_exec_unreadable
@@ -148,9 +152,53 @@ if [ "$murage_exec_mcp" = 0 ]; then
   murage_exec_shape=""
   murage_exec_bad=""
   s="$cmd"; n=${#s}; i=0; evaled=0
+  # Match executable setup before W5 folds its words. The quoted markers cannot be produced by W5.
+  probe=' && { { \builtin test -x '
+  library=" && { 'eval' "
   while [ "$i" -lt "$n" ] && [ -z "$murage_exec_bad" ]; do
-    if [ "$evaled" = 0 ] && [ "${s:i:9}" = " && eval " ]; then
-      murage_exec_shape+=" && eval "; i=$((i + 9)); evaled=1; start=$i
+    if [ "$evaled" = 0 ] && [ "${s:i:1}" = " " ]; then
+      if [ "${s:i:${#library}}" = "$library" ] && [ -r "$murage_exec_self.shapes" ]; then
+        while IFS= read -r line; do
+          case "$line" in
+            '# library '*)
+              setup="${line#\# library }"
+              if [ "${s:i:${#setup}}" = "$setup" ]; then
+                murage_exec_shape+=" && { 'library' }"
+                i=$((i + ${#setup}))
+                continue 2
+              fi ;;
+            '# '*) ;;
+            *) break ;;
+          esac
+        done < "$murage_exec_self.shapes"
+      elif [ "${s:i:${#probe}}" = "$probe" ]; then
+        rest="${s:i+${#probe}}"
+        exe="${rest%%' && PATH='*}"
+        guard_dir="${exe%\'}"; guard_dir="${guard_dir#\'}"; guard_dir="${guard_dir%/rm}"
+        root="${murage_exec_config:-$murage_exec_home/.claude}"
+        if [ "${guard_dir%/*}" = "${root%/}/rm-guard" ] && [[ "${guard_dir##*/}" =~ ^[0-9a-f]{32}$ ]]; then
+          if [[ "$guard_dir" =~ ^/[a-zA-Z0-9@%+=,._/-]+$ ]]; then
+            exe="$guard_dir/rm"
+          elif [[ "$guard_dir" = /* && "$guard_dir" != *"'"* && "$guard_dir" != *:* ]]; then
+            exe="'$guard_dir/rm'"; guard_dir="'$guard_dir'"
+          else
+            murage_exec_bad=guard; break
+          fi
+          setup="$probe$exe"' && PATH="/bin:${PATH-}" '"$exe"' -f >/dev/null && \builtin test -x /bin/sh && \builtin export PATH='"$guard_dir"'"${PATH:+:$PATH}" && \builtin shopt -s checkhash; } 2>/dev/null || :; }'
+          if [ "${s:i:${#setup}}" = "$setup" ]; then
+            # Keep the turn's wipe shim first. Never edit text inside the approved eval word.
+            if [ -n "$murage_exec_guard" ]; then cmd="${s:0:i}${s:i+${#setup}}"; fi
+            murage_exec_shape+=" && { 'rm-guard' }"
+            i=$((i + ${#setup}))
+            continue
+          fi
+        fi
+      fi
+    fi
+    if [ "$evaled" = 0 ] && { [ "${s:i:9}" = " && eval " ] || [ "${s:i:11}" = " && { eval " ]; }; then
+      if [ "${s:i:5}" = " && {" ]; then murage_exec_shape+=" && { eval "; i=$((i + 11))
+      else murage_exec_shape+=" && eval "; i=$((i + 9)); fi
+      evaled=1; start=$i
       while [ "$i" -lt "$n" ]; do
         c="${s:i:1}"
         case "$c" in
@@ -199,9 +247,7 @@ if [ "$murage_exec_mcp" = 0 ]; then
     case "$murage_exec_shape" in
       *$'\n'*|*$'\r'*) ;;
       *) if [ -r "$murage_exec_self.shapes" ]; then
-           while IFS= read -r line || [ -n "$line" ]; do
-             [ "$line" = "$murage_exec_shape" ] && { murage_exec_listed=1; break; }
-           done < "$murage_exec_self.shapes"
+           printf '%s\n' "$murage_exec_shape" | GREP_OPTIONS= LC_ALL=C grep -Fqx -f - "$murage_exec_self.shapes" && murage_exec_listed=1
          fi ;;
     esac
     [ "$murage_exec_listed" = 1 ] || murage_exec_reason="unlisted"
@@ -282,7 +328,6 @@ for pair in "${args[@]}"; do
   if [[ "${pair%%=*}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then murage_exec_names+=("$pair"); else murage_exec_others+=("$pair"); fi
 done
 exec 3< <(printf '%s\0' "${murage_exec_names[@]}" "${murage_exec_kept[@]}")
-murage_exec_writer=$!
 # Keep the writer's parent until it has been reaped. Execing this shell into
 # the server would hand that server an unknown child, which can remain a
 # zombie and keep Claude's process group present after the session closes.
@@ -299,5 +344,6 @@ exec "$0" -c "$@"' "$shell" "$@"
 )
 murage_exec_status=$?
 exec 3<&-
-wait "$murage_exec_writer"
+# Bash 3.2 does not expose a waitable PID for process substitution. The writer is our only asynchronous child.
+wait
 exit "$murage_exec_status"

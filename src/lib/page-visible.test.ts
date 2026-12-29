@@ -22,7 +22,7 @@ function pollers(source: string): string[] {
 }
 
 describe("pollers pause while hidden", () => {
-  it.each([["Inbox.tsx", 1], ["SidebarPhoneButton.tsx", 1], ["WorkspacePane.tsx", 1], ["ComputerPanel.tsx", 4]])(
+  it.each([["Inbox.tsx", 1], ["SidebarPhoneButton.tsx", 1], ["WorkspacePane.tsx", 2], ["ComputerPanel.tsx", 4]])(
     "%s",
     (file, count) => {
       const source = read(file);
@@ -30,6 +30,12 @@ describe("pollers pause while hidden", () => {
       const found = pollers(source);
       expect(found).toHaveLength(count);
       for (const effect of found) {
+        if (file === "WorkspacePane.tsx" && effect.includes("readAgain.current()")) {
+          expect(source).toContain("watching = pageVisible && Boolean(listing) && (!resting || plain);");
+          expect(effect).toContain("if (!watching) return;");
+          expect(effect.endsWith("[watching, probeMs]);")).toBe(true);
+          continue;
+        }
         // The live-desktop keepalive must keep beating while this page is hidden: the viewer is its own window and the
         // computer stops when the beats stop, so hiding the main window must not pause it.
         if (effect.includes("/local-computer/keepalive")) { expect(effect).not.toMatch(/pageVisible/); continue; }
@@ -41,6 +47,6 @@ describe("pollers pause while hidden", () => {
 
   it("the Inbox and the file probe look again the moment the page comes back", () => {
     expect(read("Inbox.tsx")).toContain("if (wasHidden.current) { wasHidden.current = false; setRevision(current => current + 1); }");
-    expect(read("WorkspacePane.tsx")).toContain("if (probeOnShow.current) { probeOnShow.current = false; void probe(); }");
+    expect(read("WorkspacePane.tsx")).toContain('if (probeOnShow.current || (loadRef.current.status === "editor" && !loadRef.current.read.modifiedAt)) { probeOnShow.current = false; void probe(); }');
   });
 });

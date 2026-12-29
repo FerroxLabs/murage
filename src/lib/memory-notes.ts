@@ -5,7 +5,9 @@
 // The owner's four actions at server/memcore/door.ts MEMCORE_OWNER_ACTIONS, through POST /api/memory/action (memory/settings.ts
 // memoryOwnerRoute, which proves the owner first). Owners: this client and MemoryNotesCard = lane q1026-memsettings; the door and
 // its route = lane q1025-memcore / q1025-memraw-cutover.
-import { t } from "./i18n";
+import { t } from "./review-words-pack";
+
+import { forgotten } from "./memory-rows";
 
 type Request = (path: string, init: RequestInit) => Promise<unknown>;
 
@@ -19,8 +21,9 @@ export function rescueText(copies: RescueCopy[]): string {
   return copies.map(({ place, date }) => date ? t("memoryNotes.rescueFolder", { date, place }) : t("memoryNotes.rescueFile", { place })).join("\n");
 }
 export function rescueNotice(answer: unknown): string | undefined {
-  const copies = (answer as { rescueCopies?: RescueCopy[] } | null)?.rescueCopies;
-  return copies ? [t("memorySettings.forgetHeld.title"), rescueText(copies)].join("\n") : undefined;
+  const result = answer as { rescueCopies?: RescueCopy[]; derivedCleanup?: string } | null;
+  if (result?.rescueCopies) return [t("memorySettings.forgetHeld.title"), rescueText(result.rescueCopies)].join("\n");
+  if (result?.derivedCleanup === "pending") return t("memorySettings.forgetHeld.title");
 }
 export interface ForgetAnswer { rescueCopies?: RescueCopy[]; notes: number; entries: number; stored: boolean; done: boolean; pending: string[]; also?: AlsoLine[] }
 export interface HeldResult { heldId: string; noteId?: string; declined?: true; error?: string }
@@ -31,9 +34,24 @@ export const listNotes = (request: Request, query: { botId?: string; before?: nu
   post(request, { action: "notes-list", ...query }) as Promise<NotesPage>;
 export const forgetNotes = (request: Request, noteIds: string[]) =>
   post(request, { action: "notes-forget", noteIds }) as Promise<ForgetAnswer>;
-/** "Forget these too": exactly the listed lines leave recall (door.ts lines-forget). */
+/** What a forget of a saved note may say (MAIN D2, ASTRA :12518 and :12614): "Forgotten" only once no other copy holds the words. */
+export function forgetSentence(answer: Pick<ForgetAnswer, "stored" | "pending" | "rescueCopies">): string {
+  // the door never answers done (engine sessions still to end); `stored` false = the file's bytes are not proven gone yet. A 1.0.24 copy
+  // ("legacy-copy", legacy-v14.ts) is wiped at the next start; "legacy-copy-removing": that failed at this start and is tried again at each one
+  const legacy = answer.pending.includes("legacy-copy-removing") ? t("memoryNotes.stillRemoving")
+    : answer.pending.includes("legacy-copy") ? t("memoryNotes.forgottenAtNextStart") : undefined;
+  if (answer.rescueCopies) return [legacy ?? t("memorySettings.forgetHeld.title"), rescueText(answer.rescueCopies)].join("\n");
+  if (legacy) return legacy;
+  if (!answer.stored || answer.pending.some(left => left !== "engine-sessions")) return t("memoryNotes.notFullyForgotten");
+  const confirmation = t("memoryReview.forgotten");
+  return answer.pending.includes("engine-sessions") ? [confirmation, t("memoryNotes.forgotten")].join("\n") : confirmation;
+}
+/** "Forget these too": exactly the selected lines leave recall (door.ts lines-forget). */
 export const forgetLines = (request: Request, lines: AlsoLine[]) =>
-  post(request, { action: "lines-forget", lines: lines.map(({ id, threadId }) => ({ id, threadId })) }) as Promise<{ rescueCopies?: RescueCopy[]; lines: number; stored: boolean; done: boolean }>;
+  post(request, { action: "lines-forget", lines: lines.map(({ id, threadId }) => ({ id, threadId })) }).finally(() => forgotten([])) as Promise<{ rescueCopies?: RescueCopy[]; lines: number; stored: boolean; done: boolean }>;
+export function linesResult(answer: Awaited<ReturnType<typeof forgetLines>>) {
+  return forgetSentence({ ...answer, pending: answer.done ? [] : ["engine-sessions"] });
+}
 export const decideHeld = (request: Request, decision: "held-approve" | "held-decline", heldIds: string[]) =>
   post(request, { action: decision, heldIds }) as Promise<{ results: HeldResult[] }>;
 
@@ -50,4 +68,25 @@ export function placeKind(place: string): { kind: "direct" | "workspace" | "room
   if (kind === "direct" || kind === "guest") return { kind };
   if (kind === "room" || kind === "team" || kind === "project") return { kind, id };
   return { kind: "other" };
+}
+
+/** Same destination on the row, the opened note and the receipt for the immutable held id. */
+export function notePlace({ botId, place }: Pick<CoreNote, "botId" | "place">, state: { bots: { id: string; name: string }[]; groups: { id: string; name: string }[] }) {
+  const bot = botId ? state.bots.find(item => item.id === botId)?.name ?? t("memoryNotes.unknownBot") : t("memoryNotes.allBotsNote");
+  const at = placeKind(place);
+  if (at.kind === "workspace") return t("memoryNotes.place.workspace");
+  if (at.kind === "direct") return bot + " · " + t("memoryNotes.place.direct");
+  if (at.kind === "guest") return [bot, t("memoryNotes.place.guest"), place.slice(("guest:" + botId + ":").length)].filter(Boolean).join(" · ");
+  const name = state.groups.find(group => group.id === at.id)?.name;
+  return bot + " · " + t("memoryNotes.place.named", { name: name ?? at.id ?? place });
+}
+
+export async function noteReadback(request: Request, item: CoreNote | HeldSave) {
+  const page = await listNotes(request, item.botId ? { botId: item.botId } : {}).catch(() => null);
+  const unsure = t("memoryPanel.waiting.unsure");
+  if (!page) return unsure;
+  if ("heldId" in item) return page.waiting.some(row => row.heldId === item.heldId)
+    ? t("memoryNotes.failed") : unsure;
+  if (page.notes.some(row => row.noteId === item.noteId)) return t("memoryPanel.forget.unsureTitle") + ". " + t("memoryPanel.forget.stillHere");
+  return page.before === undefined ? t("memoryPage.event.removed") : unsure;
 }

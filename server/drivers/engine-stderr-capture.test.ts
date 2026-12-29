@@ -156,6 +156,38 @@ describe("a long credential value", () => {
     }
   });
 
+  it.each([
+    ["FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory", "it ran out of memory."],
+    ["Error: ENOSPC: no space left on device, write", "the disk is full."],
+    ["Error: ENOSPC: System limit for number of file watchers reached", "[Stderr capture truncated; later output omitted]"],
+    ["fatal: could not read notes for fixture-owner", "[Stderr capture truncated; later output omitted]"],
+  ])("a long log that ends in %s gives a fixed reason and none of its own words (CRASHTEXT c)", (ending, shown) => {
+    const capture = new EngineStderrCapture();
+    for (let i = 0; i < 9; i++) capture.push(`${"starting up ".repeat(2_600)}\n`);
+    expect(capture.truncated).toBe(true);
+    // the words can arrive in pieces, and a few stack lines may follow them
+    capture.push(ending.slice(0, 20)); capture.push(`${ending.slice(20)}\n   at private/path fixture-value\n`);
+    expect(capture.lastWords()).toBe(shown);
+    expect(capture.redactedEnd(400_000)).not.toContain("fixture-value");
+    // what was written before the engine's next line no longer explains an exit
+    capture.mark();
+    expect(capture.lastWords()).toBe("[Stderr capture truncated; later output omitted]");
+  });
+
+  it("a memory warning the engine lived through is not why it closed later (CRASHTEXT c)", () => {
+    const unknown = "[Stderr capture truncated; later output omitted]", WARNING = "tool process: JavaScript heap out of memory\n";
+    const long = () => { const capture = new EngineStderrCapture(); for (let i = 0; i < 9; i++) capture.push(`${"starting up ".repeat(2_600)}\n`); return capture; };
+    // more was written after it
+    const wrote = long(); wrote.push(WARNING); wrote.push("fatal: could not read notes\n");
+    expect(wrote.lastWords()).toBe(unknown);
+    // it says itself that the engine goes on
+    const said = long(); said.push("Warning: out of memory, retrying with less\n");
+    expect(said.lastWords()).toBe(unknown);
+    // V8's own ending still names it, under its stack
+    const real = long(); real.push(`FATAL ERROR: Reached heap limit Allocation failed - ${WARNING.slice(14)}----- Native stack trace -----\n\n 1: 0xb76db1 node::OOMErrorHandler [node]\n`);
+    expect(real.lastWords()).toBe("it ran out of memory.");
+  });
+
   it("reset starts a fresh capture (Codex: stderr since the last protocol message)", () => {
     const capture = new EngineStderrCapture(16);
     capture.push("x".repeat(40));
@@ -333,6 +365,59 @@ describe("every engine and VPS stderr capture uses the one shape", () => {
       expect(src, file).not.toMatch(tailWindow);
       expect(src, file).not.toMatch(/acpEngineExitStderrText\([^)]*\.slice\(/);
       expect(src, file).not.toContain("stderr-tail");
+    }
+  });
+});
+
+describe("last words of an engine that stopped", () => {
+  // Assembled at run time: nothing key-shaped is written in this file.
+  const front = ["sk", "-"].join("") + "A1b2C3d4".repeat(2), back = "Z9y8X7w6".repeat(2);
+  it.each([["a zero-width space", "\u200b"], ["a control byte", "\u0001"], ["a colour code", "\u001b[31m"]])(
+    "a value split by %s is masked in the exit line too, not only in the other sinks", (_name, control) => {
+      for (const text of [`failed with ${front}${control}${back}\n`, `api_key=${front}${control}${back}\n`]) {
+        const capture = new EngineStderrCapture();
+        capture.push(text);
+        expect(capture.lastWords() ?? "").not.toContain(back);
+        capture.reset();
+        capture.push("earlier line\n");
+        capture.mark();
+        capture.push(text);
+        expect(capture.lastWords() ?? "").not.toContain(back);
+      }
+    });
+
+  it.each([
+    ["a link", "https://host.example/cb?token=sample&file=private"],
+    ["a link with a longer value", "https://host.example/cb?token=sample-value-1234&file=private"],
+    ["a link with two labels", "https://host.example/cb?api_key=sample&password=sample&file=private#private"],
+    ["a link split by a colour code", "https://host.example/cb?token=sam\u001b[31mple&file=private"],
+    ["a host without a scheme", "api.host.example/cb?token=sample&file=private"],
+    ["an address with a port", "localhost:11434/cb?token=sample&file=private"],
+    ["a socket link", "wss://host.example/cb?access_token=sample&file=private"],
+  ])("%s is taken out whole, also after a masked value in it", (_name, link) => {
+    const capture = new EngineStderrCapture();
+    capture.push(`could not open ${link}\n`);
+    expect(capture.lastWords()).toMatch(/^could not open \S*\[link removed\]$/);
+    capture.reset();
+    capture.push("earlier line\n");
+    capture.mark();
+    capture.push(`could not open ${link}\n`);
+    expect(capture.lastWords()).toMatch(/^could not open \S*\[link removed\]$/);
+  });
+
+  it("a capture cut at its cap gives a card no text from next to the cut", () => {
+    const capture = new EngineStderrCapture(64);
+    capture.push(`value printed before its label\n${"x".repeat(100)}\n`);
+    expect(capture.truncated).toBe(true);
+    expect(capture.cardEnd(1000)).toBe("");
+    const whole = new EngineStderrCapture(64);
+    whole.push("pi could not load its settings\n");
+    expect(whole.cardEnd(1000)).toBe("pi could not load its settings");
+  });
+
+  it("every card built from a capture's end takes the cap rule", () => {
+    for (const file of ["./claude.ts", "./antigravity.ts", "../vps-computer.ts"]) {
+      expect(readFileSync(join(dirname(fileURLToPath(import.meta.url)), file), "utf8")).not.toContain("redactedEnd(");
     }
   });
 });

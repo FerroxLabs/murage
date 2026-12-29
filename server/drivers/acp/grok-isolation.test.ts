@@ -6,7 +6,7 @@ import { useOutsideStoreFixture } from "../../testing/outside-store-fixture.ts";
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Grok bot turns load Murage's own MCP servers and none of the owner's personal setup
 // (grok.ts GROK_EXTERNAL_COMPAT_GATES, grokIsolationArgs). Synthetic owner home only.
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +22,16 @@ import { removeTempDirSync } from "../../testing/cleanup.ts";
 const cli = fileURLToPath(new URL("../../testing/fake-acp-cli.ts", import.meta.url));
 const homes: string[] = [];
 afterEach(() => { for (const home of homes.splice(0)) removeTempDirSync(home); });
+
+const windows = process.platform === "win32";
+/** The bot's engine uses the owner's one login file: through a link in its scope, or on Windows, where grok would rename over the
+ * link, by the path it is handed with nothing of the login in the scope. */
+function expectOwnersLogin(env: Record<string, string | undefined>, grok: string): void {
+  const scoped = join(env.GROK_HOME!, "auth.json"), owners = join(grok, "auth.json");
+  if (!windows) { expect(readlinkSync(scoped)).toBe(owners); return; }
+  expect(env.GROK_AUTH_PATH).toBe(realpathSync.native(owners));
+  expect(() => lstatSync(scoped)).toThrow(expect.objectContaining({ code: "ENOENT" }));
+}
 
 /** An owner home with personal plugins in every place grok looks, plus noise it must skip. */
 function ownerHome(): string {
@@ -116,7 +126,7 @@ describe("grok personal setup isolation", () => {
       const scoped = spawned.env.GROK_HOME!;
       expect(scoped).toBeTruthy();
       expect(scoped.startsWith(home)).toBe(false);
-      expect(readlinkSync(join(scoped, "auth.json"))).toBe(join(home, ".grok", "auth.json"));
+      expectOwnersLogin(spawned.env, join(home, ".grok"));
       expect(existsSync(join(scoped, "plugins"))).toBe(false);
       for (const i of shadows) { expect(i).toBeGreaterThan(agent); expect(i).toBeLessThan(stdio); }
       const sessionMounts = JSON.parse(readFileSync(`${dump}.mcp.json`, "utf8")) as Array<{ name: string; args: string[] }>;
@@ -210,8 +220,8 @@ describe("grok personal setup isolation", () => {
     expect(again.GROK_HOME).toBe(a.GROK_HOME);
     expect(readFileSync(join(again.GROK_HOME!, "sessions", "a-session.json"), "utf8")).toBe("A");
     // the login is the one shared thing: a refresh through either scope reaches the owner's real file
-    expect(readlinkSync(join(a.GROK_HOME!, "auth.json"))).toBe(join(grok, "auth.json"));
-    expect(readlinkSync(join(b.GROK_HOME!, "auth.json"))).toBe(join(grok, "auth.json"));
+    expectOwnersLogin(a, grok);
+    expectOwnersLogin(b, grok);
     // a turn with no bot has a root of its own
     const none: Record<string, string | undefined> = { HOME: home };
     scopeGrokHome(none, "grok 1.0.50");
@@ -239,19 +249,20 @@ describe("grok personal setup isolation", () => {
     scopeGrokHome(env, "grok 1.0.50 (abc)");
     const scoped = env.GROK_HOME!;
     for (const gone of ["AGENTS.md", "rules", "skills", "hooks", "plugins"]) expect(existsSync(join(scoped, gone)), gone).toBe(false);
-    expect(readlinkSync(join(scoped, "auth.json"))).toBe(join(grok, "auth.json"));
-    expect(readlinkSync(join(scoped, "auth.json.lock"))).toBe(join(grok, "auth.json.lock")); // linked before it exists
+    expectOwnersLogin(env, grok);
+    if (windows) expect(() => lstatSync(join(scoped, "auth.json.lock"))).toThrow(expect.objectContaining({ code: "ENOENT" })); // grok locks beside the file it is handed
+    else expect(readlinkSync(join(scoped, "auth.json.lock"))).toBe(join(grok, "auth.json.lock")); // linked before it exists
     // sessions and history are the bot's own, never the owner's folder linked through
     expect(existsSync(join(scoped, "sessions"))).toBe(false);
     expect(lstatSync(join(scoped, "config.toml")).isSymbolicLink()).toBe(false);
     // grok reads ~/.agents/skills from HOME, outside GROK_HOME: those are disabled by name in the scoped config
     expect(readFileSync(join(scoped, "config.toml"), "utf8")).toBe('[models]\ndefault = "grok-4.7"\n\n[skills]\ndisabled = ["shared-dir", "shared-skill"]\n\n[permission]\nask = ["Bash", "Edit", "Write"]\n');
-    // grok refreshes the login by resolving the link and renaming onto the TARGET (rig, 1.0.50): the owner's file
-    // is updated and the scoped path stays a link
+    // A rename must leave the next read pointing at the owner's refreshed file.
     writeFileSync(join(grok, ".1.tmp"), "REFRESHED");
     renameSync(join(grok, ".1.tmp"), join(grok, "auth.json"));
-    expect(readFileSync(join(scoped, "auth.json"), "utf8")).toBe("REFRESHED");
-    expect(lstatSync(join(scoped, "auth.json")).isSymbolicLink()).toBe(true);
+    expectOwnersLogin(env, grok);
+    if (!windows) expect(lstatSync(join(scoped, "auth.json")).isSymbolicLink()).toBe(true);
+    expect(readFileSync(windows ? env.GROK_AUTH_PATH! : join(scoped, "auth.json"), "utf8")).toBe("REFRESHED");
     // cached per owner setup; an explicit owner GROK_HOME is the real home, an already-scoped one is left alone
     resetIsolationCache();
     for (let i = 0; i < 20; i++) { const e: Record<string, string | undefined> = { HOME: home }; scopeGrokHome(e, "grok 1.0.50"); expect(e.GROK_HOME).toBe(scoped); }

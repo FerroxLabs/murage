@@ -22,8 +22,11 @@
 // and Settings, Connections lists them above its own per-account Reconnect.
 import { t } from "@/lib/i18n";
 import { useCallback, useEffect, useRef, useSyncExternalStore, type Dispatch } from "react";
-import { Link2Off, X } from "lucide-react";
+import { Plug, X } from "lucide-react";
 
+import { Band } from "./ui/Band";
+import { Button, IconButton } from "./ui/Button";
+import { cachedConnectorStatus, cachedConnectorStatusAuthoritative } from "@/lib/connected-apps-preload";
 import { useDesktopSurface } from "@/lib/use-surface";
 import { isMacInset, windowDragProps } from "@/hooks/use-window-drag";
 import { routeNotification } from "@/lib/attention-offer";
@@ -108,7 +111,7 @@ function readBoot(): string {
 
 // One reading of the line for the whole window: the band polls, Needs you and
 // the rail door read the same apps and the same wait.
-let line: { apps: ReconnectApp[]; away: ReconnectAway; boot: string } = { apps: [], away: NOTHING_AWAY, boot: "" };
+let line: { apps: ReconnectApp[]; away: ReconnectAway; boot: string; read?: true } = { apps: [], away: NOTHING_AWAY, boot: "" };
 let loaded = false;
 const listeners = new Set<() => void>();
 function setLine(next: typeof line) { line = next; for (const listener of listeners) listener(); }
@@ -134,7 +137,7 @@ export function publishReconnectApps(apps: ReconnectApp[], now = Date.now()) {
   }
   const next = { snoozed, reminded };
   if (JSON.stringify(next) !== JSON.stringify(away)) writeAway(next);
-  setLine({ apps, away: next, boot });
+  setLine({ apps, away: next, boot, read: true });
 }
 
 /** The X or Later: every app on the line waits for its reminder. Asks nothing of the server and disconnects nothing. */
@@ -144,13 +147,13 @@ export function putReconnectLineAway(now = Date.now()) {
   for (const app of apps) snoozed[app.slug] = { at: now, boot, keys: reconnectAppKeys(app) };
   const next = { snoozed, reminded: away.reminded };
   writeAway(next);
-  setLine({ apps, away: next, boot });
+  setLine({ ...line, away: next });
 }
 
-/** The apps that need signing in again, and whether the band is put away. */
-export function useReconnectLine(): { apps: ReconnectApp[]; away: boolean } {
+/** The apps that need signing in again, whether the band is put away, and whether the server has said yet. */
+export function useReconnectLine(): { apps: ReconnectApp[]; away: boolean; read: boolean } {
   const state = useSyncExternalStore(subscribe, current, current);
-  return { apps: state.apps, away: state.apps.length > 0 && reconnectLineAway(state.away, state.apps, state.boot, Date.now()) };
+  return { apps: state.apps, read: state.read === true, away: state.apps.length > 0 && reconnectLineAway(state.away, state.apps, state.boot, Date.now()) };
 }
 
 type ReconnectDispatch = Dispatch<{ type: "openConnectorReconnect"; incidentId?: string } | { type: "togglePlugins"; open?: boolean; surface?: "apps" | "mcp"; reconnect?: { slug: string; accountId?: string; alias?: string } }>;
@@ -166,8 +169,6 @@ export function openReconnect(dispatch: ReconnectDispatch, app: ReconnectApp) {
 export function reconnectOffered(desktop: boolean | undefined, apps: ReadonlyArray<ReconnectApp>): boolean {
   return desktop === true || apps.some(app => app.incidentId && !app.slug.startsWith("mcp-"));
 }
-
-const action = "min-h-9 rounded-lg bg-control px-3 py-1 text-[13px] font-medium text-ink hover:bg-raised-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40";
 
 export interface ReconnectAppsBannerViewProps {
   apps: ReadonlyArray<ReconnectApp>;
@@ -188,46 +189,24 @@ export interface ReconnectAppsBannerViewProps {
 /** The line itself: no state, no requests. Nothing when no app needs it. One row per app, each with its own Reconnect. */
 export function ReconnectAppsBannerView({ apps, busy, onReconnect, desktop = true, problem = null, onLater, onClose, macInset = false }: ReconnectAppsBannerViewProps) {
   if (!apps.length) return null;
-  // 1.0.20 (owner report): at the top of a Mac window the band drew its first words under the red, yellow and green
-  // window buttons. Leave their width free (the sidebar header and the first-run bar clear them the same way) and let
-  // the band move the window; its buttons stay click targets (styles.css, data-window-drag).
-  return (
-    <div role="status" aria-live="polite" data-reconnect-line {...windowDragProps(macInset)} className="flex items-start gap-3 border-b border-hairline/40 bg-raised px-4 py-2 text-[13px] font-medium text-ink">
-      {macInset ? <div data-window-buttons-space="" aria-hidden="true" className="w-[68px] shrink-0 self-stretch" /> : null}
-      <Link2Off size={14} className="mt-2.5 shrink-0" aria-hidden="true" />
-      <ul className="flex min-w-0 flex-1 flex-col gap-1">
-        {apps.map(app => (
-          <li key={app.slug} data-reconnect-app={app.slug} className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="min-w-0">{t("connectorHealth.signIn", { connector: app.label })}</span>
-            {desktop && (
-              <button
-                type="button"
-                disabled={busy !== null}
-                onClick={() => { onReconnect(app); }}
-                className={action}
-                aria-label={t("connectorHealth.reconnectApp", { connector: app.label })}
-              >
-                {apps.length > 1 ? t("connectorHealth.reconnectApp", { connector: app.label }) : t("connectorHealth.reconnect")}
-              </button>
-            )}
-          </li>
-        ))}
-        {!desktop && <li className="text-ink-secondary">{t("connectorHealth.computer")}</li>}
-        {problem && <li className="text-danger">{problem}</li>}
-      </ul>
-      {(onLater || onClose) && (
-        <div className="flex shrink-0 items-center gap-1">
-          {onLater && <button type="button" data-reconnect-later onClick={onLater} className={action}>{t("updates.later")}</button>}
-          {onClose && (
-            <button type="button" data-reconnect-close onClick={onClose} aria-label={t("composer.dismissNotice")} title={t("composer.dismissNotice")}
-              className="flex size-9 items-center justify-center rounded-lg text-ink-secondary hover:bg-raised-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
-              <X size={16} aria-hidden="true" />
-            </button>
-          )}
-        </div>
-      )}
-    </div>
-  );
+  const other = cachedConnectorStatusAuthoritative && Object.entries(cachedConnectorStatus ?? {}).some(([slug, app]) =>
+    app.connected && !app.pending && !app.needsReconnect && !apps.some(needed => needed.slug === slug));
+  return <Band priority={onLater || onClose ? "apps" : undefined} data-reconnect-line {...windowDragProps(macInset)} macInset={macInset} icon={Plug}
+    title={<ul className="flex flex-col gap-1">
+      {apps.map(app => <li key={app.slug} data-reconnect-app={app.slug} className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+        <span>{t("connectorHealth.signIn", { connector: app.label })}</span>
+        {other && <span className="font-normal text-ink-secondary">{t("ux.face-g6c.band.apps.works")}</span>}
+        {desktop && <Button disabled={busy !== null} onClick={() => onReconnect(app)} aria-label={t("connectorHealth.reconnectApp", { connector: app.label })}>
+          {apps.length > 1 ? t("connectorHealth.reconnectApp", { connector: app.label }) : t("connectorHealth.reconnect")}
+        </Button>}
+      </li>)}
+      {!desktop && <li className="text-ink-secondary">{t("connectorHealth.computer")}</li>}
+      {problem && <li role="alert">{problem}</li>}
+    </ul>}
+    later={<>
+      {onLater && <Button kind="quiet" data-reconnect-later onClick={onLater}>{t("updates.later")}</Button>}
+      {onClose && <IconButton data-reconnect-close icon={X} name={t("composer.dismissNotice")} onClick={onClose} />}
+    </>} />;
 }
 
 /** The way back while the band is away: Needs you lists the apps with their Reconnect. */

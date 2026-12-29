@@ -6,16 +6,18 @@
 // where the switch never ended: two paused tasks in two older chats with no sites, more stopped ones, no profile stored yet.
 // Declared fakes, none of them the thing under test: the fake Claude CLI, the native-messaging registration, the extension's answers.
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { runNativeHost, readHostConfig, FrameDecoder, encodeFrame } from "../electron/browser-extension-host.mjs";
+import { dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
+import { makePrivateTestSubdirectory, writePrivateTestFile } from "./testing/private-test-dir.ts";
 
 // The broker socket must stay under the 100-byte Unix limit: a short runtime root outside the fixture's data dir.
-const runtimeRoot = mkdtempSync(join(tmpdir(), "bpsw-"));
+const runtimeRoot = mkdtempSync(join(process.platform === "win32" ? tmpdir() : realpathSync("/tmp"), "bpsw-"));
 const gate = join(runtimeRoot, "let-go");
 const HELD = "HOLD-THIS-TURN";
 const instrumentation = `
@@ -39,7 +41,7 @@ const holdAnswer = (on: NonNullable<typeof hold>["on"], tabThere = false, crossi
   return { letGo: () => { letGo(); }, reached: () => vi.waitFor(() => expect(reached, "setup: Chrome was not asked").toBe(true), { timeout: 20_000 }) };
 };
 
-function connectChrome() {
+function connectChrome(profileId = PROFILE) {
   const config = readdirSync(runtimeRoot, { recursive: true, encoding: "utf8" }).find((name) => name.endsWith("native-host.json"));
   if (!config) throw new Error("the broker never wrote its native host config");
   const input = new PassThrough(), output = new PassThrough();
@@ -72,7 +74,7 @@ function connectChrome() {
   const decoder = new FrameDecoder((value: any) => take(value));
   output.on("data", (chunk: Buffer) => decoder.push(chunk));
   const host = runNativeHost({ input, output, config: readHostConfig(join(runtimeRoot, config)) });
-  input.write(encodeFrame({ version: 1, type: "hello", profileId: PROFILE, browser: "chrome", extensionVersion: "1", capabilities: CAPABILITIES }));
+  input.write(encodeFrame({ version: 1, type: "hello", profileId, browser: "chrome", extensionVersion: "1", capabilities: CAPABILITIES }));
   return { stop: () => host.stop(),
     /** The owner's own button in the extension's side panel: nothing the app asked for. As the extension does (runtime.mjs fence()), the task
      * changes at once and the event follows only after the clean-up: `late` hands that moment to the test, so a bind can be answered first. */
@@ -100,7 +102,7 @@ const choice = async (id: string, query: string, rest: object) => {
   expect(preview.status, JSON.stringify(preview.body)).toBe(200);
   return { browserChoice: { ...rest, baseRevision: preview.body.baseRevision, disclosureKey: preview.body.disclosure.disclosureKey } };
 };
-const authorize = (id: string) => choice(id, `mode=chrome-extension&profile=${PROFILE}&browser=chrome`, { mode: "chrome-extension", profile: PROFILE, browser: "chrome" });
+const authorize = (id: string, profile = PROFILE) => choice(id, `mode=chrome-extension&profile=${profile}&browser=chrome`, { mode: "chrome-extension", profile, browser: "chrome" });
 
 const bots: { id: string; threadId: string; plain: string; unsure: string }[] = [];
 const records: object[] = [];
@@ -110,9 +112,9 @@ beforeAll(async () => {
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret")).body.secret };
   model = (await api("GET", "/api/instances")).body.instances.find((instance: any) => instance.instanceId === "verification").models.options[0].id;
   expect((await api("PATCH", "/api/config", { features: { browser: true } })).status).toBe(200);
-  const workspaceId = createHash("sha256").update(fixture.info.dataDir).digest("hex").slice(0, 24);
+  const workspaceId = createHash("sha256").update(dataDirLeasePaths(fixture.info.dataDir).canonicalDataDir).digest("hex").slice(0, 24);
   for (const n of [0, 1]) {
-    const { bot } = (await api("POST", "/api/bots", { name: `Switch fixture ${n}`, modelSelection: { instanceId: "verification", model } })).body;
+    const { bot } = (await api("POST", "/api/bots", { name: "Switch fixture", modelSelection: { instanceId: "verification", model } })).body;
     expect((await api("PATCH", `/api/bots/${bot.id}`, { composio: false })).status).toBe(200);
     const plain = (await api("POST", `/api/bots/${bot.id}/tasks`, { title: "Older chat" })).body.task.threadId;
     const unsure = (await api("POST", `/api/bots/${bot.id}/tasks`, { title: "Oldest chat" })).body.task.threadId;
@@ -134,8 +136,8 @@ beforeAll(async () => {
     for (const old of ["old1", "old2", "old3"]) chromeTasks.set(`${old}_${n}`, { generation: 5, state: "stopped", tabs: [] });
   }
   const folder = join(fixture.info.dataDir, "browser-extension"), file = join(folder, "state.json");
-  mkdirSync(folder, { recursive: true, mode: 0o700 }); chmodSync(folder, 0o700);
-  writeFileSync(file, JSON.stringify({ version: 2, bindings: records }), { mode: 0o600 });
+  makePrivateTestSubdirectory(folder); if (process.platform !== "win32") chmodSync(folder, 0o700);
+  writePrivateTestFile(file, JSON.stringify({ version: 2, bindings: records }));
   expect((await api("POST", `/api/bots/${bots[0]!.id}/browser-extension`, { action: "connect" })).status).toBe(200);
   await vi.waitFor(() => expect(readdirSync(runtimeRoot, { recursive: true, encoding: "utf8" }).some((n) => n.endsWith("native-host.json"))).toBe(true), { timeout: 15_000 });
   chrome = connectChrome();
@@ -181,10 +183,8 @@ it("a running turn is not cut: the press waits for it, then the switch happens b
   await expect.poll(async () => { const now = await liveBot(bot.id); return { profile: now.browserExtensionProfileId, pending: now.pendingBrowserChoice, closing: now.browserRelease }; },
     { timeout: 20_000, message: "the turn ended and the switch still did not happen" }).toEqual({ profile: PROFILE, pending: undefined, closing: undefined });
   expect(await states(bot.id)).toMatchObject({ plain_1: "stopped", unsure_1: "stopped" });
-  // The chat the press came from can act again: a new task without old sites. No other chat is revived.
-  await expect.poll(async () => (await inChat(bot.id, bot.threadId)).at(-1)?.state, { timeout: 10_000, message: "the owner's own chat stayed locked out of the browser they just authorized" }).toBe("active");
-  const mine = await inChat(bot.id, bot.threadId);
-  expect(mine.map((b) => b.bindingId === "main_1" ? "old" : b.state)).toEqual(["old", "active"]); expect(mine.at(-1).sites).toEqual({});
+  // Authorize only sets the browser up: no chat's stopped task is started again, the press's own neither.
+  expect((await inChat(bot.id, bot.threadId)).map((b) => [b.bindingId, b.state])).toEqual([["main_1", "stopped"]]);
   expect((await inChat(bot.id, bot.plain)).map((b) => b.state)).toEqual(["stopped"]);
 }, 60_000);
 
@@ -193,7 +193,11 @@ const ownerSays = async (bot: { id: string; threadId: string }, text: string) =>
   await expect.poll(async () => (await texts(bot.id, bot.threadId)).includes(text), { timeout: 10_000 }).toBe(true);
   await expect.poll(async () => (await liveBot(bot.id)).tasks.find((task: any) => task.threadId === bot.threadId)?.busy === true, { timeout: 20_000 }).toBe(false);
 };
-it("a switch away and back, then Authorize: the owner's own chat can act, and no other chat is revived", async () => {
+const startAgain = async (id: string, threadId: string) => {
+  const newest = (await inChat(id, threadId)).at(-1);
+  expect((await api("POST", `/api/bots/${id}/browser-extension/start-task`, { bindingId: newest.bindingId, threadId })).status).toBe(200);
+};
+it("a switch away and back, then Authorize: a stopped task stays stopped in every chat until the owner presses Start again", async () => {
   const bot = bots[0]!;
   expect((await inChat(bot.id, bot.threadId)).map((b) => b.state), "setup: the chat works in the owner's browser").toEqual(["active"]);
   expect((await api("PATCH", `/api/bots/${bot.id}`, await choice(bot.id, "mode=builtin", { mode: "builtin" }))).status).toBe(200);
@@ -201,8 +205,10 @@ it("a switch away and back, then Authorize: the owner's own chat can act, and no
   expect((await api("PATCH", `/api/bots/${bot.id}`, await choice(bot.id, "mode=chrome-extension&browser=chrome", { mode: "chrome-extension", browser: "chrome" }))).status).toBe(200);
   expect((await inChat(bot.id, bot.threadId)).map((b) => b.state), "the tile alone authorizes nothing").toEqual(["stopped"]);
   expect((await api("PATCH", `/api/bots/${bot.id}`, await authorize(bot.id))).status).toBe(200);
-  expect((await inChat(bot.id, bot.threadId)).map((b) => b.state), "Authorize left the owner's own chat locked").toEqual(["stopped", "active"]);
+  expect((await inChat(bot.id, bot.threadId)).map((b) => b.state), "Authorize started a stopped task").toEqual(["stopped"]);
   for (const other of [bot.plain, bot.unsure]) expect((await inChat(bot.id, other)).some((b) => b.state !== "stopped")).toBe(false);
+  await startAgain(bot.id, bot.threadId);
+  expect((await inChat(bot.id, bot.threadId)).map((b) => b.state)).toEqual(["stopped", "active"]);
 }, 60_000);
 it("a Stop the owner pressed stays final against the bot: its next turns start no new task", async () => {
   const bot = bots[0]!, running = (await inChat(bot.id, bot.threadId)).at(-1);
@@ -212,29 +218,47 @@ it("a Stop the owner pressed stays final against the bot: its next turns start n
   const after = await inChat(bot.id, bot.threadId);
   expect(after.at(-1)).toMatchObject({ bindingId: running.bindingId, state: "stopped" });
 }, 60_000);
-it("Authorize pressed in a chat other than the one the server holds as open starts that chat's task, not the main chat's", async () => {
+it("Authorize that names a chat (an older window does) starts no stopped task, in that chat or another", async () => {
   const bot = bots[0]!, newest = async (threadId: string) => (await inChat(bot.id, threadId)).at(-1)?.state;
   expect((await liveBot(bot.id)).threadId, "setup: the server holds the main chat as open").toBe(bot.threadId);
   expect([await newest(bot.threadId), await newest(bot.plain), await newest(bot.unsure)]).toEqual(["stopped", "stopped", "stopped"]);
   const press = await authorize(bot.id);
   expect((await api("PATCH", `/api/bots/${bot.id}`, { browserChoice: { ...press.browserChoice, fromChat: bot.plain } })).status).toBe(200);
-  expect([await newest(bot.threadId), await newest(bot.plain), await newest(bot.unsure)]).toEqual(["stopped", "active", "stopped"]);
+  expect([await newest(bot.threadId), await newest(bot.plain), await newest(bot.unsure)]).toEqual(["stopped", "stopped", "stopped"]);
 }, 60_000);
-it("Start a new task on any stopped row starts one task in that row's own chat, however often it is pressed", async () => {
+it("Start again starts the chat it is pressed in, from its newest stopped task only, once; a late press returns the live task", async () => {
   const bot = bots[1]!, all = async () => (await api("GET", `/api/bots/${bot.id}/browser-extension`)).body.bindings as any[];
+  const start = (bindingId: string, threadId?: string) => api("POST", `/api/bots/${bot.id}/browser-extension/start-task`, { bindingId, ...(threadId ? { threadId } : {}) });
+  const stop = async (bindingId: string) => expect((await api("POST", `/api/bots/${bot.id}/browser-extension`, { action: "stop", bindingId })).status).toBe(200);
   // The main chat's running task is stopped too, so all three chats hold stopped tasks only.
-  for (const task of (await all()).filter((b) => b.state !== "stopped")) expect((await api("POST", `/api/bots/${bot.id}/browser-extension`, { action: "stop", bindingId: task.bindingId })).status).toBe(200);
+  for (const task of (await all()).filter((b) => b.state !== "stopped")) await stop(task.bindingId);
   const before = await all(), known = new Set(before.map((b) => b.bindingId));
-  expect(new Set(before.map((b) => b.threadId))).toEqual(new Set([bot.threadId, bot.plain, bot.unsure]));
+  const chats = [bot.plain, bot.unsure, bot.threadId];
+  expect(new Set(before.map((b) => b.threadId))).toEqual(new Set(chats));
   const started = async () => (await all()).filter((b) => !known.has(b.bindingId)).map((b) => [b.threadId, b.state, b.sites]);
+  const newestIn = (rows: any[], threadId: string) => rows.filter((b) => b.threadId === threadId).at(-1);
+  // A chat id that is not the task's: refused, nothing starts.
+  expect((await start(newestIn(before, bot.plain).bindingId, bot.unsure)).status).toBe(409);
+  expect(await started()).toEqual([]);
   const expected: unknown[] = [];
-  for (const row of before) {
+  for (const threadId of chats) {
+    const rows = before.filter((b) => b.threadId === threadId), newest = rows.at(-1);
+    // An older stopped task of a chat with nothing live starts nothing.
+    for (const old of rows.slice(0, -1)) expect(await start(old.bindingId, threadId)).toMatchObject({ status: 409, body: { code: "not_newest" } });
+    expect(await started(), "an older stopped task").toEqual(expected);
     // Two presses at once, as a double click sends them.
-    const presses = await Promise.all([1, 2].map(() => api("POST", `/api/bots/${bot.id}/browser-extension/start-task`, { bindingId: row.bindingId })));
+    const presses = await Promise.all([1, 2].map(() => start(newest.bindingId, threadId)));
     expect(presses.map((press) => press.status)).toEqual([200, 200]);
-    if (!expected.some((item) => (item as string[])[0] === row.threadId)) expected.push([row.threadId, "active", {}]);
-    expect(await started(), `the row ${row.bindingId}`).toEqual(expected);
+    expected.push([threadId, "active", {}]);
+    expect(await started(), `the chat ${threadId}`).toEqual(expected);
   }
+  // Late repeats: from the stopped task A while its replacement B lives, and after B was stopped as well.
+  const a = newestIn(before, bot.plain), b = newestIn(await all(), bot.plain);
+  expect((await start(a.bindingId, bot.plain)).status).toBe(200);
+  expect(await started()).toEqual(expected);
+  await stop(b.bindingId);
+  expect(await start(a.bindingId, bot.plain)).toMatchObject({ status: 409, body: { code: "not_newest" } });
+  expect((await all()).filter((row) => row.threadId === bot.plain && row.state !== "stopped")).toEqual([]);
 }, 60_000);
 
 /** The second bot answers in its main chat and works in the owner's browser there. The owner presses Authorize in that chat: it waits for the reply. */
@@ -262,7 +286,7 @@ const waitsForPause = async () => {
   await f.press();
   expect((await f.act("pause")).status).toBe(200);
   await f.replyEnds();
-  expect((await liveBot(f.bot.id)).pendingBrowserChoice, "setup: the choice waits for the paused step").toMatchObject({ fromChat: f.bot.threadId });
+  expect((await liveBot(f.bot.id)).pendingBrowserChoice, "setup: the choice waits for the paused step").toMatchObject({ mode: "chrome-extension" });
   expect((await inChat(f.bot.id, f.bot.threadId)).at(-1)).toMatchObject({ bindingId: f.task.bindingId, state: "paused" });
   return f;
 };
@@ -279,20 +303,18 @@ it("a Stop of the reply itself after an Authorize that waited starts no new brow
   await f.switched(); writeFileSync(gate, "");
   expect((await inChat(f.bot.id, f.bot.threadId)).at(-1)).toMatchObject({ bindingId: f.task.bindingId, state: "stopped" });
 }, 60_000);
-it("an Authorize pressed after the Stop is the last word: the chat gets its new task", async () => {
+it("an Authorize pressed after the Stop applies and leaves the task stopped", async () => {
   const f = await authorizeDuringReply();
   expect((await f.act("stop")).status).toBe(200);
   await f.press(); await f.replyEnds(); await f.switched();
-  const newest = (await inChat(f.bot.id, f.bot.threadId)).at(-1);
-  expect(newest.bindingId).not.toBe(f.task.bindingId); expect(newest.state).toBe("active");
+  expect((await inChat(f.bot.id, f.bot.threadId)).at(-1)).toMatchObject({ bindingId: f.task.bindingId, state: "stopped" });
 }, 60_000);
 it.each(["the app", "the extension's panel"])("Resume pressed in %s on the step a choice waits for: the switch happens, as the panel says", async (where) => {
   const f = await waitsForPause(), paused = (await inChat(f.bot.id, f.bot.threadId)).at(-1);
   if (where === "the app") expect((await f.act("resume", { generation: paused.generation })).status).toBe(200); else chrome!.panel(f.task.bindingId, "resumed");
   await f.switched();
-  // Authorize was the owner's last word on this chat's task: it has a new one.
-  const newest = (await inChat(f.bot.id, f.bot.threadId)).at(-1);
-  expect(newest.bindingId).not.toBe(f.task.bindingId); expect(newest.state).toBe("active");
+  // The switch closed the old connection with its task; only Start again makes a new one.
+  expect((await inChat(f.bot.id, f.bot.threadId)).at(-1)).toMatchObject({ bindingId: f.task.bindingId, state: "stopped" });
 }, 60_000);
 
 /** The owner's three ways to stop a chat: its browser task in the app, the same in the extension's panel, and the reply itself. */
@@ -378,7 +400,7 @@ const authorizeAgain = async () => {
   const settled = async (pressed: Promise<{ status: number }>) => { expect((await pressed).status).toBe(200); const now = await liveBot(bot.id); expect([now.pendingBrowserChoice, now.browserRelease, now.browserExtensionProfileId]).toEqual([undefined, undefined, PROFILE]); };
   return { bot, threadId, olderTask, task, press, settled };
 };
-it.each(["the app", "the extension's panel", "the reply"])("a Stop pressed in %s while the switch still waits for an older task is the last word; a new Authorize press starts", async (where) => {
+it.each(["the app", "the extension's panel", "the reply"])("a Stop pressed in %s while the switch still waits for an older task is the last word, also after a new Authorize press", async (where) => {
   const f = await authorizeAgain();
   const chromeAnswer = holdAnswer((id, operation) => id === f.olderTask.bindingId && operation === "stop");
   const pressed = f.press(); await chromeAnswer.reached();
@@ -386,23 +408,155 @@ it.each(["the app", "the extension's panel", "the reply"])("a Stop pressed in %s
   await f.settled(pressed);
   expect((await inChat(f.bot.id, f.threadId)).map((b) => [b.bindingId, b.state]), "a task the owner had just stopped was replaced").toEqual([[f.task.bindingId, "stopped"]]);
   await f.settled(f.press());
-  expect((await inChat(f.bot.id, f.threadId)).map((b) => b.state), "Stop, then a new Authorize press starts").toEqual(["stopped", "active"]);
+  expect((await inChat(f.bot.id, f.threadId)).map((b) => b.state), "Stop, then a new Authorize press").toEqual(["stopped"]);
 }, 60_000);
-it.each(["the app", "the extension's panel", "the reply"])("a Stop pressed in %s while Chrome creates the authorized chat's new task leaves no working task, now or at the bot's next turn", async (where) => {
-  const f = await authorizeAgain();
+it.each(["the app", "the extension's panel"])("a Stop pressed in %s while Chrome creates the task of a Start again leaves no working task, now or at the bot's next turn", async (where) => {
+  const f = await authorizeAgain(); await f.settled(f.press());
   const chromeAnswer = holdAnswer((_id, operation) => operation === "bind");
-  const pressed = f.press(); await chromeAnswer.reached();
+  const pressed = api("POST", `/api/bots/${f.bot.id}/browser-extension/start-task`, { bindingId: f.task.bindingId, threadId: f.threadId }); await chromeAnswer.reached();
   const next = (await inChat(f.bot.id, f.threadId)).at(-1); expect(next.bindingId).not.toBe(f.task.bindingId);
-  const stop = stopIn(f.bot, f.threadId, where, next.bindingId); await accepted(); chromeAnswer.letGo(); await stop;
-  await f.settled(pressed);
+  const stop = stopIn(f.bot, f.threadId, where, next.bindingId); await accepted(); chromeAnswer.letGo(); await stop; await pressed;
   await ownerSays({ id: f.bot.id, threadId: f.threadId }, "please go on");
   expect((await inChat(f.bot.id, f.threadId)).filter((b) => b.state !== "stopped"), "a task runs that the owner had stopped").toEqual([]);
 }, 60_000);
-it("a stop request the server refuses is no Stop: the Authorize that waits still starts its task", async () => {
+
+it("a refused Stop leaves Authorize pending and Start again creates a new task", async () => {
   const f = await authorizeDuringReply();
   await f.press();
   expect((await api("POST", `/api/bots/${f.bot.id}/interrupt`, { contract: 1, threadId: f.bot.threadId })).status).toBe(400);
+  expect((await liveBot(f.bot.id)).pendingBrowserChoice).toBeDefined();
   await f.replyEnds(); await f.switched();
+  expect((await inChat(f.bot.id, f.bot.threadId)).at(-1)).toMatchObject({ bindingId: f.task.bindingId, state: "stopped" });
+  expect((await api("POST", `/api/bots/${f.bot.id}/browser-extension/start-task`, { bindingId: f.task.bindingId, threadId: f.bot.threadId })).status).toBe(200);
   const newest = (await inChat(f.bot.id, f.bot.threadId)).at(-1);
   expect(newest.bindingId).not.toBe(f.task.bindingId); expect(newest.state).toBe("active");
 }, 60_000);
+
+/** The connection to Chrome is lost while the chat's first task is being made, then comes back. Chrome holds what it made, paused (runtime.mjs connection()). */
+it.each(["holds the task it made", "never got as far as making it", "holds the task, and the owner pressed Stop meanwhile"])("a connection lost while Chrome creates the chat's first task, and Chrome %s: nothing paused is left behind", async (chromeHas) => {
+  const bot = bots[0]!, threadId = await freshChat(bot.id), chat = { id: bot.id, threadId };
+  const chromeAnswer = holdAnswer((_id, operation) => operation === "bind");
+  expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "open the shop", threadId })).status).toBe(202);
+  await chromeAnswer.reached();
+  const [first] = await inChat(bot.id, threadId);
+  chrome!.stop();
+  if (chromeHas === "never got as far as making it") chromeTasks.delete(first.bindingId);
+  else { const task = chromeTasks.get(first.bindingId)!; task.generation++; task.state = "paused"; }
+  await idle(bot.id, threadId);
+  const owner = chromeHas.endsWith("pressed Stop meanwhile");
+  if (owner) expect((await api("POST", `/api/bots/${bot.id}/browser-extension`, { action: "stop", bindingId: first.bindingId })).status).toBe(200);
+  received.length = 0;
+  chrome = connectChrome();
+  await expect.poll(() => received.includes(`${first.bindingId} stop`), { timeout: 10_000, message: "Chrome was never told to stop the task it holds" }).toBe(true);
+  await accepted();
+  expect(chromeTasks.get(first.bindingId)?.state ?? "stopped").toBe("stopped");
+  expect((await inChat(bot.id, threadId)).map((b) => [b.bindingId, b.state])).toEqual(owner ? [[first.bindingId, "stopped"]] : []);
+  if (owner) return;
+  await ownerSays(chat, "please go on");
+  expect((await inChat(bot.id, threadId)).map((b) => b.state)).toEqual(["active"]);
+}, 90_000);
+
+/** A chat or a room where the bot met its stopped browser task (the card), and the owner pressed Start again. `press`: Continue as the window
+ * that shows this moment sends it, whenever it arrives. */
+const cardIn = async (where: string, shared = false) => {
+  const bot = bots[0]!, room = where === "a room" ? (await api("POST", "/api/groups", { name: "Browser room", memberIds: shared ? bots.map(b => b.id) : [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } })).body.group : undefined;
+  if (!(await liveBot(bot.id)).browserExtensionProfileId) expect((await api("PATCH", `/api/bots/${bot.id}`, await authorize(bot.id))).status).toBe(200);
+  const threadId: string = room?.threadId ?? await freshChat(bot.id), path = room ? `/api/groups/${room.id}` : `/api/bots/${bot.id}`;
+  const rows = async () => (await api("GET", `/api/threads/${threadId}/messages?limit=200${room ? "" : `&bot=${bot.id}`}`)).body.messages as any[];
+  const free = () => room ? expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.groups.find((g: any) => g.id === room.id)?.busyBotId ?? null, { timeout: 40_000 }).toBeNull() : idle(bot.id, threadId);
+  const say = async (text: string, rest = {}) => await api("POST", `${path}/messages`, { text, threadId, sendId: crypto.randomUUID(), ...(room ? { mode: "chat", responderId: bot.id } : {}), ...rest });
+  const says = async (text: string) => { const before = (await rows()).length; const took = await say(text); expect(took.status, JSON.stringify(took.body)).toBe(202); await expect.poll(async () => (await rows()).slice(before).some((row) => row.role === "bot" && row.kind === "text"), { timeout: 40_000 }).toBe(true); await free(); };
+  const task = async () => (await inChat(bot.id, threadId)).at(-1), stop = async () => expect((await api("POST", `/api/bots/${bot.id}/browser-extension`, { action: "stop", bindingId: (await task()).bindingId })).status).toBe(200);
+  await says("open the shop"); expect((await task())?.state, "setup: a working task").toBe("active");
+  await stop(); await says("and the hotel");
+  const card = async () => (await rows()).findLast((row) => String(row.tool?.name).startsWith("browser unavailable:"))?.id as string | undefined;
+
+  const restart = async () => { expect(await card(), "setup: the card").toBeTruthy(); await startAgain(bot.id, threadId); };
+  await restart();
+  const press = async () => say("Continue", { sendId: `browser-continue-${await card()}` });
+  const went = async () => (await rows()).filter(row => row.role === "user" && row.text === "Continue").length;
+  return { bot, threadId, path, press, went, stop, says, say, free, card, restart, rows };
+};
+describe.each(["a chat", "a room"])("Continue on the card, in %s", (where) => {
+  it("drops a racing Continue without queuing it and accepts the card once when idle", async () => {
+    const f = await cardIn(where);
+    const pending = async () => (await api("GET", "/api/bots?messages=0")).body.pendingSends?.[f.threadId] ?? [];
+    const old = await f.card();
+    await f.stop();
+    rmSync(gate, { force: true });
+    try {
+      expect((await f.say(HELD)).status).toBe(202);
+      await expect.poll(async () => (await f.card()) !== old, { timeout: 40_000 }).toBe(true);
+      await f.restart();
+      const crossed = await f.press();
+      expect([crossed.status, crossed.body.cancelled, crossed.body.queued, await f.went(), await pending()]).toEqual([202, true, undefined, 0, []]);
+    } finally { writeFileSync(gate, ""); await f.free(); }
+    expect((await f.press()).status).toBe(202); await f.free();
+    expect((await f.press()).status).toBe(202); await f.free();
+    expect([await f.went(), await pending()]).toEqual([1, []]);
+  }, 120_000);
+  it("goes on at once, and a repeat of the same press is the same message", async () => {
+    const f = await cardIn(where);
+    expect((await f.press()).status).toBe(202); await expect.poll(f.went, { timeout: 10_000 }).toBe(1); await f.free();
+    expect((await f.press()).status).toBe(202); await accepted(); expect(await f.went()).toBe(1);
+  }, 120_000);
+});
+
+it("Continue after stopping the reply is a new message from the owner", async () => {
+  const f = await cardIn("a chat");
+  const old = await f.card();
+  await f.stop();
+  rmSync(gate, { force: true });
+  try {
+    expect((await f.say(HELD)).status).toBe(202);
+    await expect.poll(async () => (await f.card()) !== old, { timeout: 40_000 }).toBe(true);
+    await stopIn(f.bot, f.threadId, "the reply", "");
+  } finally { writeFileSync(gate, ""); }
+  await f.free();
+  expect((await f.rows()).some(row => row.tool?.name === "Stopped by you")).toBe(true);
+  await f.restart();
+  expect((await f.press()).status).toBe(202);
+  await f.free(); expect(await f.went()).toBe(1);
+}, 120_000);
+
+it("lets both same-named bots continue with one Chrome in one room, including the earlier binding", async () => {
+  const other = bots[1]!;
+  if (!(await liveBot(other.id)).browserExtensionProfileId) expect((await api("PATCH", `/api/bots/${other.id}`, await authorize(other.id))).status).toBe(200);
+  const f = await cardIn("a room", true);
+  const otherSay = async (text: string) => {
+    const before = (await f.rows()).length;
+    expect((await f.say(text, { responderId: other.id })).status).toBe(202);
+    await expect.poll(async () => (await f.rows()).slice(before).some(row => row.from?.botId === other.id && row.kind === "text"), { timeout: 40_000 }).toBe(true);
+    await f.free();
+  };
+  await otherSay("open the other shop");
+  const otherTask = (await inChat(other.id, f.threadId)).at(-1);
+  expect((await api("POST", `/api/bots/${other.id}/browser-extension`, { action: "stop", bindingId: otherTask.bindingId })).status).toBe(200);
+  await f.stop(); await f.says("and the hotel");
+  await f.restart();
+  await startAgain(other.id, f.threadId);
+  const first = await f.press();
+  expect.soft(first.status, "earlier binding").toBe(202); await f.free();
+  const next = (await inChat(other.id, f.threadId)).at(-1);
+  expect((await api("POST", `/api/bots/${other.id}/browser-extension`, { action: "stop", bindingId: next.bindingId })).status).toBe(200);
+  await otherSay("and the other hotel");
+  expect(await f.card()).toBeTruthy(); await startAgain(other.id, f.threadId);
+  const second = await f.say("Continue", { responderId: other.id });
+  expect(second.status).toBe(202); await f.free();
+  expect((await f.rows()).filter(m => m.text === "Continue").map(m => m.responderBotId)).toEqual([f.bot.id, other.id]);
+}, 120_000);
+
+it("Continue uses the Chrome chosen since the card", async () => {
+  const f = await cardIn("a chat");
+  const profile = "second_profile", second = connectChrome(profile);
+  try {
+    const path = `/api/bots/${f.bot.id}`;
+    await expect.poll(async () => (await api("GET", path + "/browser-extension")).body.profiles.map((item: any) => item.profileId), { timeout: 10_000 }).toContain(profile);
+    expect((await api("PATCH", path, await authorize(f.bot.id, profile))).status).toBe(200);
+    expect((await liveBot(f.bot.id)).browserExtensionProfileId).toBe(profile);
+    expect((await f.press()).status).toBe(202);
+    await f.free();
+    expect(await f.went()).toBe(1);
+    expect((await inChat(f.bot.id, f.threadId)).filter(b => b.state === "active").map(b => b.profileId)).toEqual([profile]);
+  } finally { second.stop(); }
+}, 120_000);

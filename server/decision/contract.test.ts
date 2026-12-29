@@ -154,7 +154,7 @@ describe('A13a: frozen r3.1 contract', () => {
       installClaimVerifier: (verifier: ClaimVerifier) => (proof: unknown) => ExecutionClaim | undefined;
       describeAction: (input: RequestSnapshot | ServiceCall) => ActionEvidence;
       recover: () => Promise<void>;
-      settle: (ref: ApprovalRef, state: Exclude<ApprovalState, 'open'>, answer?: ApprovalAnswer) => Promise<void>;
+      settle: (ref: ApprovalRef, state: Exclude<ApprovalState, 'open'>, answer?: ApprovalAnswer, closedLine?: string) => Promise<void>;
       readApproval: (approvalId: string) => ApprovalRecordView | undefined;
       openApprovals: (threadId?: string) => readonly ApprovalRecordView[];
       lookupApproval: (threadId: string, chatMessageId: string) => ApprovalRecordView | undefined;

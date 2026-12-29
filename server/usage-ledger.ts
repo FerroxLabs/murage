@@ -10,7 +10,7 @@ import { CLAUDE_DRIVER_KIND } from "./contracts.ts";
 export interface ProjectUsageTerminal {
   threadId: string; botId: string; engine: string; model?: string | null;
   turnGeneration: string; providerTurnId?: string | null; at: number; ok: boolean;
-  usage?: { input: number; output: number; cachedInput?: number };
+  usage?: { input: number; output: number; cachedInput?: number; usageAccounting?: { inputComplete: boolean } };
   charge?: number | null; cost?: number | null;
   /** CHARGE-UNKNOWN-1018: the charge is the known part of the turn only (a step reported none), so it is a lower bound. */
   chargePartial?: boolean;
@@ -31,6 +31,10 @@ function atomic<T>(db: DatabaseSync, run: () => T): T {
   });
 }
 const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+/** The engine's token counts, or undefined when it reported none: a driver's placeholder for a step that sent no usage
+ * reads as zero and marks itself incomplete, and is not a report of zero tokens. */
+const reportedUsage = (usage: ProjectUsageTerminal["usage"]) => usage && count(usage.input) && count(usage.output) &&
+  !(usage.usageAccounting?.inputComplete === false && !usage.input && !usage.output) ? usage : undefined;
 const money = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
 
 /** Attribution comes exclusively from the admission row, including fenced runs.
@@ -59,7 +63,7 @@ export function settleProjectUsage(db: DatabaseSync, request: RoomRequest, termi
     // An unfinished run (restart) is estimated up to its last activity; no run
     // has a duration cap to clip it to (SPEC-P 5.4, 2026-09-29).
     const workMs = Math.max(0, end - request.dispatchedAt! - request.ownerWaitMs - pendingWait);
-    const usage = !unknown && terminal.usage && count(terminal.usage.input) && count(terminal.usage.output) ? terminal.usage : undefined;
+    const usage = unknown ? undefined : reportedUsage(terminal.usage);
     const charge = !unknown && money(terminal.charge) ? terminal.charge : null;
     const estimate = !unknown && terminal.engine === CLAUDE_DRIVER_KIND && money(terminal.cost) ? terminal.cost : null;
     const result = db.prepare(`INSERT INTO usage_ledger
@@ -211,7 +215,7 @@ export function rollupSettledUsage(db: DatabaseSync, now: number): void {
 /** Request-bound turns use settleProjectUsage exclusively. Owner work has no row. */
 export function settleSharedWorkOwnerTurn(db: DatabaseSync, terminal: ProjectUsageTerminal & { teamId: string; ownerMessageId: string; startedAt: number; ownerWaitMs?: number; boundRequestId?: string }): boolean {
   if (terminal.boundRequestId) return false;
-  const usage = terminal.usage && count(terminal.usage.input) && count(terminal.usage.output) ? terminal.usage : undefined;
+  const usage = reportedUsage(terminal.usage);
   const charge = money(terminal.charge) ? terminal.charge : null;
   const estimate = terminal.engine === CLAUDE_DRIVER_KIND && money(terminal.cost) ? terminal.cost : null;
   // CHARGE-UNKNOWN-1018 (Astra CH14 #1): a lower-bound owner charge keeps its mark; a retry settles once whichever form it carries.

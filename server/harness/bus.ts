@@ -9,6 +9,7 @@ import { checkAllHookCanon } from "../hook-safety.ts";
 // the server-side message folder).
 import { looksLikeAuthFailure, noteInstanceAuthFailure, noteInstanceTurnOk } from "../key-rejections.ts";
 // the engines that sign in with an account (Claude, Codex, Grok, Kimi, OpenCode, Antigravity), by their real driver kinds
+import { turnSucceeded } from "../turn-outcome.ts";
 import { SIGNIN_ENGINE_LABELS } from "../cloud-home/engine-signins.ts";
 import { appendFileSync } from "../counted-fs.ts";
 import { join } from "node:path";
@@ -816,10 +817,10 @@ export class EventBus {
  *  Read from the event's own words (and the structured provider error when there is one), never from tool names. */
 function observeSignIn(instanceId: string, event: RuntimeEvent, subscriptionLogin = false): void {
   if (event.type === "turn.completed") {
-    if (event.ok === true) noteInstanceTurnOk(instanceId);
+    if (turnSucceeded(event)) noteInstanceTurnOk(instanceId);
     return;
   }
-  if (event.type !== "runtime.error" || event.setup === true) return;
+  if (event.type !== "runtime.error" || (event.setup && !event.authRequired)) return;
   if (event.fluxDecision) {
     if (event.fluxDecision.reason === "keyRevoked") noteInstanceAuthFailure(instanceId, Date.now(), { signIn: false });
     return;

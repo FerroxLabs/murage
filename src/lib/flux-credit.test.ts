@@ -56,3 +56,14 @@ describe("the Fuigo row from the health answer", () => {
     for (const r of [none, bad, gone]) { expect(r.line).not.toMatch(/checking/i); expect(r.selectable).toBe(true); }
   });
 });
+
+it("blocked key check leads to support without a purchase action", async () => {
+  const { engineHealthRoute, ENGINE_HEALTH_PATH } = await import("../../server/engine-health-routes");
+  const { checkFluxKey } = await import("../../server/flux-key-health");
+  const { FLUX_KEY_ANSWERS } = await import("../../server/testing/flux-key-refusals");
+  const result = await engineHealthRoute({ method: "GET", url: new URL(ENGINE_HEALTH_PATH, "http://localhost") }, {
+    owner: true, instances: async () => [fuigo], primaryId: () => fuigo.instanceId, fluxKey: () => "fixture", now: () => NOW,
+    checkFlux: key => checkFluxKey(key, { manual: true, fetchImpl: async () => Response.json(FLUX_KEY_ANSWERS.blocked.body, { status: 500 }) }),
+  });
+  expect(line(result?.body as EngineHealthAnswer)).toMatchObject({ selectable: false, fix: null, line: expect.stringContaining("support@fluxrouter.ai") });
+});

@@ -21,7 +21,7 @@ it("both existing cards show bound diagnostics while their legacy markup stays u
  const provider=(diagnostic?:unknown)=>renderToStaticMarkup(createElement(ProviderErrorCard,{info:{kind:"payment",httpStatus:402},diagnostic,turnId,onRetry:()=>{},onOpenProviderSettings:()=>{}}));
  const runtime=(diagnostic?:unknown,message="Internal error")=>renderToStaticMarkup(createElement(RuntimeErrorCard,{message,diagnostic,turnId,onRetry:()=>{},onOpenProviderSettings:()=>{}}));
  for(const card of [provider,runtime]){expect(card(full)).toContain("Copy diagnostic ID");expect(card()).not.toContain("Copy diagnostic ID");expect(card({...full,raw:"PRIVATE_CANARY"})).toBe(card());}
- const busy="Another thread is using this computer. Wait for it to finish.";expect(runtime(undefined,busy)).toContain("Wait for the other thread");expect(runtime(undefined,busy)).not.toContain("Diagnostic");expect(runtime({...full,raw:"PRIVATE_CANARY"},busy)).toBe(runtime(undefined,busy));
+ const busy="Another thread is using this computer. Wait for it to finish.";expect(runtime(undefined,busy)).toContain("Wait for the other chat");expect(runtime(undefined,busy)).not.toContain("Diagnostic");expect(runtime({...full,raw:"PRIVATE_CANARY"},busy)).toBe(runtime(undefined,busy));
 });
 it("incident export selection contains only validated saved opaque IDs",()=>{
  const incident={threadId:"thread-fixture",messageId:"message-fixture"};expect(incidentSelection(full,turnId,incident)).toEqual({...incident,diagnosticId:"ev-fixture-1"});

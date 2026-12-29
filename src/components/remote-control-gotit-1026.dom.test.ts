@@ -30,7 +30,7 @@ vi.mock("@/state/store", async (original) => ({ ...(await original<Record<string
   return { paused: { ...route.paused }, paired: route.paired, actions: route.actions, seenAt: route.seenAt };
 } }));
 // Needs you's and the Connections card's unrelated children are stubbed.
-vi.mock("@/components/Inbox", () => ({ Inbox: () => null }));
+vi.mock("@/components/Inbox", () => ({ Inbox: ({ foot }: { foot: React.ReactNode }) => foot }));
 vi.mock("@/components/Files", () => ({ openFiles: () => {} }));
 vi.mock("@/components/OpenBotListButton", () => ({ OpenBotListButton: () => null }));
 vi.mock("@/components/shell/lane-slots", () => ({ OtherWorkspacesStrip: () => null }));
@@ -128,4 +128,19 @@ it("G-SETTINGS-READONLY: a Cloud or browser window's Connections (read-only card
   expect(shown).not.toBeNull();
   await act(async () => shown!.querySelector<HTMLButtonElement>('[data-remote-pause="telegram"]')!.click()); await flush();
   expect(route.posts).toEqual([{ path: "/api/remote-control", body: { channel: "telegram", paused: true } }]);
+});
+
+it("after Got it a compact control still pauses just the chosen app", async () => {
+  route.actions = [row("run", DEC_10)];
+  route.paired.slack = true;
+  await mount(needsYou());
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-remote-seen]")!.click());
+  await flush();
+  expect(notice()).toBeNull();
+  const pause = host.querySelector<HTMLButtonElement>('[data-remote-pause="slack"]');
+  expect(pause?.textContent).toBe("Pause Slack");
+  host.querySelector<HTMLElement>("[data-remote-compact] summary")?.click();
+  expect(pause?.closest("details")?.open).toBe(true);
+  await act(async () => pause!.click());
+  expect(route.posts.at(-1)).toEqual({ path: "/api/remote-control", body: { channel: "slack", paused: true } });
 });

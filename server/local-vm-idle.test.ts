@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { LOCAL_VM_IDLE_LONG_MS, LOCAL_VM_IDLE_SHORT_MS, LocalVmIdleTimer, localVmIdleWindowMs, taskMayReturn } from "./local-vm-idle.ts";
+import { LOCAL_VM_IDLE_LONG_MS, LOCAL_VM_IDLE_RETRY_MS, LOCAL_VM_IDLE_SHORT_MS, LocalVmIdleTimer, localVmIdleWindowMs, taskMayReturn } from "./local-vm-idle.ts";
 
 describe("LocalVmIdleTimer", () => {
   beforeEach(() => vi.useFakeTimers());
@@ -63,6 +63,30 @@ describe("LocalVmIdleTimer", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(suspend).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1_000);
+    expect(suspend).toHaveBeenCalledTimes(2);
+  });
+
+  it("a failed shutdown is tried again within minutes, not after another whole window", async () => {
+    const suspend = vi.fn().mockRejectedValueOnce(new Error("runtime unavailable")).mockResolvedValue(undefined);
+    const idle = new LocalVmIdleTimer(() => LOCAL_VM_IDLE_LONG_MS, () => false, suspend, LOCAL_VM_IDLE_SHORT_MS);
+    idle.touch();
+    await vi.advanceTimersByTimeAsync(LOCAL_VM_IDLE_LONG_MS);
+    expect(suspend).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(LOCAL_VM_IDLE_RETRY_MS);
+    expect(suspend).toHaveBeenCalledTimes(2);
+  });
+
+  it("activity during a shutdown that then fails starts a fresh window", async () => {
+    let failNow!: (error: Error) => void;
+    const suspend = vi.fn().mockImplementationOnce(() => new Promise<void>((_, reject) => { failNow = reject; })).mockResolvedValue(undefined);
+    const idle = new LocalVmIdleTimer(LOCAL_VM_IDLE_SHORT_MS, () => false, suspend);
+    idle.touch();
+    await vi.advanceTimersByTimeAsync(LOCAL_VM_IDLE_SHORT_MS);
+    idle.touch();
+    failNow(new Error("runtime unavailable"));
+    await vi.advanceTimersByTimeAsync(LOCAL_VM_IDLE_SHORT_MS - 1);
+    expect(suspend).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
     expect(suspend).toHaveBeenCalledTimes(2);
   });
 

@@ -5,7 +5,7 @@
 // names (a hardlink) for an engine that writes its login in place, a rejected turn for an engine that renames over it, and
 // never a copy, a reconciliation, or a choice between two login files. Tested with a fake file system (the decision table) and
 // then through the real scope builder with the symlink refused.
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -414,18 +414,24 @@ describe("a scope built where the symlink is refused (Windows without the privil
     expect(scopedHome.scopeSourceOf(second)).toBe(join(home, ".gemini"));
   });
 
-  it("Grok renames over auth.json, so without symlink rights the turn is rejected with the symlink guidance: no hardlink, no copy, nothing in the scope", () => {
+  it("Grok without symlink rights uses the owner path on Windows and refuses elsewhere, with no scoped copy", () => {
     const home = tmp("iso10-grok-");
     const grok = join(home, ".grok");
     mkdirSync(grok, { recursive: true });
     writeFileSync(join(grok, "auth.json"), "GROK-LOGIN");
     writeFileSync(join(grok, "auth.json.lock"), "");
     const env: Record<string, string | undefined> = { HOME: home, USERPROFILE: home };
-    const error = thrown(() => scopeGrokHome(env, "grok 1.0.50", "bot-win"));
-    expect(error).toBeInstanceOf(ScopeUnavailableError);
-    expect(error.code).toBe("symlink-required");
-    expect(scopeLocalFailureOf(error)).toBe("engine-symlink-required");
-    expect(env.GROK_HOME).toBeUndefined();
+    if (process.platform === "win32") {
+      scopeGrokHome(env, "grok 1.0.50", "bot-win");
+      expect(env.GROK_AUTH_PATH).toBe(realpathSync.native(join(grok, "auth.json")));
+      expect(readdirSync(env.GROK_HOME!).filter(name => name.startsWith("auth"))).toEqual([]);
+    } else {
+      const error = thrown(() => scopeGrokHome(env, "grok 1.0.50", "bot-win"));
+      expect(error).toBeInstanceOf(ScopeUnavailableError);
+      expect(error.code).toBe("symlink-required");
+      expect(scopeLocalFailureOf(error)).toBe("engine-symlink-required");
+      expect(env.GROK_HOME).toBeUndefined();
+    }
     expect(readFileSync(join(grok, "auth.json"), "utf8")).toBe("GROK-LOGIN");
     expect(readdirSync(grok).sort()).toEqual(["auth.json", "auth.json.lock"]);
   });

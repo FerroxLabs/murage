@@ -79,7 +79,7 @@ it('pins the control-plane Vitest manifest to its workspace importer', () => {
 it.each(['apps/mobile', 'cloudflare/push-relay'])('enforces workspace security floors throughout standalone %s', dir => {
   const data = lock(`${dir}/pnpm-lock.yaml`);
   const workspace = lock('pnpm-workspace.yaml');
-  const floors = { sharp: ['sharp', '0.35.5'], undici: ['undici@>=7 <7.30.1', '7.30.1'], 'source-map-js': ['source-map-js@<1.2.2', '1.2.2'] };
+  const floors = { sharp: ['sharp', '0.35.5'], undici: ['undici@>=7 <7.30.5', '7.30.5'], 'source-map-js': ['source-map-js@<1.2.2', '1.2.2'] };
   expect(data.overrides).toEqual(json(`${dir}/package.json`).pnpm?.overrides);
   for (const [name, [selector, version]] of Object.entries(floors)) {
     const keys = Object.keys(data.packages).filter(key => key.startsWith(name + '@'));

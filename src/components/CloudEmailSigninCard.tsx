@@ -1,5 +1,6 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import FluxWordmark from "./FluxWordmark";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/state/store";
 import { EMAIL_STATUS_EVENT } from "@/lib/email-status-event";
@@ -80,6 +81,7 @@ export function CloudEmailSigninCard({ connected: initialConnected = false }: { 
   let verificationUrl: string | null = null;
   try { const url = new URL(attempt?.verificationUrl ?? ""); if (url.protocol === "https:" && !url.username && !url.password) verificationUrl = url.href; } catch { /* No link until a code arrives. */ }
   const content = <div data-testid="cloud-email-signin">
+      <div className="mb-2"><FluxWordmark /></div>
       <p className="text-[13px] text-ink-secondary">{connected ? "Email account connected." : available ? "Connect your Flux Router account to set up bot email on this Cloud home." : UNAVAILABLE}</p>
       {!connected && available && <button type="button" className="mt-2 min-h-9 rounded-lg bg-control px-3 text-[13px] text-ink disabled:opacity-60" disabled={busy} onClick={() => void start()}>Connect email account</button>}
       {connected && <button type="button" className="mt-2 min-h-9 rounded-lg bg-control px-3 text-[13px] text-ink disabled:opacity-60" disabled={busy} onClick={() => void signOut()}>Sign out of email</button>}

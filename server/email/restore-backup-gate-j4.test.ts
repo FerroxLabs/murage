@@ -75,7 +75,9 @@ describe("H3 real process death mid-backup", () => {
   for (const mode of ["scheduled", "manual"] as const) {
     it(`SIGKILL during a ${mode} backup: a fresh process still refuses arm (backup_running) until the host reconciles, then arms`, async () => {
       await killedMidBackup(mode);
-      expect(new BackupCoordinator({ stateDirectory: control }).status().phase).toBe("capturing"); // the host died with the capture on the books
+      const interrupted = new BackupCoordinator({ stateDirectory: control }).status();
+      expect(interrupted.phase).toBe("capturing");
+      expect(interrupted.job?.occurrence).toContain(mode === "manual" ? ":manual:" : ":daily:");
       const s = store(() => backupBusyForRestore(control));
       expect(s.arm({ archiveId: "arc1", source: "owner" })).toMatchObject({ ok: false, code: "backup_running" });
       expect(existsSync(join(data, "restore-job.json"))).toBe(false);

@@ -4,6 +4,7 @@
 #import <Foundation/Foundation.h>
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <Network/Network.h>
 
 using namespace murage_presence;
 struct ShareWindowRule { const char* owner; int layer; bool coversDisplay; };
@@ -164,8 +165,27 @@ static napi_value SafeAreaTop(napi_env env, napi_callback_info info) {
   return napi_create_double(env, top, &result) == napi_ok ? result : nullptr;
 }
 
+// Network reports changes asynchronously. No JS objects cross onto its queue.
+static napi_value Metered(napi_env env, napi_callback_info) {
+  static std::atomic<int> cost{-1};
+  static nw_path_monitor_t monitor;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    monitor = nw_path_monitor_create();
+    nw_path_monitor_set_queue(monitor, dispatch_queue_create("update.cost", DISPATCH_QUEUE_SERIAL));
+    nw_path_monitor_set_update_handler(monitor, ^(nw_path_t path) {
+      cost.store(nw_path_is_expensive(path) || nw_path_is_constrained(path));
+    });
+    nw_path_monitor_start(monitor);
+  });
+  napi_value result;
+  const int value = cost.load();
+  return (value < 0 ? napi_get_undefined(env, &result) : napi_get_boolean(env, value != 0, &result)) == napi_ok ? result : nullptr;
+}
+
 NAPI_MODULE_INIT() {
   napi_property_descriptor properties[] = {
+    {"metered", nullptr, Metered, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"read", nullptr, Read, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"onChange", nullptr, OnChange, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"safeAreaTop", nullptr, SafeAreaTop, nullptr, nullptr, nullptr, napi_default, nullptr},

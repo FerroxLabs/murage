@@ -13,8 +13,8 @@ import { checkpointDebtCount, jobOwesCheckpoint, moveSourceDebt, threadDebtMarke
 import { CHECKPOINT_CHUNK_REASON, refreshMemoryCheckpoint } from "./consolidate.ts";
 import { fork, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync,readFileSync,existsSync,lstatSync,openSync,readSync,statSync,unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync,existsSync,lstatSync,statSync,unlinkSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
 import { SPAWNED_PROXIES,SERVER_ROOT } from "../proxy-paths.ts";
 import { DATA_DIR } from "../config.ts";
 import { BACKGROUND_BUSY_MS, awaitWriterGate, database,isDatabaseBusy,transaction,withBusyBudget,writersHeldForIndexBuild } from "../database.ts";
@@ -23,7 +23,7 @@ import { claimMemoryJob, deferStaleMemoryWork, hasClaimableCaptureJob, hasClaima
 import { memoryState } from "./repository.ts";
 import { sendSearch, SCOPE_SET_MAX } from "./scope-set.ts";
 import { scopeSetWire } from "./oneindex.ts";
-import { INDEX_BATCH_RECORDS, resultSchema, type IndexStopMessage,type MemoryWork,type MemorySearchInput,type MemorySearchResult } from "./worker-protocol.ts";
+import { queryClockMs, queryReplyMs, INDEX_BATCH_RECORDS, resultSchema, type IndexStopMessage,type MemoryWork,type MemorySearchInput,type MemorySearchResult } from "./worker-protocol.ts";
 import { hasPendingProjection, pendingProjectionRecord, pendingProjectionRecords, rolledCheckpointSql } from "./projection.ts";
 import type { ModelManifest } from "./embeddings.ts";
 import { PIP_ALL_KINDS_SQL } from "./pip-kinds.ts";
@@ -50,6 +50,7 @@ import { ensureIndexOverrun, INDEX_OVERRUN_TABLE } from "./schema.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { ChildIoReceipts } from "../io-child-receipts.ts";
 import { markIoMeterUnknown } from "../io-meter.ts";
+import { fileHead } from "../io-written.ts";
 import { coverReceiptChanges, RECALL_CHANGE_SET } from "./recall-view-schema.ts";
 import { OWE_RECEIPTS_SQL, oweReceiptsPage, type ReceiptKey } from "./recall-producers.ts";
 
@@ -534,12 +535,12 @@ export class MemoryWorkerController {
       // (the first read of the reset row writes it; an idle start is made for owed captures, so that write is capture work too)
       if((idle?ioBudget.withSource("memory-capture",indexResetRequested):indexResetRequested())!==null)return true;
       if(indexQuarantine.stopMarkerPresent(path))return true;
-      const stat=lstatSync(path);
+      const stat=lstatSync(path,{bigint:true});
       if(!stat.isFile()||stat.isSymbolicLink())return true;
       // a file with no WAL header yet (empty, or cut short while a helper was making it) is finished by this start: nothing to read in it
-      const header=Buffer.alloc(20),fd=openSync(path,"r");
-      try{if(readSync(fd,header,0,20,0)<20)return true;}finally{closeSync(fd);}
-      return header[18]!==2||header[19]!==2;
+      // (read through this process's own open handle when the reader has one: opening and closing the file here would drop its locks)
+      const header=fileHead(path,20,stat);
+      return header.length<20||header[18]!==2||header[19]!==2;
     }catch{return true;}
   }
   /** q1024-recallreader: the helper of a plain start found a set it must move aside and asks before it renames anything. Every handle this
@@ -631,7 +632,7 @@ export class MemoryWorkerController {
   /** The index owes a deletion scrub (index.ts scrubDeleted): a helper is kept running for it with nothing else to do. Read at start,
    * then told by the helper (initialised, index-result, scrub-done); the durable debt itself is the index's own marker. */
   private scrubOwed=false;
-  private queries=new Map<string,{input:MemorySearchInput;sent:boolean;resent?:boolean;resolve:(value:MemorySearchResult)=>void;reject:(error:Error)=>void;cleanup:()=>void}>();
+  private queries=new Map<string,{input:MemorySearchInput;sent:boolean;requestedAt:number;resent?:boolean;resolve:(value:MemorySearchResult)=>void;reject:(error:Error)=>void;cleanup:()=>void}>();
   /** One entry per subsystem, so one clean tick of the capture loop cannot hide a failing index and the reverse. The
    * newest entry is what `error` reports. */
   private errors=new Map<string,string>();
@@ -2169,8 +2170,17 @@ export class MemoryWorkerController {
     try{if(!this.options.modelDirectory&&bundledModelDirectory())void resolveMemoryModelDirectory(this.modelManifest(),{dataDir:DATA_DIR}).catch(()=>{});}catch{/* "ready" reads it again and fails the start as before */}
     const generation=randomUUID();
     let child:ChildProcess;
-    try{child=fork(SPAWNED_PROXIES.memoryWorker,[],withHideInherit({execArgv:["--experimental-strip-types"],stdio:["ignore","pipe","pipe","ipc"],
-      env:{ELECTRON_RUN_AS_NODE:"1",
+    try{
+      // Resolve relative temp paths before the helper switches to SERVER_ROOT.
+      const tempEnv:NodeJS.ProcessEnv={};
+      for(const key of ["TEMP","TMP","TMPDIR"]){
+        const value=process.env[key];
+        if(value)tempEnv[key]=isAbsolute(value)?value:resolve(value);
+      }
+      child=fork(SPAWNED_PROXIES.memoryWorker,[],withHideInherit({execArgv:["--experimental-strip-types"],stdio:["ignore","pipe","pipe","ipc"],
+      // The helper protects its cwd from meter copies. The launcher's home can contain Windows TEMP.
+      cwd:SERVER_ROOT,
+      env:{...tempEnv,ELECTRON_RUN_AS_NODE:"1",
         MURAGE_IO_GENERATION:generation,
         ...(process.env.NODE_ENV==="test"?{NODE_ENV:"test",MURAGE_ENGINE_EXCLUSION_PATH:process.env.MURAGE_ENGINE_EXCLUSION_PATH}:{}),
         ...(process.env.MURAGE_RESOURCES_PATH?{MURAGE_RESOURCES_PATH:process.env.MURAGE_RESOURCES_PATH}:{}),
@@ -2178,7 +2188,7 @@ export class MemoryWorkerController {
         ...(process.env.MURAGE_PACKAGED?{MURAGE_PACKAGED:process.env.MURAGE_PACKAGED}:{}),
         // The helper loads the server's config, which reads the home directory as it loads: it gets the server's own data
         // directory and home, or an account with no home entry cannot start a helper at all (RED2C).
-        MURAGE_DATA_DIR:DATA_DIR,...(process.env.HOME?{HOME:process.env.HOME}:{}),...(process.env.USERPROFILE?{USERPROFILE:process.env.USERPROFILE}:{}),...(process.env.MURAGE_MEMORY_BACKEND==="wasm"?{MURAGE_MEMORY_BACKEND:"wasm"}:{}),...(process.env.SystemRoot?{SystemRoot:process.env.SystemRoot}:{}),...(process.env.TMPDIR?{TMPDIR:process.env.TMPDIR}:{})}}));
+        MURAGE_DATA_DIR:DATA_DIR,...(process.env.HOME?{HOME:process.env.HOME}:{}),...(process.env.USERPROFILE?{USERPROFILE:process.env.USERPROFILE}:{}),...(process.env.MURAGE_MEMORY_BACKEND==="wasm"?{MURAGE_MEMORY_BACKEND:"wasm"}:{}),...(process.env.SystemRoot?{SystemRoot:process.env.SystemRoot}:{})}}));
     }catch(error){
       // idle-retry: a fork that throws while idle is a failed idle start like any other: the next one waits on the start backoff
       // (30 s, doubling), it is not made again at the next tick. Recall is not left shut out by the start that never was. A start a
@@ -2471,7 +2481,7 @@ export class MemoryWorkerController {
         if(!this.turnHeld())this.applyIndexReset();
         // The helper removed the copies it could when it opened the index; any it could not are looked for again from the next tick.
         this.ready=true;this.initFailures=0;this.warmStart=null;this.clearInitWatch();this.clearError("helper");this.unblockUnlessResetRequested();setWalCheckpointRequester(()=>this.requestCheckpoint());setScrubRewriteFinisher(()=>this.requestFinishRewrite());
-        for(const [requestId,pending] of this.queries)if(!pending.sent){pending.sent=true;try{sendSearch(m=>child.send(m),requestId,pending.input);}catch{this.queries.delete(requestId);pending.cleanup();pending.reject(new Error("MEMORY_QUERY_REFUSED"));logSwallowed("recall","MEMORY_QUERY_REFUSED");}}
+        for(const [requestId,pending] of this.queries)if(!pending.sent){pending.sent=true;try{pending.requestedAt=queryClockMs();sendSearch(m=>child.send(m),requestId,pending.input);}catch{this.queries.delete(requestId);pending.cleanup();pending.reject(new Error("MEMORY_QUERY_REFUSED"));logSwallowed("recall","MEMORY_QUERY_REFUSED");}}
         if(this.warmOwed){this.warmOwed=false;this.requestWarm(child);}
         if(this.ownerSaves.size)this.later(()=>this.sendOwnerSaves());
         this.scheduleTick();return;
@@ -2492,7 +2502,7 @@ export class MemoryWorkerController {
           const view=pending.input.view;
           const scopeSet=!pending.resent&&view?scopeSetWire(view):undefined;
           if(!scopeSet||[scopeSet.scopes,scopeSet.lineage,scopeSet.personScopes].some(ids=>ids.length>SCOPE_SET_MAX))throw new Error("MEMORY_QUERY_REFUSED");
-          pending.resent=true;
+          pending.resent=true;pending.requestedAt=queryClockMs();
           sendSearch(m=>child.send(m),event.requestId,{...pending.input,scopeSet});
         }catch{
           this.queries.delete(event.requestId);
@@ -2501,7 +2511,10 @@ export class MemoryWorkerController {
         }
         return;
       }
-      if(event.type==="query-result"&&event.requestId){const pending=this.queries.get(event.requestId);if(pending){this.queries.delete(event.requestId);pending.cleanup();pending.resolve(event.result as MemorySearchResult);}return;}
+      if(event.type==="query-result"&&event.requestId){const pending=this.queries.get(event.requestId);if(pending){this.queries.delete(event.requestId);pending.cleanup();const result=event.result as MemorySearchResult;
+        // A queued search may have waited for a new worker or a scope resend before dispatch.
+        if(result)result.sentAtMs=queryReplyMs(result.sentAtMs,pending.requestedAt);
+        pending.resolve(result);}return;}
       if(event.type==="index-result"){
         if(typeof event.scrubOwed==="boolean")this.scrubOwed=event.scrubOwed;
         if(event.requestId!==this.indexRequestId)return;
@@ -2847,13 +2860,13 @@ export class MemoryWorkerController {
     return new Promise((resolve,reject)=>{
       const abort=()=>{const pending=this.queries.get(requestId);this.queries.delete(requestId);if(this.idleAsk)this.updateIdleAsk(this.idleAsk);pending?.cleanup();if(pending?.sent)this.child?.send({type:"cancel",requestId});reject(new Error("MEMORY_QUERY_DEADLINE"));};
       signal.addEventListener("abort",abort,{once:true});
-      const pending={input,sent:false,resolve,reject,cleanup:()=>signal.removeEventListener("abort",abort)};
+      const pending={input,sent:false,requestedAt:Infinity,resolve,reject,cleanup:()=>signal.removeEventListener("abort",abort)};
       this.queries.set(requestId,pending);
       if(this.idleAsk)this.updateIdleAsk(this.idleAsk);
       try{
         if(!this.child)this.spawnWithReset();
         else this.ownerNudge();
-        if(this.ready&&this.idleExit!==this.child){pending.sent=true;sendSearch(m=>this.child!.send(m),requestId,input);}
+        if(this.ready&&this.idleExit!==this.child){pending.sent=true;pending.requestedAt=queryClockMs();sendSearch(m=>this.child!.send(m),requestId,input);}
       }catch{this.queries.delete(requestId);pending.cleanup();this.setError("helper","MEMORY_WORKER_START_FAILED");logSwallowed("recall","MEMORY_WORKER_START_FAILED");reject(new Error("MEMORY_WORKER_START_FAILED"));}
     });
   }

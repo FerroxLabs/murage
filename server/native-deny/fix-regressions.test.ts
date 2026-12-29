@@ -72,20 +72,23 @@ describe("F3 symlink before dot-dot", () => {
     const dir = temp(), refused = join(dir, "refused"), alias = join(dir, "alias");
     mkdirSync(join(refused, "sub"), { recursive: true });
     writeFileSync(join(refused, "x"), "canary");
-    symlinkSync(relative ? "refused/sub" : join(refused, "sub"), alias);
+    symlinkSync(relative ? "refused/sub" : join(refused, "sub"), alias, "dir");
     const s = fixture({ cwd: dir, spec: compileDenySpec({ refusals: [{ kind: "path", value: refused, reason: "owner" }] }) });
     for (const leaf of ["x", "missing"]) {
       const raw = `${alias}/../${leaf}`;
-      expect(pathAliases(raw)).toContain(`${refused}/${leaf}`);
-      for (const cmd of [`cat ${raw}`, `cat alias/../${leaf}`]) expect(await decide(s, "exec_command", { cmd })).toMatchObject({ allow: false, reason: "refused-path" });
+      for (const cmd of [`cat ${raw}`, `cat alias/../${leaf}`, `cat alias/${leaf}`]) {
+        expect(await decide(s, "exec_command", { cmd }), cmd).toMatchObject({ allow: false, reason: "refused-path" });
+      }
+      const expected = `${refused}/${leaf}`;
+      expect(pathAliases(raw)).toContain(process.platform === "win32" ? expected.replaceAll("\\", "/").toLowerCase() : expected);
     }
     expect((await decide(s, "exec_command", { cmd: `cat ${dir}/x` })).allow).toBe(true);
     expect(readFileSync(join(refused, "x"), "utf8")).toBe("canary");
   });
   it("denies symlink loops instead of treating an unresolved target as safe", async () => {
-    const dir = temp(); symlinkSync("b", join(dir, "a")); symlinkSync("a", join(dir, "b"));
-    expect(() => pathAliases(`${dir}/a/x`)).toThrow();
+    const dir = temp(); symlinkSync("b", join(dir, "a"), "dir"); symlinkSync("a", join(dir, "b"), "dir");
     expect(await decide(fixture({ cwd: dir }), "exec_command", { cmd: "cat a/x" })).toMatchObject({ allow: false, reason: "backstop-failure" });
+    expect(() => pathAliases(`${dir}/a/x`)).toThrow();
   });
 });
 

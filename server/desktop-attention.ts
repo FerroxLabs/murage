@@ -1,3 +1,4 @@
+import { PHONE_COPY } from "../shared/phone-copy.ts";
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Answering from outside the app (NOTIFY-EVERYWHERE-1019 section 5.1, slice S1): what an outside surface may show of a
 // card, whether the card may be answered there, and the pure parts of the one synchronous outside answer path
@@ -19,7 +20,7 @@ const HEX64 = /^[0-9a-f]{64}$/;
 export function outsideDisplay(card: Card | undefined, botName: string | undefined): { botName: string; title: string; willRun: string } | null {
   if (!card) return null;
   const title = typeof card.title === "string" ? card.title : "";
-  const willRun = typeof card.subtitle === "string" ? card.subtitle : "";
+  const willRun = card.held === PHONE_COPY.notOnScreen ? card.held : typeof card.subtitle === "string" ? card.subtitle : "";
   if (!botName?.trim() || !title.trim() || !willRun.trim()) return null;
   return { botName, title, willRun };
 }

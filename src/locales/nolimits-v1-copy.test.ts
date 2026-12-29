@@ -36,49 +36,49 @@ describe("NOLIMITS v1 copy in every pack", () => {
   "en": {
     "run": "Saved permission rules do not block actions.",
     "off": "Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on.",
-    "wipe": "Only a likely wipe or catastrophe asks first.",
+    "wipe": "The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.",
     "guest": "Other people's chats stay at Ask."
   },
   "de": {
     "run": "Gespeicherte Berechtigungsregeln blockieren keine Aktionen.",
     "off": "Gespeicherte Berechtigungsregeln blockieren keine Aktionen. Vollständig ausgeschaltete Funktionen bleiben aus, bis du sie einschaltest.",
-    "wipe": "Nur bei einer wahrscheinlichen vollständigen Löschung oder einer Katastrophe wird vorher gefragt.",
+    "wipe": "Die Prüfung hält nur bei Anzeichen einer vollständigen Löschung an, etwa bei einer Festplatte oder deinem persönlichen Ordner.",
     "guest": "Chats anderer Personen bleiben bei „Fragen“."
   },
   "es": {
     "run": "Las reglas de permisos guardadas no bloquean acciones.",
     "off": "Las reglas de permisos guardadas no bloquean acciones. Las funciones que desactivaste por completo siguen desactivadas hasta que las actives.",
-    "wipe": "Solo se pregunta antes de un probable borrado total o una catástrofe.",
+    "wipe": "La comprobación solo detiene la acción si detecta indicios de un borrado total, como borrar un disco o tu carpeta personal.",
     "guest": "Los chats de otras personas siguen en Preguntar."
   },
   "fr": {
     "run": "Les règles d’autorisation enregistrées ne bloquent aucune action.",
     "off": "Les règles d’autorisation enregistrées ne bloquent aucune action. Les fonctions que tu as entièrement désactivées le restent jusqu’à leur réactivation.",
-    "wipe": "Seul un effacement total probable ou une catastrophe déclenche une demande préalable.",
+    "wipe": "La vérification ne les interrompt qu’en cas de risque d’effacement complet, par exemple d’un disque ou de ton dossier personnel.",
     "guest": "Les chats des autres restent sur Demander."
   },
   "hi": {
     "run": "सहेजे गए अनुमति नियम कार्रवाई नहीं रोकते।",
     "off": "सहेजे गए अनुमति नियम कार्रवाई नहीं रोकते। जिन सुविधाओं को आपने पूरी तरह बंद किया है, वे आपके चालू करने तक बंद रहती हैं।",
-    "wipe": "केवल सारा डेटा मिटने या बड़ी तबाही की आशंका होने पर पहले पूछा जाता है।",
+    "wipe": "जाँच तभी रोकती है जब सब कुछ मिटने के संकेत मिलें, जैसे पूरी डिस्क या आपका होम फ़ोल्डर मिटना।",
     "guest": "दूसरों की चैट पूछें पर रहती हैं।"
   },
   "ja": {
     "run": "保存済みの権限ルールは操作を止めません。",
     "off": "保存済みの権限ルールは操作を止めません。完全にオフにした機能は、あなたがオンにするまでオフのままです。",
-    "wipe": "全消去や重大な破壊の可能性が高い場合だけ、実行前に確認します。",
+    "wipe": "消去のチェックで一時停止するのは、ディスクやホームフォルダの全消去などの兆候を検出したときだけです。",
     "guest": "他の人のチャットは「確認する」のままです。"
   },
   "pt-br": {
     "run": "As regras de permissão salvas não bloqueiam ações.",
     "off": "As regras de permissão salvas não bloqueiam ações. Os recursos que você desativou por completo continuam desativados até você ativá-los.",
-    "wipe": "Só pede confirmação antes de um provável apagamento total ou de uma catástrofe.",
+    "wipe": "A verificação só interrompe a ação se detectar sinais de apagamento total, como apagar um disco ou sua pasta pessoal.",
     "guest": "Os chats de outras pessoas continuam em Perguntar."
   },
   "zh": {
     "run": "已保存的权限规则不会阻止操作。",
     "off": "已保存的权限规则不会阻止操作。你完全关闭的功能会保持关闭，直到你重新开启。",
-    "wipe": "只有可能清空全部数据或造成灾难性破坏时，才会先询问。",
+    "wipe": "只有检测到清空整个磁盘或个人主文件夹等大规模擦除的迹象时，擦除检查才会暂停操作。",
     "guest": "其他人的聊天保持在询问级别。"
   }
 };
@@ -94,28 +94,28 @@ describe("NOLIMITS v1 copy in every pack", () => {
   }
   it("both level descriptions use the same wipe-only rule, including the computer controls", () => {
     const levels = JSON.parse(readFileSync(join(DIR, "en-ux/lcopyb.json"), "utf8")) as Record<string, string>;
-    expect(levels["ux.lcopyb.level.unlimited"]).toBe("Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. Only a likely wipe or catastrophe asks first. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links from other apps and routines use the bot's level. Other people's chats stay at Ask. A setting carried over from 1.0.18 does not count.");
-    expect(levels["ux.lcopyb.level.unlimitedHere"]).toBe("Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. Only a likely wipe or catastrophe asks first. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links from other apps and routines use the bot's level. Other people's chats stay at Ask. A setting carried over from 1.0.18 does not count. This includes clicking and typing on this computer.");
-    expect(levels["ux.lcopyb.level.channelHint"]).toBe("On unless you turn it off. At No limits, your own channel messages run without asking. Other people's chats stay at Ask. Trigger links from other apps and routines use the bot's level.");
-    expect(levels["ux.lcopyb.level.peerSkip"]).toBe("On, but {level} skips this in your own chats and in routines at that level. Trigger links from other apps still ask at Full access. At No limits, trigger links from other apps and routines use the bot's level. Switch to Auto to be asked each time.");
+    expect(levels["ux.lcopyb.level.unlimited"]).toBe("Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice.");
+    expect(levels["ux.lcopyb.level.unlimitedHere"]).toBe("Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice. This includes clicking and typing on this computer.");
+    expect(levels["ux.lcopyb.level.channelHint"]).toBe("On unless you turn it off. At No limits, your own channel messages run without asking. Other people's chats stay at Ask. Trigger links use the bot's level. Routines can run at a lower level.");
+    expect(levels["ux.lcopyb.level.peerSkip"]).toBe("On, but {level} skips this in your own chats and in routines at that level. Trigger links from other apps still ask at Full access. Trigger links use the bot's level. Routines can run at a lower level. Switch to Auto to be asked each time.");
   });
   it("the note under the level table promises only the wipe check at No limits", () => {
     const levels = JSON.parse(readFileSync(join(DIR, "en-ux/l1.json"), "utf8")) as Record<string, string>;
-    expect(levels["ux.l1.level.underTable"]).toBe("At No limits, protected files can change and only a likely wipe or catastrophe asks first. Trigger links from other apps and routines use the bot's level. Other people's chats stay at Ask. Saved permission rules do not block actions. Features you switched off entirely, including channel messages, stay off until you turn them on.");
+    expect(levels["ux.l1.level.underTable"]).toBe("At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.");
   });
   it("English carries the approved text", () => {
     const en = load("en");
-    expect(en["noLimits.v1.warning"]).toBe("No limits: Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. Only a likely wipe or catastrophe asks first. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links from other apps and routines use the bot's level. Other people's chats stay at Ask. A setting carried over from 1.0.18 does not count. Chats with no known sender stay at Ask. An unclear delete runs unless Murage can see it would wipe the whole computer, your home folder or system folders.");
-    expect(en["noLimits.v1.outsideNote"]).toBe("This chat read outside content ({source}). At No limits, only a likely wipe or catastrophe asks first. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on.");
+    expect(en["noLimits.v1.warning"]).toBe("No limits: Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. Murage asks only if a wipe or catastrophe looks likely. It can miss some. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links from other apps and routines use the bot's level. Other people's chats stay at Ask. A setting carried over from 1.0.18 does not count. Chats with no known sender stay at Ask. An unclear delete runs unless Murage can see it would wipe the whole computer, your home folder or system folders.");
+    expect(en["noLimits.v1.outsideNote"]).toBe("This chat read outside content ({source}). At No limits, Murage asks only if a wipe or catastrophe looks likely. It can miss some. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on.");
     expect(en["noLimits.v1.openclaw"]).toBe("OpenClaw runs its own commands. Murage can check for a likely wipe or catastrophe only when OpenClaw sends it a request. Your OpenClaw settings still apply.");
-    expect(en["noLimits.v1.windows"]).toBe("No limits works the same in bash, zsh, PowerShell and cmd. Only a likely wipe or catastrophe asks first. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on.");
+    expect(en["noLimits.v1.windows"]).toBe("No limits works the same in bash, zsh, PowerShell and cmd. Murage asks only if a wipe or catastrophe looks likely. It can miss some. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on.");
     expect(en["noLimits.v1.engineAsks"]).toBe("{engine} uses its own tools and settings. At No limits, Murage adds no permission cards except for a likely wipe or catastrophe in requests it receives. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on.");
     expect(en["permissionMenu.ownTools"]).toBe("{engine} uses its own tools. At Ask, it only reads and answers. At other levels, your {engine} settings still apply. At No limits, Murage asks only about a likely wipe or catastrophe in requests it receives. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on.");
   });
   it("H8 all No limits entry points describe the same wipe-only rule", () => {
     for (const key of ["ux.l1.level.unlimitedDetail", "ux.l1.confirm.unlimitedBody", "ux.lcopyb.level.unlimitedHere", "ux.lcopyb.level.unlimited"] as const) {
       const text = allEnglish[key];
-      expect(text, key).toContain("Only a likely wipe or catastrophe asks first.");
+      expect(text, key).toContain("The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.");
       expect(text, key).toContain("Other people's chats stay at Ask.");
       expect(text, key).not.toMatch(/still asks before|keep their own approvals|keeps its cards/);
       for (const code of codes.filter(code => code !== "en")) {
@@ -180,9 +180,9 @@ describe("NOLIMITS v1 copy in every pack",()=>{
  it("English describes the wipe-only owner rule and native request coverage",()=>{
   // MAIN RULING: wipe-only at No limits; saved permission denies cannot add a hold.
   const en=load('en');
-  expect(en['noLimits.v1.warning']).toContain('Only a likely wipe or catastrophe asks first.');
+  expect(en['noLimits.v1.warning']).toContain('Murage asks only if a wipe or catastrophe looks likely. It can miss some.');
   for(const action of ['change protected files','read or send keys and passwords','outside content','Trigger links from other apps and routines',"Other people's chats stay at Ask.",'Channel messages off stays off','Saved permission rules do not block actions.','Features you switched off entirely stay off'])expect(en['noLimits.v1.warning']).toContain(action);
-  expect(en['noLimits.v1.outsideNote']).toContain('only a likely wipe or catastrophe asks first');
+  expect(en['noLimits.v1.outsideNote']).toContain('Murage asks only if a wipe or catastrophe looks likely. It can miss some');
   expect(en['noLimits.v1.openclaw']).toContain('only when OpenClaw sends it a request');
   expect(en['noLimits.v1.windows']).toContain('No limits works the same in bash, zsh, PowerShell and cmd.');
   expect(en['noLimits.v1.windows']).not.toContain('keeps asking');
@@ -192,7 +192,7 @@ describe("NOLIMITS v1 copy in every pack",()=>{
   // MAIN RULING: assert the same wipe-only and unconditional guest-Ask wording at every entry point.
   for(const key of ['ux.l1.level.unlimitedDetail','ux.l1.confirm.unlimitedBody','ux.lcopyb.level.unlimitedHere','ux.lcopyb.level.unlimited'] as const){
    const text=allEnglish[key];
-   for(const clause of ['Only a likely wipe or catastrophe asks first.','Saved permission rules do not block actions.','Features you switched off entirely stay off','without a card',"Other people's chats stay at Ask.",'1.0.18 does not count'])expect(text,key).toContain(clause);
+   for(const clause of ['The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.','Saved permission rules do not block actions.','Features you switched off entirely stay off','without a card',"Other people's chats stay at Ask.",'1.0.18 does not count as an explicit choice.'])expect(text,key).toContain(clause);
    expect(text,key).not.toMatch(/still asks before|keep their own approvals|keeps its cards/);
    for(const code of codes.filter(code=>code!=='en')){
     const entry=ledger.strings[code+':'+key];

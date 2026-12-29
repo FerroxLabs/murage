@@ -7,6 +7,7 @@
 // as of Flux's time, for Flux's month. Not reported yet reads "Spending will
 // show here once Flux reports it", never $0. The heads-up at 80% and at the
 // limit is a notice only: nothing here holds or refuses work.
+import { FluxMark } from "../ProviderIcons";
 import { ChevronRight, Wallet } from "lucide-react";
 import { Lead } from "@/components/ui/Row";
 import { SpendPauseCard } from "../SpendPauseCard";
@@ -65,7 +66,7 @@ function HeadsUp({ state, limit, leave, onOpenUsage }: { state: SpendState; limi
 }
 
 export function MonthCardView({ onOpenUsage }: MonthCardProps) {
-  const { show, total, state, pause, refresh } = useMonthReading();
+  const { show, total, state, pause, refresh, noticeMonth } = useMonthReading();
   const leave = useLeave(state);
   if (!show) return null;
   const limit = state.limitUsd;
@@ -78,11 +79,11 @@ export function MonthCardView({ onOpenUsage }: MonthCardProps) {
   const fill = bar ? Math.min(100, state.percent ?? 0) : 0;
   return (
     <div data-testid="month-card" className="t-month">
-      <SpendPauseCard status={pause} onOpenUsage={onOpenUsage} onRefresh={refresh} />
+      <SpendPauseCard noticeMonth={noticeMonth} status={pause} onOpenUsage={onOpenUsage} onRefresh={refresh} />
       <button type="button" onClick={onOpenUsage} className="lk-row t-spend" data-press="" aria-label={`${line}. ${t("ux.l2c.month.open")}`}>
         <Lead icon={Wallet} tone={state.level === "limit" ? "bad" : state.level === "warn" ? "warn" : undefined} />
         <span className="lk-row-main">
-          <span data-testid="month-line" className="block">{line}</span>
+          <span data-testid="month-line" className="block"><FluxMark className="me-1 inline-block align-middle" />{line}</span>
           {meta && <span className="lk-meta block">{meta}</span>}
         </span>
         <ChevronRight aria-hidden="true" className="lk-ico lk-row-arrow lk-flip" />

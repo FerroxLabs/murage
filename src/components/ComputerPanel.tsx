@@ -4,13 +4,12 @@
 // in-panel capture. Linux local mode is an automation readiness state and its
 // separate preview remains explicitly user-initiated. Auto never selects a
 // Linux user's desktop.
-import { t } from "@/lib/i18n";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { localeCode, t } from "@/lib/i18n";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { z } from "zod";
 import {
   CalendarClock,
   CalendarDays,
-  Check,
   Cloud,
   Box,
   Columns2,
@@ -22,18 +21,24 @@ import {
   Moon,
   Plus,
   Power,
-  Settings,
   Smartphone,
   Sparkles,
-  X,
 } from "lucide-react";
 import { api, useStore, type Bot } from "@/state/store";
 import type { Routine } from "@/lib/routines";
+import { withoutViewerUrl } from "@/lib/local-vm-viewer";
 import { callNative, nativeHas } from "@/lib/native-shell";
-import { possessive } from "@/lib/possessive";
+import { possessive, withPossessive } from "@/lib/possessive";
+import "@/lib/settings-copy";
+import { canHandleLayerEscape } from "@/lib/focus-trap";
+import { sw } from "@/lib/settings-words";
+import { PanelHead, PANEL_OVER, TakeOverButton } from "./SidePanelHead";
 import { ApiKeyRow } from "./ApiKeys";
 import { BotAvatar, type BotAvatarProps } from "./Avatar";
 import { cn } from "@/lib/cn";
+import { useSidePanelRoom } from "@/lib/side-panel-room";
+import { RadioRows } from "./ui/RadioRow";
+import { Lead } from "./ui/Row";
 import { useNarrowViewport } from "@/lib/media-query";
 import { usePageVisible } from "@/lib/page-visible";
 import { isPhoneClient, phonePollMs } from "@/lib/phone-client";
@@ -46,6 +51,8 @@ import { builtInBrowserEnabled } from "@/lib/feature-flags";
 import { transitionComputerControlLease, type ComputerControlAction } from "@/lib/computer-control";
 import { LocalScreenPreview } from "./LocalScreenPreview";
 import { LinuxLocalControl } from "./LinuxLocalControl";
+import { LocalComputerSection } from "./LocalComputerSection";
+import { useOwnersComputer } from "@/lib/use-surface";
 import { MacLocalControl } from "./MacLocalControl";
 import { DesktopStopControl } from "./DesktopStopControl";
 import { desktopStopMessage, stopDesktopControl } from "@/lib/desktop-stop";
@@ -65,11 +72,7 @@ import {
   switchRevokesThisComputer,
   type HarnessAnnouncement,
 } from "@/lib/local-computer";
-import {
-  readComputerPanelView,
-  writeComputerPanelView,
-  type ComputerPanelView,
-} from "@/lib/computer-panel-view";
+import { selectComputerPanelView, useComputerPanelView, type ComputerPanelView } from "@/lib/computer-panel-view";
 import { usePagedScreenFrame } from "@/lib/paged-screen-frame";
 import { describeDesktopOnlyRouteError, routeErrorFrom } from "@/lib/desktop-only-route-error";
 import { engineWithoutComputerText } from "../../shared/engine-switch";
@@ -114,30 +117,38 @@ export function planComputerDestinationChange({
   return { kind: "patch", patch: { computer: next === "auto" ? null : next, ...(next === "browser" ? { browser: true as const } : {}) } };
 }
 
-export function ComputerDestinationGrid({ value, unavailable, onSelect }: {
+export function ComputerDestinationGrid({ value, unavailable, onSelect, bot, autoDescription }: {
+  autoDescription?: string;
+  bot?: string;
   value: ComputerChoice;
   unavailable: Partial<Record<ComputerChoice, string>>;
   onSelect: (choice: ComputerChoice) => void;
 }) {
-  return <div role="group" aria-label="Computer destination" className="mt-3 grid auto-rows-fr grid-cols-2 gap-2">
-    {([
-      ["auto", "Auto", "Use an existing computer", Sparkles],
-      ["cloud", "Cloud", "Hosted desktop", Cloud],
-      ["vm", "Local VM", "Separate local desktop", Box],
-      ["local", "This computer", "Your screen and apps", Monitor],
-      ["off", "Off", "No desktop access", Power],
-    ] as const).map(([choice, label, description, Icon]) => <button key={choice} type="button"
-      aria-label={label} aria-pressed={value === choice} disabled={Boolean(unavailable[choice])}
-      title={unavailable[choice]} onClick={() => onSelect(choice)}
-      className={cn("min-w-0 rounded-lg border px-2.5 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
-        value === choice ? "border-accent/60 bg-accent/10 text-ink" : "border-hairline/50 bg-panel/30 text-ink-secondary",
-        unavailable[choice] ? "cursor-not-allowed" : "hover:border-accent/40 hover:bg-control/60")}>
-      <span className="flex items-center gap-2 text-[12px] font-medium leading-4">
-        {value === choice ? <Check size={14} className="shrink-0 text-accent" /> : <Icon size={14} className="shrink-0" />}{label}
-      </span>
-      <span className="mt-1.5 block text-[11px] leading-4 text-ink-secondary">{unavailable[choice] ?? description}</span>
-    </button>)}
+  const choices = [
+    ["auto", "Auto", autoDescription ?? t("ux.face-g4.auto"), Sparkles],
+    ["cloud", "Cloud", t("ux.face-g4.cloud"), Cloud],
+    ["vm", t("ux.face-g4.vm"), t("ux.face-g4.apart"), Box],
+    ["local", t("ux.face-g4.host"), bot ? t("ux.face-g4.screen", { bot }) : "Your screen and apps", Monitor],
+    ["off", "Off", "No desktop access", Power],
+  ] as const;
+  return <div className="mt-2 [&_.lk-tick]:order-last">
+    <RadioRows label="Computer destination" value={value} onPick={onSelect}
+      options={choices.map(([choice, title, description, icon]) => ({
+        value: choice, title, meta: unavailable[choice] ?? description, lead: <Lead icon={icon} />, off: !!unavailable[choice],
+      }))} />
   </div>;
+}
+
+function DesktopSetup() {
+  const owner = useOwnersComputer();
+  const [open, setOpen] = useState(false);
+  if (!owner) return null;
+  return (
+    <details className="mt-2" onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer rounded-lg px-3 py-2 text-[13px] font-medium hover:bg-(--tile)">{t("ux.face-g4.setup")}</summary>
+      {open && <div className="space-y-2"><LocalComputerSection /></div>}
+    </details>
+  );
 }
 
 interface VpsComputerStatus {
@@ -185,13 +196,23 @@ interface LocalVmStatus {
   desktopReady: boolean;
   ready: boolean;
   problem: string | null;
-  viewer_url: string;
 }
 
 const computerControlSnapshotSchema = z.object({
   held: z.boolean().optional().default(false),
   helpReason: z.string().nullable().optional().default(null),
 }).passthrough();
+
+const routineHints: Record<string, { setup: string; off: string }> = {
+  en: { setup: "Choose This computer for the bot and keep the bot’s current setup in the routine editor. Cloud VM can’t run routines yet.", off: "Routines have no desktop access while the bot’s computer is off." },
+  de: { setup: "Wähle für den Bot „Dieser Computer“ und behalte im Routineneditor die aktuelle Einrichtung des Bots bei. Die Cloud-VM kann noch keine Routinen ausführen.", off: "Ist der Computer des Bots aus, haben Routinen keinen Zugriff auf den Desktop." },
+  es: { setup: "Elige Este equipo para el bot y mantén su configuración actual en el editor de rutinas. La máquina virtual en la nube aún no admite rutinas.", off: "Las rutinas no tienen acceso al escritorio si el equipo del bot está desactivado." },
+  fr: { setup: "Choisis Cet ordinateur pour le bot et garde sa configuration actuelle dans l’éditeur de routines. La machine virtuelle cloud ne peut pas encore exécuter de routines.", off: "Les routines n’ont pas accès au bureau quand l’ordinateur du bot est désactivé." },
+  hi: { setup: "बॉट के लिए यह कंप्यूटर चुनें और रूटीन एडिटर में बॉट का मौजूदा सेटअप रखें। क्लाउड वीएम अभी रूटीन नहीं चला सकती।", off: "बॉट का कंप्यूटर बंद होने पर रूटीन डेस्कटॉप का इस्तेमाल नहीं कर सकते।" },
+  ja: { setup: "ボットで「このコンピュータ」を選び、ルーチンの編集画面ではボットの現在の設定を使ってください。クラウド VM ではまだルーチンを実行できません。", off: "ボットのコンピュータがオフの間、ルーチンはデスクトップにアクセスできません。" },
+  "pt-BR": { setup: "Escolha Este computador para o bot e mantenha a configuração atual do bot no editor de rotinas. A máquina virtual na nuvem ainda não executa rotinas.", off: "As rotinas não têm acesso à área de trabalho enquanto o computador do bot está desativado." },
+  zh: { setup: "为机器人选择“此电脑”，并在例程编辑器中保留机器人当前的设置。云虚拟机暂时无法运行例程。", off: "机器人的电脑关闭时，例程无法访问桌面。" },
+};
 
 function routineScheduleLabel(routine: Routine) {
   if (routine.schedule.type === "once") {
@@ -229,7 +250,7 @@ function nextRunLabel(at: number | null) {
 const PANEL_WIDTH_KEY = "murage-computer-panel-width";
 const PANEL_MIN_WIDTH = 360;
 const PANEL_MAX_WIDTH = 960;
-const PANEL_DEFAULT_WIDTH = 400;
+const PANEL_DEFAULT_WIDTH = 420;
 
 function readPanelWidth(): number {
   try {
@@ -241,19 +262,9 @@ function readPanelWidth(): number {
   return PANEL_DEFAULT_WIDTH;
 }
 
-/** What the panel's header shows. The Computer/Android/Browser tab switcher
- *  only makes sense with a live desktop behind it, so a phone always gets
- *  the plain title, even when it also has an Android device attached or the
- *  Browser flag on — there is nothing for either of those tabs to do here. */
-export function computerPanelHeaderMode({
-  phone,
-  androidConnected,
-  browserEnabled,
-}: {
-  phone: boolean;
-  androidConnected: boolean;
-  browserEnabled: boolean;
-}): "tabs" | "title" {
+/** Whether the head offers the choice between Browser, Computer and Android. It only makes sense with a live desktop
+ *  behind it, so a phone always gets the plain title, whatever is attached or switched on. */
+export function computerPanelHeaderMode({ phone, androidConnected, browserEnabled }: { phone: boolean; androidConnected: boolean; browserEnabled: boolean }): "tabs" | "title" {
   if (phone) return "title";
   return androidConnected || browserEnabled ? "tabs" : "title";
 }
@@ -361,15 +372,14 @@ export function PhoneComputerPanelBody({ bot }: { bot: PhoneEmptyStateBot }) {
 /** How often the open viewer tells the harness the owner is still there (well inside the shortest idle window). */
 const VIEWER_KEEPALIVE_MS = 5 * 60_000;
 
-export function ComputerPanel({
-  bot,
-  onOpenVmWorkspace,
-  onExpandBrowser,
-}: {
+interface ComputerProps {
   bot: Bot;
   onOpenVmWorkspace?: (botId: string) => void;
   onExpandBrowser?: (botId: string) => void;
-}) {
+}
+
+export function ComputerPanel({ bot, onOpenVmWorkspace, onExpandBrowser }: ComputerProps) {
+  const [creating, setCreating] = useState(false);
   const windowDrag = useWindowDrag();
   // The panel is a fixed column by default; a drag handle on its left edge
   // makes it wide enough to actually read a page in the Browser tab.
@@ -415,10 +425,11 @@ export function ComputerPanel({
   const [boxState, setBoxState] = useState<string | null>(null);
   const [polledFrame, setPolledFrame] = useState<{ png: string; mime: string } | null>(null);
   const [vmFrame, setVmFrame] = useState<string | null>(null);
-  // The Local VM's interactive noVNC viewer (passworded, autoconnect). The
-  // preview below is a periodic screenshot that swallows clicks — this URL is
-  // the only way a person can actually drive the VM.
-  const [vmViewerUrl, setVmViewerUrl] = useState<string | null>(null);
+  // Whether the Local VM offers its interactive noVNC viewer. The preview below
+  // is a periodic screenshot that swallows clicks, so that viewer is the only
+  // way a person can drive the VM. Its address holds the desktop password:
+  // openDesktop asks for it at the click and nothing here keeps it.
+  const [vmViewable, setVmViewable] = useState(false);
   const [vmStatus, setVmStatus] = useState<LocalVmStatus | null>(null);
   const [vpsStatus, setVpsStatus] = useState<VpsComputerStatus | null>(null);
   const [localFrame, setLocalFrame] = useState<string | null>(null);
@@ -428,8 +439,15 @@ export function ComputerPanel({
   const [controlPending, setControlPending] = useState(false);
   const [viewerOpen, setViewerOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [creatingRoutine, setCreatingRoutine] = useState(false);
-  const [panelView, setPanelView] = useState<ComputerPanelView>(() => readComputerPanelView(bot.id));
+  const panelView = useComputerPanelView(bot.id);
+  const [headSlot, setHeadSlot] = useState<HTMLElement | null>(null);
+  // Close gives focus back to the panel's own button in the bar, or to "..." where the bar keeps it.
+  const close = () => {
+    (document.querySelector<HTMLElement>('[data-chat-header-tools] [aria-pressed="true"]') ?? document.querySelector<HTMLElement>("[data-chat-header-more]"))?.focus();
+    dispatch({ type: "toggleComputer", open: false });
+  };
+  const { over, props } = useSidePanelRoom(panelWidth, true, "computer");
+  const titleId = useId();
   const androidStatus = useAndroidUsbDevices();
   const androidConnected = androidStatus.devices.length > 0;
   // the built-in browser: a per-bot switch in Settings, and only the desktop app has one
@@ -441,14 +459,7 @@ export function ComputerPanel({
     (instance) => instance.instanceId === bot.modelSelection.instanceId,
   );
 
-  const selectPanelView = (view: ComputerPanelView) => {
-    setPanelView(view);
-    writeComputerPanelView(bot.id, view);
-  };
-
-  useEffect(() => {
-    setPanelView(readComputerPanelView(bot.id));
-  }, [bot.id]);
+  const selectPanelView = (view: ComputerPanelView) => selectComputerPanelView(bot.id, view);
 
   // Pause the screenshot poll while this bot's viewer is open; seed from the
   // live viewer so a remount/switch mid-session doesn't wrongly resume it.
@@ -474,8 +485,7 @@ export function ComputerPanel({
 
   useEffect(() => {
     if ((!androidConnected && panelView === "android") || (!browserEnabled && panelView === "browser")) {
-      setPanelView("computer");
-      writeComputerPanelView(bot.id, "computer");
+      selectComputerPanelView(bot.id, "computer");
     }
   }, [androidConnected, bot.id, browserEnabled, panelView]);
   useEffect(() => {
@@ -495,13 +505,12 @@ export function ComputerPanel({
   const botRoutines = state.routines
     .filter((routine) => routine.botId === bot.id)
     .sort((a, b) => Number(b.enabled) - Number(a.enabled) || (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity));
-  const cloudRoutineReady = Boolean(
-    state.config?.box.configured &&
-      state.instances.some((instance) => instance.driverKind === "boxAgent" && instance.snapshot.state === "available"),
-  );
+  const routineCopy = routineHints[localeCode()] ?? routineHints.en;
   const activeRoutineRun = state.routineRuns.find(
     (run) => run.botId === bot.id && ["queued", "running", "waiting", "needs-you"].includes(run.status),
   );
+  const autoCanUseLocal = localSelectable && bot.hostComputerConsent !== "declined";
+  const autoDescription = autoRunsOnSentence({ platform: hostPlatform, localSelectable: autoCanUseLocal, vps: cloudBackend === "vps" });
   const computerDestination =
     bot.computer === "cloud"
       ? cloudBackend === "vps" ? "this self-hosted VPS" : "this cloud box"
@@ -525,7 +534,7 @@ export function ComputerPanel({
     setPhase("checking");
     setPolledFrame(null);
     setVmFrame(null);
-    setVmViewerUrl(null);
+    setVmViewable(false);
     setVmStatus(null);
     setVpsStatus(null);
     setLocalFrame(null);
@@ -555,11 +564,9 @@ export function ComputerPanel({
       api(`/api/bots/${bot.id}/local-computer`)
         .then((rawStatus) => {
           if (!alive) return;
-          const status: LocalVmStatus = rawStatus;
+          const status: LocalVmStatus = withoutViewerUrl<LocalVmStatus>(rawStatus);
           setVmStatus(status);
-          // parse at the boundary: our own status endpoint sends a string or nothing
-          const viewerUrl = String(status.viewer_url ?? "");
-          if (viewerUrl.startsWith("http")) setVmViewerUrl(viewerUrl);
+          if (String(rawStatus.viewer_url ?? "").startsWith("http")) setVmViewable(true);
           if (status.ready) {
             vmReadinessAttempts.current = 0;
             setPhase("vm");
@@ -839,7 +846,7 @@ export function ComputerPanel({
         : null;
   const previewOpensDesktop = Boolean(
     frameSrc &&
-      ((phase === "vm" && vmViewerUrl) || phase === "ready"),
+      ((phase === "vm" && vmViewable) || phase === "ready"),
   );
 
   // who-is-driving: SSE keeps this fresh; the mount fetch covers a panel
@@ -962,12 +969,11 @@ export function ComputerPanel({
         tookControl = true;
       }
 
-      let viewerUrl = vmViewerUrl;
-      if (phase === "ready") {
-        const result = await api(`/api/bots/${bot.id}/computer/join`, { method: "POST" });
-        viewerUrl = result.joinUrl?.constructor === String ? String(result.joinUrl) : null;
-      }
-      if (!viewerUrl) throw new Error("The computer did not return a live desktop link");
+      // The Local VM's viewer address carries its desktop password: ask at the click and keep it nowhere.
+      const viewerUrl = phase === "ready"
+        ? (await api(`/api/bots/${bot.id}/computer/join`, { method: "POST" })).joinUrl
+        : phase === "vm" ? (await api(`/api/bots/${bot.id}/local-computer`)).viewer_url : null;
+      if (typeof viewerUrl !== "string" || !viewerUrl.startsWith("http")) throw new Error("The computer did not return a live desktop link");
 
       if (window.muragebox?.desktopViewer) {
         const opened = await window.muragebox.desktopViewer.open(viewerUrl, `${bot.name}'s live desktop`, bot.id);
@@ -1043,10 +1049,10 @@ export function ComputerPanel({
         });
       }
       if (action !== "vm-delete") {
-        const status: LocalVmStatus = await api(`/api/bots/${bot.id}/local-computer/run`, {
+        const status: LocalVmStatus = withoutViewerUrl<LocalVmStatus>(await api(`/api/bots/${bot.id}/local-computer/run`, {
           method: "POST",
           body: "{}",
-        });
+        }));
         setVmStatus(status);
         setPhase(status.ready ? "vm" : "checking");
       } else {
@@ -1109,17 +1115,36 @@ export function ComputerPanel({
     error: "Couldn't reach the computer",
   } satisfies Record<Exclude<Phase, "ready" | "local" | "vm">, string>;
 
+  const shown: ComputerPanelView = panelView === "browser" && browserEnabled ? "browser" : panelView === "android" && androidConnected ? "android" : "computer";
+  const title = withPossessive(!phone && shown === "browser" ? t("browser.ownBrowser", { name: bot.name }) : sw("botSide.computer", { name: bot.name }), bot.name);
+  const tabs = ([
+    browserEnabled && (["browser", Globe, t("settings.bot.browser.title")] as const),
+    ["computer", Monitor, t("settings.bot.computer.title")],
+    androidConnected && (["android", Smartphone, "Android"] as const),
+  ] as const).filter((tab) => tab !== false);
+  // A bot that asked for help has the same button in its own card below, with the reason.
+  const canTakeOver = shown === "computer" && (phase === "ready" || phase === "vm") && !control.held && !control.helpReason;
+
   return (
     <>
     <aside
+      {...props}
+      aria-labelledby={titleId}
       className={cn(
         "animate-panel-in relative flex h-full flex-col border-l border-hairline/40 bg-panel",
         "md:shrink-0",
+        over && PANEL_OVER,
         "max-md:absolute max-md:inset-0 max-md:z-40 max-md:w-full",
         // Covering the chat means covering its header's status-bar inset too.
         "max-md:pt-[var(--inset-top)] max-md:pb-[var(--inset-bottom)]",
       )}
       style={narrow ? undefined : { width: panelWidth }}
+      onKeyDown={(event) => {
+        // While you drive, Escape belongs to the page or the screen in here.
+        if (event.key !== "Escape" || !over || control.held || !canHandleLayerEscape(null, event.nativeEvent)) return;
+        event.preventDefault();
+        close();
+      }}
     >
       <div
         role="separator"
@@ -1133,66 +1158,38 @@ export function ComputerPanel({
         // is no column left to resize once the panel is full-width
         data-no-window-drag="" className="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize hover:bg-accent/40 max-md:hidden"
       />
-      {/* Header */}
-      <div {...windowDrag} className="flex items-center justify-between px-4 py-3">
-        <button
-          onClick={() => dispatch({ type: "toggleSettings", open: true })}
-          className="rounded-md p-1 text-ink-secondary hover:bg-control hover:text-ink"
-          title="Bot settings"
-        >
-          <Settings size={18} />
-        </button>
-        {computerPanelHeaderMode({ phone, androidConnected, browserEnabled }) === "tabs" ? (
-          <div className="flex overflow-hidden rounded-lg border border-hairline/40">
-            <button
-              onClick={() => selectPanelView("computer")}
-              aria-pressed={panelView === "computer"}
-              className={cn(
-                "flex items-center gap-1.5 px-2.5 py-1 text-[12.5px]",
-                panelView === "computer" ? "bg-control text-ink" : "text-ink-secondary hover:text-ink",
-              )}
-            >
-              <Monitor size={13} /> Computer
-            </button>
-            {androidConnected && (
-            <button
-              onClick={() => selectPanelView("android")}
-              aria-pressed={panelView === "android"}
-              className={cn(
-                "flex items-center gap-1.5 border-l border-hairline/40 px-2.5 py-1 text-[12.5px]",
-                panelView === "android" ? "bg-control text-ink" : "text-ink-secondary hover:text-ink",
-              )}
-            >
-              <Smartphone size={13} /> Android
-            </button>
-            )}
-            {browserEnabled && (
-            <button
-              onClick={() => {
-                setError(null);
-                selectPanelView("browser");
-              }}
-              aria-pressed={panelView === "browser"}
-              className={cn(
-                "flex items-center gap-1.5 border-l border-hairline/40 px-2.5 py-1 text-[12.5px]",
-                panelView === "browser" ? "bg-control text-ink" : "text-ink-secondary hover:text-ink",
-              )}
-            >
-              <Globe size={13} /> Browser
-            </button>
+      {/* The head: whose browser or computer it is, and Close. Under it the choice between them, and the one way to
+          take the wheel. The bot's settings are in the bar. */}
+      <PanelHead id={titleId} title={title} closeName={t("computerPanel.closeAria")} onClose={close} drag={windowDrag}>
+        {!phone && (
+          computerPanelHeaderMode({ phone, androidConnected, browserEnabled }) === "tabs" && (
+            <div role="group" aria-label={title} className="lk-seg min-w-0">
+              {tabs.map(([view, Icon, word]) => (
+                <button
+                  key={view}
+                  type="button"
+                  onClick={() => { setError(null); selectPanelView(view); }}
+                  aria-pressed={shown === view}
+                  title={word}
+                  className={cn("flex min-w-0 items-center gap-1.5", shown === view && "bg-(--sel) text-ink [box-shadow:inset_0_0_0_1px_var(--sel-line)]")}
+                >
+                  <Icon size={15} className="shrink-0" aria-hidden="true" /> <span className="truncate">{word}</span>
+                </button>
+              ))}
+            </div>
+          )
+        )}
+      </PanelHead>
+      {!phone && (
+        <div className="flex px-3 pb-2 has-[>:only-child:empty]:hidden">
+          <div ref={setHeadSlot} className="ml-auto flex min-w-0 items-center gap-2">
+            {canTakeOver && (
+              <TakeOverButton busy={pending === "join"} disabled={controlPending || pending === "join" || (phase === "vm" && !vmViewable)} onClick={() => void openDesktop()}
+                title={phase === "vm" ? "Pause the bot's hands and open the Local VM's live desktop" : "Pause the bot's hands and drive this computer yourself"}>{sw("browser.takeOver")}</TakeOverButton>
             )}
           </div>
-        ) : (
-          <span className="text-[15px] font-semibold text-ink">Computer</span>
-        )}
-        <button
-          onClick={() => dispatch({ type: "toggleComputer", open: false })}
-          aria-label={t("computerPanel.closeAria")}
-          className="rounded-md p-1 text-ink-secondary hover:bg-control hover:text-ink"
-        >
-          <X size={18} />
-        </button>
-      </div>
+        </div>
+      )}
 
       {phone ? (
         <PhoneComputerPanelBody bot={bot} />
@@ -1203,6 +1200,7 @@ export function ComputerPanel({
             control={control}
             controlPending={controlPending}
             onControl={controlAction}
+            controlSlot={headSlot}
             onExpand={onExpandBrowser ? expandBrowser : undefined}
           />
           {error && (
@@ -1216,16 +1214,16 @@ export function ComputerPanel({
           <AndroidDevicePanel status={androidStatus} />
         </div>
       ) : (
-      <div className="flex-1 overflow-y-auto px-5 pb-5">
+      <div className="flex-1 overflow-y-auto px-3 pb-5">
           <ScreenStreamNotice message={liveNotice} />
           {/* Screen preview */}
           <div className="mb-1.5 mt-2 flex items-center justify-between text-[13px] text-ink-secondary">
             <span>{computerScreenOwnerLabel({ onThisComputer: screenIsThisComputer(phase), botName: bot.name })}</span>
-            {phase === "local" && <span className="text-[11px]">this computer</span>}
-            {phase === "vm" && <span className="text-[11px]">Local VM</span>}
+            {screenIsThisComputer(phase) && <span className="text-[11px]">{t("ux.face-g4.host")}</span>}
+            {phase === "vm" && <span className="text-[11px]">{t("ux.face-g4.vm")}</span>}
             {cloudBackend === "vps" && (phase === "ready" || phase === "starting") && <span className="text-[11px]">self-hosted VPS</span>}
         </div>
-        <div className="flex aspect-[16/10] w-full items-center justify-center overflow-hidden rounded-xl bg-card">
+        <div className={cn("flex w-full items-center justify-center overflow-hidden rounded-[14px] border border-(--lk-line) bg-inset", frameSrc ? "aspect-[16/10]" : "min-h-[150px]")}>
           {frameSrc && previewOpensDesktop ? (
             <button
               type="button"
@@ -1398,7 +1396,7 @@ export function ComputerPanel({
                 className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-accent py-2 text-[13px] font-medium text-white hover:brightness-110 disabled:opacity-50"
               >
                 {pending === "join" ? <Loader2 size={14} className="animate-spin" /> : <Hand size={14} />}
-                Take control
+                {sw("browser.takeOver")}
               </button>
               <button
                 onClick={() => controlAction("dismiss-help")}
@@ -1430,7 +1428,7 @@ export function ComputerPanel({
             </button>
           </div>
         )}
-        {phase === "vm" && vmViewerUrl && control.held && (
+        {phase === "vm" && vmViewable && control.held && (
           <button
             onClick={() => void openDesktop()}
             disabled={pending === "join"}
@@ -1439,17 +1437,6 @@ export function ComputerPanel({
           >
             {pending === "join" ? <Loader2 size={14} className="animate-spin" /> : <Monitor size={14} />}
             Open live desktop
-          </button>
-        )}
-        {phase === "vm" && !control.held && !control.helpReason && (
-          <button
-            onClick={() => void openDesktop()}
-            disabled={controlPending || pending === "join" || !vmViewerUrl}
-            className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg bg-control py-2 text-[13px] text-ink hover:bg-raised-hover disabled:opacity-50"
-            title="Pause the bot's hands and open the Local VM's live desktop"
-          >
-            {pending === "join" ? <Loader2 size={14} className="animate-spin" /> : <Hand size={14} />}
-            Take control
           </button>
         )}
         {phase === "vm" && vmStatus?.mode === "per-bot" && (
@@ -1466,19 +1453,6 @@ export function ComputerPanel({
         {/* Cloud-only actions */}
         {phase === "ready" && (
           <div className="mt-3 flex gap-2">
-            {!control.held && !control.helpReason && (
-              <button
-                onClick={() =>
-                  void openDesktop()
-                }
-                disabled={controlPending || pending === "join"}
-                className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-control py-2 text-[13px] text-ink hover:bg-raised-hover disabled:opacity-50"
-                title="Pause the bot's hands and drive this computer yourself"
-              >
-                {pending === "join" ? <Loader2 size={14} className="animate-spin" /> : <Hand size={14} />}
-                Take control
-              </button>
-            )}
             {control.held && (
               <button
                 onClick={() => void openDesktop()}
@@ -1519,15 +1493,18 @@ export function ComputerPanel({
         <MacLocalControl />
 
         {/* Computer source */}
-          <div className="mt-4 rounded-xl bg-card p-4">
-            <div className="text-[15px] font-medium text-ink">Runs on</div>
-            <div className="mt-0.5 text-[13px] text-ink-secondary">
-              {!bot.computer && `${autoRunsOnSentence({ platform: capabilities.host.platform, localSelectable, vps: cloudBackend === "vps" })} `}
-              Pick where this bot's computer lives. <b className="text-ink">Local VM</b> is a Cua-controlled Linux desktop
+          <div className="mt-4">
+            <details className="text-[12.5px] text-ink-secondary">
+              <summary className="flex min-h-8 cursor-pointer items-center justify-between">
+                <span className="font-semibold">{t("ux.face-g4.runsOn")}</span>
+                <span className="text-ink underline underline-offset-4">{t("ux.face-g4.how")}</span>
+              </summary>
+              {!bot.computer && `${autoDescription} `}
+              Pick where this bot's computer lives. <b className="text-ink">{t("ux.face-g4.vm")}</b> is a Cua-controlled Linux desktop
               in a container on this machine, kept apart from your own desktop. Set it up in App
               Settings → Computer & browser.
-          </div>
-          <ComputerDestinationGrid value={bot.computer ?? "auto"} unavailable={{
+            </details>
+          <ComputerDestinationGrid autoDescription={autoReachesHost && autoCanUseLocal ? undefined : autoDescription} bot={bot.name} value={bot.computer ?? "auto"} unavailable={{
             ...(!cloudSupported ? { cloud: "This engine cannot use cloud computer tools" } : {}),
             ...(!vmSupported ? { vm: "This engine cannot use the Local VM" } : {}),
             ...(!localSelectable ? { local: localDisabledReason ?? "Local control is not ready" } : {}),
@@ -1545,6 +1522,7 @@ export function ComputerPanel({
               void revokeThisScreen();
             }
           }} />
+          {bot.computer === "vm" && vmSupported && <DesktopSetup />}
           {!bot.computer && autoReachesHost && localSelectable && (
             <div className="mt-3 flex items-center justify-between gap-4 rounded-lg bg-inset px-3 py-2.5">
               <div className="min-w-0">
@@ -1626,13 +1604,13 @@ export function ComputerPanel({
               </span>
             )}
           </div>
-          <div className="mt-0.5 text-[13px] text-ink-secondary">
-            Schedule work for {bot.name}. Use its current setup, or run the whole job inside its cloud VM.
-          </div>
+          {capabilitiesReady && localAvailable && localSelectable && selectedInstance?.snapshot.state === "available" && selectedInstance.driverKind !== "boxAgent" && (
+            <div className="mt-0.5 text-[13px] text-ink-secondary">{routineCopy.setup}</div>
+          )}
           {!computerDestination && (
             <div className="mt-3 flex items-start gap-2 rounded-lg border border-warning/25 bg-warning/10 px-3 py-2 text-[11.5px] leading-relaxed text-warning">
               <Power size={13} className="mt-0.5 shrink-0" />
-              Routines on this computer will not have desktop access while this is Off. Choose Cloud VM in the routine editor to run the whole job there.
+              {routineCopy.off}
             </div>
           )}
           {activeRoutineRun && (
@@ -1668,8 +1646,8 @@ export function ComputerPanel({
           )}
           <div className="mt-3 flex gap-2">
             <button
-              onClick={() => setCreatingRoutine(true)}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent py-2 text-[13px] font-medium text-white hover:brightness-110"
+              onClick={() => setCreating(true)}
+              className="lk-btn flex-1 gap-1.5" data-kind="quiet"
             >
               <Plus size={14} />
               New routine
@@ -1686,15 +1664,8 @@ export function ComputerPanel({
         </div>
       </div>
       )}
-      {creatingRoutine && (
-        <RoutineEditor
-          bots={[bot]}
-          lockedBotId={bot.id}
-          defaultRunOn={cloudRoutineReady ? "cloud" : "ember"}
-          onClose={() => setCreatingRoutine(false)}
-        />
-      )}
     </aside>
+    {creating && <RoutineEditor bots={[bot]} lockedBotId={bot.id} onClose={() => setCreating(false)} />}
     <LocalComputerAutoWarning
       open={localAutoWarning}
       onCancel={() => setLocalAutoWarning(false)}

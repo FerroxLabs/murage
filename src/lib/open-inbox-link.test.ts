@@ -6,9 +6,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.fn();
-vi.mock("@/state/store", () => ({ api: (...args: unknown[]) => api(...args) }));
-vi.mock("@/state/page-intent", () => ({ requestPage: () => 1 }));
-vi.mock("@/state/answer-tag", () => ({ fromAnswer: () => ({ source: "http", sentAt: 0, expired: false }) }));
+vi.mock("@/state/store", async original => ({ ...await original<typeof import("@/state/store")>(), api: (...args: unknown[]) => api(...args) }));
+vi.mock("@/state/page-intent", async original => ({ ...await original<typeof import("@/state/page-intent")>(), requestPage: () => 1 }));
+vi.mock("@/state/answer-tag", async original => ({ ...await original<typeof import("@/state/answer-tag")>(), fromAnswer: () => ({ source: "http", sentAt: 0, expired: false }) }));
 
 const { openInboxLink } = await import("./open-inbox-link");
 

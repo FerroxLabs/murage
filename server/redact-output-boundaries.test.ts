@@ -427,10 +427,23 @@ describe("index standalone sink sites", () => {
     const nodes = collect(node => ts.isReturnStatement(node) && Boolean(node.expression?.getText(source).startsWith("run ? { status: run.status, output: channelReplyText")));
     expect(nodes).toHaveLength(5);
     const node = nodes[[15436, 15491, 15552, 15634, 17967].indexOf(site)] as import("typescript").ReturnStatement;
+    // 78defd7656c: Telegram, Slack and Discord send the whole answer of a run through withWholeAnswer; the shipped helper runs here too.
+    const { RUN_OUTPUT_MAX } = await import("./routines.ts");
+    const { redactSecretsInText } = await import("./redact.ts");
+    const helper = collect(item => ts.isFunctionDeclaration(item) && item.name?.text === "withWholeAnswer");
+    expect(helper).toHaveLength(1);
+    const code = `${helper[0].getText(source)}\nreturn ${node.expression!.getText(source)};`;
     const run = { status: "completed", botId: "bot", output: markdown, error: markdown };
     const original = JSON.stringify(run);
-    const result = execute(`return ${node.expression!.getText(source)};`, { ...await bindings(), run, store: { bot: () => ({ id: "bot", name: "Fixture" }) }, channelReplyText, redactConfiguredValues, channelLimitNotice: () => undefined, appToken: "fixture-app-token", botToken: "fixture-bot-token" });
+    const common = { ...await bindings(), RUN_OUTPUT_MAX, channelReplyText, redactConfiguredValues, channelLimitNotice: () => undefined, appToken: "fixture-app-token", botToken: "fixture-bot-token" };
+    const result = execute(code, { ...common, run, store: { bot: () => ({ id: "bot", name: "Fixture" }) } });
     noSecrets(JSON.stringify(result)); expect(JSON.stringify(run)).toBe(original);
+    // a cut summary: the whole reply is read from the chat, and it leaves masked as well
+    const long = `${existing}\n${"plain words ".repeat(RUN_OUTPUT_MAX / 6)}\n${existing}\nthe last line`;
+    const cutRun = { status: "completed", botId: "bot", threadId: "run-thread", channelTurnId: "run-turn", output: redactSecretsInText(long).trim().slice(0, RUN_OUTPUT_MAX) };
+    const sent = execute(code, { ...common, run: cutRun, store: { bot: () => ({ id: "bot", name: "Fixture" }), turnRowsBounded: () => [{ role: "bot", kind: "text", text: long }] } });
+    noSecrets(JSON.stringify(sent));
+    expect(String(sent.output).includes("the last line")).toBe(node.expression!.getText(source).includes("withWholeAnswer("));
   });
   it.each([
     [10135, "turn.retrying thread="], [10153, "runtime.error thread="], [10321, "[output-publication]"], [14966, "[routines] a run's result"],

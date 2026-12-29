@@ -135,7 +135,7 @@ export function __playingMediaForTests(): HTMLMediaElement | null { return playi
 
 // ── Cards ────────────────────────────────────────────────────────────────
 
-const CARD = "my-1 flex max-w-full flex-col gap-1.5 rounded-lg border border-hairline/40 bg-inset/70 px-2.5 py-2 align-top text-[12px] text-ink-secondary";
+const CARD = "my-1 flex max-w-full flex-col gap-1.5 rounded-xl border border-(--lk-line) bg-(--tile-h) px-3 py-2 align-top text-[12.5px] text-ink";
 const ACTION = "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-accent underline decoration-accent/40 hover:decoration-accent focus-visible:outline-2 focus-visible:outline-focus";
 
 function MediaHeader({ asset, duration }: { asset: MediaAsset; duration: number | undefined }) {
@@ -372,7 +372,7 @@ export function MediaPlayerCard({ asset, url, expiresAt, refresh, className, pro
       <MediaHeader asset={asset} duration={duration} />
       {asset.kind === "video"
         ? <video {...shared} playsInline className="block max-h-80 w-full rounded bg-black/60" />
-        : <audio {...shared} className="block w-full" />}
+        : <audio {...shared} className="block w-full text-ink [&::-webkit-media-controls-panel]:bg-(--tile-h)" />}
       <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <DownloadAction asset={asset} url={source.url} onClick={onDownload} />
         <SaveLine line={saveLine} />

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // ONE FLOATING NOTICE AT A TIME (1.0.20, owner report on 1.0.19: "popups
-// stacked on top of popups"). The boxes that float in the bottom-left corner
+// stacked on top of popups"). The boxes that float in the page area
 // over the rail and the composer (the Undo toast, a team action's toast, the
 // call-budget stop, the update pop-up, the update-check line, the home-screen
 // invitation on a remote browser) each ask this lane for a turn. Only
@@ -60,8 +60,8 @@ export function useNoticeTurn(id: NoticeId, wants: boolean): boolean {
   return wants && (top === null || NOTICE_PRIORITY[top] <= NOTICE_PRIORITY[id]);
 }
 
-/** The one corner: over the rail's foot on a wide window, the width of the screen on a phone. */
-export const NOTICE_CORNER = "fixed bottom-4 left-4 right-4 z-[60] sm:right-auto sm:max-w-[300px]";
+/** Centre on the remaining page, with room for phone tabs. */
+export const NOTICE_CORNER = "fixed z-[60] left-1/2 -translate-x-1/2 w-max max-[519px]:w-[calc(100vw-16px)] bottom-[max(24px,var(--tabs,0px)+8px)]";
 
 /** Gap kept between a notice and the composer it would otherwise cover. */
 const COMPOSER_GAP = 8;
@@ -80,21 +80,32 @@ export function noticeBottomClear(
 
 /** Lifts a shown corner notice above the composer when the two share a column (a phone), and follows the composer as it grows,
  * the window resizes or the keyboard opens. Returns the style to put on the notice. */
-export function useClearOfComposer(ref: RefObject<HTMLElement | null>, shown: boolean): { bottom?: number } {
+export function useClearOfComposer(ref: RefObject<HTMLElement | null>, shown: boolean): { bottom?: number; marginBottom?: number } {
   const [bottom, setBottom] = useState<number | null>(null);
   useLayoutEffect(() => {
     if (!shown) { setBottom(null); return; }
+    const sidebar = document.querySelector("aside[data-native-view-overlay]");
+    const tabs = document.querySelector("[data-phone-tabs]");
     const place = () => {
       const notice = ref.current;
       const composer = document.querySelector<HTMLElement>("[data-composer]");
       if (!notice) return;
+      if (!notice.classList.contains("lk-toast")) {
+        const left = sidebar && !sidebar.hasAttribute("inert") ? Math.max(0, sidebar.getBoundingClientRect().right) : 0;
+        const room = window.innerWidth - left;
+        notice.style.left = `${left + room / 2}px`;
+        notice.style.maxWidth = `${Math.min(520, Math.max(0, room - 16))}px`;
+        notice.style.setProperty("--tabs", `${tabs?.getBoundingClientRect().height ?? 0}px`);
+      }
       const height = window.visualViewport?.height ?? window.innerHeight;
       setBottom(noticeBottomClear(notice.getBoundingClientRect(), composer?.getBoundingClientRect() ?? null, height));
     };
     place();
     const composer = document.querySelector<HTMLElement>("[data-composer]");
-    const observer = typeof ResizeObserver === "function" && composer ? new ResizeObserver(place) : null;
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(place) : null;
     if (observer && composer) observer.observe(composer);
+    if (sidebar) observer?.observe(sidebar);
+    if (tabs) observer?.observe(tabs);
     window.addEventListener("resize", place);
     window.visualViewport?.addEventListener("resize", place);
     return () => {
@@ -103,5 +114,5 @@ export function useClearOfComposer(ref: RefObject<HTMLElement | null>, shown: bo
       window.visualViewport?.removeEventListener("resize", place);
     };
   }, [ref, shown]);
-  return bottom === null ? {} : { bottom };
+  return bottom === null ? {} : { bottom, marginBottom: 4 };
 }

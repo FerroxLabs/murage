@@ -109,21 +109,26 @@ test("skipped items read the same on the Backup mode page and the Backups page",
     { count: 1, items: [{ path: "workspaces/b1/linked", reason: "linked-folder" }] },
     { count: 2, items: [{ path: "config.json.bak-20260918-openaicompat", reason: "unrecognised" }, { path: "env copy", reason: "unrecognised" }] },
     { count: 2, items: [{ path: "messages.db", reason: "recovered-rows" }, { path: "attachments/x", reason: "special" }] },
+    { count: 2, items: ["notify-origin.json", "notify-surfaces.json"].map(path => ({ path, reason: "unrecognised" })) },
     null, { count: 0, items: [] },
   ];
+  for (const sample of samples.filter(sample => sample?.count)) {
+    assert.equal(context.murageRecoveryMessages.skippedLines(sample).at(-1), "Backups exclude documents saved only inside a Local VM.");
+  }
   for (const sample of samples) assert.deepEqual([...context.murageRecoveryMessages.skippedLines(sample)], backupSkippedLines(sample));
+  assert.match(backupSkippedLines(samples[5])[0], /notify-origin.json \(notification defaults\).*notify-surfaces.json \(your notification settings\)/);
   // GitHub #50: rows SQLite recovered stay on this computer, and the owner reads exactly that.
-  assert.deepEqual(backupSkippedLines(samples[4]), ["Recovered database fragments were not included. They are still on this computer.", "Skipped 1 item in Murage's data folder: attachments/x (not a regular file).", "Everything else was backed up."]);
+  assert.deepEqual(backupSkippedLines(samples[4]), ["Recovered database fragments were not included. They are still on this computer.", "Skipped 1 item in Murage's data folder: attachments/x (not a regular file).", "Backups exclude documents saved only inside a Local VM."]);
   // 1.0.4: a name Murage does not recognise is left out, and the line says only that, and where it is.
   assert.deepEqual(backupSkippedLines(samples[3]), [
     "Skipped 2 items in Murage's data folder: config.json.bak-20260918-openaicompat (not recognised by Murage, so the backup leaves it out; it stays where it is, so move it somewhere you keep your files if it matters), env copy (not recognised by Murage, so the backup leaves it out; it stays where it is, so move it somewhere you keep your files if it matters).",
-    "Everything else was backed up.",
+    "Backups exclude documents saved only inside a Local VM.",
   ]);
   for (const line of samples.flatMap(sample => backupSkippedLines(sample))) assert.doesNotMatch(line, /current file is backed up|[Kk]ept in the backup|\b(?:un)?safe(?:ty)?\b/);
   assert.deepEqual(backupSkippedLines(samples[0]), [
     "Skipped 2 items in Mira's folder: site/node_modules (installed packages or a cache, reinstall them after a restore), notes 10:30.md (couldn't be read).",
     "Skipped 1 item in Murage's data folder: attachments/x (not a regular file).",
-    "Everything else was backed up.",
+    "Backups exclude documents saved only inside a Local VM.",
   ]);
   for (const line of samples.flatMap(sample => backupSkippedLines(sample))) assert.doesNotMatch(line, /—|[A-Z]{2,}_[A-Z_]+/);
 });

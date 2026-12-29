@@ -36,7 +36,10 @@ it.each([false, true])('T2-render direct and room with Tool calls=%s, including 
     const notes = document.querySelectorAll('[data-testid="engine-limit-note"]');
     expect(notes, JSON.stringify({ room, reload, body: document.body.innerHTML })).toHaveLength(1);
     expect(notes[0].textContent).toBe(room ? 'Nova: ' + copy : copy);
-    expect(document.body.textContent?.includes('ordinary fixture step')).toBe(show);
+    // 1.0.28: the bot's own step is its steps line, in plain words, whatever the setting; the raw name is never drawn
+    await expect.poll(async () => { await settle(); return document.querySelectorAll('[data-testid="steps"]').length; }, { timeout: 10_000 }).toBe(1);
+    expect(document.querySelector('[data-testid="steps"]')!.textContent).toContain('Used a tool');
+    expect(document.body.textContent).not.toContain('ordinary fixture step');
     app.unmount();
   }
 });
@@ -68,7 +71,7 @@ it.each([false, true])('SR11c shows the localized stuck-chat sentence through th
     const common: any = { messages, transcript: messages, onReply: vi.fn(), scrollRef: { current: null }, followRef: { current: false }, follow: false };
     mount(room ? h(Transcript, { ...common, group: { id: 'room', threadId: 'thread' }, members: [bot] }) : h(MessagesList, { ...common, bot, editingId: null, editDrafts: {}, canRetryLast: false }));
     await settle();
-    const alert = document.querySelector(room ? '[data-testid="murage-row"]' : 'section[role="alert"]');
+    const alert = document.querySelector(room ? '[data-testid="murage-row"]' : '[data-mid="limit"] [role="alert"]');
     expect(alert?.querySelector('p')?.textContent).toBe('Die Engine hat ihren Stopp noch nicht bestätigt. Dieser Chat bleibt bis dahin belegt. Du kannst in einem neuen Chat weitermachen. Wenn etwas anderes auf diesen Chat warten muss, starte Murage neu.');
   } finally {
     await setLocale('en');

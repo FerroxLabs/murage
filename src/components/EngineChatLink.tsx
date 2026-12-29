@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { LazyOverlay } from "@/components/LazyOverlay";
 //
-// The button a chat link becomes (ENGINE-SIGNIN-SIMPLE-1014). A press shows a dialog or a Settings page and nothing else:
-// only the press inside the dialog starts anything. The press hands the link to one host in App, because a reply's bubble
+// The button a chat link becomes (ENGINE-SIGNIN-SIMPLE-1014). Only a matching sign-in label can request immediate sign-in. The press hands the link to one host in App, because a reply's bubble
 // is replaced when it stops streaming and a row can leave the transcript, and a dialog in there would close with it.
 // What a press shows loads on that press (EngineChatLinkDialog.tsx): this file ships with every chat.
 import { useEffect, useState, type ReactNode } from "react";
@@ -33,18 +32,18 @@ export function EngineChatLink({ href, children, bridge = currentLocalEngineLogi
   if (engineSignInSurface(bridge, typeof document === "undefined" ? undefined : document) !== "desktop") {
     return <span role="status" data-engine-chat-link-elsewhere className="text-ink-secondary">{t("engineSignIn.elsewhere")}</span>;
   }
-  return <button type="button" data-engine-chat-link={link.kind} className={button} onClick={() => window.dispatchEvent(new CustomEvent(OPEN_ENGINE_CHAT_LINK_EVENT, { detail: href }))}>
+  return <button type="button" data-engine-chat-link={link.kind} className={button} onClick={event => window.dispatchEvent(new CustomEvent(OPEN_ENGINE_CHAT_LINK_EVENT, { detail: { href, label: event.currentTarget.textContent } }))}>
     {children}
   </button>;
 }
 
 /** Mounted once in App. Takes the press and hands it to what loads on it. Each press is a new object, so the same link opens again. */
 export function EngineChatLinkHost() {
-  const [press, setPress] = useState<{ href: string } | null>(null);
+  const [press, setPress] = useState<{ href: string; label?: string } | null>(null);
   useEffect(() => {
     const open = (event: Event) => {
-      const href = (event as CustomEvent<unknown>).detail;
-      if (typeof href === "string" && parseEngineChatLink(href)) setPress({ href });
+      const { href, label } = (event as CustomEvent<{ href: unknown; label?: string }>).detail ?? {};
+      if (typeof href === "string" && parseEngineChatLink(href)) setPress({ href, label });
     };
     window.addEventListener(OPEN_ENGINE_CHAT_LINK_EVENT, open);
     return () => window.removeEventListener(OPEN_ENGINE_CHAT_LINK_EVENT, open);

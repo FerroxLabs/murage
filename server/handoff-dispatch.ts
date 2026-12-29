@@ -19,7 +19,7 @@ import { createHash } from "node:crypto";
 import { refuseAppChild } from "./app-trigger-zero.ts";
 import { database, transaction } from "./database.ts";
 import { startFailureCodeFrom, type StartFailureCode } from "./failure-code.ts";
-import { MurageStatus, cancelledEnding, status, type Outbound } from "./murage-status.ts";
+import { MurageStatus, folderFailure, cancelledEnding, status, type Outbound } from "./murage-status.ts";
 import { DRAFT_ONLY_HANDOFF_REFUSAL } from "./draft-only.ts";
 const isDeletedEnding = (result: Outbound): boolean => MurageStatus.is(result) && result.key === "receipt_deleted";
 import { recordRefusedStart } from "./refused-start.ts";
@@ -119,7 +119,7 @@ export interface HandoffHost {
 }
 
 /** `why` is the start's own error text (it stays with the owner); `code` is the reason the could-not-start line names. */
-export interface CouldNotStart { id: string; sourceThreadId: string; fromBotId: string | undefined; toBotId: string; why: string; code: StartFailureCode; shared: boolean; executionAudience?: ExecutionAudience }
+export interface CouldNotStart { startFailure?: Message["startFailure"]; id: string; sourceThreadId: string; fromBotId: string | undefined; toBotId: string; why: string; code: StartFailureCode; shared: boolean; executionAudience?: ExecutionAudience }
 
 export interface HandoffEnv { bus: CommsBus; approvalBus: ApprovalBus }
 let host: HandoffHost | undefined;
@@ -248,6 +248,7 @@ function startDelegation(ticket: DispatchTicket, targetThreadId: string, options
 function markDelegationSubmitted(ticket: DispatchTicket): void {
   transaction(() => {
     assertRequestStillAsking(ticket.id, "submitted");
+    if (delegationForgetHeld(database(), ticket.id)) throw coded(DELEGATION_REQUEST_ENDED, "the handoff's words were removed");
     const changed = database().prepare("UPDATE pending_delegations SET submitted_at=COALESCE(submitted_at, ?) WHERE id=? AND phase='started'").run(Date.now(), ticket.id);
     countPersistWrite();
     if (Number(changed.changes) !== 1) throw coded(DELEGATION_NOT_STARTABLE, "this handoff is not started, so it is not submitted");
@@ -389,7 +390,7 @@ function decide(id: string, env: HandoffEnv, options: AdmitOptions, taken: { cla
     if (request!.state === "queued" && askerEnded(db, request!)) return { kind: "cancel", receipt: { status: "cancelled", result: cancelledEnding(CANCELLED_WITH_ASKER) }, request };
     // FORGET FENCE row 19 (fenceg5): shared work a word Forget held is closed like a plain hand-off, before any admission. This Forget may hit only the
     // brief (doneWhen, reason) and leave the request's payload as it was, so the request is not held; the cancelled receipt ends it (the receipt listener)
-    if (item.forgetHeld === true) return { kind: "cancel", receipt: { status: "cancelled", result: status("receipt_cancelled") }, request, quiet: true };
+    if (item.forgetHeld === true || (!options.probe && delegationForgetHeld(db, id))) return { kind: "cancel", receipt: { status: "cancelled", result: status("receipt_cancelled") }, request, quiet: true };
     // unresolved (the target's bot or task is not in the registry yet, and no tombstone): parked, kept. A tombstone is settled by the shared admission below.
     if (sharedResolution(request!, bus.store) === "unresolved") return { kind: "wait", reason: "unresolved-target", ctx: { row, item, target, shared: true } };
     if (!sharedDrainOpen()) return { kind: "wait", reason: "gate" };
@@ -413,7 +414,7 @@ function decide(id: string, env: HandoffEnv, options: AdmitOptions, taken: { cla
   }
   // FORGET FENCE W2 (Astra fencebuild7 item 2): a hand-off a word Forget held is closed whatever it waited on, before the busy count: it never becomes a held
   // hand-off for the owner's Send again, however many busy attempts it used
-  if (!shared && item.forgetHeld === true) return { kind: "cancel", receipt: { status: "cancelled", result: status("receipt_cancelled") }, quiet: true };
+  if (!shared && (item.forgetHeld === true || (!options.probe && delegationForgetHeld(db, id)))) return { kind: "cancel", receipt: { status: "cancelled", result: status("receipt_cancelled") }, quiet: true };
   if (options.afterWait && !shared && !sourceStillOwned(bus, sender.id, source)) {
     // this used to settle with no receipt at all: a handoff approved by the owner then vanished, and check_delegation answered "unknown task id" forever
     return { kind: "cancel", receipt: { status: "dropped", result: status("receipt_source_gone") } };
@@ -480,12 +481,14 @@ export function removeEmptyFreshTask(store: FreshTaskStore, botId: string, threa
   if (!bot || bot.threadId === threadId || !store.taskByThread(botId, threadId) || store.messageCount(threadId) !== 0) return false;
   try { return store.deleteTask(botId, threadId) !== null; } catch { return false; }
 }
-/** F2 S2 crash safety: at boot, before the hand-off recovery starts any run, every empty fresh chat left by an earlier process is removed. A hand-off
- *  still owed a run makes its chat again right before its start; `live` skips a chat with a turn running. */
+/** The boot drain and this sweep can overlap. Only an empty chat with no queued or running hand-off is an orphan. */
 export function sweepEmptyFreshTasks(store: FreshTaskStore, live: (threadId: string) => boolean = () => false): number {
   let removed = 0;
+  let bound: Set<string> | undefined;
   for (const bot of [...store.bots]) for (const task of [...(bot.tasks ?? [])]) {
-    if (task.threadId.startsWith("ho-") && !live(task.threadId) && removeEmptyFreshTask(store, bot.id, task.threadId)) removed++;
+    if (!task.threadId.startsWith("ho-") || live(task.threadId) || store.messageCount(task.threadId)) continue;
+    bound ??= new Set(database().prepare("SELECT target_thread_id FROM pending_delegations WHERE target_thread_id GLOB 'ho-*'").all().map(row => String(row.target_thread_id)));
+    if (!bound.has(task.threadId) && removeEmptyFreshTask(store, bot.id, task.threadId)) removed++;
   }
   return removed;
 }
@@ -857,6 +860,7 @@ async function launch(ctx: StartContext, env: HandoffEnv, running?: SharedRun, s
         // PHONEAUD: a routine-started chain stays one, whatever the source thread runs when this starts
         ...(item.automationAncestry === true || item.routineAuthority !== undefined ? { automationAncestry: true } : {}),
         ...(item.ownWork === undefined ? {} : { ownWork: item.ownWork }),
+        ...(item.sourceLevel ? { sourceLevel: item.sourceLevel } : {}),
         eventId: item.eventId,
         coordination: item.coordination as CoordinationTrace | undefined,
         // The delegating bot is the one whose unattended state matters, and a room thread has no owner to look it up from.
@@ -955,9 +959,10 @@ function afterStartFailure(ctx: StartContext, env: HandoffEnv, message: string, 
   if (neverHanded && (settled === "waiting" || settled === "fresh" || settled === "redispatched" || settled === "held" || settled === "alreadyHeld")) {
     // C08: every start that never reached the engine leaves its reason in the bot's own chat, whichever step refused it (the shared request's
     // set-up, the turn's start, a dispatch error after it), never an empty chat behind "its conversation has the details"
-    try { recordRefusedStart(env.bus.store, ctx.destination, message, id); } catch (error) { console.error("delegations: could not write the refusal in the bot's chat", error); }
+    const folder = folderFailure(code, ctx.target, ctx.destination);
+    try { recordRefusedStart(env.bus.store, ctx.destination, message, id, folder.startFailure); } catch (error) { console.error("delegations: could not write the refusal in the bot's chat", error); }
     try {
-      hostOrThrow().couldNotStart?.({ id, sourceThreadId: ctx.row.source_thread_id, fromBotId: ctx.item.fromBotId ?? ctx.row.from_bot_id ?? undefined, toBotId: ctx.target.id, why: message, code, shared: ctx.shared,
+      hostOrThrow().couldNotStart?.({ ...folder, id, sourceThreadId: ctx.row.source_thread_id, fromBotId: ctx.item.fromBotId ?? ctx.row.from_bot_id ?? undefined, toBotId: ctx.target.id, why: message, code, shared: ctx.shared,
         ...(ctx.item.executionAudience ? { executionAudience: ctx.item.executionAudience } : {}) });
     } catch (error) { console.error("delegations: could not write the could-not-start chip", error); }
   }

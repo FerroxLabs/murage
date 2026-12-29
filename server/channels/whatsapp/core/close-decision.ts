@@ -20,7 +20,7 @@ export const DISCONNECT = {
 } as const;
 
 export type LinkState = "idle" | "linking" | "restarting" | "connected" | "retry" | "logged-out" | "conflict" | "blocked";
-export type BlockedReason = "forbidden" | "multidevice-mismatch" | "retry-limit" | "auth-dir" | "key-missing" | "credential-store" | "auth-unreadable";
+export type BlockedReason = "forbidden" | "multidevice-mismatch" | "retry-limit" | "auth-dir" | "key-missing" | "credential-store" | "auth-unreadable" | "identity-mismatch" | "wipe-failed";
 export type CloseAction = "restart-once" | "retry" | "stop-logged-out" | "stop-conflict" | "stop-blocked";
 
 export interface CloseDecision {
@@ -42,6 +42,11 @@ export interface CloseContext {
   /** When that restart happened. */
   restartedAtMs?: number;
   nowMs: number;
+  /**
+   * The connection itself failed (refused, dropped, unreadable) and WhatsApp gave no verdict. Baileys puts the HTTP status
+   * of a refused connection, and 500 for an unknown fault, in the field where WhatsApp's own 401 and 500 end the link.
+   */
+  connectionFailed?: boolean;
 }
 
 export const SECOND_515_WINDOW_MS = 2 * 60_000;
@@ -49,6 +54,7 @@ export const SECOND_515_WINDOW_MS = 2 * 60_000;
 const base = (code: number | undefined): Omit<CloseDecision, "action" | "state" | "reconnect"> => ({ code, wipeAuth: false, awaitCredsPersisted: false });
 
 export function decideClose(code: number | undefined, context: CloseContext): CloseDecision {
+  if (context.connectionFailed) return { ...base(code), action: "retry", state: "retry", reconnect: true };
   switch (code) {
     case DISCONNECT.restartRequired: {
       const usedRecently = context.postPairingRestarted && context.restartedAtMs !== undefined && context.nowMs - context.restartedAtMs < SECOND_515_WINDOW_MS;

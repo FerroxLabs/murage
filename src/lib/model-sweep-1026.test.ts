@@ -22,7 +22,8 @@ import { CUSTOM_MODEL_LABEL, catalogModelLabel, setKnownModelIds } from "../../s
 import known from "../../shared/known-models.json" with { type: "json" };
 import shippedModels from "../../shared/shipped-models.json" with { type: "json" };
 import { preloadModelMetadata } from "./model-metadata.ts";
-import { type PickerEngine, isPriceUnknown, pickerModels } from "./provider-model-picker.ts";
+import { type PickerEngine, pickerModels } from "./provider-model-picker.ts";
+import { isPriceUnknown } from "./provider-model-picker-dialog.ts";
 
 beforeAll(() => preloadModelMetadata());
 

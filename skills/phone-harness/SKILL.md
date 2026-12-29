@@ -5,6 +5,9 @@ description: "Control, inspect, test, or automate a physical Android phone conne
 
 # Phone Harness
 
+If paired phone tools listed for you can do what the owner asks, such as setting a
+timer or alarm, use those and skip these steps, even when no USB phone is found.
+
 Use the `phone` tools for every requested Android action. Never replace them
 with Bash, raw `adb`, `subprocess`, an emulator, network ADB, or Tailscale.
 

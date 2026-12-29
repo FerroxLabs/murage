@@ -245,7 +245,7 @@ describe("Backups copy (S3, S4c, B2, R2)", () => {
     expect(setup({ refsChosen: false, existingKeyFlow: true, closedSupported: true })).toContain("Murage makes your recovery key for you");
     expect(setup({ refsChosen: true, existingKeyFlow: true, closedSupported: true })).toContain("Your recovery key opens your backups.");
     expect(setup({ refsChosen: true, existingKeyFlow: true, closedSupported: false, platform: "win32" })).toContain("isn't available on Windows yet");
-    expect(setup({ refsChosen: true, existingKeyFlow: true, closedSupported: true })).toContain("To turn on, set a time and the backup limits, then tick the box above.");
+    expect(setup({ refsChosen: true, existingKeyFlow: true, closedSupported: true })).toContain("When idle, Murage will close and reopen its own window to take the backup.");
     expect(render(createElement(RecoveryKeyHowThisWorks))).toContain("without it nobody, including you, can get your work back");
     const restore = (props: { offsite: boolean; sftp: boolean; listed: boolean; downloaded: boolean }) => render(createElement(RestoreHowThisWorks, props));
     expect(restore({ offsite: false, sftp: false, listed: false, downloaded: false })).toContain("Backup mode closes this window and opens a separate recovery screen.");
@@ -265,7 +265,7 @@ const MOVED: Entry[] = [
   { file: "components/CompanionSection.tsx", old: "Recent activity" },
   { file: "components/CompanionSection.tsx", old: "View guide" },
   { file: "lib/keep-awake.ts", old: "This stops it going to sleep on its own. Closing the lid still puts a laptop to sleep." },
-  { file: "components/PhonePreviewSwitches.tsx", old: "Let your bots check and add to this phone's calendar, reminders, contacts, alarms and rough location. You approve each request on the phone." },
+  { file: "components/PhonePreviewSwitches.tsx", old: "Let your bots use this phone's calendar, reminders, contacts, alarms and rough location, in your private chats with them. You approve requests on the phone. Bots on No limits don't ask first, unless a bot on this computer was ever shared with a team." },
   { file: "components/TelegramSettings.tsx", old: "Connected. Send your bot a message in Telegram to talk to your Chief. Use owner-only buttons to allow once or deny pending actions. Other reviews stay in Murage." },
   { file: "components/TelegramSettings.tsx", old: "Paste a new token for the same bot from BotFather. Your pairing and owner link are kept. A token for a different bot is refused." },
   { file: "components/SlackSettings.tsx", old: "Stored encrypted on this computer. Saved keys are never shown here; leave a saved key blank to keep it." },
