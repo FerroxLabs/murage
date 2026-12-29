@@ -5,8 +5,15 @@
 @layer components {
   .lk-page { flex: 1; width: 100%; min-width: 0; container: lk-page / inline-size; }
   .lk-stack { display: flex; flex-direction: column; gap: var(--lk-3); min-width: 0; }
-  .lk-wrap { max-width: 760px; margin-inline: auto; padding: var(--lk-4) var(--lk-4) 64px; }
-  .lk-page[data-head] > .lk-wrap { padding-bottom: var(--lk-3); }
+  .lk-wrap { max-width: 760px; margin-inline: auto; padding: var(--page-top) var(--page-side) 64px; }
+  .lk-page[data-head] > .lk-wrap { padding-bottom: 0; gap: var(--page-gap); }
+  .lk-page-pane { container: lk-page / inline-size; }
+  .lk-page-pane > [data-box-head] { padding: var(--page-top) var(--page-side) 0; }
+  .lk-page-pane > [data-box-body] { --box-pad: var(--page-side); padding: var(--page-gap) var(--page-side) 64px; }
+  .lk-wrap.lk-stack { gap: var(--page-gap); }
+  @container lk-page (min-width: 520px) {
+    .lk-wrap, .t-top, .lk-page-pane > :is([data-box-head], [data-box-body]) { --page-top: 20px; --page-side: 20px; }
+  }
   .lk-page-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lk-2) var(--lk-3); min-width: 0; }
   .lk-page-title { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--color-ink); font: var(--lk-t-page); }
   .lk-page-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lk-2); }
@@ -20,7 +27,8 @@
   .lk-narrow, .lk-answers:empty { display: none; }
 
   @container lk-page (min-width: 720px) {
-    .lk-wrap { max-width: 1240px; padding: var(--lk-5) var(--lk-6) 64px; }
+    .lk-wrap, .t-top, .lk-page-pane > :is([data-box-head], [data-box-body]) { --page-top: 28px; --page-side: 32px; }
+    .lk-wrap { max-width: 1240px; }
     .lk-stack, .lk-cols { gap: var(--lk-4); }
     .lk-cols:not([data-n="1"]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .lk-cols[data-first]:not([data-n="1"]) { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
@@ -31,7 +39,8 @@
     .lk-cols[data-n="3"][data-across] > [data-third] { grid-column: 1 / -1; }
   }
   @container lk-page (min-width: 1320px) {
-    .lk-wrap { max-width: 1800px; padding-inline: var(--lk-7); }
+    .lk-wrap, .t-top, .lk-page-pane > :is([data-box-head], [data-box-body]) { --page-side: 48px; }
+    .lk-wrap { max-width: 1800px; }
     .lk-wrap[data-narrow] { max-width: 1240px; }
     .lk-cols[data-n="3"]:is(:not([data-across]), [data-across]) { grid-template-rows: auto; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 1fr); }
     .lk-cols[data-n="3"]:is(:not([data-across]), [data-across]) > :nth-child(n) { grid-row: auto; grid-column: auto; }
@@ -65,4 +74,14 @@
     .lk-chip { height: 36px; min-width: 44px; justify-content: center; }
     .lk-chip::before { content: ""; position: absolute; inset: -5px 0; }
   }
+}
+
+/* Page insets also apply to heads and bodies with local spacing utilities. */
+[data-box-head]:has(> .lk-page[data-head]) { padding-top: env(safe-area-inset-top); }
+.lk-page[data-head] > .lk-wrap { padding-top: var(--page-top); }
+.lk-page[data-head] > .lk-wrap > header.lk-page-head { margin: 0; padding: env(safe-area-inset-top) 0 0; }
+[data-box-head] ~ [data-box-body] > .lk-page > .lk-wrap,
+:has(> .lk-page[data-head]) + * > .lk-page:not([data-head]) > .lk-wrap { padding-top: var(--page-gap); }
+@media (width < 48rem) {
+  body:has([data-drawer-opener]) :is(.lk-page[data-head] > .lk-wrap, [data-box-head] > .lk-wrap, .lk-page-pane > [data-box-head], .t-top) { --page-top: 12px; }
 }

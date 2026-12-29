@@ -698,3 +698,12 @@ describe("fix round 5 (R4-01, R4-02)", () => {
     expect(pastedOrQuoted("No, don't say hi to clients", 0)).toBe(false);
   });
 });
+
+it("does not keep feedback from a private chat", () => {
+  const db = memoryDb();
+  db.exec(`INSERT INTO memory_scopes VALUES('sc','conversation','th','[]',0);
+    INSERT INTO memory_scope_bindings VALUES('memory-owner-settings','sc','system','owner-settings',1,'granted','{"excludedThreadIds":["th"]}')`);
+  expect(recordFeedback(db, { id: "f", botId: "bot-a", threadId: "th", messageId: "m", turn: null, decision: decision({ correction: "Use short lines" }), now: NOW })).toBe(false);
+  expect(db.prepare("SELECT count(*) n FROM memory_feedback").get()?.n).toBe(0);
+  db.close();
+});

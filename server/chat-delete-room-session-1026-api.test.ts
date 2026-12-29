@@ -5,12 +5,13 @@
 // session it keeps across turns. The room's next turn starts a fresh session without the words, and so does the owner's own chat with the bot.
 // Real server, the kept-session stand-in of memory-off-room-session-api.test.ts (server/testing/fake-keeping-driver.ts), which here
 // also repeats a word its session holds. Synthetic text only.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { launchVerificationServer, type VerificationServer } from '../scripts/control-murage.ts';
 import { raiseLevel } from './testing/raise-level.ts';
-const NAMES: Record<string, string> = { a: 'QUILL7731', b: 'TERN4410', c: 'HERON5150', d: 'PLOVER6604' };
+const NAMES: Record<string, string> = { a: 'QUILL7731', b: 'TERN4410', c: 'HERON5150', d: 'PLOVER6604', e: 'GODWIT8821', g: 'AVOCET3097' };
 let fixture: VerificationServer; let headers: Record<string, string>;
 const api = async (method: string, path: string, body?: unknown) => {
   const response = await fetch(fixture.info.url + path, { method, headers: { ...headers, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -22,6 +23,11 @@ beforeAll(async () => {
   const swaps: Array<[string, string]> = [
     ['capabilities: { sessionModelSwitch: "unsupported", fencedWrites: true }', 'capabilities: { sessionModelSwitch: "unsupported", fencedWrites: true, memoryMcp: true, agentsMcp: true }'],
     ['session.context.push(turn.text);', 'handedText = [turn.system, JSON.stringify(turn.memoryContext ?? null), turn.text].join("\\n"); session.context.push(handedText);'],
+    // an engine that reports its session late: while <data>/late-arm exists, after the prompt was written and once <data>/late-go is there
+    ['if (!kept || input.environment.FAKE_KEEP_REPORT_ONCE !== "1") emit({ type: "session.started"', 'const late = existsSync(join(input.environment.FAKE_KEEP_LATE!, "late-arm")), report = () => emit({ type: "session.started"'],
+    ['await new Promise(resolve => setTimeout(resolve, 60));', 'if (!late) report(); await new Promise(resolve => setTimeout(resolve, 60));'],
+    ['turn.onEngineWrite?.();', `turn.onEngineWrite?.();
+      if (late) { const at = (name: string) => join(input.environment.FAKE_KEEP_LATE!, name); rmSync(at("late-arm")); writeFileSync(at("late-waiting"), ""); await waitForFile(at("late-go")); report(); }`],
     ['let writing = false;', 'let writing = false, handedText = "";'],
     ['prompt: turn.text, context: session.context });', 'prompt: handedText, context: session.context, tag: [...String(turn.text).matchAll(/(TEACH|KEEP|NEXT) \\[([\\w.]+)\\]/g)].at(-1)?.[2] });'],
     ['emit({ type: "item.completed", itemType: "assistant_text", origin: "engine", text: KEPT_REPLY, threadId: turn.threadId, turnId });', `
@@ -42,7 +48,7 @@ beforeAll(async () => {
     const { makeKeepingDriver } = await import(${JSON.stringify(new URL('./testing/fake-keeping-driver.ts', import.meta.url).href)});
     BUILT_IN_DRIVERS.push(makeKeepingDriver());
     const dir = process.env.MURAGE_DATA_DIR, file = path.join(dir, 'config.json'), config = JSON.parse(fs.readFileSync(file, 'utf8'));
-    config.instances.keep = { driver: 'fakeKeeping', environment: { FAKE_KEEP_DUMP: path.join(dir, 'keep-dump') } };
+    config.instances.keep = { driver: 'fakeKeeping', environment: { FAKE_KEEP_DUMP: path.join(dir, 'keep-dump'), FAKE_KEEP_LATE: dir } };
     fs.writeFileSync(file, JSON.stringify(config));
   ` });
   const proof = await (await fetch(fixture.info.url + '/api/desktop-secret')).json() as { secret: string };
@@ -116,5 +122,44 @@ it('memory off, the owner\'s direct chat with the bot starts a fresh session wit
   const one = await inDirect(bot, kept, 'd.off1', NEXT), two = await inDirect(bot, kept, 'd.off2', NEXT); held(one, two);
   expect((await api('DELETE', `/api/bots/${bot.id}/tasks/${gone}`)).status).toBeLessThan(300);
   const after = await inDirect(bot, kept, 'd.after', NEXT);
+  ended(two, after);
+}, 300000);
+it('memory off, owner room, an engine that reports its first session only after the delete', async () => {
+  await memory('active');
+  const bot = await makeBot('Elder'), room = await makeRoom('Desk E', bot), gone = await newChat(bot), at = (name: string) => join(fixture.info.dataDir, name);
+  await inDirect(bot, gone, 'e.teach', TEACH);
+  await inRoom(room, bot, 'e.keep', KEEP); await said(room.threadId, 'e');
+  await memory('off');
+  writeFileSync(at('late-arm'), '');
+  const running = inRoom(room, bot, 'e.off1', NEXT);
+  await expect.poll(() => existsSync(at('late-waiting')), { timeout: 45000, interval: 100, message: 'SETUP the turn runs, its session is not reported yet' }).toBe(true);
+  expect((await api('DELETE', `/api/bots/${bot.id}/tasks/${gone}`)).status).toBeLessThan(300);
+  writeFileSync(at('late-go'), '');
+  const last = await running;
+  expect({ fresh: last.fresh, inSession: last.inSession }, 'SETUP the late session holds the words').toEqual({ fresh: true, inSession: true });
+  const after = await inRoom(room, bot, 'e.after', NEXT);
+  ended(last, after);
+}, 300000);
+/** The row that says a chat belongs to a linked person (human-principals.ts bindHumanThread), written straight into the file: the owner cannot
+ * send into such a chat, so the turns around the delete run as the owner's and only the delete itself sees the person's chat. */
+const personsChat = (threadId: string, on: boolean) => {
+  const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db')); db.exec('PRAGMA busy_timeout=10000');
+  try {
+    if (!on) return db.prepare("DELETE FROM memory_scope_bindings WHERE id=?").run('human-thread:' + threadId).changes;
+    return db.prepare("INSERT INTO memory_scope_bindings SELECT ?,min(id),'human-thread',?,1,'granted',? FROM memory_scopes").run('human-thread:' + threadId, threadId, JSON.stringify({ personId: 'guest', bindingId: 'b-guest', revision: 1 })).changes;
+  } finally { db.close(); }
+};
+it('a bot\'s chat with a person who is not the owner; the session began after the kept reply', async () => {
+  await memory('active');
+  const bot = await makeBot('Ginkgo'), gone = await newChat(bot), kept = await newChat(bot);
+  await inDirect(bot, gone, 'g.teach', TEACH);
+  await inDirect(bot, kept, 'g.keep', KEEP); await said(kept, 'g');
+  await memory('off');
+  const one = await inDirect(bot, kept, 'g.off1', NEXT), two = await inDirect(bot, kept, 'g.off2', NEXT); held(one, two);
+  expect(one.fresh, 'SETUP this session began after the kept reply').toBe(true);
+  expect(personsChat(kept, true), 'SETUP the chat is a person\'s').toBe(1);
+  expect((await api('DELETE', `/api/bots/${bot.id}/tasks/${gone}`)).status).toBeLessThan(300);
+  expect(personsChat(kept, false)).toBe(1);
+  const after = await inDirect(bot, kept, 'g.after', NEXT);
   ended(two, after);
 }, 300000);

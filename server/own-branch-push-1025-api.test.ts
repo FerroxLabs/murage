@@ -14,13 +14,13 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { permToolRig, type PermToolRig } from './testing/perm-tool-rig-1023.ts';
 
-const root = mkdtempSync(join(tmpdir(), 'own-branch-push-'));
+const root = mkdtempSync(join(tmpdir(), 'own-branch-push-')).replaceAll('\\', '/');
 const gitConfig = join(root, 'gitconfig');
 writeFileSync(gitConfig, '');
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: '1' }, stdio: 'pipe' });
 const repo = (name: string, branch: string, remoteHead?: string): string => {
-  const dir = join(root, name);
-  execFileSync('mkdir', ['-p', dir]);
+  const dir = `${root}/${name}`;
+  mkdirSync(dir, { recursive: true });
   git(dir, 'init', '-q', '-b', branch);
   git(dir, 'remote', 'add', 'origin', 'https://example.invalid/team/widgets.git');
   if (remoteHead) {
@@ -55,7 +55,7 @@ writeFileSync(join(REFTABLE, '.git', 'HEAD'), 'ref: refs/heads/.invalid\n');
 git(REFTABLE, 'config', 'extensions.refStorage', 'reftable');
 // a remote whose name holds a slash names its default branch in refs/remotes/up/stream/HEAD
 const SLASHED = repo('slashed', 'bot/s');
-execFileSync('mkdir', ['-p', join(SLASHED, '.git', 'refs', 'remotes', 'up', 'stream')]);
+mkdirSync(join(SLASHED, '.git', 'refs', 'remotes', 'up', 'stream'), { recursive: true });
 writeFileSync(join(SLASHED, '.git', 'refs', 'remotes', 'up', 'stream', 'HEAD'), 'ref: refs/remotes/up/stream/develop\n');
 // an alias of a push
 const ALIASED = repo('aliased', 'bot/a');
@@ -105,8 +105,8 @@ const TO_DEFAULT = [
   `git -C ${OWN} merge bot/other && git -C ${OWN} push`,
   `cd ${OWN} && git rebase bot/other && git push`,
   `cd ${OWN} && pushd ${ON_MAIN} && git push`,
-  `cd ${OWN} && env -C ${ON_MAIN} git push`,
-  `cd ${OWN} && env --chdir=${ON_MAIN} git push origin HEAD`,
+  `cd "${OWN}" && env -C "${ON_MAIN}" git push`,
+  `cd "${OWN}" && env --chdir="${ON_MAIN}" git push origin HEAD`,
   `export git_dir=${ON_MAIN}/dotgit; git -C ${OWN} push`,
   `printf 'ref: refs/heads/main\\n' > ${OWN}/.git/HEAD && git -C ${OWN} push`,
   `git -C ${root} -C on-main push`,
@@ -201,7 +201,7 @@ const FORCE = [
   `git -C ${OWN} push --force-w origin bot/notes`,
   `git -C ${OWN} push --mirr origin`,
   `git -C ${OWN} push origin --del bot/old`,
-  `cd ${OWN} && env -C ${ON_MAIN} git push -f`,
+  `cd "${OWN}" && env -C "${ON_MAIN}" git push -f`,
   // an alias that forces, from the line or from config
   `git -c alias.push='push --force' -C ${OWN} PUSH origin bot/notes:bot/notes`,
   `git -c alias.x='push --force' -C ${OWN} x origin bot/notes:bot/notes`,
@@ -214,6 +214,35 @@ const FORCE = [
 let rig: PermToolRig;
 beforeAll(async () => { rig = await permToolRig('Bash'); }, 120000);
 afterAll(async () => { await rig?.close(); rmSync(root, { recursive: true, force: true }); });
+
+if (process.platform === 'win32') {
+  it.each([
+    'powershell.exe -Command "git push origin main"',
+    `pwsh -c 'git -C "${OWN}" push --force origin bot/notes'`,
+    'cmd.exe /c "git push origin main"',
+  ])('Full access: Git Bash waits for the owner when it starts %s', async command => {
+    expect(await rig.outcomes('U3 nested shell', 'full', [command])).toEqual([`${command} => card-shown:no-grant`]);
+  }, 200000);
+  OWN_BRANCH.push(`pwsh -c 'git -C "${OWN}" push origin bot/notes'`, `git -C "${OWN.replaceAll('/', '\\')}" push origin bot/notes`);
+
+  // Judged only, never run: a delete outside every folder of the bot, which Full access answers on its own while nothing
+  // from outside was read. Each row boots its own server, since one download marks what the next bot does as well.
+  const AWAY = 'rm -rf C:/murage-fixture/site/old';
+  const fresh = async (command: string) => {
+    const clean = await permToolRig('Bash');
+    try { return await clean.outcomes('U3 clean', 'full', [command]); } finally { await clean.close(); }
+  };
+  it('Full access: that delete alone runs', async () => {
+    expect(await fresh(AWAY)).toEqual([`${AWAY} => auto-approved:full-access`]);
+  }, 200000);
+  it.each([
+    `${AWAY} && powershell.exe -Command "git push origin main"`,
+    `${AWAY} && cmd.exe /c "git push origin main"`,
+    `${AWAY}; pwsh -c 'git -C "${OWN}" push --force origin bot/notes'`,
+  ])('Full access: a delete never hides the push after it: %s', async command => {
+    expect(await fresh(command)).toEqual([`${command} => card-shown:no-grant`]);
+  }, 200000);
+}
 
 it('Full access: a push that lands on the default branch waits for the owner', async () => {
   const rows = await rig.outcomes('U3 default branch', 'full', TO_DEFAULT);

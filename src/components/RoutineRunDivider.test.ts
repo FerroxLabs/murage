@@ -26,7 +26,7 @@ describe("the divider between routine runs", () => {
     const step = (id: string, name: string): Message => ({ id, at: 1, role: "bot", kind: "activity", tool: { name, ok: true }, turnId: "t" });
     const marker: Message = { id: "mk", at: 2, role: "bot", kind: "activity", tool: { name: "Run now: Log tick", ok: true } };
     const items = groupTranscript([step("a", "Bash"), step("b", "Edit"), marker, step("c", "Bash"), step("d", "Edit")]);
-    expect(items.map((item) => item.kind)).toEqual(["run", "message", "run"]);
-    expect(items[1]).toMatchObject({ kind: "message", message: { id: "mk" } });
+    expect(items.map((item) => item.kind)).toEqual(["message", "steps"]);
+    expect(items[0]).toMatchObject({ kind: "message", message: { id: "mk" } });
   });
 });

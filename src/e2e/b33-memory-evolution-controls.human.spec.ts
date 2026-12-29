@@ -50,6 +50,8 @@ test("owner enable and explicit interrupted-job retry remain truthful and access
   const retry=page.waitForResponse(response=>response.url().endsWith("/api/memory/action")&&response.request().postDataJSON()?.action==="evolution-retry");
   await controls.getByRole("button",{name:"Retry interrupted check"}).click();expect((await retry).ok()).toBe(true);
   await expect(controls.getByText("Retry requested for this check.",{exact:true})).toBeVisible();expect((await api("/api/memory/status")).classificationEvolution.job.id).toBe(initial.classificationEvolution.job.id);
+  // A confirmation fades out after a moment: its colour is measured as it is read, at full strength, not half gone.
+  await page.addStyleTag({content:"[data-action-success]{opacity:1!important;transition:none!important}"});
   for(const width of [390,820,1440]){
     await page.setViewportSize({width,height:1100});await controls.scrollIntoViewIfNeeded();
     const refresh=controls.getByRole("button",{name:"Refresh sorting status"});await refresh.focus();await page.keyboard.press("Shift+Tab");await page.keyboard.press("Tab");await expect(refresh).toBeFocused();expect(await refresh.evaluate(element=>getComputedStyle(element).outlineStyle)).not.toBe("none");

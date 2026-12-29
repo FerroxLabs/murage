@@ -12,11 +12,13 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { copyFileSync, writeFileSync } from "../counted-fs.ts";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { findCliCandidates, resolveCliSpawn } from "../env-path.ts";
+import { findCliCandidates, ownerEnvState, resolveCliSpawn } from "../env-path.ts";
+import { fuigoMcpOutputBytes } from "../engine-env.ts";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { applyProviderRoute, type ProviderTurnRoute } from "../provider-routing.ts";
 import { ensureGrokInjectSlug } from "../drivers/acp/grok.ts";
+import { endedAtLimit } from "../drivers/openai-chat-protocol.ts";
 import type { MemoryUsageReport } from "./extract.ts";
 import type { LearningGate } from "./learning-send.ts";
 import type { FixedPrompt } from "./fixed-prompt.ts";
@@ -379,12 +381,12 @@ export const GROK_REFLECTION_COMPAT_OFF = compatCellsOff("GROK");
  * ~/.fuigo/hooks inside reflection with the Flux key. Harmless on macOS and Linux. Same pattern as Cloud
  * (cloud-home/turn-process.ts). The off switches and compat cells are spread last, so no binding can reopen them.
  */
-export function buildReflectionEnv(engine: "fuigo" | "grok", pathValue: string, tempHome: string, tempRoot: string, bound: Record<string, string>): Record<string, string> {
+export function buildReflectionEnv(engine: "fuigo" | "grok", pathValue: string, tempHome: string, tempRoot: string, bound: Record<string, string>, contextWindow?: number): Record<string, string> {
   // Fuigo never starts a reflection as a named agent, nor runs its own workspace-rewind git (fuigo.ts FUIGO_UNSET_ENV, not imported)
   if (engine === "fuigo") bound = Object.fromEntries(Object.entries(bound).filter(([name]) => !["FUIGO_AGENT", "FUIGO_WORKSPACE_REWIND_GIT"].includes(name.toUpperCase())));
   return { PATH: pathValue, ...bound, HOME: tempRoot, USERPROFILE: tempRoot,
     ...(engine === "fuigo" ? { ...FUIGO_OFF_SWITCHES, ...FUIGO_REFLECTION_COMPAT_OFF } : { ...GROK_OFF_SWITCHES, ...GROK_REFLECTION_COMPAT_OFF }),
-    ...(engine === "fuigo" ? { FUIGO_HOME: tempHome } : { GROK_HOME: tempHome }) };
+    ...(engine === "fuigo" ? { FUIGO_HOME: tempHome, FUIGO_MAX_MCP_OUTPUT_BYTES: fuigoMcpOutputBytes({ model: null, contextWindow }, ownerEnvState()?.env ?? {}) } : { GROK_HOME: tempHome }) };
 }
 
 /**
@@ -750,7 +752,7 @@ export function gateRun(o: GateObservation): Verdict {
   if (structured === undefined && so && p.structuredCalls.length === 1) structured = p.structuredCalls[0].input;
   if (structured === undefined && o.engine === "claude" && r.text !== undefined) { try { structured = registerBusyloopPayloadSite("read", JSON.parse(r.text)); } catch { structured = undefined; } }
   if (structured === undefined && o.schemaInPrompt === true && o.engine !== "claude" && r.text !== undefined) structured = parseJsonAnswer(r.text);
-  if (structured === undefined || structured === null || typeof structured !== "object") return { state: "refused", reason: "bad-output", detail: "no-structured-output", counted: true };
+  if (structured === undefined || structured === null || typeof structured !== "object") return { state: "refused", reason: "bad-output", detail: endedAtLimit(r.stopReason) ? "truncated" : "no-structured-output", counted: true };
   const bad = validateAgainstSchema(structured, o.outputSchema);
   if (bad) return { state: "refused", reason: "bad-output", detail: `schema:${bad}`, counted: true };
   return { state: "validated", structured };
@@ -759,7 +761,7 @@ export function gateRun(o: GateObservation): Verdict {
 /** Socket transports (A.5): no tools field was sent, no pid, no files. */
 export function httpVerdict(o: { finishReason: string | null; content: string; outputSchema: JsonSchema; maxOutputBytes: number; exited: boolean }): Verdict {
   if (!o.exited) return { state: "uncertain-transport", reason: "socket-not-closed" };
-  if (o.finishReason === "length") return { state: "refused", reason: "bad-output", detail: "truncated", counted: true };
+  if (endedAtLimit(o.finishReason)) return { state: "refused", reason: "bad-output", detail: "truncated", counted: true };
   if (Buffer.byteLength(o.content) > o.maxOutputBytes) return { state: "refused", reason: "bad-output", detail: "over-byte-cap", counted: true };
   let structured: unknown;
   try { structured = registerBusyloopPayloadSite("read", JSON.parse(o.content)); } catch { return { state: "refused", reason: "bad-output", detail: "not-json", counted: true }; }

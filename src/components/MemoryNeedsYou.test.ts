@@ -21,7 +21,7 @@ const asks = [
 ];
 const eleven = [...asks, ...Array.from({ length: 8 }, (_, n) => entry(n))];
 const view = (over: Partial<ViewProps> = {}): ViewProps => ({
-  subject, counts: { waiting: 11, later: 0, everyday: 8 }, items: eleven, tab: "waiting", expanded: false, pending: new Set(), editing: null, pinAsk: null,
+  subject, counts: { waiting: 11, later: 0, everyday: 8 }, items: eleven, tab: "waiting", expanded: false, pending: new Set(), editing: new Map(), pinAsk: null,
   newCount: 0, error: null, sources: {}, toast: null, now: NOW, ...over,
 });
 const html = (over: Partial<ViewProps> = {}) => renderToStaticMarkup(createElement(MemoryNeedsYouView, view(over)));
@@ -58,7 +58,25 @@ describe("Needs you, desktop", () => {
     const none = html({ counts: { waiting: 3, later: 0, everyday: 0 }, items: asks });
     expect(none).not.toContain("Keep all");
     expect(none).toContain("Review each of these individually.");
-    expect(html({ counts: { waiting: 0, later: 0, everyday: 0 }, items: [] })).toContain("Nothing waiting for you.");
+  });
+
+  // MEMFILESSMALL-1028 M2 (design memory-files-2 section 8): no box when nothing waits and nothing is in Later.
+  const nothing = { counts: { waiting: 0, later: 0, everyday: 0 }, items: [] as ReviewItem[] };
+  it("M2: draws no box when nothing waits and nothing is in Later", () => {
+    const out = html(nothing);
+    expect(out).not.toContain("<section");
+    expect(out).not.toContain("Nothing waiting for you.");
+  });
+  it("M2: keeps the box for Later, for a load error and while loading", () => {
+    expect(html({ counts: { waiting: 0, later: 2, everyday: 0 }, items: [] })).toContain("2 in Later");
+    const failed = html({ ...nothing, error: "That did not go through. Nothing was changed." });
+    expect(failed).toContain("<section");
+    expect(failed).toMatch(/role="alert"[^>]*>That did not go through/);
+    expect(html({ ...nothing, loading: true })).toContain("<section");
+  });
+  it("M2: keeps the Undo line after the last item left, and keeps rows the counts have not caught up with", () => {
+    expect(html({ ...nothing, toast: { message: "Kept.", undo: () => undefined } })).toContain(">Undo<");
+    expect(html({ counts: { waiting: 0, later: 0, everyday: 0 }, items: [entry(1)] })).toContain('data-memory-item="id-1"');
   });
 
   it("expands to every row with the one-by-one group first, and to Later", () => {
@@ -73,7 +91,7 @@ describe("Needs you, desktop", () => {
   });
 
   it("shows an edit with Save and keep, the old words, and a pin question for a replaced pin", () => {
-    const editing = html({ editing: { id: "id-100", draft: "The salary review moved to April" } });
+    const editing = html({ editing: new Map([["id-100", { version: 1, original: eleven[0].text, text: "The salary review moved to April" }]]) });
     expect(editing).toContain("Save and keep");
     expect(editing).toContain("Edit what Sable keeps");
     expect(editing).toContain('Was: &quot;The salary review is in March&quot;');

@@ -1,6 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The verified-install idea follows OpenMausBot's engine setup (Apache-2.0), see NOTICE.
+import { t } from "./i18n";
 import { homeMeta } from "./cloud-home-meta";
 
 /** The in-app Terminal button needs the desktop bridge, and a Cloud home has no
@@ -16,7 +17,7 @@ export function canOpenSetupTerminal(
 
 export interface CheckedEngine {
   displayName: string;
-  snapshot: { state: "available" | "unavailable"; authenticated?: boolean; version?: string | null; reason?: string };
+  snapshot: { state: "available" | "unavailable"; authenticated?: boolean; authUnverified?: boolean; signInAnswerIsLocalHint?: boolean; version?: string | null; reason?: string };
 }
 
 /** What "Check again" says. After an install command was started from this card,
@@ -24,6 +25,8 @@ export interface CheckedEngine {
  *  with the engine's own reason, so the person is never left guessing. */
 export function checkAgainMessage(engine: CheckedEngine, options: { signInOnly: boolean; installStarted: boolean; cloudIntent: boolean }): string {
   const { snapshot, displayName } = engine;
+  if (snapshot.authUnverified && snapshot.signInAnswerIsLocalHint && snapshot.authenticated !== false) return t("noLimits.v1.source.notChecked");
+  if (snapshot.authUnverified && snapshot.authenticated !== false) return t("connectorHealth.unverified", { app: displayName });
   if (snapshot.state !== "available") {
     const reason = snapshot.reason ?? "The engine is not detected yet. Finish setup and check again.";
     return options.installStarted ? `${displayName} is still not detected after the install. ${reason}` : reason;

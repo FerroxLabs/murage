@@ -76,9 +76,15 @@ const SEARCH_ENGINE = `
     BUILT_IN_DRIVERS.splice(BUILT_IN_DRIVERS.findIndex(driver => driver.driverKind === 'droidAgent'), 1, seen.makeLateTerminalDriver());
     const file = path.join(process.env.MURAGE_DATA_DIR,'config.json');
     const cfg = JSON.parse(fs.readFileSync(file,'utf8'));
+    // (steps) an engine whose calls the server keeps a step detail of (step-detail-api.test.ts)
+    if (fs.existsSync(path.join(process.env.MURAGE_DATA_DIR, 'steps-script.json'))) {
+      const os = await import('node:os');
+      fs.mkdirSync(path.join(os.homedir(), '.fuigo'), { recursive: true }); fs.writeFileSync(path.join(os.homedir(), '.fuigo', 'auth.json'), '{}');
+      cfg.instances.steps = {driver:'fuigoAgent',config:{cli:__STEPS_CLI__,fullAuto:false},environment:{FAKE_ACP_MODE:'fuigo-script',FAKE_ACP_MCP_READY:'1',FAKE_ACP_SCRIPT_FILE:path.join(process.env.MURAGE_DATA_DIR,'steps-script.json')}};
+    }
     cfg.instances.memholdtool = {driver:'droidAgent',environment:{FAKE_LATE_MEMORY_MCP:'1',FAKE_LATE_STOP_PROOF:'1'}};
     fs.writeFileSync(file,JSON.stringify(cfg));
-`.replaceAll('__REPLACEMENT_JSON__', () => JSON.stringify(replacement)).replaceAll('__ANCHOR_JSON__', () => JSON.stringify(anchor));
+`.replaceAll('__STEPS_CLI__', () => JSON.stringify(join(import.meta.dirname, 'testing/fake-acp-cli.ts'))).replaceAll('__REPLACEMENT_JSON__', () => JSON.stringify(replacement)).replaceAll('__ANCHOR_JSON__', () => JSON.stringify(anchor));
 const status = async () => (await api('GET', '/api/memory/status')).body;
 const passRow = () => { const db = new DatabaseSync(file(), { readOnly: true }); try { return db.prepare('SELECT * FROM upgrade_integrity_pass WHERE id=1').get() as { finished_at: number | null; result: string | null; cursor: string | null }; } finally { db.close(); } };
 const owed = () => { const db = new DatabaseSync(file(), { readOnly: true }); try { return Number(db.prepare("SELECT count(*) n FROM memory_projection_receipts WHERE lexical_status='pending'").get()!.n); } finally { db.close(); } };
@@ -95,7 +101,7 @@ const GOOD = Array.from({ length: N }, (_, i) => `Kept fixture fact ${i} about c
 const BAD = 'A damaged fixture fact about copper kettles and violet lanterns.', OLDER = 'An older fixture fact about copper kettles and amber sails.';
 type Kind = 'reference' | 'assertion' | 'details' | 'shape';
 const CODE: Record<Kind, string> = { reference: 'INVALID_MEMORY_REFERENCE', assertion: 'INVALID_MEMORY_ASSERTION', details: 'INVALID_MEMORY_RECORD_DETAILS', shape: 'INVALID_MEMORY_JSON_SHAPE' };
-interface Shape { pass?: { finishedAt: number | null; result: string | null }; bad?: number; older?: boolean; copied?: boolean; phrase?: string; child?: boolean; entities?: boolean; filler?: number; orphan?: boolean; revisions?: boolean | 'bare'; earlier?: boolean; placedParent?: boolean }
+interface Shape { pass?: { finishedAt: number | null; result: string | null }; bad?: number; older?: boolean; copied?: boolean; phrase?: string; child?: boolean; entities?: boolean; filler?: number; orphan?: boolean; revisions?: boolean | 'bare'; earlier?: boolean; placedParent?: boolean; steps?: boolean }
 /** N good owner records and `bad` (1) damaged records of `kind` in the scope the bot's direct chat reads; `older`: the damaged id also has an older
  * superseded version; `copied`: the place already holds the damaged record's rows (a stop between the two commits); `phrase`: a words forget the
  * bot's list holds (as 1.0.25 writes it). `pass` is the pass row an upgrade (null) or a 1.0.25 hold leaves. Written while the server is stopped. */
@@ -175,11 +181,24 @@ async function checkedServer(kind: Kind, shape?: Shape) {
   await proveOwner();
   const bot = await searchBot(`Move ${kind}`);
   await fixture.stop();
+  if (shape?.steps) writeFileSync(join(fixture.info.dataDir, 'steps-script.json'), JSON.stringify(STEP));
   writeFixture(bot, kind, shape);
   await fixture.restart();
   await proveOwner();
   await expect.poll(() => passRow().finished_at !== null, { timeout: 60_000, message: 'setup: the real pass finished' }).toBe(true);
   return bot;
+}
+const STEP = [{ sessionUpdate: 'tool_call', title: 'Bash', kind: 'execute', status: 'pending', rawInput: { command: 'ls lanterns' }, _meta: { 'fuigo/tool': { version: 1, namespace: 'fuigo_build', name: 'Bash' } } },
+  { sessionUpdate: 'tool_call_update', status: 'completed', rawOutput: 'violet lanterns' }].map(update => ({ at: 0, update: { toolCallId: 'call-0', ...update } })).concat({ at: 0, result: { stopReason: 'end_turn' } } as any);
+/** A bot's finished step that says the words (`steps` in the shape): answers how its detail is read now. */
+async function keptStep() {
+  const bot = (await api('POST', '/api/bots', { name: 'Steps', modelSelection: { instanceId: 'steps', model: 'fake-acp-model' } })).body.bot;
+  await api('PATCH', `/api/bots/${bot.id}`, { computer: 'off', browser: false, composio: false });
+  expect((await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: 'go' })).status, 'setup: the step runs').toBe(202);
+  const row = async () => (await api('GET', `/api/threads/${bot.threadId}/messages?limit=200`)).body.messages.find((one: any) => one.tool?.kept);
+  await expect.poll(row, { timeout: 60_000, message: 'setup: the step is kept' }).toBeTruthy();
+  const { id } = await row();
+  return async () => { const { status, body } = await api('GET', `/api/threads/${bot.threadId}/steps/${id}/detail`); return { status, words: JSON.stringify(body).includes('violet lanterns') }; };
 }
 /** One real turn of `bot`: the owner says `line` in its direct chat and that turn's engine calls `route` (the search for WORDS by default). */
 async function turn(bot: any, line: string, step: { route: string; body: unknown } = { route: '/api/internal/memory/search', body: { query: WORDS, limit: 20 } }) {
@@ -279,7 +298,7 @@ it('b PRIVACY reach: words another bot\'s forget listed leave this bot\'s moved 
 }, 300_000);
 
 it('b PRIVACY by id: the owner forgets the moved record by its id; the answer is today\'s MEMORY_NOT_FOUND and the place no longer holds it', async () => {
-  const bot = await checkedServer('assertion');
+  const bot = await checkedServer('assertion', { steps: true });
   recalledWithoutBad(await recall(bot, 'Copper kettles before the id forget.'), 'Copper kettles before the id forget.', 'b id');
   expect(placeHolds('violet lanterns'), 'setup: the record is in the place').toBe(true);
   // an id that is only some other string of a body (here a state) takes nothing (ASTRA design pass 2 finding 1)
@@ -288,8 +307,28 @@ it('b PRIVACY by id: the owner forgets the moved record by its id; the answer is
   // a forget of one version of the moved record takes nothing either (ASTRA pre-check H1)
   const version = await api('POST', '/api/memory/action', { action: 'forget', kind: 'record', id: 'w-rec-bad', revision: 1 });
   expect({ status: version.status, place: placeRows() }, 'a forget of one version leaves the place').toEqual({ status: 400, place: MOVED });
+  const detail = await keptStep();
+  expect(await detail(), 'setup: the open step says the words').toEqual({ status: 200, words: true });
   const answer = await api('POST', '/api/memory/action', { action: 'forget', kind: 'record', id: 'w-rec-bad' });
   expect({ status: answer.status, place: placeRows(), words: placeHolds('violet lanterns') }, 'the id forget reached the place').toEqual({ status: 400, place: [], words: false });
+  expect(await detail(), 'a Forget that took something and then answered an error took every step detail').toEqual({ status: 404, words: false });
+}, 300_000);
+
+it('b PRIVACY by words: a words Forget that empties the place and then fails as "not started" leaves no step detail', async () => {
+  const bot = await checkedServer('assertion', { steps: true });
+  await fixture!.stop();
+  writeFileSync(join(fixture!.info.dataDir, 'memcore-switch-on'), '');
+  await fixture!.restart();
+  await proveOwner();
+  expect(placeHolds('violet lanterns'), 'setup: the record is in the place').toBe(true);
+  const detail = await keptStep();
+  expect(await detail(), 'setup: the open step says the words').toEqual({ status: 200, words: true });
+  // the place has its own file: its delete is committed before this insert, the next statement of the Forget's own transaction, fails
+  const db = new DatabaseSync(file());
+  try { db.exec("PRAGMA busy_timeout=5000; CREATE TRIGGER w_owed BEFORE INSERT ON transcript_index_state WHEN NEW.name LIKE 'forget_owed_1026:%' BEGIN SELECT RAISE(ABORT,'fixture: no room'); END"); } finally { db.close(); }
+  const answer = await turn(bot, 'Forget the violet lanterns.', { route: '/api/internal/memory/forget', body: { words: ['violet lanterns'] } });
+  expect({ status: answer.status, code: String(answer.result?.error).split(':')[0], words: placeHolds('violet lanterns') }, 'setup: the place was emptied, then the Forget failed').toEqual({ status: 500, code: 'MEMORY_FORGET_NOT_STARTED', words: false });
+  expect(await detail(), 'it took every step detail').toEqual({ status: 404, words: false });
 }, 300_000);
 
 it('b/d PRIVACY after 1.0.25: a words forget 1.0.25 listed while the record sat in the place leaves it at the next start', async () => {

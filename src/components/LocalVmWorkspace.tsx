@@ -459,7 +459,7 @@ function LocalVmPane({
             title="Pause only this bot and enable keyboard and pointer input in this pane"
           >
             {controlPending ? <Loader2 size={13} className="animate-spin" /> : <Hand size={13} />}
-            {heldElsewhere ? "Held elsewhere" : "Take control"}
+            {heldElsewhere ? "Held elsewhere" : "Take over"}
           </button>
         ) : null}
       </div>

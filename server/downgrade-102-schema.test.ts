@@ -25,6 +25,7 @@ import { removeTempDirSync } from "./testing/cleanup.ts";
 import { stopWalMaintenance } from "./wal-maintenance.ts";
 import { settleTestHandles } from "./test-handle-registry.ts";
 import { withLegacyFixtureDb } from "./testing/approval-card.ts";
+import { TURN_INTERRUPTED_NOTE } from "./turn-outcome.ts";
 import { discardInboxProjection, fillInboxProjection, initializeInbox, isInboxProjectionObject } from "./inbox.ts";
 import { initializeDelegationPacks } from "./delegation-pack/schema.ts";
 import { launchVerificationServer } from "../scripts/control-murage.ts";
@@ -492,12 +493,18 @@ it.each([false, true].flatMap(cleaned => [10, 12, 13].map(target => ({ cleaned, 
   initializeInbox(db);
   fillInboxProjection(db);
   expect(db.prepare("SELECT cursor FROM inbox_projection_state WHERE name='layout'").get()).toEqual({ cursor: 5 });
+  const interrupted = { id: "interrupted", at: 101, role: "bot", kind: "activity", murageLine: true, tool: { ok: false, name: TURN_INTERRUPTED_NOTE } };
+  withLegacyFixtureDb(db, writer => writer.prepare("INSERT INTO messages(thread_id,id,at,role,kind,json) VALUES('thread','interrupted',101,'bot','activity',?)").run(JSON.stringify(interrupted)));
+  const activity = "SELECT message_id FROM inbox_raw WHERE message_id='interrupted'";
+  expect(db.prepare(activity).get()).toBeDefined();
   if (cleaned) for (const row of db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'retired4_%'").all()) db.exec(`DROP TABLE ${row.name}`);
   else expect(db.prepare("SELECT 1 FROM retired4_inbox_items").get()).toBeDefined();
   closeDatabase(); await stopWalMaintenance(); await settleTestHandles(DATA_DIR);
   expect(await downgradeInstallationMemorySchema(DATA_DIR, target)).toMatchObject({ status: "downgraded", to: target });
   const legacy = new DatabaseSync(join(DATA_DIR, "messages.db"));
   try {
+    expect(legacy.prepare("SELECT json FROM messages WHERE id='interrupted'").get()).toEqual({ json: JSON.stringify(interrupted) });
+    expect(legacy.prepare(activity).get()).toBeUndefined();
     // Historical opens use IF NOT EXISTS: collisions must already be gone at success.
     expect(legacy.prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'retired%'").all()).toEqual([]);
     const actual = (legacy.prepare("SELECT type,name,tbl_name,sql FROM sqlite_master").all() as Row[]).filter(isInboxProjectionObject);

@@ -52,6 +52,7 @@ function fire(target: Element, type: string, dt: Transfer, clientY = 0) {
   Object.defineProperty(event, 'clientY', { value: clientY });
   act(() => { target.dispatchEvent(event); });
 }
+const chipGone = () => vi.waitFor(() => expect(document.querySelector('.sb-drag-chip')).toBeNull());
 // jsdom lays nothing out: give each section a 100px box so the existing midpoint rule picks before (y 10) / after (y 90).
 function boxSections() {
   for (const el of document.querySelectorAll<HTMLElement>('[data-sidebar-section-id]')) {
@@ -89,9 +90,9 @@ describe('UI-SIDEBAR-PILLS-1222 Scope A on the real Sidebar', () => {
       expect(section(team).getAttribute('data-collapsed')).toBe(String(collapsed));
       expect(head.querySelector('button[aria-expanded]')!.getAttribute('aria-expanded')).toBe(String(!collapsed));
     }
-    // Collapsed only: a count chip of the section's rows (MAIN-RULING 2026-12-22T16:06:48Z); the open section has none.
-    expect(header('Beta').querySelector('.sb-count')?.textContent).toBe('2');
-    expect(header('Alpha').querySelector('.sb-count')).toBeNull();
+    // Collapsed only: how many rows it holds. The 1.0.28 design lock draws no chip, so the tooltip says it.
+    expect(header('Beta').querySelector('[aria-expanded]')!.getAttribute('title')).toContain('Expand Beta (2)');
+    expect(header('Alpha').querySelector('[aria-expanded]')!.getAttribute('title')).not.toContain('(');
   });
 
   it('A2: a section drag carries a named drag image, marks its source and draws an absolute drop line', async () => {
@@ -99,8 +100,8 @@ describe('UI-SIDEBAR-PILLS-1222 Scope A on the real Sidebar', () => {
     const dt = transfer();
     fire(grip('Alpha'), 'dragstart', dt);
     expect(dt.setDragImage).toHaveBeenCalledTimes(1);
-    const chip = dt.setDragImage.mock.calls[0][0] as HTMLElement;
-    expect(chip.classList.contains('sb-drag-chip')).toBe(true);
+    // 1.0.29, one look for every drag: the browser's own picture is blank, the sidebar's chip follows the pointer
+    const chip = document.querySelector<HTMLElement>('.sb-drag-chip')!;
     expect(chip.textContent).toContain('Alpha');
     expect(chip.textContent).toContain('2 bots');
     expect(document.body.contains(chip)).toBe(true);
@@ -135,9 +136,9 @@ describe('UI-SIDEBAR-PILLS-1222 Scope A on the real Sidebar', () => {
     const dt = transfer();
     fire(grip('Alpha'), 'dragstart', dt);
     fire(section('Gamma'), 'dragover', dt, 90);
-    const chip = dt.setDragImage.mock.calls[0]?.[0] as HTMLElement | undefined;
-    expect(chip && document.body.contains(chip)).toBe(true);
+    expect(document.querySelector('.sb-drag-chip')).not.toBeNull();
     fire(grip('Alpha'), 'dragend', dt);
+    await chipGone();
     expect(document.querySelector('.sb-drag-chip')).toBeNull();
     expect(document.querySelector('.sb-drop')).toBeNull();
     expect(document.querySelector('[data-drag-source]')).toBeNull();
@@ -149,16 +150,20 @@ describe('UI-SIDEBAR-PILLS-1222 Scope A on the real Sidebar', () => {
     const row = section('Alpha').querySelector<HTMLElement>('[data-sidebar-bot-row="a1"]')!;
     fire(row, 'dragstart', dt);
     fire(section('Beta'), 'dragover', dt, 50);
-    expect(section('Beta').getAttribute('data-bot-drop')).toBe('true');
+    expect(section('Beta').getAttribute('data-place')).toBe('over');
+    expect(section('Gamma').getAttribute('data-place')).toBe('ok');
+    expect(document.querySelector('.sb-say')!.textContent).toBe('Move to Beta');
     expect(header('Beta').querySelector('.sb-movehere')?.textContent).toBe('Move here');
     fire(section('Alpha'), 'dragover', dt, 50);
-    expect(section('Alpha').getAttribute('data-bot-drop')).toBeNull();
+    expect(section('Alpha').getAttribute('data-place')).toBeNull();
+    expect(document.querySelector('.sb-say')).toBeNull();
     expect(header('Alpha').querySelector('.sb-movehere')).toBeNull();
     expect(dt.setDragImage).toHaveBeenCalledTimes(1);
-    expect((dt.setDragImage.mock.calls[0][0] as HTMLElement).textContent).toContain('Alpha bot 1');
+    expect(document.querySelector('.sb-drag-chip')!.textContent).toContain('Alpha bot 1');
     fire(row, 'dragend', dt);
+    await chipGone();
     expect(document.querySelector('.sb-drag-chip')).toBeNull();
-    expect(document.querySelector('[data-bot-drop]')).toBeNull();
+    expect(document.querySelector('[data-place]')).toBeNull();
     expect(document.querySelector('.sb-movehere')).toBeNull();
   });
 
@@ -173,22 +178,33 @@ describe('UI-SIDEBAR-PILLS-1222 Scope A on the real Sidebar', () => {
     expect(document.body.textContent).toMatch(/Alpha moved to position \d of \d/);
   });
 
-  it('A4 (frame): the drag chip leaves document.body one frame after dragstart, for a section and for a bot', async () => {
+  it('A4 (1.0.29): the chip stands beside the pointer wherever it goes, and says where a section would land', async () => {
     await open(); boxSections();
-    const frames: FrameRequestCallback[] = [];
-    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => { frames.push(cb); return frames.length; });
+    const dt = transfer();
+    fire(grip('Alpha'), 'dragstart', dt);
+    fire(section('Gamma'), 'dragover', dt, 90);
+    expect(document.querySelector('.sb-say')!.textContent).toBe('Move below Gamma');
+    expect(document.querySelector<HTMLElement>('.sb-lift')!.style.top).toBe('106px');
+    fire(section('Gamma'), 'dragover', dt, 10);
+    expect(document.querySelector('.sb-say')!.textContent).toBe('Move above Gamma');
+    fire(document.body, 'dragover', dt, 300);
+    expect(document.querySelector('.sb-say')).toBeNull();
+    expect(document.querySelector('.sb-drop')).toBeNull();
+    expect(document.querySelector<HTMLElement>('.sb-lift')!.style.top).toBe('316px');
+  });
+
+  it('a closed team opens when a bot rests on it for 600 ms', async () => {
+    await open(['Beta']); boxSections();
+    vi.useFakeTimers();
     try {
-      for (const start of [grip('Alpha'), section('Beta').querySelector<HTMLElement>('[data-sidebar-bot-row="b1"]')!]) {
-        frames.length = 0;
-        const dt = transfer();
-        fire(start, 'dragstart', dt);
-        const chip = dt.setDragImage.mock.calls[0][0] as HTMLElement;
-        expect(document.body.contains(chip)).toBe(true); // in the document while the browser snapshots it
-        act(() => { for (const cb of frames.splice(0)) cb(0); });
-        expect(document.body.contains(chip)).toBe(false);
-        fire(start, 'dragend', dt);
-      }
-    } finally { raf.mockRestore(); }
+      const dt = transfer();
+      fire(section('Alpha').querySelector('[data-sidebar-bot-row="a1"]')!, 'dragstart', dt);
+      fire(section('Beta'), 'dragover', dt, 50);
+      act(() => { vi.advanceTimersByTime(500); });
+      expect(section('Beta').getAttribute('data-collapsed')).toBe('true');
+      act(() => { vi.advanceTimersByTime(120); });
+      expect(section('Beta').getAttribute('data-collapsed')).toBe('false');
+    } finally { vi.useRealTimers(); }
   });
 
   it('A5 (bot): the dragged bot\'s own row dims and the chip carries its face; dragend restores both', async () => {
@@ -198,7 +214,7 @@ describe('UI-SIDEBAR-PILLS-1222 Scope A on the real Sidebar', () => {
     fire(row, 'dragstart', dt);
     expect(row.getAttribute('data-drag-source')).toBe('true');
     expect(document.querySelectorAll('[data-sidebar-bot-row][data-drag-source]')).toHaveLength(1);
-    const chip = dt.setDragImage.mock.calls[0][0] as HTMLElement;
+    const chip = document.querySelector<HTMLElement>('.sb-drag-chip')!;
     const face = chip.querySelector('.sb-drag-chip__face');
     expect(face?.childElementCount).toBe(1);
     expect(chip.textContent).toContain('Alpha bot 1');
@@ -226,27 +242,39 @@ describe('UI-SIDEBAR-PILLS-1222 Scope A on the real Sidebar', () => {
     expect(more.closest('.sb-item')).toBe(item);
     const slot = row.querySelector<HTMLElement>('.sb-status');
     expect(slot?.closest('.sb-item')).toBe(item);
-    expect(slot?.querySelector('[data-sidebar-mark="waiting"]')?.classList.contains('sb-status__dot')).toBe(true);
+    // 1.0.28: waiting says so in words
+    expect(slot?.querySelector('[data-sidebar-mark="waiting"]')?.textContent).toBe('Needs you');
     // the words stay in the row's accessible name
     expect(row.querySelector('[data-sidebar-select]')?.getAttribute('aria-label')).toMatch(/Alpha bot 1/);
   });
 
-  it('Rows: a project row puts its kind on a badge on the avatar corner, not in the name line, and drops the permanent pr-12', async () => {
-    fixture.state = { ...fixture.state, groups: [{ id: 'g1', name: 'Fixture plan', memberIds: ['a1', 'b1'], channelProject: { goal: 'fixture' }, createdAt: 1 }] };
+  it('Rows: a channel row says its kind in words on its second line, not in the name line, and drops the permanent pr-12', async () => {
+    fixture.state = { ...fixture.state, groups: [{ id: 'g1', name: 'Fixture plan', memberIds: ['a1', 'b1'], createdAt: 1 }] };
     await open();
     const row = document.querySelector<HTMLElement>('button[title="Fixture plan"]')!;
     expect(row).not.toBeNull();
-    // the name line holds the name only; the kind sits on a badge on the avatar corner
+    // the name line holds the name only; the kind starts the second line (1.0.28 design lock)
     const name = [...row.querySelectorAll('span.truncate')].find(el => el.textContent === 'Fixture plan')!;
     expect(name.parentElement!.querySelector('svg')).toBeNull();
-    const badge = row.querySelector<HTMLElement>('.sb-row__kind');
-    expect(badge?.getAttribute('data-sb-kind')).toBe('project');
-    expect(badge?.querySelector('svg')).not.toBeNull();
+    expect(row.getAttribute('data-sb-kind')).toBe('channel');
+    expect(row.querySelector('.sb-row__line')?.textContent).toMatch(/^Channel · /);
     expect(row.className).not.toMatch(/\bpr-12\b/);
     const more = document.querySelector<HTMLElement>('button[aria-label="More actions for Fixture plan"]')!;
     expect(more.closest('.sb-item')).toBe(row.parentElement);
-    // stacked member faces wear the ring
+    // two member faces are stacked
     expect(row.querySelector('.sb-stack')?.childElementCount).toBe(2);
     expect(row.querySelector('.sb-status')).not.toBeNull();
+  });
+
+  it('Rows: a project is one line, a folder and its name, with its menu beside it (1.0.29)', async () => {
+    fixture.state = { ...fixture.state, groups: [{ id: 'g1', name: 'Fixture plan', memberIds: ['a1', 'b1'], channelProject: { goal: 'fixture' }, createdAt: 1 }] };
+    await open();
+    await act(async () => { await import("./SidebarProject"); });
+    const row = document.querySelector<HTMLElement>('button[title="Fixture plan"]')!;
+    expect(row.getAttribute('data-sb-kind')).toBe('project');
+    expect(row.querySelector('.sb-proj__glyph svg')).not.toBeNull();
+    expect(row.querySelector('.sb-row__line')).toBeNull();
+    expect(row.className).not.toMatch(/\bpr-12\b/);
+    expect(document.querySelector('button[aria-label="More actions for Fixture plan"]')!.closest('.sb-item')).toBe(row.parentElement);
   });
 });

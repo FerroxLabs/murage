@@ -7,6 +7,8 @@ import { afterEach, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import writeUpdateFeeds, { writeAppUpdate } from './offline-update-metadata.mjs';
 import { assertReleaseUpdateFeed } from './release-guard.mjs';
+import { releaseNotesText } from '../electron/release-notes-text.mjs';
+import { releaseHighlights } from '../src/lib/release-highlights.ts';
 const temps=[];
 afterEach(()=>temps.splice(0).forEach(dir=>removeTempDirSync(dir)));
 function fixture() {const dir=mkdtempSync(join(tmpdir(),'offline-updates-'));temps.push(dir);return dir;}
@@ -38,5 +40,9 @@ it('emits all platform feeds with exact final-byte hashes and updater payload fa
     expect(result.version).toBe('1.0.19');expect(result.files).toHaveLength(count);expect(result.path.endsWith(extension)).toBe(true);
     for(const file of result.files) {expect(file.size).toBe(Buffer.byteLength(file.url));expect(file.sha512).toBe(createHash('sha512').update(file.url).digest('base64'));}
     expect(result.sha512).toBe(result.files[0].sha512);
+    // The update card draws these lines (UpdateBanner.tsx): without notes in the feed it had none.
+    const notes=readFileSync(new URL('../release-notes/1.0.19.md',import.meta.url),'utf8');
+    expect(result.releaseNotes).toBe(notes);
+    expect(releaseHighlights(releaseNotesText(result.releaseNotes)).length).toBeGreaterThan(2);
   }
 });

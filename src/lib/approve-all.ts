@@ -191,6 +191,8 @@ export function approveClickAllowed(detail: number, pending: PendingKey | null):
 export function reviewResultKey(result: Pick<ApplyResult, "result" | "reason">): { key: LocaleKey; reason?: BulkReasonKey } {
   if (result.result === "approved") return { key: "approveAll.review.result.approved" };
   const reason = result.reason ?? "";
+  if (reason === "denied") return { key: `ux.l1.outcome.${reason}` };
+  if (reason === "answered") return { key: "questions.answered" };
   if (result.result === "not-applied" && reason === "batch-changed") return { key: "approveAll.review.result.batchChanged" };
   if (reason === "not-open" || reason === "fresh_auth_gone") return { key: "approveAll.review.result.stopped" };
   if (reason === "fresh_auth_changed") return { key: "approveAll.review.result.changed" };
@@ -206,12 +208,17 @@ const plural = (n: number): "one" | "other" => (n === 1 ? "one" : "other");
 export function resultLine(results: readonly ApplyResult[], botName: (threadId: string) => string): string {
   const approved = results.filter((r) => r.result === "approved").length;
   const stoppedWaiting = results.filter((r) => r.result !== "approved" && r.reason === "not-open");
-  const others = results.filter((r) => r.result !== "approved" && r.reason !== "not-open").length;
+  const outcomes = ["denied", "answered", "waiting"];
+  const others = results.filter(r => r.result !== "approved" && r.reason !== "not-open" && !outcomes.includes(r.reason ?? "")).length;
   let line = stoppedWaiting.length
     ? t(`approveAll.result.stopped.${plural(stoppedWaiting.length)}` as LocaleKey, { n: approved, m: stoppedWaiting.length, bot: [...new Set(stoppedWaiting.map((r) => botName(r.threadId)))].join(", ") })
-    : t(`approveAll.result.done.${plural(approved)}` as LocaleKey, { n: approved });
+    : !approved ? "" : t(`approveAll.result.done.${plural(approved)}` as LocaleKey, { n: approved });
+  for (const reason of outcomes) {
+    const count = results.filter(r => r.reason === reason).length;
+    if (count) line += ` ${t(reviewResultKey({ result: "skipped", reason }).key)} ${count}.`;
+  }
   if (others) line += ` ${t(`approveAll.result.left.${plural(others)}` as LocaleKey, { m: others })}`;
-  return line;
+  return line.trim();
 }
 
 interface Challenge { v: 1; nonce: string; digest: string; decision: "allow"; expiresAt: number }

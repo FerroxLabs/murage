@@ -22,6 +22,7 @@
 // The suggestion rows live in memory_scope_bindings under the same subject as
 // finished procedure reviews, so forgetting an evidence message reaches them
 // through the existing sweep (evolution-forgetting.ts).
+import { threadExcluded } from "./deny.ts";
 import { assertMemoryGate, memoryGate } from "./memory-gate.ts";
 import { noteIdentityEpoch } from "./provenance-stamp.ts";
 import { createHash } from "node:crypto";
@@ -220,6 +221,7 @@ export function reconcileOutstandingChanges(db: DatabaseSync, limit = 20): numbe
 
 /** Chips under this thread's replies for automatic skill and routine changes. */
 export function procedureChipItemsForThread(db: DatabaseSync, input: { botId: string; threadId: string; now?: number }): ChipItem[] {
+  if (threadExcluded(db, input.threadId)) return [];
   const now = input.now ?? Date.now();
   const rows = db.prepare(`SELECT * FROM memory_learning_events WHERE bot_id=? AND kind='guide-applied' AND json_extract(detail,'$.procedure')=1
     AND json_extract(detail,'$.threadId')=? AND json_extract(detail,'$.replyMessageId') IS NOT NULL AND json_extract(detail,'$.publishState') IS NULL AND (undone_at IS NULL OR undone_at>=?)
@@ -245,6 +247,7 @@ export function improvedMomentForEvent(db: DatabaseSync, eventId: string): Impro
   if (!event || !event.bot_id) return null;
   const detail = safeDetail(event);
   if (detail.procedure !== 1 || detail.via !== "automatic" || typeof detail.threadId !== "string" || !detail.threadId || typeof detail.replyMessageId !== "string" || !detail.replyMessageId) return null;
+  if (threadExcluded(db, detail.threadId)) return null;
   const item = chipItemOf(event);
   return { eventId: item.eventId, botId: String(event.bot_id), threadId: detail.threadId, replyMessageId: item.replyMessageId, template: item.template, text: item.text, procedureKind: item.procedureKind! };
 }

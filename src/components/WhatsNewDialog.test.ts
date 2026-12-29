@@ -81,7 +81,7 @@ describe("what's new cards", () => {
   it("carries each card's buttons, as in the mockups", () => {
     // Pager dots are buttons too (three, no text), and come last.
     const buttons = (html: string) => [...html.matchAll(/<button(?![^>]*data-whats-new-dot)[^>]*>([\s\S]*?)<\/button>/g)].map(([, inner]) => text(inner).trim());
-    expect(buttons(render(0))).toEqual(["", "Open Teams", "Next"]);
+    expect(buttons(render(0))).toEqual(["Close", "Next", "Open Teams"]);
     const highlights = buttons(render(1));
     expect(highlights.slice(-3)).toEqual(["Back", "Next", "Got it"]);
     expect(highlights.length).toBe(9);
@@ -326,10 +326,10 @@ describe("the 1.0.6 page", () => {
 
   it("leads with Murage for Chrome in the Chrome Web Store", () => {
     const hero = text(render106(0));
-    expect(hero).toContain("NEW IN MURAGE");
+    expect(hero).toContain("New in Murage");
     expect(hero).toContain("Murage for Chrome is here");
     expect(hero).toContain("Add it from the Chrome Web Store and your bot works beside you in your own browser, on the sites you choose.");
-    expect(buttons(render106(0))).toEqual(["", "Open Chrome Web Store", "Next"]);
+    expect(buttons(render106(0))).toEqual(["Close", "Next", "Open Chrome Web Store"]);
     expect(render106(0)).toContain('alt="Two matching gold glass rings, one set inside the other"');
     expect(render106(0)).toMatch(/<img[^>]*class="block h-full w-full object-contain object-right"/);
     expect(whatsNewContent("1.0.6")!.hero.title).toBe("Murage for Chrome is here");
@@ -426,7 +426,7 @@ describe("one page per release, from 1.0.14 on", () => {
   const allCopy = (version: string) => Array.from({ length: whatsNewCardCount(version) }, (_, index) => text(renderAt(version, index))).join(" ");
 
   it("labels each page with its own version", () => {
-    for (const version of Object.keys(WHATS_NEW_PAGES)) expect(text(renderAt(version, 0)), version).toContain(`NEW IN MURAGE ${version}`);
+    for (const version of Object.keys(WHATS_NEW_PAGES)) expect(text(renderAt(version, 0)), version).toContain(version === "0.1.61" ? "NEW IN MURAGE 0.1.61" : `New in Murage ${version}`);
     expect(renderAt("1.0.15", 0)).toContain('data-whats-new-version="1.0.15"');
   });
 
@@ -434,7 +434,7 @@ describe("one page per release, from 1.0.14 on", () => {
     expect(whatsNewCardCount("1.0.15")).toBe(3);
     const hero = text(renderAt("1.0.15", 0));
     expect(hero).toContain("New bots start on Fuigo");
-    expect(buttons(renderAt("1.0.15", 0))).toEqual(["", "Open Engines", "Next"]);
+    expect(buttons(renderAt("1.0.15", 0))).toEqual(["Close", "Next", "Open Engines"]);
     expect(WHATS_NEW_TILES_1015.map((tile) => [tile.action, tile.title])).toEqual([
       ["needsYou", "Answer in one place"],
       ["allChats", "All chats, easier to get around"],
@@ -458,7 +458,7 @@ describe("one page per release, from 1.0.14 on", () => {
   it("1.0.18 leads with Approve in one tap, then its list, on art already in the app", () => {
     expect(whatsNewCardCount("1.0.18")).toBe(2);
     expect(text(renderAt("1.0.18", 0))).toContain("Approve in one tap");
-    expect(buttons(renderAt("1.0.18", 0))).toEqual(["", "Open Needs you", "Next"]);
+    expect(buttons(renderAt("1.0.18", 0))).toEqual(["Close", "Next", "Open Needs you"]);
     const more = renderAt("1.0.18", 1);
     expect(buttons(more)).toEqual(["Back", "Let's go"]);
     for (const line of WHATS_NEW_MORE_1018) expect(text(more)).toContain(line);
@@ -471,7 +471,7 @@ describe("one page per release, from 1.0.14 on", () => {
   it("1.0.17 leads with Approve all, then its list, on art already in the app", () => {
     expect(whatsNewCardCount("1.0.17")).toBe(2);
     expect(text(renderAt("1.0.17", 0))).toContain("Approve all");
-    expect(buttons(renderAt("1.0.17", 0))).toEqual(["", "Open Needs you", "Next"]);
+    expect(buttons(renderAt("1.0.17", 0))).toEqual(["Close", "Next", "Open Needs you"]);
     const more = renderAt("1.0.17", 1);
     expect(buttons(more)).toEqual(["Back", "Let's go"]);
     for (const line of WHATS_NEW_MORE_1017) expect(text(more)).toContain(line);
@@ -484,7 +484,7 @@ describe("one page per release, from 1.0.14 on", () => {
   it("1.0.16 leads with Health, then its list, on art already in the app", () => {
     expect(whatsNewCardCount("1.0.16")).toBe(2);
     expect(text(renderAt("1.0.16", 0))).toContain("Health shows what to fix first");
-    expect(buttons(renderAt("1.0.16", 0))).toEqual(["", "Open Health", "Next"]);
+    expect(buttons(renderAt("1.0.16", 0))).toEqual(["Close", "Next", "Open Health"]);
     const more = renderAt("1.0.16", 1);
     expect(buttons(more)).toEqual(["Back", "Let's go"]);
     for (const line of WHATS_NEW_MORE_1016) expect(text(more)).toContain(line);
@@ -512,7 +512,7 @@ describe("one page per release, from 1.0.14 on", () => {
     try {
       expect(whatsNewCardCount("9.9.9")).toBe(1);
       const hero = renderAt("9.9.9", 0);
-      expect(buttons(hero)).toEqual(["", "Open Engines", "Got it"]);
+      expect(buttons(hero)).toEqual(["Close", "Got it", "Open Engines"]);
       expect(hero).toContain(">Read the full release notes</a>");
       expect(hero).not.toContain("data-whats-new-dot");
     } finally {
@@ -545,7 +545,7 @@ describe("one page per release, from 1.0.14 on", () => {
     if (target.kind !== "page") throw new Error("1.0.26 opens the release notes, not a page");
     const draw = (index: number) => renderToStaticMarkup(createElement(WhatsNewCard, { index, version: target.version, releaseNotesUrl: target.releaseNotesUrl, onNext: () => {}, onClose: () => {}, onAction: () => {} }));
     const hero = text(draw(0));
-    expect(hero).toContain("NEW IN MURAGE 1.0.26");
+    expect(hero).toContain("New in Murage 1.0.26");
     // q1026-wnlayout (MAIN-RULING r168 F1): the hero is one big thing; the catch-up title heads the tiles card.
     expect(text(draw(1))).toContain("Highlights since 1.0.19");
   });

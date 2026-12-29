@@ -19,13 +19,13 @@ const TermsUnreachable = lazy(() => import("./TermsScreens").then((m) => ({ defa
 
 const blank = <BrandFrame />;
 
-/** Renders the app only once the terms are accepted. */
+/** Renders the app only once the terms are accepted, and only while this device is signed in. */
 export function TermsGate({ children }: { children: ReactNode }) {
   const { status, phase, accept, retry, recheck, failures } = useTerms(api);
   const { state } = useStore();
-  // A browser whose session ended cannot clear a terms check by retrying: show
-  // the way back (Pair again) from the gate itself. The app stays unmounted.
-  if (phase !== "clear" && state.signedOut) return <SignedOutCard />;
+  // Only after the door itself said 401 (lib/session-check.ts), and final for this page: the way back (Pair again) is all there is. The app
+  // is unmounted, not covered: what is under a card can still be reached by keyboard and screen reader.
+  if (state.signedOut) return <SignedOutCard />;
   if (phase === "clear") return <>{children}</>;
   // The brand frame, not the app: a frame of the app before the screen would be the bug.
   if (phase === "loading") return blank;

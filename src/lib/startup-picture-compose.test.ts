@@ -153,16 +153,16 @@ describe("B6b the saved face SVG is a standalone image and its ids do not collid
 });
 
 describe("B6c a theme change between starts composes the lockup in the new theme from the same cached faces", () => {
-  it("embeds the same two cached faces whether the start is dark or light, in that theme's lockup", () => {
+  it("keeps both cached faces and the tip out of either theme", () => {
     const picture = validatePicture({ v: 1, tipNext: 2, faceA: MASCOT("idle"), faceB: MASCOT("happy"), tip: { id: "hire", head: "Hire a teammate for any job", line: "l", try: "t" }, at: 1 });
     const decode = (options: { dark: boolean }) => decodeURIComponent(splashPage({ ...options, mode: "tip", picture, language: "en" }).split(",").slice(1).join(","));
     const dark = decode({ dark: true });
     const light = decode({ dark: false });
     const face = (page: string, state: string) => page.includes(Buffer.from(MASCOT(state)).toString("base64"));
     for (const page of [dark, light]) {
-      expect(face(page, "idle")).toBe(true);
-      expect(face(page, "happy")).toBe(true);
-      expect(page).toContain("Hire a teammate for any job");
+      expect(face(page, "idle")).toBe(false);
+      expect(face(page, "happy")).toBe(false);
+      expect(page).not.toContain("Hire a teammate for any job");
     }
     expect(dark).not.toBe(light);
   });

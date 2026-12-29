@@ -19,6 +19,7 @@ import { RuntimeAudienceCollector } from "./harness/audience-collector.ts";
 import { isSharedWorkRow } from "./shared-work.ts";
 import { initializeOwnerLimitStorage } from "./owner-limit-continuation.ts";
 import { isFluxHost } from "./flux-usage-tags.ts";
+import { noteFluxTurnStart } from "./flux-key-health.ts";
 import { fluxIdIsRoutable, fluxModelId, isFluxModel } from "./flux-surface.ts";
 import { fluxAccessScope } from "./flux-model-access.ts";
 import { assertRecallDispatch } from "./memory/recall-readiness.ts";
@@ -50,8 +51,8 @@ function admittedTurn(threadId = "thread", botId = "lead") {
 const fluxDispatchScope = () => seam("fluxDispatchScope", { providerConnections: { resolve: () => undefined }, fluxAccessScope, fluxModelId, fluxIdIsRoutable });
 // MAIN INT-CONFLICT-DEFAULT: int-train5 retains real consuming fences;
 // salv-spend owns the native accounting route, with no backup application.
-function nativeSpendDispatch(internalTurnOwners: Map<string, { generation: string }> = new Map()) {
-  const claimOwnerLimitDispatch = seam("claimOwnerLimitDispatch", { limitActiveDispatches: new Map() });
+function nativeSpendDispatch(internalTurnOwners: Map<string, { generation: string }> = new Map(), limitActiveDispatches = new Map()) {
+  const claimOwnerLimitDispatch = seam("claimOwnerLimitDispatch", { limitActiveDispatches });
   return seam("dispatchSpendTurn", {
     internalTurnOwners, isFluxHost, isFluxModel, claimOwnerLimitDispatch, fluxDispatchScope: fluxDispatchScope(),
     fluxKey: () => { throw Error("native accounting turn requested a Flux key"); },
@@ -63,7 +64,8 @@ function usageFixture() {
   const request = { id: "usage-request", groupId: "g", admissionKey: "usage:gen", state: "running", targetThreadId: "thread", dispatchedAt: 100, ownerWaitMs: 20, waitingSince: null };
   const owner = { botId: "lead", generation: "gen", notOwnerAudience: false };
   const internalTurnOwners = new Map([["thread", owner]]);
-  const dispatchSpendTurn = nativeSpendDispatch(internalTurnOwners);
+  const limitActiveDispatches = new Map();
+  const dispatchSpendTurn = nativeSpendDispatch(internalTurnOwners, limitActiveDispatches);
   const pending = new Map(); const turns = new Map(); const bindings = new Map();
   const internalResponseBindings = new Map();
   const settle = vi.fn(); const complete = vi.fn(); const insert = vi.fn((_db: unknown, _input: unknown) => ({ request }));
@@ -74,7 +76,7 @@ function usageFixture() {
   // Local role: index.ts declares the home execution gate undefined.
   const deps = { ledgerCompletionSources: new WeakMap([[ledgerLease, completionSource]]), homeExecutionGate: undefined, fluxMemoryCapture: { begin() {}, observe() {}, readSpace: (_turn: unknown): string | undefined => undefined }, fluxFirstTokenProbe: { begin() {}, observe() {} }, internalTurnOwners, turnRequestByGeneration: bindings, groupTurnOperations: new Map(), delegationWatch: new Map(), syncAskRequests: new Map(),
     // Native accounting fixture has no backup limit turn; the real dispatch/fence still runs.
-    limitTurns: Object.assign(new Map(), { bindProvider: vi.fn() }), dispatchProjectUsageTurn, dispatchSpendTurn, engineLimitLine, engineLimitText, murageLine,
+    limitActiveDispatches, limitTurns: Object.assign(new Map(), { bindProvider: vi.fn() }), dispatchProjectUsageTurn, dispatchSpendTurn, engineLimitLine, engineLimitText, murageLine,
     // Accounting runs behind the same retained input and consuming binding as a real dispatch.
     assertEngineInput, fencedTurnInput, checkedOpenTurns, bindConsumingTurn, refuseRetainedTurn, refuseConsumingTurn,
     // Execute the production generation/brand check at the same retained binding seam.
@@ -97,7 +99,7 @@ function usageFixture() {
     fluxCaptureHeld: () => false,
     // background work is told by the dispatch's own request (a routine's): the real classifier
     turnIsBackground,
-    assertRecallDispatch,
+    assertRecallDispatch, noteFluxTurnStart, isFluxModel,
     // X3: the engine shell launch is registered only for the adapter call (the real registry, a fixed generation)
     randomUUID: () => "shell-generation", shellSessions: new ShellSessionRegistry(), latestIncarnation,
     spawnFolder: seam("spawnFolder", { realpathSync }),

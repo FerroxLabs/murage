@@ -5,19 +5,19 @@ const image=()=>new Response(JSON.stringify({model:"reported-image-model",data:[
 const parameters={output_format:{type:"enum",values:["png","webp"]},quality:{type:"enum",values:["low","medium","high"]},size:{type:"enum",values:["1024x1024"]}};
 function fixture(provider:ImageProvider="openai",apiKey="FAKE_CREDENTIAL_CANARY") {
  let connection:ImageConnection|null={id:provider,provider,apiKey,revision:"initial"};
- const fetcher=vi.fn<typeof fetch>(async input=>String(input).endsWith("/images/models")?new Response(JSON.stringify({data:[{id:"openai/gpt-image-2",name:"GPT Image 2",architecture:{output_modalities:["image"]},supported_parameters:parameters}]})):String(input).endsWith("/endpoints")?new Response(JSON.stringify({endpoints:[{provider_tag:"openai",supported_parameters:parameters}]})):image());
+ const fetcher=vi.fn<typeof fetch>(async input=>String(input).endsWith("/images/models")?new Response(JSON.stringify({data:[{id:"openai/gpt-image-2.6-flare",name:"GPT Image 2",architecture:{output_modalities:["image"]},supported_parameters:parameters}]})):String(input).endsWith("/endpoints")?new Response(JSON.stringify({endpoints:[{provider_tag:"openai",supported_parameters:parameters}]})):image());
  const service=new ImageGenerationService({resolveConnection:id=>id===provider?connection:null,connectionIds:()=>[provider],fetch:fetcher});
  const finish=vi.fn(async()=>{}),publish=vi.fn(async()=>({id:"owned-artifact"})),assertActive=vi.fn(()=>{});
  const reserve=vi.fn(async()=>({finish}));const hooks={assertActive,reserve,publish};
  return{service,fetcher,finish,publish,assertActive,reserve,hooks,request:{connectionId:provider,prompt:"A watercolor mountain"},setConnection:(next:ImageConnection|null)=>{connection=next;}};
 }
 it("lists connections and defaults without revealing credentials or probing paid endpoints",()=>{
- const f=fixture();expect(f.service.listConnections()).toEqual([{id:"openai",provider:"openai",defaultModel:"gpt-image-2"}]);expect(JSON.stringify(f.service.listConnections())).not.toContain("CANARY");expect(f.fetcher).not.toHaveBeenCalled();
+ const f=fixture();expect(f.service.listConnections()).toEqual([{id:"openai",provider:"openai",defaultModel:"gpt-image-2.6-flare"}]);expect(JSON.stringify(f.service.listConnections())).not.toContain("CANARY");expect(f.fetcher).not.toHaveBeenCalled();
 });
 it("B15 refreshes the approved endpoint capability before dispatch and fails closed if it changed",async()=>{
  const f=fixture("openrouter");let approved=false;
  f.reserve.mockImplementation(async()=>{approved=true;return{finish:f.finish};});
- f.fetcher.mockImplementation(async input=>String(input).endsWith("/images/models")?new Response(JSON.stringify({data:[{id:"openai/gpt-image-2",architecture:{output_modalities:["image"]},supported_parameters:parameters}]})):String(input).endsWith("/endpoints")?new Response(JSON.stringify({endpoints:approved?[]:[{provider_tag:"openai",supported_parameters:parameters}]})):image());
+ f.fetcher.mockImplementation(async input=>String(input).endsWith("/images/models")?new Response(JSON.stringify({data:[{id:"openai/gpt-image-2.6-flare",architecture:{output_modalities:["image"]},supported_parameters:parameters}]})):String(input).endsWith("/endpoints")?new Response(JSON.stringify({endpoints:approved?[]:[{provider_tag:"openai",supported_parameters:parameters}]})):image());
  await expect(f.service.generate(f.request,f.hooks)).rejects.toMatchObject({code:"capability-changed",outcome:"not-dispatched"});
  expect(f.fetcher.mock.calls.filter(([,init])=>init?.method==="POST")).toHaveLength(0);expect(f.finish).toHaveBeenCalledWith("not-dispatched");
 });
@@ -38,16 +38,16 @@ it("B15 rechecks authority after post-approval capability reads",async()=>{
 it("posts one OpenAI GPT Image 2 generation after reservation and returns decoded artifact metadata",async()=>{
  const f=fixture();const result=await f.service.generate(f.request,f.hooks);
  expect(f.fetcher).toHaveBeenCalledOnce();const[url,init]=f.fetcher.mock.calls[0]!;expect(url).toBe("https://api.openai.com/v1/images/generations");expect(init?.redirect).toBe("error");
- expect(JSON.parse(String(init?.body))).toEqual({model:"gpt-image-2",prompt:f.request.prompt,n:1,quality:"medium",size:"1024x1024",output_format:"png",stream:true,partial_images:1});
+ expect(JSON.parse(String(init?.body))).toEqual({model:"gpt-image-2.6-flare",prompt:f.request.prompt,n:1,quality:"medium",size:"1024x1024",output_format:"png",stream:true,partial_images:1});
  expect(f.reserve.mock.invocationCallOrder[0]).toBeLessThan(f.fetcher.mock.invocationCallOrder[0]!);
- expect(f.publish.mock.calls[0]).toEqual([expect.objectContaining({mime:"image/png",bytes:Buffer.from(PNG,"base64")}),expect.objectContaining({model:"gpt-image-2",reportedModel:"reported-image-model",usage:{inputTokens:12,outputTokens:23,costUsd:0.04}})]);
+ expect(f.publish.mock.calls[0]).toEqual([expect.objectContaining({mime:"image/png",bytes:Buffer.from(PNG,"base64")}),expect.objectContaining({model:"gpt-image-2.6-flare",reportedModel:"reported-image-model",usage:{inputTokens:12,outputTokens:23,costUsd:0.04}})]);
  expect(f.finish).toHaveBeenCalledWith("published");expect(result.artifact.id).toBe("owned-artifact");
 });
 it("uses multipart OpenAI edits containing every approved reference and never sends input_fidelity",async()=>{
  const f=fixture();const references=[{bytes:Buffer.from(PNG,"base64"),mime:"image/png" as const},{bytes:Buffer.from(PNG,"base64"),mime:"image/png" as const}];
  await f.service.generate({...f.request,operation:"edit"},f.hooks,references);
  const[url,init]=f.fetcher.mock.calls[0]!;expect(url).toBe("https://api.openai.com/v1/images/edits");expect(init?.body).toBeInstanceOf(FormData);
- const form=init!.body as FormData;expect(form.getAll("image[]")).toHaveLength(2);expect(form.get("model")).toBe("gpt-image-2");expect(form.has("input_fidelity")).toBe(false);expect(form.has("response_format")).toBe(false);
+ const form=init!.body as FormData;expect(form.getAll("image[]")).toHaveLength(2);expect(form.get("model")).toBe("gpt-image-2.6-flare");expect(form.has("input_fidelity")).toBe(false);expect(form.has("response_format")).toBe(false);
  expect(init?.headers).not.toHaveProperty("content-type");
 });
 it("defaults Flux to flux-image GPT2.5 Flare high after approval",async()=>{
@@ -63,9 +63,9 @@ it("requires explicit Imagine selection for xAI rather than silently substitutin
 });
 it("discovers OpenRouter raster models and pins a compatible endpoint without fallback",async()=>{
  const f=fixture("openrouter");await f.service.generate(f.request,f.hooks);
- expect(f.fetcher.mock.calls.map(call=>call[0])).toEqual(["https://openrouter.ai/api/v1/images/models","https://openrouter.ai/api/v1/images/models/openai/gpt-image-2/endpoints","https://openrouter.ai/api/v1/images/models","https://openrouter.ai/api/v1/images/models/openai/gpt-image-2/endpoints","https://openrouter.ai/api/v1/images"]);
+ expect(f.fetcher.mock.calls.map(call=>call[0])).toEqual(["https://openrouter.ai/api/v1/images/models","https://openrouter.ai/api/v1/images/models/openai/gpt-image-2.6-flare/endpoints","https://openrouter.ai/api/v1/images/models","https://openrouter.ai/api/v1/images/models/openai/gpt-image-2.6-flare/endpoints","https://openrouter.ai/api/v1/images"]);
  expect(f.fetcher.mock.calls[0]![1]?.headers).toBeUndefined();expect(f.fetcher.mock.calls[1]![1]?.headers).toBeUndefined();
- expect(JSON.parse(String(f.fetcher.mock.calls[4]![1]?.body))).toEqual({model:"openai/gpt-image-2",prompt:f.request.prompt,n:1,output_format:"png",provider:{only:["openai"],allow_fallbacks:false}});
+ expect(JSON.parse(String(f.fetcher.mock.calls[4]![1]?.body))).toEqual({model:"openai/gpt-image-2.6-flare",prompt:f.request.prompt,n:1,output_format:"png",provider:{only:["openai"],allow_fallbacks:false}});
 });
 it("marks vector-only and unknown-format OpenRouter models unavailable and excludes untrusted model paths",()=>{
  const rows=parseOpenRouterImageCatalog({data:[
@@ -178,8 +178,8 @@ function strict(provider:ImageProvider,endpoints:unknown={endpoints:[{provider_t
   const url=new URL(String(input)),auth=new Headers(init?.headers).get("authorization");
   if(init?.method==="POST"){if(url.origin!==ORIGIN[provider]||auth!==`Bearer ${CANARY[provider]}`)throw new Error("credential sent to the wrong origin");return image();}
   if(auth!==null)throw new Error("catalog read carried a credential");
-  if(url.href==="https://openrouter.ai/api/v1/images/models")return new Response(JSON.stringify({data:[{id:"openai/gpt-image-2",name:"GPT Image 2",architecture:{output_modalities:["image"]},supported_parameters:{quality:parameters.quality}}]}));
-  if(url.href==="https://openrouter.ai/api/v1/images/models/openai/gpt-image-2/endpoints")return new Response(JSON.stringify(endpoints));
+  if(url.href==="https://openrouter.ai/api/v1/images/models")return new Response(JSON.stringify({data:[{id:"openai/gpt-image-2.6-flare",name:"GPT Image 2",architecture:{output_modalities:["image"]},supported_parameters:{quality:parameters.quality}}]}));
+  if(url.href==="https://openrouter.ai/api/v1/images/models/openai/gpt-image-2.6-flare/endpoints")return new Response(JSON.stringify(endpoints));
   throw new Error(`unexpected fetch ${url.href}`);
  });
  const posts=()=>f.fetcher.mock.calls.filter(call=>call[1]?.method==="POST");
@@ -241,10 +241,10 @@ it("F1-T3 pins the openai endpoint for OpenRouter input_references, refreshes it
  f.fetcher.mockImplementation(async(input,init)=>{if(String(input).endsWith("/endpoints"))endpointTimeout=timeouts.mock.calls.at(-1)?.[0];return inner(input,init);});
  try{
   const result=await f.service.generate(openRouterEdit,f.hooks,[ref(PNG),ref(PNG_B)]);
-  expect(f.fetcher.mock.calls.map(call=>call[0])).toEqual(["https://openrouter.ai/api/v1/images/models","https://openrouter.ai/api/v1/images/models/openai/gpt-image-2/endpoints","https://openrouter.ai/api/v1/images/models","https://openrouter.ai/api/v1/images/models/openai/gpt-image-2/endpoints","https://openrouter.ai/api/v1/images"]);
+  expect(f.fetcher.mock.calls.map(call=>call[0])).toEqual(["https://openrouter.ai/api/v1/images/models","https://openrouter.ai/api/v1/images/models/openai/gpt-image-2.6-flare/endpoints","https://openrouter.ai/api/v1/images/models","https://openrouter.ai/api/v1/images/models/openai/gpt-image-2.6-flare/endpoints","https://openrouter.ai/api/v1/images"]);
   expect(endpointTimeout).toBe(15_000);
   expect(f.fetcher.mock.invocationCallOrder[1]).toBeLessThan(f.reserve.mock.invocationCallOrder[0]!);expect(f.reserve.mock.invocationCallOrder[0]).toBeLessThan(f.fetcher.mock.invocationCallOrder[2]!);
-  expect(JSON.parse(String(f.posts()[0]![1]?.body))).toEqual({model:"openai/gpt-image-2",prompt:"Edit the fixture",n:1,output_format:"png",provider:{only:["openai"],allow_fallbacks:false},
+  expect(JSON.parse(String(f.posts()[0]![1]?.body))).toEqual({model:"openai/gpt-image-2.6-flare",prompt:"Edit the fixture",n:1,output_format:"png",provider:{only:["openai"],allow_fallbacks:false},
    input_references:[{type:"image_url",image_url:{url:dataUrl(PNG)}},{type:"image_url",image_url:{url:dataUrl(PNG_B)}}]});
   expect((f.reserve.mock.calls[0] as unknown[])[0]).toMatchObject({provider:"openrouter",operation:"edit",referenceCount:2,endpointTag:"openai"});
   expect(result.metadata).toMatchObject({endpointTag:"openai",upstreamProvider:"openai"});
@@ -270,7 +270,7 @@ it("F1-T3 fails closed before approval when the pinned endpoint record is absent
 });
 it("F1-T3 catalog shows OpenRouter GPT2 editing only after the pinned endpoint check and keeps generation when the check fails",async()=>{
  const ok=strict("openrouter");const models=(await ok.service.getCatalog("openrouter")).models;
- expect(models).toEqual([expect.objectContaining({id:"openai/gpt-image-2",generate:true,edit:true,maxReferences:16,capabilities:expect.objectContaining({maxReferences:16,maxPromptChars:32000})})]);expect(models[0]).not.toHaveProperty("editUnavailableReason");
+ expect(models).toEqual([expect.objectContaining({id:"openai/gpt-image-2.6-flare",generate:true,edit:true,maxReferences:16,capabilities:expect.objectContaining({maxReferences:16,maxPromptChars:32000})})]);expect(models[0]).not.toHaveProperty("editUnavailableReason");
  const lower=strict("openrouter",{endpoints:[{provider_tag:"openai",supported_parameters:{...gpt2Endpoint,input_references:{type:"range",min:0,max:2}}}]});expect((await lower.service.getCatalog("openrouter")).models[0]).toMatchObject({edit:true,maxReferences:2});
  const down=strict("openrouter");const inner=down.fetcher.getMockImplementation()!;down.fetcher.mockImplementation(async(input,init)=>String(input).endsWith("/endpoints")?new Response("no",{status:500}):inner(input,init));
  expect((await down.service.getCatalog("openrouter")).models[0]).toMatchObject({generate:true,edit:false,maxReferences:0,editUnavailableReason:expect.stringContaining("could not be verified")});
@@ -374,15 +374,15 @@ it("passes the reservation's refusal through as the tool's words", async () => {
 });
 
 it("B1b probe cannot dispatch its paid fallback after authority closes during catalog preparation",async()=>{
- const f=fixture("openrouter");expect((await f.service.probe("openrouter","openai/gpt-image-2")).ok).toBe(true);f.fetcher.mockClear();let open=true,release!:()=>void;
+ const f=fixture("openrouter");expect((await f.service.probe("openrouter","openai/gpt-image-2.6-flare")).ok).toBe(true);f.fetcher.mockClear();let open=true,release!:()=>void;
  const prepared=new Promise<void>(resolve=>{release=resolve;});let started!:()=>void;const entered=new Promise<void>(resolve=>{started=resolve;});
  f.fetcher.mockImplementation(async(input,init)=>{
-  if(String(input).endsWith("/images/models")){started();await prepared;return new Response(JSON.stringify({data:[{id:"openai/gpt-image-2",name:"GPT Image 2",architecture:{output_modalities:["image"]},supported_parameters:parameters}]}));}
+  if(String(input).endsWith("/images/models")){started();await prepared;return new Response(JSON.stringify({data:[{id:"openai/gpt-image-2.6-flare",name:"GPT Image 2",architecture:{output_modalities:["image"]},supported_parameters:parameters}]}));}
   if(String(input).endsWith("/endpoints"))return new Response(JSON.stringify({endpoints:[{provider_tag:"openai",supported_parameters:parameters}]}));
   if(init?.method === "POST")return image();return new Response(JSON.stringify({data:[]}));
  });
  const control={signal:new AbortController().signal,assertActive:()=>{if(!open)throw Error("fixture hold");}};
- const probe=f.service.probe("openrouter","openai/gpt-image-2",control);await entered;open=false;release();
+ const probe=f.service.probe("openrouter","openai/gpt-image-2.6-flare",control);await entered;open=false;release();
  const result=await probe;expect(f.fetcher.mock.calls.filter(([,init])=>init?.method === "POST")).toHaveLength(0);expect(result).toMatchObject({ok:false,errorCode:"not-authorized"});
 });
 

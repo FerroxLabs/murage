@@ -20,7 +20,7 @@ import type { Message, Store } from "../store.ts";
 import type { PublishCardData, PublishProgress } from "../../shared/publish-card.ts";
 import { type PublishedSite } from "../../shared/published-sites.ts";
 import { PublishError } from "./errors.ts";
-import { createSite, deleteDeploy, deleteSite, deployZip, findSiteByAddress, getDeploy, getSite, isPublicHttpsUrl, liveCheck } from "./netlify.ts";
+import { createSite, deleteDeploy, deleteSite, deployZip, findSiteByAddress, getDeploy, getSite, isPublicHttpsUrl, liveCheck, siteIsGone, withNothingLeft } from "./netlify.ts";
 import { listSite, resolveSiteFolder } from "./site-files.ts";
 import { zipStore } from "./zip.ts";
 import { murageLine } from "../murage-line.ts";
@@ -94,6 +94,8 @@ export function publishAnswerAllowed(requestId: string, behavior: string, surfac
 
 export class PublishOperations {
   private readonly busy = new Map<string, number>();
+  /** New sites being published now: they are on record already, but the owner's list does not say yet that they did not finish. */
+  private readonly goingUp = new Set<string>();
   private readonly registry: SiteRegistry;
   private readonly options: {
     store: Store; waiting: (threadId: string, waiting: boolean, requestId: string, messageId?: string, botId?: string, generation?: string) => void;
@@ -114,12 +116,18 @@ export class PublishOperations {
 
   // ---- site records: bot -> the sites it may change ----
   /** The sites this bot may update or take down. */
-  sitesFor(botId: string): PublishedSite[] { return this.registry.forOwner(botId); }
+  sitesFor(botId: string): PublishedSite[] { return this.registry.forOwner(botId).filter(site => !this.goingUp.has(site.siteId.toLowerCase())); }
   private saveSite(botId: string, site: PublishedSite, includeAll?: boolean) {
     this.registry.save(botId, site, includeAll);
   }
-  private forgetSite(botId: string, siteId: string, includeAll?: boolean) {
-    this.registry.remove(botId, siteId, includeAll);
+  /** Take the site down and off every bot's list. "No such site" from Netlify proves nothing when another Netlify account is
+   * connected than the one the site is in, so then its address must be empty as well. */
+  private async removeSite(token: string, site: { siteId: string; url: string }) {
+    const fetchImpl = this.options.fetchImpl;
+    if (!await deleteSite({ token, siteId: site.siteId, fetchImpl }) && !await siteIsGone({ url: site.url, fetchImpl })) {
+      throw new PublishError("not-found", `The Netlify account that is connected now does not have this site, and ${site.url} is not confirmed as gone. Connect the account that made it, then try again. If you just removed it, try again in a minute.`);
+    }
+    this.registry.remove(site.siteId);
   }
   private owned(botId: string, siteId: string, sites = this.registry.forTurn(botId, false)): PublishedSite {
     const site = sites.find(item => item.siteId === siteId);
@@ -146,8 +154,7 @@ export class PublishOperations {
   async ownerTakeDown(botId: string, siteId: string): Promise<void> {
     if (this.busy.has(botId)) throw new PublishError("cancelled", "This bot is publishing right now. Try again when it finishes.");
     const site = this.owned(botId, siteId, this.sitesFor(botId));
-    await deleteSite({ token: this.token(), siteId: site.siteId, fetchImpl: this.options.fetchImpl });
-    this.forgetSite(botId, site.siteId);
+    await this.removeSite(this.token(), site);
   }
 
   async publish(actor: PublishActor, input: { folder?: string; name?: string; siteId?: string }): Promise<PublishResult> {
@@ -158,6 +165,9 @@ export class PublishOperations {
       const workspace = this.options.workspaceFor(actor.botId, actor.threadId);
       if (!workspace) throw new PublishError("no-folder", "This bot has no files folder to publish from.");
       const slug = siteSlug(input.name ?? "");
+      // A name was given, and nothing of it fits a web address: that is a name to replace, never "no name" (which means the bot's only site).
+      // With a site id the name decides nothing.
+      if (!slug && !input.siteId && input.name?.trim()) throw new PublishError("bad-name", "A web address can only use the letters a to z, numbers and hyphens. Give the site a name like that, such as \"my-shop\".");
       const mine = this.registry.forTurn(actor.botId, noLimits);
       // "Update my site": the same name, or no name at all when the bot has one site, goes to that site.
       let siteId = input.siteId !== undefined && input.siteId !== "" ? input.siteId : undefined;
@@ -167,6 +177,7 @@ export class PublishOperations {
       if (!noLimits && !update && mine.length >= MAX_SITES_PER_BOT) throw new PublishError("bad-name", "This bot already keeps as many sites as it can. Take one down first, then try again.");
       if (update && !ID.test(siteId!)) throw new PublishError("bad-id", "That site id does not look right. Use the id I gave you when the site was published.");
       const record = update ? (noLimits ? mine.find(site => site.siteId === siteId) : this.owned(actor.botId, siteId!)) : undefined;
+      if (siteId && this.goingUp.has(siteId.toLowerCase())) throw new PublishError("cancelled", "Wait for this site to finish uploading before publishing it again.");
       const dir = resolveSiteFolder(workspace, input.folder ?? "site", noLimits);
       const listing = listSite(dir, undefined, noLimits);
       const target = update ? await getSite({ token, siteId: siteId!, fetchImpl }) : { siteId: undefined, url: `https://${slug}.netlify.app` };
@@ -186,7 +197,7 @@ export class PublishOperations {
       // What goes up is exactly what was approved: the snapshot taken when the list was built.
       const fresh = listing;
       const phases: string[] = [];
-      let url = target.url, created = false, currentSite = target.siteId;
+      let url = target.url, currentSite = target.siteId, createdSite: string | undefined;
       const phase = (name: string, progress: PublishProgress) => { phases.push(name); this.progress(actor, messageId, progress); };
       const zip = zipStore(fresh.files);
       const index = fresh.files.find(file => file.rel === "index.html")!;
@@ -196,12 +207,17 @@ export class PublishOperations {
       // A site made for this publish is removed if the publish fails. If Netlify will not remove it,
       // it goes in the bot's list marked as needing attention, with a Take down button there.
       let orphaned: string | undefined;
+      const unfinished = () => this.saveSite(actor.botId, { siteId: currentSite!, name: slug, url, lastPublishedAt: 0, lastFileCount: 0, origin: "created", needsAttention: true }, noLimits);
       const rollback = async () => {
-        if (!created || !currentSite) return;
-        try { await deleteSite({ token: this.options.token() ?? live, siteId: currentSite, fetchImpl }); }
-        catch {
+        if (!createdSite) return;
+        let removed = false;
+        try { removed = await deleteSite({ token: this.options.token() ?? live, siteId: createdSite, fetchImpl }); }
+        catch { /* an unconfirmed removal needs the same attention as a missing site */ }
+        if (removed) {
+          try { this.registry.remove(createdSite); } catch { /* it stays listed; Take down there clears it */ }
+        } else {
           orphaned = "It is listed under Sites this bot published in the bot's settings, where the owner can take it down.";
-          try { this.saveSite(actor.botId, { siteId: currentSite, name: slug, url, lastPublishedAt: 0, lastFileCount: 0, origin: "created", needsAttention: true }, noLimits); } catch { orphaned = "Take it down on Netlify."; }
+          try { unfinished(); } catch { orphaned = "Take it down on Netlify."; }
         }
       };
       const stillWanted = () => { if (actor.signal.aborted) throw new PublishError("cancelled", `${ENDED} Nothing is left online from this attempt.`); actor.assertActive(); };
@@ -209,21 +225,28 @@ export class PublishOperations {
       let deployId: string | undefined, uploading = false;
       try {
         stillWanted();
-        if (!currentSite) { const site = await createSite({ token: live, name: slug, fetchImpl }); currentSite = site.siteId; url = site.url; created = true; }
+        if (!currentSite) {
+          const site = await createSite({ token: live, name: slug, fetchImpl });
+          createdSite = currentSite = site.siteId;
+          url = site.url;
+          // On record before anything can be public: if Murage closes during the upload, the owner still finds the site and can take it down.
+          this.goingUp.add(createdSite.toLowerCase());
+          unfinished();
+        }
         stillWanted();
         uploading = true;
         const deploy = await deployZip({ token: live, siteId: currentSite, zip, fetchImpl });
-        deployId = deploy.deployId; currentSite = deploy.siteId;
+        deployId = deploy.deployId;
         const opens = isPublicHttpsUrl(deploy.url);
         if (opens) url = deploy.url;
         stillWanted();
-        if (!opens) throw new PublishError("not-live", created
+        if (!opens) throw new PublishError("not-live", createdSite
           ? "Netlify gave an address I will not open. Nothing was published."
           : `The new version was uploaded, but Netlify gave an address I will not open. Open ${url} to check.`);
         phase("Checking it loads", { step: "checking", fileCount: fresh.files.length });
         const check = await liveCheck({ url, expect: marker, fetchImpl, signal: actor.signal, ...(this.options.sleep ? { sleep: this.options.sleep } : {}) });
         stillWanted();
-        if (!check.live) throw new PublishError("not-live", created
+        if (!check.live) throw new PublishError("not-live", createdSite
           ? `It did not go live: ${check.reason}. Nothing was published.`
           : `The new version was uploaded, but ${check.reason} when I checked ${url}. Open the address to see, and ask me to try again.`);
         // A site the owner removed while this ran is not brought back.
@@ -235,17 +258,19 @@ export class PublishOperations {
         // The one rule: nothing changed only if no upload was sent, Netlify refused it, or the new site is removed again.
         const sent = deployId !== undefined || (uploading && (!known || known.unconfirmed));
         // An update that did not load already says that the new version was uploaded.
-        if (created ? !orphaned : !sent || known?.code === "not-live") throw error;
+        // The new site is gone again, so an upload nobody confirmed left nothing behind.
+        if (createdSite && !orphaned && known?.unconfirmed) throw withNothingLeft(known);
+        if (createdSite ? !orphaned : !sent || known?.code === "not-live") throw error;
         mark.tell = true;
         const stopped = ended(), code = stopped ? "cancelled" : known?.code ?? "host-down";
-        if (created) {
+        if (createdSite) {
           if (!sent) throw new PublishError(known?.code ?? "cancelled", `${known && known.code !== "cancelled" ? known.message : ENDED} The new site ${url} was made on Netlify and could not be removed yet. ${orphaned}`);
           throw new PublishError(code, `${stopped ? ENDED : deployId ? "This did not finish." : "Netlify did not confirm the upload."} The site may be online at ${url}, and it could not be removed yet. ${orphaned}`);
         }
         const now = deployId && await getSite({ token: this.options.token() ?? live, siteId: currentSite!, fetchImpl }).catch(() => undefined);
         if (now && now.publishedDeployId === deployId) throw new PublishError(code, `${stopped ? "This turn ended after the new version was uploaded." : "This did not finish after the new version was uploaded."} It is live at ${url}.`);
         throw new PublishError(code, `${stopped ? "This turn ended after the upload to Netlify had started" : deployId ? "This did not finish after the upload to Netlify" : "Netlify did not confirm the upload"}, so the new version may still go live. Open ${url} to check.`);
-      }
+      } finally { if (createdSite) this.goingUp.delete(createdSite.toLowerCase()); }
       phase(`Live at ${url}`, { step: "live", fileCount: fresh.files.length, ...(url !== target.url ? { url } : {}) });
       return { status: "live", url, siteId: currentSite!, deployId, fileCount: fresh.files.length, totalBytes: fresh.bytes, ...(fresh.skipped.length ? { skipped: fresh.skipped } : {}), phases,
         summary: `Your site is live at ${url}. Anyone with the link can see it.` } satisfies PublishResult;
@@ -276,7 +301,7 @@ export class PublishOperations {
       actor.assertActive();
       const live = this.token();
       if (input.deployId) await deleteDeploy({ token: live, deployId: input.deployId, fetchImpl });
-      else { await deleteSite({ token: live, siteId: site.siteId, fetchImpl }); this.forgetSite(actor.botId, site.siteId, noLimits); }
+      else await this.removeSite(live, site);
       const name = input.deployId ? "Removed that version" : "Site taken down";
       this.progress(actor, messageId, { step: "taken-down" });
       return { status: "taken-down", url: site.url, siteId: site.siteId, ...(input.deployId ? { deployId: input.deployId } : {}), phases: [name],
@@ -286,6 +311,8 @@ export class PublishOperations {
 
   private async shownFailures<T>(actor: PublishActor, run: (mark: { messageId?: string; approved?: boolean; tell?: boolean }) => Promise<T>): Promise<T> {
     const mark: { messageId?: string; approved?: boolean; tell?: boolean } = {};
+    // Read now: when the notice is written, somebody else's turn may be running.
+    const began = this.options.store.activeLeaf(actor.threadId) ?? undefined;
     try { return await run(mark); } catch (error) {
       const failure = error instanceof PublishError ? error : undefined;
       if (mark.approved && mark.messageId) {
@@ -296,11 +323,11 @@ export class PublishOperations {
       } else if (mark.tell && failure) {
         // Files may be public and no card says so: the chat does, also when the turn is over. A deleted chat gets no new line.
         const { store } = this.options;
-        if (store.botByThread(actor.threadId) || store.groupByThread(actor.threadId)) this.failureNotice(actor, failure.message);
+        if (store.botByThread(actor.threadId) || store.groupByThread(actor.threadId)) this.failureNotice(actor, failure.message, began);
       } else if (failure?.code === "reconnect") {
-        this.failureNotice(actor, CONNECT_TEXT);
+        this.failureNotice(actor, CONNECT_TEXT, began);
       } else if (!mark.messageId && failure && SHOWN_WITHOUT_APPROVAL.has(failure.code)) {
-        this.failureNotice(actor, failure.message);
+        this.failureNotice(actor, failure.message, began);
       }
       throw error;
     }
@@ -313,9 +340,16 @@ export class PublishOperations {
       store.patchMessage(actor.threadId, messageId, { card: { ...card, publish: { ...card.publish, progress } } });
   }
 
-  private failureNotice(actor: PublishActor, text: string) {
-    const from = this.options.speaker?.(actor.threadId, actor.botId);
-    this.options.store.appendMessage(actor.threadId, murageLine({ role: "bot", kind: "text", ...(from ? { from } : {}), text }));
+  /** A row belongs to the readers of the row it follows (store.ts withTurnSender). So the notice goes behind the newest row with its own
+   * turn's sender: a newer turn of somebody else keeps the end of the chat, and the replies it still writes keep that turn's readers. */
+  private failureNotice(actor: PublishActor, text: string, began: string | undefined) {
+    const { store } = this.options, { threadId } = actor;
+    const from = this.options.speaker?.(threadId, actor.botId);
+    const row = (id: string | null | undefined) => id ? store.messageById(threadId, id) : undefined;
+    const sender = row(began)?.senderSubject;
+    let last = row(store.activeLeaf(threadId));
+    while (last && last.senderSubject !== sender) last = row(last.parentId);
+    store.insertMessageAfter(threadId, last?.id ?? began, murageLine({ role: "bot", kind: "text", ...(from ? { from } : {}), text }));
   }
 
   /** The bot a connect card was raised for. */

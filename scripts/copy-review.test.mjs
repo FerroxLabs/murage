@@ -293,9 +293,9 @@ describe("pending review list", () => {
     ["fb1d9ab0d7", allLocales, ["ux.l1.level.setupIncluded", "ux.l1.level.cell.channel-enabled"]],
     // MAIN-RULING :35287 (5) changed these two strings and required a fresh review for each changed translation.
     ["q1026-gg4", allLocales, ["ux.l1.level.other.other-channel-or-webhook"]],
-    ["q1026-gg4", "en ja", ["ux.l1.level.unlimitedSummary"]],
-    ["q1026-gg4-copyrev", "es fr pt-br zh", ["ux.l1.level.unlimitedSummary"]],
-    ["q1026-gg4-copyrev2", "de hi", ["ux.l1.level.unlimitedSummary"]],
+    ["levels-editor", "en ja", ["ux.l1.level.unlimitedSummary", "ux.l1.level.underTable", "ux.l1.level.cell.can-run"]],
+    ["levels-editor", "es fr pt-br zh", ["ux.l1.level.unlimitedSummary", "ux.l1.level.underTable", "ux.l1.level.cell.can-run"]],
+    ["levels-editor", "de hi", ["ux.l1.level.unlimitedSummary", "ux.l1.level.underTable", "ux.l1.level.cell.can-run"]],
   ])("attributes the reviewed strings to %s (%s)", (author, locales, keys) => {
     const dir = fileURLToPath(new URL("../src/locales", import.meta.url));
     const inputs = readReviewInputs(dir);

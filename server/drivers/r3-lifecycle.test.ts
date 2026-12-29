@@ -103,7 +103,7 @@ describe("R3 mounted driver lifecycle", () => {
         const sent = await instance!.adapter.sendTurn(turn(true));
         await expect.poll(() => existsSync(`${gate}.waiting`), { timeout: 15_000 }).toBe(true);
         const pid = Number(readFileSync(`${gate}.waiting`, "utf8"));
-        expect(children.some(child => child.pid === pid)).toBe(true);
+        expect(children.some(child => procs.engineProcessPid(child) === pid)).toBe(true);
         expect(forwarded).toEqual([]);
         let stopping: ReturnType<ProviderInstance["adapter"]["interruptTurn"]> | undefined;
         if (stop) {
@@ -217,7 +217,7 @@ describe("R3 mounted driver lifecycle", () => {
         await records.until(e => e.type === "turn.completed" && e.turnId === first.turnId);
         await expect.poll(() => existsSync(`${retirement}.waiting`)).toBe(true);
         const pid = Number(readFileSync(`${retirement}.waiting`, "utf8"));
-        const old = children.find(child => child.pid === pid)!;
+        const old = children.find(child => procs.engineProcessPid(child) === pid)!;
         expect(old).toBeDefined();
         expect(ended(old)).toBe(false);
         vi.stubEnv("FAKE_R3_RETIRE", "");
@@ -242,14 +242,14 @@ describe("R3 mounted driver lifecycle", () => {
             expect(Date.now() - started).toBeLessThan(budget + 1_000);
             expect(ended(old)).toBe(true);
             expect(children.length).toBeGreaterThan(before);
-            for (const child of children.slice(before)) expect(child.pid).not.toBe(pid);
+            for (const child of children.slice(before)) expect(procs.engineProcessPid(child)).not.toBe(pid);
             expect(await records.until(e => e.type === "turn.completed" && e.turnId === sent.turnId)).toMatchObject({ ok: true });
           } else if (engine === "AGY") {
             // q1024-relayquar (MAIN: a held mount never blocks a turn): the retiring engine's held relay used to refuse this send
             // (MOUNT_RELAY_STOP_UNCONFIRMED); it now runs on a new engine, never on the retiring one.
             const sent = await instance!.adapter.sendTurn(turn(true, { resumeCursor: "stale-session" }));
             expect(await records.until(e => e.type === "turn.completed" && e.turnId === sent.turnId)).toMatchObject({ ok: true });
-            for (const child of children.slice(before)) expect(child.pid).not.toBe(pid);
+            for (const child of children.slice(before)) expect(procs.engineProcessPid(child)).not.toBe(pid);
           } else {
             await expect(instance!.adapter.sendTurn(turn(false, { resumeCursor: "stale-session" }))).rejects.toThrow();
             expect(children).toHaveLength(before);
@@ -289,7 +289,7 @@ describe("R3 mounted driver lifecycle", () => {
     await records.until(e => e.type === "turn.completed" && e.turnId === first.turnId);
     await expect.poll(() => existsSync(`${retirement}.waiting`)).toBe(true);
     const pid = Number(readFileSync(`${retirement}.waiting`, "utf8"));
-    const old = children.find(child => child.pid === pid)!;
+    const old = children.find(child => procs.engineProcessPid(child) === pid)!;
     expect(old).toBeDefined();
     expect(ended(old)).toBe(false);
     const before = children.length;
@@ -298,7 +298,7 @@ describe("R3 mounted driver lifecycle", () => {
     expect(Date.now() - started).toBeGreaterThanOrEqual(50);
     expect(Date.now() - started).toBeLessThan(stopBudget(procs.CLI_TERM_GRACE_MS).maxMs + 1_000);
     expect(children).toHaveLength(before);
-    expect(old.pid).toBe(pid);
+    expect(procs.engineProcessPid(old)).toBe(pid);
     expect(ended(old)).toBe(false);
     expect(await instance!.adapter.awaitTurnTeardown!(root, first.turnId)).toMatchObject({ closeConfirmed: false });
   }, 30_000);

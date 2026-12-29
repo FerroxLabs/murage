@@ -1,12 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { flame, windowStyles } from "./look.mjs";
+
+class ServerAddressError extends Error {}
 
 export function serverOrigin(value, { allowLoopbackHttp = false } = {}) {
-  if (typeof value !== "string" || !value || value !== value.trim() || /[\s\\]/.test(value)) throw new Error("Enter a server address such as https://murage.example.com.");
+  if (typeof value !== "string" || !value || value !== value.trim() || /[\s\\]/.test(value)) throw new ServerAddressError("Enter a server address such as https://murage.example.com.");
   let url;
-  try { url = new URL(value); } catch { throw new Error("Enter a complete HTTPS server address."); }
+  try { url = new URL(value); } catch { throw new ServerAddressError("Enter a complete HTTPS server address."); }
   const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
   if (!/^https?:\/\/[^/?#]+\/?$/i.test(value) || url.username || url.password || url.pathname !== "/" || url.search || url.hash || (url.protocol !== "https:" && !(allowLoopbackHttp && url.protocol === "http:" && loopback))) {
-    throw new Error("Use an HTTPS server address without a path, credentials, query or fragment.");
+    throw new ServerAddressError("Use an HTTPS server address without a path, credentials, query or fragment.");
   }
   return url.origin;
 }
@@ -84,16 +87,27 @@ export function createServerConnections({ BrowserWindow, session, onError = () =
 }
 
 const promptAction = "https://murage-connect.invalid/";
-export const serverPromptHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action https://murage-connect.invalid"><title>Connect to a Murage server</title><style>
-:root{--canvas:#0a0a0a;--surface:#131313;--text:#ededed;--muted:#8a8a8a;--border:#5a5a5a;--focus:#ff6b35}*{box-sizing:border-box}body{margin:0;padding:24px;background:var(--canvas);color:var(--text);font:17px/1.55 Inter,system-ui,sans-serif}h1{font-size:22px;line-height:1.3;margin:0 0 16px}p{margin:0 0 24px}label{display:block;margin-bottom:8px}input{width:100%;height:44px;background:var(--surface);border:1px solid var(--border);border-radius:4px;color:var(--text);font:inherit;padding:8px}small{display:block;color:var(--muted);font-size:14px;margin-top:8px}footer{display:flex;gap:16px;justify-content:flex-end;margin-top:24px}button{min-height:44px;padding:8px 16px;border:1px solid var(--border);border-radius:4px;background:var(--surface);color:var(--text);font:inherit}button[type=submit]{background:var(--text);color:var(--canvas)}:focus-visible{outline:2px solid var(--focus);outline-offset:3px}
-</style></head><body><main><h1>Connect to a Murage server</h1><p>Enter the address of your existing server, then sign in with its pairing code.</p><form action="${promptAction}" method="get"><label for="address">Server address</label><input id="address" name="address" type="url" placeholder="https://murage.example.com" autocomplete="off" spellcheck="false" autofocus required aria-describedby="hint"><small id="hint">Close the server window to disconnect. Your local workspace stays available.</small><footer><button type="submit" name="cancel" value="1" formnovalidate>Cancel</button><button type="submit">Connect</button></footer></form></main></body></html>`;
+function serverPromptHtml() {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action https://murage-connect.invalid">
+<title>Connect to a Murage server</title><style>${windowStyles()}</style></head>
+<body class="window"><main><p class="eyebrow">${flame}MURAGE</p><h1>Connect to a Murage server</h1>
+<p>Enter the address of your existing server, then sign in with its pairing code.</p>
+<form action="${promptAction}" method="get" novalidate>
+<label for="address">Server address</label>
+<input id="address" name="address" type="url" placeholder="https://murage.example.com" autocomplete="off" spellcheck="false" autofocus required aria-describedby="hint invalid">
+<small id="hint">Close the server window to disconnect. Your local workspace stays available.</small>
+<small id="invalid" role="alert" hidden><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 2 21h20ZM12 9v5m0 3h.01"/></svg><span></span></small>
+<footer class="actions"><button class="quiet" type="submit" name="cancel" value="1" formnovalidate>Cancel</button><button class="primary" type="submit">Connect</button></footer>
+</form></main></body></html>`;
+}
 
 export function openServerPrompt({ BrowserWindow, session, connections, parent, onError }) {
   const partitionName = `murage-server-prompt-${randomUUID()}`;
   const partition = session.fromPartition(partitionName, { cache: false });
   partition.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   partition.setPermissionCheckHandler(() => false);
-  const window = new BrowserWindow({ width: 560, height: 390, minWidth: 390, minHeight: 390, title: "Connect to a Murage server", ...(parent ? { parent } : {}), webPreferences: webPreferences(partitionName) });
+  const window = new BrowserWindow({ width: 520, height: 360, minWidth: 390, minHeight: 360, useContentSize: true, title: "Connect to a Murage server", ...(parent ? { parent } : {}), webPreferences: webPreferences(partitionName) });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-attach-webview", event => event.preventDefault());
   window.webContents.on("will-redirect", event => event.preventDefault());
@@ -107,12 +121,30 @@ export function openServerPrompt({ BrowserWindow, session, connections, parent, 
     connecting = true;
     void connections.connect(url.searchParams.get("address")).then(() => {
       if (!window.isDestroyed()) window.close();
-    }).catch(onError).finally(() => { connecting = false; });
+    }).catch(error => {
+      if (!(error instanceof ServerAddressError) || window.isDestroyed()) return onError(error);
+      // Keep the address in the field. Only a fixed message from serverOrigin crosses into the inert page.
+      return window.webContents.executeJavaScript(`(() => {
+        const input = document.getElementById("address");
+        const hint = document.getElementById("hint");
+        const alert = document.getElementById("invalid");
+        alert.querySelector("span").textContent = ${JSON.stringify(error.message)};
+        alert.hidden = false;
+        hint.hidden = true;
+        input.setAttribute("aria-invalid", "true");
+        input.focus();
+        input.oninput = () => {
+          alert.hidden = true;
+          hint.hidden = false;
+          input.removeAttribute("aria-invalid");
+        };
+      })()`).catch(onError);
+    }).finally(() => { connecting = false; });
   });
   window.webContents.on("before-input-event", (event, input) => {
     if (input.type === "keyDown" && input.key === "Escape") { event.preventDefault(); window.close(); }
   });
   window.on("closed", () => { void clearPartition(partition).catch(onError); });
-  void window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(serverPromptHtml)}`).catch(onError);
+  void window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(serverPromptHtml())}`).catch(onError);
   return window;
 }

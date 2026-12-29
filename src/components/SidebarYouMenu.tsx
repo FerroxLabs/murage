@@ -47,7 +47,7 @@ export function SidebarYouMenu({
   useEffect(() => {
     if (!open) return;
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || rootRef.current?.querySelector('[role="menu"] [role="menu"]')) return;
       // Only this menu closes; the drawer under it stays.
       event.stopPropagation();
       close(true);
@@ -86,19 +86,19 @@ export function SidebarYouMenu({
         }}
         onClick={() => setOpen((value) => !value)}
         className={cn(
-          "flex min-h-10 w-full min-w-0 items-center rounded-lg py-1.5 text-left transition-colors hover:bg-raised/60 max-md:min-h-11",
+          "flex min-h-[40px] w-full min-w-0 items-center rounded-[10px] text-left transition-colors hover:bg-[var(--tile)] max-md:min-h-11",
           "focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus",
-          rail ? "justify-center px-2" : "gap-2.5 px-2.5",
+          rail ? "justify-center px-1" : "gap-[8px] px-[8px]",
           open && "bg-raised",
         )}
       >
         <InitialsAvatar initials={initials} size={28} />
-        {!rail && <span className="min-w-0 flex-1 truncate text-[14px] text-ink">{name}</span>}
-        {!rail && <ChevronUp size={15} aria-hidden="true" className={cn("shrink-0 text-ink-secondary transition-transform", !open && "rotate-180")} />}
+        {!rail && <span className="min-w-0 truncate text-[13.5px] font-semibold text-ink">{name}</span>}
+        {!rail && <ChevronUp size={14} aria-hidden="true" className={cn("shrink-0 text-ink-secondary transition-transform", !open && "rotate-180")} />}
       </button>
       {/* Focus goes back to your name before the item runs, so whatever it
           opens (Settings, What's new) hands focus back there when it closes. */}
-      {open && <LazyBoundary inline onRetry={Panel.retry} onDismiss={() => close(true)}><Suspense fallback={null}><Panel.Component items={items} id={menuId} onChoose={() => close(true)} /></Suspense></LazyBoundary>}
+      {open && <LazyBoundary inline onRetry={Panel.retry} onDismiss={() => close(true)}><Suspense fallback={null}><Panel.Component {...{ name, opener: ownTrigger.current }} items={items} id={menuId} onChoose={() => close(true)} /></Suspense></LazyBoundary>}
     </div>
   );
 }

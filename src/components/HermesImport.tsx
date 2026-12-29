@@ -5,10 +5,12 @@
 // 2.1). Lists the Hermes profiles on this computer; each one ticked becomes a
 // bot on its own engine, "Hermes · <profile>". Nothing is copied: memory,
 // skills and SOUL.md stay in the profile. Loaded on first use.
+import { leaveSettingsPage } from "@/lib/settings-leave";
 import { ChevronLeft } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { api, useStore, type InstanceInfo } from "@/state/store";
+import type { ListOrder } from "@/state/hydrate-bodies";
 
 export interface HermesProfileRow {
   name: string;
@@ -25,6 +27,7 @@ export interface HermesImportResult {
   created: Array<{ profile: string; botId: string; name: string }>;
   skipped: Array<{ profile: string; reason: "already-imported" | "not-found" | "invalid" | "limit"; botName?: string }>;
   instances?: InstanceInfo[];
+  listed?: ListOrder;
 }
 
 /** One plain sentence per profile that was not made into a bot. */
@@ -74,7 +77,7 @@ export default function HermesImport({ onBack, onDone }: { onBack(): void; onDon
     setError("");
     try {
       const result = (await api("/api/hermes/profiles/import", { method: "POST", body: JSON.stringify({ profiles: [...chosen] }) })) as HermesImportResult;
-      if (result.instances) dispatch({ type: "instances", instances: result.instances });
+      if (result.instances) dispatch({ type: "instances", instances: result.instances, listed: result.listed });
       if (result.created[0]) dispatch({ type: "select", id: result.created[0].botId });
       // Anything left out is said before the dialog closes (audit, Kimi 6).
       if (!result.created.length || result.skipped.length) {
@@ -124,7 +127,7 @@ export default function HermesImport({ onBack, onDone }: { onBack(): void; onDon
           <button type="button" onClick={() => onDone(finished)} className="mt-4 rounded-lg bg-accent px-4 py-2 text-[13px] font-medium text-white">Done</button>
         </>
       ) : (
-        <button type="button" disabled={!chosen.size || busy} onClick={() => void create()} className="mt-4 rounded-lg bg-accent px-4 py-2 text-[13px] font-medium text-white disabled:opacity-50">
+        <button type="button" disabled={!chosen.size || busy} onClick={() => leaveSettingsPage(() => void create())} className="mt-4 rounded-lg bg-accent px-4 py-2 text-[13px] font-medium text-white disabled:opacity-50">
           {busy ? "Creating…" : chosen.size > 1 ? `Create ${chosen.size} bots` : "Create"}
         </button>
       )}

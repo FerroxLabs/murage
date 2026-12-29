@@ -1,6 +1,7 @@
 // Paste-a-key rows. Packaged Electron saves secrets in the OS-backed store;
 // browser development falls back to PUT /api/config. Secrets are write-only
 // either way — GET /api/config returns configured flags, never values.
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { imeComposing } from "@/lib/composer-enter";
 import { useEffect, useId, useRef, useState } from "react";
 import { Check, CircleHelp, ExternalLink, Loader2, TriangleAlert } from "lucide-react";
@@ -203,6 +204,7 @@ export function ApiKeyRow({
   const [error, setError] = useState<string | null>(null);
 
   const row = credentialRowState(section, state.config);
+  useFrameDraft(value.length > 0);
   // Everything that implies a saved value keys off the row's OWN key.
   const configured = row.stored;
   const clearing = !value.trim() && configured;
@@ -284,6 +286,7 @@ export function VpsConnection() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const configured = Boolean(state.config?.vps?.configured);
+  useFrameDraft(alias !== (state.config?.vps?.sshAlias ?? ""));
 
   useEffect(() => {
     setAlias(state.config?.vps?.sshAlias ?? "");

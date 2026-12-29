@@ -17,6 +17,7 @@ import type { EngineHealthRow, FluxHealthState, HealthStatus } from "@/component
 
 /** The level from the engine reading alone: a signed-out or missing engine, or Flux used up, is the owner's to fix. */
 export function healthFromEngines(engine: EngineHealthRow | null, flux: FluxHealthState, answered: boolean): HealthStatus {
+  if (flux === "key-blocked") return { level: "act", line: t("connectedApps.flux.tokenBlocked") };
   if (flux === "allowance-used-up") return { level: "act", line: t("ux.l2a.tag.fluxUsedUp") };
   if (flux === "key-problem") return { level: "act", line: isCloudHome() ? FLUX_NOT_READY_COPY : t("ux.l2a.tag.fluxKey") };
   if (engine?.state === "signed-out") return { level: "act", line: t("ux.l2a.tag.signedOut", { engine: engine.label }) };

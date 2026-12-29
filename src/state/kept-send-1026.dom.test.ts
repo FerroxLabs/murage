@@ -9,7 +9,7 @@ import { GroupCall } from "../components/GroupCallView";
 import HelpAsk from "../components/help/HelpAsk";
 import { currentCall, endCall, startCall } from "../lib/call";
 import { setComposerDraftText } from "../lib/drafts";
-import { checkSession } from "../lib/session-check";
+import { checkSession, resetSessionForTest } from "../lib/session-check";
 import { nativeHello, resetNativeShellForTest } from "../lib/native-shell";
 import { RemoteSignOutCard } from "../components/RemoteSignOut";
 import { cleanup, installDOMHarness, mount } from "../testing/dom-harness";
@@ -134,7 +134,7 @@ beforeEach(() => {
       return new Response(`data: ${frame}\n\n`, { headers: { "content-type": "text/event-stream" } });
     }
     if (path.endsWith("/session/device")) return new Response(null, { status: 204 });
-    if ((route.endsWith("/messages") || route.endsWith("/send-actions")) && init?.method === "POST") {
+    if ((route.endsWith("/messages") || route.endsWith("/send-actions") || route.endsWith("/edit")) && init?.method === "POST") {
       posts.push({ path, body: JSON.parse(String(init.body)) });
       return post();
     }
@@ -165,6 +165,7 @@ function Probe({ room = false, settings = false, composer = true, call = false }
 }
 
 async function start(options: Parameters<typeof Probe>[0] = {}) {
+  resetSessionForTest();
   view = mount(h(StoreProvider, null, h(Probe, options)));
   await flush();
   await act(async () => {
@@ -288,6 +289,26 @@ it.each([
   forgetStamp = FORGET_STAMP;
   await flush(2 * MINUTE);
   expect(attempts).toEqual(sent);
+});
+
+// FORGET-1028: the second of two quick messages waits for the answer to the first; a Forget on another device may complete meanwhile
+it.each([
+  { name: "no stamp at the press, a Forget meanwhile: not sent, the words stay", press: null, later: "fixture-forget-stamp-2", sent: ["first"], kept: ["second"] },
+  { name: "a stamp at the press, a Forget meanwhile: not sent, the words stay", press: FORGET_STAMP, later: "fixture-forget-stamp-2", sent: ["first"], kept: ["second"] },
+  { name: "a stamp at the press, no Forget: sent, carrying it", press: FORGET_STAMP, later: FORGET_STAMP, sent: ["first", `second autoRetry=${FORGET_STAMP}`], kept: [] },
+])("a message held behind an unanswered one, $name", async ({ press, later, sent, kept }) => {
+  forgetStamp = press;
+  await start();
+  post = () => new Promise(() => {});
+  send("first"); send("second");
+  await flush(100);
+  expect(posts.map(request => request.body.sendId), "setup: the second waits").toEqual(["first"]);
+  forgetStamp = later;
+  await flush(3_000);
+  const seen = posts.map(request => [request.body.sendId, request.path.split("?")[1]].filter(Boolean).join(" "));
+  forgetStamp = FORGET_STAMP; // the page's stamp re-read loop ends on an answer before the next case
+  await flush(5_000);
+  expect({ seen, kept: lines().map(row => row.sendId) }).toEqual({ seen: sent, kept });
 });
 
 it("hides the line while a Retry survives restart and returns it once on give-up", async () => {
@@ -2309,3 +2330,31 @@ it("holds manual navigation and passive re-pair until sign-out cleanup is durabl
   }).toEqual({ revocations: 1, navigation: 1, outbox: 0, lines: 0, fenced: true });
 });
 
+
+it("DAYFIX2 every refused Retry gives a distinct result without claiming a draft", async () => {
+  post = async () => Response.json({ code: "resend_unavailable", error: en["sendNotice.refused"] }, { status: 409 });
+  await start();
+  // Tests before this one load the app afresh for a second tab: the chat and its store come from the same load.
+  const [fresh, { ChatView }] = await Promise.all([import("./store"), import("../components/ChatView")]);
+  HTMLElement.prototype.scrollTo ??= () => {};
+  Element.prototype.scrollIntoView ??= () => {};
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+  window.matchMedia ??= (() => ({ matches: false, addEventListener() {}, removeEventListener() {} })) as any;
+  const failed: Bot = { ...bot, modelSelection: { instanceId: "engine", model: "fixture" }, busy: false, tasks: [], messages: [
+    { id: "original", at: Date.now(), role: "user", kind: "text", text: "Check the notes" },
+    { id: "failed", at: Date.now(), role: "bot", kind: "activity", tool: { ok: false, name: "error: unexpected status 401 Unauthorized" } },
+  ] };
+  view.rerender(h(fresh.StoreProvider, null, h(ChatView, { bot: failed })));
+  await flush();
+  const answers = [];
+  for (let i = 0; i < 2; i++) {
+    const retry = [...view.container.querySelectorAll("button")].find(b => b.textContent?.trim() === "Retry")!;
+    await act(async () => retry.click());
+    await flush();
+    answers.push(view.container.querySelector('[aria-label="Dismiss error"]')?.parentElement?.textContent);
+  }
+  expect({ presses: posts.map(p => p.path.split("?")[0]), answers, draft: view.container.querySelector("textarea")?.value })
+    .toEqual({ presses: Array(2).fill(`/api/bots/${bot.id}/messages/original/edit`),
+      answers: [1, 2].map(n => `Retry ${n}. ${en["sendNotice.sendAgainUsed"]}`), draft: "" });
+});

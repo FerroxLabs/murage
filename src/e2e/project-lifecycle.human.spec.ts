@@ -9,7 +9,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { launchVerificationServer, type VerificationServer } from "../../scripts/control-murage.ts";
-import { openSidebar } from "./fixtures.ts";
+import { openProjectMain, openSidebar } from "./fixtures.ts";
 import type { ProjectRead } from "../lib/project-client";
 
 let fixture: VerificationServer, vite: ViteDevServer, origin: string, headers: Record<string,string>;
@@ -79,7 +79,7 @@ async function enter(page:Page,width:number,group?:string){
   await page.route('https://**/*',route=>route.abort());
   await page.goto(origin);
   // The room view loads on first open (1.0.17), so wait for its header the way a person waits to see the room.
-  if(group){const sidebar=await openSidebar(page);await sidebar.getByText(group,{exact:true}).click();await expect(page.getByRole('main').getByRole('button',{name:'Project settings',exact:true})).toBeVisible();}
+  if(group){await openProjectMain(page,group);await expect(settingsButton(page)).toBeVisible();}
 }
 async function openNew(page:Page){
   const bots=await openSidebar(page);
@@ -89,7 +89,7 @@ async function openNew(page:Page){
   await current.press('Enter');
   await expect(page.getByRole('textbox',{name:`Message ${member.name}`,exact:true})).toBeVisible();
   const sidebar=await openSidebar(page);await sidebar.getByRole('button',{name:'New or share',exact:true}).click();
-  await sidebar.getByRole('button',{name:/^New Project/}).click();
+  await sidebar.getByRole('menuitem',{name:/^New project/}).click();
   return page.getByRole('dialog',{name:'New project',exact:true});
 }
 async function inspect(page:Page,dialog:Locator,name:string){
@@ -121,10 +121,27 @@ async function create(page:Page,dialog:Locator,purpose:string,name:string){
   await expect(page.getByRole('main').getByRole('textbox',{name:`Message ${name}`,exact:true})).toBeVisible();
   return group.id;
 }
-const settingsButton=(page:Page)=>page.getByRole('main').getByRole('button',{name:'Project settings',exact:true});
+const settingsButton=(page:Page)=>page.getByRole('main').locator('header[aria-label="Project"]').getByRole('button',{name:/^(Project settings|Thread menu)$/}).first();
+async function openSettings(page:Page,keyboard=false){
+  const opener=settingsButton(page);
+  const folded=await opener.getAttribute('aria-label')==='Thread menu';
+  if(keyboard){await tabTo(page,opener);await page.keyboard.press('Enter');}
+  else await opener.click();
+  if(!folded)return;
+  const menu=page.getByRole('menu',{name:'Thread menu',exact:true});
+  const settings=menu.getByRole('menuitem',{name:'Project settings',exact:true});
+  if(!keyboard)return settings.click();
+  await expect(settings).toBeVisible();
+  for(let i=await menu.getByRole('menuitem').count();i>0;i--){
+    if(await settings.evaluate(node=>node===document.activeElement))break;
+    await page.keyboard.press('ArrowDown');
+  }
+  await expect(settings).toBeFocused();
+  await page.keyboard.press('Enter');
+}
 const settingsDialog=(page:Page)=>page.getByRole('dialog',{name:'Project settings',exact:true});
 async function endControl(page:Page){
-  await settingsButton(page).click();
+  await openSettings(page);
   const settings=settingsDialog(page);
   await settings.getByRole('button',{name:'Advanced',exact:true}).click();
   const end=settings.getByRole('button',{name:'End project',exact:true});
@@ -145,7 +162,9 @@ for(const width of widths){
     const dialog=await openNew(page);
     const input=dialog.getByLabel(purposeField,{exact:true});
     await expect(input).toBeVisible();
-    await expect(dialog.getByText(`${member.name} answers · add more bots later`,{exact:true})).toBeVisible();
+    const lead=dialog.getByRole('group',{name:'Starts with',exact:true});
+    await expect(lead.getByText(`${member.name} answers`,{exact:true})).toBeVisible();
+    await expect(lead.getByText('Add more bots later',{exact:true})).toBeVisible();
     await input.fill(purpose);
     await inspect(page,dialog,`new-${name}-${width}`);
     const project=await readProject(await create(page,dialog,purpose.trim(),name));
@@ -190,7 +209,7 @@ for(const width of widths){
   for(const variant of ['plain','stop'] as const)test(`Archive ${variant}, Closed and Reopen at ${width}`,async({page})=>{
     const group=`lifecycle-${width}-${variant}`;
     await enter(page,width,group);
-    await settingsButton(page).click();
+    await openSettings(page);
     const dialog=settingsDialog(page);
     await inspect(page,dialog,`archive-${variant}-${width}`);
     const archive=dialog.getByRole('button',{name:'Archive',exact:true});
@@ -218,7 +237,7 @@ for(const width of widths){
     await enter(page,width,group);
     await expect(page.getByRole('log').getByText(endHistory,{exact:true})).toBeVisible();
     await (await endControl(page)).click();
-    const dialog=page.getByRole('dialog',{name:'End project',exact:true});
+    const dialog=page.getByRole('dialog',{name:'End this project?',exact:true});
     await inspect(page,dialog,`end-${width}`);
     await expect(dialog).toContainText('History stays readable.');
     const statuses:number[]=[];
@@ -238,11 +257,11 @@ for(const width of widths){
     // (src/lib/return-focus.ts). Either way focus lands on a visible, usable opener, never the page.
     const returned={toBeFocused:async()=>expect.poll(()=>page.evaluate(()=>{const a=document.activeElement as HTMLElement|null;
       if(!a||a===document.body||a.closest('[inert]')||!a.checkVisibility())return 'lost';return a.getAttribute('aria-label')??a.textContent?.trim();})).toMatch(width===390?/^(New or share|Open bot list)$/:/^New or share$/)};
-    await tabTo(page,trigger);await page.keyboard.press('Enter');await tabTo(page,sidebar.getByRole('button',{name:/^New Project/}));await page.keyboard.press('Enter');
+    await tabTo(page,trigger);await page.keyboard.press('Enter');await tabTo(page,sidebar.getByRole('menuitem',{name:/^New project/}));await page.keyboard.press('Enter');
     let dialog=page.getByRole('dialog',{name:'New project',exact:true});await expect(dialog).toBeVisible();
     const purpose=dialog.getByLabel(purposeField,{exact:true});await expect(purpose).toBeVisible();await tabTo(page,purpose);
     await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);await returned.toBeFocused();
-    if(width===390)await openSidebar(page);await trigger.click();await sidebar.getByRole('button',{name:/^New Project/}).click();
+    if(width===390)await openSidebar(page);await trigger.click();await sidebar.getByRole('menuitem',{name:/^New project/}).click();
     dialog=page.getByRole('dialog',{name:'New project',exact:true});await dialog.getByRole('button',{name:'Close New project',exact:true}).click();await expect(dialog).toHaveCount(0);await returned.toBeFocused();
   });
   test(`Archive consent keyboard Tab Enter Escape and focus return at ${width}`,async({page})=>{
@@ -250,12 +269,12 @@ for(const width of widths){
     await enter(page,width,group);
     const opener=settingsButton(page);
     const dialog=settingsDialog(page);
-    await tabTo(page,opener);await page.keyboard.press('Enter');
+    await openSettings(page,true);
     await expect(dialog).toBeVisible();
     await tabTo(page,dialog.getByRole('button',{name:'Archive',exact:true}));await page.keyboard.press('Enter');
     await expect(dialog.getByRole('button',{name:'Stop the goal and close',exact:true})).toBeVisible();
     await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);await expect(opener).toBeFocused();
-    await opener.click();
+    await openSettings(page);
     await expect(dialog.getByRole('button',{name:'Archive',exact:true})).toBeVisible();
     await dialog.getByRole('button',{name:'Close settings',exact:true}).click();
     await expect(dialog).toHaveCount(0);await expect(opener).toBeFocused();
@@ -265,12 +284,12 @@ for(const width of widths){
     const group=`lifecycle-${width}-keyboard`;
     await enter(page,width,group);
     const end=await endControl(page);
-    const dialog=page.getByRole('dialog',{name:'End project',exact:true});
+    const dialog=page.getByRole('dialog',{name:'End this project?',exact:true});
     await tabTo(page,end);await page.keyboard.press('Enter');
     await expect(dialog).toBeVisible();
     await tabTo(page,dialog.getByRole('button',{name:'End project',exact:true}));await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);await expect(end).toBeFocused();
-    await end.click();await dialog.getByRole('button',{name:'Close End project',exact:true}).click();
+    await end.click();await dialog.getByRole('button',{name:'Close End this project?',exact:true}).click();
     await expect(dialog).toHaveCount(0);await expect(end).toBeFocused();
     expect((await readProject(group)).lifecycle).toBe('open');
   });
@@ -286,11 +305,15 @@ test('a running close from before upgrade keeps its Closing line and blocks Arch
     await expect(closing).toBeVisible();
     expect(await readProject(group)).toMatchObject({lifecycle:'open',closing:true});
     await expect(closing.getByRole('button',{name:'Keep open',exact:true})).toHaveCount(0);
-    await settingsButton(page).click();
-    await expect(dialog.getByRole('heading',{name:'General',exact:true})).toBeVisible();
+    await openSettings(page);
+    const general=dialog.getByRole('button',{name:'General',exact:true});
+    await expect(general).toBeVisible();
+    await expect(general).toHaveAttribute('aria-current','page');
     await expect(dialog.getByRole('button',{name:'Archive',exact:true})).toHaveCount(0);
     await dialog.getByRole('button',{name:'Advanced',exact:true}).click();
-    await expect(dialog.getByRole('heading',{name:'Advanced',exact:true})).toBeVisible();
+    const advanced=dialog.getByRole('button',{name:'Advanced',exact:true});
+    await expect(advanced).toBeVisible();
+    await expect(advanced).toHaveAttribute('aria-current','page');
     await expect(dialog.getByRole('button',{name:'End project',exact:true})).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
@@ -302,15 +325,15 @@ test('a running close from before upgrade keeps its Closing line and blocks Arch
 test('Project settings returns keyboard focus to its opener',async({page})=>{
   const group='lifecycle-390-keyboard';
   await enter(page,390,group);
-  const opener=page.getByRole('main').getByRole('button',{name:'Project settings',exact:true});
+  const opener=settingsButton(page);
   const dialog=page.getByRole('dialog',{name:'Project settings',exact:true});
-  await tabTo(page,opener);await page.keyboard.press('Enter');
+  await openSettings(page,true);
   await expect(dialog).toBeVisible();
   await tabTo(page,dialog.getByRole('button',{name:'Archive',exact:true}));
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await expect(opener).toBeFocused();
-  await opener.click();await dialog.getByRole('button',{name:'Close settings',exact:true}).click();
+  await openSettings(page);await dialog.getByRole('button',{name:'Close settings',exact:true}).click();
   await expect(dialog).toHaveCount(0);
   await expect(opener).toBeFocused();
   expect((await readProject(group)).lifecycle).toBe('open');

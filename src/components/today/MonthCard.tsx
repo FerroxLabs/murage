@@ -19,7 +19,7 @@ import type { MonthCardProps, NeedsSummaryRow, TodayTag } from "@/components/she
 /** While a meter is open it asks again this often (and on window focus), so a window that missed a key change re-learns it. */
 const SPEND_REVALIDATE_MS = 60_000;
 
-interface MonthReading { show: boolean; total: SpendTotal; state: SpendState; pause: SpendPauseStatus | null; refresh(): void }
+interface MonthReading { noticeMonth?: string; show: boolean; total: SpendTotal; state: SpendState; pause: SpendPauseStatus | null; refresh(): void }
 
 /** Whether the meter shows at all: config only, no figure. Only the owner's desktop has `spend` (scopedConfig drops it). */
 export function useMonthShow(): boolean {
@@ -158,7 +158,9 @@ export function useMonthReading(refresh?: unknown): MonthReading {
   const total = matchedSpend(pause?.capability === "on" && current && typeof current === "object"
     ? { fingerprint, total: (current as { total?: unknown }).total } : current,
   pause?.capability === "on" ? fingerprint : keyFingerprint);
-  return { show, total, state: spendState(total, spend), pause, refresh: () => window.dispatchEvent(new Event("murage-spend-refresh")) };
+  const noticeMonth = spend?.monthlyNoticeUsd && spend.monthlyLimitUsd === null && total.state === "ok" && total.spentUsd > spend.monthlyNoticeUsd
+    ? new Date(total.asOf).toISOString().slice(0, 7) : undefined;
+  return { show, total, noticeMonth, state: spendState(total, spend), pause, refresh: () => window.dispatchEvent(new Event("murage-spend-refresh")) };
 }
 
 export function headsUpLine(state: SpendState, limit: number): string {

@@ -21,7 +21,7 @@ import { GuardedHttpError, guardedRequest } from "../shared/guarded-http.mjs";
 import { LIMITS } from "../shared/remote-mcp-url.mjs";
 import type { StoredRemoteMcpServer } from "./mcp-registry.ts";
 import type { McpProbeFailureReason } from "./mcp-probe.ts";
-import { classifyUnauthorized, reasonForGuardedError, remoteFailureSentence } from "./remote-mcp-client.ts";
+import { classifyUnauthorized, reasonForGuardedError, refusedOrNowhere, remoteFailureSentence } from "./remote-mcp-client.ts";
 import { RemoteSseSessions, type SseSessionFailure } from "./remote-mcp-sse-sessions.ts";
 import { rewriteInitializeCapabilities } from "./drivers/remote-mcp-proxy-core.ts";
 import { resolveDialUrl, resolveRequestAuth, waitForNewAccessToken } from "./mcp-secrets.ts";
@@ -145,12 +145,12 @@ export interface RelayFailure { status: number; body: { code: McpProbeFailureRea
  * Protocol and connection failures identify the server; credential responses
  * keep their existing wording. Mask the completed text before it leaves the
  * relay, including server details and a suggested address. */
-export function relayFailure(reason: McpProbeFailureReason, host: string, extra: { suggestUrl?: string } = {}): RelayFailure {
+export function relayFailure(reason: McpProbeFailureReason, host: string, extra: { suggestUrl?: string; status?: number } = {}): RelayFailure {
   const status = statusForReason(reason);
-  const sentence = reason === "cancelled" ? `The request to ${host} was canceled.` : remoteFailureSentence(reason, { host, suggestUrl: extra.suggestUrl });
+  const sentence = reason === "cancelled" ? `The request to ${host} was canceled.` : remoteFailureSentence(reason, { host, suggestUrl: extra.suggestUrl, status: extra.status });
   // These sentences interpolate the host themselves. Checking the resulting
   // text would mistake a host named "server" for the generic word "server".
-  const namesHost = ["needs-sign-in", "key-rejected", "sign-in-ended", "needs-more-access", "not-found", "unreachable", "server-error", "cancelled"].includes(reason);
+  const namesHost = ["needs-sign-in", "key-rejected", "sign-in-ended", "needs-more-access", "not-found", "unreachable", "server-error", "refused", "cancelled"].includes(reason);
   const named = namesHost || status === 401 ? sentence : `${host}: ${sentence}`;
   return { status, body: { code: reason, error: redactSecretsInText(named) } };
 }
@@ -184,7 +184,7 @@ export type RelayResult =
    * sign-in asks for it (spec 3.7 step 10). */
   | ({ ok: false; stepUpScopes?: string[] } & RelayFailure);
 
-const failed = (reason: McpProbeFailureReason, host: string, extra: { suggestUrl?: string } = {}): RelayResult => ({ ok: false, ...relayFailure(reason, host, extra) });
+const failed = (reason: McpProbeFailureReason, host: string, extra: { suggestUrl?: string; status?: number } = {}): RelayResult => ({ ok: false, ...relayFailure(reason, host, extra) });
 /** cause22 caps: one answer of an owner turn went over the 64 MiB ceiling (the upstream reader's cut, or the body bound that follows
  * it). A completed decision for that one call (status below 500, a fixed code and line), so the proxy answers the call and seals
  * nothing; the turn continues. */
@@ -360,9 +360,10 @@ async function viaStreamableHttp(ctx: RelayContext, url: string, host: string, m
   if (status === 404 && ctx.sessionId && message.method !== "initialize" && message.method !== "tools/call") return failed("session-gone", host);
   if (!ctx.server.transport && !ctx.sessionId && message.method === "initialize" && [400, 404, 405].includes(status)) {
     // A link that was never tested may be a legacy SSE server.
-    return viaSse(ctx, url, host, message, timeoutMs, auth);
+    const older = await viaSse(ctx, url, host, message, timeoutMs, auth);
+    return status === 400 && older !== "unauthorized" && !older.ok && older.body.code === "wrong-address" ? failed("refused", host, { status }) : older;
   }
-  return failed(status >= 500 ? "server-error" : "wrong-address", host);
+  return failed(status >= 500 ? "server-error" : refusedOrNowhere(status), host, { status });
 }
 
 /** True when the body is exactly one JSON-RPC object (the only answer shape read without its content type). */
@@ -405,6 +406,6 @@ async function viaSse(ctx: RelayContext, url: string, host: string, message: Mes
  * refusal carries what the server asked for outside the body the engine reads. */
 function sseFailure(failure: SseSessionFailure, host: string): RelayResult | "unauthorized" {
   if (failure.reason === "sign-in-ended" && failure.status !== 403) return "unauthorized";
-  const result = failed(failure.reason, host);
+  const result = failed(failure.reason, host, { status: failure.status });
   return failure.stepUpScopes && failure.stepUpScopes.length > 0 ? { ...result, stepUpScopes: failure.stepUpScopes } as RelayResult : result;
 }

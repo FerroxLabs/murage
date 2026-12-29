@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
 import { checkReplyActions, toolAction } from "./reply-action-guard.ts";
@@ -85,11 +86,13 @@ it.each([
   const source = readFileSync(new URL("./drivers/codex.ts", import.meta.url), "utf8");
   const at = source.indexOf('ok: item.status !== "failed"');
   const emitted: any[] = [];
-  runInNewContext(source.slice(source.lastIndexOf("emit({", at), source.indexOf("});", at) + 3), {
+  runInNewContext(stripTypeScriptTypes(source.slice(source.lastIndexOf("emit({", at), source.indexOf("});", at) + 3)), {
+    codexStepKind: () => undefined, hookSaidNo: false, // what a step row shows of the call, not whether it worked
     base: () => ({}), emit: (event: unknown) => emitted.push(event), threadId: "thread", turnId: "turn",
     item: { id: "command", type: "commandExecution", ...completion },
   });
-  expect(emitted).toEqual([{ type: "item.completed", itemType: "tool", itemId: "command", ok, result: { exitCode: "exitCode" in completion ? completion.exitCode : undefined } }]);
+  expect(emitted).toEqual([{ type: "item.completed", itemType: "tool", itemId: "command", ok, result: { exitCode: "exitCode" in completion ? completion.exitCode : undefined },
+    ...(completion.status === "declined" ? { refused: "unknown" } : {}) }]);
   const action = toolAction("shell", emitted[0].ok, undefined, emitted[0].result);
   expect(action.outcome).toBe(ok ? "opaque" : "failed");
   expect(verdict(action)).toEqual(ok

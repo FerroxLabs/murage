@@ -15,10 +15,14 @@ import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { PublicProviderConnection } from "../../shared/provider-connections";
 import { preloadModelMetadata } from "@/lib/model-metadata";
-import { isThreadModelMutationLocked, refreshModelPickerCatalog } from "./ModelPicker";
-import { ModelPickerDialog, type ModelPickerDialogProps, EngineListNote, EngineOptionRows, PickerPriceNote, PickerRowMeta, pickerRowTitle, ModelPickerBusyNotice, ModelPickerNotices, modelPickerMaxHeight, modelPickerViewportOffset } from "./ModelPickerDialog";
-import { PRICE_UNKNOWN, priceBandNote, pickerModels, type PickerEngine, type PickerModel } from "@/lib/provider-model-picker";
-import { ENGINE_DISABLED_SUFFIX, engineMenuFamilies, orderedPickerModels } from "@/lib/provider-model-picker-dialog";
+import { refreshModelPickerCatalog } from "./ModelPicker";
+import { modelChip } from "./ModelChip";
+import { ModelPickerDialog, type ModelPickerDialogProps, EngineListNote, pickerRowTitle } from "./ModelPickerDialog";
+import { popoverMaxHeight, popoverViewportOffset } from "@/lib/popover-clamp";
+import { accountModels, modelAccounts, type AccountEngine } from "@/lib/model-accounts";
+import { accountRows, makerOf, rowNote } from "@/lib/model-picker-view";
+import { pickerModels, type PickerModel } from "@/lib/provider-model-picker";
+import { PRICE_UNKNOWN, priceBandNote } from "@/lib/provider-model-picker-dialog";
 
 const connection = (id: string, catalog: Partial<PublicProviderConnection["catalog"]> = {}): PublicProviderConnection => ({
   id, label: id, enabled: true, catalog: { models: [], ...catalog },
@@ -41,15 +45,15 @@ describe("model picker viewport placement", () => {
     { viewport:1440, width:390, anchor:1440, left:1038 },
     { viewport:390, width:366, anchor:390, left:12 },
   ])("keeps the entire menu inside both gutters at $viewport", ({viewport,width,anchor,left}) => {
-    const placed=anchor-width+modelPickerViewportOffset(anchor,width,viewport);
+    const placed=anchor-width+popoverViewportOffset(anchor,width,viewport);
     expect(placed).toBe(left);
     expect(placed).toBeGreaterThanOrEqual(12);
     expect(placed+width).toBeLessThanOrEqual(viewport-12);
   });
 
   it("recalculates for a resized viewport and relocated header anchor", () => {
-    expect(modelPickerViewportOffset(900,390,1440)).toBe(0);
-    expect(modelPickerViewportOffset(150,366,390)).toBe(228);
+    expect(popoverViewportOffset(900,390,1440)).toBe(0);
+    expect(popoverViewportOffset(150,366,390)).toBe(228);
   });
 });
 
@@ -89,137 +93,24 @@ describe("refreshModelPickerCatalog", () => {
     const partial = await refreshModelPickerCatalog({ connections: async () => ({ connections: list }), fleet: async () => { throw new Error("Failed to fetch"); }, force: true });
     expect(partial).toEqual({ connections: list, error: partialLine, fleetError: fleetLine });
     // A disabled connection's stale catalog is not the user's problem, and an
-    // un-forced open never reports staleness: the last saved models are what
-    // it shows by design.
+    // un-forced open does not report another provider's list: the last saved
+    // models are what it shows by design. Flux's own list is below.
     const disabled = [{ ...connection("flux", { error: { code: "rate-limited", message: "HTTP 429" } }), enabled: false }];
     expect((await refreshModelPickerCatalog({ connections: async () => ({ connections: disabled }), fleet: async () => {}, force: true })).error).toBe("");
     expect((await refreshModelPickerCatalog({ connections: async () => ({ connections: list }), fleet: async () => {}, force: false })).error).toBe("");
   });
 
+  it("a Flux list that could not be read is said on opening, not only after a forced refresh", async () => {
+    const flux = (over: object = {}) => [{ ...connection("legacy-flux", { error: { code: "offline", message: "Fixture offline" } }), preset: "flux", ...over }] as PublicProviderConnection[];
+    const opened = async (connections: PublicProviderConnection[]) => (await refreshModelPickerCatalog({ connections: async () => ({ connections }), fleet: async () => {}, force: false })).error;
+    expect(await opened(flux())).toBe(partialLine);
+    expect(await opened(flux({ enabled: false }))).toBe("");
+    expect(await opened(flux({ catalog: { models: [] } }))).toBe("");
+  });
+
   it("treats a body without a connections list as an empty catalog, not a failure", async () => {
     const outcome = await refreshModelPickerCatalog({ connections: async () => ({}), fleet: async () => {}, force: true });
     expect(outcome).toEqual({ connections: [], error: "", fleetError: "" });
-  });
-});
-
-describe("ModelPickerNotices", () => {
-  it("renders nothing when there is nothing to say", () => {
-    expect(renderToStaticMarkup(createElement(ModelPickerNotices, { error: "", fleetError: "" }))).toBe("");
-  });
-
-  it("renders the fleet failure as a status line, not as the catalog's alert", () => {
-    const markup = renderToStaticMarkup(createElement(ModelPickerNotices, { error: "", fleetError: fleetLine }));
-    expect(markup).not.toContain('role="alert"');
-    expect(markup).toContain('role="status"');
-    expect(markup).toContain("data-model-picker-fleet-error");
-    expect(markup).toContain(fleetLine);
-  });
-
-  it("renders both lines apart, the catalog's alert first", () => {
-    const markup = renderToStaticMarkup(createElement(ModelPickerNotices, { error: "HTTP 502", fleetError: fleetLine }));
-    const alert = markup.indexOf('role="alert"'), status = markup.indexOf('role="status"');
-    expect(alert).toBeGreaterThanOrEqual(0);
-    expect(status).toBeGreaterThan(alert);
-    expect(markup).toContain("HTTP 502");
-    expect(markup).toContain(fleetLine);
-  });
-});
-
-describe("B14 busy-thread inspection", () => {
-  it("allows inspection but fences every thread model mutation while the turn is busy", () => {
-    expect(isThreadModelMutationLocked("thread-1", true)).toBe(true);
-    expect(isThreadModelMutationLocked("thread-1", false)).toBe(false);
-    expect(isThreadModelMutationLocked(undefined, true)).toBe(false);
-  });
-
-  it("renders the wait-or-stop explanation only while the mutation fence is active", () => {
-    expect(renderToStaticMarkup(createElement(ModelPickerBusyNotice, { locked: false }))).toBe("");
-    const markup = renderToStaticMarkup(createElement(ModelPickerBusyNotice, { locked: true }));
-    expect(markup).toContain('role="status"');
-    expect(markup).toContain("inspect models");
-    expect(markup).toContain("wait for it to finish or stop this turn");
-  });
-
-  it("keeps opening available while guarding both model and effort callbacks", () => {
-    expect(pickerSource).not.toContain("if(threadId&&bot.busy)return;const show=");
-    expect(pickerSource).toMatch(/const pick=.*if\(threadModelMutationLocked\)return/);
-    expect(pickerSource).toMatch(/data-model-choice disabled=\{threadModelMutationLocked\}/);
-    expect(pickerSource).toMatch(/Thread effort<select[\s\S]{0,500}disabled=\{threadModelMutationLocked\}[\s\S]{0,500}if\(threadModelMutationLocked\)return/);
-  });
-});
-
-// ── The Engine control's rows ─────────────────────────────────────────────
-// Two defects in one native <select> (Sean's screenshot, 2026-09-18): every
-// family was an <optgroup label={primary.displayName}> wrapping options that
-// carried that same displayName, so the normal one-connection-per-driver case
-// printed each engine's name twice; and an <option> cannot draw an icon, so
-// the ProviderMark the picker's own trigger already showed was missing from
-// the list it opened. The rows render without a DOM, so the markup is the
-// assertion.
-const fleet = (instanceId: string, driverKind: string, displayName: string, enabled = true): PickerEngine =>
-  ({ instanceId, driverKind, displayName, enabled, snapshot: { state: "available", authenticated: true }, models: { default: "m", options: [] } });
-const rowsMarkup = (instances: PickerEngine[], selectedId?: string) =>
-  renderToStaticMarkup(createElement(EngineOptionRows, { id: "engine-bot-list", labelId: "engine-bot-label", families: engineMenuFamilies(instances), selectedId, activeIndex: 0, onPick: () => {} }));
-
-describe("Engine control rows", () => {
-  it("draws one row and no header for a family of one, so no name is printed twice", () => {
-    const markup = rowsMarkup([fleet("claude", "claudeAgent", "Claude"), fleet("codex", "codex", "Codex")]);
-    expect(markup).not.toContain("data-engine-family-header");
-    expect(markup.match(/data-engine-choice/g)).toHaveLength(2);
-    // The list as a person reads it: each engine named once, not "Claude /
-    // Claude / Codex / Codex" (tags stripped, so the truncation title on each
-    // row does not count as something drawn).
-    const drawn = markup.replace(/<[^>]*>/g, "|");
-    expect(drawn.match(/Claude/g)).toHaveLength(1);
-    expect(drawn.match(/Codex/g)).toHaveLength(1);
-  });
-
-  it("draws the header for a family of more than one, where it is the only thing that groups them", () => {
-    const markup = rowsMarkup([fleet("claude", "claudeAgent", "Claude"), fleet("claude-work", "claudeAgent", "Claude work"), fleet("codex", "codex", "Codex")]);
-    expect(markup.match(/data-engine-family-header/g)).toHaveLength(1);
-    expect(markup).toContain('role="group"');
-    expect(markup).toContain('aria-labelledby="engine-bot-list-claudeAgent"');
-    expect(markup.match(/data-engine-choice/g)).toHaveLength(3);
-  });
-
-  it("gives every row its engine's own icon, the mark the trigger button already shows", () => {
-    const instances = [fleet("claude", "claudeAgent", "Claude"), fleet("codex", "codex", "Codex"), fleet("droid", "droidAgent", "Droid")];
-    const markup = rowsMarkup(instances);
-    expect(markup.match(/data-engine-icon/g)).toHaveLength(instances.length);
-    // An icon, not a placeholder gap: each marked span carries a real drawing.
-    for (const span of markup.split("data-engine-icon").slice(1)) expect(span.slice(0, 200)).toContain("<svg");
-    expect(markup.match(/<svg/g)?.length).toBeGreaterThanOrEqual(instances.length);
-  });
-
-  it("keeps the listbox semantics the <select> gave for free, and marks the current choice", () => {
-    const markup = rowsMarkup([fleet("claude", "claudeAgent", "Claude"), fleet("codex", "codex", "Codex")], "codex");
-    expect(markup).toContain('role="listbox"');
-    expect(markup).toContain('aria-labelledby="engine-bot-label"');
-    expect(markup.match(/role="option"/g)).toHaveLength(2);
-    expect(markup.match(/aria-selected="true"/g)).toHaveLength(1);
-    expect(markup).toMatch(/aria-selected="true"[^>]*>(?:(?!<\/button>)[\s\S])*Codex/);
-    // Roving tabindex: one row in the tab order, the rest reached by arrows.
-    expect(markup.match(/tabindex="0"/g)).toHaveLength(1);
-    expect(markup.match(/tabindex="-1"/g)).toHaveLength(1);
-    expect(markup).toContain("focus-visible:ring-2 focus-visible:ring-accent");
-  });
-
-  it("keeps the disabled suffix visible on the row, not only in a title", () => {
-    const markup = rowsMarkup([fleet("codex", "codex", "Codex", false)]);
-    expect(markup).toContain(`${ENGINE_DISABLED_SUFFIX.replace(/ /g, " ")}`);
-    expect(markup).toContain("Disabled");
-    expect(markup.replace(/<[^>]*>/g, "")).toContain("Codex · Disabled");
-  });
-
-  it("names the control through its visible label and answers for the empty state in the source", () => {
-    // The old control was <select aria-label="Engine"> with a placeholder
-    // <option value="">Choose an engine</option>. Both survive: the combobox
-    // takes its name from the same visible "Engine" label, and the placeholder
-    // is what the combobox reads when nothing is chosen.
-    expect(pickerSource).toMatch(/role="combobox" aria-labelledby=\{labelId\}/);
-    expect(pickerSource).toMatch(/placeholder=\{CHOOSE_ENGINE_OPTION\}/);
-    expect(pickerSource).toMatch(/onPick=\{instanceId=>\{setEngineId\(instanceId\);setLimit\(30\);\}\}/);
-    expect(pickerSource).not.toContain("<optgroup");
   });
 });
 
@@ -229,8 +120,6 @@ describe("Engine control rows", () => {
 const priced = (input: number, output: number) => ({ inputPerMillion: input, outputPerMillion: output, source: "https://models.dev/api.json", updatedAt: Date.parse("2026-09-18T00:00:00Z") });
 const modelRow = (over: Partial<PickerModel> & { label: string }): PickerModel =>
   ({ key: over.label, selection: { instanceId: "e", model: over.label }, group: "Flux Router", provider: "flux", ...over } as PickerModel);
-const fuigoEngine = (options: PickerEngine["models"]["options"]): PickerEngine => ({ instanceId: "e", driverKind: "fuigoAgent", displayName: "Fuigo", enabled: true, snapshot: { state: "available", authenticated: true }, models: { default: "", options } });
-const meta = (row: PickerModel) => renderToStaticMarkup(createElement(PickerRowMeta, { row }));
 
 describe("pickerRowTitle", () => {
   it("keeps every exact figure a priced row has, and adds the same rate restated", () => {
@@ -261,205 +150,25 @@ describe("pickerRowTitle", () => {
   });
 });
 
-describe("PickerRowMeta", () => {
-  it("draws a five-tier band, and marks an unresolved price as the absence it is", () => {
-    const band = meta(modelRow({ label: "Opus", pricing: priced(15, 25) }));
-    expect(band).toContain("$$$$");
-    expect(band).toContain("data-price-cell");
-    expect(band).toContain('class="font-medium"');
-    expect(band).not.toContain("data-price-unknown");
-
-    const unknown = meta(modelRow({ label: "Mystery", selection: { instanceId: "e", model: "mystery-1" } }));
-    expect(unknown).toContain(PRICE_UNKNOWN);
-    expect(unknown).toContain("data-price-unknown");
-    expect(unknown).toContain('class="italic"');
-    // Never a symbol, so it cannot be read as the cheap end of the scale.
-    expect(unknown.replace(/<[^>]*>/g, "|")).not.toMatch(/\$/);
-  });
-
-  it("draws a route's span rather than one band", () => {
-    expect(meta(modelRow({ label: "Flux Auto", selection: { instanceId: "e", model: "flux-auto" } }))).toContain("$–$$$");
-  });
-
-  it("H145 A7: cached Flux Standard retains its tools and warning, with engine context as fallback", () => {
-    const instance: PickerEngine = { instanceId: "fixture", driverKind: "grok", displayName: "Fixture", snapshot: { state: "available" },
-      models: { default: "flux-auto", options: [{ id: "flux-auto", label: "Flux Auto" }, { id: "flux-standard", label: "Flux Standard", contextWindow: 128_000 }] } };
-    const cached = { ...connection("fixture-flux", { stale: true, models: [{
-      id: "flux-standard", label: "Flux Standard", connectionId: "fixture-flux", preset: "flux", enabled: true,
-      chatEligible: true, capabilities: { chat: true, tools: true, vision: false }, outputModalities: ["text"],
-    }] }), preset: "flux" as const, protocol: "openai" as const, configured: true };
-    const models = pickerModels(instance, [cached]);
-    const auto = models.find(row => row.selection.model === "flux-auto" && !row.selection.connectionId)!;
-    const rows = orderedPickerModels(models, "", [], [], auto.key).filter(row => row.selection.model === "flux-standard");
-    expect(rows).toHaveLength(1);
-    const markup = meta(rows[0]!);
-    expect(markup).toContain('data-capability="tools"');
-    expect(markup).toContain("Cached catalog");
-    expect(markup).toContain("128K context");
-    expect(markup).not.toContain('data-capability="vision"');
-  });
-  // REDESIGN 4 I3: tier metadata moves onto the native row only from the single Flux connection.
-  it.each([
-    ["a non-Flux connection listing the Standard tier id", [["fixture-other", "openai"]], 2],
-    ["two Flux connections", [["fixture-flux-a", "flux"], ["fixture-flux-b", "flux"]], 3],
-  ] as const)("H145 I3: %s leaves the native Standard row unmerged", (_name, routes, visible) => {
-    const instance: PickerEngine = { instanceId: "fixture", driverKind: "grok", displayName: "Fixture", snapshot: { state: "available" },
-      models: { default: "flux-auto", options: [{ id: "flux-auto", label: "Flux Auto" }, { id: "flux-standard", label: "Flux Standard", contextWindow: 128_000 }] } };
-    const connections = routes.map(([id, preset]) => ({ ...connection(id, { stale: true, models: [{
-      id: "flux-standard", label: "Flux Standard", connectionId: id, preset, enabled: true, contextWindow: 999_000,
-      chatEligible: true, capabilities: { chat: true, tools: true, vision: true }, outputModalities: ["text"],
-    }] }), preset, protocol: "openai" as const, configured: true }));
-    const models = pickerModels(instance, connections);
-    const auto = models.find(row => row.selection.model === "flux-auto" && !row.selection.connectionId)!;
-    const rows = orderedPickerModels(models, "", [], [], auto.key).filter(row => row.selection.model === "flux-standard");
-    expect(rows).toHaveLength(visible);
-    const native = meta(rows.find(row => !row.selection.connectionId)!);
-    expect(native).not.toContain('data-capability="vision"');
-    expect(native).not.toContain("Cached catalog");
-    expect(native).toContain("128K context");
-  });
-
-  it("marks vision and tools with icons, not words", () => {
-    const both = meta(modelRow({ label: "Sonnet", pricing: priced(2, 10), capabilities: { vision: true, tools: true } }));
-    expect(both).toContain('data-capability="vision"');
-    expect(both).toContain('data-capability="tools"');
-    expect(both).toContain('aria-label="Reads images"');
-    expect(both).toContain('aria-label="Uses tools"');
-    expect(both).toContain('title="Reads images"');
-    expect(both.match(/<svg/g)).toHaveLength(2);
-    // Icons, so the drawn text gains nothing: the line is already five cells
-    // at 11px in a 390px menu.
-    expect(both.replace(/<[^>]*>/g, "|")).not.toMatch(/vision|tools|Reads images|Uses tools/);
-  });
-
-  it("stays silent about a capability nobody stated — absent is not 'cannot'", () => {
-    const quiet = meta(modelRow({ label: "Mystery", selection: { instanceId: "e", model: "mystery-1" } }));
-    expect(quiet).not.toContain("data-capability");
-    expect(quiet).not.toContain("<svg");
-    // Not even an empty slot: the parent is `gap-x-2`, so a childless wrapper
-    // would still push 8px of nothing between the price and what follows.
-    expect(quiet.match(/<span/g)).toHaveLength(2);
-    const toolsOnly = meta(modelRow({ label: "Tools", pricing: priced(1, 2), capabilities: { tools: true } }));
-    expect(toolsOnly).toContain('data-capability="tools"');
-    expect(toolsOnly).not.toContain('data-capability="vision"');
-    expect(toolsOnly.match(/<svg/g)).toHaveLength(1);
-    // A stated false is still not a negative icon.
-    const stated = meta(modelRow({ label: "NoVision", pricing: priced(1, 2), capabilities: { vision: false, tools: true } }));
-    expect(stated).not.toContain('data-capability="vision"');
-  });
-
-  it("leaves a local row's own note and the stale marker where they were", () => {
-    const local = meta(modelRow({ label: "Local", group: "Local models", localServer: "llama.cpp on fixture-server", stale: true }));
-    expect(local).not.toContain("data-price-cell");
-    expect(local).toContain("Cached catalog");
-  });
-});
-
 describe("the price-band note", () => {
   it("is dated from the bundled snapshot, said once, and never per row", () => {
     expect(priceBandNote()).toMatch(/approximate, from published rates, \w+ \d{4}$/);
-    expect(meta(modelRow({ label: "Opus", pricing: priced(15, 25) }))).not.toContain("approximate");
   });
 
-  it("renders the dated line when there is a list to annotate, and nothing when there is not", () => {
-    const shown = renderToStaticMarkup(createElement(PickerPriceNote, { shown: true }));
-    expect(shown).toContain("data-price-band-note");
-    expect(shown).toContain(priceBandNote());
-    expect(shown).toMatch(/approximate, from published rates, \w+ \d{4}/);
-    expect(renderToStaticMarkup(createElement(PickerPriceNote, { shown: false }))).toBe("");
-  });
-
-  it("ends with a row for your own account that opens Settings, Engines", async () => {
-    const { OwnAccountRow } = await import("./ModelPickerDialog");
-    let opened = 0;
-    const html = renderToStaticMarkup(createElement(OwnAccountRow, { onOpen: () => { opened++; } }));
-    expect(html).toContain("data-own-account-row");
-    expect(html).toContain("Use your own account");
-    expect(opened).toBe(0);
-    const manage = pickerSource.indexOf("Manage models and providers");
-    const row = pickerSource.indexOf("<OwnAccountRow onOpen={openOwnAccount}/>");
-    expect(row).toBeGreaterThan(manage);
-    expect(pickerSource.slice(row).indexOf("</div>}")).toBeLessThan(80);
-    expect(pickerSource).toMatch(/const openOwnAccount=\(\)=>navigate\(\(\)=>\{setOpen\(false\);dispatch\(\{type:'toggleAppSettings',open:true,section:'models',anchor:'engines-heading'\}\);\}\);/);
-  });
-
-  it("sits outside the scrolling list, so it cannot scroll away", () => {
-    // The list is `<div className="min-h-0 flex-1 overflow-y-auto p-2">…</div>`;
-    // the note must come after its close and before the Manage footer.
-    const list = pickerSource.indexOf('className="min-h-0 flex-1 overflow-y-auto p-2"');
-    const note = pickerSource.indexOf("<PickerPriceNote ");
-    const manage = pickerSource.indexOf("Manage models and providers");
-    expect(list).toBeGreaterThanOrEqual(0);
-    expect(note).toBeGreaterThan(list);
-    expect(manage).toBeGreaterThan(note);
-    expect(pickerSource.slice(list, note)).toContain("More models ·");
-    expect(pickerSource).toContain("<PickerPriceNote shown={!!ordered.length}/>");
-  });
+  // Where it is said (a hover on every price mark, 1.0.28) is "draws three marks at most" below and ModelPicker.cold-metadata.test.ts.
 });
 
 // Customer journey: every Flux tier row read "Engine models" under the "Flux
 // Router" heading, the empty "No local server detected" row sat above the
 // tiers, and on a phone the menu stopped at 70% of the screen with ~3 rows.
 describe("the list reads in the owner's order, with true labels", () => {
-  it("never labels a Flux tier or pinned route as the engine's own model", () => {
-    const tier = meta(modelRow({ label: "Flux Auto", group: "Engine models", provider: "Claude Code", selection: { instanceId: "e", model: "flux-auto" } }));
-    expect(tier).not.toContain("Engine models");
-    const pinned = meta(modelRow({ label: "Flux Opus", group: "Engine models", provider: "Claude Code", selection: { instanceId: "e", model: "flux-opus-5" } }));
-    expect(pinned).not.toContain("Engine models");
-    expect(pinned).toContain("Flux Router");
-    // the engine's own model still says where it comes from
-    expect(meta(modelRow({ label: "Sonnet", group: "Engine models", provider: "Claude Code", selection: { instanceId: "e", model: "claude-sonnet-5" } }))).toContain("Engine models");
-  });
-
-  // The engine's list gives a name only. The owner's own settings file can give any of these names to a gateway with its own key, so a
-  // row never says whose account or credit pays; it keeps the words it had in 1.0.26.
-  it("never says who pays for a model the engine lists by name only", () => {
-    const words = (id: string) => meta(pickerModels(fuigoEngine([{ id, label: id }]), [])[0]!);
-    for (const id of ["flux-fixture", "flux-pinned-gpt-5-6"]) {
-      expect(words(id)).toContain("Flux Router");
-      expect(words(id)).not.toMatch(/credit/i);
-    }
-    for (const id of ["chatgpt/gpt-5.5", "xai/grok-4", "openai-key/gpt-5.5", "my-gateway/gpt-5.5"]) {
-      expect(words(id)).toContain("Engine models");
-      expect(words(id)).not.toMatch(/your own/i);
-    }
-  });
-
-  it("draws the no-local-server hint after every model row, never above the Flux tiers", () => {
-    const rows = pickerSource.indexOf("ordered.slice(0,limit).map(");
-    const hint = pickerSource.indexOf("data-local-rail-empty");
-    expect(rows).toBeGreaterThan(0);
-    expect(hint).toBeGreaterThan(rows);
-  });
-
   it("uses the height a phone has below the header instead of 70% of it", () => {
     // 390x844 phone, menu opening 110px down: everything but a 12px margin
-    expect(modelPickerMaxHeight(110, 844, 390)).toBe(722);
+    expect(popoverMaxHeight(110, 844, 390)).toBe(722);
     // desktop keeps its compact cap
-    expect(modelPickerMaxHeight(60, 900, 1440)).toBe(560);
+    expect(popoverMaxHeight(60, 900, 1440)).toBe(560);
     // a short window still gets a usable list
-    expect(modelPickerMaxHeight(400, 520, 390)).toBe(240);
-  });
-});
-
-describe("engine switch notice (triage row 22)", () => {
-  it("lists what the engine shown would lose or gain, and nothing when it matches", async () => {
-    const { EngineSwitchNotice } = await import("./ModelPickerDialog");
-    expect(renderToStaticMarkup(createElement(EngineSwitchNotice, { lines: [] }))).toBe("");
-    const html = renderToStaticMarkup(createElement(EngineSwitchNotice, { lines: ["On Grok: it can use the browser."] }));
-    expect(html).toContain("data-engine-switch-notice");
-    expect(html).toContain("On Grok: it can use the browser.");
-  });
-});
-
-describe("vision icon follows the engine", () => {
-  const seeing = () => modelRow({ label: "Vis", capabilities: { vision: true } } as never);
-  it("shows the eye when the model sees and the engine passes pictures", () => {
-    expect(renderToStaticMarkup(createElement(PickerRowMeta, { row: seeing(), engineImages: true }))).toContain('data-capability="vision"');
-    expect(renderToStaticMarkup(createElement(PickerRowMeta, { row: seeing() }))).toContain('data-capability="vision"');
-  });
-  it("hides the eye when the engine does not pass pictures", () => {
-    expect(renderToStaticMarkup(createElement(PickerRowMeta, { row: seeing(), engineImages: false }))).not.toContain('data-capability="vision"');
+    expect(popoverMaxHeight(400, 520, 390)).toBe(240);
   });
 });
 
@@ -470,7 +179,7 @@ describe("the Cloud engine line", () => {
     expect(renderToStaticMarkup(createElement(EngineListNote, { note: "" }))).toBe("");
   });
   it("reads the line the home sends, and the desktop sends none", () => {
-    expect(pickerSource).toContain("<EngineListNote note={state.engineNote} localOnly={state.localOnlyEngines}/>");
+    expect(pickerSource).toContain("<EngineListNote note={p.state.engineNote} localOnly={p.state.localOnlyEngines} />");
     const store = readFileSync(fileURLToPath(new URL("../state/store.tsx", import.meta.url)), "utf8");
     expect(store).toContain('engineNote: action.engineNote ?? ""');
     // A setup card's own engine refresh sends no names; the lines stay until the next full probe.
@@ -499,13 +208,6 @@ describe("Cline and Copilot on a Cloud home", () => {
 });
 
 
-it("renders the catalog recommendation as readable text", () => {
-  const row: PickerModel = { key: "model", selection: { instanceId: "codex", model: "gpt-6.1-sol" },
-    label: "GPT-6.1 Sol", group: "Engine models", provider: "Codex", recommended: true };
-  expect(renderToStaticMarkup(createElement(PickerRowMeta, { row }))).toContain("Recommended");
-  expect(renderToStaticMarkup(createElement(PickerRowMeta, { row: { ...row, recommended: false } }))).not.toContain("Recommended");
-});
-
 // SETTINGS-P-LAZY-FAILURE-1019 sections 2-3: a dialog chunk that fails to load
 // leaves a frame that behaves like the dialog: on screen, focused, closable.
 describe("the picker's load-failure frame", () => {
@@ -529,8 +231,6 @@ describe("the picker's load-failure frame", () => {
     expect(popoverMaxHeight(110, 844, 390)).toBe(722);
     expect(popoverMaxHeight(60, 900, 1440)).toBe(560);
     expect(popoverMaxHeight(400, 520, 390)).toBe(240);
-    expect(modelPickerViewportOffset).toBe(popoverViewportOffset);
-    expect(modelPickerMaxHeight).toBe(popoverMaxHeight);
   });
 
   it("shows Retry and Close inside the dialog-shaped frame", async () => {
@@ -544,49 +244,231 @@ describe("the picker's load-failure frame", () => {
     expect(html).toContain("data-model-picker-load-error");
     expect(html).toContain('role="dialog"');
     expect(html).toContain('aria-label="Choose model"');
-    expect(html).toContain("Couldn&#x27;t open this. Tap to retry.");
+    expect(html).toContain("This didn&#x27;t open");
+    expect(html).toContain(">Try again</button>");
     expect(html).toMatch(/>Close<\/button>/);
   });
 
   it("takes focus like the dialog, and Close and Escape close it at once with focus back on the opener", () => {
     expect(picker).toContain('querySelector<HTMLButtonElement>("button")?.focus({preventScroll:true})');
-    expect(picker).toContain("onDismiss={()=>{setOpen(false);focusTrigger();}}");
+    expect(picker).toContain("onDismiss={close}");
+    expect(picker).toMatch(/const close=\(\)=>\{[^}]*setOpen\(false\);focusTrigger\(\);\}/);
     // Escape skips the clear-the-search step while the failure frame is shown: there is no search box.
     expect(picker).toContain("[data-model-picker-load-error]");
   });
 });
 
-it("keeps focus on Refresh models while a refresh runs (aria-disabled, never disabled), so the layer Escape still closes the menu", () => {
-  const dialogSource = readFileSync(new URL("./ModelPickerDialog.tsx", import.meta.url), "utf8");
-  expect(dialogSource).toMatch(/aria-label="Refresh models" aria-disabled=\{refreshing\|\|undefined\}/);
-  expect(dialogSource).not.toMatch(/aria-label="Refresh models" disabled/);
-});
-
 
 // MAIN RULING 1115-NO-SILENT-CAP: browsing another engine must move the note with its rows.
+const { store } = vi.hoisted(() => ({ store: { state: { instances: [] as unknown[], bots: [], engineNote: "", localOnlyEngines: [], config: null }, dispatch: vi.fn(), refreshInstances: async () => {} } }));
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
-  useStore: () => ({ state: { instances: [], bots: [], engineNote: "", localOnlyEngines: [] }, dispatch: vi.fn() }),
+  useStore: () => store,
+  api: async () => ({}),
 }));
+const noop = () => {};
+type Instance = ModelPickerDialogProps["instances"][number];
+const engine = (instanceId: string, over: { driverKind?: string; displayName?: string; note?: string; models?: string[]; billing?: "subscription" | "metered"; authenticated?: boolean; state?: "available" | "unavailable"; reason?: string; capabilities?: object } = {}) => ({
+  instanceId, driverKind: over.driverKind ?? (instanceId === "fuigo" ? "fuigoAgent" : "ompAgent"), displayName: over.displayName ?? instanceId, enabled: true, cli: "fixture-cli",
+  snapshot: { state: over.state ?? "available", ...(over.billing ? { billing: over.billing } : {}), ...(over.authenticated === undefined ? {} : { authenticated: over.authenticated }), ...(over.reason ? { reason: over.reason } : {}) },
+  capabilities: over.capabilities ?? {},
+  models: { default: over.models?.[0] ?? "fixture/model", options: (over.models ?? ["fixture/model"]).map((id) => ({ id, label: id === "fixture/model" ? "Fixture model" : id })), ...(over.note ? { note: over.note } : {}) },
+}) as unknown as Instance;
+/** The menu as it opens for a bot on `selection`. */
+function render(instances: Instance[], selection: { instanceId: string; model: string }, over: Partial<ModelPickerDialogProps> = {}) {
+  store.state.instances = instances;
+  const props: ModelPickerDialogProps = {
+    bot: { id: "fixture-bot", name: "Fixture", modelSelection: selection } as ModelPickerDialogProps["bot"], shape: "columns", root: { current: null }, instances, connections: [], loaded: true,
+    error: "", fleetError: "", refreshing: false, refresh: async () => {}, query: "", setQuery: noop, prefs: { favorites: [], recent: [] }, save: noop, selectedLabel: "Fixture model", locked: false, elsewhere: false, pick: noop, settings: noop, close: noop, ...over,
+  };
+  return renderToStaticMarkup(createElement(ModelPickerDialog, props));
+}
+
+it("keeps focus on Try again while it runs (busy, never disabled), so the layer Escape still closes the menu", () => {
+  const broken = engine("omp", { state: "unavailable", reason: "It stopped at the start." });
+  const button = (refreshing: boolean) => /<button[^>]*>(?:(?!<\/button>)[\s\S])*Try again/.exec(render([broken], { instanceId: "omp", model: "fixture/model" }, { refreshing }))![0].match(/^<button[^>]*>/)![0];
+  expect(button(true)).toContain('aria-busy="true"');
+  expect(button(true)).not.toMatch(/ disabled/);
+  expect(button(false)).not.toContain("aria-busy");
+});
+
+describe("the notices, in one place", () => {
+  const omp = engine("omp"), on = { instanceId: "omp", model: "fixture/model" };
+  it("says nothing when there is nothing to say", () => {
+    expect(render([omp], on)).not.toContain("data-picker-notes");
+  });
+  it("says the catalog's failure as the alert, and a fleet failure as a status line after it", () => {
+    const both = render([omp], on, { error: "HTTP 502", fleetError: fleetLine });
+    expect(both.indexOf('role="alert">HTTP 502')).toBeGreaterThan(0);
+    expect(both.indexOf("data-model-picker-fleet-error")).toBeGreaterThan(both.indexOf('role="alert"'));
+    expect(both.indexOf('role="status" data-model-picker-fleet-error')).toBeGreaterThan(both.indexOf('role="alert"'));
+    expect(both).toContain(fleetLine);
+    const fleet = render([omp], on, { fleetError: fleetLine });
+    expect(fleet).toContain('role="status" data-model-picker-fleet-error');
+    expect(fleet).not.toContain('role="alert"');
+    expect(fleet).toContain(fleetLine);
+    expect(fleet).toContain("data-model-choice");
+  });
+  it("keeps a choice no list has any more, and says so only once the lists are read", () => {
+    const gone = { instanceId: "omp", model: "gone" };
+    expect(render([omp], gone, { selectedLabel: "Gone" })).toContain("Fixture still uses Gone, which is not in this list now.");
+    expect(render([omp], gone, { loaded: false })).not.toContain("data-current-unavailable");
+    expect(render([omp], on)).not.toContain("data-current-unavailable");
+  });
+  it("a running turn locks every model and the effort, with one line that says why; the lists stay open", () => {
+    const effort = engine("omp", { capabilities: { effortLevels: ["low", "high"] } });
+    const free = render([effort], on, { threadId: "t" }), locked = render([effort], on, { threadId: "t", locked: true });
+    expect(free).not.toContain("data-thread-model-busy");
+    expect(free).not.toMatch(/<button[^>]*data-model-choice[^>]* disabled/);
+    expect(locked).toContain("Fixture is working. Stop it or wait for the answer, then change the model or effort.");
+    for (const row of locked.match(/<button[^>]*data-model-choice[^>]*>/g)!) expect(row).toContain("disabled");
+    expect(locked).toMatch(/<fieldset[^>]*disabled/);
+    expect(locked).toMatch(/<button[^>]*role="tab"(?![^>]*disabled)[^>]*>/);
+  });
+});
+
+describe("the engines column", () => {
+  const claude = engine("claude", { driverKind: "claudeAgent", displayName: "Claude", billing: "subscription", models: ["claude-opus-5-6"] });
+  const codex = engine("codex", { driverKind: "codex", displayName: "Codex", billing: "subscription", models: ["gpt-6.1-sol"] });
+  const grok = engine("grok", { driverKind: "grokAgent", displayName: "Grok", authenticated: false });
+  const tabs = (html: string) => [...html.matchAll(/<button[^>]*data-account="([^"]+)"[\s\S]*?<\/button>/g)].map((match) => [match[1], match[0].replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]*>/g, "|").split("|").filter(Boolean).join(" / ")]);
+  it("names each engine once, with its mark, readiness and which one is in use", () => {
+    const html = render([claude, codex, grok], { instanceId: "claude", model: "claude-opus-5-6" });
+    expect(tabs(html)).toEqual([["engine:fuigo", "Fuigo / Recommended / Connect Flux Router"], ["engine:claude", "Claude / In use"], ["engine:codex", "ChatGPT / Ready"], ["engine:grok", "Grok / Sign in on your computer"]]);
+    for (const row of html.match(/<button[^>]*data-account=[\s\S]*?<\/button>/g)!) expect(row).toContain("<svg");
+    expect(html.match(/role="tab" aria-selected="true"/g)).toHaveLength(1);
+    expect(html.match(/data-in-use/g)).toHaveLength(1);
+  });
+  it("two sign-ins of one engine stay two accounts, each under its own name", () => {
+    const work = engine("claude-work", { driverKind: "claudeAgent", displayName: "Claude work", billing: "metered", models: ["claude-opus-5-6"] });
+    expect(tabs(render([claude, work], { instanceId: "claude", model: "claude-opus-5-6" })).slice(1)).toEqual([["engine:claude", "Claude / In use"], ["engine:claude-work", "Claude work / Ready"]]);
+  });
+  it("two ChatGPT sign-ins keep their own names too, in the list, in the search and on the button; one with no name of its own is ChatGPT", () => {
+    const work = engine("codex-work", { driverKind: "codex", displayName: "Codex work", billing: "subscription", models: ["gpt-6.1-sol"] });
+    const on = { instanceId: "codex-work", model: "gpt-6.1-sol" };
+    expect(tabs(render([codex, work], on)).slice(1)).toEqual([["engine:codex", "ChatGPT / Ready"], ["engine:codex-work", "Codex work / In use"]]);
+    const found = render([codex, work], on, { query: "sol" });
+    expect(found).toContain("ChatGPT · with your ChatGPT plan");
+    expect(found).toContain("Codex work · with your Codex work plan");
+    expect([modelChip(on, [codex, work], []).pays, modelChip({ ...on, instanceId: "codex" }, [codex, work], []).pays]).toEqual(["Codex work subscription", "ChatGPT subscription"]);
+  });
+  it("an engine that does not start says so", () => {
+    const broken = engine("omp", { displayName: "OMP", state: "unavailable", reason: "It stopped at the start." });
+    expect(tabs(render([broken], { instanceId: "claude", model: "x" })).at(-1)).toEqual(["engine:omp", "O / OMP / Not working"]);
+  });
+  it("nothing beside who it is for, as drawn, and one row for one more account", () => {
+    const html = render([claude], { instanceId: "claude", model: "claude-opus-5-6" });
+    expect(/<div class="mp-head">[\s\S]*?<\/div>/.exec(html)![0]).toBe('<div class="mp-head"><span>Fixture runs on</span></div>');
+    expect(html).toContain("data-add-account");
+  });
+});
+
+describe("the rows", () => {
+  const flux = { id: "flux-fixture", preset: "flux", label: "Flux Router", enabled: true, configured: true, protocol: "openai", catalog: { models: [], stale: false } } as unknown as PublicProviderConnection;
+  it("draws three marks at most from the published rate, says them in words, and draws nothing where none is published", () => {
+    const html = render([engine("fuigo", { models: ["flux-auto", "flux-pinned-claude-opus-5", "flux-pinned-ergo-1-0"] })], { instanceId: "fuigo", model: "flux-pinned-claude-opus-5" });
+    const row = (id: string) => [...html.matchAll(/<button[^>]*data-model-key="([^"]*)"[\s\S]*?<\/button>/g)].find((match) => match[1]!.includes(id))![0];
+    expect(row("claude-opus-5")).toContain('data-cost="3"');
+    expect(row("claude-opus-5")).toContain("cost 3 of 3");
+    expect(row("ergo-1-0")).not.toContain("data-cost");
+    expect(row("ergo-1-0")).toContain(PRICE_UNKNOWN);
+    expect(row("flux-auto")).toContain("$ to $$$");
+    // every mark says when the rates are from, and nothing in the list repeats it
+    const marks = [...html.matchAll(/<span class="mp-cost"[^>]*>/g)].map(([mark]) => mark);
+    expect(marks.length).toBeGreaterThanOrEqual(2);
+    for (const mark of marks) expect(mark).toContain(`title="${priceBandNote()}"`);
+    expect(html.replace(/<[^>]*>/g, "")).not.toContain("Bands are approximate");
+  });
+  it("a subscription's rows carry no price marks", () => {
+    const html = render([engine("claude", { driverKind: "claudeAgent", displayName: "Claude", billing: "subscription", models: ["claude-opus-5"] })], { instanceId: "claude", model: "claude-opus-5" });
+    expect(html).not.toContain("data-cost");
+    expect(html).not.toContain("Bands are approximate");
+  });
+  it("says what a model can do in its hover, and never from a guess", () => {
+    const sees = modelRow({ label: "Sonnet", pricing: priced(2, 10), contextWindow: 200_000, capabilities: { vision: true, tools: true }, recommended: true });
+    expect(pickerRowTitle(sees)).toMatch(/200K context · Reads images · Uses tools · Recommended$/);
+    // the engine that would run it does not pass pictures, so nothing contradicts
+    expect(pickerRowTitle(sees, false)).not.toContain("Reads images");
+    expect(pickerRowTitle(modelRow({ label: "Quiet", pricing: priced(2, 10) }))).not.toMatch(/Reads|Uses|cannot/);
+  });
+  it("H145 A7: one Flux Standard, with the fetched list's tools and age and the engine's context", () => {
+    const cached = { ...flux, id: "legacy-flux", catalog: { stale: true, models: [{ id: "flux-standard", label: "Flux Standard", connectionId: "legacy-flux", preset: "flux", enabled: true, chatEligible: true, capabilities: { chat: true, tools: true, vision: false }, outputModalities: ["text"] }] } } as unknown as PublicProviderConnection;
+    const grok = { instanceId: "grok", driverKind: "grok", displayName: "Grok", snapshot: { state: "available" }, models: { default: "flux-auto", options: [{ id: "flux-auto", label: "Flux Auto" }, { id: "flux-standard", label: "Flux Standard", contextWindow: 128_000 }] } } as AccountEngine;
+    const models = accountModels([grok], [cached]);
+    expect(models.filter((model) => model.modelId === "flux-standard")).toHaveLength(1);
+    const { accounts } = modelAccounts([grok], [cached], models, { instanceId: "grok", model: "flux-auto" });
+    const row = accountRows(accounts[0]!, models, { favorites: [], currentKey: "" }).find((entry) => entry.model.modelId === "flux-standard")!;
+    expect(row.route.selection).toEqual({ instanceId: "grok", model: "flux-standard" });
+    expect(pickerRowTitle(row.route)).toMatch(/128K context · Uses tools$/);
+    expect(row.route.stale).toBe(true);
+    // it does not see pictures, and what is said of its age is the list's, once
+    expect(pickerRowTitle(row.route)).not.toContain("Reads images");
+    expect(render([{ ...grok, driverKind: "qwenAgent" } as unknown as Instance], { instanceId: "grok", model: "flux-auto" }, { connections: [cached] }).match(/data-stale-catalog/g)).toHaveLength(1);
+    // both ways to run it are kept, the engine's own first
+    expect(row.model.routes.map((route) => route.selection.connectionId)).toEqual([undefined, "legacy-flux"]);
+  });
+  it.each([
+    ["a non-Flux connection listing the Standard tier id", [["fixture-other", "openai"]], 2],
+    ["two Flux connections", [["fixture-flux-a", "flux"], ["fixture-flux-b", "flux"]], 3],
+  ] as const)("H145 I3: %s leaves the native Standard row unmerged, with its own context, no pictures and no age", (_name, routes, visible) => {
+    const grok = { instanceId: "grok", driverKind: "grok", displayName: "Grok", snapshot: { state: "available" }, models: { default: "flux-auto", options: [{ id: "flux-auto", label: "Flux Auto" }, { id: "flux-standard", label: "Flux Standard", contextWindow: 128_000 }] } } as AccountEngine;
+    const connections = routes.map(([id, preset]) => ({ ...flux, id, preset, catalog: { stale: true, models: [{ id: "flux-standard", label: "Flux Standard", connectionId: id, preset, enabled: true, contextWindow: 999_000, chatEligible: true, capabilities: { chat: true, tools: true, vision: true }, outputModalities: ["text"] }] } }) as unknown as PublicProviderConnection);
+    const models = accountModels([grok], connections), { accounts } = modelAccounts([grok], connections, models, { instanceId: "grok", model: "flux-auto" });
+    const rows = accounts.flatMap((account) => accountRows(account, models, { favorites: [], currentKey: "" })).filter((entry) => entry.route.selection.model === "flux-standard");
+    expect(rows).toHaveLength(visible);
+    const native = rows.find((entry) => !entry.route.selection.connectionId)!;
+    expect(native.model.routes).toHaveLength(1);
+    expect(native.route.stale).toBeFalsy();
+    expect(pickerRowTitle(native.route)).toContain("128K context");
+    expect(pickerRowTitle(native.route)).not.toContain("Reads images");
+  });
+  // Fuigo's list gives a name only. One with a provider in front (`chatgpt/…`) runs on the owner's own sign-in or gateway, not on the Flux key.
+  it("a model Fuigo runs on another sign-in is never called Flux credit, nor given another payer", () => {
+    const ids = ["chatgpt/gpt-5.5", "xai/grok-4", "openai-key/gpt-5.5", "my-gateway/gpt-5.5"], fuigo = engine("fuigo", { displayName: "Fuigo", models: ["flux-auto", ...ids] });
+    const models = accountModels([fuigo as unknown as AccountEngine], []);
+    expect(Object.fromEntries(models.map((model) => [model.modelId, [model.account, model.payer]]))).toMatchObject({ "flux-auto": ["flux", "flux"], ...Object.fromEntries(ids.map((id) => [id, ["through:Fuigo", "through"]])) });
+    const html = render([fuigo], { instanceId: "fuigo", model: ids[0]! }).replace(/<[^>]*>/g, "|");
+    expect(html).toContain("Set up inside Fuigo");
+    expect(html).not.toMatch(/Paid with Flux credit|your own provider|you pay/i);
+  });
+  // The engine's list gives a name only. The owner's own settings file can give any of these names to a gateway with its own key; the
+  // server reads which (drivers/acp/fuigo.ts otherService), and "all" when a setting it cannot follow could move every one of them.
+  it("a name the owner's Fuigo settings send to another service never says Flux credit, nor who pays instead", () => {
+    const ids = ["flux-fixture", "flux-pinned-gpt-5-6", "gpt-5.6"], fuigo = engine("fuigo", { displayName: "Fuigo", models: ["flux-auto", ...ids] }) as Instance;
+    const ways = (otherService?: "all" | string[]) => Object.fromEntries(accountModels([{ ...fuigo, models: { ...fuigo.models, otherService } } as unknown as AccountEngine], []).map((model) => [model.modelId, model.payer]));
+    expect(ways()).toEqual({ "flux-auto": "flux", "flux-fixture": "flux", "flux-pinned-gpt-5-6": "flux", "gpt-5.6": "flux" });
+    expect(ways(ids)).toEqual({ "flux-auto": "flux", "flux-fixture": "through", "flux-pinned-gpt-5-6": "through", "gpt-5.6": "through" });
+    expect(Object.values(ways("all"))).toEqual(["through", "through", "through", "through"]);
+    const sent = { ...fuigo, models: { ...fuigo.models, otherService: ids } } as Instance;
+    // the last one is saved on the bot and is not on the list just now
+    for (const model of [...ids, "flux-off-the-list"]) {
+      const engines = [{ ...sent, models: { ...sent.models, otherService: [...ids, "flux-off-the-list"] } } as Instance], on = { instanceId: "fuigo", model };
+      expect(modelChip(on, engines, []).pays).toBe("through Fuigo");
+      const words = render(engines, on).replace(/<[^>]*>/g, "|");
+      expect(words).toContain("Set up inside Fuigo");
+      expect(words).not.toMatch(/Paid with Flux credit|your own provider|you pay/i);
+      if (model !== "flux-off-the-list") expect([...render(engines, on, { query: model }).matchAll(/<small data-row-pays[^>]*>([^<]*)</g)].map(([, line]) => line)).toEqual(["Fuigo · set up inside Fuigo"]);
+    }
+  });
+  it("two Flux connections are two accounts: neither borrows the other's catalog", () => {
+    const connections = ["a", "b"].map((id) => ({ ...flux, id })), fuigo = engine("fuigo", { models: ["flux-auto"] }) as unknown as AccountEngine;
+    const models = accountModels([fuigo], connections);
+    expect(models.filter((model) => model.modelId === "flux-standard").map((model) => model.account).sort()).toEqual(["connection:a", "connection:b"]);
+  });
+  it("the program that serves a model is not its maker: an unknown one gets the neutral mark, Meta's own keep theirs", () => {
+    const maker = (id: string, label = `${id} · Ollama`) => makerOf({ selection: { instanceId: "pi", model: `ollama::${id}` }, label });
+    expect(["pebble", "helper:latest", "nemotron"].map((id) => maker(id))).toEqual([undefined, undefined, undefined]);
+    expect(["llama3.3", "codellama:7b", "qwen3"].map((id) => maker(id))).toEqual(["meta", "meta", "qwen"]);
+  });
+  it("a local row names its server and its tools test, and warns only on a failed one", () => {
+    const local = modelRow({ label: "Local", group: "Local models", localServer: "llama.cpp on fixture-server" });
+    expect(rowNote(local)).toEqual({ text: "llama.cpp on fixture-server · Not tested yet", warning: "" });
+    expect(rowNote({ ...local, localTools: "failed" })).toEqual({ text: "llama.cpp on fixture-server", warning: "Tools test failed: chat only, not usable for bot work" });
+    expect(pickerRowTitle(local)).toBe("");
+  });
+});
 
 describe("browsed engine catalog notices", () => {
-  const engine = (instanceId: string, note?: string) => ({
-    instanceId, driverKind: instanceId === "fuigo" ? "fuigoAgent" : "ompAgent", displayName: instanceId, enabled: true,
-    snapshot: { state: "available" as const },
-    models: { default: "fixture/model", options: [{ id: "fixture/model", label: "Fixture model" }], note },
-  });
-  function render(engine: ModelPickerDialogProps["engine"], active: ModelPickerDialogProps["active"]) {
-    const noop = () => {};
-    const props: ModelPickerDialogProps = {
-      bot: { id: "fixture-bot", name: "Fixture", modelSelection: { instanceId: active!.instanceId, model: "fixture/model" } } as ModelPickerDialogProps["bot"],
-      contained: true, root: { current: null }, engine, active,
-      rows: engine ? pickerModels(engine, []) : [],
-      query: "", setQuery: noop, limit: 30, setLimit: noop, setEngineId: noop, connections: [], error: "", fleetError: "", refreshing: false,
-      refresh: async () => {}, prefs: { favorites: [], recent: [] }, save: noop, pick: noop, manage: noop, manageLocal: noop, openOwnAccount: noop,
-      selectedKey: "fixture", selectedLabel: "Fixture model", threadModelMutationLocked: false,
-    };
-    return renderToStaticMarkup(createElement(ModelPickerDialog, props));
-  }
   it("retains the cap from fake CLI discovery through registry filtering into the browsed picker", async () => {
     const { resolveOmpModels } = await import("../../server/drivers/acp/omp.ts");
     const { ProviderRegistry } = await import("../../server/harness/registry.ts");
@@ -601,7 +483,7 @@ describe("browsed engine catalog notices", () => {
     try {
       const [omp] = await registry.describe();
       expect(omp.models.options.some(option => option.id === "flux-auto")).toBe(false);
-      const markup = render(omp, engine("fuigo"));
+      const markup = render([omp as unknown as Instance, engine("fuigo")], { instanceId: "omp", model: "fixture/model-1" });
       expect(markup).toContain("Showing 128 of 130 models.");
       expect(pickerModels(omp, []).map(row => row.selection.model)).toContain("fixture/model-1");
       // The renderer title-cases this fixture ID through resolveModelLabel.
@@ -610,14 +492,9 @@ describe("browsed engine catalog notices", () => {
       await registry.disposeAll();
     }
   });
-  it("shows OMP's cap when a Fuigo bot browses OMP, then clears it when browsing back", () => {
-    const fuigo = engine("fuigo"), omp = engine("omp", "Showing 128 of 130 models.");
-    expect(render(omp, fuigo)).toContain("Showing 128 of 130 models.");
-    expect(render(fuigo, fuigo)).not.toContain("data-model-catalog-note");
-  });
-  it("does not carry the active OMP bot's cap to Fuigo, then restores it when browsing back", () => {
-    const fuigo = engine("fuigo"), omp = engine("omp", "Showing 128 of 130 models.");
-    expect(render(fuigo, omp)).not.toContain("data-model-catalog-note");
-    expect(render(omp, omp)).toContain("Showing 128 of 130 models.");
+  it("shows a capped list's note with that list, and never on another account", () => {
+    const fuigo = engine("fuigo", { models: ["flux-auto"] }), omp = engine("omp", { note: "Showing 128 of 130 models." });
+    expect(render([fuigo, omp], { instanceId: "omp", model: "fixture/model" })).toContain("Showing 128 of 130 models.");
+    expect(render([fuigo, omp], { instanceId: "fuigo", model: "flux-auto" })).not.toContain("data-model-catalog-note");
   });
 });

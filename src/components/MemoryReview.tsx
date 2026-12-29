@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { DraftConflict, type DraftCopies } from "./DraftConflict";
+import { useState, type Ref } from "react";
 import type { MemoryRecord } from "../../shared/memory";
 import { managedInContinuity } from "@/lib/continuity";
 import { localeCode, t } from "../lib/i18n";
@@ -15,11 +16,19 @@ export interface MemoryCorrectionReview {
   target: { id: string; version: number; text: string; state: string; ownerPinned: boolean; scopeId: string } | null;
 }
 export interface MemoryInspection {
+  expectedHead?: import("../../shared/settings-v10/memory-head").ExpectedHead;
+  later?: boolean;
   record: MemoryRecord;
   incomplete?: boolean;
   evidence: Array<{ sourceId: string; revision: number; startByte: number; endByte: number; text: string; path?: string; hash: string; speaker: string; who?: string; name?: string }>;
   lineage: Array<{ id: string; version: number }>;
   correction?: MemoryCorrectionReview | null;
+}
+export function recordForget({ record, expectedHead }: MemoryInspection) {
+  const { id, version } = record;
+  return { action: "forget", kind: "record", id, revision: version,
+    ...record.kind === "checkpoint" || record.state !== "superseded"
+      ? { expectedHead: expectedHead ?? { state: "record", recordId: id, version } } : {} };
 }
 export type MemoryAction = Record<string, unknown> & { action: string };
 
@@ -47,7 +56,7 @@ export const memoryRecordText = (record: Pick<MemoryRecord, "state" | "text">) =
 /** A source's line: a file dropped on a project's Memory says where it came from and who brought it (design r4 :260), never You or the bot. */
 export const memoryDropOrigin = (file: string) => `From ${file}, dropped by you`;
 const sourceLabel = (source: MemoryInspection["evidence"][number]) => source.who === "drop" ? memoryDropOrigin(source.name ?? "the file") : `${source.path ?? t("memoryReview.conversation")} · ${speakerLabel(source.speaker)}`;
-const speakerLabel = (speaker: string) => speaker === "owner" || speaker.startsWith("person:") ? t("memoryReview.speakerYou") : speaker === "tool" ? t("memoryReview.speakerTool") : t("memoryReview.speakerBot");
+const speakerLabel = (speaker: string) => speaker === "owner" ? t("memoryReview.speakerYou") : speaker.startsWith("person:") ? t("memoryReview.speakerOther") : speaker === "tool" ? t("memoryReview.speakerTool") : t("memoryReview.speakerBot");
 
 /** The approve request for a candidate, or null while approval is not allowed.
  * A correction that replaces a pinned fact needs the owner's explicit pin
@@ -63,22 +72,29 @@ export function candidateApproval(record: MemoryRecord, correction: MemoryCorrec
 export const memoryInputClass = "w-full min-w-0 rounded-lg border border-hairline/50 bg-inset px-3 py-2 text-[13px] text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus";
 export const memoryButtonClass = "min-h-10 rounded-lg border border-hairline/50 bg-control px-3 py-2 text-[13px] text-ink hover:bg-raised-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus disabled:opacity-50";
 
-export function MemoryReview({ inspection, audiences, busy = false, onAction, onClose }: {
+export function managedEditor(scope: MemoryAudience | undefined, listedBot?: string) {
+  return scope?.kind === "bot" ? scope.ownerKey.split("#")[0] : listedBot;
+}
+
+export function MemoryReview({ inspection, onSettings, listedBot, audiences, busy = false, onAction, onClose, sectionRef, correction = inspection.record.text, copies, onReload, setCorrection }: {
+  onSettings?: (botId: string) => void; listedBot?: string;
+  copies?: DraftCopies; correction?: string; onReload?: () => void; setCorrection?: (text: string) => void;
   inspection: MemoryInspection; audiences: MemoryAudience[]; busy?: boolean;
-  onAction: (action: MemoryAction, success: string) => Promise<void>; onClose: () => void;
+  onAction: (action: MemoryAction, success: string) => Promise<void>; onClose: () => void; sectionRef?: Ref<HTMLElement>;
 }) {
-  const { record, evidence, lineage } = inspection;
-  const [correction, setCorrection] = useState(record.text);
+  const { record, evidence, lineage = [] } = inspection;
   const [destination, setDestination] = useState("");
   const [confirmForget, setConfirmForget] = useState(false);
   const [skillBot, setSkillBot] = useState("");
   const [pinChoice, setPinChoice] = useState<CorrectionPinChoice | "">("");
-  const audience = audiences.find(item => item.id === record.scopeId)?.label ?? t("memoryReview.unavailableAudience");
+  const scope = audiences.find(item => item.id === record.scopeId);
+  const editor = managedEditor(scope, listedBot);
+  const audience = scope?.label ?? t("memoryReview.unavailableAudience");
   const active = record.state === "active";
   const proposal = record.state === "candidate" ? inspection.correction ?? null : null;
   const approval = candidateApproval(record, proposal, pinChoice);
   const choosePin = proposal?.status === "current" && proposal.target?.ownerPinned === true;
-  return <section aria-label={t("memoryReview.detailsTitle")} className="space-y-4 rounded-xl border border-hairline/50 bg-panel p-4" data-memory-detail-id={record.id}>
+  return <section ref={sectionRef} tabIndex={-1} aria-label={t("memoryReview.detailsTitle")} className="space-y-4 rounded-xl border border-hairline/50 bg-panel p-4" data-memory-detail-id={record.id}>
     <div className="flex items-center justify-between gap-3"><h3 className="text-[15px] font-medium">{t("memoryReview.detailsTitle")}</h3><button className={memoryButtonClass} onClick={onClose}>{t("memoryReview.closeDetails")}</button></div>
     <p className="text-[12px] text-ink-secondary">{audience} · {memoryRecordStateLabel(record)} · {memoryRecordOriginLabel(record)} · <time dateTime={new Date(record.validFrom).toISOString()}>{new Date(record.validFrom).toLocaleString()}</time></p>
     {record.assertion === "unverified-import" && <p className="text-[12px] text-ink-secondary">{t("memoryReview.importedNote")}</p>}
@@ -121,23 +137,26 @@ export function MemoryReview({ inspection, audiences, busy = false, onAction, on
           <p className="text-[12px] text-ink-secondary">{t("memoryReview.learnNote")}</p>
           <button className={memoryButtonClass} disabled={!skillBot}>{t("memoryReview.reviewAsSkill")}</button>
         </form>
+        {!onReload &&
         <form className="space-y-2" onSubmit={event => { event.preventDefault(); void onAction({ action: "correct", id: record.id, version: record.version, text: correction }, t("memoryReview.correctionSaved")); }}>
-          <label className="block space-y-1 text-[13px]">{t("memoryReview.correctionText")}<textarea className={memoryInputClass} rows={4} maxLength={4096} value={correction} onChange={event => setCorrection(event.target.value)} /></label>
+          <label className="block space-y-1 text-[13px]">{t("memoryReview.correctionText")}<textarea className={memoryInputClass} rows={4} maxLength={4096} readOnly={busy} value={correction} onChange={event => setCorrection?.(event.target.value)} /></label>
           <button className={memoryButtonClass} disabled={!correction.trim() || correction === record.text}>{t("memoryReview.saveCorrection")}</button>
-        </form>
+        </form>}
+        {copies && <DraftConflict label={t("memoryReview.correctionText")} copies={copies} text={correction} onReload={onReload} />}
         <form className="space-y-2" onSubmit={event => { event.preventDefault(); void onAction({ action: "promote", id: record.id, version: record.version, scopeId: destination }, t("memoryReview.shared")); }}>
           <label className="block space-y-1 text-[13px]">{t("memoryReview.shareWithAudience")}<select className={memoryInputClass} value={destination} onChange={event => setDestination(event.target.value)}><option value="">{t("memoryReview.chooseAudience")}</option>{audiences.filter(item => item.id !== record.scopeId).map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
           <p className="text-[12px] text-ink-secondary">{t("memoryReview.shareNote")}</p>
           <button className={memoryButtonClass} disabled={!destination}>{t("memoryReview.shareMemory")}</button>
         </form>
       </>}
-      {managedInContinuity(record.kind) && <p className="text-[12px] text-ink-secondary">{t("memoryReview.managed")}</p>}
+      {managedInContinuity(record.kind) && <p className="text-[12px] text-ink-secondary">{t("memoryReview.managed")} {onSettings && record.state !== "deleted" && editor &&
+        <button type="button" className={memoryButtonClass} onClick={() => onSettings(editor)}>{t("memoryPanel.settings")}</button>}</p>}
       {!managedInContinuity(record.kind) && active && !record.ownerPinned && <button className={memoryButtonClass} onClick={() => void onAction({ action: "archive", id: record.id, version: record.version }, t("memoryReview.archived"))}>{t("memoryReview.archive")}</button>}
       {!managedInContinuity(record.kind) && record.state === "archived" && <button className={memoryButtonClass} onClick={() => void onAction({ action: "restore-archive", id: record.id, version: record.version }, t("memoryReview.restored"))}>{t("memoryReview.restoreArchive")}</button>}
       {!managedInContinuity(record.kind) && record.state !== "deleted" && <div className="space-y-2 border-t border-hairline/40 pt-3">
         <p className="text-[12px] text-ink-secondary">{t("memoryReview.forgetNote")}</p>
         <label className="flex min-h-10 items-center gap-2 text-[13px]"><input type="checkbox" checked={confirmForget} onChange={event => setConfirmForget(event.target.checked)} />{t("memoryReview.confirmForget")}</label>
-        <button className={`${memoryButtonClass} text-danger`} disabled={!confirmForget} onClick={() => void onAction({ action: "forget", kind: "record", id: record.id, revision: record.version }, t("memoryReview.forgotten"))}>{t("memoryReview.forget")}</button>
+        <button className={`${memoryButtonClass} text-danger`} disabled={!confirmForget} onClick={() => void onAction(recordForget(inspection), t("memoryReview.forgotten"))}>{t("memoryReview.forget")}</button>
       </div>}
     </fieldset>
   </section>;

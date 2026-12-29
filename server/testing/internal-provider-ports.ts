@@ -114,6 +114,7 @@ export function providerFixturePorts(context: InternalPortContext): StatePort[] 
     }), value => value.closeAll()),
     port("phoneJobs", () => new PhoneJobs({
       authorityFor: production<NonNullable<ConstructorParameters<typeof PhoneJobs>[0]["authorityFor"]>>("producerAuthorityFor"),
+      marked: production<() => boolean>("phoneMarkedComputer"),
       now: Date.now,
       setTimer: (ms, fn) => { const timer = setTimeout(fn, ms); timer.unref?.(); return () => clearTimeout(timer); },
       push: deviceJobPush({
@@ -121,6 +122,7 @@ export function providerFixturePorts(context: InternalPortContext): StatePort[] 
         outbox: {
           enqueueDeviceJob: production<DeviceJobPushDeps["outbox"]["enqueueDeviceJob"]>("phoneJobs.push.outbox.enqueueDeviceJob"),
           resolve: production<DeviceJobPushDeps["outbox"]["resolve"]>("phoneJobs.push.outbox.resolve"),
+          flush: production<DeviceJobPushDeps["outbox"]["flush"]>("phoneJobs.push.outbox.flush"),
         },
         warn: production<NonNullable<DeviceJobPushDeps["warn"]>>("phoneJobs.push.warn"),
       }),

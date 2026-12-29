@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "facelift-wording-reader",
+    "account": "Independent read-only review of the joined facelift wording corrections and reviewer list"
+  },
+  "author": "cl-1028-fluxlogo",
+  "date": "2026-12-29",
+  "base": "5ebe0e3548e1790d6caf05260cdee28d35b23591",
+  "scope": "Connected apps offer with approved count updated to 2,600+",
+  "strings": {
+    "en:connectedApps.lock.body": {
+      "text": "Connect 2,600+ apps, like Gmail, Slack and Notion. Add your Flux Router key to unlock them.",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "en:connectedApps.flux.ctaBody": {
+      "text": "Connect 2,600+ apps, like Gmail, Slack and Notion. Add your Flux Router key to unlock them.",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "de:connectedApps.lock.body": {
+      "text": "Verbinde 2.600+ Apps wie Gmail, Slack und Notion. Füge deinen Flux Router-Schlüssel hinzu, um sie freizuschalten.",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "de:connectedApps.flux.ctaBody": {
+      "text": "Verbinde 2.600+ Apps wie Gmail, Slack und Notion. Füge deinen Flux Router-Schlüssel hinzu, um sie freizuschalten.",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "es:connectedApps.lock.body": {
+      "text": "Conecta 2600+ aplicaciones, como Gmail, Slack y Notion. Añade tu clave de Flux Router para desbloquearlas.",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "es:connectedApps.flux.ctaBody": {
+      "text": "Conecta 2600+ aplicaciones, como Gmail, Slack y Notion. Añade tu clave de Flux Router para desbloquearlas.",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "fr:connectedApps.lock.body": {
+      "text": "Connecte 2 600+ applications comme Gmail, Slack et Notion. Ajoute ta clé Flux Router pour les débloquer.",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "fr:connectedApps.flux.ctaBody": {
+      "text": "Connecte 2 600+ applications comme Gmail, Slack et Notion. Ajoute ta clé Flux Router pour les débloquer.",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "hi:connectedApps.lock.body": {
+      "text": "Gmail, Slack और Notion जैसे 2,600+ ऐप्स कनेक्ट करें। इन्हें अनलॉक करने के लिए अपनी Flux Router कुंजी जोड़ें।",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "hi:connectedApps.flux.ctaBody": {
+      "text": "Gmail, Slack और Notion जैसे 2,600+ ऐप्स कनेक्ट करें। इन्हें अनलॉक करने के लिए अपनी Flux Router कुंजी जोड़ें।",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "ja:connectedApps.lock.body": {
+      "text": "Gmail、Slack、Notion など 2,600+ のアプリに接続できます。Flux Router キーを追加すると使えるようになります。",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "ja:connectedApps.flux.ctaBody": {
+      "text": "Gmail、Slack、Notion など 2,600+ のアプリに接続できます。Flux Router キーを追加すると使えるようになります。",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "pt-br:connectedApps.lock.body": {
+      "text": "Conecte 2.600+ apps, como Gmail, Slack e Notion. Adicione sua chave do Flux Router para desbloqueá-los.",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "pt-br:connectedApps.flux.ctaBody": {
+      "text": "Conecte 2.600+ apps, como Gmail, Slack e Notion. Adicione sua chave do Flux Router para desbloqueá-los.",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "zh:connectedApps.lock.body": {
+      "text": "连接 Gmail、Slack 和 Notion 等 2,600+ 款应用。添加你的 Flux Router 密钥即可解锁。",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "zh:connectedApps.flux.ctaBody": {
+      "text": "连接 Gmail、Slack 和 Notion 等 2,600+ 款应用。添加你的 Flux Router 密钥即可解锁。",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

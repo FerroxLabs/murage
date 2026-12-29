@@ -60,7 +60,10 @@ it("renames, changes members and lead, and deletes a team, and only for the desk
   // The rename's own row for the channel is numbered at the rename's frame, past the create's, so a client holding a later
   // change drops it and one holding the create applies it.
   const row = renamed.body.changed.groups.find((group: any) => group.id === created.body.group.id);
-  expect(row).toMatchObject({ name: "Ops", section: "Ops", recordEpoch: created.body.group.recordEpoch });
+  expect(row).toMatchObject({
+    name: "Ops", section: "Ops", recordEpoch: created.body.group.recordEpoch,
+    memberIds: created.body.group.memberIds, defaultResponder: created.body.group.defaultResponder, threadId: created.body.group.threadId,
+  });
   expect(row.recordSeq).toBeGreaterThan(created.body.group.recordSeq);
   const listedRoster = (await call("GET", "/api/bots?messages=0")).body;
   expect(listedRoster.groups.find((group: any) => group.id === created.body.group.id)).toMatchObject({ recordSeq: row.recordSeq });

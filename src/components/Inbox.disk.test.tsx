@@ -25,6 +25,16 @@ const render = async (diskLow: { mode: string } | undefined) => {
 };
 const card = () => document.querySelector<HTMLElement>("[data-disk-low]");
 
+function expectDiskCopy(words: Record<string, string>, line: string) {
+  const message = words[line]!;
+  const end = message.search(/[.।。]/);
+  const title = words["ux.face-g6c.err.disk.title"] ?? message.slice(0, end);
+  const body = line === "ux.l2b.disk.readOnly" && words["ux.face-g6c.err.disk.text"]
+    || message.slice(end + 1).trimStart();
+  expect(card()?.querySelector("h3")?.textContent).toBe(title);
+  expect(card()?.textContent).toContain(body);
+}
+
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
@@ -38,9 +48,8 @@ describe("the Inbox disk line", () => {
       const words = code === "en" ? en : ((await import(`@/locales/${code}.json`)).default as Record<string, string>);
       for (const [mode, line] of [["read-only", "ux.l2b.disk.readOnly"], ["refusing", "ux.l2b.disk.refusing"]] as const) {
         await render({ mode });
-        const text = card()?.textContent ?? "";
         expect(card()?.getAttribute("data-disk-low"), `${code} ${mode}: card present`).toBe(mode);
-        expect(text, `${code} ${mode} line`).toContain(words[line]);
+        expectDiskCopy(words, line);
         expect(document.body.textContent, `${code} ${mode} title`).toContain(words["ux.l2b.disk.section"]);
         expect(document.body.textContent, `${code} ${mode}: no raw key`).not.toMatch(/ux\.l2b\.disk\./);
         const buttons = card()!.querySelectorAll("button");
@@ -65,7 +74,7 @@ describe("the Inbox disk line", () => {
           const text = card()?.textContent ?? "";
           expect(card()?.getAttribute("data-disk-low"), `${code} cloud=${cloud}: card present`).toBe("read-only");
           if (cloud) expect(text, `${code}: no restart line on a Cloud home`).not.toContain(words["ux.l2b.disk.readOnly"]);
-          expect(text, `${code} cloud=${cloud}: the read-only line`).toContain((cloud ? words["ux.l2b.disk.readOnlyCloud"] : words["ux.l2b.disk.readOnly"]) ?? "(no such key)");
+          expectDiskCopy(words, cloud ? "ux.l2b.disk.readOnlyCloud" : "ux.l2b.disk.readOnly");
           if (cloud && code !== "en") expect(words["ux.l2b.disk.readOnlyCloud"], `${code} is translated`).not.toBe(en["ux.l2b.disk.readOnlyCloud"]);
           // MAIN-RULING 2026-12-06T19:45:16Z (2): a Cloud home has no Restart Murage button, so its quit-and-open fallback can never show either
           expect([...card()!.querySelectorAll("button")].map(button => button.textContent?.trim()), `${code} cloud=${cloud}: the restart button`).toEqual(cloud ? [] : [words["ux.l2b.disk.restart"]]);

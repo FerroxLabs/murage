@@ -3,9 +3,7 @@
 import { LazyOverlay } from "@/components/LazyOverlay";
 //
 // The one sign-in button for an engine on this computer, on every surface: Inbox, EngineSetup (Settings, NoEngines, the
-// failed turn, the model picker) and the first-run card. Pressing it opens the dialog, which starts nothing: it names the
-// engine and the account folder. The press inside the dialog starts the engine's own login, and the engine opens the
-// browser (design ENGINE-SIGNIN-SIMPLE-1014.md, Part B). The dialog loads on that press (EngineSignInDialog.tsx).
+// failed turn, the model picker) and the first-run card. The dialog and its session load on the sign-in press.
 //
 // The bridge is built by Part A in Electron main. A window without it (a browser or a phone) shows the plain line. A Cloud
 // home keeps the command it always showed here: its own sign-in screens replace that on the Cloud lane.
@@ -38,8 +36,12 @@ export function CommandLine({ command, name }: { command: string; name: string }
   );
 }
 
-export function EngineSignInButton({ instanceId, name, command, className, onDone, quiet = false, secondary = false, bridge = currentLocalEngineLogin() }: {
+export type SignInReceipt = { resumed: boolean; notice?: string };
+
+export function EngineSignInButton({ instanceId, name, label, onSignedIn, command, className, onDone, quiet = false, secondary = false, bridge = currentLocalEngineLogin() }: {
   instanceId: string;
+  label?: string;
+  onSignedIn?: (signal: AbortSignal, freshLogin?: boolean, replyProof?: string) => Promise<SignInReceipt | undefined>;
   /** 1.0.14 F0: on a wall where "Use Fuigo instead" is the primary button, signing in is the secondary one. */
   quiet?: boolean;
   name: string;
@@ -62,8 +64,8 @@ export function EngineSignInButton({ instanceId, name, command, className, onDon
   if (surface === "elsewhere" || !bridge) return <p role="status" className={`text-[12.5px] text-ink-secondary ${className ?? ""}`}>{t("engineSignIn.elsewhere")}</p>;
   return (
     <div className={className}>
-      <button type="button" data-engine-signin-button className={secondary || quiet ? secondaryButton : primary} onClick={() => setOpen(true)}><LogIn size={14} aria-hidden />{t("engineSignIn.button", { name })}</button>
-      {open ? <LazyOverlay name="engine-sign-in-load" kind="dialog" covers="while-loading" onRetry={Dialog.retry} onDismiss={close}>{loadedLayer => (<EngineSignInDialog layerLifecycle={loadedLayer} bridge={bridge} instanceId={instanceId} name={name} command={command} onClose={loadedLayer.dismiss} />)}</LazyOverlay> : null}
+      <button type="button" data-engine-signin-button className={secondary || quiet ? secondaryButton : primary} onClick={() => setOpen(true)}><LogIn size={14} aria-hidden />{label ?? t("engineSignIn.button", { name })}</button>
+      {open ? <LazyOverlay name="engine-sign-in-load" kind="dialog" covers="while-loading" onRetry={Dialog.retry} onDismiss={close}>{loadedLayer => (<EngineSignInDialog layerLifecycle={loadedLayer} autoStart command={command} onSignedIn={onSignedIn} bridge={bridge} instanceId={instanceId} name={name} onClose={loadedLayer.dismiss} />)}</LazyOverlay> : null}
     </div>
   );
 }

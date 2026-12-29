@@ -13,7 +13,19 @@ export const MAX_FILE_BYTES = 8192;
 /** N11: the owner picks the bots in the edge dock, up to this many; none picked = the chief of staff and the pinned bot. */
 export const MAX_DOCK_BOTS = 6;
 
+/** Keep the owner's order. Only fall back when none of the saved picks are still visible. */
+export function dockBotIds({ dockBots, pinnedBotId }, visibleIds, chiefId) {
+  const visible = ids => [...new Set(ids)].filter(id => visibleIds.includes(id));
+  const picked = visible(Array.isArray(dockBots) ? dockBots : []);
+  return (picked.length ? picked : visible([chiefId, pinnedBotId])).slice(0, MAX_DOCK_BOTS);
+}
+
 const isPlainObject = value => value !== null && typeof value === "object" && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
+
+const ALERT_DEFAULTS = Object.freeze({
+  notifyActions: true, quietSummary: true, receiptMinMinutes: 2, nudgeMinutes: 5, hideFullscreen: true, respectFocus: true,
+});
+export const ALERT_KEYS = Object.freeze(Object.keys(ALERT_DEFAULTS));
 
 /** Defaults for one origin on one platform (spec section 2 table and 6.3). Every install counts Needs you (MAIN r196); the
  * idle pill (the Chief at the notch) is its own switch, off unless a file from before it had the pill on. */
@@ -22,16 +34,14 @@ export function notifySurfaceDefaults(origin, platform) {
     return {
       v: NOTIFY_SURFACES_VERSION, origin: "upgrade",
       surfaces: { notify: true, receipt: true, tray: false, pill: false, badge: true, bubble: false, dock: false, shortcut: false },
-      notifyActions: false, quietSummary: false, badgeCount: "needs-you", chiefHome: false,
-      receiptMinMinutes: 0, nudgeMinutes: 0, hideFullscreen: false, respectFocus: false,
+      ...ALERT_DEFAULTS, badgeCount: "needs-you", chiefHome: false,
       pinnedBotId: null, dockBots: [], shortcut: null, chooser: "done", asks: { backgroundApproval: true, longJob: true },
     };
   }
   return {
     v: NOTIFY_SURFACES_VERSION, origin: "new",
     surfaces: { notify: true, receipt: true, tray: platform !== "darwin", pill: platform === "darwin", badge: true, bubble: false, dock: false, shortcut: false },
-    notifyActions: true, quietSummary: true, badgeCount: "needs-you", chiefHome: false,
-    receiptMinMinutes: 2, nudgeMinutes: 5, hideFullscreen: true, respectFocus: true,
+    ...ALERT_DEFAULTS, badgeCount: "needs-you", chiefHome: false,
     pinnedBotId: null, dockBots: [], shortcut: null, chooser: "unseen", asks: { backgroundApproval: false, longJob: false },
   };
 }
@@ -80,6 +90,7 @@ export function normalizeNotifySurfaces(value, platform, fallbackOrigin = "new")
   if (!isPlainObject(value) || value.v !== NOTIFY_SURFACES_VERSION) return null;
   const origin = ORIGINS.includes(value.origin) ? value.origin : fallbackOrigin;
   const out = notifySurfaceDefaults(origin, platform);
+  if (Array.isArray(value.chosenAlerts)) out.chosenAlerts = ALERT_KEYS.filter(key => value.chosenAlerts.includes(key));
   if (isPlainObject(value.surfaces)) for (const id of SURFACE_IDS) { const r = checkNotifySurfaceKey(`surfaces.${id}`, value.surfaces[id]); if (r.ok) out.surfaces[id] = r.value; }
   if (isPlainObject(value.asks)) for (const name of ["backgroundApproval", "longJob"]) { const r = checkNotifySurfaceKey(`asks.${name}`, value.asks[name]); if (r.ok) out.asks[name] = r.value; }
   for (const key of [...BOOLEAN_KEYS, ...Object.keys(CHOICES), "pinnedBotId", "dockBots", "shortcut"]) { const r = checkNotifySurfaceKey(key, value[key]); if (r.ok) out[key] = r.value; }

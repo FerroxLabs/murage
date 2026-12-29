@@ -43,6 +43,8 @@
 // Kept free of SQL and of the database so every rule above can be tested
 // against a list of runs instead of against a fixture workspace.
 
+import { routineNeedsCodexLogin } from "../shared/plain-engine-error.ts";
+
 /** Why a run failed, to the only resolution that changes what a person does. */
 export type FailureCause =
   /** The provider is overloaded, rate limiting, or timed out. Clears itself. */
@@ -81,7 +83,7 @@ const CONNECTION = /not authorized|unauthorized|reauthoriz|re-?authenticat|recon
  */
 export function failureCause(text: string | null | undefined): FailureCause {
   const value = (text ?? "").trim();
-  if (!value) return "unknown";
+  if (!value || routineNeedsCodexLogin(value)) return "unknown";
   if (CONNECTION.test(value)) return "connection";
   if (UPSTREAM.test(value)) return "upstream";
   return "unknown";

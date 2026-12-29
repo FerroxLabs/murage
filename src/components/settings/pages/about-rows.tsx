@@ -29,9 +29,9 @@ export function SettingsHealthRow() {
 /** Writes a redacted diagnostics file to a location the user picks. The
  * report holds versions, configured-or-not booleans and the server.log tail —
  * never credential values (the desktop shell does not read secret fields). */
-export function DiagnosticsRow() {
+export function useDiagnostics() {
   const [exporting, setExporting] = useState(false);
-  const [result, setResult] = useState<{ kind: "success" | "error"; message: string } | null>(null);
+  const [result, setResult] = useState<{ kind: "success" | "error"; message: string; path?: string } | null>(null);
   const bridge = typeof window === "undefined" ? undefined : window.muragebox;
   // H71 (Sean 10-28): the computer's real state; nothing is shown while the server is still checking or did not answer.
   const [protection, setProtection] = useState<"on" | "not-available" | null>(null);
@@ -53,15 +53,19 @@ export function DiagnosticsRow() {
     setResult(null);
     try {
       const path = await bridge.exportDiagnostics();
-      if (path) setResult({ kind: "success", message: `Saved to ${path}` });
+      if (path) setResult({ kind: "success", message: `Saved to ${path}`, path });
     } catch (e) {
       setResult({ kind: "error", message: e instanceof Error ? e.message : String(e) });
     } finally {
       setExporting(false);
     }
   };
+  return { offered: Boolean(bridge?.exportDiagnostics), exporting, result, protection, exportDiagnostics };
+}
 
-  if (!bridge?.exportDiagnostics) return <ComputerOnlyStub anchor="diagnostics-heading" />;
+export function DiagnosticsRow() {
+  const { offered, exporting, result, protection, exportDiagnostics } = useDiagnostics();
+  if (!offered) return <ComputerOnlyStub anchor="diagnostics-heading" />;
 
   return (
     <Card
@@ -99,7 +103,7 @@ export function DiagnosticsRow() {
  * is left out: no build records one the app can read, and a guessed date would be worse than none. */
 const secondaryButton = "min-h-11 rounded-lg border border-hairline/40 px-3 py-1.5 text-[13px] text-ink hover:bg-control focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus";
 
-export function AboutVersionCard() {
+export function useVersionCopy() {
   const s = useUpdaterState();
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
@@ -113,6 +117,11 @@ export function AboutVersionCard() {
       window.setTimeout(() => setCopied(false), 2000);
     });
   };
+  return { state: s, version, copied, copyFailed, copy };
+}
+
+export function AboutVersionCard() {
+  const { version, copied, copyFailed, copy } = useVersionCopy();
   return (
     <section className="space-y-3" aria-label={t("settings.l1.card.about.version")}>
       <p className="select-text text-[13px] font-medium text-ink">{t("settings.about.versionTitle", { version })}</p>
@@ -196,7 +205,7 @@ export function ShortcutsRow() {
 
 /** "Get updates early": new versions a day before everyone else (ring beta, designs/RINGS-DESIGN.md section 4). The choice
  *  stays on this computer; nothing about it is sent. Hidden on builds whose updater has no ring step. */
-export function GetUpdatesEarlyRow() {
+export function useUpdatesEarly() {
   const updater = typeof window === "undefined" ? undefined : window.muragebox?.updater;
   const [early, setEarly] = useState<boolean | null>(null);
   const [error, setError] = useState(false);
@@ -205,12 +214,17 @@ export function GetUpdatesEarlyRow() {
     void updater?.getUpdatesEarly?.().then((value) => { if (live) setEarly(value === true); }, () => { if (live) setEarly(false); });
     return () => { live = false; };
   }, [updater]);
-  if (!updater?.getUpdatesEarly || !updater.setUpdatesEarly) return null;
   const toggle = async () => {
-    if (early === null) return;
+    if (early === null) return false;
     setError(false);
-    try { setEarly(await updater.setUpdatesEarly!(!early)); } catch { setError(true); }
+    try { const now = await updater!.setUpdatesEarly!(!early); setEarly(now); return now !== early; } catch { setError(true); return false; }
   };
+  return { offered: Boolean(updater?.getUpdatesEarly && updater.setUpdatesEarly), early, error, toggle };
+}
+
+export function GetUpdatesEarlyRow() {
+  const { offered, early, error, toggle } = useUpdatesEarly();
+  if (!offered) return null;
   return (
     <div className="flex items-start justify-between gap-3">
       <div>

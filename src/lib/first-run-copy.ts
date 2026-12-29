@@ -42,8 +42,9 @@
 // the real starter package. tsconfig.server.json resolves NodeNext, which
 // requires the extension. server/index.ts already writes its shared imports
 // this way, and the renderer build does not care either way.
-import { hireCopy, type SetupCardVariant } from "../../shared/setup-card.ts";
+import { HIRE_FULL_CLAUSE, hireCopy, type SetupCardVariant } from "../../shared/setup-card.ts";
 import type { FirstRunJobId } from "./first-run-jobs.ts";
+import { PASTED_KEY, SETTLED } from "./first-run-first-words.ts";
 
 export const TAILSCALE_DOWNLOAD_URL = "https://tailscale.com/download";
 
@@ -647,30 +648,10 @@ export const FIRST_RUN_COPY = {
       tryAgain: "Try again",
       stop: "Stop",
       status: {
-        connected: "Connected. Smart routing on, and your apps are a click away when a job needs them.",
         noBrain: "Nothing to think with yet, so every job below is waiting on one connection.",
-        /**
-         * THE ENGINE IS HERE AND NOBODY IS SIGNED IN TO IT.
-         *
-         * This line did not exist, and the machine it describes read as
-         * `local` because `nothingToThinkWith` is false on it: an engine that
-         * is present but signed out is not a blank machine. The Chief
-         * therefore opened with "Running on what is already on this
-         * computer" to somebody with nothing running at all. Two ways out of
-         * it, because this person really has two: sign in to what they
-         * already have, or connect a key.
-         */
-        signedOut: "Nothing on this computer is signed in yet, so every job below is waiting on a sign in or a connection.",
-        /** Wrapped around the engine's real name. The name comes from the
-         *  reading, never from a sample: a status line that named an engine
-         *  this computer does not have would be the first thing the person
-         *  read and the first thing that was wrong. */
-        localPrefix: "Running on",
-        localTail: "here on this computer.",
-        /** A runnable engine whose name came back blank. It is running, so
-         *  this still says so; what it cannot do is name it. A machine with
-         *  NOTHING runnable never reaches here any more: see `signedOut`. */
-        localUnnamed: "Running on what is already on this computer.",
+        signedOut: "Nothing is signed in yet, so every job below is waiting on a sign in or a connection.",
+        uses: "This chat uses",
+        ready: "I am ready.",
       },
       rows: [
         {
@@ -739,8 +720,8 @@ export const FIRST_RUN_COPY = {
        */
       searchNotes: {
         "own-account": "Searching goes out through the search account you connected yourself.",
-        unconfigured: "The search service picked for this computer has no key on it yet, so I will work from what you tell me and say where I am unsure.",
-        off: "Web search is switched off on this computer, so I will answer from what you give me and say plainly what I could not check.",
+        unconfigured: "The selected search service has no key yet, so I will work from what you tell me and say where I am unsure.",
+        off: "Web search is switched off, so I will answer from what you give me and say plainly what I could not check.",
       },
       /** The way out for somebody whose thing is not on the list. Goes
        *  straight to the notes box, which asks for nothing. */
@@ -754,7 +735,7 @@ export const FIRST_RUN_COPY = {
        * somebody something false no matter how carefully the words around it
        * are chosen.
        */
-      kept: "I have that, and I am keeping it. The moment there is something here to think with, it is the first thing I pick up.",
+      kept: "I have that, and I am keeping it. The moment I have something to think with, it is the first thing I pick up.",
     },
   },
   /**
@@ -1001,12 +982,6 @@ export const FIRST_RUN_COPY = {
         tagOpen: "open",
         empty: "There was nothing in there I could turn into a step. Give me a line with a person or a date in it.",
         caveat: "I ordered these by what has a date on it and who is waiting. Nothing else was in the notes, so nothing else is in the list.",
-      },
-      research: {
-        /** Said under a real answer on a machine running on its own engine.
-         *  Never on a machine with nothing: that machine never reaches this
-         *  screen, because the job asks for the key first. */
-        onLocal: "Running on the local model. Flux Router would put a bigger one on this, and it reads faster.",
       },
       /**
        * THE CREW, AND IT MATCHES THE PACKAGE OR IT IS WRONG.
@@ -1312,7 +1287,7 @@ export const FIRST_RUN_COPY = {
   hire: {
     heading: "Hire your first teammates",
     /** {chief} is the Chief's name. Three sentences, no money, no promise about where anything goes. */
-    lead: "I am {chief}. I run the day and I always ask before the few things that need you, like deleting a lot or messaging someone new. These three cover what most people ask for first, and each one starts in Automatic.",
+    lead: `I am {chief}, and I run the day. I normally ask before messaging someone new or posting in public. These three cover what most people ask for first${HIRE_FULL_CLAUSE}.`,
     greatFit: "Great fit",
     later: "Later, maybe",
     pickNone: "Pick at least one",
@@ -1333,7 +1308,7 @@ export const FIRST_RUN_COPY = {
   moveGrok: {
     heading: "Move from Grok Bot",
     body: "Bring your Bots here. Exports include skills and routines; the app roster includes names only.",
-    found: "Grok Bot",
+    downloads: "When you choose Move my bots, Murage checks Downloads for Grok Bot exports.",
     move: "Move my bots",
     notNow: "Not now",
     moving: "Moving your bots",
@@ -1343,13 +1318,10 @@ export const FIRST_RUN_COPY = {
     nothingMoved: "No bots were moved. Check that your Grok Bot export is still in Downloads, then try again.",
     movedSome: "Moved:",
   },
-  pastedKey: {
-    saved: "I caught that key before it reached our conversation and put it straight into secure storage. You are connected.",
-    failed: "That looked like a key, so I kept it out of our conversation. It did not save though, so try it again on the key card.",
-  },
+  pastedKey: PASTED_KEY,
   /** Said under a card that has been acted on, in place of a row of dead
    *  buttons. */
-  settled: "Done",
+  settled: SETTLED,
 } as const;
 
 /**
@@ -1443,7 +1415,7 @@ export function hireButtonLabel(ticked: readonly string[], fits: readonly string
 }
 
 /** The hire card's lead with the Chief's name in it. */
-/** The Automatic clause shows only when the server's hire card kept it (SWEEP-1210 SC04). */
+/** The Full access clause shows only when the server's hire card kept it (SWEEP-1210 SC04). */
 export function hireLead(chief: string, startsFull: boolean): string {
   return hireCopy(FIRST_RUN_COPY.hire.lead, startsFull).replace("{chief}", chief.trim() || "your Chief of Staff");
 }
@@ -1626,12 +1598,12 @@ export function briefSavedLine(time: string, now: Date): string {
  * first run shows Fuigo and Flux only (FUIGO-FIRST-SIGNIN-PLACEMENT, 1.0.14).
  */
 export function probeLine(view: {
-  agents: readonly { name: string; installed: boolean; localModel?: { model: string } }[];
+  agents: readonly { name: string; installed: boolean; localModel?: { model: string; place?: "here" | "elsewhere" } }[];
   signedOutAgents: readonly { name: string }[];
 } | null | undefined): string | null {
   if (!view) return null;
   const words = FIRST_RUN_COPY.hello.welcome.probe;
-  const local = view.agents.find((agent) => agent.localModel?.model.trim());
+  const local = view.agents.find((agent) => agent.localModel?.place === "here" && agent.localModel.model.trim());
   const signedIn = view.agents.filter((agent) => agent.installed && !agent.localModel);
   const found: string[] = [
     ...signedIn.map((agent) => agent.name.trim()).filter(Boolean),

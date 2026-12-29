@@ -14,6 +14,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Mail } from "lucide-react";
 import { AdvancedSection, Card, Switch } from "./SettingsPrimitives";
 import { SETTINGS_STUB_COPY, SettingsStub, chiefName } from "./SettingsStub";
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { useBotSettingsNavigation } from "./bot-settings-drafts";
 import { api, useStore, type ConfigStatus } from "@/state/store";
 import { configAfterFluxKeyChange } from "@/lib/spend-meter";
@@ -281,6 +282,9 @@ export function BotEmailSection({ bot, status: given }: { bot: { id: string; nam
   const [username, setUsername] = useState(""), [displayName, setDisplayName] = useState(bot.name);
   const [note, setNote] = useState(""), [trustDraft, setTrustDraft] = useState(""), [blockDraft, setBlockDraft] = useState("");
   const [setupOpen, setSetupOpen] = useState(false);
+  const pending = view && !("mailbox" in view) ? emailSectionActions(view) : [];
+  useFrameDraft(Boolean(trustDraft || blockDraft || (pending.includes("resume") && note)
+    || (pending.includes("give") && setupOpen && (username || displayName !== bot.name))));
   // H34 (MAIN-RULING :20078 (a)): the inbox switch is the Advanced override under the bot's level, inside this page's one fold, closed by default
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [readFailed, setReadFailed] = useState(false);
@@ -310,7 +314,7 @@ export function BotEmailSection({ bot, status: given }: { bot: { id: string; nam
     try { setView(await emailOwnerAct(bot.id, bot.threadId, action, body)); return true; } catch (caught) { setError(message(caught)); return false; } finally { setBusy(false); }
   };
   const own = "mailbox" in view;
-  const actions = own ? [] : emailSectionActions(view);
+  const actions = pending;
   const price = priceLine(status.view, inNativeShell());
   return (
     <div className="space-y-4" data-testid="bot-email-section">
@@ -415,6 +419,7 @@ export function BotMailboxCard({ bot }: { bot: { id: string; name: string } }) {
   const [imap, setImap] = useState<Endpoint>({ host: "", port: "993", security: "tls" });
   const [smtp, setSmtp] = useState<Endpoint>({ host: "", port: "465", security: "tls" });
   const [read, setRead] = useState(true);
+  useFrameDraft(Boolean(password || (box === null && (address || username || imap.host || smtp.host || imap.port !== "993" || smtp.port !== "465"))));
   useEffect(() => {
     let live = true;
     void readBotMailbox(bot.id).then(next => { if (live) setBox(next); }, () => { if (live) setBox(undefined); });
@@ -458,6 +463,7 @@ export function BotMailboxCard({ bot }: { bot: { id: string; name: string } }) {
             address: address.trim(), ...(username.trim() ? { username: username.trim() } : {}), password, read, imap: endpoint(imap), smtp: endpoint(smtp) }); }}>
             <label className="block text-[13px]">{MAILBOX_SETTINGS_COPY.address}<input type="email" value={address} maxLength={254} onChange={event => setAddress(event.target.value)} className={field} /></label>
             <label className="block text-[13px]">{MAILBOX_SETTINGS_COPY.username}<input value={username} maxLength={320} onChange={event => setUsername(event.target.value)} className={field} /></label>
+            <p className="text-[13px] text-ink-secondary">{t("botEmail.outlook")}</p>
             {passwordInput}
             {server(MAILBOX_SETTINGS_COPY.incoming, imap, setImap, "imap")}
             {server(MAILBOX_SETTINGS_COPY.outgoing, smtp, setSmtp, "smtp")}

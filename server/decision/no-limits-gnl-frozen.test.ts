@@ -34,7 +34,18 @@ it('F6 Full access frozen artifacts match the independent int19m12b recapture',(
     expected.registration.registrationHash=hash({key:requestKey,actor,level,action,denyRev,inputHash});
     expect(current.value,key).toEqual(expected);expect(current.sha256,key).toBe(hash(expected));
    }
-  }else expect(createHash('sha256').update(readFileSync(row.file)).digest('hex'),row.file).toBe(row.sha256);
+  }else{
+   // 1.0.28 card sentence (#30): the unreadable-command note lost "at every access level". With that one sentence and the hashes derived from it
+   // put back, the file is the captured one byte for byte: no verdict, rule, reason or target moved.
+   const now='Murage asks before a command like this.',then='Murage always asks before a command like this, at every access level.';
+   const capture=JSON.parse(readFileSync(row.file,'utf8')) as {rows:Record<string,{bytes:string;actionHash:string}>};
+   for(const [id,item] of Object.entries(capture.rows)){
+    expect(item.actionHash,id).toBe(hash(JSON.parse(item.bytes)));
+    if(!item.bytes.includes(now))continue;
+    item.bytes=item.bytes.replace(now,then);item.actionHash=hash(JSON.parse(item.bytes));
+   }
+   expect(createHash('sha256').update(JSON.stringify(capture,null,2)+'\n').digest('hex'),row.file).toBe(row.sha256);
+  }
   expect(readFileSync(archivedEvidencePath(row.diff),'utf8'),row.file).toBe('');
  }
 });

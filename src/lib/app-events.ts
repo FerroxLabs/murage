@@ -10,6 +10,10 @@ export const OPEN_WHATS_NEW_EVENT = "murage:open-whats-new";
 export const OPEN_SHORTCUTS_EVENT = "murage:open-shortcuts";
 export const OPEN_PALETTE_EVENT = "murage:open-palette";
 
+/** Mod+K, the key that opens and closes the command palette. */
+export const paletteShortcut = (event: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "shiftKey" | "altKey" | "key">): boolean =>
+  (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k" && !event.shiftKey && !event.altKey;
+
 function fire(name: string, detail?: unknown): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent(name, { detail }));

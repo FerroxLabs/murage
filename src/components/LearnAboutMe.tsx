@@ -5,8 +5,10 @@
 // paste is parsed in this window (shared/learn-about-me/parse.ts, code, never a
 // model) and nothing reaches the server until the owner keeps a line: each Keep
 // is one `remember` owner action. The review list lives only in this window.
-import { useEffect, useState } from "react";
+import { useFrameDraft } from "@/lib/settings-drafts";
+import { useEffect, useRef, useState } from "react";
 import { t } from "@/lib/i18n";
+import { forgotten, recordTarget, useMemoryRevision } from "@/lib/memory-rows";
 import { rescueNotice } from "@/lib/memory-notes";
 import type { LocaleKey } from "@/locales";
 import { LAM_MAX_CHARS, LAM_MAX_LINE, LAM_MAX_LINES, LAM_PROVIDERS, parseExport, type LamFlag, type LamLine, type LamProvider, type LamSection } from "../../shared/learn-about-me/parse";
@@ -20,7 +22,7 @@ export type LamStatus = "waiting" | "kept" | "known" | "skipped" | "forgotten";
 export interface LamReviewLine extends LamLine {
   draft: string; status: LamStatus; actionId: string;
   /** The words last sent with this action id: once sent, the id stays with the line, so a retry after a lost answer is the same Keep. */
-  sent?: string; recordId?: string; forgetNotice?: string; error?: string; busy?: boolean;
+  sent?: string; recordId?: string; version?: number; forgetNotice?: string; error?: string; busy?: boolean;
 }
 export type LamGroup = "instructions" | "about" | "projects" | "unsorted";
 export const LAM_GROUPS: readonly LamGroup[] = ["instructions", "about", "projects", "unsorted"];
@@ -83,7 +85,14 @@ export function LearnAboutMe({ desktop, memoryActive, request, initialReview, in
     return parsed.ok ? reviewLines(parsed.lines) : null;
   });
   const [reviewProvider, setReviewProvider] = useState<LamProvider>(start?.provider ?? "chatgpt");
+  const revision = useMemoryRevision();
+  const latest = useRef(lines); latest.current = lines;
+  useEffect(() => {
+    setLines(current => current?.map(line => line.recordId && revision.ids.has(line.recordId)
+      ? { ...line, status: "forgotten" as const, draft: "", text: "", sent: undefined, busy: false } : line) ?? current);
+  }, [revision]);
   const unkept = (lines ?? []).some(line => line.status === "waiting");
+  useFrameDraft(unkept || (lines === null && Boolean(paste)));
   useEffect(() => {
     if (!unkept) return;
     const hold = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
@@ -92,7 +101,7 @@ export function LearnAboutMe({ desktop, memoryActive, request, initialReview, in
   }, [unkept]);
   if (desktop !== true) return null;
 
-  const patch = (n: number, change: Partial<LamReviewLine>) => setLines(current => current?.map(line => line.n === n ? { ...line, ...change } : line) ?? current);
+  const patch = (actionId: string, change: Partial<LamReviewLine>) => setLines(current => current?.map(line => line.actionId === actionId ? { ...line, ...change } : line) ?? current);
   const review = () => {
     if (unkept && !window.confirm(t("learnAboutMe.replaceConfirm"))) return;
     const parsed = parseExport(paste);
@@ -100,25 +109,32 @@ export function LearnAboutMe({ desktop, memoryActive, request, initialReview, in
     setRefusal(""); setReviewProvider(provider); setLines(reviewLines(parsed.lines));
   };
   const keep = async (line: LamReviewLine) => {
-    patch(line.n, { busy: true, error: undefined, sent: line.draft });
+    patch(line.actionId, { busy: true, error: undefined, sent: line.draft });
     try {
-      const answer = await request(rememberAction(line, reviewProvider)) as { duplicate?: boolean; record?: { id: string } };
-      patch(line.n, { busy: false, status: answer.duplicate ? "known" : "kept", recordId: answer.record?.id });
+      const answer = await request(rememberAction(line, reviewProvider)) as { duplicate?: boolean; record?: { id: string; version?: number } };
+      patch(line.actionId, { busy: false, status: answer.duplicate ? "known" : "kept", recordId: answer.record?.id, version: answer.record?.version });
     } catch (error) {
-      patch(line.n, { busy: false, error: lamErrorText(error) });
+      patch(line.actionId, { busy: false, error: lamErrorText(error) });
     }
   };
-  const keepAll = async () => { for (const line of keepAllLines(lines ?? [])) await keep(line); };
+  const keepAll = async () => { for (const line of keepAllLines(lines ?? [])) if (!line.busy && latest.current?.includes(line)) await keep(line); };
   const undo = async (line: LamReviewLine) => {
     if (!line.recordId) return;
-    patch(line.n, { busy: true, error: undefined });
+    patch(line.actionId, { busy: true, error: undefined });
     try {
-      const answer = await request({ action: "forget", kind: "record", id: line.recordId });
-      patch(line.n, { busy: false, status: "forgotten", forgetNotice: rescueNotice(answer) });
+      const target = line.version ? recordTarget({ id: line.recordId, version: line.version }) : { kind: "record", id: line.recordId };
+      const answer = await request({ action: "forget", ...target });
+      forgotten(line.recordId);
+      patch(line.actionId, { busy: false, status: "forgotten", forgetNotice: rescueNotice(answer) });
     }
-    catch (error) { patch(line.n, { busy: false, error: lamErrorText(error) }); }
+    catch (error) {
+      if (error instanceof Error && error.message === "MEMORY_NOTEBOOK_NOT_CLEANED") {
+        forgotten(line.recordId, true);
+        patch(line.actionId, { forgetNotice: t("memorySettings.forgetHeld.title") });
+      } else { forgotten([]); patch(line.actionId, { busy: false, error: lamErrorText(error) }); }
+    }
   };
-  const edit = (line: LamReviewLine, draft: string) => patch(line.n, { draft, ...(line.sent === undefined ? { actionId: newActionId() } : {}) });
+  const edit = (line: LamReviewLine, draft: string) => patch(line.actionId, { draft, ...(line.sent === undefined ? { actionId: newActionId() } : {}) });
   const copy = () => { void navigator.clipboard?.writeText(LAM_EXPORT_PROMPT).then(() => setCopied(true), () => {}); };
   const done = lines !== null && lines.length > 0 && !lines.some(line => line.status === "waiting");
 
@@ -129,16 +145,16 @@ export function LearnAboutMe({ desktop, memoryActive, request, initialReview, in
       {line.flags.length > 0 && <ul className="flex flex-wrap gap-2 text-[12px] text-ink-secondary">{line.flags.map(flag => <li key={flag} className="rounded bg-inset px-2 py-0.5">{t(FLAG_TEXT[flag])}</li>)}</ul>}
       {line.status === "waiting"
         ? <label className="block text-[13px]"><span className="sr-only">{t("learnAboutMe.lineText")}</span><textarea className={memoryInputClass} rows={2} value={line.draft} disabled={line.busy} onChange={event => edit(line, event.target.value)} /></label>
-        : <p className="whitespace-pre-wrap break-words text-[13px]">{line.status === "forgotten" ? line.forgetNotice ?? t("learnAboutMe.forgotten") : line.draft}</p>}
+        : <p className="whitespace-pre-wrap break-words text-[13px]">{line.status === "forgotten" ? line.forgetNotice ?? t("memoryReview.forgotten") : line.draft}</p>}
       {line.error && <p role="alert" className="break-words text-[12px] text-danger">{line.error}</p>}
       <div className="flex flex-wrap items-center gap-2">
         {line.status === "waiting" && <>
           <button type="button" className={memoryButtonClass} disabled={line.busy || !memoryActive || !keepable(line)} onClick={() => void keep(line)}>{t("learnAboutMe.keep")}</button>
-          <button type="button" className={memoryButtonClass} disabled={line.busy} onClick={() => patch(line.n, { status: "skipped" })}>{t("learnAboutMe.skip")}</button>
+          <button type="button" className={memoryButtonClass} disabled={line.busy} onClick={() => patch(line.actionId, { status: "skipped" })}>{t("learnAboutMe.skip")}</button>
         </>}
-        {line.status === "kept" && <><span role="status" className="text-[12px]">{t("learnAboutMe.kept")}</span><button type="button" className={memoryButtonClass} disabled={line.busy} onClick={() => void undo(line)}>{t("learnAboutMe.undo")}</button></>}
+        {line.status === "kept" && line.draft.trim() && line.recordId && <><span role="status" className="text-[12px]">{t("learnAboutMe.kept")}</span><button type="button" className={memoryButtonClass} disabled={line.busy} onClick={() => void undo(line)}>{t("learnAboutMe.undo")}</button></>}
         {line.status === "known" && <span role="status" className="text-[12px]">{t("learnAboutMe.known")}</span>}
-        {line.status === "skipped" && <><span className="text-[12px] text-ink-secondary">{t("learnAboutMe.skipped")}</span><button type="button" className={memoryButtonClass} onClick={() => patch(line.n, { status: "waiting" })}>{t("learnAboutMe.reviewAgain")}</button></>}
+        {line.status === "skipped" && <><span className="text-[12px] text-ink-secondary">{t("learnAboutMe.skipped")}</span><button type="button" className={memoryButtonClass} onClick={() => patch(line.actionId, { status: "waiting" })}>{t("learnAboutMe.reviewAgain")}</button></>}
       </div>
     </li>;
   };
@@ -162,7 +178,7 @@ export function LearnAboutMe({ desktop, memoryActive, request, initialReview, in
         if (!members.length) return null;
         return <section key={group} aria-label={t(GROUP_TITLE[group])} className="space-y-2" data-lam-group={group}>
           <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="text-[13px] font-medium">{t(GROUP_TITLE[group])}</h4>
-            {group === "projects" && <button type="button" className={memoryButtonClass} disabled={!memoryActive || !keepAllLines(lines).length} onClick={() => void keepAll()}>{t("learnAboutMe.keepAll")}</button>}</div>
+            {group === "projects" && <button type="button" className={memoryButtonClass} disabled={!memoryActive || lines.some(line => line.busy) || !keepAllLines(lines).length} onClick={() => void keepAll()}>{t("learnAboutMe.keepAll")}</button>}</div>
           <ul className="space-y-2">{members.map(lineView)}</ul>
         </section>;
       })}

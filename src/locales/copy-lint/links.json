@@ -892,5 +892,401 @@
       "token": "murage.ai/download。",
       "reason": "Murage's own download page, named when the desktop app could not open it in the browser; a download, no purchase step"
     }
+  ],
+  "de:modelPicker.chip.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "de:picker.about.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "de:picker.next.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "de:picker.pays.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "de:picker.status.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "en:modelPicker.chip.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "en:picker.about.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "en:picker.next.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "en:picker.pays.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "en:picker.status.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "es:modelPicker.chip.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "es:picker.about.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "es:picker.next.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "es:picker.pays.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "es:picker.status.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "fr:modelPicker.chip.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "fr:picker.about.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "fr:picker.next.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "fr:picker.pays.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "fr:picker.status.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "hi:modelPicker.chip.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "hi:picker.about.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "hi:picker.next.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "hi:picker.pays.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "hi:picker.status.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "ja:modelPicker.chip.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "ja:picker.about.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "ja:picker.next.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "ja:picker.pays.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "ja:picker.status.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "pt-br:modelPicker.chip.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "pt-br:picker.about.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "pt-br:picker.next.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "pt-br:picker.pays.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "pt-br:picker.status.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "zh:modelPicker.chip.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "zh:picker.about.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "zh:picker.next.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "zh:picker.pays.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "zh:picker.status.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "en:botEmail.outlook": [
+    {
+      "token": "outlook.com",
+      "reason": "Outlook.com is the name of the mail service in the mailbox instructions."
+    }
+  ],
+  "de:botEmail.outlook": [
+    {
+      "token": "outlook.com",
+      "reason": "Outlook.com is the name of the mail service in the mailbox instructions."
+    }
+  ],
+  "es:botEmail.outlook": [
+    {
+      "token": "outlook.com",
+      "reason": "Outlook.com is the name of the mail service in the mailbox instructions."
+    }
+  ],
+  "fr:botEmail.outlook": [
+    {
+      "token": "outlook.com",
+      "reason": "Outlook.com is the name of the mail service in the mailbox instructions."
+    }
+  ],
+  "hi:botEmail.outlook": [
+    {
+      "token": "outlook.com",
+      "reason": "Outlook.com is the name of the mail service in the mailbox instructions."
+    }
+  ],
+  "ja:botEmail.outlook": [
+    {
+      "token": "outlook.com",
+      "reason": "Outlook.com is the name of the mail service in the mailbox instructions."
+    }
+  ],
+  "pt-br:botEmail.outlook": [
+    {
+      "token": "outlook.com",
+      "reason": "Outlook.com is the name of the mail service in the mailbox instructions."
+    }
+  ],
+  "zh:botEmail.outlook": [
+    {
+      "token": "outlook.com",
+      "reason": "Outlook.com is the name of the mail service in the mailbox instructions."
+    }
+  ],
+  "en:ux.face-picker.cloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "en:ux.face-picker.viaCloud": [
+    {
+      "token": "ollama.com",
+      "reason": "names the service that answers, as the Local models settings already do; not a link"
+    }
+  ],
+  "en:gatewayBusy.accountDisputed.title": [
+    {
+      "token": "support@fluxrouter.ai.",
+      "reason": "Flux support for a held account or an unconfirmed charge. No purchase step."
+    }
+  ],
+  "en:gatewayBusy.creditReview.title": [
+    {
+      "token": "support@fluxrouter.ai.",
+      "reason": "Flux support for a held account or an unconfirmed charge. No purchase step."
+    }
+  ],
+  "de:gatewayBusy.accountDisputed.title": [
+    {
+      "token": "support@fluxrouter.ai.",
+      "reason": "Flux support for a held account or an unconfirmed charge. No purchase step."
+    }
+  ],
+  "de:gatewayBusy.creditReview.title": [
+    {
+      "token": "support@fluxrouter.ai.",
+      "reason": "Flux support for a held account or an unconfirmed charge. No purchase step."
+    }
+  ],
+  "es:gatewayBusy.accountDisputed.title": [
+    {
+      "token": "support@fluxrouter.ai.",
+      "reason": "Flux support for a held account or an unconfirmed charge. No purchase step."
+    }
+  ],
+  "es:gatewayBusy.creditReview.title": [
+    {
+      "token": "support@fluxrouter.ai.",
+      "reason": "Flux support for a held account or an unconfirmed charge. No purchase step."
+    }
+  ],
+  "fr:gatewayBusy.accountDisputed.title": [
+    {
+      "token": "support@fluxrouter.ai.",
+      "reason": "Flux support for a held account or an unconfirmed charge. No purchase step."
+    }
+  ],
+  "fr:gatewayBusy.creditReview.title": [
+    {
+      "token": "support@fluxrouter.ai.",
+      "reason": "Flux support for a held account or an unconfirmed charge. No purchase step."
+    }
+  ],
+  "hi:gatewayBusy.accountDisputed.title": [
+    {
+      "token": "support@fluxrouter.ai",
+      "reason": "Flux support for a held account or an unconfirmed charge. No purchase step."
+    }
+  ],
+  "hi:gatewayBusy.creditReview.title": [
+    {
+      "token": "support@fluxrouter.ai",
+      "reason": "Flux support for a held account or an unconfirmed charge. No purchase step."
+    }
+  ],
+  "ja:gatewayBusy.accountDisputed.title": [
+    {
+      "token": "support@fluxrouter.ai",
+      "reason": "Flux support for a held account or an unconfirmed charge. No purchase step."
+    }
+  ],
+  "ja:gatewayBusy.creditReview.title": [
+    {
+      "token": "support@fluxrouter.ai",
+      "reason": "Flux support for a held account or an unconfirmed charge. No purchase step."
+    }
+  ],
+  "pt-br:gatewayBusy.accountDisputed.title": [
+    {
+      "token": "support@fluxrouter.ai.",
+      "reason": "Flux support for a held account or an unconfirmed charge. No purchase step."
+    }
+  ],
+  "pt-br:gatewayBusy.creditReview.title": [
+    {
+      "token": "support@fluxrouter.ai.",
+      "reason": "Flux support for a held account or an unconfirmed charge. No purchase step."
+    }
+  ],
+  "zh:gatewayBusy.accountDisputed.title": [
+    {
+      "token": "support@fluxrouter.ai",
+      "reason": "Flux support for a held account or an unconfirmed charge. No purchase step."
+    }
+  ],
+  "zh:gatewayBusy.creditReview.title": [
+    {
+      "token": "support@fluxrouter.ai",
+      "reason": "Flux support for a held account or an unconfirmed charge. No purchase step."
+    }
   ]
 }

@@ -5,7 +5,7 @@
 // preparation sets, scripts/release-preparation.mjs). previous-version-ipc.node-test.mjs goes red at a bump until STEP_BACKS has it.
 
 /** Every release this version can prepare a data folder for, and what `memory-downgrade --to` takes for it. No other version is prepared. */
-const STEP_BACKS = Object.freeze({ "1.0.2": "10", "1.0.18": "13", "1.0.24": "14", "1.0.25": "15", "1.0.26": "16" });
+const STEP_BACKS = Object.freeze({ "1.0.2": "10", "1.0.18": "13", "1.0.24": "14", "1.0.25": "15", "1.0.26": "16", "1.0.27": "16" });
 
 export const stepBackTarget = version => typeof version === "string" && Object.hasOwn(STEP_BACKS, version) ? STEP_BACKS[version] : null;
 
@@ -17,6 +17,6 @@ export function previousRelease(version) {
 
 /** The Help menu's releases, newest first: the previous one (when it can be prepared), then the older ones it has always offered. */
 export function helpStepBacks(version) {
-  const previous = previousRelease(version), older = ["1.0.25", "1.0.24", "1.0.18", "1.0.2"];
+  const previous = previousRelease(version), older = ["1.0.26", "1.0.25", "1.0.24", "1.0.18", "1.0.2"].filter(release => release !== version);
   return stepBackTarget(previous) && !older.includes(previous) ? [previous, ...older] : older;
 }

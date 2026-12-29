@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "facelift-copy-reader",
+    "account": "Independent review of the facelift screens and language packs, excluding recorder corrections"
+  },
+  "author": "Murage desktop authors",
+  "date": "2026-12-29",
+  "base": "988582d5a80f2ede326ae866965969f6103b671b",
+  "scope": "Memory and file follow-up",
+  "strings": {
+    "en:ux.face-last3.similar": {
+      "text": "Forget these too?",
+      "en": "Forget these too?",
+      "verdict": "pass"
+    },
+    "en:ux.face-last3.choose": {
+      "text": "Tick only the lines you want to forget.",
+      "en": "Tick only the lines you want to forget.",
+      "verdict": "pass"
+    },
+    "en:ux.face-last3.caution": {
+      "text": "There may be other matches. Forgetting can’t be undone. Your chats stay as they are.",
+      "en": "There may be other matches. Forgetting can’t be undone. Your chats stay as they are.",
+      "verdict": "pass"
+    },
+    "en:ux.face-last3.keep": {
+      "text": "Keep them",
+      "en": "Keep them",
+      "verdict": "pass"
+    },
+    "en:ux.face-last3.selected": {
+      "text": "{selected} of {total} ticked",
+      "en": "{selected} of {total} ticked",
+      "verdict": "pass"
+    },
+    "en:ux.face-last3.clear": {
+      "text": "Untick all",
+      "en": "Untick all",
+      "verdict": "pass"
+    },
+    "en:ux.face-last3.restore": {
+      "text": "Restore",
+      "en": "Restore",
+      "verdict": "pass"
+    },
+    "en:ux.face-last3.kept": {
+      "text": "Murage keeps the current version first.",
+      "en": "Murage keeps the current version first.",
+      "verdict": "pass"
+    },
+    "en:ux.face-last3.restored": {
+      "text": "Saved copy restored.",
+      "en": "Saved copy restored.",
+      "verdict": "pass"
+    },
+    "en:ux.face-last3.check": {
+      "text": "Check the working file. Murage couldn’t confirm the restore.",
+      "en": "Check the working file. Murage couldn’t confirm the restore.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

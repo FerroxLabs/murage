@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Producer owner: c3-memory-side (authoritative pins); consumer owner: recall-s1s2 (bounded proof regressions).
 import ts from 'typescript';
+import { wiring } from '../decision-wiring/fixture.ts';
 import { TurnSubmissionBoundary } from '../turn-dispatch-guard.ts';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { beforeEach, afterEach, expect, it } from 'vitest';
@@ -101,7 +102,7 @@ it('S2-T10: actual submission validator permits later writes after a new pin and
  const walk=(node:ts.Node)=>{if(ts.isVariableDeclaration(node)&&node.name.getText(ast)==='validateDirectSubmission')closure=node.initializer;ts.forEachChild(node,walk);};walk(ast);
  expect(closure).toBeDefined();
  const boundary=new TurnSubmissionBoundary();
- const env={validateOwnerLimitDispatch:()=>{},dispatchClaimId:'fixture-generation',memoryState:()=>({mode:'active'}),directStoredMemoryMode:'active',directMessageOnly:false,submissionBoundary:boundary,opts:{},
+ const env={...wiring(['requestEndedBeforeSubmission'], { turnRequestByGeneration: new Map() }),validateOwnerLimitDispatch:()=>{},dispatchClaimId:'fixture-generation',memoryState:()=>({mode:'active'}),directStoredMemoryMode:'active',directMessageOnly:false,submissionBoundary:boundary,opts:{},
   // the turn's fence reads a recall view, not the owner's settled one (index.ts readsSettledView), so the validator re-checks pins at submission
   directFence:{reader:{audience:null}},readsSettledView,MemoryPinProjectionPending,
   directFencePreparing:false,directFencePreflight:false,recallReadiness:{},memoryReceipt:{bundle,accepted:()=>assertMemoryBundle(bundle,f.access)},assertMemoryPinsAtSubmission,

@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { createServer, type ViteDevServer } from "vite";
 import { safeWipeSync } from "../../server/testing/safe-wipe.mjs";
-import { LOOK_WIDTHS, checkLook, everyControlNamed, noSidewaysScroll, noUnderlinedActions, onePrimary, touchTargets } from "./look-rules";
+import { LOOK_EDGES, LOOK_WIDTHS, checkLook, everyControlNamed, noCutWords, noSidewaysScroll, noUnderlinedActions, onePrimary, touchTargets } from "./look-rules";
 import { expect, test, type Page } from "./page-error-guard";
 import tailwindcss from "./scoped-tailwind";
 
@@ -90,6 +90,23 @@ test("a press never changes a button's width, and nothing beside it moves", asyn
   await expect(button).toHaveText("Back up", { timeout: 3000 });
 });
 
+test("a button whose own label is the longest word keeps its width while it works", async ({ page }) => {
+  await open(page, 1440);
+  const settle = (error?: string) => page.evaluate((e) => (window as unknown as { settle(e?: string): void }).settle(e), error);
+  for (const label of ["Check again now", "Check every disk"]) {
+    const button = page.locator(".lk-btn", { hasText: label });
+    const at = (await button.boundingBox())!.width;
+    const handle = (await button.elementHandle())!;
+    await button.click();
+    await expect.poll(() => handle.getAttribute("data-state")).toBe("working");
+    expect((await handle.boundingBox())!.width, `${label}, working`).toBe(at);
+    await settle();
+    await expect.poll(() => handle.getAttribute("data-state")).toBe("done");
+    expect((await handle.boundingBox())!.width, `${label}, done`).toBe(at);
+    await expect.poll(() => handle.getAttribute("data-state"), { timeout: 3000 }).toBe(null);
+  }
+});
+
 test("the whole row opens, its own buttons do not, and the keyboard reaches both with a ring", async ({ page }) => {
   await open(page, 1440);
   const opened = () => page.evaluate(() => (window as unknown as { opened: string[] }).opened);
@@ -150,4 +167,267 @@ test("the shared checks see a broken page", async ({ page }) => {
   await expect(touchTargets(main(page))).rejects.toThrow(/20x20/);
   await expect(everyControlNamed(main(page))).rejects.toThrow(/spoken name/);
   await expect(noSidewaysScroll(page, main(page))).rejects.toThrow(/wide/);
+  await page.evaluate(() => document.querySelector(".lk-wrap:not([data-head] *)")!.insertAdjacentHTML("beforeend", '<div style="width:80px;overflow:clip"><button style="width:70px;white-space:nowrap">Benachrichtigungseinstellungen</button></div>'));
+  await expect(noCutWords(main(page))).rejects.toThrow(/Benachrichtigungseinstellungen/);
+});
+
+/* ── The second set: menu, dialog, settings card and rows, ticks, tiles, faces, side rows (look-more-fixture.tsx) ── */
+
+const LEVEL = { en: "Approvals for this chat", de: "Freigabestufe dieser Unterhaltung" };
+const TITLE = { en: "General", de: "Allgemeine Einstellungen" };
+type Lang = keyof typeof TITLE;
+const more = (page: Page, lang: Lang = "en") => page.getByRole("main", { name: TITLE[lang] });
+async function openMore(page: Page, width: number, search = "", lang: Lang = "en") {
+  await page.setViewportSize({ width, height: 900 });
+  await page.goto(`${origin}/__look?page=more&lang=${lang}&${search}`);
+  await expect(more(page, lang)).toBeVisible({ timeout: 30_000 });
+}
+const settle = (page: Page, error?: string) => page.evaluate((e) => (window as unknown as { settle(e?: string): void }).settle(e), error);
+const opened = (page: Page) => page.evaluate(() => (window as unknown as { opened: string[] }).opened);
+
+for (const width of [...LOOK_WIDTHS, ...LOOK_EDGES]) for (const lang of ["en", "de"] as const) {
+  test(`the second set keeps the rules at ${width}px, ${lang}`, async ({ page }, info) => {
+    const touch = width < 520;
+    for (const skin of ["dark", "light"]) {
+      await openMore(page, width, `skin=${skin}`, lang);
+      const name = `more-${width}-${lang}-${skin}`;
+      const shot = async (part: string) => { await page.screenshot({ path: info.outputPath(`${name}-${part}.png`) }); };
+      await shot("top");
+      await page.getByRole("list", { name: lang === "de" ? "Deine Einrichtung" : "Your setup" }).scrollIntoViewIfNeeded();
+      await shot("tiles");
+      const over = await page.locator(".lk-tilegrid .lk-row").evaluateAll((tiles) => tiles.flatMap((tile) => {
+        const at = (query: string) => tile.querySelector(query)?.getBoundingClientRect();
+        const icon = at(".lk-row-lead")!, words = at(".lk-row-main")!, arrow = at(".lk-row-trail > .lk-ico")!, extra = at(".lk-row-trail > :not(.lk-ico)");
+        return icon.right <= words.left && words.right <= arrow.left && (!extra || extra.right <= arrow.left) ? [] : [tile.textContent];
+      }));
+      expect(over, "the icon and the arrow of a tile lie beside its words, never over them").toEqual([]);
+      await page.locator("[data-side-list]").scrollIntoViewIfNeeded();
+      await shot("side");
+      await checkLook(page, more(page, lang));
+      await noCutWords(more(page, lang));
+      // the menu with two lines, then the dialog it opens
+      await page.locator("[aria-haspopup=menu]").first().click();
+      const menu = page.locator(".lk-menu");
+      await shot("menu");
+      const at = (await menu.boundingBox())!;
+      expect(at.x >= 0 && at.x + at.width <= width && at.y + at.height <= 900, "the menu lies in the window").toBe(true);
+      await noCutWords(menu);
+      if (touch) await touchTargets(menu);
+      await page.getByRole("menuitem", { name: lang === "de" ? "Freigabestufen miteinander vergleichen" : "Compare the levels" }).click();
+      await shot("dialog-wide");
+      const dialog = page.getByRole("dialog");
+      for (const step of ["wide", "list"]) {
+        if (step === "list") {
+          await page.keyboard.press("Escape");
+          await expect(dialog).toHaveCount(0);
+          await page.locator("[aria-haspopup=menu]").nth(1).click();
+          await page.getByRole("menuitem").nth(1).click();
+          await shot("dialog-list");
+        }
+        const box = (await dialog.boundingBox())!;
+        expect(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= 900, "the dialog lies in the window").toBe(true);
+        expect(Math.abs(box.x + box.width / 2 - width / 2), "and in its middle").toBeLessThan(1);
+        expect(Math.abs(box.y + box.height / 2 - 450), "and in its middle").toBeLessThan(1);
+        await onePrimary(dialog);
+        await everyControlNamed(dialog);
+        await noCutWords(dialog);
+        await noSidewaysScroll(page, dialog);
+        if (touch) await touchTargets(dialog);
+      }
+    }
+  });
+}
+
+test("a switch shows the new value at once, and goes back with one line and Try again when the save fails", async ({ page }, info) => {
+  await openMore(page, 1440);
+  const control = page.getByRole("switch", { name: "Needs your attention" });
+  const row = page.locator(".lk-formrow", { has: control });
+  const height = (await row.boundingBox())!.height;
+  await expect(control).toHaveAttribute("aria-checked", "true");
+  await control.click();
+  await expect(control).toHaveAttribute("aria-checked", "false");
+  expect((await row.boundingBox())!.height, "nothing moves while it saves").toBe(height);
+  await settle(page, "x");
+  await expect(control).toHaveAttribute("aria-checked", "true");
+  await expect(row.getByText("That did not work. The switch is back where it was.")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("more-switch-failed.png") });
+  await expect(control).toHaveAccessibleDescription(/The switch is back/);
+  expect((await row.boundingBox())!.height, "nor when it fails").toBe(height);
+  await row.getByRole("button", { name: "Try again" }).press("Enter");
+  await expect(control).toBeFocused();
+  await expect(control).toHaveAttribute("aria-checked", "false");
+  await settle(page);
+  await expect(row.getByText("That did not work")).toHaveCount(0);
+  await expect(control).toHaveAttribute("aria-checked", "false");
+  await page.evaluate(() => document.querySelector(".lk-tilegrid")!.scrollIntoView());
+  const tile = (await page.locator(".lk-tilegrid .lk-row").first().boundingBox())!;
+  await page.mouse.click(tile.x + tile.width - 20, tile.y + tile.height / 2);
+  await page.mouse.click(tile.x + 20, tile.y + tile.height / 2);
+  expect(await opened(page), "a tile opens on its arrow and on its icon too").toEqual(["models", "models"]);
+  // the words are a target too
+  await row.getByText("Needs your attention").click();
+  await expect(control).toHaveAttribute("aria-checked", "true");
+});
+
+test("a select that saves at once goes back the same way", async ({ page }) => {
+  await openMore(page, 390);
+  const font = page.getByRole("combobox", { name: "Interface font" });
+  await font.selectOption("system");
+  await expect(font).toHaveValue("system");
+  await settle(page, "x");
+  await expect(font).toHaveValue("inter");
+  await expect(page.locator(".lk-formrow", { has: font }).getByRole("button", { name: "Try again" })).toBeVisible();
+});
+
+test("the menu works by keyboard, says what is off, and gives the focus back", async ({ page }) => {
+  await openMore(page, 1440);
+  const button = page.getByRole("button", { name: "Ask first" });
+  await button.focus();
+  await page.keyboard.press("ArrowDown");
+  const row = (name: string) => page.getByRole("menuitemradio", { name, exact: true });
+  await expect(page.getByRole("menu", { name: LEVEL.en })).toBeVisible();
+  await expect(row("Ask first")).toBeFocused();
+  await expect(row("Auto")).toHaveAccessibleDescription("Asks before risky commands, new contacts, deleting, paying.");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  await expect(row("No limits")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("menu"), "a choice that is off does nothing").toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(button).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Auto" })).toBeFocused();
+  // a click on the words above the rows leaves the keyboard in the menu
+  await page.getByRole("button", { name: "Auto" }).click();
+  await page.locator(".lk-menu-head > b").click();
+  await page.keyboard.press("ArrowDown");
+  await expect(row("Ask first")).toBeFocused();
+  await page.locator(".lk-menu-head > b").click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Auto" })).toBeFocused();
+  // a second press on the button closes, and so does a press beside it
+  for (const spot of ["button", "beside"]) {
+    await page.getByRole("button", { name: "Auto" }).click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    if (spot === "button") await page.getByRole("button", { name: "Auto" }).click(); else await page.mouse.click(5, 895);
+    await expect(page.getByRole("menu")).toHaveCount(0);
+  }
+});
+
+test("a dialog starts on the chosen row, keeps the keyboard, and gives it back", async ({ page }) => {
+  await openMore(page, 1440);
+  await page.setViewportSize({ width: 1440, height: 600 });
+  const opener = page.getByRole("button", { name: "More", exact: true });
+  await opener.click();
+  await page.getByRole("menuitem", { name: "Choose a bot" }).press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Choose a bot" });
+  await expect(dialog).toHaveAccessibleDescription("It gets the conversation and everything in it.");
+  await expect(dialog.getByRole("radio", { name: "Moss" })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(dialog.getByRole("radio", { name: "Orion" })).toBeChecked();
+  const parts = await dialog.evaluate((el) => ({ body: el.querySelector("[data-box-body]")!.scrollHeight > el.querySelector("[data-box-body]")!.clientHeight, foot: el.querySelector("[data-box-foot]")!.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom }));
+  expect(parts, "the list scrolls and the buttons stay").toEqual({ body: true, foot: true });
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(dialog.getByRole("button", { name: "Move it" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  expect(await opened(page)).toEqual(["Orion"]);
+  await expect(opener).toBeFocused();
+});
+
+for (const width of [390, 1440]) test(`in a window 450 px high the dialog and the menu still work at ${width}px`, async ({ page }, info) => {
+  await openMore(page, width, "", "de");
+  await page.setViewportSize({ width, height: 450 });
+  await page.locator("[aria-haspopup=menu]").nth(1).click();
+  const menu = (await page.locator(".lk-menu").boundingBox())!;
+  expect(menu.y >= 0 && menu.y + menu.height <= 450, "the menu lies in the window").toBe(true);
+  await page.getByRole("menuitem").nth(1).click();
+  const dialog = page.getByRole("dialog");
+  await page.screenshot({ path: info.outputPath(`short-${width}.png`) });
+  const at = await dialog.evaluate((el) => {
+    const box = (part: string) => el.querySelector(part)!.getBoundingClientRect();
+    const all = el.getBoundingClientRect(), body = box("[data-box-body]"), foot = box("[data-box-foot]");
+    return { inside: all.top >= 0 && all.bottom <= innerHeight && foot.bottom <= all.bottom + 1, list: body.height };
+  });
+  expect(at.inside, "the dialog and its buttons lie in the window").toBe(true);
+  expect(at.list, "at least two rows of the list show").toBeGreaterThanOrEqual(88);
+  await page.keyboard.press("End");
+  await expect(dialog.getByRole("radio").last()).toBeInViewport();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+});
+
+test("inside a dialog a menu is not cut off, Escape closes one at a time, and a tooltip lies at its button", async ({ page }) => {
+  await openMore(page, 1440);
+  await page.getByRole("button", { name: "Compare the levels" }).click();
+  const dialog = page.getByRole("dialog");
+  const close = dialog.getByRole("button", { name: "Close" });
+  await close.hover();
+  const [b, t] = [(await close.boundingBox())!, (await page.getByRole("tooltip").boundingBox())!];
+  expect(Math.abs(b.x + b.width / 2 - (t.x + t.width / 2))).toBeLessThan(60);
+  expect(Math.abs(b.y - (t.y + t.height))).toBeLessThan(12);
+  await dialog.getByRole("button", { name: "More" }).click();
+  const last = page.getByRole("menuitem", { name: "Inspector" });
+  const [edge, row] = [(await dialog.boundingBox())!, (await last.boundingBox())!];
+  expect(row.y + row.height, "it reaches past the dialog").toBeGreaterThan(edge.y + edge.height);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "More" }).click();
+  await page.locator(".lk-menu-head > b").click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu"), "Escape after a click on the title closes the menu").toHaveCount(0);
+  await expect(dialog, "and not the dialog under it").toBeVisible();
+  await dialog.getByRole("button", { name: "More" }).click();
+  await last.click();
+  expect(await opened(page)).toEqual(["inspector inside"]);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+});
+
+test("a side row opens on its whole width, and its own buttons are reached by mouse and by keyboard", async ({ page }) => {
+  await openMore(page, 1440);
+  const row = page.locator(".lk-side", { hasText: "Good morning" });
+  await row.scrollIntoViewIfNeeded();
+  const own = row.getByRole("button", { name: "More: Sable" });
+  await expect(own).toHaveCSS("opacity", "1");
+  expect(await own.locator("..").evaluate((el) => getComputedStyle(el).opacity), "hidden at rest").toBe("0");
+  await row.hover();
+  expect(await own.locator("..").evaluate((el) => getComputedStyle(el).opacity)).toBe("1");
+  await own.click();
+  const size = (await row.boundingBox())!;
+  await page.mouse.click(size.x + 3, size.y + size.height / 2);
+  expect(await opened(page)).toEqual(["more Sable", "Sable"]);
+  await page.mouse.move(0, 0);
+  await expect(page.getByRole("button", { name: "Orion, Needs you" })).toBeVisible();
+  await page.getByRole("button", { name: "Sable", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(own).toBeFocused();
+});
+
+test("with less motion the switch and the working mark do not move", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openMore(page, 1440);
+  const seconds = await page.getByRole("switch").first().evaluate((el) => parseFloat(getComputedStyle(el, "::after").transitionDuration));
+  expect(seconds).toBeLessThan(0.01);
+  expect(await page.locator(".lk-side-trail .animate-spin").evaluate((el) => getComputedStyle(el).animationName)).not.toBe("spin");
+});
+
+test("a finger reaches every target of the second set on a wide touch screen", async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 1024, height: 900 }, hasTouch: true, isMobile: true });
+  try {
+    const page = await context.newPage();
+    await openMore(page, 1024, "", "de");
+    await checkLook(page, more(page, "de"));
+    await noCutWords(more(page, "de"));
+    await page.locator("[aria-haspopup=menu]").first().click();
+    await touchTargets(page.locator(".lk-menu"));
+    await page.getByRole("menuitem").click();
+    await touchTargets(page.getByRole("dialog"));
+  } finally { await context.close(); }
 });

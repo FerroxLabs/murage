@@ -1,3 +1,14 @@
+import { classifyLocalHostname } from "../../shared/local-models";
+
+// A loopback link opened on another device would point back to that device.
+function phoneHost(host: string): boolean {
+  if (!host || /[\s/\\?#@]/.test(host)) return false;
+  try {
+    const name = new URL(directHTTPOrigin(host, 80)).hostname.replace(/^\[|\]$/g, "");
+    return classifyLocalHostname(name) !== "loopback";
+  } catch { return false; }
+}
+
 interface CompanionPairingLinkOptions {
   address: string;
   port: number;
@@ -108,7 +119,7 @@ function qrEndpoints(endpoints: CompanionEndpoint[] | undefined): CompanionEndpo
       const explicitPort = parsed.port ? Number(parsed.port) : null;
       const hostname = parsed.hostname.toLowerCase().replace(/\.$/, "");
       if (
-        parsed.protocol !== expectedProtocol ||
+        parsed.protocol !== expectedProtocol || !phoneHost(hostname) ||
         (endpoint.kind === "tailnet" && !hostname.endsWith(".ts.net")) ||
         (explicitPort !== null && (!Number.isInteger(explicitPort) || explicitPort < 1 || explicitPort > 65_535)) ||
         parsed.username ||
@@ -331,7 +342,7 @@ export function companionPairingLink({
 }: CompanionPairingLinkOptions): string | null {
   const host = address.trim();
   if (
-    !host ||
+    !phoneHost(host) ||
     !/^\d{6}$/.test(code) ||
     !/^murage_pair_[A-Za-z0-9_-]{43}$/.test(token) ||
     !Number.isInteger(port) ||
@@ -353,7 +364,7 @@ export function companionPairingLink({
   // and dropping the whole link over it would break pairing entirely.
   const candidates = (hosts ?? [])
     .map((candidate) => candidate.trim())
-    .filter((candidate) => candidate && !/[\s/?#,[\]]/.test(candidate))
+    .filter((candidate) => phoneHost(candidate) && !/[,\[\]]/.test(candidate))
     .slice(0, MAX_HOSTS);
   if (candidates.length) url.searchParams.set("hosts", candidates.join(","));
   const routes = qrEndpoints(endpoints);
@@ -404,18 +415,22 @@ export function companionBrowserLink(
   door: CompanionBrowserDoor | null | undefined,
   token: string | undefined | null,
 ): string | null {
-  if (!door || !token) return null;
-  if (door.scheme !== "http" && door.scheme !== "https") return null;
+  const origin = companionDoorUrl(door);
+  if (!origin || !token || !/^murage_pair_[A-Za-z0-9_-]{43}$/.test(token)) return null;
+  return `${origin}/enter#${token}`;
+}
+
+export function phonePageDoor(door: CompanionBrowserDoor | null | undefined): CompanionBrowserDoor | null {
+  if (!door || (door.scheme !== "http" && door.scheme !== "https")) return null;
   if (!Number.isInteger(door.port) || door.port < 1 || door.port > 65_535) return null;
-  // The same token the pairing window issued, and the same shape `devices.ts`
-  // will accept at `POST /session`. Checked here so a phone is never sent to
-  // a page that can only tell it the code is wrong.
-  if (!/^murage_pair_[A-Za-z0-9_-]{43}$/.test(token)) return null;
+  return typeof door.host === "string" && phoneHost(door.host.trim()) ? door : null;
+}
+
+export function companionDoorUrl(source: CompanionBrowserDoor | null | undefined): string | null {
+  const door = phonePageDoor(source);
+  if (!door) return null;
   const host = door.host.trim();
-  if (!host || /[\s/\\?#@]/.test(host)) return null;
-  // A bare IPv6 literal has colons of its own and has to be bracketed, or the
-  // first one reads as the port separator.
   const dialable = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
   const port = door.port === DEFAULT_PORT[door.scheme] ? "" : `:${door.port}`;
-  return `${door.scheme}://${dialable}${port}/enter#${token}`;
+  return `${door.scheme}://${dialable}${port}`;
 }

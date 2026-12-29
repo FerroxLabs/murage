@@ -16,7 +16,11 @@
 // can wave away is a notice that will be waved away, and the one thing worse
 // than an app that has silently stopped working is an app that told you once.
 import { useEffect, useState } from "react";
-import { Loader2, PlugZap } from "lucide-react";
+import { Loader2, CircleAlert } from "lucide-react";
+
+import { Band } from "./ui/Band";
+import { Button } from "./ui/Button";
+import { t } from "@/lib/i18n";
 
 /** What the main process reports on `server-lifecycle:state`. */
 export type ServerLifecycle = {
@@ -48,54 +52,24 @@ export function useServerLifecycle(): ServerLifecycle | null {
  */
 export function serverLifecycleNotice(
   lifecycle: ServerLifecycle | null,
-): { tone: "working" | "stopped"; text: string } | null {
+) {
   if (!lifecycle || lifecycle.state === "running") return null;
-  if (lifecycle.state === "restarting") {
-    return {
-      tone: "working",
-      // "Murage", not "the server": they did not install a server. And it says
-      // what happens to their work, because that is the actual question.
-      text: "Murage stopped unexpectedly and is starting again. Your bots will pick up where they left off.",
-    };
-  }
-  return {
-    tone: "stopped",
-    // NOT "tell Sean". This banner shipped naming the owner, which is fine on
-    // exactly one machine and meaningless on every other: a team member
-    // reading it has no idea who that is, and the app has channels and teams
-    // in it precisely so that other people use it. It names the log instead,
-    // which is true wherever it is read and is the thing whoever helps will
-    // actually want.
-    // SE04: the path the main process sent for THIS computer (Windows, Linux and macOS differ), never a fixed macOS folder.
-    text: `Murage has stopped and could not restart itself. Quit and open it again. If it keeps happening, the reason is in ${lifecycle.logPath ?? "server.log in Murage's log folder"}; Open log shows it.`,
-  };
+  const restarting = lifecycle.state === "restarting";
+  const title = t(restarting ? "ux.face-g6c.band.server.restart" : "ux.face-g6c.band.server.failed");
+  const detail = t(restarting ? "ux.face-g6c.band.server.resume" : "ux.face-g6c.band.server.saved");
+  const path = restarting ? undefined : lifecycle.logPath || "server.log";
+  return { tone: restarting ? "working" : "stopped", title, detail, path, text: [title, detail, path && `${path}.`].filter(Boolean).join(" ") };
 }
 
 export function ServerLifecycleBanner() {
   const notice = serverLifecycleNotice(useServerLifecycle());
   const [logError, setLogError] = useState(false);
+  useEffect(() => setLogError(false), [notice?.path]);
   if (!notice) return null;
-
-  const restarting = notice.tone === "working";
-  return (
-    <div
-      role="alert"
-      aria-live="assertive"
-      className={`flex items-center justify-center gap-2 px-4 py-2 text-[13px] font-medium ${
-        restarting ? "bg-accent text-white" : "bg-danger text-white"
-      }`}
-    >
-      {restarting
-        ? <Loader2 size={14} className="shrink-0 animate-spin" aria-hidden="true" />
-        : <PlugZap size={14} className="shrink-0" aria-hidden="true" />}
-      <span>{notice.text}</span>
-      {!restarting && window.muragebox?.openServerLog && (
-        <button type="button" onClick={() => { void window.muragebox?.openServerLog?.().catch(() => setLogError(true)); }}
-          className="min-h-8 shrink-0 rounded border border-white/60 px-2 py-0.5 font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">
-          Open log
-        </button>
-      )}
-      {logError && <span>The log could not be opened. Its path is above.</span>}
-    </div>
-  );
+  const { title, detail, path } = notice;
+  return <Band priority="server" tone={path ? "bad" : "warn"} icon={path ? CircleAlert : Loader2} spin={!path}
+    title={title} text={path && logError ? `${detail} ${t("ux.face-g6c.band.server.error", { path })}` : detail}
+    action={path && (window.muragebox?.openServerLog
+      ? <Button title={path} onClick={() => { void window.muragebox?.openServerLog?.().catch(() => setLogError(true)); }}>{t("ux.face-g6c.band.server.open")}</Button>
+      : <span>{path}</span>)} />;
 }

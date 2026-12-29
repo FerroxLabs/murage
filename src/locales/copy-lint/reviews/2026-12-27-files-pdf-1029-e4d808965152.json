@@ -1,0 +1,136 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1029-filesui-copyrev",
+    "account": "claude subagent, fresh read-only copy seat for cl-1029-filesui: the Files panel words in eight languages and this lane's same-as-English entry; wrote none of the drafts; proposed the fixes, then passed the corrected texts"
+  },
+  "author": "cl-1029-filesui",
+  "date": "2026-12-27",
+  "base": "7a772ad9a3786a51a608adb4026610ae765f2b82",
+  "scope": "Files page, PDF preview",
+  "strings": {
+    "en:workspacePane.pdfUnavailable": {
+      "text": "Murage can't show this PDF here",
+      "en": "Murage can't show this PDF here",
+      "verdict": "pass"
+    },
+    "en:workspacePane.pdfPage": {
+      "text": "Page {page} of {pages}",
+      "en": "Page {page} of {pages}",
+      "verdict": "pass"
+    },
+    "en:workspacePane.pdfPageFailed": {
+      "text": "Murage can't show this page",
+      "en": "Murage can't show this page",
+      "verdict": "pass"
+    },
+    "de:workspacePane.pdfUnavailable": {
+      "text": "Murage kann diese PDF hier nicht anzeigen",
+      "en": "Murage can't show this PDF here",
+      "verdict": "pass"
+    },
+    "de:workspacePane.pdfPage": {
+      "text": "Seite {page} von {pages}",
+      "en": "Page {page} of {pages}",
+      "verdict": "pass"
+    },
+    "de:workspacePane.pdfPageFailed": {
+      "text": "Murage kann diese Seite nicht anzeigen",
+      "en": "Murage can't show this page",
+      "verdict": "pass"
+    },
+    "es:workspacePane.pdfUnavailable": {
+      "text": "Murage no puede mostrar este PDF aquí",
+      "en": "Murage can't show this PDF here",
+      "verdict": "pass"
+    },
+    "es:workspacePane.pdfPage": {
+      "text": "Página {page} de {pages}",
+      "en": "Page {page} of {pages}",
+      "verdict": "pass"
+    },
+    "es:workspacePane.pdfPageFailed": {
+      "text": "Murage no puede mostrar esta página",
+      "en": "Murage can't show this page",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.pdfUnavailable": {
+      "text": "Murage ne peut pas afficher ce PDF ici",
+      "en": "Murage can't show this PDF here",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.pdfPage": {
+      "text": "Page {page} sur {pages}",
+      "en": "Page {page} of {pages}",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.pdfPageFailed": {
+      "text": "Murage ne peut pas afficher cette page",
+      "en": "Murage can't show this page",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.pdfUnavailable": {
+      "text": "Murage यह PDF यहाँ नहीं दिखा सकता",
+      "en": "Murage can't show this PDF here",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.pdfPage": {
+      "text": "{pages} में से पेज {page}",
+      "en": "Page {page} of {pages}",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.pdfPageFailed": {
+      "text": "Murage यह पेज नहीं दिखा सकता",
+      "en": "Murage can't show this page",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.pdfUnavailable": {
+      "text": "Murage はこの PDF をここに表示できません",
+      "en": "Murage can't show this PDF here",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.pdfPage": {
+      "text": "{page}/{pages} ページ",
+      "en": "Page {page} of {pages}",
+      "verdict": "pass",
+      "note": "the reviewer's own wording for the space"
+    },
+    "ja:workspacePane.pdfPageFailed": {
+      "text": "Murage はこのページを表示できません",
+      "en": "Murage can't show this page",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.pdfUnavailable": {
+      "text": "O Murage não consegue mostrar este PDF aqui",
+      "en": "Murage can't show this PDF here",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.pdfPage": {
+      "text": "Página {page} de {pages}",
+      "en": "Page {page} of {pages}",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.pdfPageFailed": {
+      "text": "O Murage não consegue mostrar esta página",
+      "en": "Murage can't show this page",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.pdfUnavailable": {
+      "text": "Murage 无法在此显示这份 PDF",
+      "en": "Murage can't show this PDF here",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.pdfPage": {
+      "text": "第 {page} 页，共 {pages} 页",
+      "en": "Page {page} of {pages}",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.pdfPageFailed": {
+      "text": "Murage 无法显示这一页",
+      "en": "Murage can't show this page",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

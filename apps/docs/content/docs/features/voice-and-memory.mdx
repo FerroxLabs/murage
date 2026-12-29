@@ -8,6 +8,10 @@ icon: AudioLines
 
 Calls, spoken replies and voice notes speak, listen and look things up through Flux by default, using the Flux key saved under Models & engines. Your own keys (OpenAI, xAI, ElevenLabs and others) are optional and still work.
 
+OpenAI ends its speech models on 6 January 2027. From that day an OpenAI key on its own no longer speaks. With a Flux key your bots keep their voices; without one, a bot on an OpenAI voice speaks with the computer's own voice on Mac and Windows, in calls and when it reads replies aloud. Linux has no such voice, so there Murage says that spoken replies need an online voice service. Your saved voice stays for when a Flux key is added.
+
+Dictation on an own OpenAI key keeps its model until OpenAI ends it on 26 February 2027. From then on it uses the successor, which costs about $0.0045 a minute instead of $0.003; Settings says so.
+
 ## Default voices
 
 Every bot starts with its own voice. A new bot is given a female Grok voice (xAI's voices, through Flux), chosen so that bots on your computer sound different from each other where it can. The voice picker marks it "Default". The default is yours to change at any time, and a voice you pick is never changed for you.
@@ -30,7 +34,7 @@ Switch on Read replies aloud to have the bot speak its answers as they arrive.
 
 A call starts speaking on the first sentence instead of waiting for the whole answer. A fast voice layer answers straight away, does quick lookups, and hands real work to the bot's own engine, with live status while the engine works.
 
-You can talk over the bot on macOS, Windows and Linux; a spoken "stop" stops it at once. Mute mutes your microphone, and Hang up ends the call. Approvals are asked out loud in plain words: say yes, no, or "yes for the rest of the call", which covers ordinary requests until you hang up. Routines, skills and using the computer are still asked each time, unless the bot is at No limits. A note of the call is left in the chat.
+You can talk over the bot on macOS, Windows and Linux; a spoken "stop" stops it at once. Mute mutes your microphone, and Hang up ends the call. Approvals are asked out loud in plain words: say just yes or no. Anything longer decides nothing: the bot asks for a plain yes or no, and you can also use the buttons on the card in the chat. A spoken yes covers that one request, never the rest of the call. Answer once the bot has finished asking: a yes begun earlier decides nothing. An early no counts when only one request is waiting for you. A bot's request to use your computer can be turned down by voice, but allowing it takes the button on its card. So does allowing a request whose name can't be read out. With more than one thing waiting for you, a spoken yes decides nothing: the call says which card to press. Routines, skills and using the computer are still asked each time, unless the bot is at No limits. A note of the call is left in the chat.
 
 ## Voice notes
 
@@ -44,17 +48,21 @@ In the app's own chat, hold the talk button to dictate (a clip stops itself at t
 
 ## Notification sounds
 
-To turn off notification sounds on this computer, open **Settings → General**, find the **Notifications** card and switch off Play a sound. In Settings search the card is called Notifications and sounds. The switch applies to this computer only and changes right away, so you keep the banners without the sound, for example on a call. The same card chooses which notifications you get (Needs your attention, Task completed, Task failed, Memories waiting for you), whether they show previews, and quiet hours. Press Save notifications after you change those.
+To turn off notification sounds on this computer, open the **General** page in Settings, find the **Notifications** card and switch off Play a sound. In Settings search the card is called Notifications and sounds. The switch applies to this computer only and changes right away, so you keep the banners without the sound, for example on a call. The same card chooses which notifications you get (Needs your attention, Task completed, Task failed, Memories waiting for you), whether they show previews, and quiet hours. Press Save notifications after you change those.
 
 ## Where Murage reaches you
 
-The **Notify me** card, right below Notifications in **Settings → General**, chooses where Murage reaches you on this computer: notifications, finished-job receipts, the menu bar or tray panel, the notch pill on a Mac, the count on the icon, the pinned bot bubble, the edge dock and a global shortcut.
+Setup uses the defaults for your computer. If your system needs permission, it asks when an alert arrives. With no saved choices, Murage reminds you after five minutes, shows receipts for jobs lasting at least two minutes and lets you reply from banners. It respects Focus, hides alerts over full-screen apps and gives a summary if you use quiet hours.
+
+The **Notify me** card, right below Notifications on the **General** page in Settings, chooses where Murage reaches you on this computer: notifications, finished-job receipts, the menu bar or tray panel, the notch pill on a Mac, the count on the icon, the pinned bot bubble, the edge dock and a global shortcut.
 
 If a card in the pinned bot bubble or edge dock briefly loses its connection, Murage tries the read again. You can continue your draft if the same card returns and you still have access to it.
 
 Each bot also has Notifications under **Bot settings → Voice & alerts**.
 
 ## Dictation
+
+Another model can receive your words to tidy them before you send. Murage tells you the first time. Turn off **Clean up dictation** in **Bot settings → Voice & alerts** to keep the raw text.
 
 The composer microphone uses Apple's local speech recognition in the macOS desktop build. Linux and Windows dictation are not currently shipped.
 

@@ -14,6 +14,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { pairedProfileHeaders } from "../companion/src/routes.ts";
+import { REPLY_WITHHELD } from "./owner-display.ts";
+import { openSqlite } from "./sqlite-open.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 
@@ -30,7 +33,7 @@ const REPLY = "Book Larkspur Hall in Brindlemoor for the fourteenth.";
 const LATER = "Remind me of your answer from our previous conversation, please.";
 
 type Bot = { id: string; threadId: string };
-async function withServer(env: Record<string, string>, reply: string, run: (h: { api: (method: string, path: string, body?: unknown) => Promise<{ status: number; body: any }>; turn: (bot: Bot, text: string) => Promise<string>; create: (name: string) => Promise<Bot> }) => Promise<void>): Promise<void> {
+async function withServer(env: Record<string, string>, reply: string, run: (h: { base: string; data: string; api: (method: string, path: string, body?: unknown) => Promise<{ status: number; body: any }>; turn: (bot: Bot, text: string) => Promise<string>; create: (name: string) => Promise<Bot> }) => Promise<void>): Promise<void> {
   const port = await freePortBlock([0, 1]);
   const base = `http://127.0.0.1:${port}`;
   chmodSync(FAKE_CLAUDE, 0o755);
@@ -76,7 +79,7 @@ async function withServer(env: Record<string, string>, reply: string, run: (h: {
       if (Date.now() > deadline) throw new Error(`server never came up. stderr:\n${stderr}`);
       await new Promise((resolve) => setTimeout(resolve, 150));
     }
-    await run({ api, turn, create });
+    await run({ base, data, api, turn, create });
   } finally { if (child) await waitForExit(child, { signal: "SIGTERM" }); child = undefined; await removeTempDir(home); }
 }
 
@@ -92,14 +95,28 @@ const ROWS: Array<[string, Record<string, string>, string]> = [
   ["answer and a key below an opening line, the shipped default memory layer", {}, KEYED], ["answer and a key below an opening line, the memory core (MURAGE_MEMCORE=1)", { MURAGE_MEMCORE: "1" }, KEYED]];
 posixOnly("C04 a bot recalls its own reply from the previous chat", () => {
   it.each(ROWS)("%s: the first turn of a new chat is handed the bot's own answer from its previous chat", async (_row, env, reply) => {
-    await withServer(env, reply, async ({ api, turn, create }) => {
+    await withServer(env, reply, async ({ base, data, api, turn, create }) => {
       const bot = await create("Recall Wren");
       await turn(bot, ASK);
-      // precondition: chat 1 holds the bot's own answer, in words the owner never typed
-      const lines = ((await api("GET", `/api/threads/${bot.threadId}/messages?limit=200`)).body.messages ?? []) as Array<{ role: string; text?: string }>;
-      expect(lines.some(line => line.role !== "user" && line.text?.includes(REPLY)), "chat 1 holds the bot's answer").toBe(true);
-      // a key in the answer is masked when the reply is stored; the clip's own redact is working-context.test.ts "a key on a later line"
-      expect(lines.some(line => line.text?.includes(KEY.slice(0, 16))), "chat 1 stores no raw key").toBe(false);
+      // MAIN r1263: the owner's own chat is verbatim. Readers without owner proof get the shared text.
+      const path = `/api/threads/${bot.threadId}/messages?limit=200`;
+      const lines = (await api("GET", path)).body.messages as Array<{ id: string; role: string; text?: string }>;
+      const answer = lines.find(line => line.role === "bot" && line.text?.includes(REPLY));
+      expect(answer?.text, "the owner sees the original answer").toBe(reply);
+      // A browser needs the sending profile to see this turn, but has no owner proof.
+      const shared = await fetch(base + path, { headers: pairedProfileHeaders("GET", path, process.env.MURAGE_TEST_DOOR_TOKEN) });
+      expect(shared.status).toBe(200);
+      const page = await shared.json() as { messages: typeof lines };
+      expect(page.messages.find(line => line.id === answer!.id)?.text).toBe(reply === KEYED ? REPLY_WITHHELD : reply);
+      expect(JSON.stringify(page).includes(KEY.slice(0, 16)), "the shared page masks the key").toBe(false);
+      const db = openSqlite(join(data, "messages.db"), { readOnly: true });
+      try {
+        const rows = db.prepare("SELECT id, text, json_extract(json, '$.text') AS body FROM messages WHERE thread_id=?").all(bot.threadId);
+        const stored = rows.find(row => row.id === answer!.id);
+        expect(stored?.text).toContain(REPLY);
+        expect(stored?.body).toContain(REPLY);
+        expect(JSON.stringify(rows).includes(KEY.slice(0, 16)), "chat 1 stores no raw key in shared text").toBe(false);
+      } finally { db.close(); }
       // memory capture runs as a background job after the turn; give it the time a person takes to open a new chat
       await new Promise(resolve => setTimeout(resolve, 4000));
       const made = await api("POST", `/api/bots/${bot.id}/tasks`, { title: "Next chat" });

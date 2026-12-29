@@ -3,6 +3,7 @@ import { normalizePath, type Plugin } from "vite";
 
 export function chatChunkPreload(): Plugin {
   const cards = normalizePath(fileURLToPath(new URL("../src/components/LazyChatCards.tsx", import.meta.url)));
+  const decorations = normalizePath(fileURLToPath(new URL("../src/components/MessageChip.tsx", import.meta.url)));
   const preloader = normalizePath(fileURLToPath(new URL("../src/lib/chat-chunk-preload.ts", import.meta.url)));
   const modules = new Set<string>();
   const files = new Set<string>();
@@ -16,7 +17,13 @@ export function chatChunkPreload(): Plugin {
       } } },
     }),
     resolveId(id, importer) {
-      if (id === "\0vite/preload-helper.js" && importer === cards) return preloader;
+      if (id !== "\0vite/preload-helper.js") return;
+      if (importer === cards) return preloader;
+      if (importer === decorations) return "\0message-decoration-preload";
+    },
+    load(id) {
+      // Neither Vite nor the card preloader may request a page reload for a missing decoration.
+      if (id === "\0message-decoration-preload") return "export const __vitePreload = load => load()";
     },
     renderDynamicImport({ moduleId, targetModuleId }) {
       if (moduleId !== cards || !targetModuleId) return null;

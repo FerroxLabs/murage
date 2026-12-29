@@ -298,6 +298,7 @@ it.skipIf(!haveV101)("C2 adds zero objects to the real 1.0.1 base inventory", as
   "inbox_project_insert",
   "inbox_project_update",
   "inbox_project_delete",
+  "inbox_items_failures_5",
   "project_routine_authority",
   "sqlite_autoindex_project_routine_authority_1",
   // P1 push removal receipts (401d898cf48); dropped on downgrade by installation-memory-downgrade.ts DROP TABLE push_removal_receipts

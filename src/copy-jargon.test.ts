@@ -31,7 +31,21 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const rel = (file: string) => file.slice(ROOT.length).split(sep).join("/");
 
 /** Reviewed exceptions: "<surface>:<key or file:line text start>" to why. Every row needs a reason. */
-const ALLOW: Record<string, string> = {};
+const ALLOW: Record<string, { text: string; why: string }> = {
+  "fragments:ux.face-g6a.tools.details": { text: "Command servers run on this computer with the environment variables you provide. Link servers receive what your bots send them.", why: "The command server receives actual environment variables." },
+  "fragments:ux.face-g6a.hooks.title": { text: "Webhooks", why: "Webhook is the named integration configured here." },
+  "fragments:ux.face-g6a.hooks.new": { text: "New webhook", why: "Webhook is the named integration configured here." },
+  "fragments:ux.face-g6a.hooks.create": { text: "Create webhook", why: "Webhook is the named integration configured here." },
+  "fragments:ux.face-g6a.hooks.empty": { text: "No webhooks yet", why: "Webhook is the named integration configured here." },
+  "fragments:ux.face-g6a.hooks.yours": { text: "Your webhooks", why: "Webhook is the named integration configured here." },
+  "fragments:ux.face-g6a.hooks.edit": { text: "Edit webhook", why: "Webhook is the named integration configured here." },
+  "fragments:ux.face-g6a.hooks.wait": { text: "Cloud VM webhooks start when Cloud approvals arrive. Choose This computer for now.", why: "Webhook is the named integration configured here." },
+  "fragments:ux.face-g6a.hooks.limitHelp": { text: "How many of this webhook’s tasks can be queued or running together. More requests are turned away until one finishes. Leave blank for {count}.", why: "Webhook is the named integration configured here." },
+  "fragments:ux.face-g6a.hooks.private": { text: "The private URL is shown once. Generate a replacement to copy your webhook command. Any older command for this webhook will stop working.", why: "Webhook is the named integration configured here." },
+  "fragments:ux.face-picker.provider": { text: "you pay the provider", why: "Identifies who charges for use." },
+  "fragments:ux.face-picker.viaProvider": { text: "with your provider in {name}", why: "Names the account used for billing." },
+  "fragments:ux.face-picker.grokApi": { text: "Grok API", why: "Distinguishes Grok API from Grok Agent." },
+};
 
 interface Hit { surface: Surface; at: string; terms: string[]; text: string }
 
@@ -128,7 +142,7 @@ function errorFiles(): string[] {
   return readdirSync(dir).filter((name) => /error/i.test(name) && /\.ts$/.test(name) && !/\.test\.ts$/.test(name)).map((name) => join(dir, name));
 }
 
-const allowed = (hit: Hit) => Object.hasOwn(ALLOW, `${hit.surface}:${hit.at}`);
+const allowed = (hit: Hit) => ALLOW[`${hit.surface}:${hit.at}`]?.text === hit.text;
 
 function allHits(): Hit[] {
   return [
@@ -164,7 +178,7 @@ describe("jargon lint", () => {
   }
 
   it("every reviewed exception gives a reason and still matches a hit", () => {
-    for (const [key, why] of Object.entries(ALLOW)) {
+    for (const [key, { why }] of Object.entries(ALLOW)) {
       expect(why.trim().length, key).toBeGreaterThan(10);
       expect(hits.some((hit) => `${hit.surface}:${hit.at}` === key), key).toBe(true);
     }

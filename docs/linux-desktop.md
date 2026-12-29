@@ -182,7 +182,7 @@ fail-closed on Wayland. XWayland's `DISPLAY` never bypasses the Wayland safety g
 
 ## Enable local control
 
-Installed `.deb` and AppImage builds include the certified **Cua Driver 0.73.7** CLI and cursor-theme sidecar.
+Installed `.deb` and AppImage builds include the certified **Cua Driver 0.84.1** CLI and cursor-theme sidecar.
 On GNOME Xorg, open Settings, choose **Enable local control (Beta)**, wait for **Ready**, then explicitly assign a bot
 to **This computer**. No driver download, terminal command, `chmod`, or daemon setup is required. The owned daemon
 starts with `--no-overlay`, so Cua's decorative full-screen X11 cursor surface is never created.
@@ -205,10 +205,10 @@ controlled by an environment override.
 The upstream release has no signature or GitHub artifact attestation and is not immutable, so the build uses an
 explicit reviewed digest as its trust anchor:
 
-- source commit: `fb3fb6b9a05ac64c9a3775e226814aab2718a0c9`;
-- archive SHA-256: `dd1fe766084961b7b13117b87321d7fc501ace870eb2d50330ef94921ba1081e`;
-- packaged driver SHA-256: `e27a60e854946d242adb176f249929ba142d81dfbfeb434aee0248927b50cd25`;
-- packaged cursor-theme SHA-256: `6f4e6ca429c83a14c4ca8354566eb3a0bd8562339167779ef552977b895da574`.
+- source commit: `7146d0d8ae3869bc5ddff8738603231f3a50bcbc`;
+- archive SHA-256: `264a2e629ecb3d3b5217d361f604f043cba6883fafc439c0deb0a02d48b40a3a`;
+- packaged driver SHA-256: `a2c1c2de1b92851b8a90d68b5a36c6731638a1ce0b6b6557e81b4b77a7112e23`;
+- packaged cursor-theme SHA-256: `833c6c4f51995e54a232c71776222f938da0681ad952c32dd3f83cc7ddb81b29`.
 
 Packaging verifies the exact archive size, checksum, member names/types/sizes, and inner hashes before extracting
 only those two executables. The app performs no runtime driver download or self-update. Cua's MIT license, the

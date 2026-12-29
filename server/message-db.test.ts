@@ -78,7 +78,6 @@ describe("message-db", () => {
       insertMessage(thread, msg("b", "second", owner));
       insertMessage(thread, msg("c", "reply", { role: "bot", senderSubject: "" }));
     }
-    raw("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES('o1',?,1,'user','text','x','{not json')", "damaged");
     expect(["o1", "o2", "o3"].map(anotherPersonWrote)).toEqual([false, true, true]);
     // a line already read is not read again; one written since is
     raw("UPDATE messages SET json=json_set(json,'$.origin','unproven') WHERE thread_id='o1' AND id=?", "a");
@@ -86,6 +85,15 @@ describe("message-db", () => {
     insertMessage("o1", msg("d", "a guest's line", { origin: "unproven" }));
     insertMessage("o1", msg("e", "the owner's again", owner));
     expect([anotherPersonWrote("o1"), anotherPersonWrote("o1")]).toEqual([true, true]);
+  });
+
+  // AUDIENCEBADJSON-1028: this row's old expectation (a damaged line is the owner's) let a room answer as if only the owner had ever written there
+  it.each([["not JSON", "{not json"], ["JSON that is no message", "null"],
+    ...[[], {}, null, true, 1, "unknown"].map(origin => ["damaged origin " + JSON.stringify(origin), JSON.stringify({ origin })])])("a line whose sender can't be read is not taken for the owner's: %s", async (_name, json) => {
+    insertMessage("d1", msg("a", "first", { origin: "desktop" }));
+    expect(anotherPersonWrote("d1")).toBe(false);
+    database().prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES('d1','damaged',1,'user','text','x',?)").run(json);
+    expect([anotherPersonWrote("d1"), await anotherPersonWroteInPieces("d1")]).toEqual([true, true]);
   });
 
   it("another person's line is found after the newest lines were deleted and their places used again, and in a file opened anew", () => {
@@ -153,6 +161,16 @@ describe("message-db", () => {
     const thread = readThread("t4", legacy("t4"));
     expect(thread.messages).toEqual([]);
     expect(thread.activeLeafId).toBeNull();
+  });
+
+  it("a result line never holds half an emoji, wherever the cut falls", () => {
+    for (let shift = 0; shift < 2; shift++) insertMessage("t-emoji", msg(`e${shift}`, `${"a".repeat(shift)}${"\u{1F600}".repeat(80)}needle${"b".repeat(shift)}${"\u{1F600}".repeat(80)}`));
+    const hits = searchMessages("needle", 40, "t-emoji");
+    expect(hits).toHaveLength(2);
+    for (const hit of hits) {
+      expect(hit.snippet).not.toMatch(/\p{Cs}/u);
+      expect(hit.snippet).toMatch(/^\u2026.*needle.*\u2026$/u);
+    }
   });
 
   it("search is case-insensitive, escapes LIKE wildcards, and snips long text", () => {

@@ -3,7 +3,7 @@
 //
 // 1.0.12: Settings > Phone and other devices > Preview. Two independent switches for the two phone previews. Each writes its own
 // flag through PATCH /api/config ({features:{phoneTools}} or {features:{phoneShareAsk}}) and reads back GET /api/phones/offered.
-// A switch that is on but not offered on this host (a Cloud home, a shared workspace, no desktop launch proof) stays on and shows
+// A switch that is on but not offered on this host (a Cloud home, no desktop launch proof) stays on and shows
 // one plain line saying why. Desktop app only: CompanionSection renders it on its desktop path, and it renders nothing elsewhere.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/state/store";
@@ -11,7 +11,7 @@ import { useDesktopSurface } from "../lib/use-surface";
 import type { SettingsMode } from "@/lib/settings-mode";
 import { Card, Switch } from "./SettingsPrimitives";
 
-export type PhoneOfferBlock = "cloud-home" | "shared-workspace" | "launch-proof";
+export type PhoneOfferBlock = "cloud-home" | "launch-proof";
 /** GET /api/phones/offered. `shareAskFlag` and `blocked` are 1.0.12 additions; an older harness leaves them out. */
 export interface PhoneOfferAnswer {
   offered: boolean;
@@ -23,11 +23,11 @@ export interface PhoneOfferAnswer {
 export type PhonePreview = "phoneTools" | "phoneShareAsk";
 
 export const PREVIEW_CARD_TITLE = "Preview";
-export const PREVIEW_CARD_SUBTITLE = "Early versions of new phone features. Each one is off until you turn it on.";
+export const PREVIEW_CARD_SUBTITLE = "Early versions, off until turned on.";
 export const PREVIEW_COPY: Record<PhonePreview, { label: string; body: string }> = {
   phoneTools: {
     label: "Phone tools (preview)",
-    body: "Let your bots check and add to this phone's calendar, reminders, contacts, alarms and rough location. You approve each request on the phone.",
+    body: "Let your bots use this phone's calendar, reminders, contacts, alarms and rough location, in your private chats with them. You approve requests on the phone. Bots on No limits don't ask first, unless a bot on this computer was ever shared with a team.",
   },
   phoneShareAsk: {
     label: "Share and ask (preview)",
@@ -35,11 +35,10 @@ export const PREVIEW_COPY: Record<PhonePreview, { label: string; body: string }>
   },
 };
 /** SIMPLE-COPY 3: the Simple page's Phone tools line. The full `PREVIEW_COPY.phoneTools.body` stays in Advanced. */
-export const PHONE_TOOLS_BODY_SIMPLE = "Bots can use this phone's calendar, reminders and contacts. You approve each request.";
+export const PHONE_TOOLS_BODY_SIMPLE = "In private chats, bots use this phone's calendar, reminders and contacts. You approve requests. No limits bots may skip asking.";
 /** The one line under a switch that is on but does nothing on this host. */
 export const PREVIEW_BLOCKED_LINE: Record<PhoneOfferBlock | "unknown", string> = {
   "cloud-home": "On, but not used here: this Murage runs in the Cloud, and the preview works only on your own computer.",
-  "shared-workspace": "Paused on this computer: a bot here is, or was, shared with other people, and phone previews stay paused while that is true.",
   "launch-proof": "On, but not used here: open Murage from the desktop app to use it.",
   unknown: "On, but not used on this computer yet.",
 };

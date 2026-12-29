@@ -9,15 +9,18 @@ import { NotifyMeSettings } from "./NotifyMeSettings";
 import { notifySurfacesBridge, type NotifyCapabilities, type NotifySurfacesBridge } from "@/lib/notify-surfaces";
 
 vi.mock("@/lib/notify-surfaces", () => ({ notifySurfacesBridge: vi.fn() }));
-vi.mock("@/state/store", () => ({ useStore: () => ({ state: { bots: [
+vi.mock("@/state/store", () => ({ useStore: () => ({ state: { bots } }) }));
+const initialBots = [
   { id: "helper", name: "Helper" },
   { id: "chief", name: "Chief", chiefOfStaff: true, chiefScope: "workspace" },
   { id: "hidden", name: "Hidden", hidden: true },
-] } }) }));
+];
+let bots = initialBots;
 
 let root: Root, host: HTMLDivElement, prefs: ReturnType<typeof notifySurfaceDefaults>, caps: NotifyCapabilities & { trayHidden?: boolean };
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  bots = [...initialBots];
   prefs = notifySurfaceDefaults("new", "darwin");
   caps = { platform: "darwin", session: null,
     surfaces: Object.fromEntries(Object.keys(prefs.surfaces).map(key => [key, { available: true }])) as NotifyCapabilities["surfaces"] };
@@ -64,26 +67,95 @@ it("asks for a pin inline, suggests the Chief, and saves only an explicit choice
   expect(row.textContent).not.toContain("Pick a bot to pin");
 });
 
-it("N11: with the edge dock on, the owner picks the dock's bots; picking saves the list, and the cap is enforced", async () => {
+async function showDock() {
   prefs.surfaces.dock = true;
   const bridge = notifySurfacesBridge()!;
   vi.mocked(bridge.set).mockImplementation(async (key, value) => (prefs = { ...prefs, [key]: value }));
   await act(async () => root.render(<NotifyMeSettings />));
   const row = host.querySelector("#notify-me-dock")!.closest("li")!;
+  const boxes = [...row.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+  return { row, boxes, bridge };
+}
+
+it.each([
+  { name: "fresh", saved: [], pin: null, checked: [false, true] },
+  { name: "pinned", saved: [], pin: "helper", checked: [true, true] },
+  { name: "gone", saved: ["gone", "hidden"], pin: "helper", checked: [true, true] },
+  { name: "saved", saved: ["helper"], pin: "chief", checked: [true, false] },
+  { name: "partly gone", saved: ["gone", "helper"], pin: null, checked: [true, false] },
+])("dock shows $name picks without saving", async ({ saved, pin, checked }) => {
+  prefs.dockBots = saved;
+  prefs.pinnedBotId = pin;
+  const { boxes, bridge } = await showDock();
+  expect(boxes.map(box => box.checked)).toEqual(checked);
+  expect(bridge.set).not.toHaveBeenCalled();
+});
+
+it("dock never substitutes a team leader for a missing chief", async () => {
+  bots = [{ id: "lead", name: "Lead", chiefOfStaff: true, chiefScope: "section" }];
+  const { boxes } = await showDock();
+  expect(boxes[0].checked).toBe(false);
+  await act(async () => boxes[0].click());
+  expect(prefs.dockBots).toEqual(["lead"]);
+});
+
+it("dock explains the starting pick and limit", async () => {
+  const { row } = await showDock();
+  expect(row.textContent).toContain(`Pick up to ${MAX_DOCK_BOTS}. Your chief of staff is picked to start with.`);
+});
+
+it("dock adds to the chief and pin, then lets the owner remove either", async () => {
+  bots.push({ id: "extra", name: "Extra" });
+  prefs.pinnedBotId = "helper";
+  const { boxes, bridge } = await showDock();
+  await act(async () => boxes[2].click());
+  expect(bridge.set).toHaveBeenLastCalledWith("dockBots", ["chief", "helper", "extra"]);
+  await act(async () => boxes[1].click());
+  expect(prefs.dockBots).toEqual(["helper", "extra"]);
+  await act(async () => boxes[0].click());
+  expect(prefs.dockBots).toEqual(["extra"]);
+});
+
+it("dock protects the last pick and still lets the owner switch it off", async () => {
+  prefs.dockBots = ["helper"];
+  const { boxes, bridge, row } = await showDock();
+  await act(async () => boxes[0].click());
+  expect(bridge.set).not.toHaveBeenCalled();
+  expect(boxes[0].checked).toBe(true);
+  expect(boxes[0].disabled).toBe(true);
+  await act(async () => row.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
+  expect(bridge.set).toHaveBeenCalledExactlyOnceWith("surfaces.dock", false);
+});
+
+it("N11: adding a bot keeps the default chief once and ignores removed picks", async () => {
+  prefs.pinnedBotId = "chief";
+  const { row, boxes, bridge } = await showDock();
   expect(row.textContent).toContain("Bots in the edge dock");
-  const boxes = () => [...row.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
-  expect(boxes().map(box => box.parentElement!.textContent)).toEqual(["Helper", "Chief"]);
-  await act(async () => boxes()[1].click());
-  expect(bridge.set).toHaveBeenLastCalledWith("dockBots", ["chief"]);
-  expect(boxes()[1].checked).toBe(true);
-  // Six picks are the cap: the unpicked bot is disabled. Picks of bots no longer listed never count toward it.
-  prefs = { ...prefs, dockBots: ["chief", "a", "b", "c", "d", "e"] };
-  await act(async () => root.unmount()); root = createRoot(host);
-  await act(async () => root.render(<NotifyMeSettings />));
-  const row2 = () => [...host.querySelector("#notify-me-dock")!.closest("li")!.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
-  expect(row2().map(box => box.disabled)).toEqual([false, false]);
-  await act(async () => row2()[0].click());
+  expect(boxes.map(box => box.parentElement!.textContent)).toEqual(["Helper", "Chief"]);
+  await act(async () => boxes[0].click());
   expect(bridge.set).toHaveBeenLastCalledWith("dockBots", ["chief", "helper"]);
+  await act(async () => boxes[0].click());
+  expect(bridge.set).toHaveBeenLastCalledWith("dockBots", ["chief"]);
+  expect(boxes[1].checked).toBe(true);
+  prefs.dockBots = ["chief", "a", "b", "c", "d", "e"];
+  await act(async () => root.unmount()); root = createRoot(host);
+  const { boxes: remaining } = await showDock();
+  expect(remaining.map(box => box.disabled)).toEqual([false, true]);
+  await act(async () => remaining[0].click());
+  expect(bridge.set).toHaveBeenLastCalledWith("dockBots", ["chief", "helper"]);
+});
+
+it("dock caps visible picks at six and keeps saved order when a slot opens", async () => {
+  const ids = ["a", "b", "c", "d", "e"];
+  bots.push(...ids.map(id => ({ id, name: id })));
+  prefs.dockBots = [...ids, "helper"];
+  const { boxes, bridge } = await showDock();
+  expect(boxes[1].disabled).toBe(true);
+  await act(async () => boxes[1].click());
+  expect(bridge.set).not.toHaveBeenCalled();
+  await act(async () => boxes[2].click());
+  await act(async () => boxes[1].click());
+  expect(prefs.dockBots).toEqual(["b", "c", "d", "e", "helper", "chief"]);
 });
 
 // MAIN-RULING r195 (1): the Global shortcut row records the key itself (the first-run chooser sends the owner here), offers a

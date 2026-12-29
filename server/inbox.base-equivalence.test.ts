@@ -71,6 +71,21 @@ const plain = (page: InboxPage) => ({ ...page, next: undefined, snoozedOwed: und
 describe("Inbox projection against base", () => {
   const db = seeded();
 
+  // These histories have no owner-origin sends. Needs you adds the last stored failure per thread from All.
+  const failures: InboxPage["items"] = [];
+  for (let page = 0; ; page++) {
+    const rows = base.listInbox(db, { view: "all", pageSize: 100, page }, access, NOW);
+    failures.push(...rows.items.filter(row => row.link.messageId.startsWith("auth")));
+    if ((page + 1) * 100 >= rows.total) break;
+  }
+  const inWriteOrder = failures.sort((a, b) => Number(b.link.messageId.slice(4)) - Number(a.link.messageId.slice(4)));
+  function expected(q: InboxQuery, scope: InboxAccess, now: number) {
+    const result = base.listInbox(db, q, scope, now);
+    if (q.view !== "decisions" || q.page || q.query) return result;
+    const threads = new Set(scope.threads.map(t => t.threadId));
+    return { ...result, failedReplies: inWriteOrder.filter(row => threads.delete(row.link.threadId)) };
+  }
+
   it("holds items older than fourteen days in All, Results and To-read, as base does", () => {
     for (const view of ["all", "results", "to-read"] as const) {
       const old = (page: number) => base.listInbox(db, { view, page, pageSize: 100 }, access, NOW).items.filter(item => item.at < NOW - 14 * DAY).length;
@@ -88,7 +103,7 @@ describe("Inbox projection against base", () => {
       for (const includeSnoozed of [false, true]) for (const page of query === "" ? [0, 1, 3, 40] : [0, 1]) for (const scope of query === "" ? [access, narrow] : [access]) {
         const q: InboxQuery = { view, page, pageSize: 25, includeSnoozed, query };
         const label = `${view} "${query}" snoozed=${includeSnoozed} p${page} now=${now} scope=${scope.threads.length}`;
-        const theirs = base.listInbox(db, q, scope, now);
+        const theirs = expected(q, scope, now);
         expect(plain(listInbox(db, q, scope, now)), label).toEqual(theirs);
         bumpMessagesVersion();
         expect(plain(listInboxCached(db, q, scope, now)), `cached ${label}`).toEqual(theirs);
@@ -133,7 +148,7 @@ describe("Inbox projection against base", () => {
     expect(after.decisions + (after.snoozedOwed ?? 0)).toBe(before.decisions + (before.snoozedOwed ?? 0));
     expect(after.snoozedOwed ?? 0).toBe((before.snoozedOwed ?? 0) + 1);
     for (const view of VIEWS) for (const scope of [access, narrow]) for (const page of [0, 2])
-      expect(plain(listInbox(db, { view, page }, scope, NOW)), `${view} p${page}`).toEqual(base.listInbox(db, { view, page }, scope, NOW));
+      expect(plain(listInbox(db, { view, page }, scope, NOW)), `${view} p${page}`).toEqual(expected({ view, page }, scope, NOW));
     expect([...owedThreads(db, access)].sort()).toEqual([...base.owedThreads(db, access)].sort());
   });
 

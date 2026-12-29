@@ -11,13 +11,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ dispatch: vi.fn(), api: vi.fn(), state: { bots: [] as any[], instances: [] as any[] } as any }));
 vi.mock("@/state/store", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/state/store")>()), api: mocks.api, useStore: () => ({ state: mocks.state, dispatch: mocks.dispatch }), useStoreActions: () => ({ dispatch: mocks.dispatch }) }));
 
-import { BotContextMenu, Sidebar } from "./Sidebar";
+import { Sidebar } from "./Sidebar";
+import { BotContextMenu } from "./SidebarRowMenus";
 import { BotRoleControl } from "./BotRoleControl";
 type ChiefTransferRouting = typeof import("@/lib/chief-transfer");
 let routing: ChiefTransferRouting | undefined;
 const closeChiefTransfer = () => routing?.closeChiefTransfer();
 const currentChiefTransfer = () => routing?.currentChiefTransfer() ?? null;
 import { reducer } from "@/state/store";
+import { asAnswer } from "@/state/answer-tag";
 vi.mock("./TeamLibraryPanel", () => ({
   TeamLibraryPanel: ({ onImported }: { onImported: (result: unknown) => void }) => createElement("button", {
     onClick: () => onImported({ name: "Fixture", members: 1, skillErrors: [], archived: [{ id: "c", name: "Charlie" }],
@@ -58,8 +60,8 @@ describe("W1 sidebar", () => {
   it("W1 More-actions on the workspace Chief shows the hint and a button that opens the sheet with from set; Archive is not offered", async () => {
     const onArchive = vi.fn();
     await menu("a", vi.fn(), onArchive);
-    expect(texts()).toContain("Choose a new Chief first.");
-    expect(texts()).toContain("Alpha runs the workspace. Hand the role over, then you can archive it.");
+    expect(texts()).toContain("Choose new Chief");
+    expect(texts()).toContain("Needed before Alpha can be archived");
     expect([...document.querySelectorAll("[role=menuitem]")].some((el) => el.textContent?.trim() === "Archive")).toBe(false);
     await press("Choose new Chief");
     expect(currentChiefTransfer()).toEqual({ from: "a", source: "archive" });
@@ -69,6 +71,7 @@ describe("W1 sidebar", () => {
 
   it("W1 Remove Chief of Staff opens the same sheet and sends no PATCH and no role update", async () => {
     await menu("a");
+    await press("More");
     await press("Remove Chief of Staff");
     expect(currentChiefTransfer()).toEqual({ from: "a", source: "sidebar" });
     expect(mocks.dispatch).not.toHaveBeenCalled();
@@ -78,7 +81,7 @@ describe("W1 sidebar", () => {
   it("a team member still archives the ordinary way", async () => {
     const onArchive = vi.fn();
     await menu("b", vi.fn(), onArchive);
-    expect(texts()).not.toContain("Choose a new Chief first.");
+    expect(texts()).not.toContain("Choose new Chief");
     await press("Archive");
     expect(onArchive).toHaveBeenCalledTimes(1);
     expect(currentChiefTransfer()).toBeNull();
@@ -136,7 +139,36 @@ it("W19 Undo preflights the current Chief before deleting any imported routine o
   await act(async () => root.render(createElement(Sidebar, { open: true, onClose: vi.fn() })));
   await vi.waitFor(() => expect(texts()).toContain("Load fixture team"));
   await press("Load fixture team");
+  await vi.waitFor(() => expect(texts()).toContain("Undo"));
   await press("Undo");
   expect(mocks.api.mock.calls.filter(([, init]) => init?.method === "DELETE" || init?.method === "PATCH")).toEqual([]);
-  expect(texts()).toContain("Choose a new Chief first. The imported Chief of Staff runs the workspace");
+  expect(texts()).toContain("Choose a new Chief first. The imported Chief of Staff runs the workspace, so this undo changes nothing.");
+});
+
+it("an Undo that stops part way offers Undo again, it stays there, and the second one finishes", async () => {
+  Object.assign(mocks.state, { bots: [bot("a"), bot("b", { chiefOfStaff: true, chiefScope: "workspace" })], groups: [], routines: [], routineRuns: [], selectedId: "a", config: {}, teamLibrary: { open: true } });
+  let refuse = true;
+  const removed: string[] = [];
+  mocks.api.mockImplementation(async (path: string, init?: { method?: string }) => {
+    if (init?.method !== "DELETE") return asAnswer({ bot: bot("a") });
+    if (removed.includes(path)) throw Object.assign(new Error("not found"), { status: 404 });
+    if (path.startsWith("/api/routines/") && refuse) throw new Error("The disk is full.");
+    removed.push(path);
+    return asAnswer({});
+  });
+  await act(async () => root.render(createElement(Sidebar, { open: true, onClose: vi.fn() })));
+  await vi.waitFor(() => expect(texts()).toContain("Load fixture team"));
+  await press("Load fixture team");
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    await press("Undo");
+    await vi.waitFor(() => expect(texts()).toContain("The disk is full."));
+    expect(removed).toEqual(["/api/groups/group"]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
+    refuse = false;
+    await press("Undo");
+    await vi.waitFor(() => expect(texts()).toContain("Previous team restored"));
+    expect(removed).toEqual(["/api/groups/group", "/api/routines/routine"]);
+    expect([...document.querySelectorAll("button")].map(el => el.textContent?.trim())).not.toContain("Undo");
+  } finally { vi.useRealTimers(); }
 });

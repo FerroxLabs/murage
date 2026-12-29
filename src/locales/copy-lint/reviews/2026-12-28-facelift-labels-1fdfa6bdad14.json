@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "facelift-wording-reader",
+    "account": "Independent read-only review of the joined facelift wording corrections and reviewer list"
+  },
+  "author": "facelift-copy-reader",
+  "date": "2026-12-28",
+  "base": "b9de63165bfde15190743abed7cebfc24123032f",
+  "scope": "Member count controls, details, routine badges and email copy labels",
+  "strings": {
+    "de:ux.face-g3.details": {
+      "text": "Infos",
+      "en": "Details",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.routine": {
+      "text": "Per Routine",
+      "en": "Routine",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.cc": {
+      "text": "Kopie an",
+      "en": "Cc",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.bots": {
+      "text": "Ver {count} bots",
+      "en": "{count} bots",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.bot": {
+      "text": "Ver 1 bot",
+      "en": "1 bot",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.cc": {
+      "text": "Con copia",
+      "en": "Cc",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.bots": {
+      "text": "Voir {count} bots",
+      "en": "{count} bots",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.bot": {
+      "text": "Voir 1 bot",
+      "en": "1 bot",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.routine": {
+      "text": "Via une routine",
+      "en": "Routine",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.cc": {
+      "text": "En copie",
+      "en": "Cc",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.cc": {
+      "text": "CC（写し）",
+      "en": "Cc",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.bots": {
+      "text": "Ver {count} bots",
+      "en": "{count} bots",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.bot": {
+      "text": "Ver 1 bot",
+      "en": "1 bot",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.cc": {
+      "text": "Com cópia",
+      "en": "Cc",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

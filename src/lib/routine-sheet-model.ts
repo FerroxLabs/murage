@@ -74,18 +74,7 @@ function joinDays(names: string[]): string {
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
-export function runStatusWords(status: RoutineRunStatus): string {
-  switch (status) {
-    case "completed": return t("ux.l5b.run.completed");
-    case "failed": return t("ux.l5b.run.failed");
-    case "missed": return t("ux.l5b.run.missed");
-    case "cancelled": return t("ux.l5b.run.cancelled");
-    case "running": return t("ux.l5b.run.running");
-    case "queued": return t("ux.l5b.run.queued");
-    case "waiting":
-    case "needs-you": return t("ux.l5b.run.waiting");
-  }
-}
+export { runStatusWords } from "./routine-run-status";
 
 export interface RoutineSheetModel {
   id: string;

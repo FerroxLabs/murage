@@ -30,7 +30,9 @@ export function evidenceScan(source:string,state:ShellState):Invocation[] {
      if(['--help','--version'].includes(option)||wrapper==='command'&&/^-[p]*[vV]/.test(option)||wrapper==='sudo'&&/^-[Vvl]$|^--(?:list|validate)$/.test(option)){words=[];globs=[];outputs=[];return;}
      if(/^(?:-[ughnCDSfoa]|--(?:user|group|host|chdir|split-string|format|output))$/.test(option))index++;
     }
-    if(['timeout','flock','chrt','taskset'].includes(wrapper))index++;
+    if(['timeout','flock','taskset'].includes(wrapper))index++;
+    // chrt's priority may be left out: only a number (or a value the text does not show) is skipped.
+    if(wrapper==='chrt'){if(words[index]===unresolved||/^\d+$/.test(words[index]??''))index++;if(words[index]==='--')index++;}
     program=(words[index++]??'').split(/[\\/]/).at(-1)!.toLowerCase();
    }
    const args=words.slice(index);

@@ -54,16 +54,28 @@ export class FakeSocket implements SocketLike {
   // -- helpers the tests use to play WhatsApp --------------------------------------------------
 
   qr(text = "2@fake-qr-text"): void { this.ev.emit("connection.update", { qr: text }); }
-  /** The link succeeded or the session restored: credentials say registered, then the socket opens. */
+  /**
+   * The link succeeded or the session restored, then the socket opens. As in the library, pairing leaves the phone's
+   * identity (`account`, `me`), and only the phone-code exchange also sets `registered`.
+   */
   open(user: { id: string; lid?: string } = { id: FAKE_PN, lid: FAKE_LID }): void {
-    this.user = user;
-    const creds = this.config.auth?.creds as Record<string, unknown> | undefined;
-    if (creds) { creds.registered = true; creds.me = { id: user.id, lid: user.lid }; }
-    this.ev.emit("creds.update", {});
+    this.sign(user);
     this.ev.emit("connection.update", { connection: "open" });
   }
-  close(statusCode?: number): void {
-    this.ev.emit("connection.update", { connection: "close", lastDisconnect: { error: statusCode === undefined ? new Error("closed") : Object.assign(new Error("closed"), { output: { statusCode } }) } });
+  /** The phone has answered and its messages arrive, but the library does not report the connection open yet (7.3.0 asks for its media host first, for up to 60 s). */
+  sign(user: { id: string; lid?: string } = { id: FAKE_PN, lid: FAKE_LID }): void {
+    this.user = user;
+    const creds = this.config.auth?.creds as Record<string, unknown> | undefined;
+    if (creds) {
+      creds.account ??= { details: "ZmFrZS1kZXZpY2UtaWRlbnRpdHk=" };
+      creds.me = { id: user.id, lid: user.lid };
+      if (this.pairingRequests.length) creds.registered = true;
+    }
+    this.ev.emit("creds.update", {});
+  }
+  /** WhatsApp ends the connection; with `socketError`, the connection itself failed and Baileys wraps that error. */
+  close(statusCode?: number, socketError?: Error): void {
+    this.ev.emit("connection.update", { connection: "close", lastDisconnect: { error: statusCode === undefined ? new Error("closed") : Object.assign(new Error("closed"), { output: { statusCode }, ...(socketError ? { data: socketError } : {}) }) } });
   }
   upsert(messages: unknown[], type: "notify" | "append" = "notify"): void { this.ev.emit("messages.upsert", { messages, type }); }
   frame(): void { this.ws.emit("frame", {}); }

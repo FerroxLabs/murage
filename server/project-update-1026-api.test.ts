@@ -9,6 +9,10 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
+import { spawn } from "node:child_process";
+import { fixturePlatformEnv } from "./testing/platform-fixtures.ts";
+import { waitForExit } from "./testing/cleanup.ts";
 import { budgetPeriodStart } from "./project-budget-period.ts";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { fixtureDisplayedResponse, fixtureDisplayRequest } from "./testing/display-http-fixture.ts";
@@ -361,15 +365,28 @@ it("W-PROJTRUST-NOSOURCE: a pinned project folder with no source writes by the i
   seen["forgot, pinned and trusted: write in folder"] = [Boolean(pin(forgot.id)), await write(forgot, 51)];
   await setup("DELETE", `/api/folder-trust?folder=${encodeURIComponent(forgot.folder)}`);
   seen["forgot, after Forget: write in folder"] = await write(forgot, 52);
-  seen["swapped, pinned and trusted: write in folder"] = [Boolean(pin(swapped.id)), await write(swapped, 53)];
-  renameSync(swapped.folder, `${swapped.folder}-moved`); mkdirSync(swapped.folder);
+  const server = fixture.child, pinned = pin(swapped.id);
+  seen["swapped, pinned and trusted: write in folder"] = [Boolean(pinned), await write(swapped, 53)];
+  const move = () => renameSync(swapped.folder, `${swapped.folder}-moved`);
+  if (process.platform === "win32") {
+    // Locking the desktop retires the idle engine holding this directory open, keeping the server's trust state live.
+    await setup("POST", "/api/presence", { clientId: "project-fixture", seq: 1, visible: false, state: "locked" });
+    await expect.poll(move, { timeout: 5_000 }).toBeUndefined();
+  } else move();
+  mkdirSync(swapped.folder);
   seen["swapped, replaced at the same path: write in folder"] = await write(swapped, 54);
+  expect(fixture.child.pid).toBe(server.pid);
+  expect(pin(swapped.id)).toBe(pinned);
   expect(seen).toEqual({
     "forgot, pinned and trusted: write in folder": [true, "no card (own-workspace)"],
     "forgot, after Forget: write in folder": "asks",
     "swapped, pinned and trusted: write in folder": [true, "no card (own-workspace)"],
     "swapped, replaced at the same path: write in folder": "asks",
   });
+  if (process.platform === "win32") {
+    await restart();
+    expect(await write(swapped, 55)).toBe("asks");
+  }
 }, 300_000);
 
 // ASTRA :21050 on b6fd2441fb: every desktop folder pick (index.ts rememberPickedFolder callers, SITES.md) of a 1.0.25 project's folder pins it.
@@ -1003,8 +1020,9 @@ it("W-P10D-PENDING: a goal budget stops the exact wake still awaiting provider a
     await expect.poll(() => existsSync(marker("id")) && existsSync(marker("started")), { timeout: 30_000 }).toBe(true);
     const turnId = readFileSync(marker("id"), "utf8");
     const { budgets } = await setup("GET", route + "/project");
+    const pending = budgets.find((b: any) => b.id === "pending-limit");
     const { budget } = await setup("PATCH", route + "/project/budget", {
-      budgetId: "pending-limit", expectedRevision: budgets.find((b: any) => b.id === "pending-limit").revision, maxWorkMinutes: 90,
+      budgetId: "pending-limit", periodStart: pending.periodStart, expectedRevision: pending.revision, maxWorkMinutes: 90,
     });
     expect(budget.state).toBe("paused");
     expect(existsSync(marker("closed"))).toBe(false);
@@ -1043,7 +1061,8 @@ it.each([false, true])("W-P10D-LIMIT: Remove limit acts only on the goal named a
   const route = `/api/groups/${id}/project`;
   const offered = (await lines(threadId)).some(m => m.text.includes("limit of 100 min"));
   const period = later ? (await setup("POST", route + "/budget", { period: "week", tz: "UTC", maxWorkMinutes: 45 })).budget : null;
-  const remove = () => api("POST", route + "/limit", { choice: "remove" });
+  const target = (await setup("GET", route)).budgets.find((b: { id: string }) => b.id === "limit-" + id);
+  const remove = () => api("POST", route + "/limit", { choice: "remove", budgetId: target.id, periodStart: target.periodStart, expectedRevision: target.revision });
   const first = await remove(), repeat = await remove();
   const { budgets, settings } = await setup("GET", route);
   expect({ offered, runState: settings.runState, first: first.body?.choice, repeat: repeat.body?.choice, kept: budgets.map((b: any) => b.id) }).toEqual({
@@ -1107,6 +1126,48 @@ it("W-P04B-COPY: on 1.0.25 data the update copies the project files before it ch
 
 // P04b witnesses (a) to (g) of MAIN-RULING :41623 (6). Every one enters through the real start (restart -> index.ts bootStep updateProjectsTo1026).
 const copyDir = () => join(fixture.info.dataDir, "backups", "projects-before-1.0.26");
+async function withBlockedCopy<T>(block: "parent" | "unreadable" | "copy", run: () => Promise<T>): Promise<T> {
+  const folder = block === "copy" ? copyDir() : join(fixture.info.dataDir, "backups");
+  if (process.platform !== "win32") {
+    chmodSync(folder, block === "unreadable" ? 0o000 : 0o555);
+    try { return await run(); }
+    finally {
+      const current = existsSync(folder) ? folder : `${folder}.removing`;
+      if (existsSync(current)) chmodSync(current, 0o755);
+    }
+  }
+  // Deny rename on the copy, and deny write sharing only on the directory under test.
+  const lock = spawn(join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", `
+    $ErrorActionPreference = 'Stop'
+    Add-Type -Name Fixture -Namespace Copy -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(string path, uint access, uint share, System.IntPtr security, uint disposition, uint flags, System.IntPtr template);
+'@
+    function Hold($path, $share) {
+      $h = [Copy.Fixture]::CreateFile($path, 1, $share, [IntPtr]::Zero, 3, 0x02200000, [IntPtr]::Zero)
+      if ($h.IsInvalid) { throw 'Cannot lock fixture' }
+      $h
+    }
+    $copy = Hold $env:FIXTURE_COPY ${block === "copy" ? 1 : 3}
+    ${block === "copy" ? "" : `$parent = Hold $env:FIXTURE_PARENT ${block === "unreadable" ? 0 : 1}`}
+    [Console]::WriteLine('ready')
+    [Console]::ReadLine() | Out-Null
+  `], { windowsHide: true, env: { ...fixturePlatformEnv(), FIXTURE_COPY: copyDir(), FIXTURE_PARENT: folder } });
+  try {
+    let output = "";
+    for await (const chunk of lock.stdout) {
+      output += chunk;
+      if (output.includes("\n")) break;
+    }
+    expect(output.trim(), "directory handles acquired").toBe("ready");
+    expect(() => renameSync(copyDir(), `${copyDir()}.removing`)).toThrow(expect.objectContaining({ code: expect.stringMatching(/^E(BUSY|ACCES|PERM)$/) }));
+    if (block === "unreadable") expect(() => readdirSync(folder)).toThrow(expect.objectContaining({ code: expect.stringMatching(/^E(BUSY|ACCES|PERM)$/) }));
+    return await run();
+  } finally {
+    lock.stdin.end();
+    await waitForExit(lock);
+  }
+}
 /** With the server stopped: the fields of the project's groups.json entry the update sets, as they are before it runs. */
 function priorGroup(groupId: string) {
   const group = (JSON.parse(readFileSync(join(fixture.info.dataDir, "groups.json"), "utf8")) as any[]).find(g => g.id === groupId);
@@ -1305,16 +1366,13 @@ it("W-P04B-FORGET (d): an owner Forget after the update removes the copy and ans
   seen.removed = [answer(await forgetRecord(await remember("p04b-forget-1", "A line to forget, Elmscroft."))), existsSync(copyDir())];
   await fixture.stop(); as1025(p.id); await restart();
   ensureEraseCopy();
-  const backups = join(fixture.info.dataDir, "backups");
-  chmodSync(backups, 0o555);
-  try { seen.unremovable = [answer(await forgetRecord(await remember("p04b-forget-2", "Another line to forget, Fallowmere."))), existsSync(join(copyDir(), "projects.db"))]; } finally { chmodSync(backups, 0o755); }
-  chmodSync(backups, 0o000);
-  try { seen.unreadable = answer(await forgetRecord(await remember("p04b-forget-4", "A line forgotten past a closed folder, Harrowby."))).pending; } finally { chmodSync(backups, 0o755); }
+  seen.unremovable = await withBlockedCopy("parent", async () => [answer(await forgetRecord(await remember("p04b-forget-2", "Another line to forget, Fallowmere."))), existsSync(join(copyDir(), "projects.db"))]);
+  seen.unreadable = await withBlockedCopy("unreadable", async () => answer(await forgetRecord(await remember("p04b-forget-4", "A line forgotten past a closed folder, Harrowby."))).pending);
   // with the copy removable again the next Forget takes it and the rescue-copy debt clears
   seen.after = [answer(await forgetRecord(await remember("p04b-forget-3", "A third line, Greywater."))), existsSync(copyDir())];
   expect(seen).toEqual({
     removed: [{ status: 200, pending: false, places: [] }, false],
-    unremovable: [{ status: 200, pending: true, places: [copyDir()] }, true],
+    unremovable: [{ status: 200, pending: true, places: [join(dataDirLeasePaths(fixture.info.dataDir).canonicalDataDir, "backups", "projects-before-1.0.26")] }, true],
     unreadable: true,
     after: [{ status: 200, pending: false, places: [] }, false],
   });
@@ -1350,10 +1408,7 @@ it("W-P04B-DELETE (e): the owner deleting a conversation or a project removes th
   await fixture.stop(); as1025(p.id); await restart();
   ensureEraseCopy();
   const seen: Record<string, unknown> = {};
-  const backups = join(fixture.info.dataDir, "backups");
-  chmodSync(backups, 0o555);
-  let refused;
-  try { refused = (await api("DELETE", `/api/groups/${p.id}/tasks/${kept}`)).status; } finally { chmodSync(backups, 0o755); }
+  const refused = await withBlockedCopy("parent", async () => (await api("DELETE", `/api/groups/${p.id}/tasks/${kept}`)).status);
   const listed = (threadId: string) => ((JSON.parse(readFileSync(join(fixture.info.dataDir, "groups.json"), "utf8")) as any[]).find(g => g.id === p.id)?.tasks ?? []).some((task: any) => task.threadId === threadId);
   seen["unremovable: conversation delete"] = [refused! >= 400, listed(kept), existsSync(join(copyDir(), "projects.db"))];
   seen["conversation delete"] = [(await api("DELETE", `/api/groups/${p.id}/tasks/${side}`)).status, existsSync(copyDir())];
@@ -1361,22 +1416,17 @@ it("W-P04B-DELETE (e): the owner deleting a conversation or a project removes th
     schedule: { type: "interval", everyMinutes: 1440, anchorAt: Date.now() + 86_400_000 } })).routine.id);
   await fixture.stop(); as1025(p.id); await restart();
   ensureEraseCopy();
-  chmodSync(backups, 0o555);
-  let refusedProject;
-  try { refusedProject = (await api("DELETE", `/api/groups/${p.id}`)).status; } finally { chmodSync(backups, 0o755); }
+  const refusedProject = await withBlockedCopy("parent", async () => (await api("DELETE", `/api/groups/${p.id}`)).status);
   const routine = (await setup("GET", "/api/routines")).routines.find((r: any) => r.id === routineId);
   seen["unremovable: project delete"] = [refusedProject! >= 400, (JSON.parse(readFileSync(join(fixture.info.dataDir, "groups.json"), "utf8")) as any[]).some(g => g.id === p.id), routine?.enabled ?? null, existsSync(join(copyDir(), "projects.db"))];
   // a bot delete (its conversations go): refused whole while the copy cannot go, then removes it
   const doomed = (await setup("POST", "/api/bots", { name: "Copy bot", modelSelection: { instanceId: "verification", model: modelId } })).bot.id as string;
   const chat = (await setup("POST", `/api/bots/${doomed}/tasks`, { title: "Copy direct chat" })).task.threadId as string;
   const direct = `/api/bots/${doomed}/tasks/${chat}`;
-  chmodSync(backups, 0o555);
-  try { seen["unremovable: direct chat delete"] = [(await api("DELETE", direct)).status >= 400, existsSync(copyDir())]; } finally { chmodSync(backups, 0o755); }
+  seen["unremovable: direct chat delete"] = await withBlockedCopy("parent", async () => [(await api("DELETE", direct)).status >= 400, existsSync(copyDir())]);
   seen["direct chat delete"] = [(await api("DELETE", direct)).status, existsSync(copyDir())];
   ensureEraseCopy();
-  chmodSync(backups, 0o555);
-  let refusedBot;
-  try { refusedBot = (await api("DELETE", `/api/bots/${doomed}`)).status; } finally { chmodSync(backups, 0o755); }
+  const refusedBot = await withBlockedCopy("parent", async () => (await api("DELETE", `/api/bots/${doomed}`)).status);
   const botListed = async () => ((await setup("GET", "/api/bots")).bots as any[]).some(b => b.id === doomed);
   seen["unremovable: bot delete"] = [refusedBot! >= 400, await botListed(), existsSync(join(copyDir(), "projects.db"))];
   seen["bot delete"] = [(await api("DELETE", `/api/bots/${doomed}`)).status, await botListed(), existsSync(copyDir())];
@@ -1430,7 +1480,8 @@ const newCopyBot = async (name: string) => (await setup("POST", "/api/bots", { n
 const ownerMemory = (body: unknown) => api("POST", "/api/memory/action", body);
 function p04Sql(file: string, sql: string) {
   const db = new DatabaseSync(join(fixture.info.dataDir, file));
-  try { db.exec(sql); } finally { db.close(); }
+  // the live server writes this file too: wait for its lock as every other writer does (db-busy.ts DEFAULT_BUSY_MS)
+  try { db.exec("PRAGMA busy_timeout=5000"); db.exec(sql); } finally { db.close(); }
 }
 
 it("W-P04B-RUNNING: a turn starting before the DELETE commit keeps the copy", () => withP04RunningFixture(async () => {
@@ -1476,17 +1527,13 @@ it.each(["bot", "room"] as const)("W-P04B-PROBE %s: a read-only copy folder refu
   const file = target === "bot" ? "bots.json" : "groups.json";
   ensureEraseCopy();
   const before = copyBytes();
-  chmodSync(copyDir(), 0o555);
-  try {
+  await withBlockedCopy("copy", async () => {
     const reply = await api("DELETE", `/api/${target === "bot" ? "bots" : "groups"}/${id}`);
     const listed = (JSON.parse(readFileSync(join(fixture.info.dataDir, file), "utf8")) as any[]).some(row => row.id === id);
     expect({ status: reply.status, error: reply.body?.error, listed, copy: copyBytes() }, "the probe refused before deleting the target or moving the copy").toEqual({
       status: 500, error: "Murage could not remove its copy of the project data from before the 1.0.26 update. Nothing was deleted.", listed: true, copy: before,
     });
-  } finally {
-    const folder = existsSync(copyDir()) ? copyDir() : `${copyDir()}.removing`;
-    if (existsSync(folder)) chmodSync(folder, 0o755);
-  }
+  });
 }, 90_000);
 
 it("W-ROSTER: a post-commit roster error keeps durable deletion proof and completes DELETE", async () => {

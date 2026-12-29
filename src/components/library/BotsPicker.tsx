@@ -1,5 +1,6 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { Checkbox } from "../ui/Checkbox";
 import { Plus } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { setSkillOnBot } from "@/lib/skillsLibrary";
@@ -89,7 +90,7 @@ export function BotsPicker({ skillId, skill, bots, onChanged, view = "picker", d
         const rowDisabled = disabled || busy || (on ? false : skill.verdict === "blocked" || unsupported);
         const label = `${on ? "Remove from" : "Add to"} ${bot.name}`;
         return <li key={bot.id} className="flex min-h-12 min-w-0 items-center gap-2 py-2">
-          {view === "picker" && <input id={`${id}-${bot.id}`} type="checkbox" aria-label={label} checked={on} disabled={rowDisabled} onChange={() => void change(bot, !on)} className={`size-4 shrink-0 accent-accent ${SKILL_FOCUS}`} />}
+          {view === "picker" && <Checkbox bare id={`${id}-${bot.id}`} label={label} checked={on} disabled={rowDisabled} onChange={() => void change(bot, !on)} />}
           {view === "list" && <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-control text-[13px] font-semibold">{bot.name.slice(0, 1)}</span>}
           <span className="min-w-0 flex-1">
             {view === "picker" ? <label htmlFor={`${id}-${bot.id}`} className="block cursor-pointer break-words text-[13px] font-medium">{bot.name}</label> : <span className="block break-words text-[13px] font-medium">{bot.name}</span>}

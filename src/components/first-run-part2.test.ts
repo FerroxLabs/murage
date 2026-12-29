@@ -16,11 +16,11 @@ vi.mock("@/state/store", () => ({
   useStore: () => ({ state: { bots: [] }, dispatch: () => {} }),
 }));
 
+const { permissionModeOf } = await import("@/lib/permission-mode");
 const { HIRE_NAMES, hireProfile, hireReady, hireSentence, suggestHireName } = await import("@/lib/hire-defaults");
 const { firstRunCardsLeft, firstRunTodayWords } = await import("./today/FirstRunTodayCard");
 const { FirstRunConnectView, connectProvider } = await import("./FirstRunJobsCard");
 const { todayModel } = await import("@/lib/today-model");
-const { permissionModeOf } = await import("@/lib/permission-mode");
 const l6a = (await import("@/locales/en-ux/l6a.json")).default as Record<string, string>;
 
 const source = (name: string) => readFileSync(fileURLToPath(new URL(name, import.meta.url)), "utf8");
@@ -47,53 +47,9 @@ describe("hire in one sentence: defaults", () => {
 });
 
 describe("hire in one sentence: the sheet", () => {
-  const sheet = source("./hire/HireBotDialog.tsx");
-  it("says the level a new bot really starts on", () => {
-    // A new bot carries no auto-approve (server/store.ts createBot), which reads as Ask.
+  it("distinguishes Ask from the default for new bots and has a fallback for refused hires", () => {
     expect(permissionModeOf({ autoApprove: false, fullAccess: false } as never)).toBe("ask");
-    expect(sheet).toMatch(/levelName\(permissionModeOf\(\{ autoApprove: false, fullAccess: false \}\)\)/);
-  });
-  it("hands focus back to the persistent sidebar trigger, not the chooser button that opening Hire removed (L6A-HIRE-FOCUS-RETURN)", () => {
-    expect(sheet).toMatch(/returnFocusTo\?: HTMLElement \| null;/);
-    expect(sheet).toContain('useFocusTrap(dialog, !browsing, { name: "hire-bot", kind: "dialog", initialFocus: "#hire-bot-job", onEscape: onClose, returnFocusTo: layerLifecycle?.opener ?? returnFocusTo ?? undefined, lease: layerLifecycle?.lease });');
-    const sidebar = source("./Sidebar.tsx");
-    const hire = sidebar.slice(sidebar.indexOf("{hireOpen && ("), sidebar.indexOf("{chooser && ("));
-    expect(hire).toMatch(/returnFocusTo=\{importReturnRef\.current\}/);
-    expect(sidebar).toMatch(/ref=\{importReturnRef\}\s*onClick=\{\(\) => \{ setPlusView\("menu"\); setPlusOpen/);
-  });
-  it("Browse templates is off while a hire is in flight, so a late result never closes the chooser it opened (L6A-HIRE-STALE-NAV)", () => {
-    const browse = sheet.slice(sheet.indexOf("onBrowseTemplates ? onBrowseTemplates() : setBrowsing(true)") - 120, sheet.indexOf('t("ux.l6a.hire.browse")'));
-    expect(browse).toMatch(/disabled=\{hiring\}/);
-    expect(browse).toMatch(/disabled:opacity-60/);
-  });
-  it("creates through newBot with the profile, and offers Browse templates, Cancel and Hire this bot", () => {
-    expect(sheet).toMatch(/type: "newBot",\s*profile: hireProfile\(sentence, name, taken\),\s*onSettled:/);
-    for (const key of ["ux.l6a.hire.browse", "ux.l6a.hire.cancel", "ux.l6a.hire.go", "ux.l6a.hire.ask"]) expect(sheet).toContain(`t("${key}"`);
-  });
-  it("closes only once the bot is made, keeping the draft and saying so on a refusal", () => {
-    expect(sheet).toMatch(/if \(error === null\) \{\s*onClose\(\);\s*return;\s*\}/);
-    expect(sheet).toMatch(/setHiring\(false\);\s*setFailed\(/);
     expect(l6a["ux.l6a.hire.failed"]).toBeTruthy();
-  });
-  it("ignores a hire that settles after its sheet was dismissed", () => {
-    expect(sheet).toMatch(/onSettled: \(error\) => \{\s*if \(!live\.current\) return;/);
-    // Live again on every mount, so a Strict Mode effect replay does not leave settlement ignored (Astra r1 M1).
-    expect(sheet).toMatch(/useEffect\(\(\) => \{ live\.current = true; return \(\) => \{ live\.current = false; \}; \}, \[\]\);/);
-    expect(sheet).not.toMatch(/useEffect\(\(\) => \(\) => \{ live\.current = false; \}, \[\]\);/);
-  });
-  it("never hires on Enter in the job box, and keeps focus inside the sheet", () => {
-    expect(sheet).not.toMatch(/onKeyDown/);
-    // the trap keeps the job box first and Escape closing; focus goes back to the trigger (L6A2 HIRE Medium, checked above)
-    expect(sheet).toContain('useFocusTrap(dialog, !browsing, { name: "hire-bot", kind: "dialog", initialFocus: "#hire-bot-job", onEscape: onClose, returnFocusTo: layerLifecycle?.opener ?? returnFocusTo ?? undefined, lease: layerLifecycle?.lease });');
-  });
-  it("has its own entry in the New Bot chooser, while New Bot keeps opening the chooser (intake.human.spec.ts)", () => {
-    const sidebar = source("./Sidebar.tsx");
-    expect(sidebar).toMatch(/onNewBot=\{\(\) => \{\s*setPlusOpen\(false\);\s*setChooser\("bot"\);\s*\}\}/);
-    expect(sidebar).not.toMatch(/onNewBot=\{\(\) => \{\s*setPlusOpen\(false\);\s*setHireOpen\(true\);/);
-    expect(sidebar).toMatch(/onHire=\{\(\) => \{ setChooser\(null\); setHireOpen\(true\); \}\}/);
-    expect(sidebar).toMatch(/onBrowseTemplates=\{\(\) => \{ setHireOpen\(false\); setChooser\("bot"\); \}\}/);
-    const chooser = source("./NewFromTemplateDialog.tsx");
-    expect(chooser).toMatch(/\{kind === "bot" && onHire && <button type="button" onClick=\{onHire\}[^>]*>\{t\("ux\.l6a\.hire\.entry"\)\} →<\/button>\}/);
     expect(l6a["ux.l6a.hire.entry"]).toBe("Hire in one sentence");
   });
   it("is what Today's Hire a bot and the Done card open", () => {

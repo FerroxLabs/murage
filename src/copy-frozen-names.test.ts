@@ -100,7 +100,7 @@ describe("frozen names (video-safety rule)", () => {
   });
 
   it("the composer level chips are the four frozen level names, in order", () => {
-    expect(PERMISSION_MODES.map((mode) => mode.chip)).toEqual(["Ask", "Auto", "Full access", "No limits"]);
+    expect(PERMISSION_MODES.map((mode) => mode.chip)).toEqual(["Ask first", "Auto", "Full access", "No limits"]);
     expect(PERMISSION_MODES.filter((mode) => mode.mode === "full" || mode.mode === "unlimited").map((mode) => mode.label)).toEqual(["Full access", "No limits"]);
   });
 

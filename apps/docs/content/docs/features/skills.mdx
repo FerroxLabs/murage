@@ -1,6 +1,6 @@
 ---
 title: Skills and Skill Guard
-description: Find, import, read, edit and duplicate skills in Settings → Skills, add them to a bot, and what the Skill Guard results mean.
+description: Find, import, read, edit and duplicate skills on the Skills page in Settings, add them to a bot, and what the Skill Guard results mean.
 icon: BookOpen
 ---
 
@@ -17,6 +17,10 @@ Open any skill to read what it tells the bot, and switch it on for a bot under U
 In **Settings → Skills** press Import skill. Drop a skill's file, folder or zip on the drop zone, use Choose a file… or Choose a folder…, or paste a link to a skill on GitHub and press Import.
 
 The skill is checked by Skill Guard first and is switched on for no bot until you choose. When it is done you see "(name) is in your skills" with Open it and Import another. If you already have a skill with that name, Murage asks whether to Replace it.
+
+## Skills a bot starts only when you ask
+
+If an imported skill's `SKILL.md` has `disable-model-invocation: true`, your bots don't start it on their own. Type `/` and the skill's name in the message box to run it.
 
 ## Skill Guard
 

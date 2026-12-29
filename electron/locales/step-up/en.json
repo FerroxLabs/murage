@@ -140,7 +140,7 @@
   "label.backupRun": "Start a backup now",
   "label.backupBeforeUpdate": "Back up before updating Murage",
   "label.backupStop": "Stop the running backup",
-  "label.automaticNotice": "Confirm your choice about Automatic mode",
+  "label.automaticNotice": "Confirm your choice about Full access",
   "label.connectorRecovery": "Try to restore access to your connected apps",
   "label.continueChat": "Continue this conversation in a new chat",
   "label.chiefTransfer": "Hand over the Chief role and its connected channels",

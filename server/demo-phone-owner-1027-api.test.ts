@@ -4,6 +4,7 @@
 // A phone or browser paired with the demo code is never the owner (companion/src/routes.ts ownerProofToken). Every request here goes
 // through the real doors to a real server: what only the owner may do is refused to a demo pairing, and the owner's desktop, own phone and
 // own browser are still answered, with nothing new in their way.
+import { writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -50,8 +51,19 @@ beforeAll(async () => {
     "const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));cfg.instances.alert={driver:'fakeLateTerminal'};fs.writeFileSync(file,JSON.stringify(cfg));",
   ].join("\n");
   fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: source });
-  const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
-  desktop = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
+  const prove = async () => { const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string }; desktop = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret }; };
+  await prove();
+  bot = (await own("POST", "/api/bots", { name: "Lead", modelSelection: { instanceId: "alert", model: "late-1" } })).bot;
+  await own("PATCH", `/api/bots/${bot.id}`, { autoApprove: false, autoReview: "off", computer: "off" });
+  room = (await own("POST", "/api/groups", { name: "Launch", memberIds: [bot.id], channelProject: { goal: "Ship" } })).group;
+  // a routine, a run as 1.0.26 stored it, and a routine this build cannot read
+  const day = 86_400_000, at = Date.now() - day, about = { botId: bot.id, target: "bot", runOn: "ember" };
+  const routine = { ...about, id: "seeded-routine", name: "Mail digest", prompt: "Check the mail", enabled: true, schedule: { type: "once", at: at + 30 * day }, durationMinutes: 30, nextRunAt: at + 30 * day, createdAt: at, updatedAt: at };
+  const run = { ...about, id: "seeded-run", routineId: routine.id, routineName: routine.name, prompt: routine.prompt, threadId: bot.threadId, scheduledFor: at, startedAt: at, finishedAt: at + 1000, status: "completed", manual: false, output: "Two letters came" };
+  await fixture.stop();
+  writeFileSync(join(fixture.info.dataDir, "routines.json"), JSON.stringify({ version: 1, routines: [routine, { ...routine, id: "seeded-broken", name: "Broken digest", schedule: { type: "from-a-newer-build" } }], runs: [run] }));
+  await fixture.restart();
+  await prove();
   const harnessPort = Number(new URL(fixture.info.url).port), companionToken = String(process.env.MURAGE_TEST_DOOR_TOKEN);
   phoneDoor = await listen(createServer((req, res) => createProxyHandler({ harnessPort, companionToken, redeem: () => ({ error: "unused" }), serverName: () => "Fixture",
     authenticate: given => given === "own" || given === "demo" ? { id: `${given}-phone`, cloudDesktopAccess: true, ...(given === "demo" ? { demo: true } : {}) } : null } as Parameters<typeof createProxyHandler>[0])(req, res)));
@@ -62,9 +74,6 @@ beforeAll(async () => {
       ? { sessionId: `${value}-session`, device: { id: `${value}-browser`, name: value, cloudDesktopAccess: true, scriptAccess: true, ...(value === "demo" ? { demo: true } : {}) } } : null) as BrowserDeviceStore["resolveSession"],
   };
   browserDoor = await listen(createServer((req, res) => createBrowserHandler({ harnessPort, companionToken, devices, identity: () => ({ scheme: "http", hosts: new Set(["127.0.0.1"]) }) })(req, res)));
-  bot = (await own("POST", "/api/bots", { name: "Lead", modelSelection: { instanceId: "alert", model: "late-1" } })).bot;
-  await own("PATCH", `/api/bots/${bot.id}`, { autoApprove: false, autoReview: "off", computer: "off" });
-  room = (await own("POST", "/api/groups", { name: "Launch", memberIds: [bot.id], channelProject: { goal: "Ship" } })).group;
 }, 120_000);
 afterAll(async () => { for (const door of [phoneDoor, browserDoor]) { door?.closeAllConnections(); door?.close(); } await fixture?.close(); });
 
@@ -164,4 +173,33 @@ describe("a phone or browser paired with the demo code is never the owner", () =
     }
     expect(read).toEqual({ "own phone": { answer: 1, live: 1, itself: 1, desktop: 1 }, "demo phone": { answer: 1, live: 1, itself: 1, desktop: 0 } });
   }, 120_000);
+
+  it("the routine calendar: the owner's own devices list every routine and run, a demo pairing none", async () => {
+    const seen = Object.fromEntries(await Promise.all(WHO.map(async who => {
+      const { status, body } = await ask(who, "GET", "/api/routines");
+      return [who, { status, routines: body.routines.map((row: any) => [row.id, row.prompt]), runs: body.runs.map((row: any) => [row.id, row.output]), unloadable: body.unloadable.map((row: any) => row.name) }] as const;
+    })));
+    const all = { status: 200, routines: [["seeded-routine", "Check the mail"]], runs: [["seeded-run", "Two letters came"]], unloadable: ["Broken digest"] }, none = { status: 200, routines: [], runs: [], unloadable: [] };
+    expect(seen).toEqual({ desktop: all, "own phone": all, "own browser": all, "demo phone": none, "demo browser": none });
+  }, 60_000);
+
+  it("routine and run frames reach the owner's own devices, live and on replay, and never a demo pairing", async () => {
+    const open = (who: Who, since = "") => openSse(`${who === "desktop" ? fixture.info.url : url(who.endsWith("phone") ? phoneDoor : browserDoor)}/api/events${since && `?since=${encodeURIComponent(since)}`}`,
+      who === "desktop" ? desktop : who.endsWith("phone") ? { authorization: `Bearer ${who.split(" ")[0]}` } : { cookie: `murage_session=${who.split(" ")[0]}` });
+    const live = await Promise.all(WHO.map(who => open(who))), again: typeof live = [];
+    try {
+      const { cursor } = await live[0]!.until(frame => frame.kind === "hello");
+      await own("PATCH", "/api/routines/seeded-routine", { name: "Mail digest, daily" });
+      await own("POST", "/api/routines/seeded-routine/run", {});
+      await live[0]!.until(frame => frame.kind === "routine.run");
+      await own("PATCH", `/api/bots/${bot.id}`, { title: "Marks the end" });
+      again.push(...await Promise.all(WHO.map(who => open(who, cursor))));
+      const kinds = async (streams: typeof live) => Object.fromEntries(await Promise.all(WHO.map(async (who, n) => {
+        await streams[n]!.until(frame => frame.kind === "bot" && frame.bot?.title === "Marks the end");
+        return [who, [...new Set(streams[n]!.frames.map(frame => String(frame.kind)).filter(kind => kind.startsWith("routine")))].sort()] as const;
+      })));
+      const both = ["routine", "routine.run"], wanted = { desktop: both, "own phone": both, "own browser": both, "demo phone": [], "demo browser": [] };
+      expect({ live: await kinds(live), replay: await kinds(again) }).toEqual({ live: wanted, replay: wanted });
+    } finally { for (const stream of [...live, ...again]) stream.close(); }
+  }, 60_000);
 });

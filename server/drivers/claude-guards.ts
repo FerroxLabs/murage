@@ -8,6 +8,7 @@ import { realpathSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { CLAUDE_NO_ANSWER_SENTENCE } from "../../shared/engine-close-copy.ts";
 import { execCli, resolveCli } from "../procs.ts";
+import { isCliExecutable } from "../env-path.ts";
 import { engineLaunchFile } from "./isolation-cache.ts";
 
 /** The 2.1.292 floor artifact contains Sonnet 5.5; see the captured support
@@ -73,13 +74,13 @@ export function claudeVersionVerdict(output: string): "ok" | "below" | "unknown"
  * the spawn PATH, and a Windows shim's script), so an update or reinstall is a new identity and is
  * probed again, and an unchanged CLI never is. Never its contents. */
 export function claudeExecutableIdentity(cli: string, env: NodeJS.ProcessEnv): string {
-  const resolved = resolveCli(cli, []);
+  const resolved = resolveCli(cli, [], env.PATH ?? env.Path);
   const found = (name: string): string | undefined => {
     if (isAbsolute(name) || name.includes("/") || name.includes("\\")) return name;
     for (const dir of (env.PATH ?? env.Path ?? "").split(delimiter)) {
       if (!dir) continue;
       const path = join(dir, name);
-      try { if (statSync(path).isFile()) return path; } catch { /* next */ }
+      if (isCliExecutable(path)) return path;
     }
     return undefined;
   };

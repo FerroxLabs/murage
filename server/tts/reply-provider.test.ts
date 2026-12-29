@@ -17,7 +17,7 @@ function fixture() {
   const cfg: Pick<AppConfig, "tts"> = { tts: { provider: "flux", key: "own-eleven-fixture", voice: "marin" } };
   const routes: VoiceEndpoint[] = [
     { via: "flux", label: "fixture", key: "flux-fixture", baseUrl: "https://flux.invalid/v1", model: "flux-voice-speak" },
-    { via: "openai", label: "alternate", key: "openai-fixture", baseUrl: "https://openai.invalid/v1", model: "gpt-4o-mini-tts" },
+    { via: "openai", label: "alternate", key: "openai-fixture", baseUrl: "https://openai.invalid/v1", model: "openai-speech-fixture" },
   ];
   const own = { key: "xai-fixture", baseUrl: "https://xai.invalid/v1" };
   const provider = new ReplyProvider({ config: () => cfg, speech: () => routes, xai: () => own, state });

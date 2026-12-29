@@ -7,6 +7,18 @@ export const failureKind=diagnosticFailureKind;
  * judged against the prompt start and against now with that much slack. */
 const CROSS_PROCESS_CLOCK_SKEW_MS = 20;
 
+/** Only fixed labels leave the driver. A reason can include a signed URL, headers or message text. */
+export function fuigoRetryCause(reason: unknown): string {
+  if (typeof reason !== "string") return "unknown";
+  const text = reason.replace(/https?:\/\/[^\s)]+/gi, "");
+  if (/\bdns\b|name (?:lookup|resolution)|lookup address|enotfound|eai_again/i.test(text)) return "name lookup";
+  if (/\b(?:tls|ssl)\b|certificate|handshake/i.test(text)) return "TLS";
+  if (/reset|broken pipe|epipe/i.test(text)) return "reset";
+  if (/timed? ?out|deadline exceeded/i.test(text)) return "timeout";
+  if (/connect|network (?:is )?unreachable/i.test(text)) return "connection";
+  return "unknown";
+}
+
 export function createFuigoFailureObservations() {
   const seen = new Set<string>();
   let latestTimestamp = 0;

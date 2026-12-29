@@ -6,11 +6,12 @@
 // connects; the owner's click is the only way it turns on, and the server
 // checks again that the entry is the one the card shows and that no key is
 // still waiting. Names and an address only, never a value.
+import { chatCard, cardIcon, cardActions } from "./ChatCard";
 import { useState } from "react";
-import { Check, CirclePower, Loader2, ServerCog, X } from "lucide-react";
+import { Check, CirclePower, Loader2, ServerCog } from "lucide-react";
 
 import { api, type Message } from "@/state/store";
-import { t } from "@/lib/i18n";
+import { t } from "@/lib/apps-words-pack";
 
 type Post = (path: string, init: { method: string; body: string }) => Promise<unknown>;
 
@@ -44,14 +45,18 @@ export function McpEnableCard({ botId, threadId, message }: { botId: string; thr
     setBusy(null);
   };
 
+  if (enabled && !error) return <details data-testid="mcp-enable-card" className={`${chatCard} p-3`}>
+    <summary className="cursor-pointer">{t("mcp.enable.on", { name: card.name })}</summary>
+    <code className="break-all">{detail}</code>
+  </details>;
   return (
     <div className="flex w-full justify-start">
-      <div className="w-full max-w-[520px] overflow-hidden rounded-2xl border border-hairline/50 bg-card shadow-sm" data-testid="mcp-enable-card">
+      <div className={`${chatCard} max-w-[520px]`} data-testid="mcp-enable-card">
         <div className="flex items-start gap-3 p-4">
-          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-control text-ink"><ServerCog size={19} /></div>
+          <div className={cardIcon}><ServerCog size={19} /></div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <span className="truncate text-[14px] font-semibold text-ink">{t("mcp.enable.title", { name: card.name })}</span>
+              <span className="break-words text-[14.5px] font-semibold text-ink">{t("mcp.enable.title", { name: card.name })}</span>
               {enabled && <span className="flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-medium text-success"><Check size={11} /> {t("mcp.row.on")}</span>}
             </div>
             <p className="mt-0.5 text-[12.5px] leading-relaxed text-ink-secondary">
@@ -64,18 +69,16 @@ export function McpEnableCard({ botId, threadId, message }: { botId: string; thr
             {!enabled && !closed && <p className="mt-1 text-[12px] text-ink-secondary">{t("mcp.enable.off")}</p>}
             {error && <p role="alert" className="mt-2 text-[12px] text-danger">{closed ? t("mcp.card.stale") : error}</p>}
           </div>
-          {!enabled && !closed && (
-            <button onClick={() => void run("dismiss")} disabled={busy !== null} aria-label={t("mcp.enable.notNow")} title={t("mcp.enable.notNow")} className="rounded-md p-1 text-ink-secondary hover:bg-control hover:text-ink disabled:opacity-50">
-              {busy === "dismiss" ? <Loader2 size={15} className="animate-spin" /> : <X size={15} />}
-            </button>
-          )}
         </div>
         {!enabled && !closed && (
-          <div className="flex items-center justify-end gap-2 border-t border-hairline/40 bg-panel/40 px-4 py-2.5">
+          <div className={cardActions}>
+            <button type="button" className="lk-btn" data-kind="quiet" onClick={() => void run("dismiss")} disabled={busy !== null}>
+              {busy === "dismiss" && <Loader2 size={15} className="animate-spin" />}{t("mcp.enable.notNow")}
+            </button>
             <button
               onClick={() => void run("enable")}
               disabled={busy !== null}
-              className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12.5px] font-medium text-white hover:opacity-90 disabled:opacity-50 sm:min-h-0 sm:w-auto"
+              className="lk-btn gap-1.5" data-kind="primary"
             >
               {busy === "enable" ? <Loader2 size={13} className="animate-spin" /> : <CirclePower size={13} />} {t("mcp.enable.turnOn")}
             </button>

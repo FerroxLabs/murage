@@ -85,7 +85,9 @@ afterEach(async () => {
 const wall = async (instances: unknown[], connections: unknown[]) => {
   Object.assign(fixture, { instances, connections, store: null });
   await act(async () => { root.render(createElement(RootErrorBoundary, null, createElement(App))); });
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+  // The wall loads first, then its setup card loads the Settings words in an effect.
+  await act(async () => { await vi.dynamicImportSettled(); });
+  await act(async () => { await vi.dynamicImportSettled(); });
   return document.body.textContent ?? "";
 };
 

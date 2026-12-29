@@ -2,11 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { expect } from "vitest";
 import { launchVerificationServer } from "../../scripts/control-murage.ts";
 import { countControlSource, sendCountCommand } from "./bounded-reads.ts";
-const url = (name: string) => JSON.stringify(fileURLToPath(new URL(`../${name}`, import.meta.url)));
+const url = (name: string) => JSON.stringify(new URL(`../${name}`, import.meta.url).href);
 const neighborText = "fixture neighbor cedar apricot";
 const roomText = "fixture room pine orchard";
 

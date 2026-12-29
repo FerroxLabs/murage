@@ -10,22 +10,29 @@
 // control that opened it — because a person should not have to learn two
 // different panels in the same header.
 import { imeComposing } from "@/lib/composer-enter";
+import { createPortal } from "react-dom";
+import { LayerSurface } from "./LayerSurface";
 import { useFocusTrap } from "@/lib/focus-trap";
-import { LayerSurface } from "@/components/LayerSurface";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode, type RefObject } from "react";
-import { FolderOpen, X } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode, type RefObject } from "react";
+import { FileText, FolderOpen, Link, Plus, Puzzle, Upload, X } from "lucide-react";
 
-import { api, useStore, type Action, type Bot, type Group, type GroupDefaultResponder } from "@/state/store";
+import { api, roomAnswer, useStore, type Action, type Bot, type Group, type GroupDefaultResponder } from "@/state/store";
 import { raiseTransientError } from "@/state/chat-error";
-import { fromAnswer } from "@/state/answer-tag";
-import { groupNumbers } from "@/lib/record-numbers";
-import { t } from "@/lib/i18n";
-import { rescueNotice } from "@/lib/memory-notes";
-import type { MemoryRecord } from "../../shared/memory";
+import { t } from "@/lib/face-last2-words";
+import { memorySource, useProjectMemories } from "@/lib/project-memory-ui";
+import { Disclosure } from "./MemoryLearningControls";
+import { DraftConflict } from "./DraftConflict";
+import type { MemoryListRow } from "../../shared/memory";
+import { useDraftRows } from "@/lib/use-memory-waiting";
+import { type MemoryDraft, forgotten, shownDraft, startDraft, useMemoryDrafts } from "@/lib/memory-rows";
 import type { WorkspaceListResponse } from "../../shared/workspace-files";
 import { BotAvatar } from "./Avatar";
-import { BotPickerList } from "./BotPickerList";
-import { nextMemberIds } from "@/lib/room-members";
+import { useMemberDraft, type MemberDraft, type MemberEditor } from "./ManageMembersPanel";
+import { MoreHorizontal } from "lucide-react";
+import { Menu, MenuRow } from "./ui/Menu";
+import { Rows, Row } from "./ui/Row";
+import { RadioRows } from "./ui/RadioRow";
+import { IconButton } from "./ui/Button";
 import { autoFallbackBot, deciderRoutesRooms, effectiveDefaultResponder } from "@/lib/group-routing";
 import { shortPath } from "@/lib/short-path";
 import { nativeActionMessage } from "@/lib/native-action-error";
@@ -54,29 +61,34 @@ export {
   type ChannelDetailsSection,
 };
 
-type MemoryAudience = { id: string; kind: string; ownerKey: string; label: string };
 
-const FIELD_LABEL = "text-[13px] font-semibold text-ink";
-const FIELD_NOTE = "mt-0.5 text-[12.5px] text-ink-secondary";
-const CARD = "rounded-xl border border-hairline/40 bg-panel/60 p-3.5";
-const BUTTON =
-  "rounded-lg bg-raised px-3 py-2 text-[13px] text-ink hover:brightness-110 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
-const PRIMARY =
-  "rounded-lg bg-accent px-3 py-2 text-[13px] font-medium text-white hover:brightness-110 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
+const FIELD_LABEL = "text-xs font-semibold text-ink-secondary";
+const FIELD_NOTE = "mt-1 text-[12.5px] text-ink-secondary";
+const CARD = "mb-4 min-w-0";
+const BUTTON = "lk-btn";
 
-export function ChannelDetailsPanel({
-  group,
-  onClose,
-  triggerRef,
-  initialSection = "about",
-}: {
+type DetailsProps = {
   group: Group;
   onClose: () => void;
   triggerRef: RefObject<HTMLElement | null>;
-  initialSection?: ChannelDetailsSection;
-}) {
+  initialSection?: ChannelDetailsSection; overlay?: boolean;
+  editor?: MemberEditor;
+};
+
+export function ChannelDetailsPanel(props: DetailsProps) {
+  if (props.editor) return <Details {...props} editor={props.editor} />;
+  return <StandaloneDetails {...props} />;
+}
+
+function StandaloneDetails(props: DetailsProps) {
+  const editor = useMemberDraft(props.group, true, props.initialSection === "members");
+  return <Details {...props} editor={editor} />;
+}
+
+function Details({ group, onClose, triggerRef, initialSection = "about", overlay = true, editor }: DetailsProps & { editor: MemberEditor }) {
   const { state } = useStore();
-  const [section, setSection] = useState<ChannelDetailsSection>(initialSection);
+  const { draft, begin, reset } = editor;
+  const [memoryOpen, setMemoryOpen] = useState(initialSection === "memory");
   const dialogRef = useRef<HTMLDivElement>(null);
 
   const members = useMemo(
@@ -84,52 +96,26 @@ export function ChannelDetailsPanel({
     [group.memberIds, state.bots],
   );
 
-  // Same focus contract as ManageMembersPanel: first control focused, Escape
-  // closes, Tab cycles inside, and the opener gets focus back on the way out.
-  const layer = useFocusTrap(dialogRef, true, { name: "channel-details", kind: "dialog", returnFocusTo: triggerRef.current, onEscape: onClose });
-  return <LayerSurface handle={layer}><div
-      className="overlay-inset fixed inset-x-0 top-0 flex h-[var(--vvh,100dvh)] items-center justify-center bg-black/40 p-3"
-      onMouseDown={(event) => event.target === event.currentTarget && onClose()}
-    >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label={`${group.name} details`}
-        className={cn(BOX_FRAME, "max-h-[min(760px,calc(var(--vvh,100dvh)-1.5rem))] w-[min(620px,calc(100vw-1.5rem))] rounded-2xl border border-hairline/50 bg-card shadow-2xl")}
-      >
-        <BoxHead className="items-start border-b border-hairline/40 px-4 py-3.5">
-          <div className="min-w-0">
-            <div className="truncate text-[15px] font-semibold text-ink">{group.name}</div>
-            <div className="truncate text-[12.5px] text-ink-secondary">
-              {members.length} {members.length === 1 ? "bot" : "bots"} in this {channelNoun(group)}
-            </div>
-          </div>
-          <button type="button" onClick={onClose} aria-label="Close details" title="Close" className={BUTTON}>
-            <X size={15} />
-          </button>
-        </BoxHead>
-
-        <div role="tablist" aria-label="Channel details sections" className="flex shrink-0 gap-1 border-b border-hairline/40 px-3 py-2">
-          {CHANNEL_DETAILS_SECTIONS.map((id) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={section === id}
-              onClick={() => setSection(id)}
-              className={cn(
-                "rounded-lg px-3 py-1.5 text-[13px]",
-                section === id ? "bg-accent/15 font-medium text-accent" : "text-ink-secondary hover:bg-raised hover:text-ink",
-              )}
-            >
-              {CHANNEL_DETAILS_SECTION_LABELS[id]}
-            </button>
-          ))}
-        </div>
-
-        <BoxBody className="space-y-3 p-4">
-          {section === "about" && group.section?.trim() && (
+  // Move one portal target so switching between dock and modal keeps unsaved edits mounted.
+  const [target] = useState(() => {
+    const node = document.createElement("div");
+    node.style.display = "contents";
+    return node;
+  });
+  const place = useCallback((node: HTMLDivElement | null) => { node?.append(target); }, [target]);
+  const layer = useFocusTrap(dialogRef, overlay, { name: "channel-details", kind: "dialog", returnFocusTo: triggerRef.current, onEscape: onClose });
+  useEffect(() => {
+    if (initialSection !== "about") dialogRef.current?.querySelector(`[data-section="${initialSection}"]`)?.scrollIntoView?.();
+  }, [initialSection]);
+  const content = <div ref={dialogRef} tabIndex={-1} role={overlay ? "dialog" : "complementary"} aria-modal={overlay || undefined}
+    aria-label={`${group.name} details`} className={cn(BOX_FRAME, "lk-sheet w-[340px]! max-[520px]:w-full!")} data-docked={overlay ? undefined : ""}
+    onKeyDown={event => { if (!overlay && !event.defaultPrevented && event.key === "Escape") { onClose(); triggerRef.current?.focus(); } }}>
+    <BoxHead className="lk-sheet-head">
+      <div className="lk-sheet-title">{t("ux.face-g3.channelDetails")}</div>
+      <IconButton name="Close details" icon={X} onClick={() => { onClose(); triggerRef.current?.focus(); }} />
+    </BoxHead>
+    <BoxBody className="lk-sheet-body px-4!">
+          {group.section?.trim() && (
             <div className={CARD}>
               <span className={FIELD_LABEL}>Team</span>
               <p className={FIELD_NOTE}>This {channelNoun(group)} is filed under the {group.section.trim()} team.</p>
@@ -146,14 +132,34 @@ export function ChannelDetailsPanel({
               </button>
             </div>
           )}
-          {section === "about" && <AboutSection group={group} members={members} />}
-          {section === "members" && <MembersSection group={group} onSaved={onClose} />}
-          {section === "files" && group.channelProject && <SourcesSection group={group} folder={group.cwd ?? null} />}
-          {section === "files" && <FilesSection group={group} members={members} />}
-          {section === "memory" && <MemorySection group={group} />}
-        </BoxBody>
+      <AboutSection group={group} members={members} checked={draft?.memberIds}>
+        <div data-section="members" className={CARD}>
+          <div className="flex items-center justify-between">
+            <h3 className={FIELD_LABEL}>{t("ux.face-g3.members", { count: members.length })}</h3>
+            <button type="button" className={BUTTON} disabled={group.membersSaving} aria-expanded={!!draft} onClick={() => draft ? reset() : begin()}><Plus size={14} />{t("ux.face-g3.addBot")}</button>
+          </div>
+          {draft ? <MembersSection draft={draft} /> :
+            <MemberSummary group={group} members={members} onEdit={begin} />}
+        </div>
+      </AboutSection>
+      <div data-section="files">
+        {group.channelProject && <SourcesSection group={group} folder={group.cwd ?? null} />}
+        <FilesSection group={group} members={members} />
       </div>
-    </div></LayerSurface>;
+      <div data-section="memory">
+        <Disclosure label={t("projects.tabs.memory")} open={memoryOpen} onOpenChange={setMemoryOpen}>
+          {memoryOpen && <MemorySection group={group} />}
+        </Disclosure>
+      </div>
+    </BoxBody>
+  </div>;
+  return <>
+    {overlay ? <LayerSurface handle={layer}>
+      <div ref={place} className="overlay-inset fixed inset-0 bg-black/30"
+        onMouseDown={event => event.target === event.currentTarget && onClose()} />
+    </LayerSurface> : <div ref={place} className="contents" />}
+    {createPortal(content, target)}
+  </>;
 }
 
 /** Instructions, the lead responder and the folder. The three things that
@@ -162,7 +168,7 @@ export function ChannelDetailsPanel({
  * and whichever About is open hears the answer. The room's pinned line saves through the same function, so About and the pinned line
  * never have two saves of one channel in flight. */
 export type InstructionsAnswer = { text: string; kept?: string; keptName?: string; refused?: { cause: unknown } };
-type InstructionsSave = { hear?: (answer: InstructionsAnswer) => void };
+type InstructionsSave = { /** Started in Project settings, whose typed text its answer may clear. */ settings?: true; hear?: (answer: InstructionsAnswer) => void; kept?: () => void };
 const instructionSaves = new Map<string, InstructionsSave>();
 const saveWatchers = new Set<() => void>();
 const watchSaves = (watcher: () => void) => { saveWatchers.add(watcher); return () => { saveWatchers.delete(watcher); }; };
@@ -198,7 +204,8 @@ export function saveChannelInstructions(dispatch: (action: Action) => void, grou
         answered({ text, refused: { cause: new Error(t("projects.settings.saveFailed")) } });
         return;
       }
-      if (group) dispatch({ type: "groupPatched", origin: fromAnswer(group), group: { id: groupId, bulletin: group.bulletin, ...(name === undefined ? {} : { name: group.name }), ...groupNumbers(group) } });
+      if (group) dispatch(roomAnswer(group));
+      save.kept?.();
       answered({ text, kept: typeof group?.bulletin === "string" ? group.bulletin : undefined, keptName: name === undefined ? undefined : group?.name });
     },
     (cause: unknown) => answered({ text, refused: { cause } }),
@@ -206,7 +213,8 @@ export function saveChannelInstructions(dispatch: (action: Action) => void, grou
   return save;
 }
 
-function AboutSection({ group, members }: { group: Group; members: Bot[] }) {
+function AboutSection({ group, members, checked = group.memberIds, children }: { group: Group; members: Bot[]; checked?: string[]; children: ReactNode }) {
+  const [editing, setEditing] = useState(false);
   const { state, dispatch } = useStore();
   const { capabilities } = useDesktopCapabilities();
   const [instructions, setInstructions] = useState(group.bulletin);
@@ -270,7 +278,9 @@ function AboutSection({ group, members }: { group: Group; members: Bot[] }) {
     setFolderSaving(true);
     setFolderError(null);
     try {
-      await api(`/api/groups/${group.id}`, { method: "PATCH", body: JSON.stringify({ cwd }) });
+      const { group: saved } = await api(`/api/groups/${group.id}`, { method: "PATCH", body: JSON.stringify({ cwd }) });
+      dispatch(roomAnswer(saved));
+      if (cwd && group.channelProject) await changeProjectRoots(group.id, null, [cwd]);
     } catch (cause) {
       setFolderError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -281,9 +291,14 @@ function AboutSection({ group, members }: { group: Group; members: Bot[] }) {
   return (
     <>
       <div className={CARD}>
+        <div className="flex items-center justify-between">
         <label htmlFor="channel-details-instructions" className={FIELD_LABEL}>
           Instructions
         </label>
+        <button type="button" className="lk-btn underline" data-kind="quiet" onClick={() => setEditing(!editing)}>{t("projects.page.edit")}</button>
+        </div>
+        {!editing && <p className="rounded-xl bg-(--tile) p-3 text-[13px] whitespace-pre-wrap break-words text-ink-secondary">{instructions || t("projects.page.noInstructions")}</p>}
+        <div hidden={!editing}>
         <p className={FIELD_NOTE}>Every bot in here follows these. Who does what, the tone, what good looks like.</p>
         <textarea
           id="channel-details-instructions"
@@ -297,43 +312,30 @@ function AboutSection({ group, members }: { group: Group; members: Bot[] }) {
           }}
           rows={7}
           placeholder="For example: Keep the tone warm and plain. Check with me before anything goes out."
-          className="mt-2 w-full resize-y rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[13px] leading-relaxed text-ink placeholder:text-ink-secondary focus:border-accent focus:outline-none"
+          className="lk-field mt-2 w-full"
         />
         <div className="mt-2 flex items-center gap-2">
-          <button type="button" onClick={saveInstructions} disabled={saving} className={PRIMARY}>
+          <button type="button" onClick={saveInstructions} disabled={saving} className={BUTTON}>
             Save instructions
           </button>
           <span aria-live="polite" className="text-[12.5px] text-ink-secondary">
             {saved ? "Saved." : ""}
           </span>
         </div>
+        </div>
         {saveError && <p role="alert" className="mt-2 text-[12.5px] text-danger">{saveError}</p>}
       </div>
 
+      {children}
       <div className={CARD}>
-        <label htmlFor="channel-details-lead" className={FIELD_LABEL}>
-          Who answers
-        </label>
-        <p className={FIELD_NOTE}>A plain message goes here. Naming a bot with @ always beats this.</p>
-        <select
-          id="channel-details-lead"
-          value={responderValue}
-          onChange={(event) => changeResponder(event.target.value)}
-          className="mt-2 w-full rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[13px] text-ink focus:border-accent focus:outline-none"
-        >
-          <optgroup label="One bot leads">
-            {members.map((member) => (
-              <option key={member.id} value={`member:${member.id}`}>
-                Lead: {member.name}
-              </option>
-            ))}
-          </optgroup>
-          <optgroup label="Or">
-            <option value="everyone">Everyone responds</option>
-            <option value="mentions">Only when mentioned</option>
-            {showAuto && <option value="auto">Murage picks who answers</option>}
-          </optgroup>
-        </select>
+        <h3 className={FIELD_LABEL}>{t("ux.face-g3.who")} {group.membersSaving && <span role="status" className={FIELD_NOTE}>{t("ux.face-g3.saving")}</span>}</h3>
+        <RadioRows label={t("ux.face-g3.who")} value={responderValue} onPick={changeResponder} options={[
+          { off: group.membersSaving, value: "everyone", title: t("ux.face-g3.everyone") },
+          { off: group.membersSaving, value: "mentions", title: t("ux.face-g3.mentions") },
+          ...(showAuto ? [{ off: group.membersSaving, value: "auto", title: t("ux.face-g3.auto") }] : []),
+          ...members.map(member => ({ off: group.membersSaving || !checked.includes(member.id), value: `member:${member.id}`, title: t("ux.face-g3.leadName", { name: member.name }) })),
+        ]} />
+        <p className={FIELD_NOTE}>Naming a bot with @ always takes priority.</p>
         {responder.kind === "auto" && (
           <p className={FIELD_NOTE}>
             {`It picks the best bot for each message. If it can't decide, ${autoFallbackName ?? "the first bot"} answers.`}
@@ -342,13 +344,13 @@ function AboutSection({ group, members }: { group: Group; members: Bot[] }) {
       </div>
 
       <div className={CARD}>
-        <span className={FIELD_LABEL}>Folder</span>
+        <span className={FIELD_LABEL}>{t("ux.face-g3.folder")}</span> {folder && <span className="lk-badge">{t("projects.page.savesHere")}</span>}
         <p className={FIELD_NOTE}>Where every bot in here runs its file and shell tools.</p>
         <div
-          className="mt-2 truncate rounded-lg border border-hairline/40 bg-inset px-3 py-2 font-mono text-[12.5px] text-ink"
+          className="lk-row mt-2 flex-col items-start! gap-0! truncate text-[12.5px] text-ink-secondary"
           title={folder}
         >
-          {folder ? shortPath(folder, capabilities.host.homeDir) : <span className="text-ink-secondary">Each bot&apos;s own folder</span>}
+          {folder && <b className="truncate text-ink">{folderName(folder)}</b>}{folder ? shortPath(folder, capabilities.host.homeDir) : <span className="text-ink-secondary">Each bot&apos;s own folder</span>}
         </div>
         {locked ? (
           <p className={FIELD_NOTE}>Fixed for this task after its first turn. Start a new task to work somewhere else.</p>
@@ -364,7 +366,7 @@ function AboutSection({ group, members }: { group: Group; members: Bot[] }) {
                 }}
                 className={cn(BUTTON, "flex items-center gap-1.5")}
               >
-                <FolderOpen size={14} /> Choose a folder
+                <FolderOpen size={14} /> {folder ? t("ux.face-g3.change") : "Choose a folder"}
               </button>
             )}
             {group.cwd && (
@@ -384,55 +386,38 @@ function AboutSection({ group, members }: { group: Group; members: Bot[] }) {
   );
 }
 
-/** The same roster picker the header's faces open, inside the panel, so a
- * person looking at a channel's details never has to go back out to change
- * who is in it. */
-function MembersSection({ group, onSaved }: { group: Group; onSaved: () => void }) {
-  const { state, dispatch } = useStore();
-  const [picked, setPicked] = useState<Set<string>>(() => new Set(group.memberIds));
+function MemberSummary({ group, members, onEdit }: { group: Group; members: Bot[]; onEdit: (id: string) => void }) {
+  const { dispatch } = useStore();
+  const responder = effectiveDefaultResponder(group, members);
+  return <Rows>{members.map(bot => <Row key={bot.id} lead={<BotAvatar bot={bot} size={36} />} title={bot.name} meta={bot.title}
+    actions={responder.kind === "member" && responder.botId === bot.id ? <span className="lk-badge">{t("ux.face-g3.lead")}</span> :
+      <Menu label={bot.name} align="end" trigger={props => <IconButton icon={MoreHorizontal} name={bot.name} {...props} disabled={group.membersSaving} />}>
+        <MenuRow label={t("projects.settings.makeLead")} onSelect={() => dispatch({ type: "patchGroup", groupId: group.id, patch: { defaultResponder: { kind: "member", botId: bot.id } } })} />
+        <MenuRow label={t("projects.settings.remove")} onSelect={() => onEdit(bot.id)} />
+      </Menu>} />)}</Rows>;
+}
 
-  // An archived bot stays listed while it is still a member, or a channel
-  // could keep a member with no way to remove it.
-  const bots = useMemo(
-    () => state.bots.filter((bot) => !bot.hidden || group.memberIds.includes(bot.id)),
-    [state.bots, group.memberIds],
-  );
-
-  const toggle = (id: string) =>
-    setPicked((previous) => {
-      const next = new Set(previous);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-
-  const memberIds = nextMemberIds(
-    group.memberIds,
-    picked,
-    bots.map((bot) => bot.id),
-  );
-  const changed = memberIds.length !== group.memberIds.length || memberIds.some((id, index) => id !== group.memberIds[index]);
-
+function MembersSection({ draft }: { draft: MemberDraft }) {
+  const { rows, memberIds, changed, save, stale } = draft;
   return (
     <div className={CARD}>
       <span className={FIELD_LABEL}>Members</span>
       <p className={FIELD_NOTE}>Tick a bot to add it, untick to take it out. What it already said stays in the chat.</p>
       <div className="mt-2">
-        <BotPickerList bots={bots} picked={picked} onToggle={toggle} emptyHint="Create a bot first. Channels are made of bots." bounded={false} />
+        {rows}
+        {stale && <p role="alert">{t("ux.face-g3.stale")}</p>}
       </div>
       {!memberIds.length && <p className="mt-2 text-[12.5px] text-ink-secondary">A channel needs at least one bot.</p>}
       <div className="mt-3 flex gap-2">
         <button
           type="button"
           disabled={!memberIds.length || !changed}
-          onClick={() => {
-            dispatch({ type: "patchGroup", groupId: group.id, patch: { memberIds } });
-            onSaved();
-          }}
-          className={PRIMARY}
+          onClick={() => save(() => {}, true)}
+          className={BUTTON}
         >
           Save members
         </button>
+        {draft.saved && <span role="status">{t("ux.face-g3.saved")}</span>}
       </div>
     </div>
   );
@@ -491,10 +476,10 @@ export function FilesSection({ group, members, folder: shared, sourceRevision }:
         onDragLeave={dropProps ? () => setDropping(false) : undefined}
         onDrop={dropProps?.onDrop}
       >
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <span className={FIELD_LABEL}>This {channelNoun(group)}&apos;s folder</span>
           {shared !== undefined && folder && <>
-            <button type="button" className={BUTTON} onClick={() => upload.current?.click()}>＋ Upload</button>
+            <button type="button" className={BUTTON} onClick={() => upload.current?.click()}><Upload size={15} />{t("ux.face-last2.copy")}</button>
             <input ref={upload} type="file" multiple hidden onChange={(event) => {
               const picked = [...(event.target.files ?? [])].map((file) => ({ path: file.name, file }));
               event.target.value = "";
@@ -504,13 +489,14 @@ export function FilesSection({ group, members, folder: shared, sourceRevision }:
         </div>
         <p className={FIELD_NOTE}>Work the bots do together lands here.</p>
         <div
-          className="mt-2 truncate rounded-lg border border-hairline/40 bg-inset px-3 py-2 font-mono text-[12.5px] text-ink"
+          className="lk-row mt-2 flex-col items-start! gap-0! truncate text-[12.5px] text-ink-secondary"
           title={folder}
         >
-          {folder ? shortPath(folder, capabilities.host.homeDir) : <span className="text-ink-secondary">No shared folder. Each bot uses its own.</span>}
+          {folder && <b className="truncate text-ink">{folderName(folder)}</b>}{folder ? shortPath(folder, capabilities.host.homeDir) : <span className="text-ink-secondary">No shared folder. Each bot uses its own.</span>}
         </div>
         {shared !== undefined && folder && <ProjectFolderFiles key={`${group.id}:${folder}`} groupId={group.id} revision={revision + (sourceRevision ?? 0)} />}
-        {dropProps && <p className={cn(FIELD_NOTE, "mt-2 rounded-lg border border-dashed border-hairline/60 px-3 py-2 text-center")}>Drop files or folders here to add them to the project folder</p>}
+        {dropProps && <p className={FIELD_NOTE}>{t("ux.face-g3.copyFiles")}</p>}
+      {dropProps && <p className={cn(FIELD_NOTE, "mt-2 rounded-lg border border-dashed border-hairline/60 px-3 py-2 text-center")}>Drop files or folders here to add them to the project folder</p>}
         {dropError && <p role="alert" className="mt-2 text-[12.5px] text-danger">{dropError}</p>}
         {notice && <p role="status" className="mt-2 text-[12.5px] text-ink-secondary">{notice}</p>}
       </div>
@@ -638,13 +624,12 @@ type ProjectSourceRow = { id: string; kind?: "folder" | "link" | "app" | "file";
 type ProjectReference = { kind: "link"; url: string; label?: string } | { kind: "app"; toolkit: string; label: string } | { kind: "file"; path: string };
 const asReference = (row: ProjectSourceRow): ProjectReference | null => row.kind === "link" ? { kind: "link", url: row.url!, ...(row.name !== row.url ? { label: row.name } : {}) }
   : row.kind === "app" ? { kind: "app", toolkit: row.toolkit!, label: row.name } : row.kind === "file" ? { kind: "file", path: row.path! } : null;
-const SOURCE_ICON = { folder: "📁", link: "🔗", app: "🧩", file: "📄" } as const;
+const SOURCE_ICON = { folder: <FolderOpen size={16} />, link: <Link size={16} />, app: <Puzzle size={16} />, file: <FileText size={16} /> };
 
 /** Sources (D7): the project folder first ("Saves here"), then the folders bots may also use. ＋ Add opens the
  * native folder picker or the file chooser; a drop adds a dropped folder where it is and copies files in. */
 export function SourcesSection({ group, folder, onFilesCopied }: { group: Group; folder: string | null; onFilesCopied?: () => void }) {
   const [sources, setSources] = useState<ProjectSourceRow[] | null>(null);
-  const [menu, setMenu] = useState(false);
   const [link, setLink] = useState<string | null>(null);
   const [apps, setApps] = useState<Array<{ toolkit: string; label: string }> | null>(null);
   const [dropping, setDropping] = useState(false);
@@ -663,7 +648,7 @@ export function SourcesSection({ group, folder, onFilesCopied }: { group: Group;
   const rows = sources ?? (folder ? [{ id: "saves-here", kind: "folder" as const, name: folderName(folder), path: folder, savesHere: true }] : []);
 
   const run = async (work: () => Promise<string | null>) => {
-    setMenu(false); setApps(null); setError(null); setNotice(null);
+    setApps(null); setError(null); setNotice(null);
     try { setNotice(await work()); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     await load();
   };
@@ -698,11 +683,9 @@ export function SourcesSection({ group, folder, onFilesCopied }: { group: Group;
   };
   const addLink = async (url: string) => { await changeReferences((references) => [...references, { kind: "link", url: url.trim() }]); setLink(null); return "Added. Bots read the page when they need it."; };
   const copy = async (files: Parameters<typeof copyIntoProject>[1]) => {
-    const { copied, error: refused } = await copyIntoProject(group.id, files);
-    if (copied.length) {
-      onFilesCopied?.();
-      await changeReferences((references) => [...references, ...copied.map((path) => ({ kind: "file" as const, path }))]);
-    }
+    // The computer lists them here itself, by what it placed and where (design r4 6.4).
+    const { copied, error: refused } = await copyIntoProject(group.id, files, { sources: true });
+    if (copied.length) onFilesCopied?.();
     if (refused) throw new Error(copied.length ? `${copiedSentence(copied.length, savesHere)}. ${refused}` : refused);
     return copied.length ? copiedSentence(copied.length, savesHere) : null;
   };
@@ -733,56 +716,36 @@ export function SourcesSection({ group, folder, onFilesCopied }: { group: Group;
       <div className="flex items-center justify-between">
         <span className={FIELD_LABEL}>Sources</span>
         <div className="relative">
-          <button type="button" className={BUTTON} aria-expanded={menu} onClick={() => setMenu(!menu)}>＋ Add</button>
-          {menu && (
-            <div role="menu" className="absolute right-0 z-10 mt-1 flex w-64 flex-col rounded-lg border border-hairline/50 bg-card p-1 shadow-xl">
-              {pickFolder && (
-                <button type="button" role="menuitem" className="rounded-md px-2.5 py-2 text-left text-[13px] text-ink hover:bg-raised"
-                  onClick={() => void run(async () => { const path = await pickFolder(); return path ? addFolders([path]) : null; })}>
-                  📁 Folder on this computer<small className="block text-[11.5px] text-ink-secondary">Opens the folder picker</small>
-                </button>
-              )}
-              <button type="button" role="menuitem" className="rounded-md px-2.5 py-2 text-left text-[13px] text-ink hover:bg-raised" onClick={() => { if (apps) setApps(null); else void showApps().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause))); }}>
-                ☁ From a connected app<small className="block text-[11.5px] text-ink-secondary">Google Drive, Dropbox, Notion…</small>
-              </button>
-              {apps !== null && (
-                <div role="group" aria-label="From a connected app" className="flex flex-col px-1.5 py-1">
-                  {apps.map((app) => (
-                    <button key={app.toolkit} type="button" className="rounded-md px-2 py-1.5 text-left text-[13px] text-ink hover:bg-raised" onClick={() => void run(() => addApp(app))}>
-                      ☁ {app.label}<small className="ml-1.5 text-[11.5px] text-ink-secondary">Connected</small>
-                    </button>
-                  ))}
-                  {!apps.length && <p className="px-2 py-1.5 text-[12px] text-ink-secondary">No connected apps yet. Connect one in Settings, then add it here.</p>}
-                </div>
-              )}
-              <button type="button" role="menuitem" className="rounded-md px-2.5 py-2 text-left text-[13px] text-ink hover:bg-raised" disabled={!folder} onClick={() => { setMenu(false); chooser.current?.click(); }}>
-                ⬆ Upload files
-              </button>
-              <button type="button" role="menuitem" className="rounded-md px-2.5 py-2 text-left text-[13px] text-ink hover:bg-raised" onClick={() => setLink(link === null ? "" : null)}>
-                🔗 A link<small className="block text-[11.5px] text-ink-secondary">Bots read the page when they need it</small>
-              </button>
-              {link !== null && (
-                <form className="flex gap-1 px-2.5 py-1.5" onSubmit={(event) => { event.preventDefault(); void run(() => addLink(link)); }}>
-                  <input type="url" required aria-label="Link address" placeholder="https://" className="min-w-0 flex-1 rounded border border-hairline/60 bg-transparent px-1.5 text-[13px]" value={link} onChange={(event) => setLink(event.target.value)} />
-                  <button type="submit" className={BUTTON}>Add link</button>
-                </form>
-              )}
-            </div>
-          )}
-          <input ref={chooser} type="file" multiple hidden aria-label="Upload files" onChange={(event) => {
+          <Menu align="end" label={t("projects.page.sources")} trigger={props => <button type="button" className={BUTTON} {...props}><Plus size={15} />{t("projects.settings.add")}</button>}>
+            {pickFolder && <MenuRow icon={FolderOpen} label={t("ux.face-last2.original")} detail={t("ux.face-g3.inPlace")}
+              onSelect={() => void run(async () => { const path = await pickFolder(); return path ? addFolders([path]) : null; })} />}
+            <MenuRow icon={Puzzle} label="From a connected app" detail="Google Drive, Dropbox, Notion…" keepOpen
+              onSelect={() => { if (apps) setApps(null); else void showApps().catch(cause => setError(cause instanceof Error ? cause.message : String(cause))); }} />
+            {apps !== null && <div role="group" aria-label="From a connected app">
+              {apps.map(app => <MenuRow key={app.toolkit} icon={Puzzle} label={app.label} detail="Connected" onSelect={() => void run(() => addApp(app))} />)}
+              {!apps.length && <p className="p-2 text-xs text-ink-secondary">No connected apps yet. Connect one in Settings, then add it here.</p>}
+            </div>}
+            <MenuRow icon={Upload} label={t("ux.face-last2.copy")} off={!folder} onSelect={() => chooser.current?.click()} />
+            <MenuRow icon={Link} label="A link" detail="Bots read the page when they need it" onSelect={() => setLink(link === null ? "" : null)} />
+          </Menu>
+          <input ref={chooser} type="file" multiple hidden aria-label={t("ux.face-last2.copy")} onChange={(event) => {
             const picked = [...(event.target.files ?? [])].map((file) => ({ path: file.name, file }));
             event.target.value = "";
             void run(() => copy(picked));
           }} />
         </div>
       </div>
+      {link !== null && <form className="mt-2 flex gap-1" onSubmit={event => { event.preventDefault(); void run(() => addLink(link)); }}>
+        <input autoFocus type="url" required aria-label="Link address" placeholder="https://" className="lk-field min-w-0 flex-1" value={link} onChange={event => setLink(event.target.value)} />
+        <button type="submit" className={BUTTON}>Add link</button>
+      </form>}
       <div className="mt-2 flex flex-col gap-1">
         {rows.map((source) => (
-          <div key={source.id} className="flex items-start gap-2 text-[13px] text-ink" data-source={source.id}>
+          <div key={source.id} className="lk-row" data-source={source.id}>
             <span aria-hidden="true">{SOURCE_ICON[source.kind ?? "folder"]}</span>
             <span className="min-w-0 flex-1">
               {source.name}
-              {source.savesHere && <>{" "}<span className="ml-1 rounded bg-accent/15 px-1.5 text-[11px] text-accent">Saves here</span></>}
+              {source.savesHere && <>{" "}<span className="lk-badge">Saves here</span></>}
               <small className="block truncate text-ink-secondary" title={source.url ?? source.path}>
                 {source.kind === "link" ? source.url : source.kind === "app" ? `${source.toolkit} · Read-only reference` : source.kind === "file" ? "Copied in as a reference" : source.path}
               </small>
@@ -790,10 +753,11 @@ export function SourcesSection({ group, folder, onFilesCopied }: { group: Group;
                 <small className="block text-ink-secondary">No bot on this project can open this yet · <SettingsAddressLink address={{ scope: "app", section: "connections", name: null }}>Connect</SettingsAddressLink></small>
               )}
             </span>
-            {!source.savesHere && <button type="button" className="text-ink-secondary hover:text-ink" aria-label="Remove source" onClick={() => void run(() => removeSource(source))}>✕</button>}
+            {!source.savesHere && <button type="button" className="lk-tool" title="Remove source" aria-label="Remove source" onClick={() => void run(() => removeSource(source))}><X size={15} /></button>}
           </div>
         ))}
       </div>
+      <p className={FIELD_NOTE}>{t("ux.face-g3.inPlace")}</p>
       <p className={cn(FIELD_NOTE, "mt-2 rounded-lg border border-dashed border-hairline/60 px-3 py-2 text-center")}>Drop files or folders here to add them as sources</p>
       {error && <p role="alert" className="mt-2 text-[12.5px] text-danger">{error}</p>}
       {notice && <p role="status" className="mt-2 text-[12.5px] text-ink-secondary">{notice}</p>}
@@ -804,161 +768,18 @@ export function SourcesSection({ group, folder, onFilesCopied }: { group: Group;
 /** What this channel remembers, in sentences, with the only two answers a
  * person ever wants: change it, or make it stop. */
 export function MemorySection({ group }: { group: Group }) {
-  const [records, setRecords] = useState<MemoryRecord[] | null>(null);
-  const [scopeId, setScopeId] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [editing, setEditing] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
-  const [busy, setBusy] = useState(false);
-  const alive = useRef(true);
-  useEffect(() => () => {
-    alive.current = false;
-  }, []);
-
-  /** The room's memories, read again; null when the read failed (the panel then says so) or the panel closed. */
-  const load = useCallback(async (): Promise<MemoryRecord[] | null> => {
-    setError(null);
-    try {
-      const status = (await api("/api/memory/status")) as { scopes?: MemoryAudience[] };
-      const scope = (status.scopes ?? []).find((item) => item.kind === "room" && item.ownerKey === group.id);
-      if (!alive.current) return null;
-      if (!scope) {
-        setScopeId(null);
-        setRecords([]);
-        return [];
-      }
-      setScopeId(scope.id);
-      const listed = (await api("/api/memory/action", {
-        method: "POST",
-        body: JSON.stringify({ action: "list", scopeId: scope.id, state: "active" }),
-      })) as { records?: MemoryRecord[] };
-      if (!alive.current) return null;
-      setRecords(listed.records ?? []);
-      return listed.records ?? [];
-    } catch (cause) {
-      if (!alive.current) return null;
-      setRecords([]);
-      setError(cause instanceof Error ? cause.message : String(cause));
-      return null;
-    }
-  }, [group.id]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const act = async (body: Record<string, unknown>, success: string) => {
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const answer = await api("/api/memory/action", { method: "POST", body: JSON.stringify(body) });
-      if (!alive.current) return;
-      setNotice(rescueNotice(answer) ?? success);
-      setEditing(null);
-      await load();
-    } catch (cause) {
-      if (!alive.current) return;
-      // The panel has no Refresh, so a write that met a newer copy (server/memory/settings.ts:502 "Refresh and try again") reads the
-      // memories again and says so once that read shows the memory moved on (SE33). A failed read leaves its own line.
-      // Only a refusal the server answered (400 settings.ts:502, 409 MEMORY_CHANGED) can mean "changed elsewhere"; a lost reply never does.
-      const status = (cause as { status?: number } | null)?.status;
-      const refused = typeof body.id === "string" && (status === 400 || status === 409);
-      const fresh = refused ? await load() : [];
-      if (!alive.current || fresh === null) return;
-      const seen = body.version ?? body.revision;
-      const moved = refused && !fresh.some(record => record.id === body.id && record.version === seen);
-      if (moved) setEditing(null); // the current copy shows, not the old draft
-      setError(moved ? t("learningScreen.error.changed") : cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      if (alive.current) setBusy(false);
-    }
-  };
-
+  const memory = useProjectMemories(group.id);
+  const { records, preparing, scopeId, error } = memory;
   return (
-    <MemoryDropZone group={group} className={CARD} after={load}>
+    <MemoryDropZone group={group} className={CARD} after={memory.reload}>
       <span className={FIELD_LABEL}>What this {channelNoun(group)} remembers</span>
       <p className={FIELD_NOTE}>
-        {records === null ? "Reading…" : roomMemorySentence(group.name, records.length)} Only the bots in here can see it.
+        {records === null ? error ? null : "Reading…" : preparing ?? roomMemorySentence(group.name, records.length)}
       </p>
       {records !== null && records.length === 0 && !scopeId && (
         <p className={FIELD_NOTE}>Nothing has been kept from this chat yet. Anything worth keeping will show up here.</p>
       )}
-      <div className="mt-2 flex flex-col gap-2">
-        {(records ?? []).map((record) => (
-          <div key={`${record.id}:${record.version}`} className="rounded-lg border border-hairline/40 bg-inset p-3">
-            {editing === record.id ? (
-              <>
-                <label className="sr-only" htmlFor={`memory-edit-${record.id}`}>
-                  Edit what is remembered
-                </label>
-                <textarea
-                  id={`memory-edit-${record.id}`}
-                  autoFocus
-                  value={draft}
-                  onChange={(event) => setDraft(event.target.value)}
-                  rows={3}
-                  className="w-full resize-y rounded-lg border border-hairline/40 bg-card px-3 py-2 text-[13px] text-ink focus:border-accent focus:outline-none"
-                />
-                <div className="mt-2 flex gap-2">
-                  <button
-                    type="button"
-                    disabled={busy || !draft.trim() || draft === record.text}
-                    onClick={() =>
-                      void act(
-                        { action: "correct", id: record.id, version: record.version, text: draft.trim() },
-                        "Changed. That is what it remembers now.",
-                      )
-                    }
-                    className={PRIMARY}
-                  >
-                    Save
-                  </button>
-                  <button type="button" disabled={busy} onClick={() => setEditing(null)} className={BUTTON}>
-                    Cancel
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <p className="whitespace-pre-wrap break-words text-[13px] text-ink">{record.text}</p>
-                <div className="mt-2 flex gap-2">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => {
-                      setDraft(record.text);
-                      setEditing(record.id);
-                    }}
-                    className={BUTTON}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() =>
-                      void act(
-                        { action: "forget", kind: "record", id: record.id, revision: record.version },
-                        "Forgotten. It is gone from here.",
-                      )
-                    }
-                    className={BUTTON}
-                  >
-                    Forget
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        ))}
-      </div>
-      {notice && (
-        <p aria-live="polite" className="mt-2 whitespace-pre-wrap break-words text-[12.5px] text-ink-secondary">
-          {notice}
-        </p>
-      )}
+      <RoomMemoryRows memory={memory} />
       {error && (
         <p role="alert" className="mt-2 text-[12.5px] text-danger">
           {error}
@@ -966,6 +787,60 @@ export function MemorySection({ group }: { group: Group }) {
       )}
     </MemoryDropZone>
   );
+}
+
+export function RoomMemoryRows({ memory, project = false }: { memory: ReturnType<typeof useProjectMemories>; project?: boolean }) {
+  const [drafts, write, copies] = useMemoryDrafts<MemoryDraft & { row?: MemoryListRow }>(`room:${memory.groupId}`);
+  const scopeHint = useId();
+  const [confirm, setConfirm] = useState<string>();
+  const [notice, setNotice] = useState<string>();
+  const { busy } = memory;
+  const records = useDraftRows(project ? null : memory.records, drafts, write) ?? memory.records;
+  return <>
+    {notice && !memory.error && <p role="status" className={FIELD_NOTE}>{notice}</p>}
+    {!!records?.length && <ul aria-label={t("projects.page.memory")} className="mt-2 flex flex-col gap-2">{records.map(record => {
+      const { id, version, text } = record, open = drafts.get(id), key = id + ":" + version;
+      const draft = open && shownDraft(open, record);
+      const type = (text: string) => draft && write(id, { ...draft, text });
+      const save = async () => {
+        setNotice(undefined);
+        if (!draft) return;
+        const result = await memory.edit(id, draft.version, draft.text.trim());
+        if (result === "conflict") write(id, { ...draft, conflict: true });
+        else if (result) {
+          write(id);
+          setNotice(project ? t("projects.settings.memoryUpdated") : "Changed. That is what it remembers now.");
+        }
+      };
+      const forget = async () => {
+        setNotice(undefined);
+        if (confirm !== key) { setConfirm(key); return; }
+        setConfirm(undefined);
+        if (await memory.forget(record)) setNotice(t("memoryReview.forgotten"));
+      };
+      return <li key={key} className="rounded-lg border border-hairline/40 bg-inset p-3 text-[13px] text-ink">
+        {draft?.conflict ? null : draft ? <>
+          {(draft.original !== text || draft.version !== version) && <p className="whitespace-pre-wrap break-words">{text}</p>}
+          <textarea id={`memory-edit-${id}`} aria-label={project ? t("projects.settings.edit") : "Edit what is remembered"}
+            autoFocus={!project} readOnly={busy} rows={project ? 2 : 3} className="w-full resize-y rounded-lg border border-hairline/40 bg-card px-3 py-2 text-[13px] text-ink focus:border-accent focus:outline-none" value={draft.text}
+            onChange={event => type(event.target.value)} />
+          <div className="mt-2 flex gap-2">
+            <button type="button" className={BUTTON} disabled={busy || !draft.text.trim() || draft.text === text} onClick={save}>{t("projects.settings.save")}</button>
+            <button type="button" className={BUTTON} disabled={busy} onClick={() => write(id)}>{t("projects.settings.cancel")}</button>
+          </div>
+        </> : <>
+          <p className="whitespace-pre-wrap break-words">{text}</p>
+          {project && <small className="block text-ink-secondary">{[memorySource(record, t("projects.settings.you")), record.createdAt ? new Date(record.createdAt).toLocaleDateString() : null].filter(Boolean).join(" · ")}</small>}
+          <div className="mt-2 flex gap-2">
+            <button type="button" className={BUTTON} disabled={busy} onClick={() => { setConfirm(undefined); write(id, { ...startDraft(record), row: record }); }}>{t("projects.settings.edit")}</button>
+            <button type="button" className={BUTTON} disabled={busy} aria-describedby={confirm === key ? scopeHint : undefined} onClick={forget} onBlur={() => setConfirm(undefined)}>{t(confirm === key ? "memoryPanel.forget.title" : "projects.settings.forget")}</button>
+          </div>
+          {confirm === key && <p id={scopeHint} role="status" className={FIELD_NOTE}>{t("ux.face-last2.copies")}</p>}
+        </>}
+        <DraftConflict alert={project ? undefined : t("learningScreen.error.changed")} label={project ? t("projects.settings.edit") : "Edit what is remembered"} copies={copies(id)} text={draft?.text} current={text} onReload={draft?.conflict ? () => write(id, { ...startDraft(record), row: record }) : undefined} />
+      </li>;
+    })}</ul>}
+  </>;
 }
 
 /** D8 Memory drop (design r4 6.5), the one drop target for a project's memory: the channel panel's Memory and the project
@@ -983,15 +858,13 @@ export function MemoryDropZone({ group, className, after, children }: { group: G
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
+  const chooser = useRef<HTMLInputElement>(null);
   if (!group.channelProject) return <div className={className}>{children}</div>;
-  const onDrop = (event: DragEvent) => {
-    event.preventDefault();
-    setDropping(false);
+  const take = (taken: { folder: boolean; file: File | null }[]) => {
+    if (!taken.length) return;
     setError(null);
     setNotice(null);
     setDropped([]);
-    // read before any await: the browser empties the drop once the handler yields
-    const taken = [...(event.dataTransfer?.items ?? [])].filter((item) => item.kind === "file").map((item) => ({ folder: !!item.webkitGetAsEntry?.()?.isDirectory, file: item.getAsFile() }));
     if (taken.some((item) => item.folder)) { setError(MEMORY_DROP_FOLDER_LINE); return; }
     void (async () => {
       setBusy(true);
@@ -1014,11 +887,18 @@ export function MemoryDropZone({ group, className, after, children }: { group: G
       }
     })();
   };
+  const onDrop = (event: DragEvent) => {
+    event.preventDefault();
+    setDropping(false);
+    // read before any await: the browser empties the drop once the handler yields
+    const taken = [...(event.dataTransfer?.items ?? [])].filter((item) => item.kind === "file").map((item) => ({ folder: !!item.webkitGetAsEntry?.()?.isDirectory, file: item.getAsFile() }));
+    take(taken);
+  };
   const undoDrop = async (undo: Record<string, unknown>) => {
     setDropped((lines) => lines.filter((line) => line.undo !== undo));
     setBusy(true);
     setError(null);
-    try { await api("/api/memory/action", { method: "POST", body: JSON.stringify(undo) }); await after(); }
+    try { await api("/api/memory/action", { method: "POST", body: JSON.stringify(undo) }); forgotten([]); await after(); }
     catch (cause) { if (alive.current) setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { if (alive.current) setBusy(false); }
   };
@@ -1026,11 +906,18 @@ export function MemoryDropZone({ group, className, after, children }: { group: G
     <div className={cn(className, dropping && "outline-2 outline-dashed outline-accent")} data-drop="memory" data-file-drop-zone=""
       onDragOver={(event) => { event.preventDefault(); setDropping(true); }} onDragLeave={() => setDropping(false)} onDrop={onDrop}>
       {children}
-      <p className={cn(FIELD_NOTE, "mt-2 rounded-lg border border-dashed border-hairline/60 px-3 py-2 text-center")}>Drop a file here to remember what&apos;s in it</p>
+      <p className={cn(FIELD_NOTE, "mt-2 rounded-lg border border-dashed border-hairline/60 flex flex-col items-center px-3 py-2 text-center")}>Drop a file here to remember what&apos;s in it
+        <button type="button" className="lk-btn mt-2 max-[520px]:min-h-11" disabled={busy} onClick={() => chooser.current?.click()}>{t("ux.face-last2.choose")}</button>
+        <input ref={chooser} hidden type="file" multiple onChange={event => {
+          const files = Array.from(event.currentTarget.files ?? [], file => ({ file, folder: false }));
+          event.currentTarget.value = "";
+          take(files);
+        }} />
+      </p>
       {dropped.map(({ line, undo }, index) => (
         <p key={index} role="status" className="mt-2 text-[12.5px] text-ink-secondary">
           {line}
-          {undo && <> · <button type="button" disabled={busy} className="underline hover:text-ink" onClick={() => void undoDrop(undo)}>Undo</button></>}
+          {undo && <> · <button type="button" disabled={busy} className="lk-btn" data-kind="quiet" onClick={() => void undoDrop(undo)}>Undo</button></>}
         </p>
       ))}
       {notice && <p aria-live="polite" className="mt-2 text-[12.5px] text-ink-secondary">{notice}</p>}

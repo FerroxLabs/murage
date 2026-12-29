@@ -26,7 +26,7 @@ function run(reasons) {
     superviseServerChild: () => {}, mcpServers: { resume: async () => {} }, slog: () => {},
     setTimeout: (done) => { done(); return 0; },
   };
-  const body = `let memoryUpgradeBlocked=null, serverStartSlow=false, serverStartLowDisk=false, serverStartConflictOnly=false, serverProc=null, SERVER_PORT=0;
+  const body = `let startupSplash=null,lastBootStepLine="",memoryUpgradeBlocked=null, serverStartSlow=false, serverStartLowDisk=false, serverStartConflictOnly=false, serverProc=null, SERVER_PORT=0;
     ${source}
     return startServerPackaged().then((ready) => ({ ready, serverStartSlow, serverStartConflictOnly }));`;
   return new Function(...Object.keys(scope), body)(...Object.values(scope)).then((result) => ({ ...result, forks }));
@@ -43,7 +43,7 @@ function recoveryAfter(steps) {
   };
   // The stub lives in the body so it can report as the real startServerOn does: a number is a child that exited with that code; "timeout" and
   // "memory-blocked" end the loop (the latter also sets memoryUpgradeBlocked, as the real one does).
-  const body = `let memoryUpgradeBlocked=null, serverStartSlow=false, serverStartLowDisk=false, serverStartConflictOnly=false, serverProc=null, SERVER_PORT=0, forks=0;
+  const body = `let startupSplash=null,lastBootStepLine="",memoryUpgradeBlocked=null, serverStartSlow=false, serverStartLowDisk=false, serverStartConflictOnly=false, serverProc=null, SERVER_PORT=0, forks=0;
     async function startServerOn() {
       const step = steps[forks++] ?? 1;
       if (step === "memory-blocked") { memoryUpgradeBlocked = { code: "fixture-blocked" }; return { proc: null, reason: step }; }
@@ -81,7 +81,7 @@ async function renderedRecoveryAfter(steps) {
     recoveryActivateRegistered: true, recoveryAttempt: null, retainedSeparateDirectory: null, desktopRecoveryMode: false, startupDecisionPending: false, updateRecoveryDescriptor: null, serverReady: false,
   };
   const ctx = vm.createContext(scope);
-  vm.runInContext(`let memoryUpgradeBlocked=null, serverStartSlow=false, serverStartLowDisk=false, serverStartConflictOnly=false, serverProc=null, SERVER_PORT=0, forks=0;
+  vm.runInContext(`let startupSplash=null,lastBootStepLine="",memoryUpgradeBlocked=null, serverStartSlow=false, serverStartLowDisk=false, serverStartConflictOnly=false, serverProc=null, SERVER_PORT=0, forks=0;
     async function startServerOn() { const step = steps[forks++] ?? 1; return { proc: null, reason: "exited", exitCode: step }; }
     ${source}
     ${recoveryFunction}

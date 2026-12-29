@@ -1,4 +1,7 @@
+import { pinEngineAccount } from "../engine-account-env.ts";
 import { claudeResultLimit, usageLimitLine } from "../usage-limit-line.ts";
+import { CLAUDE_BLOCKS } from "../../shared/tool-failure-summary.ts";
+import { planUsageService } from "../plan-usage.ts";
 import { plainMentions, outsideWords, turnMentions } from "./outsider-turn.ts";
 import { atProcessExit } from "../process-exit.ts";
 import { clearCompaction, markCompacted, pendingCompaction } from "./compaction-marks.ts";
@@ -91,7 +94,7 @@ import { notePromptSent } from "../turn-hold.ts";
 //   - the bot's cloud computer (box.ascii.dev) via server/computer-proxy.ts
 //     — screenshot/exec/open_url, the CUA-on-the-box bridge
 import { boundedEnvMs } from "./env-ms.ts";
-import { awaitRequiredMcp, isUnsupportedAnswer, mcpEngineConnectBoundMs, mcpFirstAnswerMs, mcpReconnectWaitMs, McpStatusSupport, mcpWaitChipTitle, parseMcpStatus, splitMcpServers, toolsMayBeLoadingNotice, toolsStillLoadingNotice, toolsUnavailableNotice, unavailableLabels, type McpReadiness, type McpStatusAnswer } from "./mcp-readiness.ts";
+import { awaitRequiredMcp, isUnsupportedAnswer, mcpEngineConnectBoundMs, mcpFirstAnswerMs, mcpReconnectWaitMs, McpStatusSupport, mcpWaitChipTitle, parseMcpStatus, splitMcpServers, toolsMayBeLoadingNotice, toolsStillLoadingNotice, ownerServersDownNotice, toolsUnavailableNotice, unavailableLabels, type McpReadiness, type McpStatusAnswer } from "./mcp-readiness.ts";
 import { applyProviderRoute, type ProviderTurnRoute } from "../provider-routing.ts";
 import { claudeTextOnlyTurn } from "./headless-text-only.ts";
 import { claudeBrowserMount, claudeFluxMounts } from "./claude-browser-mount.ts";
@@ -114,6 +117,7 @@ import { augmentedPath, envGeneration } from "../env-path.ts";
 import { engineLaunchFile } from "./isolation-cache.ts";
 import { HOOK_ASK_BOUND_MS } from "./codex-hook.ts";
 import { CLAUDE_BASH_WIPE_CALLBACK, CLAUDE_BASH_WIPE_HOOK, relayClaudeBash } from './claude-bash-hook.ts';
+import { stepCalled, stepReturned } from "../step-detail.ts";
 import { requestPreCompactFlush } from '../memory/precompact-flush.ts';
 /** PEERS pick 4: Claude Code calls this SDK host hook before it compacts the chat (auto or /compact). SDK host callbacks
  * survive disableAllHooks, so no settings file is touched. Answered `{}` after the flush's first bounded step (precompact-flush.ts). */
@@ -251,6 +255,8 @@ export interface ClaudeAuthStatus {
   billing?: "metered" | "subscription";
   refusal?: ClaudeLaunchRefusal;
   error?: string;
+  /** Tells one sign-in from the next (a one-way mark of the names the CLI gave), so a plan reading never outlives its sign-in. */
+  signIn?: string;
 }
 
 /** `claude auth status --json` names the login in `authMethod` (Claude Code 2.1.312 `auth status`, read from the
@@ -263,6 +269,9 @@ export function claudeBillingOf(authMethod: unknown): "metered" | "subscription"
   if (authMethod === "api_key" || authMethod === "api_key_helper" || authMethod === "third_party") return "metered";
   return undefined;
 }
+
+/** One Claude sign-in per configured engine on this computer (plan-usage-report.ts parsePlanSubject). */
+export const claudePlanSubject = (instanceId: string): string => `claude:${instanceId}:owner`;
 
 export function claudeAuthStatus(
   cli: string,
@@ -278,7 +287,9 @@ export function claudeAuthStatus(
         if (typeof status === "object" && status !== null && "loggedIn" in status && typeof status.loggedIn === "boolean") {
           const signedIn = status.loggedIn;
           const billing = signedIn ? claudeBillingOf((status as { authMethod?: unknown }).authMethod) : undefined;
-          resolve({ signedIn, ...(billing ? { billing } : {}) });
+          const { email, orgId } = status as { email?: unknown; orgId?: unknown };
+          const signIn = signedIn && (email || orgId) ? createHash("sha256").update(JSON.stringify([email, orgId])).digest("hex") : undefined;
+          resolve({ signedIn, ...(billing ? { billing } : {}), ...(signIn ? { signIn } : {}) });
           return;
         }
       } catch { /* no status: read the failure below */ }
@@ -363,6 +374,7 @@ export function claudeEnvironment(
   }
   // Last word: nothing Flux-bearing, under any name, reaches Claude Code on a home.
   scrubFluxFromSignInEnv(DRIVER_KIND, env);
+  pinEngineAccount(env);
   return env;
 }
 
@@ -637,7 +649,7 @@ const OFFICIAL_CLAUDE_ID = /^claude-[a-z0-9.-]+$/;
 
 /** A Claude settings file's object, BOM and all (parseClaudeSettingsJson, SP06): every reader here sees what the overlay checked. */
 function parseClaudeSettingsText(text: string): unknown {
-  return registerBusyloopPayloadSite("read", parseClaudeSettingsJson(text));
+  return parseClaudeSettingsJson(text);
 }
 
 /** Extra ids from ~/.claude/settings.json. Official cloud rows stay untagged.
@@ -694,6 +706,9 @@ const PROXY_PATH = SPAWNED_PROXIES.computer;
 const PERM_PROXY_PATH = SPAWNED_PROXIES.permission;
 /** The permission proxy's argv. r3.5 B8 (e): while warm.s2r is on the proxy is asked to report its pid on the broker (third word). */
 const permissionProxyArgs = (socketPath: string): string[] => [PERM_PROXY_PATH, brokerPathForArgv(socketPath), ...(warmS2rOn() ? [PROXY_REPORT_PID_ARG] : [])];
+/** What Claude Code answers for a call its own permission rules refused (the result carries no other sign of it): the call did not run,
+ * and neither the owner nor Murage said no. */
+const CLAUDE_RULE_REFUSAL = /^(?:<tool_use_error>)?(?:Permission to (?:use|read|edit|write) .{0,2000}? has been denied\b|Claude requested permissions? to .{0,2000}?, but you haven't granted it yet|File is in a directory that is denied by your permission settings|This command requires approval\b|.{0,2000}? was blocked\. For security, Claude Code (?:may|can) only\b)/s;
 /** A tool result's text, whether the CLI sent a string or content blocks. */
 const toolResultText = (content: unknown): string =>
   typeof content === "string"
@@ -749,12 +764,14 @@ interface Ask {
   questions?: QuestionSpec[];
   /** askcardpay3: the CLI's tool_use_id for this call, as the permission proxy forwards it (absent: none was sent) */
   callId?: string;
+  /** The step this ask is about, for an ask that came by the wipe check's hook and so has no callId. */
+  itemId?: string;
 }
 type AskBehavior = "allow" | "deny" | "answer";
 type AskResolutionSource = "user" | "timeout" | "system" | "auto" | "unavailable";
 /** Ends one MCP elicitation: what goes back to the CLI (unless `write` is
  * false: the CLI withdrew it, or the process is gone) and why. */
-type ElicitEnd = (outcome: "accept" | "decline" | "cancel", source: AskResolutionSource, answers?: readonly QuestionAnswer[], write?: boolean) => void;
+type ElicitEnd = (outcome: "accept" | "decline" | "cancel", source: AskResolutionSource, answers?: readonly QuestionAnswer[], write?: boolean) => void | Promise<boolean>;
 
 /** Claude's limits on a call to the broker, set on that one server. Claude 2.1.310 ends a stdio MCP call after 30 minutes
  *  with no progress, and after 27.8 hours in all, unless the server names its own `timeout`, which raises both for that
@@ -1029,7 +1046,7 @@ export async function createPermissionBroker(opts: {
       onFit: (line) => {
         if (connectionGeneration !== generation) return;
         let msg: any;
-        try { msg = JSON.parse(line); } catch { return; }
+        try { msg = registerBusyloopPayloadSite("read", JSON.parse(line)); } catch { return; }
         if (!msg || typeof msg !== "object" || msg.t !== "ask" || msg.id === undefined || msg.id === null) return;
         const kind = msg.kind === "question" ? "answer" : "deny";
         try { answer(conn, { t: "answer", id: String(msg.id), behavior: kind, message: OVERSIZE_FITTED_ASK_LINE }); }
@@ -1090,7 +1107,7 @@ export async function createPermissionBroker(opts: {
         } catch (error) { refusedReply(error, "claude.broker.3"); }
         return;
       }
-      const ask: Ask = { id: askId, kind, ...(recoveryScript?{recoveryScript:true as const}:{}), ...(typeof msg.tool === "string" && msg.tool ? { tool: msg.tool } : {}), ...(msg.input && typeof msg.input === "object" && !Array.isArray(msg.input) ? { input: msg.input as Record<string, unknown> } : {}), ...(kind === "permission" && typeof msg.callId === "string" && msg.callId ? { callId: msg.callId } : {}), at: Date.now() };
+      const ask: Ask = { id: askId, kind, ...(recoveryScript?{recoveryScript:true as const}:{}), ...(typeof msg.tool === "string" && msg.tool ? { tool: msg.tool } : {}), ...(msg.input && typeof msg.input === "object" && !Array.isArray(msg.input) ? { input: msg.input as Record<string, unknown> } : {}), ...(kind === "permission" && typeof msg.callId === "string" && msg.callId ? { callId: msg.callId } : {}), ...(typeof msg.itemId === "string" && msg.itemId ? { itemId: msg.itemId } : {}), at: Date.now() };
       if (kind === "question") {
         // Engine-controlled input becomes a card only once it is bounded and
         // well formed. A question the owner cannot be shown is answered at
@@ -1226,7 +1243,7 @@ export async function createPermissionBroker(opts: {
   return {
     /** A host-hook recovery enters the ordinary broker without its socket.
      * The in-memory transport still uses pending asks and deliverNative. */
-    recoverBash(input:Record<string,unknown>,signal:AbortSignal,recoveryScript=false):Promise<{behavior:'allow'|'deny';updatedInput?:Record<string,unknown>}> {
+    recoverBash(input:Record<string,unknown>,signal:AbortSignal,recoveryScript=false,itemId?:string):Promise<{behavior:'allow'|'deny';updatedInput?:Record<string,unknown>}> {
       return new Promise(resolve=>{
         let done=false;
         const finish=(answer:{behavior:'allow'|'deny';updatedInput?:Record<string,unknown>})=>{
@@ -1241,7 +1258,7 @@ export async function createPermissionBroker(opts: {
         signal.addEventListener('abort',abort,{once:true});
         if(signal.aborted){abort();return;}
         connectionHandler(conn as import('node:net').Socket,recoveryScript);
-        conn.push(JSON.stringify({t:'ask',id:newId(),tool:'Bash',input})+'\n');
+        conn.push(JSON.stringify({t:'ask',id:newId(),tool:'Bash',input,...(itemId?{itemId}:{})})+'\n');
       });
     },
     /** Revoke card/allow ingress now, then give only the fixed retirement
@@ -1554,7 +1571,7 @@ function recordCostState(sessionId: string, state: ClaudeCostSnapshot): void {
 /** The `mcp` field of the Claude warm key: the stable mounts with the spawn nonce replaced by a placeholder. Exported so a witness
  * builds the key field through production's own code rather than its own copy. */
 export function claudeWarmMcpPart(stableServers: Record<string, unknown>, execNonce: string | null | undefined): unknown {
-  return execNonce ? JSON.parse(JSON.stringify(stableServers).split(execNonce).join("<exec-nonce>")) : stableServers;
+  return execNonce ? registerBusyloopPayloadSite("read", JSON.parse(JSON.stringify(stableServers).split(execNonce).join("<exec-nonce>"))) : stableServers;
 }
 let warmKeyObserverForTests: ((key: WarmKey, parts: { mcp: unknown }) => void) | null = null;
 /** Test seam: sees the exact warm key the driver builds for each turn, with the `mcp` value that went into it. Production never sets it. */
@@ -2557,12 +2574,29 @@ function settingsEnvBlock(file: string): Record<string, unknown> | { cannot: str
     return { cannot: "it is not valid JSON" };
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { cannot: "it is not a settings object" };
-  const block = (parsed as { env?: unknown }).env;
-  if (block === undefined) return {};
+  const { env: block, apiKeyHelper } = parsed as { env?: unknown; apiKeyHelper?: unknown };
+  if (block === undefined) return { apiKeyHelper };
   if (!block || typeof block !== "object" || Array.isArray(block)) return { cannot: "its \"env\" is not an object" };
-  return { env: block as Record<string, unknown> };
+  return { env: block as Record<string, unknown>, apiKeyHelper };
 }
 const envOf = (read: Record<string, unknown>): Record<string, unknown> => (read.env ?? {}) as Record<string, unknown>;
+
+/** The names that send Claude's turns to another provider or onto a key. The CLI still reports such a login as its own sign-in
+ * (`auth status` says oauth_token for an auth token, Claude Code 2.1.358), so its word alone proves no plan. */
+const CLAUDE_PAID_ELSEWHERE_NAMES: readonly string[] = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY",
+  "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
+/** Whether `env` or the `env` block of any of these settings files carries one of them, set, or a file names a key helper. A file that
+ * cannot be read may. */
+export function claudePaidElsewhere(env: Readonly<Record<string, unknown>>, files: readonly string[]): boolean {
+  const carries = (block: Readonly<Record<string, unknown>>) => Object.entries(block).some(([name, value]) =>
+    CLAUDE_PAID_ELSEWHERE_NAMES.includes(process.platform === "win32" ? name.toUpperCase() : name) && value !== undefined && value !== null && !["", "0", "false"].includes(String(value)));
+  return carries(env) || files.some((file) => { const read = settingsEnvBlock(file); return "cannot" in read || !!read.apiKeyHelper || carries(envOf(read)); });
+}
+/** The same for the settings a chat's folder brings along (project and local): a No limits turn runs with them. */
+export function claudeFolderPaidElsewhere(cwd: string): boolean {
+  // named here, not taken from claudeSettingsEnvFiles: in the home folder a named account's project file is the default account's own file
+  return claudePaidElsewhere({}, [join(cwd, ".claude", "settings.json"), ...[cwd, ...claudeGitRoots(cwd)].map((root) => join(root, ".claude", "settings.local.json"))]);
+}
 
 /** L2W #6670 (3): the name whose effective non-empty value makes a Claude engine single-use (the CLI reads the owner's files
  * itself, 14.6 forbids pinning "", managed settings outrank the overlay, so Murage never parks such an engine idle). */
@@ -3542,6 +3576,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       turnId: string;
       settled: boolean;
       sawStreamDelta: boolean;
+      /** The streamed text of the block the CLI has not completed yet: saved when the process ends before its reply. */
+      openText?: string;
       /** Set once this turn's prompt is written: what its first token is timed against. */
       timing?: { dispatchAt: number; process: ReuseProcess; sealed: boolean; resumed: boolean; background: boolean; gateMs: number; writtenMs: number; reported?: boolean };
       authFailed?: boolean;
@@ -3706,6 +3742,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
        * once: answered, declined, cancelled, or withdrawn by the CLI. */
       elicitations?: Map<string, ElicitEnd>;
       bashHooks?: Map<string, AbortController>;
+      /** Calls that got a "no" (an ask, the wipe check), by tool_use id, until their result arrives. */
+      refusedCalls?: Set<string>;
       /** The CLI build this process runs (claudeExecutableIdentity): what
        * `mcp_status` support is remembered under. */
       cliIdentity?: string;
@@ -4292,12 +4330,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         reconnect: async (name, ms) => { await controlRequest(s, threadId, { subtype: "mcp_reconnect", serverName: name }, ms); },
         stopped: () => stopped() || s.closing || s.child.exitCode !== null || !!s.child.signalCode,
         onSlow: (waitingFor) => {
+          if (chipId) return;
           chipTurnId = chipTurn();
           if (!chipTurnId) return;
           chipId = `mcp-wait-${chipTurnId}`;
           emit({ ...base(threadId, chipTurnId), type: "item.started", itemType: "tool", origin: "murage", itemId: chipId, title: mcpWaitChipTitle(unavailableLabels(waitingFor)) });
         },
-      }, { firstAnswerMs: mcpFirstAnswerMs() });
+      }, { firstAnswerMs: mcpFirstAnswerMs(), routine: s.relay?.turn.usageFeature === "routine" });
       if (kept && !outcome.stopped && !outcome.unchecked) noteFailedOnKept(s, plan.optional, outcome.notConnected);
       if (!outcome.stopped) {
         claudeMcpStatusSupport.observe(identity, !outcome.unchecked ? "answered" : outcome.uncheckedReason === "unsupported" ? "unsupported" : "no-answer");
@@ -4314,9 +4353,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       return { missing: unavailableLabels(outcome.missing), readiness: outcome.readiness, required: requiredLabels, loading };
     };
     /** The prompt with the plain notice in front when required tools are missing. */
-    const withToolsNotice = (text: string, gate: GateOutcome, engineCommand: boolean): string => {
+    const withToolsNotice = (text: string, gate: GateOutcome, engineCommand: boolean, relay?: CliMountRelay): string => {
       if (engineCommand) return text;
-      const body = gate.loading.length ? `${toolsStillLoadingNotice(gate.loading)}\n\n${text}` : text;
+      const down = relay?.ownerServersDown() ?? [];
+      const known = down.length ? `${ownerServersDownNotice(down)}\n\n${text}` : text;
+      const loading = gate.loading.filter(name => !down.some(server => server.name === name));
+      const body = loading.length ? `${toolsStillLoadingNotice(loading)}\n\n${known}` : known;
       if (gate.missing.length) return `${toolsUnavailableNotice(gate.missing)}\n\n${body}`;
       // The CLI could not say: the bot hears its tools may still be loading.
       if (gate.readiness === "unknown" && gate.required.length) return `${toolsMayBeLoadingNotice(gate.required)}\n\n${body}`;
@@ -4392,13 +4434,18 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       entry.finish(v);
       turnEntries.delete(turnId);
     };
-    /** Write one control_response to the CLI, if it can still read it. */
-    const writeControlResponse = (s: Session, threadId: string, response: Record<string, unknown>, binding: SendTurnInput["releaseBinding"] | null, site: string): boolean => {
-      if (s.child.exitCode !== null || !!s.child.signalCode) return false;
+    /** Write one control_response to the CLI, if it can still read it. `receipt` hears whether the write itself succeeded. */
+    const writeControlResponse = (s: Session, threadId: string, response: Record<string, unknown>, binding: SendTurnInput["releaseBinding"] | null, site: string, receipt?: (delivered: boolean) => void): boolean => {
+      if (s.child.exitCode !== null || !!s.child.signalCode) { receipt?.(false); return false; }
       const message = { type: "control_response", response };
       try {
         const serialized = JSON.stringify(message) + "\n";
-        cliStdinWrite(s, serialized, undefined, write => releaseNativeAnswer(binding, "claude:elicitation", serialized, write));
+        // a write refused at once is thrown here, so the refusal below is claimed before its receipt
+        let writing = true, refused: Error | undefined;
+        const done = receipt && ((error?: Error | null) => { if (error && writing) refused = error; else receipt(!error); });
+        cliStdinWrite(s, serialized, done, write => releaseNativeAnswer(binding, "claude:elicitation", serialized, write));
+        writing = false;
+        if (refused) throw refused;
         appendNative(threadId, { dir: "out", source: "claude.sdk.message", msg: message });
         return true;
       } catch (error) {
@@ -4407,6 +4454,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         const owner = s.turn && !s.turn.settled ? s.turn : null;
         const R = owner ? refusalFor(error, site, { engine: DRIVER_KIND, threadId, binding, owner, kind: "turn", target: s }) : undefined;
         if (R?.closer === "driver") { const closing = R.close(composeClose(owner, retireClose(R, s, threadId, "control reply refused"))); owner?.teardowns.push(closing); }
+        receipt?.(false);
         return false;
       }
     };
@@ -4446,11 +4494,20 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         const action = answered ? "accept" : outcome === "accept" ? "decline" : outcome;
         // the card is discharged unconditionally (nativecrash r4 item 5, F11 d): a refused or blocked write means the CLI never
         // saw the answer, so the card closes as a deny, never stays open and never reports an answer that was not delivered
-        const delivered = !write || writeControlResponse(s, threadId, {
+        const response = {
           subtype: "success",
           request_id: cliRequestId,
           response: action === "accept" && !urlMode ? { action, content: toElicitationContent(request.requested_schema, questions, answered!) } : { action },
-        }, binding, "claude.control.b");
+        };
+        // The owner's own answer has arrived when its write to the CLI succeeded, as for the broker's asks: the receipt first, then the card closes.
+        if (source === "user") return new Promise<boolean>((resolve) => {
+          writeControlResponse(s, threadId, response, binding, "claude.control.b", (delivered) => {
+            answerTransport.confirm(threadId, requestId, Promise.resolve(delivered));
+            emit({ ...base(threadId, turnId), type: "request.resolved", requestId, behavior: answered && delivered ? "answer" : "deny", source: delivered ? source : "unavailable" });
+            resolve(delivered);
+          });
+        });
+        const delivered = !write || writeControlResponse(s, threadId, response, binding, "claude.control.b");
         emit({ ...base(threadId, turnId), type: "request.resolved", requestId, behavior: answered && delivered ? "answer" : "deny", source });
       };
       // awake time (1.0.10 C3)
@@ -4478,7 +4535,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     };
     // retry bookkeeping lives PER THREAD, not per sendTurn call: a relaunch
     // is a fresh sendTurn, and the attempt cap must survive across launches
-    const retryState = new Map<string, { attempt: number; cancelled: boolean }>();
+    /** `ended`: the process of the last try, only while the turn pauses before the next one. */
+    const retryState = new Map<string, { attempt: number; cancelled: boolean; ended?: Session }>();
     /** SR04: saved sessions whose --resume died before init (the session file is gone). Never resumed again: sendTurn starts a new
      * session that carries the stored transcript, as Codex, ACP and Muse do, and that session's cursor replaces this one. */
     const lostCursors = new Set<string>();
@@ -4952,6 +5010,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const fluxMemory = fluxTurnDecision(turn);
       const env = claudeEnvironment(turnModel, turnEnvironment, turn.providerRoute, fluxMemory);
       const requestUrl = env.ANTHROPIC_BASE_URL;
+      /** The turn runs on the Claude sign-in itself: no other address, key, connection or Bedrock, and not on a Cloud home. */
+      const ownPlan = !turn.providerRoute && !requestUrl && !config.bedrock && !env.ANTHROPIC_API_KEY && !env.ANTHROPIC_AUTH_TOKEN && process.env.MURAGE_CLOUD_ROLE !== "home";
+      const planSignIn = planUsageService.claudeSignInRev(claudePlanSubject(instanceId));
       const budgetRoute = fluxRouteFor(requestUrl).routed ? { key: turn.providerRoute?.apiKey ?? env.ANTHROPIC_AUTH_TOKEN ?? env.ANTHROPIC_API_KEY ?? "", baseUrl: requestUrl! } : null;
       // MCP start-up is Murage's to wait for (gateMcpServers, before the prompt):
       // the CLI's own first-prompt hold is off, and a connect or reconnect ends
@@ -5196,7 +5257,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         credentials: credentialDigest(Object.fromEntries(Object.entries(env).filter(([name]) => /^(ANTHROPIC_|CLAUDE_CODE_|AWS_)/.test(name) && name !== "CLAUDE_CODE_MCP_STARTUP_WAIT_MS"))),
         cwd,
         // X3 r4.5 B1: the mounts carry the spawn nonce too (the murage-exec stanzas); the key sees the same placeholder
-        mcp: execNonce ? registerBusyloopPayloadSite("read", mcpPart) : mcpPart,
+        mcp: mcpPart,
         // the bot's connected-app access: a change relists the tools by recycling
         connectorScope: connectorScopeOf(mountSecrets),
         system: turn.system ?? null,
@@ -5304,6 +5365,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         // have failed since: the same readiness check a new process gets, while
         // the process is held out of the pool so nothing retires it meanwhile.
         live.used = true;
+        live.stderr.mark(); // only what the process writes from here on may explain this turn's exit
         live.idleCompact = idleCompact;
         warmPool.release(live);
         if (live.idleTimer) clearTimeout(live.idleTimer);
@@ -5565,7 +5627,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         // A Stop inside the turn.started listeners writes nothing.
         liveTurn.submission = liveTurn.stopRequested ? Promise.resolve(false) : (() => {
           try {
-            return stopGate.launch(e, () => writeUser(live, threadId, withToolsNotice(turnPrompt, reused, Boolean(turn.engineCommand)), liveTurn.boundary, turn.images, turn.beforeSubmit, turn));
+            return stopGate.launch(e, () => writeUser(live, threadId, withToolsNotice(turnPrompt, reused, Boolean(turn.engineCommand), live.relay), liveTurn.boundary, turn.images, turn.beforeSubmit, turn));
           } catch (error) {
             if (!(error instanceof GateStopped)) throw error;
             // a mark landed before the write: nothing is written, the stop reaches the process, its close settles the turn
@@ -5681,6 +5743,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           // remembers which tool each pending ask came from, so the resolved
           // event can scope approvals to real desktop-control tools only
           const askTools = new Map<string, string | undefined>();
+          /** the open asks' own calls: request -> tool_use id */
+          const askedSteps = new Map<string, string>();
           const recoveryCleanups = new Map<string,()=>void>();
           broker = await stopGate.step(e, createPermissionBroker({
             releaseBinding: turn.releaseBinding,
@@ -5694,6 +5758,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               const eventTurnId = sessions.get(threadId)?.turn?.turnId ?? turnId;
               if(ask.recoveryScript)recoveryCleanups.set(ask.id,registerRecoveryScriptRequest({threadId,providerInstanceId:instanceId,turnId:eventTurnId,requestId:ask.id}));
               askTools.set(ask.id, typeof ask.tool === "string" ? ask.tool : undefined);
+              if (ask.kind === "permission" && ask.callId) askedSteps.set(ask.id, ask.callId);
               if (ask.kind === "permission") askCalls.set(`${threadId}\u0000${ask.id}`, { turn: eventTurnId, tool: ask.tool ?? "", text: JSON.stringify(ask.input ?? null) });
               // NOLIMITS v1 V5 (a): on the lane, hold the ask until stdout delivered this call's own item.started, at
               // most CLAUDE_ASK_ITEM_WAIT_MS; past that the call is judged on a marked turn. Off the lane: no wait.
@@ -5730,6 +5795,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                   controlsHost && typeof askTools.get(resolved.id) === "string" && askTools.get(resolved.id)!.startsWith("mcp__computer") ? "local-computer" : undefined,
               }, live?.sourceContext);
               askTools.delete(resolved.id);
+              const call = askedSteps.get(resolved.id), session = sessions.get(threadId);
+              askedSteps.delete(resolved.id);
+              // the last answer counts; one the engine never got ("unavailable") doesn't say that the call didn't run
+              if (call && session && resolved.behavior === "deny" && resolved.source !== "unavailable") (session.refusedCalls ??= new Set()).add(call);
+              else if (call) session?.refusedCalls?.delete(call);
               recoveryCleanups.get(resolved.id)?.();recoveryCleanups.delete(resolved.id);
             },
           }), { onStopped: (made) => made.close() });
@@ -5793,6 +5863,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                 })() : {}),
                 // askcardpay3: the CLI's tool_use_id, the key its item's own mark is matched by
                 ...(ask.kind === "permission" && ask.callId ? { callId: ask.callId } : {}),
+                ...(ask.kind === "permission" && ask.itemId ? { itemId: ask.itemId } : {}),
                 requestType: ask.kind,
                 tool: ask.tool ?? "",
                 summary: askSummary(ask, sessions.get(threadId)?.turn?.releaseBinding?.identity),
@@ -6226,13 +6297,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               let fresh = await untrackedDescendants(pid, baseline);
               // S04: a retired generation's mount shims exit once the relay has dropped their sockets (retireGeneration, awaited
               // above). Nothing is ever added to the baseline: the kept process serves another turn only when every process started
-              // since its first init is gone. The wait is bounded; anything still alive recycles the process as before.
-              if (session.s2Eligible && session.relay) {
-                const until = Date.now() + S2_SHIM_EXIT_WAIT_MS;
-                while (fresh?.size && stillCurrent() && Date.now() < until) {
-                  await new Promise(resolve => setTimeout(resolve, 50));
-                  fresh = await untrackedDescendants(pid, baseline);
-                }
+              // since its first init is gone. The wait is bounded; anything still alive recycles the process as before. The same short
+              // wait is for every session: a command's own shell may still be on its way out when the turn settles (Windows lists it).
+              const until = Date.now() + S2_SHIM_EXIT_WAIT_MS;
+              while (fresh?.size && stillCurrent() && Date.now() < until) {
+                await new Promise(resolve => setTimeout(resolve, 50));
+                fresh = await untrackedDescendants(pid, baseline);
               }
               if (!stillCurrent()) return;
               if (!fresh) closeThis("process probe unavailable");
@@ -6249,7 +6319,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           }
         }
         rememberCompletionProof(threadId, t.turnId, session, session.settleCheck, retireSingleUse);
-        if (ok && !t.stopRequested) session.relay?.reportUnavailable(() => base(threadId, t.turnId), emit);
+        if (ok && !t.stopRequested) session.relay?.reportUnavailable(() => base(threadId, t.turnId), emit, t.toolsUnavailable);
         endTurn(t.turnId, { ok, stopReason: stopReason as string, ...opts, ...(refusedTurn ? { final: true as const, ...(fenced.lease ? { leaseMode: true as const } : {}) } : {}), extra: { cost, ...(usage ? { usage } : {}), ...(t.toolsUnavailable?.length ? { toolsUnavailable: t.toolsUnavailable } : {}), ...(t.mcpReadiness ? { mcpReadiness: t.mcpReadiness } : {}) } });
         // Teardown also runs when an earlier Stop already installed its proof,
         // or when the bounded proof cache cannot retain another entry.
@@ -6343,8 +6413,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         // 1.0.21 group B (ASTRA 1b652749de): a frame is a JSON object; any other value (a fitted line of padding around `null`)
         // is skipped like a malformed line, never dereferenced, so nothing throws out of the live stdout listener.
         if (!o || typeof o !== "object" || Array.isArray(o)) return;
-        // Private quota telemetry cannot confirm startup or settle a turn.
-        if (o.type === "rate_limit_event") return;
+        // Private quota telemetry cannot confirm startup or settle a turn, and never reaches a log. On the person's own Claude
+        // sign-in its two plan windows are kept for them, with the time (plan-usage.ts); the rest of the frame is dropped.
+        if (o.type === "rate_limit_event") {
+          if (ownPlan) planUsageService.hearClaude(claudePlanSubject(instanceId), o.rate_limit_info, planSignIn);
+          return;
+        }
         // Startup is confirmed only by a validated signal: the `system`/`init` event, or the
         // control_response that carries OUR initialize request id and succeeded. A banner,
         // keep_alive, any other system frame and an unmatched control_response never count,
@@ -6535,7 +6609,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             const d = ev.delta ?? {};
             if (d.type === "text_delta" && typeof d.text === "string" && d.text) {
               noteFirstToken(threadId, session.turn);
-              if (session.turn) session.turn.sawStreamDelta = true;
+              if (session.turn) {
+                session.turn.sawStreamDelta = true;
+                session.turn.openText = (session.turn.openText ?? "") + d.text;
+              }
               emit({ ...base(threadId, currentTurnId()), type: "content.delta", streamKind: "assistant_text", delta: d.text });
             } else if (d.type === "thinking_delta" && typeof d.thinking === "string" && d.thinking) {
               emit({ ...base(threadId, currentTurnId()), type: "content.delta", streamKind: "reasoning_text", delta: d.thinking });
@@ -6544,57 +6621,65 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           }
           case "assistant": {
             const msg = o.message ?? {};
-            const text = firstText(msg.content);
-            const bedrockRow = o.is_api_error_message ? bedrockRowFor(text, { isApiError: true, isErrorResult: false, stopRequested: session.turn?.stopRequested }) : null;
-            // M9: a frame that arrives with the Stop already requested is the Stop's, never the Claude sign-in card
-            if (config.bedrock && o.is_api_error_message && session.turn?.stopRequested) break;
-            if (bedrockRow) {
-              if (session.turn) session.turn.bedrockFailed = true;
-              emit({ ...base(threadId, currentTurnId()), type: "runtime.error", message: bedrockRow.message, errorKind: bedrockRow.errorKind });
-              break;
-            }
-            const providerError = o.is_api_error_message ? cliFluxBudget(registerBusyloopPayloadSite("classify", { ...o, message: text }), budgetRoute) : undefined;
-            if (providerError) {
-              if (session.turn) session.turn.fluxDecision = providerError.fluxDecision;
-              emit({ ...base(threadId, currentTurnId()), type: "runtime.error", message: providerError.fluxDecision ? gatewayBusyLine("Flux", providerError.fluxDecision.reason === "other" ? "busy" : providerError.fluxDecision.reason) : "This Flux key has reached its budget.", providerError, ...(providerError.fluxDecision ? { fluxDecision: providerError.fluxDecision, httpStatus: providerError.httpStatus, gatewayResetsAt: providerError.fluxResetsAt } : {}) });
-              break;
-            }
-            if (claudeAuthFailure(o, text)) {
-              if (session.turn) session.turn.authFailed = true;
-              emit({ ...base(threadId, currentTurnId()), type: "runtime.error",
-                message: injected.injected ? "Your AI service did not accept the saved sign-in. Check its connection in Settings, Models & engines, then try again."
-                  : process.env.MURAGE_CLOUD_ROLE === "home" ? `${cloudHomeCopy.cloudClaudeSigninRenew}.` : ORG_LOGIN_OFF.test(text) ? CLAUDE_ORG_LOGIN_LINE : text || "Claude needs you to sign in. Open engine setup to continue.",
-                setup: !injected.injected, ...(!injected.injected ? { authRequired: true } : { details: text }),
-              });
-              break;
-            }
-            if (claudeVersionTooOld(o, text)) {
-              if (session.turn) session.turn.updateRequired = true;
-              emit({ ...base(threadId, currentTurnId()), type: "runtime.error", message: text, setup: true, claudeUpdate: true });
-              break;
-            }
-            if (text.trim()) {
-              // fallback delta for CLIs/paths that never streamed the block
-              if (!session.turn?.sawStreamDelta) {
-                noteFirstToken(threadId, session.turn);
-                emit({ ...base(threadId, currentTurnId()), type: "content.delta", streamKind: "assistant_text", delta: text });
+            // A helper's completed message: its words, sign-in or API error and usage are the helper's own (the bot gets its report as
+            // the Task's result). Its tool calls stay: the approval path and the safety checks below read them.
+            const fromHelper = Boolean(o.parent_tool_use_id);
+            if (!fromHelper) {
+              const text = firstText(msg.content);
+              const bedrockRow = o.is_api_error_message ? bedrockRowFor(text, { isApiError: true, isErrorResult: false, stopRequested: session.turn?.stopRequested }) : null;
+              // M9: a frame that arrives with the Stop already requested is the Stop's, never the Claude sign-in card
+              if (config.bedrock && o.is_api_error_message && session.turn?.stopRequested) break;
+              if (bedrockRow) {
+                if (session.turn) session.turn.bedrockFailed = true;
+                emit({ ...base(threadId, currentTurnId()), type: "runtime.error", message: bedrockRow.message, errorKind: bedrockRow.errorKind });
+                break;
               }
-              if (session.turn) {
-                session.turn.sawStreamDelta = false;
-                session.turn.answered = true;
+              const providerError = o.is_api_error_message ? cliFluxBudget(registerBusyloopPayloadSite("classify", { ...o, message: text }), budgetRoute) : undefined;
+              if (providerError) {
+                if (session.turn) session.turn.fluxDecision = providerError.fluxDecision;
+                emit({ ...base(threadId, currentTurnId()), type: "runtime.error", message: providerError.fluxDecision ? gatewayBusyLine("Flux", providerError.fluxDecision.reason === "other" ? "busy" : providerError.fluxDecision.reason) : "This Flux key has reached its budget.", providerError, ...(providerError.fluxDecision ? { fluxDecision: providerError.fluxDecision, httpStatus: providerError.httpStatus, gatewayResetsAt: providerError.fluxResetsAt } : {}) });
+                break;
               }
-              emit({ ...base(threadId, currentTurnId()), type: "item.completed", itemType: "assistant_text", origin: "engine", text });
+              if (claudeAuthFailure(o, text)) {
+                if (session.turn) session.turn.authFailed = true;
+                emit({ ...base(threadId, currentTurnId()), type: "runtime.error",
+                  message: injected.injected ? "Your AI service did not accept the saved sign-in. Check its connection in Settings, Models & engines, then try again."
+                    : process.env.MURAGE_CLOUD_ROLE === "home" ? `${cloudHomeCopy.cloudClaudeSigninRenew}.` : ORG_LOGIN_OFF.test(text) ? CLAUDE_ORG_LOGIN_LINE : text || "Claude needs you to sign in. Open engine setup to continue.",
+                  setup: !injected.injected, ...(!injected.injected ? { authRequired: true } : { details: text }),
+                });
+                break;
+              }
+              if (claudeVersionTooOld(o, text)) {
+                if (session.turn) session.turn.updateRequired = true;
+                emit({ ...base(threadId, currentTurnId()), type: "runtime.error", message: text, setup: true, claudeUpdate: true });
+                break;
+              }
+              // the block is complete: nothing of it is left to save at a Stop
+              if (session.turn) session.turn.openText = undefined;
+              if (text.trim()) {
+                // fallback delta for CLIs/paths that never streamed the block
+                if (!session.turn?.sawStreamDelta) {
+                  noteFirstToken(threadId, session.turn);
+                  emit({ ...base(threadId, currentTurnId()), type: "content.delta", streamKind: "assistant_text", delta: text });
+                }
+                if (session.turn) {
+                  session.turn.sawStreamDelta = false;
+                  session.turn.answered = true;
+                }
+                emit({ ...base(threadId, currentTurnId()), type: "item.completed", itemType: "assistant_text", origin: "engine", text });
+              }
             }
             for (const b of Array.isArray(msg.content) ? msg.content : []) {
               if (b.type === "tool_use") {
                 if (typeof b.id === "string" && typeof b.name === "string") toolNameByUse.set(b.id, b.name);
                 const callKey = claudeToolKey(b.name, b.input);
+                stepCalled({ threadId, turnId: currentTurnId(), itemId: b.id }, { tool: b.name, input: b.input });
                 emit({ ...base(threadId, currentTurnId()), type: "item.started", itemType: "tool", origin: "engine", itemId: b.id, title: b.name, input: b.input, callKey, ...(typeof b.id === "string" && b.id ? { callId: b.id } : {}), ...(startedToolKeys.late(threadId, currentTurnId(), callKey) ? { lateFrame: true } : {}) });
                 // V5: after the item is emitted (its mark is set in that handler), release an ask waiting for it
                 startedToolKeys.note(threadId, currentTurnId(), callKey);
               }
             }
-            if (msg.usage) {
+            if (msg.usage && !fromHelper) {
               emit({
                 ...base(threadId, currentTurnId()),
                 type: "thread.token-usage.updated",
@@ -6611,9 +6696,20 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             for (const b of Array.isArray(o.message?.content) ? o.message.content : []) {
               if (b.type === "tool_result") {
                 // queued input written well before this point goes into the next model call
-                if (session.turn) session.turn.lastReadSeq = ++steerReadSeq;
-                if (session.turn?.unreadSteers) { const at = Date.now() - STEER_FOLD_MARGIN_MS; session.turn.unreadSteers = session.turn.unreadSteers.filter((written) => written.at > at); }
-                emit({ ...base(threadId, currentTurnId()), type: "item.completed", itemType: "tool", itemId: b.tool_use_id, ok: !b.is_error, result: b.content });
+                // (the bot's own; a helper's next call does not carry it)
+                if (session.turn && !o.parent_tool_use_id) session.turn.lastReadSeq = ++steerReadSeq;
+                if (session.turn?.unreadSteers && !o.parent_tool_use_id) { const at = Date.now() - STEER_FOLD_MARGIN_MS; session.turn.unreadSteers = session.turn.unreadSteers.filter((written) => written.at > at); }
+                stepReturned({ threadId, turnId: currentTurnId(), itemId: b.tool_use_id }, b.content);
+                const saidNo = session.refusedCalls?.delete(b.tool_use_id) === true;
+                const failure = !saidNo && b.is_error ? toolResultText(b.content).trim() : "";
+                const rule = CLAUDE_RULE_REFUSAL.test(failure);
+                // Keep the CLI's folder names and command output out of the public row.
+                const detail = rule
+                  ? /was blocked\. For security, Claude Code (?:may|can) only .*working director/.test(failure) ? CLAUDE_BLOCKS.claudeFolder : CLAUDE_BLOCKS.claudePermission
+                  : /^(?:Exit code 126\s+)?Murage could not confirm the folder this command starts in, so it did not run it;/.test(failure) ? CLAUDE_BLOCKS.startFolder : undefined;
+                emit({ ...base(threadId, currentTurnId()), type: "item.completed", itemType: "tool", itemId: b.tool_use_id, ok: !b.is_error, result: b.content,
+                  ...(saidNo && b.is_error ? { denied: true as const } : {}),
+                  ...(saidNo ? { refused: "murage" as const } : detail ? { refused: "unknown" as const, detail } : {}) });
                 // The proxy fails closed when it cannot reach the broker, and its own
                 // stderr only reaches the engine's MCP log: say so in the app log.
                 if (toolResultText(b.content).includes(BROKER_UNAVAILABLE_NOTE)) {
@@ -6670,6 +6766,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             const request = o.request && typeof o.request === "object" && !Array.isArray(o.request) ? o.request : {};
             if (request.subtype === 'hook_callback' && request.callback_id === CLAUDE_BASH_WIPE_CALLBACK) {
               const live = session.turn, input = request.input;
+              const toolUse = request.tool_use_id ?? input?.tool_use_id;
+              const itemId = typeof toolUse === "string" && toolUse ? toolUse : undefined;
               const answer = (response: Record<string, unknown>) => writeControlResponse(session, threadId, { subtype: 'success', request_id: requestId, response }, live?.releaseBinding ?? null, "claude.control.c");
               const deny = () => answer({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' } });
               if (!live || live.settled || live.stopRequested || live.lateContinuation || session.closing) { deny(); break; }
@@ -6681,8 +6779,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               void relayClaudeBash(session.broker.socketPath, input.tool_input, abort.signal,
                 ()=>({...wipeContextFor(threadId,turn.warmIdentity?.botId),cwd,project:cwd,dialect:'sh',platform:process.platform,env:wipeEnvironment(undefined,childHanded.env,childHanded.absent),unseen:{sessionEdits:authenticatedTurnWrittenScripts(threadId,instanceId,live.turnId)},sessionEdits:authenticatedTurnWrittenScripts(threadId,instanceId,live.turnId)}),
                 ()=>live.permissionNow?.().noLimits===true,
-                (raw,signal,recoveryScript)=>session.broker!.recoverBash(raw,signal,recoveryScript),
-                id=>session.broker!.registerOutOfBand(id)).then(response => {
+                (raw,signal,recoveryScript)=>session.broker!.recoverBash(raw,signal,recoveryScript,itemId),
+                id=>session.broker!.registerOutOfBand(id), itemId).then(response => {
+                // the wipe check said no without a card; a "no" given on a card is told by its own ask
+                if (itemId && (response.hookSpecificOutput as { permissionDecision?: unknown } | undefined)?.permissionDecision === "deny") (session.refusedCalls ??= new Set()).add(itemId);
                 if (hooks.get(requestId) !== abort) return;
                 hooks.delete(requestId);
                 if (session.turn !== live || live.settled || live.stopRequested || session.closing) deny();
@@ -6888,6 +6988,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const stdoutLines = createBoundedLineSplitter({
         onLine: (line) => {
           if (!line.trim()) return;
+          session.stderr.answered();
           // The process can serve several operations. Bind this frame to the
           // host SessionTurn now; any async work/flush it starts retains this
           // exact context after that operation ends or the process is reused.
@@ -6899,7 +7000,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         // that settles the turn still carries the mark. A mark, never a stop.
         onFit: (line) => {
           let o: any;
-          try { o = JSON.parse(line); } catch { o = null; }
+          try { o = registerBusyloopPayloadSite("read", JSON.parse(line)); } catch { o = null; }
           if (o && typeof o === "object" && !Array.isArray(o) && o.type === "control_request") {
             const requestId = typeof o.request_id === "string" ? o.request_id : null;
             if (!requestId) return;
@@ -6943,6 +7044,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // is just a session ending
       // the usage the first result reported while background helpers still run is held on the turn: a Stop or a close keeps it on the ending
       const heldBgUsage = () => (session.turn?.bg?.waiting ? { ...session.turn.bg.usage } : undefined);
+      /** The process is gone and completes this block no more: what the owner already read of it is saved as the reply so far. */
+      const saveOpenText = (t: SessionTurn) => {
+        if (t.openText?.trim() && !fencedOf(t)) emit({ ...base(threadId, t.turnId), type: "item.completed", itemType: "assistant_text", origin: "engine", text: t.openText });
+        t.openText = undefined;
+      };
       const onChildClose = (code: number | null) => {
         warmPool.release(session);
         // First, for every way out of here: the process is gone, whether its turn ends, is tried again or never began.
@@ -6953,7 +7059,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           // Mask the whole capture before clipping it. Neither the cursor
           // nor the prompt belongs in this diagnostic, and it grants no retry.
           // The cursor is named outright, since Claude can echo it as plain text no credential pattern matches.
-          const reason = session.stderr.redactedEnd(8_192).split(sessionId).join("[session]");
+          const reason = session.stderr.cardEnd(8_192).split(sessionId).join("[session]");
           console.warn(`Claude could not resume the saved session (exit code ${code})${reason ? `: ${reason}` : ""}`);
         }
         if (session.turn && !session.turn.settled && session.turn.stopRequested) {
@@ -6963,6 +7069,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           // drivers, with no runtime error card and no Retry. A stopped turn
           // is never replayed (U-17).
           retryState.delete(threadId);
+          // a quit and a Stop end the process in mid-sentence too: the text so far stays, as with every ACP engine
+          saveOpenText(session.turn);
           settle(true, "cancelled", null, heldBgUsage(), { helperCloseConfirmed: true });
         } else if (session.turn && !session.turn.settled && isTerminal(session.turn.fluxDecision)) {
           retryState.delete(threadId);
@@ -6990,7 +7098,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           const message = `claude exited ${code} before result${session.stderr.text ? `: ${session.stderr.text.trim().slice(-300)}` : ""}`;
           const verdict = classifyError({ exitCode: code, stderr: message });
           // The classifier reads the raw exit above; the chat reads plain words.
-          const shown = engineClosedLine(ENGINE, code, undefined, session.stderr.lastWords());
+          const shown = engineClosedLine(ENGINE, code, undefined, session.stderr.lastWords(), Boolean(session.initHandled && closingTurn.promptSent));
           // SR04: forget the dead cursor even when this launch cannot be replayed.
           const mountedRoom = mounted && turn.roomMember && !turn.draftOnly;
           const exactLoss = () => session.stderr.text.split(/\r?\n/).some(line => /^(?:Error: )?No conversation found with session ID: (.+)$/i.exec(line.trim())?.[1] === sessionId);
@@ -7041,6 +7149,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             sessions.delete(threadId);
             session.turn = null;
             retry.attempt++;
+            retry.ended = session;
             const delayMs = computeBackoff(retry.attempt - 1);
             emit({
               ...base(threadId, turnId),
@@ -7052,6 +7161,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             void (async () => {
               const wait = interruptibleDelay(delayMs * retryScale, retryAbort.signal);
               await stopGate.cleanupStep(e, wait.promise);
+              retry.ended = undefined;
               // an interrupt during the backoff landed here via stop(); the
               // turn settles as cancelled and no zombie relaunch happens.
               // A dispose during the backoff ends the turn here too (closing, by the entry's finish).
@@ -7101,6 +7211,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             return;
           }
           retryState.delete(threadId);
+          // What the owner already read stays: the unfinished block is saved ahead of the line that says the reply stopped.
+          saveOpenText(closingTurn);
           turnError({ message: shown });
           // the process died before the prompt was even attempted (the baseline
           // wait) or its write was refused: the prompt never reached the CLI
@@ -7164,7 +7276,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           session.closedIs(true);
           unretire(session);
           refreshBlocked(threadId, session);
-          onChildClose(code);
+          // The process may be ending a later turn than the one that started it: what it says belongs to that turn.
+          emissionSource.run(session.turn?.sourceContext, () => onChildClose(code));
         };
         void session.finishClose();
       });
@@ -7314,7 +7427,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (mcpGate.missing.length) launchTurn.toolsUnavailable = mcpGate.missing;
       if (mcpGate.readiness === "unknown" && mcpGate.required.length) launchTurn.mcpReadiness = "unknown";
       try {
-        launchTurn.submission = stopGate.launch(e, () => writeUser(session, threadId, withToolsNotice(turnPrompt, mcpGate, Boolean(turn.engineCommand)), launchTurn.boundary, turn.images, turn.beforeSubmit, turn));
+        launchTurn.submission = stopGate.launch(e, () => writeUser(session, threadId, withToolsNotice(turnPrompt, mcpGate, Boolean(turn.engineCommand), session.relay), launchTurn.boundary, turn.images, turn.beforeSubmit, turn));
       } catch (error) {
         if (!(error instanceof GateStopped)) throw error;
         // a mark landed before the write: nothing is written, the stop reaches the child, its close settles the turn
@@ -7519,7 +7632,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const probed = await cachedCliVersion(config.cli, probeEnv, execCli);
       // Upstream #3433: a slow probe keeps the last version; only a real miss reads as not installed.
       const probe = snapshotVersionOf(probed.error, probed.stdout);
-      if (!("version" in probe)) return { state: "unavailable", reason: probe.reason };
+      if (!("version" in probe)) return { state: "unavailable", ...probe };
       const { version } = probe;
       // Below the qualified minimum a turn would be refused: offer the update, not a sign-in.
       if (claudeVersionVerdict(version) !== "ok") return { state: "unavailable", version, reason: CLAUDE_UPDATE_MESSAGE };
@@ -7535,12 +7648,16 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // How it bills is unknown too, so neither "subscription" nor "API key" is claimed.
       if (auth.signedIn === undefined) return { state: "available", version, authUnverified: true, reason: auth.error };
       const authenticated = auth.signedIn;
+      planUsageService.claudeSignIn(claudePlanSubject(instanceId), authenticated && auth.billing !== "metered" ? auth.signIn ?? "" : undefined);
       // Cloud home: the launcher holds a long-lived token; offer its renewal before it lapses.
       const renewSignIn = await cloudClaudeRenewalDue(authenticated);
       // claudeEnvironment strips ANTHROPIC_API_KEY, but the CLI's own login can still be an API key (a Console
       // "/login managed key", apiKeyHelper, Bedrock/Vertex): the probe runs on the turn's environment, so its
       // authMethod is the login a turn bills to. Unknown leaves billing unset ("as reported by the engine").
-      return { state: "available", version, authenticated, ...(auth.billing ? { billing: auth.billing } : {}), ...(renewSignIn ? { renewSignIn: true } : {}) };
+      // The owner's settings can still send the turn to another provider: then a "subscription" is not claimed either.
+      const planUnproven = auth.billing === "subscription" && claudePaidElsewhere(probeEnv,
+        [...claudeSettingsEnvFiles(probeEnv, process.cwd()).filter((file) => file.source === "user").map((file) => file.path), ...claudeManagedSettingsFiles()]);
+      return { state: "available", version, authenticated, ...(auth.billing && !planUnproven ? { billing: auth.billing } : {}), ...(renewSignIn ? { renewSignIn: true } : {}) };
     };
 
     /** One-shot Claude call with the prompt on stdin, never argv. Approval
@@ -7686,7 +7803,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           if (code === 0 && result && !failed) { finish(); return; }
           // a refusal of the launch flags only counts from before the CLI's `init`
           const refusal = claudeLaunchRefusalError(preInitStderr ?? stderr.text);
-          finish(refusal ?? new Error(failed ?? (stderr.redactedEnd(8_192) || (code === 0 ? "Claude review gave no result" : `Claude review exited ${code}`))));
+          finish(refusal ?? new Error(failed ?? (stderr.cardEnd(8_192) || (code === 0 ? "Claude review gave no result" : `Claude review exited ${code}`))));
         });
         // pre-aborted: kill, no stdin.end, nothing released
         if (signal?.aborted) onAbort();
@@ -7767,7 +7884,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             if (proof?.threadId !== threadId) return { closeConfirmed: false, reason: "stop-failed" };
             return exactStopResult(proof);
           }
-          const target = sessions.get(threadId);
+          // Between two tries the turn has no process but the one that ended: its exit is what this Stop waits for. Without it nothing could
+          // ever confirm the Stop, and the chat stayed busy.
+          const target = sessions.get(threadId) ?? retryState.get(threadId)?.ended;
           const targets = [...new Set([...(target ? [target] : []), ...(retiringByThread.get(threadId) ?? [])])];
           live?.stop();
           if (live) rememberStopProof(threadId, live.turnId, targets, targets.length === 0);
@@ -7830,15 +7949,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           const elicitAsk = elicitAsks.get(`${threadId}\u0000${requestId}`);
           if (elicitAsk) {
             if (decision.behavior !== "answer") {
-              elicitAsk.end("decline", "user");
-              return "rejected";
+              return await elicitAsk.end("decline", "user") ? "rejected" : "unavailable";
             }
             // answers that do not fit the card are not delivered: the card stays, as the broker's do
             const given = decision.answers?.length ? decision.answers : answersFromMessage(elicitAsk.questions, decision.message);
             const checked = given ? validateAnswers(elicitAsk.questions, given) : null;
             if (!checked?.ok) return "unavailable";
-            elicitAsk.end("accept", "user", checked.answers);
-            return "answered";
+            return await elicitAsk.end("accept", "user", checked.answers) ? "answered" : "unavailable";
           }
           // fail-closed by construction: no broker, or an ask that already
           // timed out / settled, is `unavailable` — the caller denies

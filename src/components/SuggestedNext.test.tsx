@@ -5,6 +5,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { suggestedNextSteps } from "../../shared/suggested-next";
 import { SuggestedNext, useSuggestedNext } from "./SuggestedNext";
 
 const mocks = vi.hoisted(() => ({ api: vi.fn() }));
@@ -14,7 +15,7 @@ let root: Root, host: HTMLDivElement;
 const picked: string[] = [];
 function Harness({ newestId, busy, setting }: { newestId: string; busy: boolean; setting?: boolean }) {
   const steps = useSuggestedNext("thread-a", newestId, busy, setting);
-  return createElement(SuggestedNext, { botName: "Nova", steps, onPick: (step: string) => picked.push(step) });
+  return createElement(SuggestedNext, { steps, onPick: (step: string) => picked.push(step) });
 }
 const show = async (newestId: string, busy = false, setting?: boolean) => { await act(async () => { root.render(createElement(Harness, { newestId, busy, setting })); }); await act(async () => {}); };
 const chips = () => [...host.querySelectorAll<HTMLButtonElement>("[data-suggested-next] button")].map(button => button.textContent);
@@ -31,7 +32,10 @@ describe("Suggested next chips", () => {
     mocks.api.mockResolvedValue({ messageId: "m2", suggestions: ["Yes, add tests", "Not now"] });
     await show("m2");
     expect(mocks.api).toHaveBeenCalledWith("/api/threads/thread-a/suggested-next");
-    expect(host.textContent).toContain("Suggested next · Nova");
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 410)); });
+    expect(host.querySelector('[role="group"]')?.getAttribute("aria-label")).toBe("Suggested answers");
+    expect(host.querySelector("button")?.getAttribute("aria-label")).toBe("Send: Yes, add tests");
+    expect(host.textContent).not.toContain("Suggested next · Nova");
     expect(chips()).toEqual(["Yes, add tests", "Not now"]);
     await act(async () => { host.querySelectorAll<HTMLButtonElement>("[data-suggested-next] button")[0]!.click(); });
     expect(picked).toEqual(["Yes, add tests"]);
@@ -65,4 +69,44 @@ describe("Suggested next chips", () => {
     await show("m2");
     expect(host.querySelector("[data-suggested-next]")).toBeNull();
   });
+});
+
+it("keeps answers inert for 400 ms and never renders more than the approved offer", async () => {
+  vi.useFakeTimers();
+  try {
+    mocks.api.mockResolvedValue({ messageId: "m2", suggestions: suggestedNextSteps("Want me to add tests?") });
+    await show("m2");
+    const enabled = () => [...host.querySelectorAll("button:enabled")].map(b => b.textContent);
+    act(() => { vi.advanceTimersByTime(399); });
+    expect(enabled()).toEqual([]);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(enabled()).toEqual(["Yes, add tests", "Not now"]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("three real answers are peers, with three send arrows and no extra action", async () => {
+  const choices = ["The date", "The price", "The address"];
+  mocks.api.mockResolvedValue({ messageId: "m2", suggestions: choices });
+  await show("m2");
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 410)); });
+  expect(chips()).toEqual(choices);
+  expect(host.querySelectorAll("button svg")).toHaveLength(3);
+  expect(host.querySelectorAll("button:enabled")).toHaveLength(3);
+});
+
+it("does not split four choices into guessed buttons", async () => {
+  mocks.api.mockResolvedValue({ messageId: "m2", suggestions: ["One", "Two", "Three", "Four"] });
+  await show("m2");
+  expect(chips()).toEqual([]);
+});
+
+it("keeps a complete list even when the first two choices sound like an offer", async () => {
+  const suggestions = suggestedNextSteps("Which one?\n1. Yes, add tests\n2. Not now\n3. What did you change?");
+  mocks.api.mockResolvedValue({ messageId: "m2", suggestions });
+  await show("m2");
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 410)); });
+  expect(chips()).toEqual(["Yes, add tests", "Not now", "What did you change?"]);
+  expect(host.querySelectorAll("button svg")).toHaveLength(3);
+  act(() => host.querySelectorAll("button")[2]!.click());
+  expect(picked).toEqual(["What did you change?"]);
 });

@@ -91,11 +91,15 @@ describe("X3 scan corrections", () => {
     const scan = readFileSync("server/testing/pinned/verification/gate-credential-writers-1018.md", "utf8").split("## Files visible inside a Cloud turn")[1] ?? "";
     const launcher = readFileSync("deploy/cloud-home/murage-turn-launch.py", "utf8").split("\n");
     let inRender = false;
-    for (const [index, line] of launcher.entries()) {
+    const rendered: string[] = [];
+    for (const line of launcher) {
       if (line.startsWith("def render_plan(")) inRender = true;
       else if (inRender && line.startsWith("def ")) break;
-      if (inRender && /^\s+put\(/.test(line)) expect(scan).toContain("murage-turn-launch.py:" + (index + 1) + " |");
+      // Its render name, the last argument: a put without one, a new one or a renamed one has no row.
+      if (inRender && /^\s+put\(/.test(line)) rendered.push(/, "([a-z.-]+)"\)\s*$/.exec(line)?.[1] ?? line.trim());
     }
+    expect(rendered.length).toBeGreaterThan(0);
+    expect([...scan.matchAll(/murage-turn-launch\.py:\d+ \| ([^|]+) \|/g)].map((row) => row[1])).toEqual(rendered);
     const claude = readFileSync("server/drivers/claude.ts", "utf8");
     expect(claude.match(/claudeIsolation\(/g)).toHaveLength(3);
     expect(claude).toContain("...claudeIsolation(env, process.cwd())");

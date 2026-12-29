@@ -124,11 +124,11 @@ it.each(['quit','return'].flatMap(action=>['preflight','space','prepare','cleanu
  else {expect(state.job!.id).not.toBe(old.job!.id);expect(state.phase).toBe(boundary==='cleanup'?'needs-review':'skipped');expect(state.waiting).toBeUndefined();expect(f.c().committedState().seen).toContain(old.job!.occurrence);}
  if(boundary==='prepare'||boundary==='cleanup')expect(f.calls).toContain('release');f.verifyArtifacts();
 });
-it('T-closed-cadence T-H2: one closed claim renews the deadline; key loss reviews with exact diagnostics',async()=>{
+it('T-closed-cadence T-H2: one closed claim renews the deadline; key loss waits with exact diagnostics',async()=>{
  const f=await rig({enabled:true,closed:true});f.seedReceipt();f.advance(3600001);f.setFree(1);
  expect((await f.make().runClosedDue()).status).toBe('not-due');const old=f.c().status().waiting!;
  f.advance(old.nextAt-f.now());const writes=atomicWriteCount(f.side);expect((await f.make().runClosedDue()).status).toBe('not-due');expect(atomicWriteCount(f.side)).toBe(writes+1);expect(f.c().committedState().lastClosedResult?.status).toBe('not-due');
- f.advance(900000);f.setFree(100*GiB);rmSync(f.keyFile);expect((await f.make().runClosedDue()).status).toBe('needs-review');expect(f.c().status().captureFailure).toEqual({stage:'references',code:'BACKUP_RECOVERY_KEY_MISSING'});expect(f.calls).not.toContain('capture');
+ f.advance(900000);f.setFree(100*GiB);rmSync(f.keyFile);expect((await f.make().runClosedDue()).status).toBe('not-due');expect(f.c().status().waiting).toMatchObject({cause:'drive',code:'BACKUP_RECOVERY_KEY_MISSING'});expect(f.calls).not.toContain('capture');
 });
 it('T-wait-return BF-3: a failed automatic cleanup stays latched, then explicit Return retries and retains the wait',async()=>{
  const f=await rig();await f.host.runNow(f.c().status().revision);let shutdown=false,fail=true,cleanups=0,relaunches=0,shown=0,destroyed=0;

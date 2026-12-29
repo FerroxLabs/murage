@@ -8,7 +8,7 @@ import { DATA_DIR } from "./config.ts";
 import { ownedPath, WorkspaceTreeError, type RootSnapshot } from "./data-roots.ts";
 import { taskWorkspacePath } from "./workspace.ts";
 import { linkMoves, ownLinkTail, readLinkIdentity, sameLinkIdentity, removeLinkChecked, relinkDirectoryChecked, LinkIdentityError, NotALinkError, type LinkIdentity, removeLinkWithRetry } from "./link-removal.ts";
-import { skillAvailableForAudience, listSkills, snapshotProceduralSkill, assertSkillProcedureEvidence, type SkillProcedureContext, type SkillProcedureEvidence, fitSkillIndex, skillIndexOmissionNotice, nativeLinkPointsToSkill, onSkillsSwitchedOff, sweepBotSkills, LinkedSkillFileError } from "./skills.ts";
+import { skillAvailableForAudience, listSkills, snapshotProceduralSkill, assertSkillProcedureEvidence, type SkillProcedureContext, type SkillProcedureEvidence, fitSkillIndex, manualOnlySkill, skillIndexOmissionNotice, nativeLinkPointsToSkill, onSkillsSwitchedOff, sweepBotSkills, LinkedSkillFileError } from "./skills.ts";
 import { skillFileText, skillsForAudience, skillsForBot, type BundledSkill, type LiveUserScope } from "./skill-library.ts";
 import type { InstalledPlaybook } from "./store.ts";
 
@@ -38,6 +38,11 @@ export class PinnedProceduresError extends LocalSetupError {
 const fail=():never=>{throw new PinnedProceduresError();};
 const pinErrnos=new Set(["ENOENT","EACCES","EPERM","EISDIR","ENOTDIR","ELOOP","EBUSY"]);
 function pinRead<T>(read:()=>T):T {try{return read();}catch(error){if(pinErrnos.has((error as NodeJS.ErrnoException).code??""))throw new PinnedProceduresError(error);throw error;}}
+/** A new file whole or not at all: what a full disk cut short is taken away again, or its wrong bytes would refuse every later turn of this chat. */
+function writeNew(path:string,bytes:string|Buffer,mode:number):void {
+  try{writeFileSync(path,bytes,{flag:"wx",mode});}
+  catch(error){if((error as NodeJS.ErrnoException).code!=="EEXIST")rmSync(path,{force:true});throw error;}
+}
 const safeId=(id:string)=>/^[\w-]+$/.test(id);
 function ownedDirectory(path:string):void {
   // `relative()` emits the platform's own separator, so testing for "/" let a
@@ -142,7 +147,7 @@ export function createProcedurePin(botId:string,threadId:string,catalogue:Bundle
   ownedDirectory(root);
   const path=join(root,`${bundleId}.json`);
   if(existsSync(path)){if(digest(regularBytes(path))!==bundleId)fail();}
-  else {const temp=join(root,`.${randomUUID()}.json`);writeFileSync(temp,bytes,{flag:"wx",mode:0o600});renameSync(temp,path);}
+  else {const temp=join(root,`.${randomUUID()}.json`);writeNew(temp,bytes,0o600);renameSync(temp,path);}
   return {schema:1,bundleId};
 }
 export function readProcedureBundle(botId:string,threadId:string,pin:ProcedurePin):ProcedureBundle {return pinRead(()=>readProcedureBundleInner(botId,threadId,pin));}
@@ -272,14 +277,14 @@ export function preparePinnedProcedures(botId:string,threadId:string,pin:Procedu
     else{
       if(isPublished&&!file.path.startsWith("owner/"))fail();
       const bytes=Buffer.from(file.bytes,"base64");if(digest(bytes)!==file.sha256)fail();
-      writeFileSync(path,bytes,{flag:"wx",mode:file.executable?0o500:0o400});
+      writeNew(path,bytes,file.executable?0o500:0o400);
     }
   }
   // Additional injected files are not part of the pin either.
   const inspect=(path:string,expected:Set<string>,prefix="")=>{for(const name of readdirSync(path)){if(!prefix&&name===".complete")continue;const key=prefix?`${prefix}/${name}`:name,full=join(path,name),stat=lstatSync(full);if(stat.isSymbolicLink())fail();if(stat.isDirectory())inspect(full,expected,key);else if(!expected.has(key)||!stat.isFile())fail();}};
   inspect(root,new Set(bundle.files.filter(file=>!file.path.startsWith("owner/")).map(file=>file.path)));
   if(ownerRoot)inspect(ownerRoot,new Set(owned.map(file=>file.path)));
-  if(!isPublished)writeFileSync(published,pin.bundleId,{flag:"wx",mode:0o400});
+  if(!isPublished)writeNew(published,pin.bundleId,0o400);
   else if(regularBytes(published).toString()!==pin.bundleId)fail();
   });
   // Native discovery dirs exist only when a skill is linked into them, as
@@ -296,13 +301,18 @@ export function preparePinnedProcedures(botId:string,threadId:string,pin:Procedu
   // does not refuse the turn when no link is left behind: the index below
   // names each pinned SKILL.md by its exact path, and the caller tells the
   // user which skills it affected. A link it could not remove refuses it.
+  // A skill marked "only when I ask" stays pinned for the owner's /name; the engine is neither told of it nor given a link.
+  const offered=bundle.imported.filter(skill=>{
+    const file=bundle.files.find(file=>file.path===`skills/${skill.name}/SKILL.md`);
+    return !file||!manualOnlySkill(Buffer.from(file.bytes,"base64").toString("utf8"));
+  });
   const unlinked:string[]=[];
   if(native){
-    const pinned=new Set(bundle.imported.map(skill=>skill.name));
+    const pinned=new Set(offered.map(skill=>skill.name));
     sweepRelinks(desk,threadId,root);
     for(const dir of [".claude/skills",".agents/skills",".grok/skills"]){
       const directory=join(desk,dir),dirTag=dir.split("/")[0]!.slice(1);
-      if(!bundle.imported.length){if(!existsSync(directory))continue;try{ownedDirectory(directory);}catch{continue;}}
+      if(!offered.length){if(!existsSync(directory))continue;try{ownedDirectory(directory);}catch{continue;}}
       else ownedDirectory(directory);
       for(const name of readdirSync(directory)){
         if(pinned.has(name))continue;
@@ -311,7 +321,7 @@ export function preparePinnedProcedures(botId:string,threadId:string,pin:Procedu
         if(ownLinkTail(identity.text,{threadId,name,target})!=="ours")continue;
         replaceOwnLink(desk,threadId,dirTag,name,link,target,identity,false);
       }
-      for(const skill of bundle.imported){
+      for(const skill of offered){
         const link=join(directory,skill.name),target=join(root,"skills",skill.name);
         let identity:LinkIdentity|undefined;
         try{const stat=lstatSync(link,{throwIfNoEntry:false});if(stat)identity=readLinkIdentity(link);}catch(error){foreignFailure(error);}
@@ -326,7 +336,7 @@ export function preparePinnedProcedures(botId:string,threadId:string,pin:Procedu
   }
   // A skill that does not fit the index is counted in a notice, not dropped
   // without a word (upstream #2060).
-  const candidates=bundle.imported.map(skill=>`- ${skill.name}: ${skill.description} Read ${JSON.stringify(join(root,"skills",skill.name,"SKILL.md"))}.`);
+  const candidates=offered.map(skill=>`- ${skill.name}: ${skill.description} Read ${JSON.stringify(join(root,"skills",skill.name,"SKILL.md"))}.`);
   const lines=fitSkillIndex(candidates,(kept,omitted)=>importedSkillsPrompt(kept,omitted));
   // `ownerRoot`: the folder holding the owner's own skills, for the owner turn's engine to read (index.ts grantedDirs).
   return {catalogue:bundle.catalogue.map(skill=>({...skill,directory:at(skill.directory)})),playbooks:bundle.playbooks,

@@ -70,6 +70,8 @@ export const PLAN_USAGE_BOUNDS = {
   ownerIntervalMs: 30_000,
   /** A reading stays current this long after its report. */
   freshMs: 10 * 60_000,
+  /** Claude reports only while it answers, and nothing may ask it: its last word counts this long, and never past its own reset. */
+  claudeFreshMs: 60 * 60_000,
   /** Retry steps after a failed read, then the last step repeats. */
   retryStepsMs: [60_000, 5 * 60_000, 15 * 60_000] as readonly number[],
   /** Source ledgers kept after their subject goes (design section 15.2); the oldest idle one is evicted past this. */
@@ -239,6 +241,29 @@ export class PlanReadError extends Error {
   }
 }
 
+const CLAUDE_WINDOWS = { five_hour: 5 * 3_600, seven_day: 7 * 86_400 } as const;
+/**
+ * What Claude Code says about its plan during a turn (`rate_limit_event`, claude.ai sign-ins only): the five hour and the seven day
+ * window. `utilization` is a share of 1 there. A window is kept only when the engine gave its share, or said it is used up; the
+ * per-model and extra-usage limits are not a reading of the whole plan and are left out. Everything else in the frame is dropped.
+ */
+export function normalizeClaudeRateLimits(info: unknown): PlanWindow[] {
+  if (!isRecord(info)) return [];
+  const each = isRecord(info.unifiedWindows) ? info.unifiedWindows : {};
+  const out: PlanWindow[] = [];
+  for (const windowId of ["five_hour", "seven_day"] as const) {
+    const named = info.rateLimitType === windowId ? info : undefined;
+    const own = isRecord(each[windowId]) ? each[windowId] : undefined;
+    const share = own?.utilization ?? named?.utilization;
+    const usedPercent = typeof share === "number" && share >= 0 ? planPercent(Math.min(100, Math.round(share * 100))) : null;
+    const used = named?.status === "rejected" || own?.status === "rejected";
+    if (usedPercent === null && !used) continue;
+    out.push({ bucketId: "claude", windowId, label: "Claude", scope: "account", model: null, usedPercent, windowSeconds: CLAUDE_WINDOWS[windowId],
+      resetsAt: planEpochSecondsToMs(own?.resetsAt ?? named?.resetsAt), enforcement: used ? "hard" : "unknown", limitKind: used ? "engine" : null });
+  }
+  return out;
+}
+
 interface Bucket { windows: PlanWindow[]; seq: number }
 /**
  * A subject's source identity (design section 15.2). Kept after the subject's last process goes, as a tombstone, so
@@ -295,6 +320,10 @@ export interface PlanUsageCounters { reads: number; ok: number; failed: number; 
 
 export class PlanUsageService {
   private readonly subjects = new Map<string, Subject>();
+  /** Claude's last word per sign-in, each window with the time it was heard. Memory only, like every reading here. */
+  private readonly heard = new Map<string, { at: number; window: PlanWindow }[]>();
+  /** Which sign-in each Claude engine last had (a one-way mark, never shown or stored), and how often it changed. */
+  private readonly claudeSignIns = new Map<string, { mark: string | undefined; rev: number }>();
   /** Source ledgers by subject, oldest-touched first (a Map keeps insertion order; a touch re-inserts). */
   private readonly ledgers = new Map<string, Ledger>();
   /** Raised by every ledger eviction: no generation below it registers on a ledger created afterwards (section 15.2). */
@@ -452,6 +481,36 @@ export class PlanUsageService {
     s.unsupported.clear();
     // the entry stays (one per configured account) so the account reads as unresolved, not as never seen
   }
+
+  /** A running Claude turn reported its plan. No process is held for it, so the reading outlives the turn until it is too old. */
+  hearClaude(subjectKey: string, info: unknown, signInRev = this.claudeSignInRev(subjectKey)): void {
+    if (signInRev !== this.claudeSignInRev(subjectKey)) return; // the turn began on a sign-in that is gone
+    const at = this.clock.now();
+    const windows = normalizeClaudeRateLimits(info);
+    // "Used up" ends when Claude says that window is open again, also when it gives no share with it.
+    const open = isRecord(info) && typeof info.status === "string" && info.status !== "rejected";
+    const reopened = (old: PlanWindow) => open && old.enforcement === "hard" && (info.rateLimitType === undefined || info.rateLimitType === old.windowId);
+    const kept = this.heard.get(subjectKey)?.filter((old) => !windows.some((w) => w.windowId === old.window.windowId) && !reopened(old.window)) ?? [];
+    this.heard.delete(subjectKey);
+    if (!kept.length && !windows.length) return;
+    this.heard.set(subjectKey, [...kept, ...windows.map((window) => ({ at, window }))]);
+    if (this.heard.size > PLAN_USAGE_BOUNDS.ledgersMax) this.heard.delete(this.heard.keys().next().value!);
+  }
+  /** What was heard and still holds: a window counts for claudeFreshMs and never past its own reset. Nothing left = no reading, so no row. */
+  private heardNow(subjectKey: string): { at: number; windows: PlanWindow[] } | undefined {
+    const now = this.clock.now();
+    const live = (this.heard.get(subjectKey) ?? []).filter(({ at, window }) => now < at + PLAN_USAGE_BOUNDS.claudeFreshMs && (window.resetsAt === null || now < window.resetsAt));
+    return live.length ? { at: Math.min(...live.map(({ at }) => at)), windows: live.map(({ window }) => ({ ...window })) } : undefined;
+  }
+  /** Claude Code said who is signed in (its own `auth status`): a reading belongs to one sign-in, so another one, or none, drops it. */
+  claudeSignIn(subjectKey: string, signIn: string | undefined): void {
+    const last = this.claudeSignIns.get(subjectKey);
+    if (signIn === undefined || (last && last.mark !== signIn)) this.heard.delete(subjectKey);
+    // The first sign-in named is the one the process already ran on; every change after it is another one.
+    if (!last || last.mark !== signIn) this.claudeSignIns.set(subjectKey, { mark: signIn, rev: last ? last.rev + 1 : signIn === undefined ? 1 : 0 });
+  }
+  /** Read when a Claude process starts and given back with what it says, so a turn of the old sign-in never writes under the new one. */
+  claudeSignInRev(subjectKey: string): number { return this.claudeSignIns.get(subjectKey)?.rev ?? 0; }
 
   /** An update notification: changes only the buckets it names. A notification satisfies demand. */
   publishEvent(subjectKey: string, credentialRevision: string, generation: number, params: unknown): void {
@@ -629,6 +688,13 @@ export class PlanUsageService {
   observation(subjectKey: string): PlanObservation {
     const s = this.subjects.get(subjectKey);
     const now = this.clock.now();
+    const heard = s ? undefined : this.heardNow(subjectKey);
+    if (heard) {
+      return {
+        subjectKey, credentialRevision: "", source: "native-event", status: "current", reason: null, observedAt: heard.at, lastAttemptAt: null, lastSuccessAt: heard.at,
+        freshUntil: heard.at + PLAN_USAGE_BOUNDS.claudeFreshMs, retryAt: null, windows: heard.windows,
+      };
+    }
     if (!s) {
       return {
         subjectKey, credentialRevision: "", source: null, status: "unavailable", reason: "awaiting-session",
@@ -656,6 +722,8 @@ export class PlanUsageService {
   resetForTests(): void {
     this.subjects.clear();
     this.ledgers.clear();
+    this.heard.clear();
+    this.claudeSignIns.clear();
     this.globalFloor = 0;
     this.queue.length = 0;
     this.tokens = PLAN_USAGE_BOUNDS.burst;
@@ -669,7 +737,7 @@ export class PlanUsageService {
   subjectKeys(): string[] { return [...this.subjects.keys()].slice(0, 32); }
 
   /** Every subject held, uncapped: the owner report filters live accounts first, then caps (DG8 slice 3). */
-  allSubjectKeys(): string[] { return [...this.subjects.keys()]; }
+  allSubjectKeys(): string[] { return [...this.subjects.keys(), ...[...this.heard.keys()].filter((key) => this.heardNow(key))]; }
 
   /** True while a read for this subject is queued or running, even when an older reading is still shown. */
   refreshing(subjectKey: string): boolean {

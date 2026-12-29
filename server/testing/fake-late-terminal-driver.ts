@@ -100,7 +100,7 @@
 //                            what the signed-out turn does before it says it needs signing in: runs a tool, completes a message, begins an answer,
 //                            only shows Murage's own working chip, reports a tool's end with no start, says that work it did not show was seen,
 //                            reports used tokens, or thinks.
-//   FAKE_LATE_BILLING        "metered": the engine's snapshot says its sign-in is an API key that pays per use.
+//   FAKE_LATE_BILLING        The sign-in fixture has a subscription unless set to "metered" or "unknown".
 //                            With FAKE_LATE_SIGNED_OUT_EARLY all of it happens before sendTurn returns the turn id.
 //   FAKE_LATE_LIMIT          path (without FAKE_LATE_HANDBACK): while this file exists the next signed-in turn refuses at its usage limit before
 //                            doing anything (stopReason "usage limit reached", as fakeAsk's limit file; once, the file is removed).
@@ -194,7 +194,7 @@ export function makeLateTerminalDriver(options: { fencedDefaults?: boolean } = {
         displayName: input.displayName,
         enabled: input.enabled,
         models: { default: "late-1", options: [{ id: "late-1", label: "Late one" }] },
-        snapshot: async () => ({ state: "available", version: "0.0.0-late", ...(input.environment.FAKE_LATE_SIGNED_OUT ? { authenticated: !existsSync(input.environment.FAKE_LATE_SIGNED_OUT) } : {}), ...(input.environment.FAKE_LATE_BILLING === "metered" ? { billing: "metered" as const } : {}) }),
+        snapshot: async () => ({ state: "available", version: "0.0.0-late", ...(input.environment.FAKE_LATE_SIGNED_OUT ? { authenticated: !existsSync(input.environment.FAKE_LATE_SIGNED_OUT) } : {}), ...(input.environment.FAKE_LATE_BILLING === "metered" ? { billing: "metered" as const } : input.environment.FAKE_LATE_SIGNED_OUT && input.environment.FAKE_LATE_BILLING !== "unknown" ? { billing: "subscription" as const } : {}) }),
         adapter: {
           provider: LATE_TERMINAL_DRIVER_KIND,
           capabilities: { sessionModelSwitch: "unsupported", agentsMcp: true, browserMcp: true, ...(input.environment.FAKE_LATE_STEER === "1" ? { queueing: true } : {}), ...(input.environment.FAKE_LATE_MEMORY_MCP === "1" ? { memoryMcp: true } : {}), ...((input.environment.FAKE_LATE_FENCED_WRITES === "1" || options.fencedDefaults && input.environment.FAKE_LATE_UNKNOWN_ACTION !== "1") ? { fencedWrites: true } : {}) },

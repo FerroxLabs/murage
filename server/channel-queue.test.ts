@@ -133,3 +133,34 @@ it("a pinned provider handoff carries its binding without claiming an unfenced i
     expect(sendStore.attemptFor(sendStore.bySendId("receipt-thread", "receipt-send")!)!.delivery).toBe("not_submitted");
   } finally { sendStore.use(null); db.close(); }
 });
+
+it.each(["replacement", "requeued"] as const)("a late room outcome leaves the %s send alone", change => {
+  sendStore.reset();
+  try {
+    const first = queueChannelMessage("room", "thread", "earlier");
+    const seq = sendStore.byQueueId("room", first.id)!.seq;
+    let current = first.id;
+    drainChannelMessages(() => false, () => {
+      if (change === "replacement") {
+        sendStore.refuse(seq);
+        sendStore.retire(seq);
+        current = queueChannelMessage("room", "thread", "later").id;
+        sendStore.markDispatchedMany([seq]);
+        return { refused: true };
+      }
+      sendStore.queue(seq);
+      return { messageId: "earlier-line" };
+    });
+    const afterLate = sendStore.byQueueId("room", current);
+    if (change === "replacement") sendStore.queue(seq);
+    drainChannelMessages(() => false, () => change === "replacement" ? { refused: true } : { messageId: "current-line" });
+    expect({ replaced: current !== first.id, afterLate, afterCurrent: sendStore.byQueueId("room", current) }).toMatchObject({
+      replaced: change === "replacement",
+      afterLate: {
+        seq, status: change === "replacement" ? "dispatched" : "queued",
+        text: change === "replacement" ? "later" : "earlier", messageId: null,
+      },
+      afterCurrent: change === "replacement" ? { status: "refused", messageId: null } : { status: "started", messageId: "current-line" },
+    });
+  } finally { sendStore.reset(); }
+});

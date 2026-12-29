@@ -3,6 +3,7 @@
 // (isChunkLoadError matches "Failed to fetch dynamically imported module"). Retry is never clicked: it reloads the page.
 // The real StoreProvider and the real components are mounted on a Vite fixture; every /api call is routed here.
 import { test, expect, type Page } from "./page-error-guard";
+import { modelSearch } from "./chat-controls";
 import { createServer, type ViteDevServer } from "vite";
 import { fileURLToPath } from "node:url";
 import { mkdtempSync } from "node:fs";
@@ -16,7 +17,7 @@ let server: ViteDevServer;
 let origin: string;
 let cache: string;
 
-const RETRY = "Couldn't open this. Tap to retry.";
+const RETRY = "Try again";
 const BOT = {
   id: "lazy-bot", name: "Lazy fixture", color: "blue", threadId: "thread-a",
   modelSelection: { instanceId: "fixture", model: "fixture" }, tasks: [], messages: [], description: "", title: "",
@@ -138,7 +139,7 @@ test.describe("the model picker's load-failure frame", () => {
     await chip(page).click();
     await expect(frame(page)).toBeVisible();
     await expect(frame(page).getByRole("alert")).toBeVisible();
-    await expect(frame(page).getByRole("button", { name: RETRY })).toBeFocused();
+    await expect(frame(page).getByRole("button", { name: RETRY, exact: true })).toBeFocused();
     await expect(closeButton(frame(page))).toBeVisible();
     const box = (await frame(page).boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(11.5);
@@ -156,7 +157,7 @@ test.describe("the model picker's load-failure frame", () => {
   test("one Escape closes the frame and focus returns to the chip", async ({ page }) => {
     await mount(page, "picker", [PICKER_CHUNK]);
     await chip(page).click();
-    await expect(frame(page).getByRole("button", { name: RETRY })).toBeFocused();
+    await expect(frame(page).getByRole("button", { name: RETRY, exact: true })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(frame(page)).toHaveCount(0);
     await expect(chip(page)).toBeFocused();
@@ -166,7 +167,7 @@ test.describe("the model picker's load-failure frame", () => {
     await mount(page, "picker", [PICKER_CHUNK]);
     await page.evaluate(() => window.dispatchEvent(new CustomEvent("murage:open-model-picker", { detail: { model: "gpt-fixture" } })));
     await expect(frame(page)).toBeVisible();
-    await expect(frame(page).getByRole("button", { name: RETRY })).toBeFocused();
+    await expect(frame(page).getByRole("button", { name: RETRY, exact: true })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(frame(page)).toHaveCount(0);
     await expect(chip(page)).toBeFocused();
@@ -188,7 +189,7 @@ test.describe("the model picker's load-failure frame", () => {
     const dialog = page.locator("[data-model-picker-content]");
     await expect(dialog).toBeVisible();
     await expect(frame(page)).toHaveCount(0);
-    const search = dialog.getByLabel("Search models");
+    const search = modelSearch(dialog);
     await search.fill("zzz");
     await expect(search).toHaveValue("zzz");
     await page.keyboard.press("Escape");
@@ -253,7 +254,7 @@ test.describe("the other inline Close owners", () => {
     await expect(levelChip).toHaveAttribute("data-level-toggle", "ask");
     await expect(levelChip).toBeEnabled();
     await levelChip.click();
-    const alert = page.getByRole("alert").filter({ hasText: RETRY });
+    const alert = page.getByRole("alert").filter({ has: page.getByRole("button", { name: RETRY, exact: true }) });
     await expect(alert).toBeVisible();
     await closeButton(alert).click();
     await expect(alert).toHaveCount(0);

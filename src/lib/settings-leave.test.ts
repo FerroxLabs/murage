@@ -106,7 +106,8 @@ describe("one way out of a bot's settings page", () => {
     const left = storeDispatch(open);
     openSettingsAddress(address, context, left.dispatch);
     expect(yes.asked).toHaveBeenCalledTimes(1);
-    expect(left.applied.map((action) => action.type)).toEqual(["select", "toggleSettings"]);
+    expect(left.applied.map((action) => action.type)).toEqual(["toggleSettings"]);
+    expect(left.state.selectedId).toBe(open.selectedId);
     expect(left.state.settingsBotId).toBe("pepper");
   });
 

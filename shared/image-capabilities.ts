@@ -313,7 +313,6 @@ export function sentModelFor(id: string, capabilities: ImageModelCapabilities, q
 // ─── built-in tables ───────────────────────────────────────────────────
 
 const OPENAI_FREE: SizeRule = { kind: "free", multiple: 16, minRatio: 1 / 3, maxRatio: 3, maxPixels: 8_294_400, maxEdge: 3840, minPixels: 655_360, experimentalAbovePixels: 3_686_400 };
-const OPENAI_LIST: SizeRule = { kind: "list", sizes: ["1024x1024", "1536x1024", "1024x1536"] };
 const FLUX2_FREE: SizeRule = { kind: "free", multiple: 32, minRatio: 1 / 3, maxRatio: 3, maxPixels: 4_194_304, maxEdge: 4096, minPixels: 65_536 };
 const GEMINI_STANDARD_RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
 const NO_SUPPORTS = { edit: false, background: false, seed: false, negative: false, n: 1, compression: false };
@@ -327,13 +326,14 @@ type Built = Omit<ImageModelCapabilities, "sizeRuleText" | "source" | "promptBud
 function finish(value: Built, source: ImageModelCapabilities["source"] = "built-in"): ImageModelCapabilities {
   return { ...value, promptBudgetSource: value.promptBudgetSource ?? "built-in", sizeRuleText: describeSizeRule(value.sizeRule), source };
 }
-export const OPENAI_IMAGE_MODELS = ["gpt-image-2", "gpt-image-2-2026-04-21", "gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-1.5", "gpt-image-1", "gpt-image-1-mini"] as const;
+/** The model an OpenAI image request uses when nobody chose one. */
+export const OPENAI_IMAGE_DEFAULT = "gpt-image-2.6-flare";
+export const OPENAI_IMAGE_MODELS = ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-2", "gpt-image-2-2026-04-21"] as const;
 function openai(id: string): ImageModelCapabilities | null {
   const base = { maxPromptChars: 32_000, qualityMode: "param" as const, formats: [...IMAGE_FORMATS], maxReferences: 16, maxReferenceBytes: IMAGE_REFERENCE_BYTES_DEFAULT, maxReferenceBytesTotal: IMAGE_REFERENCE_TOTAL_CEILING,
     defaultQuality: "medium", defaultSize: "1024x1024", delivery: { stream: true, streamEdits: true, jobs: false } };
   if (id === "gpt-image-2" || id === "gpt-image-2-2026-04-21") return finish({ ...base, sizeRule: OPENAI_FREE, qualities: ["low", "medium", "high"], supports: { edit: true, background: false, seed: false, negative: false, n: 10, compression: true } });
-  if (["gpt-image-1.5", "gpt-image-1", "gpt-image-1-mini"].includes(id)) return finish({ ...base, sizeRule: OPENAI_LIST, qualities: ["low", "medium", "high"], supports: { edit: true, background: true, seed: false, negative: false, n: 10, compression: true } });
-  if (id === "gpt-image-2.6-sunburst" || id === "gpt-image-2.6-flare" || id === "gpt-image-2.5-sunburst" || id === "gpt-image-2.5-flare") return finish({ ...base, sizeRule: OPENAI_FREE, qualities: ["low", "medium", "high", "xhigh", "max"], supports: { edit: true, background: true, seed: false, negative: false, n: 10, compression: true } });
+  if (id === "gpt-image-2.6-flare" || id === "gpt-image-2.6-sunburst" || id === "gpt-image-2.5-sunburst" || id === "gpt-image-2.5-flare") return finish({ ...base, sizeRule: OPENAI_FREE, qualities: ["low", "medium", "high", "xhigh", "max"], supports: { edit: true, background: true, seed: false, negative: false, n: 10, compression: true } });
   return null;
 }
 function google(id: string): ImageModelCapabilities | null {
@@ -407,6 +407,11 @@ export const FLUX_EXTRA_MODELS: ReadonlyArray<{ id: string; label: string }> = [
   { id: "flux-image-nano-banana-2", label: "Nano Banana 2" },
   { id: "flux-image-lite", label: "Nano Banana 2 Lite" },
 ];
+/** No new picks. Saved choices follow the dates and replacements in model-shutdowns.ts. */
+export const FLUX_RETIRED_IMAGE_MODELS: readonly string[] = Object.freeze(["flux-image-fast", "flux-image-flux"]);
+export function isRetiredFluxImageModel(id: string | null | undefined): boolean {
+  return typeof id === "string" && FLUX_RETIRED_IMAGE_MODELS.includes(id);
+}
 function fluxExtra(id: string): ImageModelCapabilities | null {
   const common = { defaultSize: "1024x1024", qualities: [], qualityMode: "param" as const, formats: ["png" as ImageFormat], maxReferences: 0,
     maxReferenceBytes: IMAGE_REFERENCE_BYTES_DEFAULT, maxReferenceBytesTotal: IMAGE_REFERENCE_TOTAL_DEFAULT, supports: NO_SUPPORTS, delivery: BUFFERED };
@@ -569,7 +574,7 @@ export function parseFluxImageCatalogue(payload: unknown): FluxCatalogue | null 
     if (!entry || seen.has(entry.id)) continue;
     seen.add(entry.id); entries.push(entry);
   }
-  const defaultModel = typeof payload.default_model === "string" && entries.some(entry => entry.id === payload.default_model) ? payload.default_model : undefined;
+  const defaultModel = typeof payload.default_model === "string" && !isRetiredFluxImageModel(payload.default_model) && entries.some(entry => entry.id === payload.default_model) ? payload.default_model : undefined;
   return { ...(defaultModel ? { defaultModel } : {}), probe: payload.probe === true, entries };
 }
 

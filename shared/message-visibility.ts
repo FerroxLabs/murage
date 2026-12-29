@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Ferrox Labs
 
+/** A host refusal names the destination, never the owner's path. */
+export interface MissingFolder { code: "working_folder_missing"; botId: string; name: string; threadId: string }
+
 /** What a step carries when its engine never ran it because the model's answer was cut off, with the file it named (its name, no folders). */
 export interface NotRunStep { notRun?: true; notRunFile?: string }
 
@@ -10,6 +13,10 @@ export function notRunStep(update: { status?: unknown; _meta?: unknown }, locati
   const path: unknown = Array.isArray(locations) ? locations[0]?.path : undefined;
   const file = typeof path === "string" ? path.split(/[\\/]/).filter(Boolean).pop()?.slice(0, 200) : undefined;
   return { notRun: true, ...(file ? { notRunFile: file } : {}) };
+}
+/** The plain sentence for such a step. The renderer's locale catalog mirrors it (toolChip.notRun / notRunFile); this copy serves the task timeline. */
+export function notRunSentence(file?: string): string {
+  return file ? `This step was cut off and not carried out: ${file}. It changed nothing.` : "A step was cut off and not carried out. It changed nothing.";
 }
 
 /** Error activity is a visible system row even when ordinary tool activity is hidden. */

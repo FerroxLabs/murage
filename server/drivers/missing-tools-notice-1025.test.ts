@@ -41,6 +41,7 @@ const rows = [
   { name: "no mounts", integrations: {}, missing: [AGENTS_WORDS, MEMORY_WORDS, BROWSER_WORDS], present: [] as string[] },
   { name: "agents only", integrations: { agents: mount() }, missing: [MEMORY_WORDS, BROWSER_WORDS], present: [AGENTS_WORDS] },
   { name: "memory only", integrations: { memory: mount() }, missing: [AGENTS_WORDS, BROWSER_WORDS], present: [MEMORY_WORDS] },
+  { name: "phoneJobs only", integrations: { phoneJobs: mount() }, missing: [AGENTS_WORDS, MEMORY_WORDS, BROWSER_WORDS], present: ["the owner's phone"] },
 ];
 
 it.each(drivers.flatMap(entry => rows.map(row => ({ ...entry, ...row }))))("$driver.driverKind, $name: the engine is told which tool groups it cannot use", async ({ driver, cli, key, integrations, missing, present }) => {
@@ -52,7 +53,8 @@ it.each(drivers.flatMap(entry => rows.map(row => ({ ...entry, ...row }))))("$dri
   const recorder = recordEvents(instance.adapter);
   const threadId = `mt-${driver.driverKind}-${Object.keys(integrations).join("-") || "none"}`;
   try {
-    await instance.adapter.sendTurn(fixtureMountTurn({ threadId, text: "Ask Reed for the draft.", system: SYSTEM, cwd: dir, integrations } as never));
+    const system = "phoneJobs" in integrations ? `${SYSTEM}\nCall ${murageTool("status", "phone")}.` : SYSTEM;
+    await instance.adapter.sendTurn(fixtureMountTurn({ threadId, text: "Ask Reed for the draft.", system, cwd: dir, integrations } as never));
     expect(await recorder.until(event => event.threadId === threadId && event.type === "turn.completed", 15000)).toMatchObject({ ok: true });
     const handed = readFileSync(dump, "utf8");
     // The engine got the notice, naming exactly the groups whose mount is missing.

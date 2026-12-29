@@ -38,7 +38,7 @@ describe("feedback form", () => {
     const html = decode(render());
     expect(html).not.toMatch(/<textarea/i);
     expect(html).not.toMatch(/<input(?![^>]*type="radio")/i);
-    expect(html.match(/type="radio"/g)?.length).toBe(FEEDBACK_CHOICES.length);
+    expect(html.match(/<input\b[^>]*type="radio"/g)?.length).toBe(FEEDBACK_CHOICES.length);
     expect(html).toContain("Something felt complicated");
     expect(html).toContain("I couldn't do something");
     expect(html).toContain("I couldn't find something");

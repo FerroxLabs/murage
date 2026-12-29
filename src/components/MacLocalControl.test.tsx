@@ -56,7 +56,7 @@ describe("MacLocalControl owner click", () => {
   });
   it("Retry is the owner's click and calls retry once", async () => {
     await act(async () => root.render(createElement(MacLocalControl)));
-    await act(async () => button("Retry").click());
+    await act(async () => button("Try again").click());
     expect(calls).toEqual(["retry"]);
   });
   it("SR18 Mac: a driver whose exit was not confirmed shows the shipped driver-stuck sentence, not the grant card", async () => {

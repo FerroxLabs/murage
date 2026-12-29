@@ -239,6 +239,9 @@ describe("nothing in the app is gated on a Flux key", () => {
     // engine's sign-in bar. It clears the same bar: every engine still signs in and works, nothing is hidden or removed,
     // and off a Cloud home the answer is never used.
     "lib/cloud-signin-status.ts",
+    // The Models page's own row for Flux says "Not connected" or "Connected" and offers Connect (settings-page-2, 1.0.29).
+    // It gates nothing: every other account row, and every engine, stands whatever this one says.
+    "lib/settings-accounts.ts",
   ]);
 
   const sources = (): string[] => {

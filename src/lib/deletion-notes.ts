@@ -79,12 +79,19 @@ export function retryResultLine(result: unknown): string {
 }
 
 /** The note shown after a Delete, or null when everything was removed. */
-export function deletionNote(response: { leftovers?: unknown; failed?: unknown } | null | undefined): { title: string; items: string[] } | null {
+export function deletionNote(response: { leftovers?: unknown; failed?: unknown } | null | undefined): { title: string; items: string[]; cleanup?: "memory" | "search" | "both" } | null {
   const leftovers = Array.isArray(response?.leftovers)
     ? (response!.leftovers as unknown[]).filter((item): item is DeletionLeftover =>
       Boolean(item) && typeof (item as DeletionLeftover).what === "string" && typeof (item as DeletionLeftover).where === "string")
     : [];
-  const items = leftovers.map((item) => `${item.what}, in ${item.where}.`);
+  const clearing = (place: string) => leftovers.find(item => item.what === "Removed; finishing cleanup" && item.where === `local ${place}; Murage retries automatically`);
+  const memory = clearing("memory"), search = clearing("search index");
+  const items = leftovers.filter(item => item !== memory && item !== search).map(item => `${item.what}, in ${item.where}.`);
+  if (memory || search) {
+    const cleanup = memory && search ? "both" : memory ? "memory" : "search";
+    const where = cleanup === "both" ? "memory and search" : cleanup;
+    return { title: `Deleted. Murage is still clearing it from ${where} on this computer.`, cleanup, items };
+  }
   // Files not removed yet (an engine the owner has open, a file in use) are not a line here: the next start clears them, and an
   // engine copy still owed is the quiet line in Settings > Engines (1.0.7, Sean 10-26: never a banner over the chat for it).
   if (!items.length) return null;

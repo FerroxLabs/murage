@@ -29,7 +29,7 @@ const sourceFor=url=>{
  const original=new URL(url),relative=path.relative(process.cwd(),original.pathname),saved=path.join(process.cwd(),'.gnl-mounts-base',relative);
  let source=fs.readFileSync(baseline&&fs.existsSync(saved)?saved:original,'utf8');
  const change=(before,after)=>{if(!source.includes(before))throw Error('mutant anchor missing: '+mutant);source=source.replace(before,after);};
- if(mutant==='f1-mount'&&relative==='server/index.ts')change('serviceNoLimits(dispatchClaimId, threadId, bot.id) && phonesOfferedNow()', 'false && phonesOfferedNow()');
+ if(mutant==='f1-mount'&&relative==='server/index.ts')change('const phoneStart = phoneOwnerTurn &&', 'const phoneStart = false && phoneOwnerTurn &&');
  if(mutant==='f2-decline'&&relative==='server/event-limit.ts')change('if (!noLimits && ctx.routines.eventKindDeclined', 'if (ctx.routines.eventKindDeclined');
  if(mutant==='f3-child'&&relative==='server/app-trigger-zero.ts'){
  change('if (context.generation ? serviceNoLimits(context.generation, context.threadId) : serviceThreadNoLimits(context.threadId)) return null;', '');
@@ -72,7 +72,7 @@ registerHooks({load(url,context,next){
  // A legacy saved Ask default predates permissionExplicit. Keep that fixture
  // distinct from an owner choosing Ask in the current creation API.
  if(url.endsWith('/server/routines.ts'))return {format:'module-typescript',shortCircuit:true,source:must(sourceFor(url),'permissionExplicit: clean.permissionMode !== undefined,', 'permissionExplicit: clean.name.startsWith("F2 saved") ? false : clean.permissionMode !== undefined,')};
- if(url.endsWith('/server/phones/rpc.ts'))return {format:'module-typescript',shortCircuit:true,source:must(sourceFor(url),'} catch {','} catch (error) { console.error("fixture phone RPC", error);')};
+ if(url.endsWith('/server/phones/rpc.ts'))return {format:'module-typescript',shortCircuit:true,source:must(sourceFor(url),'} catch {\\n    // fail closed','} catch (error) { console.error("fixture phone RPC", error);\\n    // fail closed')};
  const saved=url.startsWith('file:')?path.join(process.cwd(),'.gnl-mounts-base',path.relative(process.cwd(),new URL(url).pathname)):'';
  if((baseline&&fs.existsSync(saved))||(mutant&&url.startsWith('file:')&&['/server/event-limit.ts','/server/app-trigger-zero.ts','/server/bot-management.ts','/server/routine-permissions.ts'].some(s=>url.endsWith(s))))return {format:'module-typescript',shortCircuit:true,source:sourceFor(url)};
  return next(url,context);

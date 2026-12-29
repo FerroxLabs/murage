@@ -16,7 +16,7 @@ test.beforeAll(async()=>{
    if(id==="\0auth-store")return `
     export * from '/src/state/store.tsx?original';
     export function useStoreIfAny(){return useStore();}
-    export const useStore=()=>({state:{config:{}},dispatch:action=>{if(action.type==='instances')window.setInstance(action.instances[0]);}});
+    export const useStore=()=>({state:{instances:[],config:{}},dispatch:action=>{if(action.type==='instances')window.setInstance(action.instances[0]);}});
     export async function api(url,options={}){const response=await fetch(url,{...options,headers:{'content-type':'application/json'}});const value=await response.json();if(!response.ok)throw new Error(value.error||'Request failed');return value;}
    `;
    if(id!=="\0auth-entry")return;
@@ -33,7 +33,7 @@ test('expired Claude login overrides stale Ready until a fresh successful auth c
  await page.goto(`${origin}/__auth`);
  const signIn=page.getByRole('button',{name:'Sign in to Claude',exact:true});
  await expect(signIn).toBeVisible();await expect(page.getByRole('button',{name:'Retry',exact:true})).toHaveCount(0);
- await signIn.click();await page.getByRole('button',{name:'Open sign-in',exact:true}).click();await expect(page.getByText('Waiting for you in the browser',{exact:true})).toBeVisible();
+ await signIn.click();await expect(page.getByRole('button',{name:'Open the page again',exact:true})).toBeFocused();await expect(page.getByText('Waiting for Claude',{exact:true})).toBeVisible();
  expect(await page.evaluate(()=>(window as any).loginCalls)).toEqual([{instanceId:'claude'}]);
  await page.getByRole('button',{name:'Cancel',exact:true}).click();
  await page.getByRole('button',{name:'Check again',exact:true}).click();await expect(signIn).toBeVisible();

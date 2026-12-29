@@ -38,6 +38,7 @@ it.each([['creator', 'Susan', 'finish-create', 2], ['creatorAsk', 'Reply helper'
   try { await expect.poll(() => bots().find(b => b.name === name)?.staged?.reason, { timeout: 20_000 }).toBe('turn-open'); } catch (error) { console.info('FIXTURE_MESSAGES', JSON.stringify((await api('GET', `/api/threads/${chief.threadId}/messages?limit=200`)).body)); throw error; }
   await expect.poll(() => bots().find(b => b.name === name)?.staged?.heldWork.length, { timeout: 20_000 }).toBe(count);
   const susan = bots().find(b => b.name === name);
+  expect((await api('GET', '/api/inbox')).body.botReviews ?? []).toEqual([]);
   const blocked = await api('POST', `/api/bots/${susan.id}/messages`, { text: 'Should wait.' }); expect(blocked.status).toBe(409);
   writeFileSync(join(fixture.info.dataDir, gate), '1');
   const env = { ...process.env, MURAGE_DATA_DIR: fixture.info.dataDir };
@@ -79,9 +80,19 @@ it('owner review after the caller ended releases held peer work without another 
   const env = { ...process.env, MURAGE_DATA_DIR: fixture.info.dataDir };
   const wait = await runControlMurage(['wait', '--bot', chief.id, '--timeout', '15', '--url', fixture.info.url], { env });
   await expect.poll(() => bots().find(b => b.id === helper.id)?.staged?.reason, { timeout: 20_000 }).toBe('outside');
+  const inbox = async () => (await api('GET', '/api/inbox?view=decisions')).body;
+  const before = await inbox();
+  expect.soft(before.botReviews).toEqual([{ id: helper.id, name: helper.name }]);
+  const unproven = await fetch(fixture.info.url + '/api/inbox');
+  expect(await unproven.json()).not.toHaveProperty('botReviews');
   const review = await api('GET', `/api/bots/${helper.id}/review`);
   const activated = await api('POST', `/api/bots/${helper.id}/review`, { action: 'activate', seen: { renderer: 'bot-review@1', digest: review.body.digest } });
   expect(activated.status, JSON.stringify(activated.body)).toBe(200);
+  const after = await inbox();
+  expect(after.botReviews ?? []).toEqual([]);
+  expect.soft(after.questions).toBe(before.questions - 1);
+  const repeat = await api('POST', `/api/bots/${helper.id}/review`, { action: 'activate', seen: { renderer: 'bot-review@1', digest: review.body.digest } });
+  expect(repeat).toEqual({ status: 200, body: { ok: true, alreadyActive: true, message: 'This bot is already active.' } });
   await expect.poll(async () => (await api('GET', `/api/threads/${chief.threadId}/messages?limit=200`)).body.messages.filter((m: any) => m.copyOf && m.from?.botId === helper.id).length, { timeout: 30_000 }).toBe(1);
   const messages = await runControlMurage(['messages', '--bot', chief.id, '--limit', '30', '--url', fixture.info.url], { env });
   console.info('BOTCREATE_OWNER_REVIEW', JSON.stringify({ wait, review, activated, messages, fixture: fixture.info }));

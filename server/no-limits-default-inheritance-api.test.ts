@@ -19,7 +19,7 @@ for (const inherited of [false, true]) describe(`G-NL real dispatch: ${inherited
         const fs=await import('node:fs'),path=await import('node:path');
         process.env.FAKE_TELEGRAM_DIR=path.join(process.env.MURAGE_DATA_DIR,'telegram');
         fs.mkdirSync(process.env.FAKE_TELEGRAM_DIR);
-        await import(path.join(process.cwd(),'server/testing/telegram-fetch-preload.mjs'));
+        await import(${JSON.stringify(new URL("./testing/telegram-fetch-preload.mjs", import.meta.url).href)});
         process.env.MURAGE_GATE_TAP='1';
         process.env.FAKE_CLAUDE_PERM_TOOL='Bash';
         process.env.FAKE_CLAUDE_PERM_INPUT=JSON.stringify({command:'cat .env'});

@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Per-turn isolation setup is cached on its inputs: 50 turns with nothing changed rebuild nothing,
 // and an owner-file change (or a CLI update) rebuilds exactly once.
-import { chmodSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import { realpathSync, chmodSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ensureDirs } from "../config.ts";
 import { grokIsolationArgs } from "./acp/grok.ts";
@@ -16,7 +16,10 @@ import { codexConfigMcpServerNames } from "./codex-mcp-names.ts";
 import { cliSig, engineLaunchFile, isolationStats, knownCliVersion, rememberCliVersion, noteVersionProbe, resetIsolationCache, VERSION_PROBE_BACKOFF_MAX_MS, VERSION_PROBE_BACKOFF_MIN_MS, versionProbeAllowed } from "./isolation-cache.ts";
 import { piIsolationArgs } from "./pi.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
-import { resolveCliSpawn } from "../env-path.ts";
+import { resolveEngineExecutable } from "../procs.ts";
+import { resolveSigninArgv } from "../engine-signin-recipe.ts";
+import { claudeExecutableIdentity } from "./claude-guards.ts";
+import { augmentedPath, findCliCandidates, resetPathCacheForTests, resolveCliSpawn } from "../env-path.ts";
 
 const dirs: string[] = [];
 const tmp = (prefix: string) => { const d = mkdtempSync(join(tmpdir(), prefix)); dirs.push(d); return d; };
@@ -221,4 +224,25 @@ describe.skipIf(process.platform === "win32")("engineLaunchFile: the engine file
     try { engineLaunchFile("eng", { PATH: dirWith("other") }); } catch (error) { thrown = error as NodeJS.ErrnoException; }
     expect(thrown?.code).toBe("ENOENT");
   });
+});
+
+it("partial PATH installs cannot split discovery, login, cached version and chat", () => {
+  const name = process.platform === "win32" ? "fixture-engine.exe" : "fixture-engine";
+  const first = tmp("partial-"), second = tmp("folder-"), third = tmp("working-");
+  const file = join(third, name);
+  if (process.platform !== "win32") writeFileSync(join(first, name), "unfinished");
+  mkdirSync(join(second, name));
+  writeFileSync(file, "#!/bin/sh\necho 1.0.0\n", { mode: 0o755 });
+  const old = process.env.PATH;
+  try {
+    process.env.PATH = [first, second, third].join(delimiter);
+    resetPathCacheForTests();
+    const env = { PATH: augmentedPath() };
+    expect(resolveEngineExecutable(name, env, process.cwd(), true)?.command).toBe(file);
+    expect.soft(findCliCandidates(name)).toEqual([file]);
+    expect.soft(resolveSigninArgv({ cli: name, args: ["login"], platform: process.platform, resolve: resolveCliSpawn,
+      candidates: findCliCandidates, realpath: realpathSync })).toEqual([realpathSync(file), "login"]);
+    expect.soft(claudeExecutableIdentity(name, env)).toContain(realpathSync(file));
+    expect.soft(engineLaunchFile(name, env)).toBe(file);
+  } finally { process.env.PATH = old; resetPathCacheForTests(); }
 });

@@ -25,6 +25,6 @@ The SSH user needs Docker access, which is root-equivalent on that server. Use a
 
 The managed container publishes no ports, has no host mounts, and is checked before every attach. Its filesystem should be treated as disposable; move important results out before deleting or upgrading the container.
 
-**Take control** opens the VPS desktop inside Murage through a temporary SSH tunnel. noVNC remains on the container's private bridge network; only a random loopback port is opened on your computer, and the tunnel closes with the viewer.
+**Take over** opens the VPS desktop inside Murage through a temporary SSH tunnel. noVNC remains on the container's private bridge network; only a random loopback port is opened on your computer, and the tunnel closes with the viewer.
 
 Auto reuses an already-ready VPS without changing its lifecycle. To let Auto create or wake this bot's managed container, enable **Start hosted computer automatically** for that bot. This permission is off by default. When neither the VPS nor a local fallback is available, Murage shows the exact VPS failure instead of silently omitting computer tools.

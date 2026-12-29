@@ -12,6 +12,8 @@ A routine runs a bot once or on a schedule you choose. Open **Routines** in the 
 
 Run receipts distinguish queued, active, waiting on you, completed, missed, failed, and cancelled work. Murage must be running when a local routine becomes due.
 
+If Fuigo cannot connect to the model before work starts, it tries again automatically. If the run still fails, check the reason and any steps already taken before you press **Retry**. A manual retry starts a new run.
+
 ## One conversation per routine
 
 Each routine keeps one conversation, named after the routine. Every run happens in that same conversation, with a divider between runs, so runs no longer pile up as separate conversations. Open it to read what the routine did last time and what it is doing now.
@@ -24,7 +26,7 @@ To keep results out of chat, open the routine editor and set **Advanced → Send
 
 ## Routine approval level
 
-Each routine runs at its own approval level: Ask first, Automatic, Auto or No limits. Set it in the routine editor under **Advanced → Approvals for this routine**, or from the permission chip in the routine's own conversation: choosing a level there sets it for the routine.
+Each routine runs at its own approval level: Ask first, Full access, Auto or No limits. Set it in the routine editor under **Advanced → Approvals for this routine**, or from the permission chip in the routine's own conversation: choosing a level there sets it for the routine.
 
 A routine you have not set shows "Same as (bot name)" and follows its bot's level at the moment each run starts. So a bot on No limits no longer stops its own routines to ask. The routine's conversation, its editor and its approval cards all show the level that actually applies. At Ask first and Auto, reading your keys always asks.
 
