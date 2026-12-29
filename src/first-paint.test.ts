@@ -9,6 +9,7 @@
 // build, so this reads the graph the way a bundler does: esbuild's metafile,
 // which records for every import whether it is static or dynamic. No build
 // output is written or needed.
+import { lazyEnglish } from "../scripts/lazy-english";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, type Metafile, type Plugin } from "esbuild";
@@ -72,6 +73,58 @@ describe("the first paint", () => {
     }
   });
 
+  it("shows a routine's result in chat without loading the schedule editor", () => {
+    const chat = staticallyReached(graph);
+    expect(chat).toContain("src/components/RoutineRunAgainRow.tsx");
+    const schedule = "src/lib/schedule-words.ts";
+    expect(staticallyReached(graph, "src/components/routines/NewRoutineSheet.tsx")).toContain(schedule);
+    expect(chat.has(schedule)).toBe(false);
+  });
+
+  it("delivers the build's English fallback with the first view that needs it", () => {
+    const id = join(root, "src/locales/en.json");
+    const source = readFileSync(id, "utf8");
+    const transform = lazyEnglish().transform;
+    if (typeof transform !== "function") throw new Error("Missing English build transform");
+    const words = (query: string) => JSON.parse(Reflect.apply(transform, {}, [source, id.replaceAll("\\", "/") + query]));
+    const boot = words("");
+    const original = JSON.parse(source);
+    expect(boot["settings.bot.header.title"]).toBe(original["settings.bot.header.title"]);
+    expect(boot["channelReply.taskFailed"]).toBeUndefined();
+    for (const [view, key] of [
+      ["SettingsModal", "settings.l1.card.about.version"], ["MemorySection", "memoryPage.bots.empty"],
+      ["ConnectedAppsLock", "connectedApps.lock.body"],
+      ["McpServersPanel", "mcp.panel.add"], ["ProjectPage", "projects.page.addMemory"],
+    ] as const) {
+      expect(original[key]).toBeTruthy();
+      expect(boot[key], key).toBeUndefined();
+      const imports = [...staticallyReached(graph, `src/components/${view}.tsx`)];
+      const packs = imports.filter(file => file.includes("en.json?")).map(file => words(file.slice(file.indexOf("?"))));
+      expect(packs.some(pack => pack[key] === original[key]), key).toBe(true);
+    }
+  });
+
+  it("keeps English for the new team, calendar, help, connected apps and phone pairing in their opening views", () => {
+    const transform = lazyEnglish().transform;
+    if (typeof transform !== "function") throw new Error("Missing English build transform");
+    for (const [pack, view, key] of [
+      ["g1a", "SidebarMenus", "team"], ["g1b", "routines/CalendarPage", "calendar"],
+      ["g6b", "PhoneSetupFlow", "pair.noCamera"], ["g6b", "ReplaceOldDevice", "pair.unknown"],
+      ["g5", "SidebarYouMenuPanel", "menu.more"], ["g6a", "PluginsPanel", "apps.note.unreachable"],
+    ]) {
+      const file = `src/locales/en-ux/face-${pack}.json`;
+      const id = join(root, file).replaceAll("\\", "/");
+      const source = readFileSync(id, "utf8");
+      const boot = JSON.parse(Reflect.apply(transform, {}, [source, id]) ?? source);
+      const lazy = JSON.parse(Reflect.apply(transform, {}, [source, id + "?words"]) ?? source);
+      const word = `ux.face-${pack}.${key}`;
+      expect.soft(boot[word], pack).toBeUndefined();
+      expect.soft(lazy[word], pack).toBe(JSON.parse(source)[word]);
+      if (pack === "g6b") expect(boot["ux.face-g6b.call.controls"]).toBeTruthy();
+      expect.soft(staticallyReached(graph, `src/components/${view}.tsx`), view).toContain(file + "?words");
+    }
+  });
+
   it("leaves the call screens and the speech model runtime to the first call", () => {
     const reached = staticallyReached(graph);
     for (const file of ["src/components/CallView.tsx", "src/components/GroupCallView.tsx", "src/lib/call-mic.ts", "src/lib/silero-vad.ts"]) {
@@ -114,6 +167,19 @@ describe("the first paint", () => {
     expect(importsOf("src/components/Sidebar.tsx").filter((edge) => edge.path === file).map((edge) => edge.kind)).toEqual(["dynamic-import"]);
   });
 
+  it("loads the menus of the sidebar's rows and its + when the pointer or the keyboard reaches the sidebar (1.0.28)", () => {
+    const file = "src/components/SidebarRowMenus.tsx";
+    expect(staticallyReached(graph), file).not.toContain(file);
+    expect(graph.inputs[file], file).toBeDefined();
+    expect(importsOf("src/components/Sidebar.tsx").filter((edge) => edge.path === file).map((edge) => edge.kind)).toEqual(["dynamic-import"]);
+  });
+
+  it("leaves the first run's long wording to the cards that say it (1.0.28)", () => {
+    const file = "src/lib/first-run-copy.ts";
+    expect(staticallyReached(graph), file).not.toContain(file);
+    expect(graph.inputs[file], file).toBeDefined();
+  });
+
   it("loads the speech detector with the microphone, not with the call screen", () => {
     const silero = importsOf("src/lib/call-mic.ts").filter((edge) => edge.path === "src/lib/silero-vad.ts");
     expect(silero.map((edge) => edge.kind)).toEqual(["dynamic-import"]);
@@ -129,6 +195,8 @@ describe("the first paint", () => {
   });
 
   it("leaves the Hermes mark's path data to the rows that draw it (1.0.13)", () => {
+    expect.soft(staticallyReached(graph).has("src/components/DroidMark.tsx")).toBe(false);
+    expect.soft(graph.inputs["src/components/DroidMark.tsx"]).toBeDefined();
     expect(staticallyReached(graph)).not.toContain("src/components/HermesMark.tsx");
     expect(importsOf("src/components/ProviderIcons.tsx").filter((edge) => edge.path === "src/components/HermesMark.tsx").map((edge) => edge.kind)).toEqual(["dynamic-import"]);
   });
@@ -154,6 +222,7 @@ describe("the first paint", () => {
       expect(reached, path).not.toContain(path);
       expect(graph.inputs[path], path).toBeDefined();
     }
+    expect([...reached].filter(path => path.startsWith("src/components/routines/"))).toEqual([]);
     expect(reached).toContain("src/lib/connected-apps-preload.ts");
   });
 
@@ -171,6 +240,14 @@ describe("the first paint", () => {
     expect(reached).not.toContain("src/components/today/FirstRunTodayCard.tsx");
     expect(graph.inputs["src/components/today/FirstRunTodayCard.tsx"]).toBeDefined();
     expect(importsOf("src/components/today/TodayView.tsx").filter((edge) => edge.path === "src/components/today/FirstRunTodayCard.tsx").map((edge) => edge.kind)).toEqual(["dynamic-import"]);
+  });
+
+  it("loads the steps line and its words with the first chat that shows one (1.0.28)", () => {
+    const reached = staticallyReached(graph);
+    for (const file of ["src/components/StepsLine.tsx", "src/lib/step-words.ts", "src/components/QuestionNav.tsx", "src/locales/lazy/steps/en.json"]) {
+      expect(reached, file).not.toContain(file);
+      expect(Object.keys(graph.inputs), file).toContain(file);
+    }
   });
 
   it("loads Today's board and cards right after the first paint, with their styles (one look, 1.0.27)", () => {
@@ -237,6 +314,10 @@ describe("the first paint", () => {
       expect(reached, file).not.toContain(file);
       expect(graph.inputs[file], file).toBeDefined();
     }
+    for (const file of ["src/lib/workspace-adds.ts", "src/components/MediaPlayer.tsx"]) {
+      expect.soft(reached.has(file), file).toBe(false);
+      expect(graph.inputs[file], file).toBeDefined();
+    }
     expect(reached).toContain("src/lib/open-files.ts");
   });
 
@@ -298,6 +379,8 @@ describe("the first paint", () => {
 
   it("loads a Cloud home's engine sign-in terminal, with xterm, the first time a sign-in opens (1.0.3)", () => {
     const reached = staticallyReached(graph);
+    expect.soft(reached.has("src/components/EngineManagement.tsx")).toBe(false);
+    expect(graph.inputs["src/components/EngineManagement.tsx"]).toBeDefined();
     expect(reached).not.toContain("src/components/EngineLoginTerminal.tsx");
     expect(graph.inputs["src/components/EngineLoginTerminal.tsx"]).toBeDefined();
     expect([...reached].filter((path) => path.startsWith("@xterm/"))).toEqual([]);
@@ -352,6 +435,23 @@ describe("the first paint", () => {
     }
     // one door into the dialog: a dynamic import from the pill
     expect(importsOf("src/components/ModelPicker.tsx").filter((edge) => edge.path === "src/components/ModelPickerDialog.tsx").map((edge) => edge.kind)).toEqual(["dynamic-import"]);
+  });
+
+  it("loads the browser words before any browser card or panel can draw", () => {
+    const pack = "src/lib/browser-words.ts";
+    expect(staticallyReached(graph)).not.toContain(pack);
+    for (const name of ["BrowserChoice", "BrowserChatCard", "BrowserSetupCard", "BrowserExtensionPanel", "BrowserChatLine", "BrowsesWith"]) {
+      const file = `src/components/${name}.tsx`;
+      expect(staticallyReached(graph, file), file).toContain(pack);
+    }
+  });
+
+  it("keeps settings and memory fallbacks with the views that read them", () => {
+    for (const [view, pack] of [["SettingsModal", "settings"], ["MemorySettings", "memory"]]) {
+      const file = `src/lib/${pack}-words-pack.ts`;
+      expect(staticallyReached(graph)).not.toContain(file);
+      expect(staticallyReached(graph, `src/components/${view}.tsx`)).toContain(file);
+    }
   });
 
   it("leaves the Settings and picker words to Settings and the picker dialog (1.0.19)", () => {
@@ -456,4 +556,12 @@ it("C2 keeps picker search and expanded matches outside the first paint", () => 
   for (const file of ["src/components/ChatPickerSearch.tsx", "src/components/ChatThreadMatches.tsx"]) {
     expect(graph.inputs[file], file).toBeDefined(); expect(reached, file).not.toContain(file);
   }
+});
+
+// #9982: a browser that translates pages swaps the text React wrote, the owner's draft included, for its own nodes. Murage
+// has its own languages (src/locales); the page says so before anything is drawn.
+it("asks the browser not to translate the app", () => {
+  const html = readFileSync(join(root, "index.html"), "utf8");
+  expect(html).toMatch(/<html\b[^>]*\btranslate="no"/);
+  expect(html.slice(0, html.indexOf("<script"))).toContain('<meta name="google" content="notranslate" />');
 });

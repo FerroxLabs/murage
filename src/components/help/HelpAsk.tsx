@@ -1,3 +1,4 @@
+import "@/lib/face-g5-words";
 import type { TurnStateEnvelope, TurnStateCapabilities, SendActionTarget, ScopedTurnStop } from "../../../shared/help-turn-state";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -11,7 +12,7 @@ import type { TurnStateEnvelope, TurnStateCapabilities, SendActionTarget, Scoped
 // new Ask drops it within the same signed-in scope. Closing ends every request and timer of that opening; reopening follows it.
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, useStore, useStreaming, type AppState, type Bot, type Message } from "@/state/store";
-import { persistedHelpAction, isDefinitiveFailure, outboxHoldsSend } from "@/state/send-delivery";
+import { persistedHelpAction, isDefinitiveFailure, isUnconfirmedSend, outboxHoldsSend } from "@/state/send-delivery";
 import { draftAllowed } from "@/lib/drafts";
 import { useTurnLive, type TurnLive } from "@/state/turn-status";
 import { newSendId } from "@/lib/send-id";
@@ -22,7 +23,10 @@ import { t } from "@/lib/i18n";
 import { en, type LocaleKey } from "@/locales";
 
 import { fixtureAskCopy } from "./help-ask-fixture-copy";
+import { TextArea } from "../ui/Field";
+import { Button } from "../ui/Button";
 import { BOX_FRAME, BoxHead, BoxBody, BoxFoot } from "../ui/BoxShell";
+import { enterSaves } from "@/lib/composer-enter";
 // The historical fixture uses its pinned copy; current Help copy and sender
 // contracts remain owned by A3. Production does not mount this component.
 const hx = (key: string, params?: Record<string, string | number>): string => {
@@ -125,9 +129,10 @@ export function askView(record: AskRecord, bot: Bot | undefined, live: TurnLive 
 }
 
 /** A send error the server meant (a 4xx refusal), or words that never left (the outbox is full): Try again is honest.
- *  Anything else (the outbox gave up, a timeout) may have reached the server, so it is never called refused. */
+ *  Anything else (the outbox gave up, a timeout, an answer the server could not confirm) may have reached the server, so
+ *  it is never called refused. */
 export function deliveryRefused(error: unknown): boolean {
-  return isDefinitiveFailure(error) || (error as { status?: unknown } | null)?.status === 507;
+  return (isDefinitiveFailure(error) && !isUnconfirmedSend(error)) || (error as { status?: unknown } | null)?.status === 507;
 }
 
 /** What a failed Remove from line means, from the 404's `state` (section 9.4, G-L1). "again": the row is still being
@@ -256,8 +261,6 @@ export function followChange(word: AskTurnWord | undefined, turnId: string | und
 
 }
 
-const primary = "min-h-11 shrink-0 rounded-lg bg-accent px-4 text-[14px] font-medium text-white disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border";
-const secondary = "min-h-11 shrink-0 rounded-lg border border-hairline/60 px-3 text-[13px] font-medium text-ink hover:bg-app disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border";
 const line = "text-[13px] leading-5 text-ink";
 
 export interface AskBodyProps {
@@ -279,7 +282,7 @@ export function AskBody({ name, view, record, onStop, onRemove, onRetry, onOpenC
   const terminal = ["done", "removed", "refused", "failed", "submitted_but_failed", "stopped"].includes(view.s);
   const resend = canResend && ["refused", "failed", "submitted_but_failed", "stopped", "unknown"].includes(view.s);
   const primaryAction = view.s === "queued" && canRemove ? "remove" : view.s === "running" && canStop ? "stop" : view.s === "failed" && resend ? "resend" : view.s === "indexing" || view.s === "removeRetry" || record.stop ? "retry" : ["done", "removed", "stopped"].includes(view.s) ? "done" : "open";
-  const button = (id: string, label: string, click: () => void, disabled = false) => <button key={id} type="button" className={primaryAction === id ? primary : secondary} onClick={click} disabled={disabled}>{hx(`ux.l4b.${label}`)}</button>;
+  const button = (id: string, label: string, click: () => void, disabled = false) => <button key={id} type="button" className="lk-btn" data-kind={primaryAction === id ? "secondary" : "quiet"} onClick={click} disabled={disabled}>{hx(`ux.l4b.${label}`)}</button>;
   return <div data-help-ask-state={view.s} className="flex min-w-0 flex-col gap-3">
     <p className="whitespace-pre-wrap break-words rounded-lg bg-app px-3 py-2 text-[13px] text-ink-secondary">{record.question}</p>
     <div aria-live="polite"><h4 tabIndex={-1} data-help-status className={line}>{hx(`ux.l4b.${record.stop === "stopping" ? "stopping" : view.s === "queued" && view.removing ? "removing" : status[view.s]}`, { name })}</h4>
@@ -316,6 +319,7 @@ const keep = lifetime.keep;
 export function forgetKeptAsk() { lifetime.clear(); }
 
 export interface HelpAskProps {
+  noEngine?: boolean;
   /** The screen's fixed catalogue title (feedbackEnvelopeForScreen().title), never a name. */
   screenTitle: string;
   onOpenChat: (botId: string, threadId?: string, messageId?: string) => void;
@@ -393,7 +397,7 @@ export function startAskNudge(nudge: Ref<(() => void) | undefined>) {
   return () => {};
 }
 
-export default function HelpAsk({ screenTitle, onOpenChat }: HelpAskProps) {
+export default function HelpAsk({ screenTitle, onOpenChat, noEngine }: HelpAskProps) {
   const ids = useId();
   const input = useRef<HTMLTextAreaElement>(null);
   const enterHeld = useRef(false);
@@ -561,13 +565,14 @@ export default function HelpAsk({ screenTitle, onOpenChat }: HelpAskProps) {
     }, () => {});
   };
 
-  if (signedOut) return null;
+  // A lost connection must leave Stop and Remove available for an existing question.
+  if (signedOut || (noEngine && !record)) return null;
 
   if (!chief) {
     return (
-      <section data-help-ask className="border-b border-hairline/40 px-5 py-4">
+      <section data-help-ask className="border-b border-[var(--lk-line-soft)] px-5 py-4">
         <p className="text-[14px] leading-5 text-ink">{hx("ux.l4b.noChief")}</p>
-        <button className={primary} onClick={() => dispatch({ type: "newBot", role: "chief" })}>{hx("ux.l4b.addChief")}</button>
+        <button className="lk-btn" onClick={() => dispatch({ type: "newBot", role: "chief" })}>{hx("ux.l4b.addChief")}</button>
       </section>
     );
   }
@@ -575,15 +580,15 @@ export default function HelpAsk({ screenTitle, onOpenChat }: HelpAskProps) {
   const words = question.trim();
   const valid = Array.from(words).length > 0 && Array.from(words).length <= 400;
   return (
-    <section data-help-ask aria-labelledby={`${ids}-h`} className="border-b border-hairline/40 px-5 py-4">
-      <h3 id={`${ids}-h`} className="mb-2.5 text-[12px] font-semibold uppercase tracking-[0.05em] text-ink-secondary">{hx("ux.l4b.heading")}</h3>
+    <section data-help-ask aria-labelledby={`${ids}-h`} className="border-b border-[var(--lk-line-soft)] px-5 py-4">
+      <h3 id={`${ids}-h`} className="mb-2.5 text-[12px] font-semibold leading-4 text-ink-secondary">{t("ux.face-g5.help.ask", { name })}</h3>
       {confirm && <div role="dialog" aria-modal="true" aria-label={hx("ux.l4b.duplicate")} className={`${BOX_FRAME} max-h-[min(24rem,80dvh)] rounded-xl border border-hairline bg-panel`} onKeyDown={event => {
         if (event.key === "Escape") { event.preventDefault(); setConfirm(false); }
         if (event.key === "Tab") { const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>("button"); event.preventDefault(); (document.activeElement === buttons[0] ? buttons[1] : buttons[0])?.focus(); }
       }}>
         <BoxHead className="px-4 pt-4"><h4 className="text-[14px] font-medium">{hx("ux.l4b.sendAgain")}</h4></BoxHead>
         <BoxBody className="px-4 py-3"><p>{hx("ux.l4b.duplicate")}</p></BoxBody>
-        <BoxFoot className="px-4 pb-4"><button ref={cancelFocus} className={secondary} onClick={() => { setConfirm(false); requestAnimationFrame(() => [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === hx("ux.l4b.sendAgain"))?.focus()); }}>{hx("ux.l4b.cancel")}</button><button className={primary} onKeyDown={e => { if (e.key === "Enter" && (e.repeat || enterHeld.current)) e.preventDefault(); }} onClick={() => resend(true)}>{hx("ux.l4b.sendAgain")}</button></BoxFoot>
+        <BoxFoot className="px-4 pb-4"><button ref={cancelFocus} className="lk-btn" data-kind="quiet" onClick={() => { setConfirm(false); requestAnimationFrame(() => [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === hx("ux.l4b.sendAgain"))?.focus()); }}>{hx("ux.l4b.cancel")}</button><button className="lk-btn" onKeyDown={e => { if (e.key === "Enter" && (e.repeat || enterHeld.current)) e.preventDefault(); }} onClick={() => resend(true)}>{hx("ux.l4b.sendAgain")}</button></BoxFoot>
       </div>}
       <div hidden={confirm} aria-hidden={confirm ? true : undefined}>
       {record && view ? (
@@ -592,19 +597,20 @@ export default function HelpAsk({ screenTitle, onOpenChat }: HelpAskProps) {
           onOpenChat={() => { const messageId = record.receipt?.messageId ?? bot?.messages.find(m => m.sendId === record.sendId)?.id; if (messageId) onOpenChat(record.botId, record.threadId, messageId); else onOpenChat(record.botId, record.threadId); }} onDone={finish} />
       ) : (
         <form className="flex flex-col gap-2.5" onSubmit={(event) => { event.preventDefault(); if (valid) send(chief.id, chief.threadId, words, askText(words, screenTitle)); }}>
-          <p className={line}>{hx("ux.l4b.answers", { name })}</p>
-          <textarea autoFocus ref={input} onKeyDown={event => { if (event.key !== "Enter" || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return; if (event.nativeEvent.isComposing) return; event.preventDefault(); if (event.repeat || enterHeld.current || !valid) return; enterHeld.current = true; send(chief.id, chief.threadId, words, askText(words, screenTitle)); }} aria-label={hx("ux.l4b.label")} placeholder={hx("ux.l4b.placeholder")} value={question} rows={3}
+          <TextArea autoFocus ref={input} onKeyDown={event => { if (!enterSaves(event) || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return; event.preventDefault(); if (event.repeat || enterHeld.current || !valid) return; enterHeld.current = true; send(chief.id, chief.threadId, words, askText(words, screenTitle)); }} label={hx("ux.l4b.label")} placeholder={hx("ux.l4b.placeholder")} value={question} rows={3}
             onChange={(event) => setQuestion(event.target.value)}
-            className="w-full resize-y rounded-lg border border-hairline/60 bg-app px-3 py-2 text-[14px] text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border" />
-          <p className="text-[12px] text-ink-secondary">{Array.from(words).length}/400</p>
-          <p className="text-[12px] leading-5 text-ink-secondary">{hx("ux.l4b.before", { name })}</p>
+            className="min-h-[84px] resize-y" />
+          <div className="flex items-center justify-between gap-2">
+            <span className="lk-meta">{Array.from(words).length}/400</span>
+            <Button type="submit" disabled={!valid}>{hx("ux.l4b.ask")}</Button>
+          </div>
+          <p className="lk-meta">{hx("ux.l4b.before", { name })}</p>
           {words && (
             <div data-help-ask-preview>
               <p className="text-[12px] font-semibold text-ink-secondary">{hx("ux.l4b.preview")}</p>
               <p className="whitespace-pre-wrap rounded-lg bg-app px-3 py-2 text-[13px] text-ink">{askText(words, screenTitle)}</p>
             </div>
           )}
-          <button type="submit" className={`${primary} self-end`} disabled={!valid}>{hx("ux.l4b.ask")}</button>
         </form>
       )}
       </div>

@@ -11,7 +11,7 @@ const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) removeTempDirSync(root); });
 function fixture(extra) {
   const server = mkdtempSync(join(tmpdir(), "wa-inventory-")); roots.push(server);
-  const packages = [["baileys", "7.0.0-rc14"], ["jimp", "1.6.1"], ...(extra ? [[extra, "1.0.0"]] : [])];
+  const packages = [["baileys", "7.3.0"], ["jimp", "1.6.1"], ...(extra ? [[extra, "1.0.0"]] : [])];
   for (const [name, version] of packages) {
     // Hoisted layout: every staged package sits directly under node_modules; baileys declares the extra one.
     const dir = join(server, "node_modules", name);
@@ -44,7 +44,7 @@ it("fails closed on missing integrity, missing notices, and unreviewed advisory 
   writeFileSync(f.lockfile, '{"packages":{}}'); expect(() => generateInventory(f)).toThrow("Missing registry integrity");
   const other = fixture(); rmSync(join(other.server, "node_modules/baileys/LICENSE"));
   const pkgFile = join(other.server, "node_modules/baileys/package.json");
-  writeFileSync(pkgFile, JSON.stringify({ name: "baileys", version: "7.0.0-rc14", license: "GPL-3.0" }));
+  writeFileSync(pkgFile, JSON.stringify({ name: "baileys", version: "7.3.0", license: "GPL-3.0" }));
   expect(() => generateInventory(other)).toThrow();
 });
 it("records a generated notice for a permissive package that publishes no licence file", () => {

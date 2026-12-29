@@ -421,6 +421,23 @@ test("N13: every edge-dock bot carries Dictate and Call that open that bot's cha
   } finally { r.surfaces.dispose(); }
 });
 
+test("fresh edge dock shows the sole chief without a pin or a saved pick", async t => {
+  const r = voiceRig("linux");
+  t.after(() => r.surfaces.dispose());
+  r.tray.bots = [{ id: "b1", name: "Ada", chief: true }];
+  r.tray.working = [];
+  r.tray.needsYou = 0;
+  r.attention.open = [];
+  r.prefs.surfaces.dock = true;
+  await r.surfaces.sync();
+  const id = windowOf(r, "dock");
+  assert.ok(r.windows.some(win => win.webContents.id === id && win.visible));
+  const data = await r.invoke("attention-window:items", id, "dock");
+  assert.deepEqual(data.bots.map(bot => bot.name), ["Ada"]);
+  assert.deepEqual(r.prefs.dockBots, []);
+  assert.equal(r.prefs.pinnedBotId, null);
+});
+
 test("N13: with no dock pick the default dock (chief + pinned) carries Dictate and Call on every bot", async () => {
   const r = voiceRig("linux");
   try {

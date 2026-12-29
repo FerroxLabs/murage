@@ -14,6 +14,7 @@
 // the shipped templates, never by a model, so it is the same on every engine.
 import type { DatabaseSync } from "node:sqlite";
 import { groupOf, pickTemplate } from "../../shared/learned-chip.ts";
+import { recordForgotten, threadExcluded } from "./deny.ts";
 import { previousTemplate, seedFor } from "./lessons.ts";
 
 export interface RememberedMoment {
@@ -47,33 +48,6 @@ export function botReplyFor(db: DatabaseSync, threadId: string, messageId: strin
 export function latestBotReply(db: DatabaseSync, threadId: string): string | null {
   const row = db.prepare("SELECT id FROM messages WHERE thread_id=? AND role='bot' AND kind='text' AND TRIM(COALESCE(text,''))<>'' ORDER BY at DESC,rowid DESC LIMIT 1").get(threadId);
   return row ? String(row.id) : null;
-}
-
-/** Remembered chips never nag: at most one new chip per this many bot replies in a thread
- * (a chip that lands on a reply that already has one simply merges into it). The
- * memories behind the chips that were folded away still count on the Learning screen. */
-export const REMEMBERED_CHIP_EVERY_REPLIES = 5;
-
-/** How many written bot replies the thread has up to and including this message. */
-function replyRank(db: DatabaseSync, threadId: string, messageId: string): number | null {
-  const at = db.prepare("SELECT rowid r,at FROM messages WHERE thread_id=? AND id=?").get(threadId, messageId);
-  if (!at) return null;
-  return Number(db.prepare(`SELECT COUNT(*) c FROM messages WHERE thread_id=? AND role='bot' AND kind='text' AND TRIM(COALESCE(text,''))<>'' AND (at<? OR (at=? AND rowid<=?))`)
-    .get(threadId, at.at, at.at, at.r)?.c ?? 0);
-}
-
-/** May a Remembered chip go under this reply? True when the reply already has one, or the
- * nearest chip in the thread is at least five bot replies away. */
-export function rememberedChipAllowed(db: DatabaseSync, botId: string, threadId: string, replyMessageId: string): boolean {
-  const chips = db.prepare(`SELECT DISTINCT json_extract(detail,'$.replyMessageId') reply FROM memory_learning_events
-    WHERE bot_id=? AND kind='activated' AND json_extract(detail,'$.chip')=1 AND json_extract(detail,'$.threadId')=? AND undone_at IS NULL`).all(botId, threadId) as Array<{ reply: string | null }>;
-  const target = replyRank(db, threadId, replyMessageId);
-  for (const { reply } of chips) {
-    if (!reply || reply === replyMessageId) return true;
-    const rank = replyRank(db, threadId, reply);
-    if (rank !== null && target !== null && Math.abs(rank - target) < REMEMBERED_CHIP_EVERY_REPLIES) return false;
-  }
-  return true;
 }
 
 /** Extraction can finish before the bot's reply is stored. Those entries wait here, keyed by the source message, and the chip is
@@ -125,6 +99,7 @@ function stampRememberedMoments(db: DatabaseSync, rows: Record<string, any>[], n
   for (const event of rows) {
     const source = db.prepare("SELECT thread_id,message_id,state FROM memory_sources WHERE id=?").get(String(event.source_id));
     if (!source || source.state !== "active" || !source.thread_id || !source.message_id) continue;
+    if (threadExcluded(db, String(source.thread_id)) || recordForgotten(db, String(event.record_id), Number(event.record_version))) continue;
     const record = db.prepare("SELECT text,state FROM memory_records WHERE id=? AND version=?").get(String(event.record_id), Number(event.record_version));
     const text = typeof record?.text === "string" ? record.text.trim() : "";
     if (!record || record.state !== "active" || !text) continue;
@@ -132,11 +107,6 @@ function stampRememberedMoments(db: DatabaseSync, rows: Record<string, any>[], n
     const replyMessageId = botReplyFor(db, threadId, sourceMessageId);
     if (!replyMessageId) { awaitingReply.set(`${threadId}:${sourceMessageId}`, { threadId, sourceMessageId, deadline: now + REMEMBERED_REPLY_WAIT_MS }); continue; }
     const botId = String(event.bot_id), group = groupOf("remembered");
-    if (!rememberedChipAllowed(db, botId, threadId, replyMessageId)) {
-      // Too soon after the last chip. Stamped as handled, so it is not offered again; it still counts as a memory.
-      db.prepare("UPDATE memory_learning_events SET detail=json_set(detail,'$.chip',0,'$.threadId',?,'$.replyMessageId',?) WHERE id=?").run(threadId, replyMessageId, String(event.id));
-      continue;
-    }
     const template = pickTemplate(group, previousTemplate(db, botId, group), seedFor(db, botId, Number(event.created_at)));
     db.prepare("UPDATE memory_learning_events SET detail=json_set(detail,'$.chip',1,'$.group',?,'$.template',?,'$.threadId',?,'$.replyMessageId',?,'$.sourceMessageId',?) WHERE id=?")
       .run(group, template, threadId, replyMessageId, sourceMessageId, String(event.id));

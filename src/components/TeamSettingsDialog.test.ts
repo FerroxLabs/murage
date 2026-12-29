@@ -85,3 +85,8 @@ describe("TeamSettingsDialogBody", () => {
     expect(html).toMatch(/<option value="ben" disabled="">/);
   });
 });
+
+it("G3 offers team instructions from settings", () => {
+  const view = renderToStaticMarkup(createElement(TeamSettingsDialogBody, props()));
+  expect(view).toContain("Instructions");
+});

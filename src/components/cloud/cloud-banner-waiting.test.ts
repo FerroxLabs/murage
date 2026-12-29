@@ -36,9 +36,9 @@ describe("T20 owner line follows outboxDegraded", () => {
       expect(vi.mocked(api)).toHaveBeenCalledTimes(1);
       state.reachable = false;
       await advance(30_000);
-      expect(band()?.textContent).toBe("Reconnecting to your Cloud home");
+      expect(band()?.textContent).toBe("Reconnecting to your Cloud home What you type is kept. Murage reconnects by itself.Try again");
       await advance(150_000);
-      expect(document.querySelector('[role="alert"]')?.textContent).toContain("Your Cloud home isn't reachable");
+      expect(band()?.textContent).toContain("Your Cloud home isn't reachable");
       expect(vi.mocked(api)).toHaveBeenCalledTimes(1);
     } finally {
       release();

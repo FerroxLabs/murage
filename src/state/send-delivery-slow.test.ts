@@ -58,6 +58,7 @@ function rig(post: (e: OutboxEntry) => Promise<unknown>, journal?: OutboxJournal
   ref.d = d;
   return { d, clock, timers, changes };
 }
+const bandText = (html: string) => html.replace(/<[^>]+>/g, "");
 const band = (c: ReturnType<typeof combineConnectivity>, desktop: boolean) => renderToStaticMarkup(createElement(OfflineBand, { connectivity: c, desktop }));
 const tick = () => new Promise((x) => setTimeout(x, 0));
 const waitingAfterNetworkError = async (id: string, journal?: OutboxJournal, e: OutboxEntry = plain(id)) => {
@@ -89,9 +90,9 @@ describe("slow connection, derived from the send outbox", () => {
     const { d, waiting } = await waitingAfterNetworkError("s2");
     expect(waiting).toEqual([true, true]);
     const html = band(combineConnectivity("online", slow(d)), false);
-    expect(html).toContain(t("ux.l2a.slow.phone"));
+    expect(bandText(html)).toBe(t("ux.l2a.slow.phone"));
     expect(html).not.toContain("ECONNRESET");
-    expect(band("slow", true)).toContain(t("ux.l2a.slow.desktop"));
+    expect(bandText(band("slow", true))).toBe(t("ux.l2a.slow.desktop"));
   });
 
   it("an attempt that timed out on its own clock (408) is slow", async () => {
@@ -171,9 +172,9 @@ describe("OfflineBand slow line", () => {
   it("is a calm status line with no button; renders nothing for online", () => {
     const phone = band("slow", false);
     expect(phone).toContain('role="status"');
-    expect(phone).toContain("Slow connection. Your messages are saved and will send when the signal improves.");
+    expect(bandText(phone)).toBe("Slow connection. Your messages are saved and will send when the signal improves.");
     expect(phone).not.toContain("<button");
-    expect(band("slow", true)).toContain("Slow connection. Your messages are saved and will send when the connection improves.");
+    expect(bandText(band("slow", true))).toBe("Slow connection. Your messages are saved and will send when the connection improves.");
     expect(band("online", false)).toBe("");
     expect(phone).not.toMatch(/error|failed|fixed/i);
   });
@@ -203,7 +204,7 @@ describe("M1: the slow line yields only to RemoteConnectionBanner, and only whil
     expect(showing.band).toBe(""); // banner showing: no slow band
     expect(showing.banner()).toContain("Cannot reach your Murage");
     expect(quiet.banner()).toBe("");
-    expect(quiet.band).toContain(t("ux.l2a.slow.phone")); // banner not showing: the slow band
+    expect(bandText(quiet.band)).toBe(t("ux.l2a.slow.phone")); // banner not showing: the slow band
   });
 
   it("App calls useRemoteConnectionNotice once and hands it to both", () => {

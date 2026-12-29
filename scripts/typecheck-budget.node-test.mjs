@@ -151,17 +151,27 @@ test('1.0.27: a file that no part checked fails the build', () => {
   assert.throws(() => assertChecked('p', new Set(['/a.ts', '/b.ts']), new Set(['/a.ts'])), /1 files were not type-checked, first \/b\.ts/);
 });
 
-// The real runProgram over the real server-build entry; only the compiler processes are stood in for.
-test('1.0.27: server-build itself is red when its parts leave a file unchecked', async t => {
-  const graph = ['/graph/a.ts', '/graph/b.ts'];
-  let skipped;
-  mock.method(childProcess, 'spawnSync', (_node, args) => ({
-    status: 0, signal: null, stderr: '',
-    stdout: [...(args.includes('--listFilesOnly') ? graph : graph.filter(file => file !== skipped)), 'TYPECHECK_RESOURCE ' + JSON.stringify({ peakMiB: 1, finalHeapMiB: 1 })].join('\n'),
-  }));
-  syncBuiltinESMExports();
-  t.after(() => { mock.restoreAll(); syncBuiltinESMExports(); });
-  assert.deepEqual([...await runProgram('server-build', { noEmit: true })], graph);
-  skipped = '/graph/b.ts';
-  await assert.rejects(runProgram('server-build', { noEmit: true }), /server-build: 1 files were not type-checked, first \/graph\/b\.ts/);
+// Exercise the real budget entries with a missing file in the compiler output.
+for (const name of ['server-build', 'frontend', 'frontend-build']) {
+  test(`${name} itself is red when its parts leave a file unchecked`, async t => {
+    const graph = ['/graph/a.ts', '/graph/b.ts'];
+    let skipped;
+    mock.method(childProcess, 'spawnSync', (_node, args) => ({
+      status: 0, signal: null, stderr: '',
+      stdout: [...(args.includes('--listFilesOnly') ? graph : graph.filter(file => file !== skipped)), 'TYPECHECK_RESOURCE ' + JSON.stringify({ peakMiB: 1, finalHeapMiB: 1 })].join('\n'),
+    }));
+    syncBuiltinESMExports();
+    t.after(() => { mock.restoreAll(); syncBuiltinESMExports(); });
+    assert.deepEqual([...await runProgram(name, { noEmit: true })], graph);
+    skipped = '/graph/b.ts';
+    await assert.rejects(runProgram(name, { noEmit: true }), { message: `${name}: 1 files were not type-checked, first /graph/b.ts` });
+  });
+}
+
+test('a fractional part count cannot silently leave files unchecked', async t => {
+  const entry = budgets.programs['frontend-build'];
+  const original = entry.entryParts;
+  t.after(() => { entry.entryParts = original; });
+  entry.entryParts = 2.5;
+  await assert.rejects(runProgram('frontend-build', { noEmit: true }), /invalid entryParts/);
 });

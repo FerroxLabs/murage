@@ -37,5 +37,5 @@ ssh $SSHO $RIG_HOST "chown -R 2001:2001 $H/scale-$label $H/scale-data $H/store &
   -e LABEL=$label -e SHAPE=$shape -e TREE_SHA=$sha -e FLUX_KEY_FILE=/secrets/flux.key ${(j: :)${(q)@}} \
   -v $H/scale-$label/src:/work -v $H/scale-$label/out:/out -v $H/scale-rig/files:/scale-rig:ro -v $H/scale-rig/tools:/scale-tools:ro \
   -v $H/scale-data/cache:/scale/cache -v $H/scale-data/run/$label:/scale/data -v $H/perf102-rig/secrets:/secrets:ro -v $H/store:/store -v $H/tools:/tools:ro \
-  -v $H/passwd:/etc/passwd:ro -v $H/group:/etc/group:ro -w /work mcr.microsoft.com/playwright:v1.57.0-noble bash /scale-rig/run-container.sh >/dev/null && \
+  -v $H/passwd:/etc/passwd:ro -v $H/group:/etc/group:ro -w /work mcr.microsoft.com/playwright:v1.66.1-noble bash /scale-rig/run-container.sh >/dev/null && \
  setsid sh -c 'docker logs -f mm-scale-$label > $H/scale-$label/gate.log 2>&1; docker rm mm-scale-$label >/dev/null 2>&1' </dev/null >/dev/null 2>&1 & echo launched mm-scale-$label at $sha"

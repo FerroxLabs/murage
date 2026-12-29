@@ -43,10 +43,10 @@ export function formatSignalResult(output: string): string {
   if (/[\uD800-\uDBFF]/.test(prefix[end - 1] ?? "")) end--;
   return prefix.slice(0, end).trimEnd() + suffix;
 }
-export function formatSignalRuns(runs: ChannelRuns): ChannelRuns {
+export function formatSignalRuns(runs: ChannelRuns, multipart = false): ChannelRuns {
   return { enqueue: input => runs.enqueue(input), result: id => {
     const result = runs.result(id);
-    return result ? { ...result, ...(result.output === undefined ? {} : { output: formatSignalResult(result.output) }),
+    return result ? { ...result, ...(multipart || result.output === undefined ? {} : { output: formatSignalResult(result.output) }),
       ...(result.notice === undefined ? {} : { notice: formatSignalResult(result.notice) }) } : null;
   } };
 }

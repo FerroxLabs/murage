@@ -176,3 +176,11 @@ describe("EngineRow", () => {
     expect(out).toContain("Low credit: Fuigo runs one thing at a time.");
   });
 });
+
+it("a local Fuigo selection needs neither a Flux login nor credit", () => {
+  const instance = fuigo({ snapshot: { authenticated: false } });
+  for (const model of ["ollama::small", "llamacpp::small"]) {
+    expect(routeState({ instanceId: "fuigo", model }, instance, null, fresh("out"))).toMatchObject({ state: "ready", fix: null });
+  }
+  expect(routeState({ instanceId: "fuigo", model: "flux::small" }, instance).state).toBe("signIn");
+});

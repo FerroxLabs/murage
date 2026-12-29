@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/** Linux home assets: the agent-browser entries are the Murage vendor build (0.45.0 plus the control-token patch, release browser-engine-v0.45.0-omb.1, the same assets as the desktop pins); the Chrome entries were checked against primary releases on 2026-09-30. */
+/** Linux home assets: the agent-browser entries are the Murage vendor build (0.45.0 plus the control-token patch, release browser-engine-v0.45.0-omb.1, the desktop has moved on to 0.45.1); the Chrome entries were checked against primary releases on 2026-09-30. */
 export const CLOUD_BROWSER_PINS = {
   // what the omb.1 binary prints for `--version`; the control-token patch does not stamp the package version
   agentReportedVersion: "0.45.0",

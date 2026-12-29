@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { APPS_CLAIM, showOwnKeyRetiredLine } from "./ConnectedAppsLock";
-import { en } from "@/locales";
+import { en, loadLocalePack, localeChoices } from "@/locales";
 
 const read = (file: string) => readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8");
 
@@ -47,6 +47,14 @@ describe("the connected-apps catalog", () => {
     for (const file of SURFACES) {
       expect(visibleWords(read(file)).filter((text) => /hundreds of/i.test(text)), file).toEqual([]);
     }
+  });
+
+  it.each(localeChoices)("offers 1,600+ apps in $code with the same examples and unlock method", async ({ code }) => {
+    const pack = await loadLocalePack(code);
+    const offer = pack["connectedApps.lock.body"];
+    expect(offer).toMatch(/1[,.\s]?600\+/);
+    for (const word of ["Gmail", "Slack", "Notion", "Flux Router"]) expect(offer).toContain(word);
+    expect(pack["connectedApps.flux.ctaBody"]).toBe(offer);
   });
 
   it("is never described by the name of the company behind it", () => {

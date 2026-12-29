@@ -126,8 +126,8 @@ export interface NeedsGroup<T> { bot: string; rows: T[] }
 
 /** Past NEEDS_GROUP_AFTER rows, one group per bot in order of its oldest card;
  *  up to it, one group with no name (no headers drawn). Rows arrive oldest first. */
-export function groupNeeds<T>(rows: readonly T[], botOf: (row: T) => string): NeedsGroup<T>[] {
-  if (rows.length <= NEEDS_GROUP_AFTER) return [{ bot: "", rows: [...rows] }];
+export function groupNeeds<T>(rows: readonly T[], botOf: (row: T) => string, byBot = rows.length > NEEDS_GROUP_AFTER): NeedsGroup<T>[] {
+  if (!byBot) return [{ bot: "", rows: [...rows] }];
   const groups = new Map<string, T[]>();
   for (const row of rows) {
     const bot = botOf(row);

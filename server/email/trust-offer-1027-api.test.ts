@@ -3,6 +3,7 @@
 //
 // The offer to trust an email address, answered over HTTP on an isolated server: three real owner Sends to one address, the owner taking
 // it off the trusted list, the bot's own offer, the card as GET /messages hands it out, and the body the card's buttons post. Flux is a loopback fake inside the server process.
+import { approvalOutcome } from "../../shared/approval-outcome.ts";
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -36,6 +37,7 @@ const FLUX = `
     if(method==='POST'&&p.endsWith('/messages'))return json(200,{status:'sent',message_id:'msg_fixture'});
     if(method==='POST'&&p.endsWith('/recipients')){
       if(fs.existsSync(path.join(dir,'recipients.down')))return json(503,{error:'unavailable'});
+      if(fs.existsSync(path.join(dir,'recipients.silent')))await new Promise((_done,fail)=>init.signal.addEventListener('abort',()=>fail(init.signal.reason)));
       await new Promise(done=>setTimeout(done,300));
       fs.appendFileSync(path.join(dir,'recipients.log'),String(init.body)+'\\n');return json(200,{});
     }
@@ -44,8 +46,9 @@ const FLUX = `
   };
 `;
 
-const ADD = "add.desktop@example.test", LATER = "not.now@example.test", PHONE = "add.phone@example.test", RETRY = "add.again@example.test", STOPPED = "stopped@example.test";
-const ALL = [ADD, LATER, PHONE, RETRY, STOPPED];
+const ADD = "add.desktop@example.test", LATER = "not.now@example.test", PHONE = "add.phone@example.test", RETRY = "add.again@example.test", STOPPED = "stopped@example.test", SILENT = "no.answer@example.test";
+const RACE = "both@example.test";
+const ALL = [ADD, LATER, PHONE, RETRY, STOPPED, SILENT, RACE];
 describe.skipIf(process.platform !== "linux")("the offer to trust an address, answered over HTTP", () => {
   let fixture: VerificationServer, desktop: Record<string, string>, bot: { id: string; threadId: string };
   const call = async (method: string, path: string, body?: unknown, headers = desktop) => {
@@ -82,6 +85,8 @@ describe.skipIf(process.platform !== "linux")("the offer to trust an address, an
     }
   }
 
+  // Profile visibility and authority to add an address are separate.
+  const profileOnly = pairedProfileHeaders("POST", "", COMPANION_TOKEN);
   function pairedPhone() {
     const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
     const jwk = publicKey.export({ format: "jwk" }) as { x: string; y: string };
@@ -114,17 +119,30 @@ describe.skipIf(process.platform !== "linux")("the offer to trust an address, an
     for (const entry of ALL) await ok("POST", `/api/email/bots/${bot.id}/trusted-remove`, { entry });
     expect(await trusted()).toEqual([]);
     await turn("TRUST_OFFERS", async tool => {
-      for (const address of [ADD, LATER, PHONE, RETRY]) { const told = await tool("email_trust_offer", { address, reason: "fixture" }); expect(told.isError, told.text).not.toBe(true); }
+      for (const address of [ADD, LATER, PHONE, RETRY, SILENT, RACE]) { const told = await tool("email_trust_offer", { address, reason: "fixture" }); expect(told.isError, told.text).not.toBe(true); }
       await tool("email_send", { to: ["a@fresh.test", "b@fresh.test", "c@fresh.test", "d@fresh.test"], subject: "Waiting", text: "Waiting" });
     });
   }, 120000);
   afterAll(async () => { await fixture?.close(); });
 
+  it("a phone denial during desktop Add shows the same approval on both screens", async () => {
+    const phone = pairedPhone().headers;
+    const desktopCard = await offer(RACE), phoneCard = await offer(RACE, phone);
+    const adding = respond(press(desktopCard, true));
+    await new Promise(done => setTimeout(done, 100));
+    const answers = await Promise.all([adding, respond(press(phoneCard, false), phone)]);
+    expect(answers).toMatchObject([{ status: 200, body: { outcome: "added" } }, { status: 200, body: { outcome: "added" } }]);
+    expect(answers.map(answer => approvalOutcome(answer.body.outcome))).toEqual(["approved", "approved"]);
+    expect(await trusted()).toContain(RACE);
+    expect(added(RACE)).toBe(1);
+  });
+
   it("Add on the desktop trusts the address once, pressed twice at the same moment and again later", async () => {
     const row = await offer(ADD);
     expect(row.card).toMatchObject({ emailTrustOffer: { address: ADD, phase: "open" }, requestHandle: `p.${row.id}` });
     // a caller that is not the owner can never add
-    expect((await respond(press(row, true), {})).status).toBe(403);
+    expect(await respond(press(row, true), {})).toMatchObject({ status: 409, body: { error: "request_unavailable" } });
+    expect((await respond(press(row, true), profileOnly)).status).toBe(403);
     expect(await trusted()).not.toContain(ADD);
     const answers = await Promise.all([respond(press(row, true)), respond(press(row, true))]);
     expect(answers.map(answer => answer.status), JSON.stringify(answers)).toEqual([200, 200]);
@@ -175,7 +193,8 @@ describe.skipIf(process.platform !== "linux")("the offer to trust an address, an
     const again = await offer(RETRY);
     expect({ ...again.card, ...again.emailDisplay }.emailTrustOffer.phase).toBe("open");
     // the offer kept open asks for the owner, and a phone for its proof, exactly as the first time
-    expect((await respond(press(again, true), {})).status).toBe(403);
+    expect(await respond(press(again, true), {})).toMatchObject({ status: 409, body: { error: "request_unavailable" } });
+    expect((await respond(press(again, true), profileOnly)).status).toBe(403);
     expect(await respond(press(again, true), pairedPhone().headers)).toMatchObject({ status: 403, body: { code: "fresh_auth" } });
     // calls on a credential wait two seconds after an outage (key-health.ts): an unrelated owner call shows when that is over
     await vi.waitFor(async () => expect((await call("POST", `/api/email/bots/${bot.id}/trusted-remove`, { entry: "nobody@example.test" })).status).toBe(200), { timeout: 15000, interval: 250 });
@@ -184,8 +203,23 @@ describe.skipIf(process.platform !== "linux")("the offer to trust an address, an
     await new Promise(done => setTimeout(done, 100));
     const answers = await Promise.all([adding, respond(press(again, false))]);
     expect(answers, JSON.stringify(answers)).toMatchObject([{ status: 200, body: { outcome: "added" } }, { status: 200, body: { outcome: "added" } }]);
+    expect(answers.map(answer => approvalOutcome(answer.body.outcome))).toEqual(["approved", "approved"]);
     expect(await trusted()).toContain(RETRY);
     expect(added(RETRY)).toBe(1);
+  }, 60000);
+
+  it("Add while Flux takes the request and never answers: the offer stays, and pressing Add again works", async () => {
+    const row = await offer(SILENT), silent = join(fixture.info.dataDir, "recipients.silent");
+    writeFileSync(silent, "");
+    try { expect((await respond(press(row, true)))).toMatchObject({ status: 502, body: { error: EMAIL_TRUST_COPY.failed } }); }
+    finally { rmSync(silent, { force: true }); }
+    expect(await trusted()).not.toContain(SILENT);
+    const again = await offer(SILENT);
+    expect({ ...again.card, ...again.emailDisplay }.emailTrustOffer.phase).toBe("open");
+    await vi.waitFor(async () => expect((await call("POST", `/api/email/bots/${bot.id}/trusted-remove`, { entry: "nobody@example.test" })).status).toBe(200), { timeout: 15000, interval: 250 });
+    expect(await respond(press(again, true))).toMatchObject({ status: 200, body: { outcome: "added" } });
+    expect(await trusted()).toContain(SILENT);
+    expect(added(SILENT)).toBe(1);
   }, 60000);
 
   it("Allow for an email from Needs you on a phone is proved over the card as the phone shows it", async () => {

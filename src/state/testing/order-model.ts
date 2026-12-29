@@ -789,7 +789,7 @@ export class World {
       case "create": case "duplicate":
         if (ok) this.record(s, { type: "botAdded", source: "http", sentAt, expired, bot: ok.bot });
         return;
-      case "gcreate": case "grename": case "gswitch":
+      case "gcreate": case "grename": case "gswitch": case "garchive": case "grestore":
         if (ok) this.record(s, { type: "groupPatched", origin: { source: "http", sentAt, expired }, group: ok.group });
         return;
       case "gsend":
@@ -806,10 +806,6 @@ export class World {
         // leaves the transcript (and any gap) as it was
         if (ok) this.dispatch(s, { type: "olderMessages", threadId: req.thread, generation: req.generation, messages: ok.page.messages, hasMore: Boolean(ok.page.hasMore), before: req.before, ...(typeof ok.page.newestSeq === "number" ? { newestSeq: ok.page.newestSeq } : {}) });
         else this.dispatch(s, { type: "olderMessages", threadId: req.thread, generation: req.generation, messages: [], hasMore: true, before: req.before });
-        return;
-      case "garchive": case "grestore":
-        // the provider's callback keeps only the hide flag and the numbers (hiddenPatchFrom)
-        if (ok) this.record(s, { type: "groupPatched", origin: { source: "http", sentAt, expired }, group: { id: ok.group.id, hidden: ok.group.hidden === true ? true : undefined, recordSeq: ok.group.recordSeq, recordEpoch: ok.group.recordEpoch } });
         return;
       case "gdelete":
         if (ok) this.record(s, { type: "groupDeleted", origin: { source: "http", sentAt, expired }, groupId: req.groupId, recordSeq: ok.recordSeq, recordEpoch: ok.recordEpoch });

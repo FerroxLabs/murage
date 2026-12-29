@@ -46,10 +46,20 @@ test("dedicated recovery window checks exact main frame and exposes only its nar
     loadFile(file) { this.webContents.mainFrame.url = pathToFileURL(file).href; return Promise.resolve(); }
   }
   const ipcMain = { handle: (_channel, callback) => { handler = callback; }, removeHandler: () => { removed = true; } };
-  const opened = openInstallationRecoveryWindow({ BrowserWindow: Window, ipcMain, dialog: {}, baseDir: path.resolve("electron"), context: { skin: "dark", reason: "fixture" }, isAvailable: () => true });
+  let confirmation, updates = 0;
+  const opened = openInstallationRecoveryWindow({ BrowserWindow: Window, ipcMain, baseDir: path.resolve("electron"),
+    dialog: { showMessageBox: async (_win, options) => { confirmation = options; return { response: 0 }; } },
+    context: { skin: "dark", reason: "fixture", updateMessages: updateRecoveryWords("fr") }, isAvailable: () => true,
+    updatePause: () => true, updateBackup: () => { updates++; } });
   const wc = opened.window.webContents;
   assert.deepEqual(options.webPreferences, { contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false, preload: path.resolve("electron/recovery/preload.cjs") });
   assert.equal((await handler({ sender: wc, senderFrame: wc.mainFrame }, { action: "state" })).context.reason, "fixture");
+  await handler({ sender: wc, senderFrame: wc.mainFrame }, { action: "update-without-backup" });
+  assert.equal(confirmation?.title, "Murage");
+  assert.equal(confirmation.message, updateRecoveryWords("fr")["backup-confirm"]);
+  assert.equal(confirmation.defaultId, 0);
+  assert.equal(confirmation.cancelId, 0);
+  assert.equal(updates, 0);
   await assert.rejects(handler({ sender: {}, senderFrame: wc.mainFrame }, { action: "state" }), /UNTRUSTED/);
   await assert.rejects(handler({ sender: wc, senderFrame: { url: wc.mainFrame.url } }, { action: "state" }), /UNTRUSTED/);
   wc.mainFrame.url += "?foreign";

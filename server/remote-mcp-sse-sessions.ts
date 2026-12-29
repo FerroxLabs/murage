@@ -17,7 +17,7 @@ import type { Readable } from "node:stream";
 
 import { GuardedHttpError, guardedRequest, type GuardedRequestOptions, type GuardedStreamResponse } from "../shared/guarded-http.mjs";
 import { LIMITS, sameOrigin, type LocalConfirmation } from "../shared/remote-mcp-url.mjs";
-import { SseReaderError, classifyUnauthorized, createSseReader, isSameOriginEndpoint, reasonForGuardedError } from "./remote-mcp-client.ts";
+import { SseReaderError, classifyUnauthorized, createSseReader, isSameOriginEndpoint, reasonForGuardedError, refusedOrNowhere } from "./remote-mcp-client.ts";
 import type { McpProbeFailureReason } from "./mcp-probe.ts";
 
 export const SSE_SESSION_IDLE_MS = 10 * 60_000;
@@ -169,7 +169,7 @@ export class RemoteSseSessions {
     }
     if (opened.status !== 200 || !("stream" in opened)) {
       opened.discard();
-      return refusal(opened.status, opened.headers["www-authenticate"], input.bearer) ?? { ok: false, reason: "wrong-address", status: opened.status };
+      return refusal(opened.status, opened.headers["www-authenticate"], input.bearer) ?? { ok: false, reason: refusedOrNowhere(opened.status), status: opened.status };
     }
     const stream = opened as unknown as GuardedStreamResponse;
     const accounting: UpstreamAccounting | undefined = currentUpstreamAccounting("sse");
@@ -301,7 +301,7 @@ export class RemoteSseSessions {
     }
     if (response.status >= 300) {
       forget();
-      return refusal(response.status, response.headers["www-authenticate"], input.bearer) ?? { ok: false, reason: response.status >= 500 ? "server-error" : "wrong-address", status: response.status };
+      return refusal(response.status, response.headers["www-authenticate"], input.bearer) ?? { ok: false, reason: response.status >= 500 ? "server-error" : refusedOrNowhere(response.status), status: response.status };
     }
     if (!waiting) return { ok: true, frame: null };
     try {

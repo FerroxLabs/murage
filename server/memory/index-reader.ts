@@ -45,6 +45,7 @@ let open: Open | null = null;
 /** Moves on every close: a scan that started under an older epoch stops (its file may be gone or replaced). */
 let epoch = 0;
 let blocked = false;
+let halted = false;
 /** q1025-memblocked (F3 diagnosis): which call shut the reader, for the recall log line only (memoryIndexReaderDiag); never read by any decision. */
 let blockedBy = "";
 /** r3.2.8d D3: every connection the main-process reader opens on the index is made here: handle()'s shared connection (the design's R:257)
@@ -207,7 +208,12 @@ function* newestPostings(page: StatementSync, resolve: StatementSync, plan: Reca
 
 /** While the helper is starting (it may rebuild or rename a damaged index) the main process holds no handle. */
 export function blockMemoryIndexReader(site = "other"): void { blocked = true; blockedBy = site; closeMemoryIndexReader(); }
-export function unblockMemoryIndexReader(): void { blocked = false; }
+export function unblockMemoryIndexReader(): void { if (!halted) blocked = false; }
+/** A helper reset may finish during shutdown. It must not reattach the outgoing messages.db. */
+export function haltMemoryIndexReaders() {
+  halted = true;
+  return drainMemoryIndexReaders(RESET_DRAIN_MAX_MS, "shutdown");
+}
 export function closeMemoryIndexReader(): void {
   window_ = null; slicedWindow = null; epoch++;
   const current = open; open = null;

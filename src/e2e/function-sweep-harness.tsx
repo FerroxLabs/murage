@@ -25,11 +25,12 @@ export function SweepNeedsHarness() {
   type View = NonNullable<Parameters<typeof Inbox>[0]["initialView"]>;
   // The page's tab, kept the way the store keeps `needsYouTab` (setNeedsYouTab, and showNeedsYou asking for decisions).
   const [tab, setTab] = useState<View>((new URLSearchParams(location.search).get("view") ?? "decisions") as View);
-  return <>
+  // Match NeedsYouPageBody. A clipped document cannot scroll to a reminder if the Inbox has no bounded flex parent.
+  return <main className="flex h-full min-w-0 flex-col overflow-hidden">
     <Badge />
     <button type="button" data-sweep-door onClick={() => setTab("decisions")}>Rail door</button>
     <Inbox door initialView={tab} onViewChange={setTab} onOpen={(link) => { window.opened = link; }} />
-  </>;
+  </main>;
 }
 
 export function SweepTodayHarness() {

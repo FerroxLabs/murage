@@ -37,23 +37,29 @@ export interface NeedsSummaryRow {
   /** Which Needs you list the item is in (approval, question, connection). Set on `rows`; `top` leaves it out. */
   segment?: InboxSegment;
   /** A waiting request (an approval or a question): where its card lives, so Today can read it after first paint
-   *  and answer it from the row (NEEDSYOU-INLINE-APPROVE). Set on `rows` only. */
-  request?: { threadId: string; messageId: string; version: string };
+   *  and answer it from the row (NEEDSYOU-INLINE-APPROVE). Set on `rows` only. `review`: it pays, sends or deletes, so
+   *  Today offers Review and the answer is given with the whole request in view (needsOneLook, 1.0.28). */
+  request?: { threadId: string; messageId: string; version: string; review?: boolean };
+  /** The bot and its chat, as the Inbox names them ("Moss · Supplier list"). Set on `rows` only. */
+  source?: string;
 }
 
-/** The one Needs you count (actionable cards only; snoozed rows still count) and the oldest rows. */
+/** The one Needs you count (actionable cards only; snoozed rows count when due) and the oldest rows. */
 export interface NeedsSummary {
+  hiddenFailures?: Record<string, string>;
   /** undefined = not known yet */
   count: number | undefined;
   /** the count could not be refreshed and may be out of date */
   stale: boolean;
+  /** the rows were not read again since this window lost and found the server */
+  rowsStale?: boolean;
   /** oldest first, at most three */
   top: NeedsSummaryRow[];
   /** Every owed item the one Inbox read returned (up to 25), oldest first, each with its `segment`, so a caller
    *  filters by segment BEFORE it cuts (Today 1.0.18). Absent until a read answers; `count` stays the truth. */
   rows?: NeedsSummaryRow[];
   /** APPROVALS-SIMPLE-1018 (needs-inline Astra r2 Medium): the owed total of the SAME read as `rows` (the badge's own
-   *  formula, decisions plus snoozed owed), so a row answered from Today is taken off a count that matches its rows. */
+   *  formula, the three live segments), so a row answered from Today is taken off a count that matches its rows. */
   rowsCount?: number;
   /** The badge total broken down by segment, from the same read. */
   split?: { approvals: number; questions: number; connections: number };
@@ -79,6 +85,8 @@ export interface HealthStatus {
 
 export interface NeedsYouPageProps {
   tab: NeedsYouTab;
+  /** The item to open on arrival, by its id (Today's Review). */
+  item?: string;
   onTabChange: (tab: NeedsYouTab) => void;
   onOpenChat: (botId: string, threadId?: string) => void;
   /** Leaves the page (back to Today): what Esc and Close do on the overlay shown if the page body fails to load. */

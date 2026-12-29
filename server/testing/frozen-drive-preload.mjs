@@ -5,7 +5,7 @@
 // drive froze after the copy). Nothing of the backup code is replaced.
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { resolve, sep } from "node:path";
+import { dirname, resolve, sep } from "node:path";
 
 const dir = process.env.MURAGE_TEST_FROZEN_DRIVE ? resolve(process.env.MURAGE_TEST_FROZEN_DRIVE) : "";
 const ms = Number(process.env.MURAGE_TEST_FROZEN_MS || 0), readsOnly = process.env.MURAGE_TEST_FROZEN_OPS === "reads";
@@ -69,6 +69,45 @@ if (race || noLinks) {
       fs.appendFileSync(process.env.MURAGE_TEST_RACE_LOG, `${got} ${String(to).slice(noLinks.length + 1)}\n`);
     }
     return rename.call(this, from, to);
+  };
+  syncBuiltinESMExports();
+}
+
+// Fail once across the server and both workers. A proof check stats the name twice before the final recheck.
+const failLook = process.env.MURAGE_TEST_PRUNE_LOOK;
+if (failLook) {
+  const { lstat } = fs.promises;
+  const marker = dirname(failLook) + sep + "look-failed";
+  let skip = Number(process.env.MURAGE_TEST_PRUNE_SKIP || 0);
+  fs.promises.lstat = async function (p, ...rest) {
+    if (p === failLook && skip-- <= 0 && !fs.existsSync(marker)) {
+      fs.writeFileSync(marker, "");
+      throw Object.assign(new Error("lstat"), { code: "EIO" });
+    }
+    return lstat.call(this, p, ...rest);
+  };
+  syncBuiltinESMExports();
+}
+
+// A drive with coarse file times permits a replacement to retain the exact timestamp.
+if (process.env.MURAGE_TEST_FILE_TIME && process.argv.includes("--backup-run-child")) {
+  const { open } = fs.promises;
+  fs.promises.open = async function (p, flags, ...rest) {
+    if (flags === "r" && String(p).endsWith(".partial")) fs.utimesSync(p, 0, Number(process.env.MURAGE_TEST_FILE_TIME));
+    return open.call(this, p, flags, ...rest);
+  };
+  syncBuiltinESMExports();
+}
+
+// Another writer fills the reservation just before the worker looks. Only this look can fail, so rename would still succeed.
+if (process.env.MURAGE_TEST_FILL_CLAIM && process.argv.includes("--backup-run-child")) {
+  const { lstat } = fs.promises;
+  fs.promises.lstat = async function (p, ...rest) {
+    if (/ [0-9a-f]{8}\.age$/.test(p) && fs.statSync(p).size === 0) {
+      fs.writeFileSync(p, "other file");
+      if (process.env.MURAGE_TEST_FILL_CLAIM === "EIO") throw Object.assign(new Error("lstat"), { code: "EIO" });
+    }
+    return lstat.call(this, p, ...rest);
   };
   syncBuiltinESMExports();
 }

@@ -117,6 +117,7 @@ export const LOCAL_ONLY_CHANNELS = Object.freeze([
   "backup-schedule:changes",
   "backup-schedule:clear-review",
   "backup-schedule:configure",
+  "backup-schedule:defer-first",
   "backup-schedule:finish-first-run",
   "backup-schedule:run-now",
   "backup-schedule:select",

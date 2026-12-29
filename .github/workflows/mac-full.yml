@@ -29,13 +29,16 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-pnpm
       - name: Stage the shipped 1.0.25 test tree
         if: runner.os != 'Windows'
         shell: bash
         run: |
           r25=ffc62f8bb92da768cc1da8b4727a16497d9ccfa8
-          git fetch --no-tags --no-write-fetch-head --depth=1 origin "$r25"
+          git fetch --no-tags --no-write-fetch-head --depth=1 origin "$r25" ||
+            git fetch --no-tags --no-write-fetch-head --depth=1 https://github.com/FerroxLabs/murage.git "$r25" # a private copy: no token is kept here
           mkdir -p .r25
           git archive "$r25" | tar -x -C .r25
           echo '/.r25/' >> .git/info/exclude

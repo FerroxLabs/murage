@@ -9,7 +9,10 @@ export const LEDGER_REFUSAL_LINE = "I stopped this turn because some of its cont
 // 1.0.21 cause22: a turn its release budget ended (checking:retained-budget) lost no context: nothing was revoked or became unavailable,
 // a counter filled. It is never told with the sentence above. The owner's own turn is not ended by that budget at all (release-budget.ts
 // keepOwner); for every turn it still ends, this is the line. Structural: the verdict's two fixed words, nothing of the turn.
-export const BUDGET_REFUSAL_LINE = "I stopped this turn because it grew past a safety limit. Nothing was removed from memory.";
+export const BUDGET_REFUSAL_LINE = "I stopped this turn because it grew past a limit. Nothing was removed from memory.";
+/** Chats saved by 1.0.27 and earlier keep the old wording. */
+export const isBudgetRefusalLine = (text: string | undefined): boolean =>
+  text === BUDGET_REFUSAL_LINE || text === "I stopped this turn because it grew past a safety limit. Nothing was removed from memory.";
 /** cause22 r2: the one response header (value "retained-budget" only) by which a 409 tells a spawned proxy its turn was a budget stop. */
 export const REFUSAL_KIND_HEADER = "x-murage-refusal";
 export function refusalLineFor(verdict: { state?: unknown; reason?: unknown } | null | undefined): string {

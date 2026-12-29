@@ -33,3 +33,43 @@ heldSyncExports();
 globalThis[Symbol.for("murage.moveIn.probePrelude")] = ${JSON.stringify(body("worker"))};
 `;
 }
+
+// Record metadata probes as well as listings and file reads, in both the server and its folder worker.
+export function moveInAccessSource(): string {
+  const record = `
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const root = path.join(require("node:os").homedir(), "Downloads");
+    const data = process.env.MURAGE_DATA_DIR;
+    for (const target of [fs, fs.promises]) {
+      for (const op of ["access", "exists", "stat", "lstat", "realpath", "opendir", "readdir", "open", "readFile", "createReadStream"]) {
+        for (const key of [op, op + "Sync"]) {
+          const original = target[key];
+          if (!original) continue;
+          target[key] = new Proxy(original, { apply(fn, self, args) {
+            const file = String(args[0]);
+            if (file === root || file.startsWith(root + path.sep)) {
+              fs.appendFileSync(path.join(data, "downloads-access"), key + "\\n");
+              if (op === "readdir" && fs.existsSync(path.join(data, "deny-list")))
+                throw Object.assign(new Error("folder refused"), { code: "EPERM" });
+              if (op === "open" && file.endsWith("grok-bot-b.json"))
+                throw Object.assign(new Error("file refused"), { code: "EACCES" });
+            }
+            return Reflect.apply(fn, self, args);
+          } });
+        }
+      }
+    }
+  `;
+  return `
+    import { createRequire, syncBuiltinESMExports } from "node:module";
+    const require = createRequire(import.meta.url);
+    {
+      ${record}
+      fs.mkdirSync(root, { recursive: true });
+      fs.writeFileSync(path.join(data, "downloads-root"), root);
+      syncBuiltinESMExports();
+    }
+    globalThis[Symbol.for("murage.moveIn.probePrelude")] = ${JSON.stringify("{" + record + "}")};
+  `;
+}

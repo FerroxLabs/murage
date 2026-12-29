@@ -282,7 +282,8 @@ it("a call beyond the vendor's first page is still found and over", async () => 
   for (const [id, call] of held) vendor.calls.set(id, call);
 }, 60_000);
 
-it("a call history that opens again lets the bot go without a restart", async () => {
+/** A server whose call history cannot be read until `mend` takes the damaged file away, with one bot on it. */
+async function unreadHistory() {
   const own = await launchVerificationServer(process.env, undefined, {
     instrumentationSource: `
       process.env[${JSON.stringify(PHONE_SECRETS_ENV)}] = ${JSON.stringify(JSON.stringify({ key: "fixture", origin: PHONE_KEY_ORIGIN }))};
@@ -295,11 +296,39 @@ it("a call history that opens again lets the bot go without a restart", async ()
     const as = { "x-murage-surface": "desktop", "x-murage-surface-secret": secret, "content-type": "application/json" };
     const made = await fetch(own.info.url + "/api/bots", { method: "POST", headers: as, body: JSON.stringify({ name: "Unread history fixture", modelSelection: { instanceId: "verification", model: "fixture" } }) });
     const { bot } = await made.json() as { bot: { id: string } };
-    const go = () => fetch(`${own.info.url}/api/bots/${bot.id}`, { method: "DELETE", headers: as });
+    return { own,
+      go: () => fetch(`${own.info.url}/api/bots/${bot.id}`, { method: "DELETE", headers: as }),
+      archive: (hidden: boolean) => fetch(`${own.info.url}/api/bots/${bot.id}`, { method: "PATCH", headers: as, body: JSON.stringify({ hidden }) }),
+      mend: () => { for (const end of ["", "-wal", "-shm"]) rmSync(join(own.info.dataDir, `phone-calls.db${end}`), { force: true }); } };
+  } catch (error) { await own.close(); throw error; }
+}
+
+it("Delete opens a mended call history again by itself, without a restart and without Archive", async () => {
+  const { own, go, mend } = await unreadHistory();
+  try {
     const first = await go();
     expect(first.status).toBe(409);
     expect((await first.json() as { error: string }).error).toContain("call history");
-    for (const end of ["", "-wal", "-shm"]) rmSync(join(own.info.dataDir, `phone-calls.db${end}`), { force: true });
+    mend();
+    expect((await go()).status).toBe(200);
+  } finally { await own.close(); }
+}, 120_000);
+
+it("a call history that opens again lets the bot go without a restart", async () => {
+  const { own, go, archive, mend } = await unreadHistory();
+  try {
+    const first = await go();
+    expect(first.status).toBe(409);
+    const kept = await archive(true);
+    expect(kept.status).toBe(409);
+    // both name the file and what to do next
+    for (const [answer, outcome] of [[first, "nothing was deleted"], [kept, "this bot was not archived"]] as const) {
+      const { error } = await answer.json() as { error: string };
+      for (const part of ["call history", "phone-calls.db", outcome, "Restart Murage and try again", "restore a backup"]) expect(error).toContain(part);
+    }
+    mend();
+    // Archive opens it again too, without a restart
+    expect((await archive(true)).status).toBe(200);
     expect((await go()).status).toBe(200);
   } finally { await own.close(); }
 }, 120_000);

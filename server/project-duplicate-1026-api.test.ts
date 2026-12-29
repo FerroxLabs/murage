@@ -17,10 +17,16 @@ const signIn = async () => { headers = { "x-murage-surface": "desktop", "x-murag
 beforeAll(async () => {
   fixture = await launchVerificationServer(process.env, undefined, { separateHome: true, instrumentationSource: `
     const { default: fs, writeFileSync } = await import('node:fs'), { join } = await import('node:path');
+    const { dataDirLeasePaths } = await import(${JSON.stringify(new URL("../electron/data-dir-lease.mjs", import.meta.url).href)});
+    const { canonicalDataDir } = dataDirLeasePaths(process.env.MURAGE_DATA_DIR);
+    const gate = join(canonicalDataDir, 'interrupt-copy');
     const rename = fs.renameSync;
     fs.renameSync = function (from, to) {
-      if (to === join(process.env.MURAGE_DATA_DIR, 'groups.json') && fs.existsSync(join(process.env.MURAGE_DATA_DIR, 'interrupt-copy'))
-          && JSON.parse(fs.readFileSync(from, 'utf8')).some(group => group.id === 'lake-copy')) process.kill(process.pid, 'SIGKILL');
+      if (to === join(canonicalDataDir, 'groups.json') && fs.existsSync(gate)
+          && JSON.parse(fs.readFileSync(from, 'utf8')).some(group => group.id === 'lake-copy')) {
+        writeFileSync(gate, 'publishing');
+        process.kill(process.pid, 'SIGKILL');
+      }
       return rename.call(this, from, to);
     };
     (await import('node:module')).syncBuiltinESMExports();
@@ -92,6 +98,7 @@ it("W-P09-TEMPLATE: a fresh folder, available members and app and link reference
   const gate = join(fixture.info.dataDir, "interrupt-copy");
   writeFileSync(gate, "1");
   const first = await duplicate("lake-copy").then(r => r.status, () => "killed");
+  expect.soft(readFileSync(gate, 'utf8')).toBe('publishing');
   rmSync(gate);
   const before = JSON.parse(readFileSync(join(fixture.info.dataDir, "groups.json"), "utf8")).some((g: any) => g.id === "lake-copy");
   await fixture.restart(); await signIn();

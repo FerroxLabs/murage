@@ -16,10 +16,13 @@ let f: WritetimeFixture;
 beforeEach(() => {
   // one real notebook change opened a window on every thread (the import's all-threads narrowing); each thread has shown lines to walk
   f = new WritetimeFixture().cert(true);
+  f.db.exec("BEGIN");
   for (let t = 0; t < THREADS; t++) for (let i = 0; i < 4; i++) f.reply(`th-${t}`, `m-${t}-${i}`, 10 + t * 8 + i, { turnLsn: 9 + t * 8 + i });
   f.reply("zz-owner", "delegated", 20 + THREADS * 8, { turnLsn: 10 }).job(1, 30 + THREADS * 8);
   for (let t = 0; t < THREADS; t++) f.pending(`th-${t}`, 1);
   f.pending("zz-owner", 1);
+  f.db.exec("COMMIT");
+  expect(pendingRows()).toBe(THREADS + 1);
   resetRevokeWriteBudget(); revokePaceTestHooks.osUnknown = false;
 });
 afterEach(() => { stopMemoryRevocation(); f.close(); resetRevokeWriteBudget(); revokePaceTestHooks.osUnknown = false; });

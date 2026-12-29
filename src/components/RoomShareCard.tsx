@@ -8,6 +8,9 @@
 // (UI-SIDEBAR-PILLS-1222 4.4, ComposerAttachMenu.tsx).
 import { useEffect, useRef, useState } from "react";
 
+import { MessageSquareLock } from "lucide-react";
+import { ChatCard } from "./ChatCard";
+import { Checkbox } from "./ui/Checkbox";
 import { api, type Bot, type Group } from "@/state/store";
 import { t } from "@/lib/i18n";
 
@@ -31,8 +34,8 @@ export async function loadRoomShare(shareId: string): Promise<{ share: CardView 
 }
 /** The line under the ask text once the card is answered or closed; a card whose row is gone reads as closed. */
 export function RoomShareStatusLine({ card, gone }: { card: Pick<CardView, "status" | "botName"> | null; gone: boolean }) {
-  if (card && card.status !== "pending") return <p className="mt-2 text-[12px] text-ink-secondary">{card.status === "shared" ? t("roomShare.shared", { name: card.botName }) : card.status === "declined" ? t("roomShare.declined") : t("roomShare.closed")}</p>;
-  if (!card && gone) return <p className="mt-2 text-[12px] text-ink-secondary">{t("roomShare.closed")}</p>;
+  if (card && card.status !== "pending") return <span className="text-ink-secondary">{card.status === "shared" ? t("roomShare.shared", { name: card.botName }) : card.status === "declined" ? t("roomShare.declined") : t("roomShare.closed")}</span>;
+  if (!card && gone) return <span className="text-ink-secondary">{t("roomShare.closed")}</span>;
   return null;
 }
 
@@ -65,8 +68,10 @@ export function RoomShareCard({ shareId, text }: { shareId: string; text: string
   };
   const open = card?.status === "pending";
   return (
-    <div className="max-w-[560px] rounded-xl border border-hairline bg-raised px-4 py-3 text-[13px] text-ink" data-room-share={shareId}>
-      <p>{card ? t("roomShare.askRow", { name: card.botName }) : text}</p>
+    <ChatCard className="max-w-[560px]" icon={MessageSquareLock} data-room-share={shareId}
+      title={card ? t("roomShare.askRow", { name: card.botName }) : text}
+      settled={!open && (card || gone) && <RoomShareStatusLine card={card} gone={gone} />}>
+      {!open && card && <p className="mt-2 break-words">{text}</p>}
       {open && card && (
         <>
           <p className="mt-2 text-[12px] text-ink-secondary">{t("roomShare.cardCopy")}</p>
@@ -74,23 +79,19 @@ export function RoomShareCard({ shareId, text }: { shareId: string; text: string
           <ul className="mt-2 space-y-2">
             {card.excerpts.map((e) => (
               <li key={e.messageId}>
-                <label className="flex items-start gap-2">
-                  <input type="checkbox" checked={keep.has(e.messageId)} disabled={busy}
-                    onChange={(event) => { const next = new Set(keep); if (event.target.checked) next.add(e.messageId); else next.delete(e.messageId); setKeep(next); }} />
-                  <span><span className="block text-[11px] text-ink-secondary">{e.source}</span><span className="whitespace-pre-wrap">{e.text}</span></span>
-                </label>
+                <Checkbox checked={keep.has(e.messageId)} disabled={busy} label={<span className="whitespace-pre-wrap">{e.text}</span>} meta={e.source}
+                  onChange={checked => { const next = new Set(keep); if (checked) next.add(e.messageId); else next.delete(e.messageId); setKeep(next); }} />
               </li>
             ))}
           </ul>
-          <div className="mt-3 flex gap-2">
-            <button type="button" className={button} disabled={busy || keep.size === 0} onClick={() => void answer("share")}>{t("roomShare.share")}</button>
-            <button type="button" className={button} disabled={busy} onClick={() => void answer("decline")}>{t("roomShare.decline")}</button>
+          <div className="mt-3 flex flex-wrap justify-end gap-2">
+            <button type="button" className="lk-btn order-last" data-kind="primary" disabled={busy || keep.size === 0} onClick={() => void answer("share")}>{t("roomShare.share")}</button>
+            <button type="button" className="lk-btn" data-kind="quiet" disabled={busy} onClick={() => void answer("decline")}>{t("roomShare.decline")}</button>
           </div>
         </>
       )}
-      {!open && <RoomShareStatusLine card={card} gone={gone} />}
       {note && <p role="status" className="mt-2 text-[12px] text-ink-secondary">{note}</p>}
-    </div>
+    </ChatCard>
   );
 }
 

@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
-import { createPermissionBroker } from "./drivers/claude.ts";
+import { createPermissionBroker, permissionSocketPath } from "./drivers/claude.ts";
 import { consumingFixture } from "./testing/consuming-fixture.ts";
 import { createProxyReleaseAuthority, decodeReleaseEnvelope } from "./consuming-turn-ingress.ts";
 import { registerConsumingDescriptor } from "./consuming-turn-response.ts";
@@ -54,7 +54,7 @@ it("P7b permission-proxy answer refused by the verdict port -> one -32099 termin
 
   let asks = 0;
   const broker = await createPermissionBroker({
-    socketPaths: [join(dir, "p.sock")],
+    socketPaths: [process.platform === "win32" ? permissionSocketPath(dir) : join(dir, "p.sock")],
     onAsk: (ask) => { asks++; armed = true; broker.answer(ask.id, "allow", "Owner decision"); },
     onResolve: () => {},
   });

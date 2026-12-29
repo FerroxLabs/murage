@@ -256,4 +256,24 @@ posixOnly("a turn started from a phone uses the asking phone (q1026-askphone)", 
     expect(await jobsOn(PHONE_B, bot.id)).toEqual([]);
     await idle(bot.id);
   }, 180000);
+
+  it("a line from phone A when the bot has no phone tools: the bot is told what stops them and where to change it", async () => {
+    const bot = await createBot("Told where");
+    const NO_ACCESS = "Phone tools are on, but this bot has no access to your phone. Allow it on this bot's Access page, on the Phone card, in Murage on your computer.";
+    const OFF = "Phone tools are off. Turn them on in Settings → Phone and other devices → Preview → Phone tools (preview).";
+    const told = async () => {
+      const { turn } = await holdTurn(bot, "set a timer on my phone", phoneDoor(PHONE_A));
+      try { return String(turn.system); } finally { await finish(bot); }
+    };
+    expect((await api("PATCH", `/api/bots/${bot.id}`, { phoneApps: {} }, desktop)).status).toBe(200);
+    const noAccess = await told();
+    expect(noAccess).toContain(NO_ACCESS);
+    expect(noAccess).not.toContain(OFF);
+    expect((await api("PATCH", "/api/config", { features: { phoneTools: false } }, desktop)).status).toBe(200);
+    try {
+      const off = await told();
+      expect(off).toContain(OFF);
+      expect(off).not.toContain(NO_ACCESS);
+    } finally { await api("PATCH", "/api/config", { features: { phoneTools: true } }, desktop); }
+  }, 180000);
 });

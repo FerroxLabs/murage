@@ -6,7 +6,7 @@
 // one mutant each. Fixture strings are inert data, never executed.
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { autoVerdict, type AutoContext } from "./auto-approve.ts";
 import { SESSION_EDITS_OVERFLOW, beginOutsideTurn, forgetOutsideState, sessionEdits, turnOutsideRead, wireOutsideStore } from "./email/external-marks.ts";
@@ -18,7 +18,7 @@ const STARTUP = /^(?:sitecustomize|usercustomize)(?:\.pyc?)?$/;
 /** node and python3 resolve under /usr/bin (a system root); no startup file exists unless `extra` names one. */
 const clean = (extra: readonly string[] = []): OutsideScanHooks => ({
   cwd: "/w", home: "/h", lookupProgram: (name) => `/usr/bin/${name}`,
-  probe: (p) => (extra.includes(p) || !(STARTUP.test(p.slice(Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")) + 1))) ? { kind: "file", real: p, fresh: false, zip: false } : null),
+  probe: (p) => (extra.some(file => resolve(file) === resolve(p)) || !(STARTUP.test(p.slice(Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")) + 1))) ? { kind: "file", real: p, fresh: false, zip: false } : null),
 });
 const marks = (text: string, hooks: OutsideScanHooks = clean()) => outsideScanMarks(text, hooks);
 
@@ -275,7 +275,7 @@ describe("I18 an edit is held under its normalized and real spellings", () => {
   it("I18b a non-normalized spelling edited, then the normalized path run, marks", () => {
     wire();
     edit("/w/./x/../tool");
-    expect([...sessionEdits("t1", "i1")]).toContain("/w/tool");
+    expect([...sessionEdits("t1", "i1")]).toContain(resolve("/w/tool"));
     expect(later("/w/tool")).toContain("interpreter");
   });
 });
@@ -284,8 +284,8 @@ describe("I18 an edit is held under its normalized and real spellings", () => {
 describe("I19 a script operand edited earlier under another spelling marks", () => {
   it("I19 node /w/x.js after /w/X.js was edited (the scan folds case; the probe reports the real case, an old file)", () => {
     const hooks: OutsideScanHooks = {
-      ...clean(), sessionEdits: new Set(["/w/X.js"]),
-      probe: (p) => ({ kind: "file", real: p.toLowerCase() === "/w/x.js" ? "/w/X.js" : p, fresh: false, zip: false }),
+      ...clean(), sessionEdits: new Set([resolve("/w/X.js")]),
+      probe: (p) => ({ kind: "file", real: p.toLowerCase() === resolve("/w/x.js").toLowerCase() ? resolve("/w/X.js") : p, fresh: false, zip: false }),
     };
     expect(outsideScanMarks("node /w/x.js", hooks)).toContain("interpreter");
     expect(outsideScanMarks("node /w/y.js", hooks)).toEqual([]);

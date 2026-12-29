@@ -5,7 +5,8 @@
 // Phone.dc.html, copy verbatim). A full-width status line above the rail and
 // the main column while this device has no internet. It says what still works
 // and what waits, so nothing here needs a button: it clears by itself.
-import { WifiOff, Wifi } from "lucide-react";
+import { Band, splitBand } from "../ui/Band";
+import { WifiOff, Activity } from "lucide-react";
 import { t } from "@/lib/i18n";
 import type { Connectivity } from "@/lib/connectivity";
 
@@ -14,29 +15,8 @@ import type { Connectivity } from "@/lib/connectivity";
 // which makes no claim about this device.
 export function OfflineBand({ connectivity, desktop }: { connectivity: Connectivity; desktop: boolean | undefined }) {
   if (connectivity === "online") return null;
-  if (connectivity === "slow") {
-    // Calm, no button: it clears by itself once nothing is slow. Always the locale line, never a raw error.
-    return (
-      <div
-        role="status"
-        aria-live="polite"
-        data-slow-band
-        className="flex items-center justify-center gap-2 border-b border-hairline/40 bg-raised px-4 py-2 text-center text-[13px] font-medium text-ink"
-      >
-        <Wifi size={16} className="shrink-0" aria-hidden="true" />
-        <span>{desktop === true ? t("ux.l2a.slow.desktop") : t("ux.l2a.slow.phone")}</span>
-      </div>
-    );
-  }
-  return (
-    <div
-      role="status"
-      aria-live="polite"
-      data-offline-band
-      className="flex items-center justify-center gap-2 border-b border-hairline/40 bg-raised px-4 py-2 text-center text-[13px] font-medium text-ink"
-    >
-      <WifiOff size={16} className="shrink-0" aria-hidden="true" />
-      <span>{desktop === true ? t("ux.l2a.offline.desktop") : t("ux.l2a.offline.phone")}</span>
-    </div>
-  );
+  if (connectivity === "slow") return <Band priority="offline" data-slow-band icon={Activity}
+    {...splitBand(t(desktop === true ? "ux.l2a.slow.desktop" : "ux.l2a.slow.phone"))} />;
+  return <Band priority="offline" data-offline-band icon={WifiOff}
+    {...splitBand(t(desktop === true ? "ux.face-g6c.band.offline" : "ux.l2a.offline.phone"))} />;
 }

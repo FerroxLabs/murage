@@ -44,6 +44,16 @@ describe.skipIf(!BASH)("X3 r4.5 wrapper class decision (direct wrapper, POSIX)",
   const flagOf = (envFile: string) => (existsSync(execFlagPath(envFile)) ? readFileSync(execFlagPath(envFile), "utf8") : "");
   const diagOf = (envFile: string) => (existsSync(execDiagPath(envFile)) ? readFileSync(execDiagPath(envFile), "utf8") : "");
 
+  it("DAYFIX4 a fresh wrapper already knows the folder, only an unrecognized command form is refused", () => {
+    const file = envFileFor(true);
+    const first = run("pwd -P", file);
+    const second = run(cliForm("pwd -P", join(proj, "cwd")), file);
+    expect([first.status, first.stderr.includes("could not confirm the folder"), flagOf(file).split(" ")[0],
+      second.status, second.stdout.trim()]).toEqual([126, true, "reason=no-snapshot", 0, proj]);
+    const fresh = run(cliForm("pwd -P", join(proj, "again")), envFileFor(true));
+    expect([fresh.status, fresh.stdout.trim()]).toEqual([0, proj]);
+  });
+
   it("Bash class (no KEEP): the snapshot is not sourced, `pwd -P` prints the turn folder, no flag, no .diag", () => {
     const file = envFileFor(true);
     const out = run(cliForm("pwd -P", join(proj, "cwd")), file, { [EXEC_NONCE]: hex("a") });

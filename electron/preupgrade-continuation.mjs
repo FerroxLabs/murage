@@ -1,11 +1,36 @@
 /** Existing host/coordinator own persistence and artifact validation. These
  * joins never infer installation from a void native-updater result. */
-export async function prepareBackedUpInstall(candidate,{backup,prepareNormal}) {
-  const result=backup?await backup.requestUpgrade(candidate):{status:"continue"};
+export async function prepareBackedUpInstall(candidate,{backup,prepareNormal,withoutBackup}) {
+  let result;
+  try{result=backup?await backup.requestUpgrade(candidate,withoutBackup):{status:"continue"};}
+  catch(error){
+    const state=backup?.internalStatus?.();
+    if(!candidate||!state?.enabled||!state.schedule.preUpgrade||error?.stopped||
+      !(error?.backupFailed||["BACKUP_TOOL_UNAVAILABLE","BACKUP_BUSY"].includes(error?.message)))throw error;
+    return {status:"backup-failed",revision:state.revision,jobId:state.job?.id};
+  }
   if(result?.status==="deferred"||result?.status==="stopped")return result;
   if(result?.status!=="continue")throw Error("BACKUP_UPGRADE_REVIEW_REQUIRED");
   await prepareNormal();
   return {status:"continue"};
+}
+
+/** Only a failed safety copy, never an ambiguous installer, may offer this decision. */
+export async function recoverBackedUpInstall({backup,failed,updater,proceed,cleanup,assertActive=()=>{}}){
+  const candidate=failed.job?.handoff?.upgrade;
+  if(!candidate||failed.phase!=="needs-review"||failed.offerInvalid||failed.hopsInvalid)throw Error("BACKUP_UPGRADE_REVIEW_REQUIRED");
+  return updater.resumeInstall(candidate,{assertActive,beforeInstall:async actual=>{
+    assertActive();
+    if(proceed)backup.dismissFailedUpgrade(failed);
+    else{
+      await backup.retryUpgradeOffline(failed);
+      assertActive();
+      await backup.markUpgradeInstallRequested(actual);
+    }
+    assertActive();
+    await cleanup();
+    return {status:"continue"};
+  }});
 }
 
 export async function resumeBackedUpInstall({backup,updater,currentVersion,cleanup,operation}) {

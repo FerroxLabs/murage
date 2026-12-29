@@ -19,6 +19,7 @@ import { recordEvents } from "../../testing/events.ts";
 import { fixtureCredentialFingerprint } from "../../testing/fixture-dump.ts";
 import { removeTempDirSync } from "../../testing/cleanup.ts";
 import { applyProviderRoute } from "../../provider-routing.ts";
+import { clearLocalContextCacheForTests, contextFence, localHost, rememberLocalContext } from "../local-inject.ts";
 import type { AcpConfig } from "./core.ts";
 import {
   applyFuigoParkPin, FUIGO_PARK_ENV, FUIGO_RETRY_PINS, FUIGO_TURN_PINS, FuigoAgentDriver, fuigoParkPin, presentedFuigoKey,
@@ -52,16 +53,21 @@ beforeEach(() => {
 });
 afterEach(() => {
   ownerExtra.value = {};
+  clearLocalContextCacheForTests();
   vi.unstubAllEnvs();
   for (const home of homes.splice(0)) removeTempDirSync(home);
 });
 
 type Spawned = { argv: string[]; env: Record<string, string> };
 
-async function turn(options: { environment?: Record<string, string>; login?: true; route?: true } = {}): Promise<Spawned> {
+async function turn(options: { environment?: Record<string, string>; login?: true; route?: true; contextWindow?: number; model?: string; toml?: string; catalog?: true; roomMember?: true; unattendedAskNote?: true } = {}): Promise<Spawned> {
   const home = mkdtempSync(join(tmpdir(), "murage-fuigo-pins-"));
   homes.push(home);
   if (options.login) { mkdirSync(join(home, ".fuigo"), { recursive: true }); writeFileSync(join(home, ".fuigo", "auth.json"), "{}"); }
+  if (options.toml) {
+    mkdirSync(join(home, ".fuigo"), { recursive: true });
+    writeFileSync(join(home, ".fuigo", "config.toml"), options.toml);
+  }
   const dump = join(home, "spawn.json");
   const driver = FuigoAgentDriver as unknown as ProviderDriver<AcpConfig>;
   const instance = await driver.create({ instanceId: "fuigo-pins", displayName: "Fuigo", enabled: true,
@@ -73,8 +79,14 @@ async function turn(options: { environment?: Record<string, string>; login?: tru
       FUIGO_API_KEY: FLUX, ...SHELL, ...options.environment } });
   const recorder = recordEvents(instance.adapter);
   try {
-    const input: SendTurnInput = { threadId: "fpins", text: "hello", cwd: home,
-      ...(options.route ? { providerRoute: { connectionId: "fixture", preset: "openai", protocol: "openai", baseUrl: "http://127.0.0.1:49999/v1", apiKey: "synthetic-unused-key", model: "fixture", revision: "1" } as const } : {}) };
+    if (options.catalog) {
+      await instance.refreshModels!({ manual: true });
+      const probe = JSON.parse(readFileSync(dump, "utf8")) as Spawned;
+      expect(probe.argv).toEqual(["models"]);
+      return probe;
+    }
+    const input: SendTurnInput = { threadId: "fpins", text: "hello", cwd: home, model: options.model, roomMember: options.roomMember, unattendedAskNote: options.unattendedAskNote,
+      ...(options.route ? { providerRoute: { connectionId: "fixture", preset: "openai", protocol: "openai", baseUrl: "http://127.0.0.1:49999/v1", apiKey: "synthetic-unused-key", model: "fixture", revision: "1", contextWindow: options.contextWindow } as const } : {}) };
     await instance.adapter.sendTurn(input);
     await recorder.until((event) => event.threadId === "fpins" && event.type === "turn.completed", 15000);
     return JSON.parse(readFileSync(dump, "utf8")) as Spawned;
@@ -152,6 +164,50 @@ describe("a provider route on Windows", () => {
 });
 
 describe("the spawned engine", () => {
+  it.each([
+    ["chat", {}, undefined, undefined, undefined, "131072"],
+    ["catalog", { catalog: true }, undefined, undefined, undefined, "131072"],
+    ["room", { roomMember: true }, "20000", undefined, "100", "20000"],
+    ["routine", { unattendedAskNote: true }, undefined, "200000x", undefined, "131072"],
+    ["provider route", { route: true }, undefined, "20000", undefined, "20000"],
+    ["larger instance", {}, undefined, "262144", "20000", "262144"],
+    ["owner shell", {}, undefined, "20000", "300000", "300000"],
+    ["owner process", {}, "400000", undefined, "20000", "400000"],
+    ["login", { login: true }, undefined, "1e6", "0", "131072"],
+    ["overflow", {}, "18446744073709551616", undefined, undefined, "131072"],
+    ["large integer", {}, "9007199254740993", undefined, "20000", "9007199254740993"],
+    ["fallback", {}, undefined, undefined, undefined, "250000"],
+  ] as const)("MCP output bytes reach the %s process", async (label, options, inherited, instance, shell, expected) => {
+    const name = "FUIGO_MAX_MCP_OUTPUT_BYTES";
+    vi.stubEnv(name, inherited);
+    vi.stubEnv("MAX_MCP_OUTPUT_BYTES", label === "fallback" ? "250000" : undefined);
+    if (shell) ownerExtra.value = { [name]: shell };
+    const { env } = await turn({ ...options, environment: { ...(instance ? { [name]: instance } : {}), ...("login" in options ? { FUIGO_API_KEY: "" } : {}) } });
+    expect(env[name]).toBe(expected);
+  }, 30000);
+
+  it.each([
+    ["measured local model", { model: "ollama::fixture" }, "24576"],
+    ["selected table", { model: "fixture-model", toml: '[model.other]\ncontext_window=8192\n[model."fixture-model"]\ncontext_window=65_536' }, "73728"],
+    ["provider table", { model: "fixture-model", toml: 'model.fixture-model.model_provider="sample"\nmodel_providers.sample.context_window=32768' }, "24576"],
+    ["shell window", {}, "24576"],
+    ["floor", { environment: { FUIGO_DEBUG_CONTEXT_WINDOW: "8192" } }, "20000"],
+    ["routed window", { route: true, contextWindow: 32768 }, "24576"],
+    ["owner config on route", { route: true, contextWindow: 32768, toml: "mcp.max_output_bytes = 262_144" }, "262144"],
+    ["routed environment over config", { route: true, environment: { FUIGO_MAX_MCP_OUTPUT_BYTES: "150000" }, toml: "mcp.max_output_bytes = 262_144" }, "150000"],
+    ["small config in catalog", { catalog: true, toml: "mcp.max_output_bytes = 64000" }, "64000"],
+    ["owner env", { environment: { FUIGO_DEBUG_CONTEXT_WINDOW: "32768", MAX_MCP_OUTPUT_BYTES: "50000" } }, "50000"],
+    ["owner config", { environment: { FUIGO_DEBUG_CONTEXT_WINDOW: "32768" }, toml: "[mcp]\nmax_output_bytes = 50_000 # bytes" }, "50000"],
+    ["config in catalog", { catalog: true, toml: "mcp = { max_output_bytes = 300000 }" }, "300000"],
+    ["large window", { environment: { FUIGO_DEBUG_CONTEXT_WINDOW: "262144" } }, "131072"],
+    ["unrelated table", { model: "fixture-model", toml: "[model.other]\ncontext_window=8192\nmax_output_bytes=200000" }, "131072"],
+  ] as const)("MCP budget follows the %s", async (label, options, expected) => {
+    if (label === "measured local model") rememberLocalContext(contextFence(localHost("ollama")!), "fixture", { contextWindow: 32768, source: "ollama-ps" });
+    if (label === "shell window") ownerExtra.value = { FUIGO_DEBUG_CONTEXT_WINDOW: "32768" };
+    const { env } = await turn(options);
+    expect(env.FUIGO_MAX_MCP_OUTPUT_BYTES).toBe(expected);
+  }, 30000);
+
   it("this process holds the Flux key and the owner's shell a different one: the engine gets the key and park 0", async () => {
     vi.stubEnv("FUIGO_API_KEY", FLUX);
     ownerExtra.value = { FUIGO_API_KEY: "sk-flux-owner-shell-other-value" };

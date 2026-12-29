@@ -19,7 +19,7 @@ vi.mock("@/state/store", async importOriginal => {
   const useStore = () => useSyncExternalStore((fn) => { bridge.listeners.add(fn); return () => { bridge.listeners.delete(fn); }; }, () => bridge.value);
   return { ...actual, useStore, useStoreIfAny: useStore, useStoreActions: () => ({ dispatch }), api: bridge.api };
 });
-vi.mock("./use-surface", () => ({ useDesktopSurface: () => true }));
+vi.mock("./use-surface", () => ({ useDesktopSurface: () => true, useSurfaceState: () => ({ desktop: true, confirmed: true }) }));
 vi.mock("./bot-email", async importOriginal => ({ ...await importOriginal<typeof import("./bot-email")>(), useEmailStatus: () => ({ kind: "off" }) }));
 vi.mock("./use-ensure-task", () => ({ useOlderTasks: () => ({ load: vi.fn(), loading: false, hasMore: false }) }));
 

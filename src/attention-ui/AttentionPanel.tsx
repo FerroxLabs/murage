@@ -84,7 +84,7 @@ export function AttentionPanel({ trayControls = true }: { trayControls?: boolean
       <p role="alert">{t("trayPanel.loadError")}</p>
       <div className="attention-actions">
         {openMurage}
-        <button type="button" className="attention-primary" disabled={refreshing || busy} onClick={() => { setError(""); void refresh(); }}><RefreshCw aria-hidden="true" />{t("gatewayBusy.tryAgain")}</button>
+        <button type="button" disabled={refreshing || busy} onClick={() => { setError(""); void refresh(); }}><RefreshCw aria-hidden="true" />{t("gatewayBusy.tryAgain")}</button>
       </div>
     </section> : <>
       <div className="attention-panel-scroll" ref={scroll}><div ref={sections}>

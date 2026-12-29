@@ -406,12 +406,12 @@ async function requestTakeover(reason: string, request: HostRequest, waitMs = TA
       const page = await observed(request, "snapshot");
       const lead = sawHold
         ? "The user has finished and handed control back. Here is the page as it is now: continue from it, and never repeat what they did."
-        : "The user dismissed the request without taking control. Carry on yourself if you can, or ask them in chat.";
+        : "The user dismissed the request without taking over. Carry on yourself if you can, or ask them in chat.";
       return { content: [{ type: "text", text: `${lead}\n\n${page.content[0]?.type === "text" ? page.content[0].text : ""}` }] };
     }
   }
   if (requestId) await control.expireHelp(requestId);
-  return textResult("Nobody took control within the wait window. Tell the user in chat what you need, then try again when they are ready.", true);
+  return textResult("Nobody took over within the wait window. Tell the user in chat what you need, then try again when they are ready.", true);
 }
 
 const BROWSER_CONTROL_REFUSAL =
@@ -543,7 +543,7 @@ export async function callTool(name: string, args: unknown, request: HostRequest
 }
 
 const send = (message: object) => NotModelRequest("Browser MCP replies on the local tool protocol.", sendProxyFrame("browser", message));
-const rpcError = (id: unknown, code: number, message: string) => send({ jsonrpc: "2.0", id, error: { code, message } });
+const rpcError = (id: unknown, code: number, message: string) => NotModelRequest("Browser MCP replies on the local tool protocol.", send({ jsonrpc: "2.0", id, error: { code, message } }));
 
 async function handle(line: string) {
   const parsed = rpcMessageSchema.safeParse(JSON.parse(line));
@@ -557,9 +557,9 @@ async function handle(line: string) {
       list: async () => ({ tools: TOOLS }),
       call: () => callTool(name, params?.arguments ?? {}),
     }, params?.protocolVersion);
-    if (reply) send(reply);
+    if (reply) NotModelRequest("Browser MCP replies on the local tool protocol.", send(reply));
   } catch (error) {
-    if (error instanceof BrowserHostRefusal) return send(browserResult(id, textResult(error.message, true)));
+    if (error instanceof BrowserHostRefusal) return NotModelRequest("Browser MCP replies on the local tool protocol.", send(browserResult(id, textResult(error.message, true))));
     proxyTransportLost("browser");
   }
 }

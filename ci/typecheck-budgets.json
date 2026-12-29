@@ -5,7 +5,8 @@
       "config": "tsconfig.json",
       "shards": 1,
       "capMiB": 8192,
-      "recordedPeakMiB": 4613
+      "entryParts": 2,
+      "recordedPeakMiB": 4500
     },
     "server": {
       "config": "tsconfig.server.json",
@@ -23,7 +24,8 @@
       "config": "tsconfig.build.json",
       "shards": 1,
       "capMiB": 4300,
-      "recordedPeakMiB": 2576
+      "entryParts": 3,
+      "recordedPeakMiB": 2400
     },
     "server-build": {
       "config": "tsconfig.server.build.json",

@@ -182,7 +182,7 @@ test("an OpenAI image key states create-and-edit, and switching connections swit
   const connection = images.getByRole("combobox", { name: "Image connection" });
   await expect(connection.locator("option", { hasText: "OpenAI image key" })).toHaveCount(1);
   await connection.selectOption({ label: "OpenAI image key" });
-  await expect(images.getByRole("combobox", { name: "Image model" })).toHaveValue("gpt-image-2");
+  await expect(images.getByRole("combobox", { name: "Image model" })).toHaveValue("gpt-image-2.6-flare");
   const line = images.locator("[data-image-capability]");
   await expect(line).toHaveAttribute("data-image-capability", "edits");
   // Image generation v2: OpenAI edits take up to 16 references (was 4).
@@ -191,7 +191,7 @@ test("an OpenAI image key states create-and-edit, and switching connections swit
   await shot(images, "03-openai-creates-and-edits");
 
   await expect(images.getByText(/^Images use OpenAI image key, with that connection’s account\. /)).toBeVisible();
-  await connection.selectOption({ label: "Flux Router" });
+  await connection.selectOption({ label: "Flux Router · Flux credit" });
   // Both connections now create and edit, so the switch shows in the model
   // and the connection named for the account (D13 copy, 4a7c66b3). Was:
   //   toHaveValue("flux-image-gpt2");
@@ -214,7 +214,7 @@ test("every image-capable key saved in Models is an image connection", async ({ 
   const images = imageRegion(await openSettings(page, "Search, images and dictation"));
   await images.scrollIntoViewIfNeeded();
   const connection = images.getByRole("combobox", { name: "Image connection" });
-  for (const label of ["Flux Router", "OpenAI image key", "OpenAI", "xAI", "OpenRouter", "Google"]) await expect(connection.locator("option", { hasText: new RegExp(`^${label}$`) })).toHaveCount(1);
+  for (const label of ["Flux Router · Flux credit", "OpenAI image key", "OpenAI", "xAI", "OpenRouter", "Google"]) await expect(connection.locator("option", { hasText: new RegExp(`^${label}$`) })).toHaveCount(1);
   await connection.selectOption({ label: "Google" });
   await expect(images.getByRole("combobox", { name: "Image model" })).toHaveValue("gemini-3.1-flash-image");
   await expect(images.locator("[data-image-capability]")).toHaveAttribute("data-image-capability", "edits");

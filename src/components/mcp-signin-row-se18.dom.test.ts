@@ -35,14 +35,13 @@ afterEach(() => {
 });
 
 const settle = () => act(async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
-/** The row of one server: its buttons, and whether it is marked as needing sign-in (the badge, or the accent on its Sign in). */
 const rowOf = (root: HTMLElement, name: string) => {
-  const card = [...root.querySelectorAll("div.rounded-2xl")].find((el) => el.querySelector("span.truncate")?.textContent === name) as HTMLElement | undefined;
-  expect(card, `row ${name}`).toBeTruthy();
-  const buttons = [...card!.querySelectorAll("button")];
-  const signIn = buttons.find((b) => b.textContent?.trim() === "Sign in");
-  return { badge: card!.textContent!.includes("Needs sign-in") || !!signIn?.classList.contains("text-accent-text"), signIn,
-    connect: buttons.find((b) => b.textContent?.trim().startsWith("Connect")) };
+  const trigger = root.querySelector<HTMLButtonElement>(`[aria-label="Actions for ${name}"]`)!;
+  const card = trigger.closest("li")!;
+  if (trigger.getAttribute("aria-expanded") !== "true") act(() => trigger.click());
+  const signIn = [...card.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(button => button.textContent?.startsWith("Sign in"));
+  return { badge: card.textContent!.includes("Needs sign-in"), signIn,
+    connect: [...card.querySelectorAll("button")].find(button => button.textContent?.trim().startsWith("Connect")) };
 };
 
 describe("SE18 the Sign in a relay line names is on the row", () => {
@@ -57,7 +56,8 @@ describe("SE18 the Sign in a relay line names is on the row", () => {
       notes_header: { badge: false, signIn: false },
       notes_none: { badge: false, signIn: false },
     });
-    await act(async () => { rowOf(view.container, "notes_ready").signIn!.click(); });
+    const signInButton = rowOf(view.container, "notes_ready").signIn!;
+    await act(async () => { signInButton.click(); });
     await settle();
     expect(signIn.mock.calls.map(([name]) => name)).toEqual(["notes_ready"]);
   });

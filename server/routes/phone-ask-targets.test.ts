@@ -43,6 +43,13 @@ describe("phoneAskTargets (S34)", () => {
     expect(body.bots).toEqual([{ id: iris.id, name: iris.name, avatar: null, mainThreadId: iris.threadId }]);
   });
 
+  it("an unsigned or foreign phone gets no list; the owner's own and an install without a profile do (PHONESHARED row 20)", () => {
+    const w = world(); w.store.createBot();
+    expect(phoneAskTargets(CALLER, { ...w.deps, senderSubject: "" })).toMatchObject({ status: 403, body: { code: "unproven" } });
+    expect(phoneAskTargets(CALLER, { ...w.deps, senderSubject: "owner-profile" }).status).toBe(200);
+    expect(phoneAskTargets(CALLER, { ...w.deps, senderSubject: undefined }).status).toBe(200);
+  });
+
   it("never lists a hidden bot, and a hidden bot's tasks are not recent", () => {
     const w = world();
     const iris = w.store.createBot(), carl = w.store.createBot();

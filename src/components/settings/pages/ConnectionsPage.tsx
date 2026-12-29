@@ -79,7 +79,7 @@ const stub = (anchor: string) => <ComputerOnlyStub anchor={anchor} />;
 export function connectionsCards({ desktop, cloud }: Pick<SettingsPageProps, "desktop" | "cloud">): SettingsPageCard[] {
   const live = desktop === true;
   return [
-    { id: "connections.apps", anchor: "connections-heading", simple: true, render: () => <ConnectedAppsCard readOnly={!live || cloud} /> },
+    { id: "connections.apps", anchor: "connections-heading", simple: true, render: () => <ConnectedAppsCard readOnly={!live} /> },
     { id: "connections.bot-email", anchor: "bot-email-heading", simple: false, render: () => (live && !cloud ? <BotEmailAccountCard /> : <BotEmailReadout />) },
     { id: "connections.mcp", anchor: "mcp-servers-heading", simple: true, render: () => (live ? <McpToolsCard cloud={cloud} /> : stub("mcp-servers-heading")) },
     { id: "connections.claude-code", anchor: "claude-code-import-heading", simple: false, render: () => (live ? <ClaudeCodeCard cloud={cloud} /> : stub("claude-code-import-heading")) },

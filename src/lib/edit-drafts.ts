@@ -71,18 +71,19 @@ export function discardEdit(drafts: EditDrafts, messageId: string): EditDrafts {
 
 const NO_DRAFTS: EditDrafts = Object.freeze({});
 
-/** Edit drafts per bot, kept for the life of the window (not of a view). `get` returns the same object until that bot's drafts change, so
- *  it is a stable snapshot for useSyncExternalStore. */
-export function createEditDraftStore() {
-  let byBot: Readonly<Record<string, EditDrafts>> = {};
+/** Each view reads the same snapshot until that owner's draft changes. */
+export function createDraftStore<T, Key = string>(empty: T) {
+  const entries = new Map<Key, T>();
   const listeners = new Set<() => void>();
+  const get = (key: Key) => entries.get(key) ?? empty;
   return {
-    get(botId: string): EditDrafts { return byBot[botId] ?? NO_DRAFTS; },
-    update(botId: string, next: (drafts: EditDrafts) => EditDrafts): void {
-      const before = byBot[botId] ?? NO_DRAFTS;
+    get,
+    update(key: Key, next: (draft: T) => T): void {
+      const before = get(key);
       const after = next(before);
       if (after === before) return;
-      byBot = { ...byBot, [botId]: after };
+      if (after === empty) entries.delete(key);
+      else entries.set(key, after);
       for (const listener of [...listeners]) listener();
     },
     subscribe(listener: () => void): () => void {
@@ -90,6 +91,10 @@ export function createEditDraftStore() {
       return () => { listeners.delete(listener); };
     },
   };
+}
+
+export function createEditDraftStore() {
+  return createDraftStore(NO_DRAFTS);
 }
 
 export const editDraftStore = createEditDraftStore();

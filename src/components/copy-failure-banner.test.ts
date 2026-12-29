@@ -6,7 +6,7 @@ const read = (file: string) => readFileSync(fileURLToPath(new URL(file, import.m
 
 // A failed Copy message / Copy conversation ID banner is short-lived like the other copy failures.
 it("reports a failed copy as a transient error", () => {
-  for (const file of ["./ChatView.tsx", "./Sidebar.tsx"]) {
+  for (const file of ["./ChatView.tsx", "./SidebarRowMenus.tsx"]) {
     const source = read(file);
     const reports = [...source.matchAll(/copyOrReport\([^\n]*\)\s*\}?,?/g)].map(([m]) => m);
     expect(reports.length, file).toBeGreaterThan(0);

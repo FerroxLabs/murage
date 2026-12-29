@@ -74,6 +74,13 @@ function signal(engine: Engine, name: "SIGTERM" | "SIGKILL"): void {
   try { process.kill(process.platform === "win32" ? engine.pid : -engine.pid, name); } catch { /* it has just ended: the next look says so */ }
 }
 
+/** The program that was asked to end is gone, but something it started may live on in its group. The system gives no new process the number
+ * of a group that still has members, so while no live process bears it the group is still that engine's. */
+function groupLeft(processes: ReadonlyMap<number, NativeProcess> | undefined, engine: Engine): boolean {
+  if (process.platform === "win32" || !processes || processes.get(engine.pid)?.exe) return false;
+  try { process.kill(-engine.pid, 0); return true; } catch { return false; }
+}
+
 /** Opens the record. When engines of an earlier run may still be left it returns a promise that settles once each is over: ended here, gone,
  * or unknown for boundMs (then it counts as over). The caller owns the data folder, so the run that wrote
  * the record there has ended; a record from another folder, or one that names none, says nothing about its run and is dropped unread. */
@@ -95,7 +102,12 @@ export function openEngineRecord(dataDir: string): Promise<void> | undefined {
     const processes = processList(), now = performance.now(), before = left.length;
     left = left.filter(engine => {
       const found = lookAt(processes, engine), politeAt = asked.get(engine);
-      if (found === "over") return false;
+      if (found === "over") {
+        if (politeAt === undefined || !groupLeft(processes, engine)) return false;
+        if (now - politeAt < earlierEngineTimers.politeMs) return true;
+        signal(engine, "SIGKILL"); // nothing outlives this one: no further look, which would only see what is not cleared away yet
+        return false;
+      }
       if (found === "ours" && politeAt === undefined) { asked.set(engine, now); signal(engine, "SIGTERM"); }
       else if (found === "ours" && now - politeAt! >= earlierEngineTimers.politeMs) signal(engine, "SIGKILL");
       return true;

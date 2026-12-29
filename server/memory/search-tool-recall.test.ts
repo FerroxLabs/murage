@@ -103,9 +103,10 @@ it("each failure cause is logged with its code, the caller and the outcome, and 
   for (const [caller, cause, outcome] of [["tool", "MEMORY_WORKER_NOT_READY", "partial"], ["turn", "MEMORY_WORKER_START_BACKOFF", "partial"], ["turn", "MEMORY_QUERY_DEADLINE", "partial"],
     ["tool", "local-model-unavailable", "full"], ["tool", "MEMORY_RECALL_HYDRATION_LIMIT", "empty"],
     // MAIN DESIGN RULING 2026-11-28 (BM25 primary, search.ts): the word index answered, so the meaning search that was cut off is an add-on
-    // that never marks the answer partial. The cause is still logged with its code; the outcome is full (was partial).
+    // that never marks the answer partial. The cause is still logged with its code; the outcome is words: every word hit, no meaning search
+    // (was full, which the turn's own dispatch line contradicted; cl-1028-recallwarm).
     // Same ruling, own witness: memrecall-bm25-primary-1024.test.ts W3.
-    ["tool", "SEMANTIC_CUTOFF", "full"]])
+    ["tool", "SEMANTIC_CUTOFF", "words"]])
     expect(logged.some(line => line.includes(`caller=${caller} cause=${cause} outcome=${outcome}`)), `${caller} ${cause}\n${logged.join("\n")}`).toBe(true);
   for (const word of ["harbour", "launch", "Sean", "reports", "restaurant"]) expect(logged.join("\n")).not.toContain(word);
 }, 30_000);

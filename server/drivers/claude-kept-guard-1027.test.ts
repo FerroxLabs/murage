@@ -312,6 +312,10 @@ for (const stop of [false, true]) {
         await api("POST", `/api/groups/${group.id}/interrupt`, { threadId: group.threadId });
         await until(() => !folders().length, "the guard folder of the process that ended");
         expect(pid()).toBe(first); // the next try never started
+        await until(quiet, "the stopped room to rest");
+        await say("third"); // and the room answers again
+        await until(async () => await replies() === 2, "the answer after the Stop"); await until(quiet, "the room to rest");
+        process.kill(pid(), "SIGKILL");
       } else {
         await until(async () => await replies() === 2, "the second answer"); await until(quiet, "the room to rest");
         expect(pid()).not.toBe(first);

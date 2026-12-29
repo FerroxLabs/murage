@@ -8,6 +8,8 @@
 // the main path, behind "Having trouble?". Runs in the MAIN (local) window only. Nothing secret is ever
 // held here: no key, no ticket, no token. What happened last (a refusal, a lost answer, a Connect that took too long) stays
 // on the panel whether or not a Connect is still pending.
+import { ErrorCard } from "../ui/ErrorCard";
+import { CloudOff } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Moon, Power, ShieldCheck, Smartphone, type LucideIcon } from "lucide-react";
 
@@ -93,8 +95,7 @@ export interface ConnectHomeViewProps {
   signIns?(homeId: string, homeName?: string): ReactNode;
 }
 
-const button = "rounded-md bg-control px-3 py-1.5 text-[13px] font-medium text-ink hover:bg-inset disabled:opacity-50";
-const primaryButton = "rounded-md bg-accent px-3 py-2 text-[13px] font-medium text-white hover:brightness-110 disabled:opacity-50";
+const button = "lk-btn max-w-full h-auto min-h-[var(--lk-h)] whitespace-normal";
 
 /** What Cloud does, one icon per line (the site's own claims). */
 const EMPTY_LINES: { icon: LucideIcon; key: LocaleKey }[] = [
@@ -126,13 +127,13 @@ export function ConnectHomeView(props: ConnectHomeViewProps) {
   const expiredNow = phase === "pending" && props.secondsLeft <= 0;
   const result = lastResult && phase !== "paired" && phase !== "closed" ? (
     <div className="flex flex-col gap-1">
-      <p role={ALERT_CODES.has(lastResult.code) ? "alert" : "status"} className={ALERT_CODES.has(lastResult.code) ? "text-danger" : "text-ink-secondary"}>{resultText(lastResult)}</p>
+      {ALERT_CODES.has(lastResult.code) ? <div className="text-left"><ErrorCard tone="warn" icon={CloudOff} title={t("ux.face-g6c.err.page.title")} text={<p role="alert">{resultText(lastResult)}</p>} /></div> : <p role="status">{resultText(lastResult)}</p>}
       {POINTER_CODES.has(lastResult.code) ? <p className="text-ink-secondary">{t("cloudConnect.myCloudPointer")}</p> : null}
       {waiting ? <p className="text-ink-secondary" aria-live="off">{t("cloudConnect.retryIn")}: <span className="font-mono">{formatCountdown(retrySeconds)}</span></p> : null}
     </div>
   ) : null;
   return (
-    <div data-connect-home="" className="flex flex-col gap-3 rounded-lg bg-card p-4 text-[13px] text-ink">
+    <div data-connect-home="" className="mx-auto flex w-full max-w-[440px] flex-col gap-3 py-4 text-[13.5px] text-ink">
       {notice && phase !== "paired" ? <p role="status" className="text-ink-secondary">{notice}</p> : null}
       {phase === "paired" ? (
         <ul className="flex flex-col gap-2">
@@ -155,7 +156,7 @@ export function ConnectHomeView(props: ConnectHomeViewProps) {
         <div data-cloud-empty="" className="flex flex-col items-center gap-5 px-2 py-4 text-center">
           <CloudIllustration />
           <div>
-            <h1 className="text-[20px] font-semibold text-ink">{t("cloudConnect.empty.title")}</h1>
+            <h1 className="text-[22px] leading-7 font-semibold text-ink">{t("cloudConnect.empty.title")}</h1>
             <p className="mt-1.5 text-ink-secondary">{t("cloudConnect.notConnected")}</p>
           </div>
           <ul className="flex w-full flex-col gap-2.5 rounded-md bg-inset p-4 text-left">
@@ -168,8 +169,8 @@ export function ConnectHomeView(props: ConnectHomeViewProps) {
           </ul>
           {result}
           <div className="flex w-full flex-col gap-2">
-            <button type="button" className={primaryButton} disabled={busy || waiting} onClick={() => props.onConnect("cloud")}>{cloudCopy.connectMyCloud}</button>
-            {props.storeBuild ? null : <button type="button" className={`${button} py-2`} disabled={busy || waiting} onClick={() => props.onConnect("buy")}>{cloudCopy.getMurageCloud}</button>}
+            <button type="button" className={button} data-kind="primary" disabled={busy || waiting} onClick={() => props.onConnect("cloud")}>{cloudCopy.connectMyCloud}</button>
+            {props.storeBuild ? null : <button type="button" className={button} data-kind="quiet" disabled={busy || waiting} onClick={() => props.onConnect("buy")}>{cloudCopy.getMurageCloud}</button>}
           </div>
         </div>
       ) : (
@@ -195,11 +196,11 @@ export function ConnectHomeView(props: ConnectHomeViewProps) {
               <p className="text-ink-secondary">{t("cloudConnect.useCopiedLinkNote")}</p>
             </div>
           ) : (
-            <div><button type="button" className="text-[13px] text-ink-secondary underline-offset-2 hover:text-ink hover:underline" onClick={() => setTrouble(true)}>{cloudCopy.havingTrouble}</button></div>
+            <div><button type="button" className={button} data-kind="quiet" onClick={() => setTrouble(true)}>{cloudCopy.havingTrouble}</button></div>
           )}
         </div>
       )}
-      {error ? <p role="alert" className="text-danger">{error}</p> : null}
+      {error ? <ErrorCard icon={CloudOff} tone="warn" title={t("ux.face-g6c.err.page.title")} text={<p role="alert">{error}</p>} /> : null}
     </div>
   );
 }

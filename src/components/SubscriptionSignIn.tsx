@@ -7,6 +7,7 @@
 // first paint. No token ever reaches this component: main returns status and
 // display fields only.
 import { useEffect, useRef, useState } from "react";
+import { Part } from "./SettingsPrimitives";
 import { api } from "@/state/store";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
@@ -36,12 +37,13 @@ export function errorLine(provider: SignInPreset, error: SignInError): string {
 }
 
 /** Wait for the server to list the new sign-in, then fetch its model list. */
-async function refreshAfterSignIn(provider: SignInPreset): Promise<void> {
+async function refreshAfterSignIn(provider: SignInPreset, mounted: { current: boolean }): Promise<void> {
   const id = CONNECTION_ID[provider];
   for (let attempt = 0; attempt < 10; attempt++) {
     await new Promise(resolve => setTimeout(resolve, 300));
+    if (!mounted.current) return;
     const snapshot: { connections: PublicProviderConnection[] } = await api("/api/provider-connections");
-    if (snapshot.connections.some(connection => connection.id === id && connection.enabled)) {
+    if (mounted.current && snapshot.connections.some(connection => connection.id === id && connection.enabled)) {
       await api(`/api/provider-connections/${encodeURIComponent(id)}/refresh`, { method: "POST" });
       return;
     }
@@ -102,7 +104,11 @@ export function ProviderRow({ status, connection, busy, onStart, onStartDevice, 
   </div>;
 }
 
-export default function SubscriptionSignIn({ connections, onChanged }: { connections: readonly PublicProviderConnection[]; onChanged: () => void }) {
+// Keep the sign-in and its consumed press on the page. Only the controls move between account slots.
+export default function SubscriptionSignIn({ connections, onChanged, split, startNow }: {
+  connections: readonly PublicProviderConnection[]; onChanged: () => void; split?: true;
+  startNow?: { plan: SignInPreset; press: number } | null;
+}) {
   const bridge = typeof window === "undefined" ? undefined : window.muragebox?.modelSignIn;
   const [providers, setProviders] = useState<SignInProviderStatus[] | null>(null);
   const [busy, setBusy] = useState<SignInPreset | null>(null);
@@ -113,7 +119,7 @@ export default function SubscriptionSignIn({ connections, onChanged }: { connect
     try { const status = await bridge.status(); if (mounted.current) setProviders(status.providers); }
     catch { if (mounted.current) setMessage({ tone: "error", text: t("modelSignIn.error.unknown") }); }
   };
-  useEffect(() => { mounted.current = true; void read(); return () => { mounted.current = false; }; }, []);
+  useEffect(() => { mounted.current = true; void read(); return () => { mounted.current = false; }; }, [bridge]);
   // A sign-in started before this page was opened (or in another window)
   // still finishes in the browser: follow it until it settles.
   const waitingElsewhere = busy === null && Boolean(providers?.some(status => status.state === "waiting"));
@@ -124,12 +130,19 @@ export default function SubscriptionSignIn({ connections, onChanged }: { connect
       void bridge.status().then(status => {
         if (!mounted.current) return;
         setProviders(status.providers);
-        for (const row of status.providers) if (before.has(row.provider) && row.state === "connected") { onChanged(); void refreshAfterSignIn(row.provider).catch(() => {}).then(onChanged); }
+        for (const row of status.providers) if (before.has(row.provider) && row.state === "connected") { onChanged(); void refreshAfterSignIn(row.provider, mounted).catch(() => {}).then(() => { if (mounted.current) onChanged(); }); }
       }).catch(() => {});
     }, 2000);
     return () => clearInterval(timer);
   }, [waitingElsewhere]);
-  if (!bridge) return <section aria-labelledby="signin-heading" className="rounded-xl border border-hairline/40 p-4">
+  const begin = useRef<((provider: SignInPreset) => void) | null>(null), begun = useRef(0);
+  useEffect(() => {
+    const row = startNow && startNow.press > begun.current ? providers?.find(status => status.enabled && status.provider === startNow.plan) : undefined;
+    if (!row || !startNow) return;
+    begun.current = startNow.press;
+    if (row.state !== "waiting" && row.state !== "connected") begin.current?.(row.provider);
+  }, [startNow, providers]);
+  if (!bridge) return split ? null : <section aria-labelledby="signin-heading" className="rounded-xl border border-hairline/40 p-4">
     <h3 id="signin-heading" className="text-[15px] font-medium text-ink">{t("modelSignIn.heading")}</h3>
     <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{t("modelSignIn.remote")}</p>
   </section>;
@@ -147,12 +160,13 @@ export default function SubscriptionSignIn({ connections, onChanged }: { connect
       if (result.ok) {
         setMessage({ tone: "ok", text: t("modelSignIn.connected") });
         onChanged();
-        await refreshAfterSignIn(provider).catch(() => {});
-        onChanged();
+        await refreshAfterSignIn(provider, mounted).catch(() => {});
+        if (mounted.current) onChanged();
       } else if (result.error !== "cancelled") setMessage({ tone: "error", text: errorLine(provider, result.error) });
     } catch { if (mounted.current) setMessage({ tone: "error", text: t("modelSignIn.error.unknown") }); }
     finally { if (follow) clearInterval(follow); if (mounted.current) { setBusy(null); await read(); } }
   };
+  begin.current = provider => { void start(provider); };
   const signOut = async (provider: SignInPreset) => {
     setBusy(provider); setMessage(null);
     try {
@@ -162,15 +176,18 @@ export default function SubscriptionSignIn({ connections, onChanged }: { connect
     } catch { setMessage({ tone: "error", text: t("modelSignIn.signOutFailed") }); }
     finally { if (mounted.current) { setBusy(null); await read(); } }
   };
+  const row = (status: SignInProviderStatus) => <ProviderRow key={status.provider} status={status} connection={connections.find(connection => connection.id === CONNECTION_ID[status.provider])}
+        busy={busy !== null && busy !== status.provider || busy === status.provider && status.state !== "waiting"}
+        onStart={() => void start(status.provider)} onStartDevice={() => void start(status.provider, true)} onSignOut={() => void signOut(status.provider)}
+        onCancel={() => { void bridge.cancel(status.provider); }} />;
+  const notice = message && <p role={message.tone === "error" ? "alert" : "status"} className={`mt-3 text-[12px] ${message.tone === "error" ? "text-danger" : "text-success"}`}>{message.text}</p>;
+  if (split) return <><Part id="models.said">{notice}</Part>{visible.map(status => <Part key={status.provider} id={`models.signin.${status.provider}`}>
+    <section aria-label={t("modelSignIn.heading")}>{row(status)}</section>
+  </Part>)}</>;
   return <section aria-labelledby="signin-heading" className="rounded-xl border border-hairline/40 p-4">
     <h3 id="signin-heading" className="text-[15px] font-medium text-ink">{t("modelSignIn.heading")}</h3>
     <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{t("modelSignIn.note")}</p>
-    <div className="mt-3 space-y-3">
-      {visible.map(status => <ProviderRow key={status.provider} status={status} connection={connections.find(connection => connection.id === CONNECTION_ID[status.provider])}
-        busy={busy !== null && busy !== status.provider || busy === status.provider && status.state !== "waiting"}
-        onStart={() => void start(status.provider)} onStartDevice={() => void start(status.provider, true)} onSignOut={() => void signOut(status.provider)}
-        onCancel={() => { void bridge.cancel(status.provider); }} />)}
-    </div>
-    {message && <p role={message.tone === "error" ? "alert" : "status"} className={`mt-3 text-[12px] ${message.tone === "error" ? "text-danger" : "text-success"}`}>{message.text}</p>}
+    <div className="mt-3 space-y-3">{visible.map(row)}</div>
+    {notice}
   </section>;
 }

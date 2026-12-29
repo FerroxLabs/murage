@@ -52,6 +52,7 @@ describe('manifest serialized intake', () => {
 import { spawn, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, afterAll, vi } from 'vitest';
@@ -135,8 +136,10 @@ CodexDriver.create = async function(...args) {
     const route = `/api/threads/${bot.threadId}/respond`;
     expect((await request('POST', route, action)).status).toBe(200);
     expect((await request('POST', route, action)).status).toBe(409);
-    const pending = (await request('GET', '/api/bots')).body.pendingSends?.[bot.threadId] ?? [];
-    expect(pending.filter((entry: any) => entry.sendId === `ask-${row.id}`)).toHaveLength(1);
+    // One durable send; it stands on its card, so it is not among the messages that wait (SPEC projects-cards-1, section 2).
+    const db = new DatabaseSync(join(home, '.murage', 'messages.db'), { readOnly: true });
+    try { expect(db.prepare('SELECT status FROM owner_sends WHERE thread_id=? AND send_id=?').all(bot.threadId, `ask-${row.id}`)).toEqual([{ status: 'queued' }]); } finally { db.close(); }
+    expect((await request('GET', '/api/bots')).body.pendingSends?.[bot.threadId] ?? []).toEqual([]);
     writeFileSync(join(home, 'release'), '');
   }, 30_000);
 });

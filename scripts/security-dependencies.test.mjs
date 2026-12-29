@@ -121,6 +121,6 @@ it.each(["all", "entry", "async"])("rejects extraction through an existing symli
 it("renders Mermaid math with the patched KaTeX copy", () => {
   const require = createRequire(join(packageRoot("mermaid", resolve(".")), "package.json"));
   const katex = require("katex");
-  expect(katex.version).toBe("0.18.7");
+  expect(katex.version).toBe("0.19.1");
   expect(katex.renderToString("c^2 = a^2 + b^2", { throwOnError: true })).toContain("katex-mathml");
 });

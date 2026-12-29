@@ -4,11 +4,8 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-/** Hold only the fake engine's close notification, after its real OS exit.
- * Windows TerminateProcess has no catchable SIGTERM. Exit alone still does
- * not prove that stdio/descendants closed: the driver must join `close`.
- * This preload gives that boundary explicit ready/release markers on every OS.
- * It neither changes the driver's events nor the folder lease registry.
+/** Windows also confirms an empty job independently of Node close. Hold
+ * both receipts for the fake engine until the test releases its close.
  */
 export function engineCloseGate(root: string) {
   const ready = join(root, "engine-close-ready"), release = join(root, "engine-close-release"), waiting = join(root, "admission-waiting");
@@ -22,10 +19,20 @@ globalThis.setTimeout=function(...args){
   if(new Error().stack.includes('project-turn-leases.ts'))writeFileSync(${JSON.stringify(waiting)},'admission waiting');
   return timeout(...args);
 };
+const {setPlatformProcessHooks,processHandleInfo}=await import(${JSON.stringify(new URL("../platform-process-hooks.ts",import.meta.url).href)});
+const closes=new WeakMap();
+if(process.platform==='win32')setPlatformProcessHooks({confirmStopped:async info=>{
+  await closes.get(info);
+  return true;
+}});
 const spawn=cp.spawn;
 cp.spawn=function(file,args,...rest){
   const child=spawn.call(this,file,args,...rest);
   if((file===${JSON.stringify(fake)} || args?.includes(${JSON.stringify(fake)})) && args?.includes("--output-format")){
+    queueMicrotask(()=>{
+      const info=processHandleInfo(child);
+      if(info)closes.set(info,new Promise(resolve=>child.once('close',resolve)));
+    });
     const emit=child.emit;
     child.emit=function(event,...values){
       if(event!=='close')return emit.call(this,event,...values);

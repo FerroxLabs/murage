@@ -1,3 +1,4 @@
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { orderModels } from "../../shared/model-order";
 // Settings → Models → Local models (0.1.52 LM2, spec V1–V3 and A1–A3).
 //
@@ -13,6 +14,7 @@ import { orderModels } from "../../shared/model-order";
 import { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import { AlertTriangle, CheckCircle2, Plus, RefreshCw } from "lucide-react";
 
+import { newSettingsPages } from "@/lib/settings-new-pages";
 import { api } from "@/state/store";
 import { BOX_SAVE_ROW } from "./ui/BoxShell";
 import { copyTextOrThrow } from "@/lib/copy-text";
@@ -21,6 +23,7 @@ import {
   LOCAL_SERVER_KINDS,
   LOCAL_MODELS_ROUTES,
   OLLAMA_CLOUD_COPY_REFUSAL,
+  sameLocalServerHost,
   type LocalModelsListResponse,
   type LocalModelView,
   type LocalServerKind,
@@ -32,6 +35,8 @@ import {
 import {
   checkLine,
   contextLine,
+  LOCAL_MODELS_CHANGED_EVENT,
+  LOCAL_MODELS_ENGINES,
   LOCAL_MODELS_FOOTER,
   enginesLine,
   LOCAL_MODELS_INTRO,
@@ -66,6 +71,7 @@ function AddServerForm({ onAdded, onCancel }: { onAdded: (server: LocalServerVie
   const [name, setName] = useState("");
   const [kind, setKind] = useState<LocalServerKind | "auto">("auto");
   const [apiKey, setApiKey] = useState("");
+  useFrameDraft(() => Boolean(name || address.current?.value || apiKey));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => { address.current?.focus(); }, []);
@@ -87,7 +93,7 @@ function AddServerForm({ onAdded, onCancel }: { onAdded: (server: LocalServerVie
   };
   return <form className="mt-3 space-y-3 rounded-lg border border-hairline/40 bg-inset/40 p-3" onSubmit={event => { event.preventDefault(); void submit(); }}>
     <label className="block text-[13px]">Address
-      <input ref={address} aria-label="Server address" defaultValue="" maxLength={2048} autoComplete="off" spellCheck={false} disabled={busy}
+      <input ref={address} onChange={() => setApiKey("")} aria-label="Server address" defaultValue="" maxLength={2048} autoComplete="off" spellCheck={false} disabled={busy}
         placeholder="192.168.1.20:8080" className={`${input} mt-1.5`} />
     </label>
     <p className="text-[11px] leading-relaxed text-ink-secondary">This computer, your home network or your tailnet can use a plain address. Anything else has to be https.</p>
@@ -114,41 +120,58 @@ function AddServerForm({ onAdded, onCancel }: { onAdded: (server: LocalServerVie
   </form>;
 }
 
-function EditServerForm({ server, onSaved, onCancel }: { server: LocalServerView; onSaved: (server: LocalServerView) => void; onCancel: () => void }) {
+function EditServerForm({ server: initial, onSaved, onCancel }: { server: LocalServerView; onSaved: (server: LocalServerView) => void; onCancel: () => void }) {
+  const [server, setServer] = useState(initial);
   const [name, setName] = useState(server.name);
   const [address, setAddress] = useState(server.address);
   const [kind, setKind] = useState<LocalServerKind>(server.kind);
   const [apiKey, setApiKey] = useState("");
   const [clearKey, setClearKey] = useState(false);
+  useFrameDraft(name !== server.name || address !== server.address || Boolean(apiKey));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // A saved key belongs to the host it was given for: for another host the field is empty and asks for one again.
+  const hasKey = server.hasKey && sameLocalServerHost(address, server.address);
+  const moveTo = (next: string) => {
+    if (!sameLocalServerHost(next, address)) { setApiKey(""); setClearKey(false); }
+    setAddress(next);
+  };
   const submit = async () => {
     if (busy) return;
     setBusy(true); setError("");
     try {
+      const moved = address.trim() !== server.address;
+      const keyEdit = clearKey || apiKey;
       const result: { server: LocalServerView } = await api(LOCAL_MODELS_ROUTES.server(server.id), {
         method: "PATCH",
-        body: JSON.stringify({ name: name.trim(), address: address.trim(), kind, ...(clearKey ? { apiKey: null } : apiKey ? { apiKey } : {}) }),
+        body: JSON.stringify({ ...(name.trim() !== server.name ? { name: name.trim() } : {}), ...(moved || keyEdit ? { address: address.trim() } : {}),
+          ...(moved && keyEdit ? { expectedAddress: server.address } : {}), ...(kind !== server.kind ? { kind } : {}),
+          ...(clearKey ? { apiKey: null } : apiKey ? { apiKey } : {}) }),
       });
       setApiKey("");
       onSaved(result.server);
     } catch (cause) {
+      const body = (cause as { body?: { code: string; address: string; hasKey: boolean } })?.body;
+      if (body?.code === "address-changed") {
+        setServer({ ...server, address: body.address, hasKey: body.hasKey });
+        setAddress(body.address); setApiKey(""); setClearKey(false);
+      }
       setError(failureMessage(cause, "save this server"));
     } finally { setBusy(false); }
   };
   return <form className="mt-3 space-y-3 rounded-lg border border-hairline/40 bg-inset/40 p-3" onSubmit={event => { event.preventDefault(); void submit(); }}>
     <label className="block text-[13px]">Name<input aria-label={`Name for ${server.label}`} value={name} onChange={event => setName(event.target.value)} maxLength={60} disabled={busy} className={`${input} mt-1.5`} /></label>
-    <label className="block text-[13px]">Address<input aria-label={`Address for ${server.label}`} value={address} onChange={event => setAddress(event.target.value)} maxLength={2048} autoComplete="off" spellCheck={false} disabled={busy} className={`${input} mt-1.5`} /></label>
+    <label className="block text-[13px]">Address<input aria-label={`Address for ${server.label}`} value={address} onChange={event => moveTo(event.target.value)} maxLength={2048} autoComplete="off" spellCheck={false} disabled={busy} className={`${input} mt-1.5`} /></label>
     <label className="block text-[13px]">Server type
       <select aria-label={`Server type for ${server.label}`} value={kind} onChange={event => setKind(event.target.value as LocalServerKind)} disabled={busy} className={`${input} mt-1.5`}>
         {LOCAL_SERVER_KINDS.map(entry => <option key={entry} value={entry}>{LOCAL_SERVER_KIND_LABELS[entry]}</option>)}
       </select>
     </label>
-    <label className="block text-[13px]">{server.hasKey ? "Replace the API key" : "API key"} <span className="text-ink-secondary">(optional)</span>
+    <label className="block text-[13px]">{hasKey ? "Replace the API key" : "API key"} <span className="text-ink-secondary">(optional)</span>
       <input type="password" aria-label={`API key for ${server.label}`} value={apiKey} onChange={event => { setApiKey(event.target.value); setClearKey(false); }} maxLength={512} autoComplete="off" spellCheck={false} disabled={busy || clearKey}
-        placeholder={server.hasKey ? "A key is saved · paste a replacement" : "Leave empty for a server with no key"} className={`${input} mt-1.5`} />
+        placeholder={hasKey ? "A key is saved · paste a replacement" : "Leave empty for a server with no key"} className={`${input} mt-1.5`} />
     </label>
-    {server.hasKey && <label className="flex min-h-11 items-center gap-2 text-[12px]"><input type="checkbox" aria-label={`Remove the saved key for ${server.label}`} checked={clearKey} disabled={busy} onChange={event => setClearKey(event.target.checked)} className={`size-4 accent-accent ${focus}`} />Remove the saved key</label>}
+    {hasKey && <label className="flex min-h-11 items-center gap-2 text-[12px]"><input type="checkbox" aria-label={`Remove the saved key for ${server.label}`} checked={clearKey} disabled={busy} onChange={event => setClearKey(event.target.checked)} className={`size-4 accent-accent ${focus}`} />Remove the saved key</label>}
     <p className="text-[11px] leading-relaxed text-ink-secondary">Changing the address or the key removes the engine entries Murage wrote for this server. The next turn writes fresh ones.</p>
     <div className={`${BOX_SAVE_ROW} -mx-1 bg-inset px-1`}>
       {error && <p role="alert" className="mb-2 text-[12px] text-danger">{error}</p>}
@@ -236,7 +259,8 @@ function ModelCard({ server, model, label = model.model, onTested, onRefresh }: 
       <button type="button" disabled={busy} onClick={() => void run()} className={primary}>{busy ? "Working…" : action.label}</button>
       {test && <button type="button" disabled={busy} onClick={() => { setBusy(true); setError(""); setNotice(""); api(LOCAL_MODELS_ROUTES.test(server.id), { method: "POST", body: JSON.stringify({ model: model.model }) }).then((result: LocalToolTestResponse) => onTested(server.id, model.model, result)).catch((cause: unknown) => setError(failureMessage(cause, "test this model"))).finally(() => setBusy(false)); }} className={button}>Test again</button>}
     </div>
-    <p className="mt-1 text-[11px] leading-relaxed text-ink-secondary">{action.help}</p>
+    {!(action.kind === "test" && server.kind !== "ollama" && newSettingsPages(true)) &&
+      <p className="mt-1 text-[11px] leading-relaxed text-ink-secondary">{action.help}</p>}
     {notice && <p role="status" className="mt-1 text-[12px] text-success">{notice}</p>}
     {error && <p role="alert" className="mt-1 text-[12px] text-danger">{error}</p>}
     {test && <div className="mt-2"><p className={`py-2 text-[12px] text-ink-secondary`}>What the test checked</p>
@@ -294,7 +318,7 @@ export function ServerCard({ server, now, onChanged, onTested }: {
       </>}
     </div>
     {!server.editable && <p className="mt-2 text-[11px] leading-relaxed text-ink-secondary">Murage found this one on its own, so there is nothing to edit or remove. Stop the server to make it disappear.</p>}
-    {editing && <EditServerForm server={server} onSaved={() => { setEditing(false); onChanged(); }} onCancel={() => setEditing(false)} />}
+    {editing && <EditServerForm key={server.address} server={server} onSaved={() => { setEditing(false); onChanged(); }} onCancel={() => setEditing(false)} />}
     {removing && <div className="mt-3 rounded-lg bg-card p-3 text-[12px]">
       <p>Remove {server.name}? The engine entries Murage wrote for it are removed too. Bots pointed at its models will need another model.</p>
       <div className="mt-2 flex flex-wrap gap-2">
@@ -320,20 +344,20 @@ export function LocalModelsSettings() {
   const [now, setNow] = useState(() => Date.now());
   const root = useRef<HTMLElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
-  const running = useRef(false);
+  const asked = useRef(0);
   const mounted = useRef(true);
 
   const reload = useCallback(async () => {
-    if (running.current) return;
-    running.current = true; setLoading(true); setError("");
+    // The list asked for last is the one shown: an earlier one may tell of the time before a change.
+    const mine = ++asked.current, last = () => mounted.current && mine === asked.current;
+    setLoading(true); setError("");
     try {
       const result: LocalModelsListResponse = await api(LOCAL_MODELS_ROUTES.list);
-      if (mounted.current) { setSnapshot(result); setNow(Date.now()); }
+      if (last()) { setSnapshot(result); setNow(Date.now()); }
     } catch (cause) {
-      if (mounted.current) setError(failureMessage(cause, `load ${LOCAL_MODELS_TITLE.toLowerCase()}`));
+      if (last()) setError(failureMessage(cause, `load ${LOCAL_MODELS_TITLE.toLowerCase()}`));
     } finally {
-      running.current = false;
-      if (mounted.current) setLoading(false);
+      if (last()) setLoading(false);
     }
   }, []);
 
@@ -361,6 +385,11 @@ export function LocalModelsSettings() {
     });
   };
 
+  const redrawn = newSettingsPages(true);
+  const changed = () => {
+    if (redrawn) window.dispatchEvent(new Event(LOCAL_MODELS_CHANGED_EVENT));
+    void reload();
+  };
   const servers = snapshot?.servers ?? [];
   return <section ref={root} id="local-models" aria-labelledby="local-models-title" className="min-w-0 rounded-xl border border-hairline/40 p-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -369,7 +398,7 @@ export function LocalModelsSettings() {
         <RefreshCw size={13} className={loading ? "animate-spin" : ""} aria-hidden />
       </button>
     </div>
-    <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{LOCAL_MODELS_INTRO}</p>
+    {!redrawn && <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{LOCAL_MODELS_INTRO}</p>}
     {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
     {loading && !snapshot && <p role="status" className="mt-3 text-[13px] text-ink-secondary">Checking this computer for model servers…</p>}
     {snapshot && servers.length === 0 && <div className="mt-3 rounded-lg border border-hairline/40 bg-inset/40 p-3">
@@ -378,14 +407,14 @@ export function LocalModelsSettings() {
       <p className="mt-2 text-[12px] leading-relaxed text-ink-secondary">Start one of those, or add a server running somewhere else on your network.</p>
     </div>}
     <div className="mt-3 space-y-4">
-      {servers.map(server => <ServerCard key={server.id} server={server} now={now} onChanged={() => void reload()} onTested={onTested} />)}
+      {servers.map(server => <ServerCard key={server.id} server={server} now={now} onChanged={changed} onTested={onTested} />)}
     </div>
     <div className="mt-3">
       <button ref={addButton} data-setting-control="local-models-heading" type="button" disabled={adding} onClick={() => setAdding(true)} aria-expanded={adding} className={`${primary} inline-flex items-center gap-1.5`}>
         <Plus size={13} aria-hidden />Add a server
       </button>
-      {adding && <AddServerForm onAdded={() => { setAdding(false); void reload(); }} onCancel={() => setAdding(false)} />}
+      {adding && <AddServerForm onAdded={() => { setAdding(false); changed(); }} onCancel={() => setAdding(false)} />}
     </div>
-    <p className="mt-3 text-[11px] leading-relaxed text-ink-secondary">{LOCAL_MODELS_FOOTER}</p>
+    <p className="mt-3 text-[11px] leading-relaxed text-ink-secondary">{redrawn ? LOCAL_MODELS_ENGINES : LOCAL_MODELS_FOOTER}</p>
   </section>;
 }

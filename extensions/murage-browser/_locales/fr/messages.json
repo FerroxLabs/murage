@@ -80,7 +80,7 @@
     "message": "Murage n'est pas connecté"
   },
   "spBotLine": {
-    "message": "$BOT$ dans « $CONVERSATION$ »",
+    "message": "$BOT$ dans $CONVERSATION$",
     "placeholders": {
       "bot": {
         "content": "$1"
@@ -105,12 +105,6 @@
   "spStateYourTurn": {
     "message": "À toi"
   },
-  "spModeStep": {
-    "message": "Demande à chaque étape"
-  },
-  "spModeTask": {
-    "message": "Demande une fois par tâche"
-  },
   "spModeFull": {
     "message": "Entièrement permissif"
   },
@@ -133,7 +127,7 @@
     "message": "Partager cet onglet"
   },
   "btnUnshare": {
-    "message": "Ne plus partager"
+    "message": "Retirer"
   },
   "spTaskTitle": {
     "message": "Cette tâche"
@@ -247,22 +241,6 @@
   "spModeTitle": {
     "message": "Mode d'approbation"
   },
-  "spHintStep": {
-    "message": "$BOT$ demande avant chaque action qui modifie un site.",
-    "placeholders": {
-      "bot": {
-        "content": "$1"
-      }
-    }
-  },
-  "spHintTask": {
-    "message": "Une carte par site, puis $BOT$ mène la tâche à bien.",
-    "placeholders": {
-      "bot": {
-        "content": "$1"
-      }
-    }
-  },
   "spHintFull": {
     "message": "Pas de carte pour les actions ordinaires. Ce que toi seul peux faire te revient toujours."
   },
@@ -275,7 +253,7 @@
     }
   },
   "spUnshareAria": {
-    "message": "Ne plus partager $SITE$",
+    "message": "Retirer $SITE$",
     "placeholders": {
       "site": {
         "content": "$1"
@@ -301,18 +279,10 @@
     "message": "Se connecter à Murage"
   },
   "spSetupBody": {
-    "message": "Murage doit d’abord configurer ce navigateur pour pouvoir se connecter. Dans l’app Murage, ouvre le panneau navigateur d’un bot, choisis « Use my Chrome », puis appuie sur « Set up my browser ». Appuie ensuite ici sur Vérifier la connexion."
+    "message": "Ouvre Murage sur cet ordinateur. Dans l’onglet Navigateur d’un bot, choisis « My Chrome + extension », puis appuie sur « Authorize connection »."
   },
   "spCheckConnection": {
     "message": "Vérifier la connexion"
-  },
-  "spProfile": {
-    "message": "Profil Chrome : $PROFILE$",
-    "placeholders": {
-      "profile": {
-        "content": "$1"
-      }
-    }
   },
   "spBodyWorking": {
     "message": "Travaille dans les onglets partagés."
@@ -321,7 +291,12 @@
     "message": "Les onglets restent privés jusqu'à la reprise."
   },
   "spBodyStopped": {
-    "message": "Cette tâche a été arrêtée. Demande au bot de recommencer dans une nouvelle conversation."
+    "message": "Cette tâche est arrêtée. Ouvre Murage et appuie sur « Recommencer » dans le chat de $BOT$.",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
   },
   "spBodyReconnect": {
     "message": "En attente de la reconnexion de ce bot par Murage."
@@ -339,13 +314,13 @@
     "message": "Reprends ce bot dans Murage avant de partager des onglets."
   },
   "spErrTabOwned": {
-    "message": "Un autre bot possède déjà cet onglet."
+    "message": "Une autre tâche utilise déjà cet onglet."
   },
   "spErrUnknownBinding": {
     "message": "Lance d'abord une tâche de navigateur dans Murage."
   },
   "spErrBindingStopped": {
-    "message": "Cette tâche a été arrêtée. Demande au bot de recommencer dans une nouvelle conversation."
+    "message": "Cette tâche est arrêtée. Ouvre Murage et appuie sur « Recommencer » dans le chat du bot."
   },
   "spErrGeneric": {
     "message": "L'action du navigateur n'a pas pu aboutir. Vérifie la connexion et réessaie."
@@ -394,9 +369,6 @@
   "spPhaseWaiting": {
     "message": "En attente de toi"
   },
-  "btnNewTask": {
-    "message": "Démarrer une nouvelle tâche"
-  },
   "spRecoveryReshare": {
     "message": "Murage for Chrome est reparti de zéro. Partage à nouveau tes onglets pour continuer."
   },
@@ -436,5 +408,79 @@
         "content": "$1"
       }
     }
+  },
+  "spReady": {
+    "message": "$BOT$ est disponible",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spBodyReady": {
+    "message": "Rien n’est en cours. Demande à $BOT$ dans Murage.",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spFinished": {
+    "message": "$BOT$ vient de terminer",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spBodyFinished": {
+    "message": "Plus rien n’est en cours."
+  },
+  "spIdle": {
+    "message": "Aucun bot n’utilise ce Chrome pour le moment. Demande à un bot dans Murage, il apparaîtra ici."
+  },
+  "spShareWhen": {
+    "message": "Partage un onglet pendant que la tâche de $BOT$ est en cours.",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spNowStep": {
+    "message": "$BOT$ demande à chaque étape.",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spNowTask": {
+    "message": "$BOT$ demande une fois par tâche.",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spPickStep": {
+    "message": "Demander plutôt à chaque étape"
+  },
+  "spPickTask": {
+    "message": "Demander plutôt une fois par tâche"
+  },
+  "spNoLimits": {
+    "message": "$BOT$ est en Sans limites ici et agit sans demander, sauf avant de supprimer des comptes ou beaucoup de données.",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spErrShareChanged": {
+    "message": "Cet onglet n’a pas été partagé. Appuie de nouveau sur Partager."
+  },
+  "spMore": {
+    "message": "Plus"
   }
 }

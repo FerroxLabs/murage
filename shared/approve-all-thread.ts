@@ -20,6 +20,10 @@ export function requestIdOfKey(threadId: string, key: string): string | null {
   return key.startsWith(prefix) && key.length > prefix.length ? key.slice(prefix.length) : null;
 }
 
+/** The name the chat has for a card: the server keeps an engine's own request id off the chat's wire and gives it this handle,
+ *  made from the stored message id (server/transcript-page.ts). */
+export const cardHandle = (messageId: string): string => `p.${messageId}`;
+
 /** The shown ids in the chat's order, cut into windows of THREAD_WINDOW (the last may be shorter). */
 export function threadWindows(requestIds: readonly string[]): string[][] {
   const windows: string[][] = [];
@@ -33,7 +37,7 @@ export function threadPreviewBody(threadId: string, requestIds: readonly string[
 }
 
 /** The fields of a thread preview entry this file reads (the full cards are src/lib/approve-all.ts's). */
-export interface ThreadEntry { threadId: string; requestId: string }
+export interface ThreadEntry { threadId: string; requestId: string; messageId?: string | null }
 export interface ThreadPreviewShape<E extends ThreadEntry = ThreadEntry, X extends ThreadEntry = ThreadEntry> {
   scope?: unknown;
   threadId?: unknown;
@@ -69,12 +73,14 @@ export function boundToThread<E extends ThreadEntry, X extends ThreadEntry>(prev
   const placed = new Set<string>();
   for (const list of lists) {
     for (const item of list) {
-      if (!item || item.threadId !== threadId || typeof item.requestId !== "string" || !asked.has(item.requestId) || placed.has(item.requestId)) return { at: "protocol" };
-      placed.add(item.requestId);
+      if (!item || item.threadId !== threadId || typeof item.requestId !== "string") return { at: "protocol" };
+      // an eligible card asked by its handle comes back under the id its digest covers, with the message the handle names
+      const id = !asked.has(item.requestId) && list === preview.eligible && item.messageId ? cardHandle(item.messageId) : item.requestId;
+      if (!asked.has(id) || placed.has(id)) return { at: "protocol" };
+      placed.add(id);
     }
   }
   for (const id of asked) if (!placed.has(id)) return { at: "protocol" };
-  if (preview.eligible.some((card) => !asked.has(card.requestId))) return { at: "protocol" };
   if (preview.eligible.length > 0) {
     if (typeof preview.batchId !== "string" || preview.batchId === "") return { at: "protocol" };
     return { at: "cards", cards: [...preview.eligible], excluded: preview.excluded.length, later: preview.later.length };

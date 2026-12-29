@@ -53,6 +53,9 @@ vi.mock("@/state/store", async (original) => {
       server.answers.push({ threadId: respond[1]!, body });
       if (server.gate) await server.gate;
       const id = String(body.requestId ?? body.requestHandle ?? "").replace(/^req-/, "");
+      if (id === "unconfirmed") throw new Error("Offline");
+      if (id === "expired") throw Object.assign(new Error("This phone request expired. Ask the bot again."),
+        { status: 503, body: { code: "delivery_failed_terminal" } });
       if (!server.stale.has(id)) server.rows = server.rows.filter(entry => entry.id !== id);
       return { ok: true };
     }
@@ -102,6 +105,65 @@ const pickBot = async (bot: string) => {
 };
 
 describe("q1022-cards #46: a card never moves under the pointer while you click", () => {
+  it.each(["pending", "unconfirmed", "expired"])("hiding a risky preview preserves its %s answer", async id => {
+    server.rows = rows("Bot", [id], 1000, "delete");
+    let reply!: () => void;
+    if (id === "pending") server.gate = new Promise<void>(done => { reply = done; });
+    await render();
+    const row = slots()[0]!;
+    const toggle = row.querySelector<HTMLButtonElement>("[data-needs-open]")!;
+    const allow = () => [...row.querySelectorAll("button")].find(button => button.textContent?.includes("Allow once"));
+    const message = id === "expired" ? "This phone request expired" : "Your answer has not been confirmed yet";
+    await act(async () => { allow()!.click(); });
+    await settle();
+    try {
+      expect(answered()).toEqual([`req-${id}`]);
+      if (id === "pending") expect(allow()?.getAttribute("aria-busy")).toBe("true");
+      else expect(row.textContent).toContain(message);
+      await act(async () => toggle.click());
+      expect(row.querySelector('[aria-label="Answer"]')).toBeNull();
+      expect(row.textContent).not.toContain(message);
+      await act(async () => toggle.click());
+      if (id === "pending") {
+        expect(allow()?.getAttribute("aria-disabled")).toBe("true");
+        await act(async () => allow()!.click());
+        expect(answered()).toEqual(["req-pending"]);
+      } else {
+        expect(row.textContent).toContain(message);
+        if (id === "expired") expect(row.querySelector('[aria-label="Answer"]')).toBeNull();
+      }
+    } finally {
+      if (server.gate) await act(async () => reply());
+    }
+  });
+
+  it.each(["a", "c"])("settling a risky preview with %s open respects closed rows after the pointer leaves", async selected => {
+    server.rows = rows("Bot", ["a", "b", "c"], 1000, "delete");
+    let reply!: () => void;
+    server.gate = new Promise<void>(done => { reply = done; });
+    await render();
+    await pointerIn();
+    const [a, b, c] = slots();
+    const opened = selected === "a" ? a! : c!;
+    const toggle = (row: HTMLElement) => row.querySelector<HTMLButtonElement>("[data-needs-open]")!;
+    await act(async () => toggle(b!).click());
+    await act(async () => toggle(opened).click());
+    await act(async () => toggle(opened).click());
+    await act(async () => a!.querySelector<HTMLButtonElement>('[aria-label="Answer"] button')!.click());
+    await act(async () => { door().dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body })); });
+    await act(async () => reply());
+    await settle();
+    expect(answered()).toEqual(["req-a"]);
+    expect(slots().map(row => [row.dataset.needsRow, toggle(row).getAttribute("aria-expanded")])).toEqual([["item-b", "false"], ["item-c", "true"]]);
+  });
+
+  it("a late press on an old row shows the terminal reply without a second Approve", async () => {
+    server.rows = rows("Bot", ["expired"], 1000);
+    await render();
+    await clickSlot(0);
+    expect(door().textContent).toContain("This phone request expired. Ask the bot again.");
+    expect(approveIn(slots()[0])).toBeUndefined();
+  });
   it("W1 resolve in place: after Approve on slot 0, the card aimed at in slot 1 is still in slot 1", async () => {
     server.rows = rows("Petra", ["a", "b", "c", "d"], 1_000);
     await render();

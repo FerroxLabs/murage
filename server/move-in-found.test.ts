@@ -30,11 +30,14 @@ describe("F1 and F2 the finder", () => {
   it("returns a label and a count, never a path, and opens only grok export files in Downloads", async () => {
     const opened: string[] = [];
     const fs = fixtureFs({ "grok-bot-export.json": EXPORT, "sand-secrets.json": "{}", "cookies.json": "{}", "notes.txt": "x", "Grok Helper.json": EXPORT }, opened);
+    const scan = convertGrokExports(fs);
     const found = await findMoveIn(fs);
+    expect((await scan).packages).toHaveLength(2);
+    expect(found.grok.count).toBe(2);
     expect(Object.keys(found.grok).sort()).toEqual(["count", "label"]);
     expect(JSON.stringify(found)).not.toContain("/home");
     expect(opened.map((path) => basename(path)).sort()).toEqual(["Grok Helper.json", "grok-bot-export.json"]);
-    expect((await readGrokExports(fixtureFs({ "sand-secrets.json": "{}" }))).length).toBe(0);
+    expect((await readGrokExports(fixtureFs({ "sand-secrets.json": "{}" }))).texts.length).toBe(0);
   });
 });
 
@@ -42,7 +45,7 @@ describe("F2b names that say chat, cookie or secret are never opened", () => {
   it("skips them before reading, whatever they hold", async () => {
     const opened: string[] = [];
     const fs = fixtureFs({ "grok-chat.json": EXPORT, "grok-conversations.json": EXPORT, "grok-cookies.json": EXPORT, "grok-secrets.json": EXPORT, "grok-bot-export.json": EXPORT }, opened);
-    expect((await readGrokExports(fs)).length).toBe(1);
+    expect((await readGrokExports(fs)).texts.length).toBe(1);
     expect(opened.map((path) => basename(path))).toEqual(["grok-bot-export.json"]);
   });
   it("the real reader skips a link and does not follow it", async () => {
@@ -53,7 +56,7 @@ describe("F2b names that say chat, cookie or secret are never opened", () => {
       symlinkSync(join(root, "outside.json"), join(root, "Downloads", "grok-export.json"));
       writeFileSync(join(root, "Downloads", "grok-bot-real.json"), EXPORT);
       const real: MoveInFs = { ...realMoveInFs, home: () => root };
-      expect(await readGrokExports(real)).toEqual([EXPORT]);
+      expect((await readGrokExports(real)).texts).toEqual([EXPORT]);
       await expect((async () => realMoveInFs.read(join(root, "Downloads", "grok-export.json")))()).rejects.toThrow();
     } finally {
       removeTempDirSync(root);
@@ -65,9 +68,9 @@ describe("F2c only bot-export names, and never through a linked Downloads", () =
   it("skips names that are not exports, and a Downloads that is not a real directory", async () => {
     const opened: string[] = [];
     const fs = fixtureFs({ "grok-config.json": EXPORT, "grok-settings.json": EXPORT, "grok-bot-export (1).json": EXPORT }, opened);
-    expect((await readGrokExports(fs)).length).toBe(1);
+    expect((await readGrokExports(fs)).texts.length).toBe(1);
     expect(opened.map((path) => basename(path))).toEqual(["grok-bot-export (1).json"]);
-    expect(await readGrokExports({ ...fixtureFs({ "grok-bot-export.json": EXPORT }), realDir: () => false })).toEqual([]);
+    expect((await readGrokExports({ ...fixtureFs({ "grok-bot-export.json": EXPORT }), realDir: () => false })).texts).toEqual([]);
   });
 });
 
@@ -76,9 +79,10 @@ describe("F3 a throwing finder", () => {
     const broken: MoveInFs = { home: () => { throw new Error("no home"); }, list: () => [], size: () => 0, read: () => "" };
     expect((await findMoveIn(broken)).grok.count).toBe(0);
     forgetGrokCount();
-    expect(grokCountForSetup(broken)).toBe(0);
+    void convertGrokExports(broken);
+    expect(grokCountForSetup()).toBe(0);
     await grokCountReading();
-    expect(grokCountForSetup(broken)).toBe(0);
+    expect(grokCountForSetup()).toBe(0);
   });
 });
 
@@ -86,23 +90,26 @@ describe("F4 a listing the OS holds (1.0.21 row: the macOS Downloads question)",
   it("the setup count is never waited for: the last count at once, the fresh one once read", async () => {
     forgetGrokCount();
     const fs = fixtureFs({ "grok-bot-export.json": EXPORT });
-    expect(grokCountForSetup(fs, 1_000)).toBe(0);
+    void convertGrokExports(fs, 1_000);
+    expect(grokCountForSetup()).toBe(0);
     await grokCountReading();
-    expect(grokCountForSetup(fs, 2_000)).toBe(1);
+    expect(grokCountForSetup()).toBe(1);
     expect(grokCountReading()).toBeNull();
   });
   it("a held listing keeps answering the last count and starts no second listing, whoever asks", async () => {
     forgetGrokCount();
     let listings = 0;
     const held: MoveInFs = { ...fixtureFs({}), list: () => { listings++; return new Promise<string[]>(() => {}); } };
-    expect(grokCountForSetup(held, 1_000)).toBe(0);
+    void convertGrokExports(held, 1_000);
+    expect(grokCountForSetup()).toBe(0);
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(listings).toBe(1);
-    // Polled long after the count went stale, the move-in step asked too, and a move-in reset the count: still one listing.
-    expect(grokCountForSetup(held, 120_000)).toBe(0);
+    // Polls, another move and a reset during the same hold still share one listing.
+    expect(grokCountForSetup()).toBe(0);
     void findMoveIn(held);
     forgetGrokCount();
-    expect(grokCountForSetup(held, 240_000)).toBe(0);
+    expect(convertGrokExports(held, 240_000)).toBe(convertGrokExports(held));
+    expect(grokCountForSetup()).toBeNull();
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(listings).toBe(1);
     forgetGrokCount();
@@ -111,7 +118,8 @@ describe("F4 a listing the OS holds (1.0.21 row: the macOS Downloads question)",
     forgetGrokCount();
     let release!: (names: string[]) => void;
     const slow: MoveInFs = { ...fixtureFs({ "grok-bot-export.json": EXPORT }), list: () => new Promise<string[]>((resolve) => { release = resolve; }) };
-    expect(grokCountForSetup(slow, 1_000)).toBe(0);
+    void convertGrokExports(slow, 1_000);
+    expect(grokCountForSetup()).toBe(0);
     const older = grokCountReading();
     await new Promise((resolve) => setTimeout(resolve, 10));
     forgetGrokCount();
@@ -119,9 +127,10 @@ describe("F4 a listing the OS holds (1.0.21 row: the macOS Downloads question)",
     await older;
     expect(grokCountReading()).toBeNull();
     // The count a fresh reading writes, not the older one's.
-    expect(grokCountForSetup(fixtureFs({}), 2_000)).toBe(0);
+    void convertGrokExports(fixtureFs({}), 2_000);
+    expect(grokCountForSetup()).toBe(0);
     await grokCountReading();
-    expect(grokCountForSetup(fixtureFs({}), 3_000)).toBe(0);
+    expect(grokCountForSetup()).toBe(0);
     forgetGrokCount();
   });
 });
@@ -163,7 +172,7 @@ describe("G2 roster-only discovery and import", () => {
   for (const folder of folders) it(`discovers and converts the names-only roster at ${folder}`, async () => {
     const { fs, opened, cache } = rosterFs(folder);
     expect(await findMoveIn(fs)).toEqual({ grok: { label: "Grok Bot", count: 2 } });
-    const packages = await convertGrokExports(fs);
+    const { packages } = await convertGrokExports(fs);
     expect(packages.map((p) => p.document.package.agents[0].name)).toEqual(["Drew", "Helper"]);
     for (const p of packages) {
       expect(p.document.package.routines ?? []).toEqual([]);
@@ -184,7 +193,7 @@ describe("G2 roster-only discovery and import", () => {
   });
   it("prefers an export to a names-only roster entry for the same bot", async () => {
     const { fs } = rosterFs(folders[0]);
-    const converted = await convertGrokExports({ ...fs,
+    const { packages: converted } = await convertGrokExports({ ...fs,
       list: (dir) => dir.endsWith("Downloads") ? ["grok-bot-export.json"] : fs.list(dir),
       read: (path) => path.endsWith("grok-bot-export.json") ? EXPORT : fs.read(path),
     });
@@ -221,7 +230,7 @@ it("G2 imports only names from a roster, never other row fields or credential-lo
     { name: "Drew", instructions: "ROW_PRIVATE_TEXT", skills: ["ROW_PRIVATE_TEXT"], messages: ["ROW_PRIVATE_TEXT"] },
     { name: `api_key=${credential}` },
   ] } });
-  const result = await convertGrokExports(rosterFs(folders[0], raw).fs);
+  const { packages: result } = await convertGrokExports(rosterFs(folders[0], raw).fs);
   expect(result.map((p) => p.document.package.agents[0].name)).toEqual(["Drew"]);
   expect(JSON.stringify(result)).not.toContain("ROW_PRIVATE_TEXT");
   // MAIN RULING 2026-11-14 neutral generated fixture value keeps the credential-name exclusion assertion.
@@ -253,12 +262,12 @@ describe("F5 a first reading that never settles cannot hold setup for ever", () 
     let release: (names: string[]) => void = () => {};
     const held: MoveInFs = { ...fixtureFs({ "grok-bot-export.json": EXPORT }), list: () => new Promise<string[]>((resolve) => { release = resolve; }) };
     expect(grokCountPending(1_000)).toBe(false);
-    grokCountForSetup(held, 1_000);
+    void convertGrokExports(held, 1_000);
     expect(grokCountPending(1_000 + PENDING_MAX_MS - 1)).toBe(true);
     expect(grokCountPending(1_000 + PENDING_MAX_MS)).toBe(false);
     release(["grok-bot-export.json"]);
     await grokCountReading();
-    expect(grokCountForSetup(held, 1_000 + PENDING_MAX_MS + 1)).toBe(1);
+    expect(grokCountForSetup()).toBe(1);
     forgetGrokCount();
   });
 });

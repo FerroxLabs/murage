@@ -4,6 +4,14 @@ import { resourceWaitLabel } from "./resource-wait";
 import { classifyLocalResourceConflict } from "../../shared/provider-error";
 
 describe("resourceWaitLabel", () => {
+  it("tells the owner how to free the computer for this chat", () => {
+    const wait = { resource: "computer", position: 1, routine: "answer" } as const;
+    expect(resourceWaitLabel(wait)).toContain("Answer the routine’s card so it can finish and this chat can start.");
+    expect(resourceWaitLabel({ ...wait, routine: "working" })).toContain("Waiting for the routine to finish using the computer");
+    expect(resourceWaitLabel({ ...wait, routine: "working" })).toContain("This chat starts by itself when its turn comes.");
+    expect(resourceWaitLabel(wait)).not.toContain("starts by itself");
+  });
+
   it("names the thread being waited for and the resource it holds", () => {
     expect(resourceWaitLabel({ resource: "computer", holderTitle: "Trustpilot sweep" }))
       .toBe("Waiting for 'Trustpilot sweep' to finish using the computer");

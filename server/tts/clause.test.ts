@@ -131,7 +131,7 @@ describe("speech timing", () => {
   });
   it("an own OpenAI key carries no gateway time", async () => {
     const call = (async () => new Response(new Uint8Array([1]), { status: 200, headers: { "content-type": "audio/mpeg", "x-flux-ttfb-ms": "5" } })) as typeof fetch;
-    const clip = await synthesizeClip("Hello there friend.", "marin", { ...FLUX, via: "openai", model: "gpt-4o-mini-tts" }, false, call);
+    const clip = await synthesizeClip("Hello there friend.", "marin", { ...FLUX, via: "openai", model: "openai-speech-fixture" }, false, call);
     expect(clip.timing?.fluxTtfbMs).toBeUndefined();
   });
   it("the voice-diag lines carry no text", () => {

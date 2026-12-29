@@ -120,7 +120,7 @@ posixOnly("q1026-proj-sources: Sources, Files and Memory drops on the project pa
     await vi.waitFor(() => { if (!sources()?.querySelector("[data-source]")) throw new Error("not listed yet"); }, { timeout: 5000 }).catch(() => {});
     const listed = (await remote("GET", `/api/groups/${id}/project/sources`)).sources as Array<{ path?: string; savesHere?: boolean }>;
     const firstRow = sources()?.querySelector("[data-source]")?.textContent ?? "";
-    expect({ add: Boolean(button("＋ Add", sources())), firstRow: firstRow.includes(`${basename(folder)} Saves here`), server: listed.find((row) => row.savesHere)?.path },
+    expect({ add: Boolean(button("Add", sources())), firstRow: firstRow.includes(`${basename(folder)} Saves here`), server: listed.find((row) => row.savesHere)?.path },
       "Sources on Context: + Add, and the Saves here row is the project's folder on the page and on the server").toEqual({ add: true, firstRow: true, server: folder });
   }, 60000);
 
@@ -166,7 +166,7 @@ posixOnly("q1026-proj-sources: Sources, Files and Memory drops on the project pa
     await drop(files, [new File(["x"], "stray.md")]);
     await vi.waitFor(() => { if (!files?.querySelector('[role="alert"]')) throw new Error("no answer yet"); }, { timeout: 5000 }).catch(() => {});
     expect({ refused: files?.querySelector('[role="alert"]')?.textContent ?? null, sent: calls.filter((call) => call.path.endsWith("/project/files")).map((call) => call.method), dataDirHasIt: readdirSync(server.info.dataDir, { recursive: true }).some((entry) => String(entry).endsWith("stray.md")) },
-      "Files takes the drop, the server refuses it and nothing lands").toEqual({ refused: "Pick a folder for this project first.", sent: ["PUT"], dataDirHasIt: false });
+      "Files takes the drop, the server refuses it and nothing lands").toEqual({ refused: "stray.md: Pick a folder for this project first.", sent: ["PUT"], dataDirHasIt: false });
   }, 60000);
 
   it("C9 the owner can still browse the saved path after replacing its directory", async () => {

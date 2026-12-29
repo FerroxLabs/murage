@@ -217,7 +217,7 @@ describe("payload and inspect", () => {
     expect(JSON.stringify(inspected)).not.toContain("tool output");
     // a forgotten record: no words, no earlier versions
     database().prepare("INSERT INTO memory_tombstones VALUES('t1','record','fact',NULL,NULL,1,'owner',1)").run();
-    expect(await route({ action: "inspect", id: "fact", version: 2 })).toMatchObject({ evidence: [], earlier: [] });
+    expect(await route({ action: "inspect", id: "fact", version: 2 })).toMatchObject({ forgotten: true, evidence: [], earlier: [] });
   });
 
   it("inspect marks sources beyond its bounded evidence window as incomplete", async () => {

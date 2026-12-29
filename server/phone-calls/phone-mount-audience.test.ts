@@ -20,6 +20,10 @@ import { netlifyToken } from "../publish/token.ts";
 import { hiddenToolNames } from "../settings/tools-off.ts";
 import { isAutomationThread, setAutomationProbe } from "../message-allow.ts";
 import { turnAudienceIsOwner } from "../owner-audience.ts";
+import { isOwnUnsharedThread } from "../execution-audience.ts";
+import { ownerOwnStart } from "../owner-started.ts";
+import { isDirectOwnerThread } from "../phones/direct-thread.ts";
+import { isOwnerOrigin } from "../store.ts";
 import * as routinePermissions from "../routine-permissions.ts";
 import { RoutineManager } from "../routines.ts";
 import { serviceNoLimits } from "../service-no-limits.ts";
@@ -76,6 +80,8 @@ it("mounts phone tools only on the owner turn, including on every hop a routine 
     // the launch-time hidden-tool list (index.ts:4359): the real imports over this world's store and an installation with no saved settings
     hiddenToolNames, netlifyToken, store, cfg: {},
   });
+  const pairedChannelRun = () => null;
+  const { ownerPhoneThread } = wiring(["ownerPhoneThread"], { store, database, isDirectOwnerThread, isOwnUnsharedThread, pairedChannelRun });
   // Run the launcher's audience, scheduling and mount wiring without booting the server.
   const directStart = source.indexOf("async function startTurnAdmitting(");
   const js = ts.transpileModule(`
@@ -95,7 +101,11 @@ it("mounts phone tools only on the owner turn, including on every hop a routine 
       const dispatchClaimId = threadId, skillAuthoring = false;
       const memoryLastResort = false, integrations = {};
       let phonePrimerLine;
-      ${section("  const noLimitsPhone =", "\n", directStart)}
+      // whose start this is, as written, over the real ownerOwnStart and ownerPhoneThread. Everything the marks do not say is the owner's here
+      // (origin, level, sender), so a refusal below is the marks', the ancestry's or the chain's own.
+      const task = store.taskByThread(botId, threadId) ?? {}, fullAccessOrigin = "owner", routineLevel = null, inheritedRoutine = undefined, turnSender = undefined;
+      ${section("  const ownerStartFacts: OwnerStartFacts = {", "\n  if (ownerOwnStart(ownerStartFacts))", directStart)}
+      ${section("  const phoneStart =", "\n  if (noLimitsPhone || ", directStart)}
       const phoneAuthority = globalThis.liveAuthority = ${section("  if (noLimitsPhone || ", ") {\n    phoneAuthorities.mint(", directStart).slice("  if (".length)});
       const selectedSkills = [{ manifest: { requiredCapabilities: ["phoneMcp"] } }];
       ${section("...attachedSkillsFor(bot, pinnedProcedures.catalogue)];", "      // the user's connected apps", directStart).slice("...attachedSkillsFor(bot, pinnedProcedures.catalogue)];".length)}
@@ -106,11 +116,14 @@ it("mounts phone tools only on the owner turn, including on every hop a routine 
   `, { compilerOptions: { target: ts.ScriptTarget.ES2023 } }).outputText;
   const context: Record<string, unknown> = vm.createContext({
     routines, startTurn, setAutomationProbe, delegatedTurnUnattended, isAutomationThread, turnAudienceIsOwner, ownerSurfacesByThread,
+    outsideWorkMarks: new Set<string>(), // no outside event in this schedule
     isUnattended, unattendedMarkAction, markUnattended: (thread: string) => unattended.add(thread),
     clearUnattended: (thread: string) => unattended.delete(thread), phoneMount,
     serviceNoLimits: (...args: Parameters<typeof serviceNoLimits>) => noLimitsOn || serviceNoLimits(...args),
     // no engine command in this schedule: the launcher's own commsDepth / commandEngine lines run against an engine-less registry
     registry: { get: () => undefined }, phoneReadyService: () => ({}), phoneKeyPresent: () => true, phoneAdmission: { botMayPhone: () => true }, codexDefaultEffort: () => undefined, threadHumanPrincipal: () => ({ kind: "owner" }), assertHumanPrincipal: () => {},
+    ownerOwnStart, isOwnerOrigin, ownerPhoneThread, phoneDirectThread: (id: string, thread: string) => isDirectOwnerThread(store, database(), id, thread),
+    noLimitsTermsAccepted: () => true, cfg: {}, profileSubject: undefined,
     phonesOfferedNow: () => true, PHONE_TICKET: "fixture-ticket", phoneIntegration: () => ({}),
     // as production: mounted only while this generation holds a live phone authority
     phoneJobsIntegration: () => (context.liveAuthority ? {} : undefined),

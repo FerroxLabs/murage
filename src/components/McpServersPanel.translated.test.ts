@@ -39,7 +39,12 @@ it.each([false, true])("finishes loading after page translation with embedded=%s
       name: "fixture-docs", command: "example", args: [], envKeys: [], enabled: true,
     }] }));
     expect(host.textContent).not.toContain("Loading connected tools…");
-    expect(host.querySelector<HTMLButtonElement>('button[aria-label="Edit fixture-docs"]')?.disabled).toBe(false);
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Actions for fixture-docs"]')!;
+    expect(trigger.disabled).toBe(false);
+    await act(async () => trigger.click());
+    const edit = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(item => item.textContent === "Edit")!;
+    expect(edit.disabled).toBe(false);
+    expect(edit.getAttribute("aria-disabled")).not.toBe("true");
   } finally {
     act(() => root.unmount());
     host.remove();

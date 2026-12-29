@@ -155,12 +155,20 @@ export function drainChannelMessages(
     let outcome: ChannelRunOutcome;
     try { outcome = run({ ...item, groupId: row.ownerId, threadId }); } catch { outcome = { refused: true }; }
     try {
-      if ("messageId" in outcome) sendStore.settle(row.seq, "started", outcome.messageId);
-      else {
-        sendStore.refuse(row.seq);
-        // the run wrote no line and asked no engine: its owed cleanup must not hold the chat's later rows (:34337)
-        if (item.binding) sendStore.releaseRefusedChannelRun(row.seq);
-      }
+      sendStore.within(() => {
+        const current = sendStore.bySeq(row.seq);
+        if (current?.queueId !== row.queueId) return;
+        if (current.status !== "dispatched") {
+          // A startup exception after linking the line still has to close this attempt.
+          if ("refused" in outcome && item.binding && current.status === "started" && current.messageId) sendStore.failFromLine(row.seq, current.messageId);
+          return;
+        }
+        if ("messageId" in outcome) sendStore.settle(row.seq, "started", outcome.messageId);
+        else {
+          sendStore.refuse(row.seq);
+          if (item.binding) sendStore.releaseRefusedChannelRun(row.seq);
+        }
+      });
     } catch { /* the row stays dispatched; the next start finds the line (or shows the message) */ }
   }
 }

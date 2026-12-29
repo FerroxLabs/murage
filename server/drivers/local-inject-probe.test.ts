@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { aiProviderName } from "../../shared/phone-ai-provider.ts";
 import { configureLocalServerStore } from "../local-servers.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { ProviderRegistry } from "../harness/registry.ts";
@@ -74,12 +75,12 @@ describe("local probe scope", () => {
     expect(urls.filter((url) => url.startsWith(ADDED))).toEqual([]);
   });
 
-  it("one refresh makes at most one probe per host, however many engines merge", async () => {
+  it("one refresh probes each address once, however many engines merge", async () => {
     const { urls, fetchImpl } = counting();
     const merged = await runInLocalProbeScope(true, () => mergeEight(fetchImpl));
     const added = urls.filter((url) => url.startsWith(ADDED));
-    // /v1/models + /api/ps for one Ollama host, once.
-    expect(added.length).toBeLessThanOrEqual(2);
+    // All eight engines share one catalogue, running-model and location lookup.
+    expect(added.sort()).toEqual([`${ADDED}/api/ps`, `${ADDED}/api/tags`, `${ADDED}/v1/models`]);
     expect(merged[0]!.options.some((option) => option.id === "srv_aabbccddeeff::llama3:8b")).toBe(true);
     for (const base of new Set(urls.map((url) => new URL(url).origin))) {
       const perPath = urls.filter((url) => url.startsWith(base));
@@ -166,6 +167,16 @@ describe("M10 Ollama cloud models on the probe path", () => {
   const remoteShow = (length: number) => ({ remote_model: "fixture-model:70b-cloud", remote_host: "https://ollama.com:443", model_info: { "fixture.context_length": length } });
   const host = () => localHost(SRV)!;
   const pageFor = async (fetchImpl: typeof fetch) => (await probeLocalHosts(ENV, fetchImpl)).find((page) => page.host.id === SRV)!;
+
+  it("asks for phone consent on both an added LAN Ollama and its cloud copy", async () => {
+    const { fetchImpl } = ollama({ show: { local: { parameters: "num_ctx 4096" }, copy: remoteShow(131_072) } });
+    for (const model of ["local", "copy"]) {
+      const reading = await readLoadedContext(host(), model, ENV, fetchImpl);
+      expect(!!reading.cloud).toBe(model === "copy");
+      const pick = { model: `${SRV}::${model}` };
+      expect.soft(aiProviderName("fuigoAgent", pick).id).toBe("unknown");
+    }
+  });
 
   it("W3b an alias read as cloud stays out of the ps map, the base-name minimum and the cache", async () => {
     await readLoadedContext(host(), "fixture-model:big", ENV, ollama({ show: { "fixture-model:big": remoteShow(131_072) } }).fetchImpl);
@@ -266,6 +277,18 @@ describe("M10 one context reading per Ollama address", () => {
     await readLoadedContext(localHost("ollama")!, MODEL, ENV, fetchImpl);
     return fetchImpl;
   }
+
+  it("asks again when a checked local name is replaced by a cloud copy before refresh", async () => {
+    const pick = { model: `ollama::${MODEL}` };
+    await primeLocalContext(pick.model, ENV, builtin(async () => json({ details: { family: "fixture" } })));
+    expect.soft(aiProviderName("fuigoAgent", pick).id).toBe("unknown");
+    const replacement = builtin(async () => json(cloudShow));
+    await probeLocalHosts(ENV, replacement);
+    expect.soft(aiProviderName("fuigoAgent", pick).id).toBe("unknown");
+    await primeLocalContext(pick.model, ENV, replacement);
+    expect(cachedLocalContext("ollama", MODEL)?.cloud).toBe(true);
+    expect(aiProviderName("fuigoAgent", pick).id).toBe("unknown");
+  });
 
   it("W14a a test on one built-in id sizes the other id with the cloud window", async () => {
     await probedThenTestedOnOllama();

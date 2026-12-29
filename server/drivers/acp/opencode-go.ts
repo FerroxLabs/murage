@@ -17,7 +17,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { decodeInjectId, hostApiKey, localHost, mergeLocalInject, type LocalHost } from "../local-inject.ts";
-import { readNativeJsonConfig } from "../native-config-file.ts";
+import { isPlainObject, readNativeJsonConfig } from "../native-config-file.ts";
 import { SENSITIVE_PATHS } from "../../../shared/sensitive-paths.ts";
 import { createAcpDriver, type AcpSupport } from "./core.ts";
 import type { ModelCatalog, ProviderErrorCode } from "../../contracts.ts";
@@ -349,6 +349,15 @@ export const stripForeignProviderKeys = (env: Record<string, string | undefined>
   }
 };
 
+/** Local providers carry the model names written below. An owner may have taken the provider id for another service. */
+function localProvider(row: unknown, host: LocalHost): boolean {
+  if (!isPlainObject(row) || !isPlainObject(row.options) || row.options.baseURL !== host.baseUrl
+    || !isPlainObject(row.models) || typeof row.name !== "string") return false;
+  const models = Object.entries(row.models);
+  return models.length > 0 && models.every(([id, model]) => isPlainObject(model) && typeof model.name === "string"
+    && model.name.startsWith(`${id} (`) && model.name.endsWith(")"));
+}
+
 /** Upsert an openai-compatible provider so OpenCode can select host/model.
  *
  * The merge itself lives in `opencode-config.ts` and is shared verbatim with
@@ -362,8 +371,7 @@ export const stripForeignProviderKeys = (env: Record<string, string | undefined>
  * delete), or holds a non-object where the provider goes throws before
  * anything is written. The file keeps its bytes and the turn fails with
  * repair guidance before the CLI is spawned (0.1.52 A8; this reverses the
- * earlier lenient fresh-object fallback). An apiKey already in the file is
- * still never replaced — the user's own key wins.
+ * earlier lenient fresh-object fallback). An added server never takes over a user provider.
  */
 export function ensureOpenCodeInjectModel(
   modelId: string,
@@ -383,9 +391,21 @@ export function ensureOpenCodeInjectModel(
   const path = opencodeConfigPath(env);
   const existing = readNativeJsonConfig(path, env.HOME || env.USERPROFILE || homedir());
   const config: Record<string, unknown> = existing?.value ?? { $schema: "https://opencode.ai/config.json" };
+  let id = inject.host, target = config;
+  const providers = config.provider;
+  if (host.source === "added" && isPlainObject(providers) && Object.hasOwn(providers, id) && !localProvider(providers[id], host)) {
+    // A numbered copy may be another account. Declare a free id just for this process.
+    let overlay: unknown;
+    try { overlay = registerBusyloopPayloadSite("read", JSON.parse(env.OPENCODE_CONFIG_CONTENT || "{}")); }
+    catch { throw engineConfigInvalid("OpenCode"); }
+    if (!isPlainObject(overlay) || env === process.env) throw engineConfigInvalid("OpenCode");
+    target = overlay;
+    const inline = isPlainObject(overlay.provider) ? overlay.provider : {};
+    for (let n = 2; Object.hasOwn(providers, id) || Object.hasOwn(inline, id); n++) id = `${inject.host}-${n}`;
+  }
   upsertOpenCodeProvider(
-    config,
-    inject.host,
+    target,
+    id,
     {
       name: host.label,
       baseUrl: host.baseUrl,
@@ -394,12 +414,16 @@ export function ensureOpenCodeInjectModel(
     },
     { strict: true },
   );
+  if (target !== config) {
+    env.OPENCODE_CONFIG_CONTENT = JSON.stringify(target);
+    return `${id}/${inject.model}`;
+  }
   const text = renderOpenCodeConfig(config, existing?.text ?? null);
   if (text !== existing?.text) {
     mkdirSync(opencodeConfigDir(env), { recursive: true });
     writeFileAtomic(path, text);
   }
-  return native;
+  return `${id}/${inject.model}`;
 }
 
 /** Spec A3: drop the provider Murage wrote for a removed local server. */
@@ -411,8 +435,8 @@ export function removeOpenCodeLocalHost(
   const existing = readNativeJsonConfig(path, env.HOME || env.USERPROFILE || homedir());
   if (!existing) return "absent";
   const provider = existing.value.provider;
-  if (!provider || typeof provider !== "object" || Array.isArray(provider) || !Object.hasOwn(provider, host.id)) return "absent";
-  const next = { ...(provider as Record<string, unknown>) };
+  if (!isPlainObject(provider) || !Object.hasOwn(provider, host.id) || !localProvider(provider[host.id], host)) return "absent";
+  const next = { ...provider };
   delete next[host.id];
   writeFileAtomic(path, renderOpenCodeConfig({ ...existing.value, provider: next }, existing.text));
   return "removed";

@@ -12,10 +12,15 @@ const B1 = "3f6c1a52-8d1e-4b7a-9c2e-5a0d7e41b9f3";
 const B2 = "a1b2c3d4-e5f6-4a1b-8c2d-9e0f1a2b3c4d";
 const DAY = 24 * 3600_000;
 const dirs: string[] = [];
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+const databases: DatabaseSync[] = [];
+afterEach(() => {
+  for (const db of databases.splice(0)) if (db.isOpen) db.close();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 function open(file: string) {
   const db = new DatabaseSync(file);
+  databases.push(db);
   db.exec("PRAGMA foreign_keys=ON");
   initializeMobilePush(db);
   return { db, store: new PushStore(db) };

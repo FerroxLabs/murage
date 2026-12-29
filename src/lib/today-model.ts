@@ -18,15 +18,16 @@
 // Today slice (1.0.18, designs/TODAY-SLICE-1104.md sections 1 and 2). Exported for the view:
 //   type TodayText = { key: string; params? } | { raw: string }   a line as a string key (design section 4,
 //        `ux.l2a.today.*`) plus params, or the owner's own words (an Inbox title, a run's error); the view calls t()
-//   needsTag(count, state)                 "ok" only when fresh, 0 and no line; checking when stale/unknown
+//   needsTag(count, state)                 "ok" only when fresh, 0 and no line; checking only before the first read
 //   engineNotice(tag)                      an engine tag that stops the bots is a notice with a button, not a chip
 //   plainReason(text)                      a failure in the owner's words, the raw text kept for Details
 //   lastResult(runs, botNames, now)        the newest finished run from before today, for a quiet day
 //   todayEngine(fallback, engines, botEngineIds)   Fuigo first when any visible bot runs on a Fuigo engine
-//   engineTag(...)                         a ready Fuigo engine reads "Fuigo on Flux Router"
+//   engineTag(...)                         a ready Fuigo engine reads "Flux connected"
 //   leadLine({ needs, working, ran, failed })  the lead line's parts, zero parts dropped
 //   routinesRanToday(runs, now)            runs that ran today and those that did not finish (the lead line's numbers)
 //   doneToday(runs, botNames, now)         Done today rows: title = routine name, failed and missed first
+import { healthEngineLabel } from "../../shared/local-models";
 import { formatClock } from "@/lib/clock-format";
 import { t } from "@/lib/i18n";
 import { plainText } from "@/lib/plain-text";
@@ -145,7 +146,10 @@ export function engineTag(input: Pick<TodayInput, "engine" | "flux" | "connectiv
   if (!engine) return null;
   const name = engine.label;
   switch (engine.state) {
-    case "ready": return { key: "engine", tone: "ok", text: engine.fuigo ? t("ux.l2a.today.tag.fuigoFlux") : t("ux.l2a.tag.signedIn", { engine: name }), action: "engines" };
+    case "ready":
+      // Fuigo is the engine, Flux is what the owner connected. Nothing is said when Flux is not known to be connected.
+      if (engine.fuigo && input.flux !== "ok") return null;
+      return { key: "engine", tone: "ok", text: engine.fuigo ? t("ux.l2a.today.tag.fuigoFlux") : t("ux.l2a.tag.signedIn", { engine: name }), action: "engines" };
     case "checking": return { key: "engine", tone: "info", text: t("ux.l2a.tag.checking", { engine: name }), action: "engines" };
     case "signed-out": return { key: "engine", tone: "bad", text: t("ux.l2a.tag.signedOut", { engine: name }), action: "engines" };
     case "limit": return { key: "engine", tone: "warn", text: t("ux.l2a.tag.limit", { engine: name }), action: "engines" };
@@ -167,13 +171,12 @@ export interface NeedsTagState {
 }
 
 /** The head's Needs you tag, on the same conditions as NeedsBlock: "Nothing needs you" in green only when the count
- *  is fresh, 0, and no Worth a look line exists. Unknown (on a surface that reads it) or stale: the checking words in
- *  the checking tone. Count 0 with Worth a look lines: "Nothing to decide", which that same count proves. A count above
- *  0 has a tag only where no block says it (the browser door), and it is the Needs you page's own count. */
+ *  is fresh, 0, and no Worth a look line exists. Leave loading and old-data warnings to the block when drawn. */
 export function needsTag(count: number | undefined, state: NeedsTagState = {}): TodayTagModel | null {
-  const checking: TodayTagModel = { key: "needs", tone: "info", text: t("ux.l2a.today.needsChecking"), action: "needs" };
-  if (count === undefined) return state.reads ? checking : null;
-  if (state.stale) return checking;
+  if (count === undefined) return state.reads && !state.block && !state.lines
+    ? { key: "needs", tone: "info", text: t("ux.l2a.today.needsChecking"), action: "needs" } : null;
+  if (state.stale) return state.block && (count || state.lines) ? null
+    : { key: "needs", tone: "info", text: t("ux.l2a.door.needsStale", { label: t("ux.l2a.today.needs.title") }), action: "needs" };
   if (count === 0) return { key: "needs", tone: "ok", text: t((state.lines ?? 0) > 0 ? "ux.l2a.today.tag.nothingToDecide" : "ux.l2a.tag.needsNone"), action: "needs" };
   if (state.block) return null;
   return { key: "needs", tone: "info", text: count === 1 ? t("ux.l2a.tag.needsOne") : t("ux.l2a.tag.needsMany", { n: count }), action: "needs" };
@@ -211,7 +214,7 @@ export function primaryEngine(engines: readonly EngineReading[], botEngineIds: r
   for (const id of botEngineIds) counts.set(id, (counts.get(id) ?? 0) + 1);
   const used = [...engines].filter((e) => counts.has(e.instanceId)).sort((a, b) => (counts.get(b.instanceId) ?? 0) - (counts.get(a.instanceId) ?? 0));
   const pick = used[0] ?? engines.find((e) => engineState(e) === "ready") ?? engines[0];
-  return { id: pick.instanceId, label: pick.displayName, state: engineState(pick), line: "" };
+  return { id: pick.instanceId, label: healthEngineLabel(pick), state: engineState(pick), line: "" };
 }
 
 const HEALTH_RANK: Record<EngineHealthRow["state"], number> = { missing: 5, "signed-out": 5, limit: 3, off: 3, checking: 1, ready: 0 };
@@ -229,7 +232,7 @@ export function healthEngine(rows: readonly EngineHealthRow[], defaultId: string
 }
 
 /** Today's engine (1.0.18): Fuigo first when any visible bot runs on a Fuigo engine (driver fuigoAgent), marked
- *  `fuigo: true` so its tag reads "Fuigo on Flux Router"; otherwise `fallback` (the server's primary, or
+ *  `fuigo: true` so its tag reads "Flux connected"; otherwise `fallback` (the server's primary, or
  *  `primaryEngine`) unchanged. `serverRows` are the server's own rows when it answered, so the state stays the
  *  server's. Today only: the badge's engine reading (`useEngineReading`) is not changed by this. */
 export function todayEngine(fallback: EngineHealthRow | null, engines: readonly EngineReading[], botEngineIds: readonly string[], serverRows: readonly EngineHealthRow[] | null = null): EngineHealthRow | null {
@@ -237,7 +240,7 @@ export function todayEngine(fallback: EngineHealthRow | null, engines: readonly 
   const fuigo = engines.find((engine) => engine.driverKind === "fuigoAgent" && used.has(engine.instanceId));
   if (!fuigo) return fallback;
   const server = serverRows?.find((row) => row.id === fuigo.instanceId);
-  const row = server ?? (fallback?.id === fuigo.instanceId ? fallback : null) ?? { id: fuigo.instanceId, label: fuigo.displayName, state: engineState(fuigo), line: "" };
+  const row = server ?? (fallback?.id === fuigo.instanceId ? fallback : null) ?? { id: fuigo.instanceId, label: healthEngineLabel(fuigo), state: engineState(fuigo), line: "" };
   return { ...row, fuigo: true };
 }
 

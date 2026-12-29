@@ -9,15 +9,14 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ModelPickerDialog, type ModelPickerDialogProps } from "./ModelPickerDialog";
 
 const { store } = vi.hoisted(() => ({ store: { state: { bots: [], instances: [], engineNote: "", localOnlyEngines: [] }, dispatch: vi.fn() } }));
-vi.mock("@/state/store", () => ({ useStore: () => store }));
+vi.mock("@/state/store", async original => ({ ...await original<typeof import("@/state/store")>(), useStore: () => store, api: async () => ({}) }));
 const boundaryLabel = "W".repeat(256);
 const selection = { instanceId: "custom", model: "deep", variant: "max" };
+const custom = { instanceId: "custom", driverKind: "ompAgent", displayName: "Custom", snapshot: { state: "available" }, models: { default: "deep", options: [{ id: "deep", label: "Deep", variants: [{ id: "max", label: boundaryLabel }] }] } };
 const props = {
-  bot: { id: "bot", modelSelection: selection }, contained: true, root: { current: null },
-  active: { instanceId: "custom", models: { options: [{ id: "deep", label: "Deep", variants: [{ id: "max", label: boundaryLabel }] }] } },
-  rows: [], query: "", limit: 30, connections: [], error: "", fleetError: "", refreshing: false,
-  prefs: { favorites: [], recent: [] }, selectedKey: "deep", selectedLabel: "Deep", threadModelMutationLocked: false,
-  setQuery: vi.fn(), setLimit: vi.fn(), setEngineId: vi.fn(), refresh: vi.fn(), save: vi.fn(), pick: vi.fn(), manage: vi.fn(), manageLocal: vi.fn(), openOwnAccount: vi.fn(),
+  bot: { id: "bot", name: "Fixture", modelSelection: selection }, shape: "column", root: { current: null }, instances: [custom], connections: [], loaded: true, error: "", fleetError: "", refreshing: false,
+  query: "", prefs: { favorites: [], recent: [] }, selectedLabel: "Deep", locked: false,
+  setQuery: vi.fn(), refresh: vi.fn(), save: vi.fn(), pick: vi.fn(), settings: vi.fn(), close: vi.fn(),
 } as unknown as ModelPickerDialogProps;
 let browser: Browser;
 let css: string;
@@ -34,7 +33,7 @@ describe.skipIf(process.platform !== "linux")("native thinking control at phone 
         return { path, base: dirname(path), content: readFileSync(path, "utf8") };
       },
     });
-    css = compiler.build([...markup.matchAll(/class="([^"]+)"/g)].flatMap(match => match[1].split(/\s+/)));
+    css = compiler.build([...markup.matchAll(/class="([^"]+)"/g)].flatMap(match => match[1].split(/\s+/))) + readFileSync(resolve("src/components/model-picker.css"), "utf8");
     browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, args: ["--no-sandbox", "--disable-dev-shm-usage", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
   }, 60_000);
   afterAll(async () => { await browser?.close(); });

@@ -77,3 +77,15 @@ it("Stop all work sends exactly one Stop", async () => {
   expect(confirmation()).toBeNull();
   expect(document.body.textContent).toContain("All threads stopped");
 });
+
+it.each([
+  [{ requests: 0, turns: 2, unconfirmed: 1 }, "Threads stopped: 2. Threads that may still be running: 1.", "All threads stopped"],
+  [{ requests: 0, turns: 0, unconfirmed: 3 }, "Threads stopped: 0. Threads that may still be running: 3.", "All threads stopped"],
+  [{ requests: 0, turns: 2, unconfirmed: 0 }, "All threads stopped (2)", "may still be running"],
+])("after Stop all %o the page says how many stopped and how many may still run (PROJECTSTOPCOUNT)", async (stopped, shown, never) => {
+  api.mockImplementation(async (path: string) => path.endsWith("/project/control/stop") ? { stopped } : project);
+  await open();
+  await click(button("Stop all work"));
+  expect(document.querySelector('[role="status"]')?.textContent).toBe(shown);
+  expect(document.body.textContent).not.toContain(never);
+});

@@ -132,6 +132,7 @@ export const TASK_PATCH_FIELDS: Readonly<Record<string, FieldSpec>> = {
 export const GROUP_PATCH_FIELDS: Readonly<Record<string, FieldSpec>> = {
   name: plain, title: plain, section: plain, unread: plain, hidden: plain, pinnedMessageId: plain, bulletin: plain, defaultResponder: plain,
   memberIds: plain, cwd: plain, channelProject: code("bot_reach"),
+  undo: plain, // of a move to another heading: takes back `section` and nothing else (server/index.ts refuses any other key beside it)
 };
 /** The reach fields a new bot must not arrive with unless they narrow. POST /api/bots has no allowlist (first run creates bots with
  *  many fields), so only these widening names are checked there. */
@@ -157,6 +158,7 @@ export const CONFIG_PATCH_FIELDS: Readonly<Record<string, ConfigSpec>> = {
   // 1.0.24 fields that came with no browser decision (dev/1023 engineSetup, sv10done webRead/webSearchLast, autodefault automaticNotice):
   // pinned at what an unlisted field already gets (a code), fail closed; an owner may lower one by design
   engineSetup: code("config_change"), webRead: code("config_change"), webSearchLast: code("config_change"), automaticNotice: code("config_change"),
+  imagePriceSeen: code("config_change"),
 };
 
 function fieldAnswer(body: unknown, spec: Readonly<Record<string, FieldSpec>>, unknownLabel: OwnerCodeLabel, what: string): BrowserOwnerAnswer {
@@ -274,7 +276,7 @@ export const BROWSER_OWNER_RULES: readonly BrowserOwnerRule[] = [
   rule(["POST"], re(`/api/bots/${ID}/computer/control`), "plain", "Control of a bot's computer: take is the fresh door, the rest is plain.", {
     decide: ({ body }) => action(body) === "take" ? { tier: "fresh-door", label: "computer_command", why: "Taking direct control of a bot's computer." } : undefined }),
   rule(["POST"], /^\/api\/bots\/[^/]+\/browser$/, "plain", "A bot's browser: take is the fresh door, reclaim is the computer's, the rest is plain.", {
-    decide: ({ body }) => action(body) === "take" ? { tier: "fresh-door", label: "computer_command", why: "Taking control of a bot's browser." }
+    decide: ({ body }) => action(body) === "take" ? { tier: "fresh-door", label: "computer_command", why: "Taking over a bot's browser." }
       : action(body) === "reclaim" ? { tier: "refused", why: "Reclaiming control is the desktop owner's." } : undefined }),
   ok(/^\/api\/bots\/[^/]+\/browser\/frame$/, "Watching a bot's browser.", ["POST"]),
   ok(re(`/api/bots/${ID}/computer/viewer-close`), "Closing a viewer.", ["POST"]),
@@ -387,6 +389,7 @@ export const BROWSER_OWNER_RULES: readonly BrowserOwnerRule[] = [
   ok(re(`/api/(?:bots|groups)/${ID}/tasks`), "A new chat.", ["POST"]),
   ok(re(`/api/(?:bots|groups)/${ID}/tasks/${ID}`), "Chat.", ["POST", "DELETE"]),
   ok(re(`/api/bots/${ID}/(?:messages|interrupt|read|warm|typing|active-branch|avatar/generate)`), "Chat.", ["POST"]),
+  ok(re(`/api/bots/${ID}/earlier-run`), "Chat.", ["POST"]),
   ok(re(`/api/bots/${ID}/messages/${ID}/edit`), "Chat.", ["POST"]),
   ok(re(`/api/threads/${ID}/messages/${ID}/reactions`), "Chat.", ["POST"]),
   ok(re(`/api/(?:bots|threads)/${ID}/respond`), "Everyday approvals; a high risk card needs its own code at the handler.", ["POST"]),

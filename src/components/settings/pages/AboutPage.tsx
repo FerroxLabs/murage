@@ -6,6 +6,7 @@
 // Version and updates holds the old Updates and Previous version rows, and News from us holds the old Announcements, each under
 // its old anchor so an old link still lands on the row it named.
 import { cloudCardHidden } from "@/lib/cloud-settings";
+import { newSettingsPages } from "@/lib/settings-new-pages";
 import { sw as t } from "@/lib/settings-words";
 import type { SettingsPageCard, SettingsPageProps } from "@/lib/settings-page-contract";
 import { AnnouncementsSettings } from "../../AnnouncementsSettings";
@@ -15,6 +16,7 @@ import { Anchor } from "../../SettingsAnchor";
 import { ComputerOnlyStub } from "../../SettingsStub";
 import { SetupAgainRow } from "../../SettingsModal";
 import { Card } from "../../SettingsPrimitives";
+import { AboutHelp } from "../AboutHelp";
 import { PageCards } from "../PageCards";
 import { AboutVersionCard, DiagnosticsRow, SettingsHealthRow, ShortcutsRow, SourceCodeRow, UpdatesCard, WhatsNewRow } from "./about-rows";
 
@@ -48,6 +50,9 @@ export function aboutCards({ desktop, cloud }: Pick<SettingsPageProps, "desktop"
   ];
 }
 
-export default function AboutPage({ mode, desktop, cloud }: SettingsPageProps) {
+export default function AboutPage({ mode, desktop, cloud, anchor }: SettingsPageProps) {
+  // The redrawn page, on the owner's own computer with the Settings page on. A Cloud window keeps today's cards: the
+  // updater, the export and set up again are the computer's, and each says so there.
+  if (newSettingsPages(desktop) && !cloud) return <AboutHelp mode={mode} arrival={anchor} />;
   return <PageCards cards={aboutCards({ desktop, cloud })} mode={mode} />;
 }

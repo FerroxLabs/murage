@@ -190,6 +190,51 @@ describe("on Windows a typed command that wipes the home folder, a drive or a sy
   });
 });
 
+// The project folder keeps its answer below No limits, so a hit on it may not stand in for a larger one later in the same command.
+const SMALL_THEN_LARGE = [
+  [`cmd //c "rd /s /q . & rd /s /q $USERPROFILE"`, "delete-home"],
+  [`cmd //c "rd /s /q ."; cmd //c "rd /s /q $USERPROFILE"`, "delete-home"],
+  [`cmd //c "rd /s /q . & rd /s /q C:\\\\"`, "delete-root"],
+] as const;
+// Full access asks for a home, drive or system wipe and not for a disk command, so the disk command may not stand in for the wipe, before it or after it.
+const escapedHome = PLACES.win32.home.split("\\").join("\\\\");
+const WIPE_AND_DISK = [
+  [`cmd //c "rd /s /q $USERPROFILE & format D: /y"`, "delete-home"],
+  [`cmd //c "format D: /y & rd /s /q $USERPROFILE"`, "delete-home"],
+  [`cmd //c "rd /s /q ${escapedHome} & format D: /y"`, "delete-home"],
+  [`cmd //c "format D: /y & rd /s /q ${escapedHome}"`, "delete-home"],
+  [`cmd //c "rd /s /q C:\\\\ & format D: /y"`, "delete-root"],
+  [`cmd //c "format D: /y & rd /s /q C:\\\\"`, "delete-root"],
+  [`cmd //c "rd /s /q C:\\\\Windows & format D: /y"`, "delete-system-folder"],
+  [`cmd //c "format D: /y & rd /s /q C:\\\\Windows"`, "delete-system-folder"],
+] as const;
+// Second column: whether Auto already asked before the most serious hit was told (its own reader does, for a second delete behind &). Full access ran them all.
+const NOT_LARGER = [
+  [`cmd //c "rd /s /q ."`, false],
+  [`cmd //c "format D: /y"`, false],
+  [`cmd //c "rd /s /q . & format D: /y"`, false],
+  [`cmd //c "format D: /y & rd /s /q ."`, true],
+  [`cmd //c "rd /s /q . & rd /s /q ."`, true],
+  [`cmd //c "rd /s /q . & rd /s /q build"`, true],
+  [`cmd //c "rd /s /q build & rd /s /q ."`, true],
+  [`cmd //c "rd /s /q . & del /q $USERPROFILE\\\\note.txt"`, false],
+  [`cmd //c "rd /s /q . & rd /s /q $USERPROFILE\\\\Projects\\\\other"`, true],
+  [`cmd //c "rd /s /q . & echo $USERPROFILE"`, false],
+  [`cmd //c "rd /s /q . & rd /s /q $OUT_DIR"`, true],
+  [`cmd //c "rd /s /q build"; npm run build`, false],
+] as const;
+describe("the most serious part of a command decides, and nothing else changes", () => {
+  it.each(LEVELS.flatMap(([level, bot]) => SMALL_THEN_LARGE.map(row => [level, ...row, bot] as const)))("at %s asks: %s", (_level, command, rule, bot) => {
+    expect(verdict("win32", ["Bash", command], bot)).toMatchObject({ approve: null, source: "always-ask", rule });
+  });
+  it.each(LEVELS.flatMap(([level, bot]) => WIPE_AND_DISK.map(row => [level, ...row, bot] as const)))("at %s a disk command does not hide it: %s", (_level, command, rule, bot) => {
+    expect(verdict("win32", ["Bash", command], bot)).toMatchObject({ approve: null, source: "always-ask", rule });
+  });
+  it.each(NOT_LARGER)("a command without a larger part keeps its answer: %s", (command, asked) => {
+    expect({ auto: verdict("win32", ["Bash", command], AUTO).approve === null, full: verdict("win32", ["Bash", command], FULL).approve === null }).toEqual({ auto: asked, full: false });
+  });
+});
+
 describe("harmless commands get no question at all", () => {
   // the bot wrote this script: showing its name doesn't run it
   const written = { name: "wipe.ps1", text: "Remove-Item -Recurse -Force $HOME" };

@@ -95,20 +95,13 @@ describe("where the button is mounted", () => {
     const header = read("./ChatHeader.tsx");
     const row = header.slice(header.indexOf("data-chat-header\n"));
     const rowOpen = row.slice(0, row.indexOf(">\n") + 2);
-    expect(rowOpen).toContain('"flex items-center gap-2 px-5 py-3"');
+    expect(rowOpen).toContain('"relative flex shrink-0 items-center gap-[8px] border-b');
     const firstChild = row.slice(rowOpen.length).replace(/\{\/\*[\s\S]*?\*\/\}/g, "").trimStart();
     // the phone header draws it as the back circle: same component, same focus return
     expect(firstChild.startsWith("<OpenBotListButton circle={phone} />")).toBe(true);
   });
 
-  it("is the first item of the room header's title row", () => {
-    const group = read("./GroupView.tsx");
-    const at = group.indexOf("<OpenBotListButton />");
-    expect(at).toBeGreaterThan(0);
-    const before = group.slice(0, at);
-    expect(before.slice(before.lastIndexOf("<div"))).toMatch(/^<div className="flex min-w-0 basis-full items-center gap-2[^"]*">\s*(\{\/\*[\s\S]*?\*\/\}\s*)?$/);
-    expect(group.slice(at, at + 200)).toContain("{group.name}</span>");
-  });
+  // The room header case mounts both kinds of GroupView in project-page-1026.dom.test.
 
   it("is on every other main view a phone can reach", () => {
     for (const file of ["./TeamMapPage.tsx", "./SkillRecorderPage.tsx", "./BrowserWorkspace.tsx", "./LocalVmWorkspace.tsx", "./today/TodayView.tsx", "./needs/NeedsYouPageBody.tsx"]) {

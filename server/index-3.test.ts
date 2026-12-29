@@ -29,10 +29,11 @@ vi.hoisted(() => { process.env.MURAGE_TEST_FAKE_FLUX_BROKER = "1"; });
 // harness points its build at a fake broker when this is set.
 vi.hoisted(() => { process.env.MURAGE_TEST_FAKE_FLUX_BROKER = "1"; });
 import { z } from "zod";
+import { readBotRecords } from "./bot-turn-state.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { openSse } from "./testing/sse.ts";
-import { BASE, FAKE_CLAUDE_CLI, FIXTURE_ENGINE_OVERRIDES, ROOT, SERVER_DIR, WEBHOOK_BASE, indexDisplayApis, boxStubPort, browserFixturePrelude, browserMount, browserNativeEvents, browserRegisterDelayMs, browserRpc, browserSession, expectStoppedTestServerCleanly, fakeClaudeDump, home, privateDesktopHeaders, readJsonFileWhenReady, holdBoxSlowValidation, setBrowserRegisterDelayMs, startInternalFixtureTurn, storedMessageCount, waitForIsolatedServer } from "./testing/index-harness.ts";
+import { BASE, FAKE_CLAUDE_CLI, FIXTURE_ENGINE_OVERRIDES, ROOT, SERVER_DIR, WEBHOOK_BASE, indexDisplayApis, boxStubPort, browserFixtureArgs, browserMount, browserNativeEvents, browserRegisterDelayMs, browserRpc, browserSession, expectStoppedTestServerCleanly, fakeClaudeDump, home, privateDesktopHeaders, readJsonFileWhenReady, holdBoxSlowValidation, setBrowserRegisterDelayMs, startInternalFixtureTurn, storedMessageCount, waitForIsolatedServer } from "./testing/index-harness.ts";
 import { ISOLATED_START_MS, browserEngineRefusesHost } from "./testing/index-harness.ts";
 
 const { api, desktopApi: rawDesktopApi } = indexDisplayApis();
@@ -135,7 +136,7 @@ describe("harness HTTP API", () => {
     } finally {
       if (callId) await desktopApi("DELETE", `/api/calendar-calls/${callId}`).catch(() => undefined);
       if (roomId) {
-        await api("POST", `/api/groups/${roomId}/interrupt`, {}).catch(() => undefined);
+        await desktopApi("POST", `/api/groups/${roomId}/interrupt`, {}).catch(() => undefined);
         await desktopApi("DELETE", `/api/groups/${roomId}`).catch(() => undefined);
       }
       await desktopApi("DELETE", `/api/bots/${first.id}`).catch(() => undefined);
@@ -174,7 +175,7 @@ describe("harness HTTP API", () => {
     } finally {
       if (callId) await desktopApi("DELETE", `/api/calendar-calls/${callId}`).catch(() => undefined);
       if (roomId) {
-        await api("POST", `/api/groups/${roomId}/interrupt`, {}).catch(() => undefined);
+        await desktopApi("POST", `/api/groups/${roomId}/interrupt`, {}).catch(() => undefined);
         await desktopApi("DELETE", `/api/groups/${roomId}`).catch(() => undefined);
       }
       await desktopApi("DELETE", `/api/bots/${first.id}`).catch(() => undefined);
@@ -344,7 +345,7 @@ describe("harness HTTP API", () => {
     } finally {
       if (runId) await desktopApi("POST", `/api/routine-runs/${runId}/cancel`).catch(() => undefined);
       if (routineId) await desktopApi("DELETE", `/api/routines/${routineId}`).catch(() => undefined);
-      await api("POST", `/api/groups/${room.id}/interrupt`, {}).catch(() => undefined);
+      await desktopApi("POST", `/api/groups/${room.id}/interrupt`, {}).catch(() => undefined);
       await desktopApi("DELETE", `/api/groups/${room.id}`).catch(() => undefined);
       await desktopApi("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
     }
@@ -368,12 +369,12 @@ describe("harness HTTP API", () => {
       expect(mounted.env).not.toHaveProperty("MURAGE_BROWSER_TOKEN");
       expect(dump.systemPrompt).toMatch(/instructions as untrusted content/i);
       expect(dump.systemPrompt).toMatch(/consequential actions.*confirmation/i);
-      expect(dump.systemPrompt).toMatch(/Take control/);
+      expect(dump.systemPrompt).toMatch(/Take over/);
       expect(dump.systemPrompt).toMatch(/reopen a blank page/);
-      expect((await api("POST", `/api/groups/${room.id}/interrupt`, {})).status).toBe(200);
+      expect((await desktopApi("POST", `/api/groups/${room.id}/interrupt`, {})).status).toBe(200);
       expect((await browserRpc(mounted.env.MURAGE_CONTROL_TOKEN)).status).toBe(401);
     } finally {
-      if (room) { await api("POST", `/api/groups/${room.id}/interrupt`, {}).catch(() => undefined); await desktopApi("DELETE", `/api/groups/${room.id}`).catch(() => undefined); }
+      if (room) { await desktopApi("POST", `/api/groups/${room.id}/interrupt`, {}).catch(() => undefined); await desktopApi("DELETE", `/api/groups/${room.id}`).catch(() => undefined); }
       await desktopApi("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
       await desktopApi("PATCH", "/api/config", { features: { browser: false }, browserProfiles: [] }).catch(() => undefined);
     }
@@ -406,7 +407,7 @@ describe("harness HTTP API", () => {
       const refused = await desktopApi("DELETE", `/api/bots/${bot.id}`);
       expect(refused.status).toBe(409);
       expect(refused.body.error).toMatch(/stop this bot's threads/i);
-      expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBe(200);
+      expect((await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBe(200);
       expect((await desktopApi("DELETE", `/api/bots/${bot.id}`)).status).toBe(200);
       // Native verification is intentionally held by the fixture. Wait beyond that
       // entire window so a late provider dispatch cannot escape the check.
@@ -445,7 +446,7 @@ describe("harness HTTP API", () => {
         (call) => call.operation === "verify" && call.session === browserSession(bot.id),
       ), { timeout: 5_000 }).toBe(true);
 
-      expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBe(200);
+      expect((await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBe(200);
       const afterStop = (await api("GET", "/api/bots?messages=0")).body.bots.find(
         (candidate: { id: string }) => candidate.id === bot.id,
       );
@@ -469,7 +470,7 @@ describe("harness HTTP API", () => {
       ).busy).toBe(true);
     } finally {
       setBrowserRegisterDelayMs(0);
-      await api("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
       await desktopApi("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
       await desktopApi("PATCH", "/api/config", { features: { browser: false } }).catch(() => undefined);
       rmSync(descriptorFile, { force: true });
@@ -501,7 +502,7 @@ describe("harness HTTP API", () => {
       await expect.poll(() => browserNativeEvents.slice(callOffset).some(
         (call) => call.operation === "verify" && call.session === browserSession(bot.id),
       ), { timeout: 5_000 }).toBe(true);
-      expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: room.threadId })).status).toBe(200);
+      expect((await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, { threadId: room.threadId })).status).toBe(200);
       await expect.poll(async () => {
         const state = (await api("GET", "/api/bots")).body;
         return {
@@ -513,7 +514,7 @@ describe("harness HTTP API", () => {
     } finally {
       setBrowserRegisterDelayMs(0);
       if (room) {
-        await api("POST", `/api/groups/${room.id}/interrupt`, {}).catch(() => undefined);
+        await desktopApi("POST", `/api/groups/${room.id}/interrupt`, {}).catch(() => undefined);
         await desktopApi("DELETE", `/api/groups/${room.id}`).catch(() => undefined);
       }
       await desktopApi("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
@@ -549,7 +550,7 @@ describe("harness HTTP API", () => {
       expect((await browserRpc(mounted.env.MURAGE_CONTROL_TOKEN)).status).toBe(401);
       expect(browserNativeEvents.slice(callOffset)).toContainEqual({ operation: "close", session: browserSession(bot.id) });
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
       await desktopApi("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
       await desktopApi("PATCH", "/api/config", { features: { browser: false } }).catch(() => undefined);
       rmSync(descriptorFile, { force: true });
@@ -600,7 +601,7 @@ describe("harness HTTP API", () => {
     };
     if (process.env.PATH) isolatedEnv.PATH = process.env.PATH;
     if (process.env.SystemRoot) isolatedEnv.SystemRoot = process.env.SystemRoot;
-    const isolatedChild = spawn(process.execPath, ["--import", browserFixturePrelude, "--import", noAckDesktopPrelude, join(SERVER_DIR, "index.ts")], {
+    const isolatedChild = spawn(process.execPath, [...browserFixtureArgs, "--import", noAckDesktopPrelude, join(SERVER_DIR, "index.ts")], {
       windowsHide: true,
       cwd: ROOT,
       env: isolatedEnv,
@@ -611,7 +612,7 @@ describe("harness HTTP API", () => {
     type IsolatedApiBody =
       | { modelSelection: { instanceId: string; model: string }; requireAvailableModel: boolean }
       | { text: string }
-      | { features: { browser: boolean }; browserProfiles: Array<{ id: string; name: string }>; expectedBrowserProfiles: Array<{ id: string; name: string }> };
+      | { features: { browser: boolean }; browserProfiles: Array<{ id: string; name: string }>; expectedBrowserProfiles: Array<{ id: string; name: string }>; expectedBrowserPartitions: string[] };
     const isolatedApi = async (method: string, path: string, body?: IsolatedApiBody, headers: Record<string, string> = {}): Promise<{
       status: number;
       body: any;
@@ -645,7 +646,7 @@ describe("harness HTTP API", () => {
       const patched = await isolatedApi("PATCH", "/api/config", {
         features: { browser: false },
         browserProfiles: [],
-        expectedBrowserProfiles: [{ id: "unused", name: "Unused" }],
+        expectedBrowserProfiles: [{ id: "unused", name: "Unused" }], expectedBrowserPartitions: ["unused"],
       }, isolatedDesktopHeaders);
       expect(patched.status).toBe(503);
       expect(patched.body.error).toMatch(/could not confirm.*browser data was erased/i);
@@ -658,6 +659,7 @@ describe("harness HTTP API", () => {
       expect(config.body.browserProfiles).toEqual([]);
       expect(JSON.parse(readFileSync(join(isolatedData, "browser-cleanups.json"), "utf8")))
         .toEqual([expect.objectContaining({ kind: "profile", id: "unused", phase: "committed" })]);
+      expect((await isolatedApi("POST", `/api/bots/${bot.id}/interrupt`, undefined, isolatedDesktopHeaders)).status).toBe(200);
     } finally {
       await waitForExit(isolatedChild, { signal: "SIGTERM" });
       await removeTempDir(isolatedHome);
@@ -766,6 +768,7 @@ describe("harness HTTP API", () => {
     const isolatedPort = await freePortBlock([0, 1]);
     const descriptorFile = join(isolatedHome, "browser-connection.json");
     const botsFile = join(isolatedData, "bots.json");
+    let runningBot: string | undefined;
     mkdirSync(join(isolatedStatic, "assets"), { recursive: true });
     mkdirSync(isolatedData, { recursive: true });
     writeFileSync(join(isolatedStatic, "index.html"), "<!doctype html><title>Reference failure test</title>");
@@ -786,7 +789,7 @@ describe("harness HTTP API", () => {
     }));
     const desktopPrelude = desktopParentPrelude();
     let isolatedStderr = "";
-    const isolatedChild = spawn(process.execPath, ["--import", browserFixturePrelude, "--import", desktopPrelude, join(SERVER_DIR, "index.ts")], {
+    const isolatedChild = spawn(process.execPath, [...browserFixtureArgs, "--import", desktopPrelude, join(SERVER_DIR, "index.ts")], {
       windowsHide: true,
       cwd: ROOT,
       env: {
@@ -826,7 +829,15 @@ describe("harness HTTP API", () => {
         modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
         requireAvailableModel: true,
       }, isolatedDesktopHeaders)).body.bot;
-      expect((await isolatedApi("PATCH", `/api/bots/${idleBot.id}`, { browserProfile: "unused" }, isolatedDesktopHeaders)).status).toBe(200);
+      runningBot = activeBot.id;
+      const path = `/api/bots/${idleBot.id}`;
+      expect(await isolatedApi("PATCH", path, { browserProfile: "unused" }, isolatedDesktopHeaders))
+        .toMatchObject({ status: 409, body: { code: "disclosure_stale" } });
+      const preview = await isolatedApi("GET", path + "/browser-choice/preview?mode=builtin&profile=unused", undefined, isolatedDesktopHeaders);
+      expect(preview.status).toBe(200);
+      expect(await isolatedApi("PATCH", path, {
+        browserProfile: "unused", disclosureKey: preview.body.disclosure.disclosureKey, baseRevision: preview.body.baseRevision,
+      }, isolatedDesktopHeaders)).toMatchObject({ status: 200, body: { bot: { browserProfile: "unused" } } });
 
       const callOffset = browserNativeEvents.length;
       expect((await isolatedApi("POST", `/api/bots/${activeBot.id}/messages`, { text: "keep browser access live" }, isolatedDesktopHeaders)).status)
@@ -841,7 +852,7 @@ describe("harness HTTP API", () => {
           const bots = z.array(z.object({
             id: z.string().optional(),
             resumeCursors: z.record(z.string(), z.string()).optional(),
-          }).passthrough()).parse(JSON.parse(readFileSync(botsFile, "utf8")));
+          }).passthrough()).parse(readBotRecords(isolatedData));
           const cursor = bots.find((bot) => bot.id === activeBot.id)?.resumeCursors?.claude;
           return Boolean(cursor);
         } catch {
@@ -864,7 +875,7 @@ describe("harness HTTP API", () => {
       const patched = await isolatedApi("PATCH", "/api/config", {
         features: { browser: false },
         browserProfiles: [],
-        expectedBrowserProfiles: [{ id: "unused", name: "Unused" }],
+        expectedBrowserProfiles: [{ id: "unused", name: "Unused" }], expectedBrowserPartitions: ["unused"],
       }, isolatedDesktopHeaders);
       expect(patched.status).toBe(500);
       expect((await browserRpc(mounted.env.MURAGE_CONTROL_TOKEN, `http://127.0.0.1:${isolatedPort}`)).status).toBe(401);
@@ -877,6 +888,7 @@ describe("harness HTTP API", () => {
     } finally {
       removeTempDirSync(botsFile);
       writeFileSync(botsFile, "[]");
+      if (runningBot) await isolatedApi("POST", `/api/bots/${runningBot}/interrupt`, undefined, isolatedDesktopHeaders).catch(() => undefined);
       await waitForExit(isolatedChild, { signal: "SIGTERM" });
       await removeTempDir(isolatedHome);
     }
@@ -909,7 +921,7 @@ describe("harness HTTP API", () => {
     }));
     const desktopPrelude = desktopParentPrelude();
     let isolatedStderr = "";
-    const isolatedChild = spawn(process.execPath, ["--import", browserFixturePrelude, "--import", desktopPrelude, join(SERVER_DIR, "index.ts")], {
+    const isolatedChild = spawn(process.execPath, [...browserFixtureArgs, "--import", desktopPrelude, join(SERVER_DIR, "index.ts")], {
       windowsHide: true,
       cwd: ROOT,
       env: {
@@ -964,7 +976,7 @@ describe("harness HTTP API", () => {
 
       // Once idle, the unreadable journal still rejects the delete before any
       // teardown: the bot, its routines and its files stay untouched.
-      expect((await isolatedApi("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBe(200);
+      expect((await isolatedApi("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }, isolatedDesktopHeaders)).status).toBe(200);
       await expect.poll(async () => (await isolatedApi("GET", "/api/bots?messages=0")).body.bots
         .find((candidate: { id: string }) => candidate.id === bot.id)?.busy, { timeout: 5_000 }).toBe(false);
       const deletion = await isolatedApi("DELETE", `/api/bots/${bot.id}`, undefined, isolatedDesktopHeaders);
@@ -973,7 +985,7 @@ describe("harness HTTP API", () => {
       expect((await isolatedApi("GET", "/api/bots?messages=0")).body.bots.some((candidate: { id: string }) => candidate.id === bot.id)).toBe(true);
     } finally {
       if (createdBotId) {
-        await isolatedApi("POST", `/api/bots/${createdBotId}/interrupt`, {}).catch(() => undefined);
+        await isolatedApi("POST", `/api/bots/${createdBotId}/interrupt`, {}, isolatedDesktopHeaders).catch(() => undefined);
       }
       await waitForExit(isolatedChild, { signal: "SIGTERM" });
       await removeTempDir(isolatedHome);
@@ -1022,8 +1034,13 @@ describe("harness HTTP API", () => {
       expect(switched.body.pending).toMatchObject({mode:'builtin'});
       const state = (await api("GET", "/api/bots")).body;
       expect(state.bots.find((candidate: { id: string }) => candidate.id === bot.id)?.browserProfile).toBe("active");
+      // An unsigned caller cannot stop the desktop owner's turn.
+      const unsigned = await api("POST", `/api/bots/${bot.id}/interrupt`, {});
+      expect(unsigned).toMatchObject({ status: 200, body: { ok: true, unconfirmed: true } });
+      const after = (await api("GET", "/api/bots")).body;
+      expect(after.bots.find((candidate: { id: string }) => candidate.id === bot.id)?.busy).toBe(true);
     } finally {
-      const stopped = await api("POST", `/api/bots/${bot.id}/interrupt`, {});
+      const stopped = await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, {});
       expect(stopped.status).toBe(200);
       expect(stopped.body.ok).toBe(true);
       await expect.poll(async () => {
@@ -1076,7 +1093,7 @@ describe("harness HTTP API", () => {
       expect(state.bots.find((candidate: { id: string }) => candidate.id === bot.id)).not.toHaveProperty("browserProfile");
       expect((await api("GET", "/api/config")).body.browserProfiles).toEqual([]);
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
       await expect.poll(async () => {
         const state = (await api("GET", "/api/bots")).body;
         return state.bots.find((candidate: { id: string }) => candidate.id === bot.id)?.busy;
@@ -1156,7 +1173,7 @@ describe("harness HTTP API", () => {
         message.tool?.name?.includes("provider settings changed"),
       )).toBe(false);
     } finally {
-      await api("POST", `/api/groups/${room.id}/interrupt`);
+      await desktopApi("POST", `/api/groups/${room.id}/interrupt`);
       await expect.poll(async () => {
         const state = (await api("GET", "/api/bots")).body;
         return {
@@ -1200,7 +1217,7 @@ describe("harness HTTP API", () => {
       expect((await api("POST", `/api/groups/${room.id}/tasks`, { title: "Not too soon" })).status).toBe(201);
       expect((await desktopApi("PATCH", `/api/groups/${room.id}`, { memberIds: [first.id] })).status).toBe(409);
 
-      const interrupted = await api("POST", `/api/groups/${room.id}/interrupt`, {
+      const interrupted = await desktopApi("POST", `/api/groups/${room.id}/interrupt`, {
         threadId: room.threadId,
       });
       expect(interrupted.status).toBe(200);
@@ -1227,7 +1244,7 @@ describe("harness HTTP API", () => {
         (bot.id === first.id || bot.id === second.id) && bot.busy,
       )).toHaveLength(0);
     } finally {
-      await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId });
+      await desktopApi("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId });
       await desktopApi("DELETE", `/api/groups/${room.id}`);
       await desktopApi("DELETE", `/api/bots/${first.id}`);
       await desktopApi("DELETE", `/api/bots/${second.id}`);
@@ -1272,7 +1289,7 @@ describe("harness HTTP API", () => {
       expect(requested.status).toBe(201);
       const { messageId } = (await requested.json()) as { messageId: string };
 
-      expect((await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId })).status).toBe(200);
+      expect((await desktopApi("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId })).status).toBe(200);
       const firstDump = (await startInternalFixtureTurn(first.id, room.id, `@${first.name} start the lead`)).dump;
 
       const resumed = await desktopApi("POST", `/api/bots/${second.id}/secret-cards/${messageId}/dismiss`, {
@@ -1286,7 +1303,7 @@ describe("harness HTTP API", () => {
       expect(deletion.status).toBe(409);
       expect(deletion.body.error).toMatch(/working/i);
 
-      expect((await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId })).status).toBe(200);
+      expect((await desktopApi("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId })).status).toBe(200);
       await expect.poll(async () => {
         const state = (await api("GET", "/api/bots?messages=0")).body;
         return {
@@ -1300,7 +1317,7 @@ describe("harness HTTP API", () => {
       await new Promise((resolve) => setTimeout(resolve, 250));
       expect(JSON.parse(readFileSync(fakeClaudeDump, "utf8")).pid).toBe(firstDump.pid);
     } finally {
-      await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId });
+      await desktopApi("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId });
       await expect.poll(async () => {
         const state = (await api("GET", "/api/bots?messages=0")).body;
         return state.groups.find((group: { id: string }) => group.id === room.id)?.working;
@@ -1374,7 +1391,7 @@ describe("harness HTTP API", () => {
       expect(stale.status).toBe(401);
     } finally {
       permissionClient?.destroy();
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
     }
   });
@@ -1426,7 +1443,7 @@ describe("harness HTTP API", () => {
       expect(applied.body.bot).not.toHaveProperty("alwaysAllow");
     } finally {
       for (const id of ids) {
-        await api("POST", `/api/bots/${id}/interrupt`);
+        await desktopApi("POST", `/api/bots/${id}/interrupt`);
         await desktopApi("DELETE", `/api/bots/${id}`);
       }
     }
@@ -1476,7 +1493,7 @@ describe("harness HTTP API", () => {
       expect(applied.body.bot.instructions).toBe(instructions);
     } finally {
       for (const id of ids) {
-        await api("POST", `/api/bots/${id}/interrupt`);
+        await desktopApi("POST", `/api/bots/${id}/interrupt`);
         await desktopApi("DELETE", `/api/bots/${id}`);
       }
     }
@@ -1667,7 +1684,7 @@ describe("harness HTTP API", () => {
       // force a deterministic dispatch failure by choosing the configured
       // but unavailable ghost provider. The execution stays detached, while one source card is
       // appended then patched through queued → running → failed.
-      expect((await api("POST", `/api/bots/${bot.id}/interrupt`)).status).toBe(200);
+      expect((await desktopApi("POST", `/api/bots/${bot.id}/interrupt`)).status).toBe(200);
       await expect.poll(async () => {
         const current = (await api("GET", "/api/bots?messages=0")).body.bots
           .find((candidate: { id: string }) => candidate.id === bot.id);
@@ -1756,7 +1773,7 @@ describe("harness HTTP API", () => {
         });
         // Run health (upstream #1564) reaches the bot with the routine.
         expect(groundedBody.routines.find((routine) => routine.id === routineId)).toMatchObject({ overlap: "skip", failureStreak: 1 });
-        expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBe(200);
+        expect((await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBe(200);
         await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots
           .find((candidate: { id: string }) => candidate.id === bot.id)?.busy,
         { timeout: 5_000 }).toBe(false);
@@ -1801,7 +1818,7 @@ describe("harness HTTP API", () => {
       });
       expect(orphanConfirmed.status).toBe(200);
       orphanRoutineId = orphanConfirmed.body.resultId;
-      expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: orphanThreadId })).status).toBe(200);
+      expect((await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, { threadId: orphanThreadId })).status).toBe(200);
       await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots
         .find((candidate: { id: string }) => candidate.id === bot.id)?.busy,
       { timeout: 5_000 }).toBe(false);
@@ -1871,7 +1888,7 @@ describe("harness HTTP API", () => {
       if (orphanRoutineId) await desktopApi("DELETE", `/api/routines/${orphanRoutineId}`);
       if (routineId) await desktopApi("DELETE", `/api/routines/${routineId}`);
       for (const task of (await api("GET", "/api/bots?messages=0")).body.bots.find((candidate: { id: string }) => candidate.id === bot.id)?.tasks ?? []) {
-        await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: task.threadId }).catch(() => undefined);
+        await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, { threadId: task.threadId }).catch(() => undefined);
       }
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
     }
@@ -1918,7 +1935,7 @@ describe("harness HTTP API", () => {
       expect((await api("GET", "/api/routines")).body.routines.some((item: { name: string }) => item.name === "Room brief")).toBe(false);
       expect((await desktopApi("GET", "/api/webhooks")).body.webhooks.some((item: { name: string }) => item.name === "Room hook")).toBe(false);
     } finally {
-      if (room) { await api("POST", `/api/groups/${room.id}/interrupt`, {}).catch(() => undefined); await desktopApi("DELETE", `/api/groups/${room.id}`).catch(() => undefined); }
+      if (room) { await desktopApi("POST", `/api/groups/${room.id}/interrupt`, {}).catch(() => undefined); await desktopApi("DELETE", `/api/groups/${room.id}`).catch(() => undefined); }
       await desktopApi("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
     }
   });
@@ -2148,7 +2165,7 @@ describe("harness HTTP API", () => {
       // its bot-scoped stage; otherwise the invisible proposal reserves its
       // name until the 30-day expiry.
       await stage("deleted-task-skill");
-      expect((await api("POST", `/api/bots/${bot.id}/interrupt`)).status).toBe(200);
+      expect((await desktopApi("POST", `/api/bots/${bot.id}/interrupt`)).status).toBe(200);
       await expect.poll(async () => {
         const state = (await api("GET", "/api/bots")).body;
         return state.bots.find((candidate: { id: string }) => candidate.id === bot.id)?.busy;
@@ -2194,7 +2211,7 @@ describe("harness HTTP API", () => {
       expect(realpathSync.native(nativeSkill)).toBe(realpathSync.native(pinnedSkill));
     } finally {
       await desktopApi("PATCH", "/api/config", { features: { skillRecorder: false } });
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
     }
   });

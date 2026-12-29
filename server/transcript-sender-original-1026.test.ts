@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { bindOwnerText } from "./transcript-page.ts";
 import { SendStore } from "./send-store.ts";
 import { sendFingerprint } from "./send-idempotency.ts";
 import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
@@ -130,9 +131,8 @@ describe("q1026-h122-transcript r12: /original and the hosted-tool split answer 
   }, 90_000);
   afterAll(async () => { await fixture?.close(); rmSync(WS, { recursive: true, force: true }); });
 
-  // r11 NEXT item 2 (/original, index.ts sender gate on ownerOriginalOf): on the bot's own direct thread (owner-only: the desktop and the
-  // owner's companion door both read originals, MF-ORIG) each door asks for the original of its own reply and of the other door's.
-  it("TS-ORIGINAL: a door's show-original of a reply in the other door's turn is a 404; its own reply and the desktop read the original", async () => {
+  // r11 NEXT item 2 (/original, index.ts sender gate on ownerOriginalOf): on the bot's own direct thread each door asks for the original of its own reply and of the other door's.
+  it("TS-ORIGINAL: only the sending door and desktop can read a stored original", async () => {
     const bot = await createBot("keybare", "claude-sonnet-5");
     // the reply: the turn's text row after its question (the tool row sits between them)
     const reply = (rows: any[], question: any) => rows.slice(rows.indexOf(question) + 1).find(m => m.role === "bot" && m.kind === "text" && String(m.text ?? "").startsWith("I checked"));
@@ -144,9 +144,23 @@ describe("q1026-h122-transcript r12: /original and the hosted-tool split answer 
       return { status: got.status, keyBack: String(got.body?.text ?? "").includes(LONG24) };
     };
     const read = async (headers: Record<string, string>) => ({ ofUnsigned: await original(headers, replies.unsigned), ofSigned: await original(headers, replies.signed) });
+    const readers = async () => ({ unsigned: await read(unsigned()), signed: await read(signed()), desktop: await read(desktop) });
     const yes = { status: 200, keyBack: true }, no = { status: 404, keyBack: false };
-    expect({ unsigned: await read(unsigned()), signed: await read(signed()), desktop: await read(desktop) })
-      .toEqual({ unsigned: { ofUnsigned: yes, ofSigned: no }, signed: { ofUnsigned: no, ofSigned: yes }, desktop: { ofUnsigned: yes, ofSigned: yes } });
+    expect(await readers()).toEqual({ unsigned: { ofUnsigned: no, ofSigned: no }, signed: { ofUnsigned: no, ofSigned: no }, desktop: { ofUnsigned: no, ofSigned: no } });
+
+    // Older replies kept the original beside the masked text. Preserve the real turns' sender subjects and reload the thread.
+    await fixture.stop();
+    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
+    try {
+      const shown = KEY_BARE.replace(LONG24, "[redacted]");
+      const view = { text: shown, of: bindOwnerText(shown), raw: KEY_BARE };
+      const stored = db.prepare(`UPDATE messages SET text=?, json=json_set(json, '$.text', ?, '$.ownerMasked', json('true'), '$.ownerText', json(?))
+        WHERE thread_id=? AND id IN (?, ?)`);
+      expect(stored.run(shown, shown, JSON.stringify(view), bot.threadId, replies.unsigned, replies.signed).changes).toBe(2);
+    } finally { db.close(); }
+    await fixture.restart();
+    await connectDesktop();
+    expect(await readers()).toEqual({ unsigned: { ofUnsigned: yes, ofSigned: no }, signed: { ofUnsigned: no, ofSigned: yes }, desktop: { ofUnsigned: yes, ofSigned: yes } });
   }, 240_000);
 
   // r11 NEXT item 1 (store.ts insertMessageBefore takes the sender context of the row it is parented on): the signed door's turn on the

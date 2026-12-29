@@ -15,6 +15,7 @@ import { setBusy } from "./db-busy.ts";
 import { freeDiskBytes } from "./disk-space.ts";
 import { FLOOR_BYTES, START_FLOOR_BYTES } from "./read-only-start.ts";
 import { ownerFirst, type Admission } from "./owner-first.ts";
+import { scrubWalAfterDelete } from "./wal-maintenance.ts";
 import { noteSeqChunk, noteSeqWalkDone, notifySeqNumbered, rowToMessage, SEQ_INDEX, SEQ_STATE, seqIndexReady, threadNumberedProbe } from "./transcript-seq.ts";
 import { dequeueFrontFill, fillOneSlice, nextQueuedFill, onFrontFillQueued, nextUnpreparedThread, noteSlice, recentUnpreparedThreads } from "./branch-fill.ts";
 
@@ -261,6 +262,42 @@ export function indexAttachmentNamesChunk(db: DatabaseSync, rows = BACKFILL_CHUN
     // in this same synchronous step, so no request can run between the index being complete and what reads it being warm
     if (done) for (const hook of attachmentIndexDoneHooks) { try { hook(db); } catch { /* the first lookup does the work instead */ } }
     return !done;
+  });
+}
+
+/** Builds of 1.0.28 before its release stored the file or folder a step names, from 25 December 2026 on; both go once, here and not at the start: on a
+ * cold disk 200,000 rows since then took 6 to 8 s. No reader is shown one meanwhile (transcript-page.ts STEP_KEYS). One chunk walks the rows by
+ * their time (the index messages_at), reads only a step's row, and can stop between two rows of one time too: those go from the newest stored to the oldest, and STEP_NAMES_ROW keeps
+ * the last one done (0: the time is through). */
+export const STEP_NAMES_GONE = "step_names_gone";
+const STEP_NAMES_ROW = "step_names_gone_row";
+const STEP_NAMES_SINCE = Date.UTC(2026, 11, 24);
+/** `gone`: once nothing is left, how many rows had a name. */
+export function dropStepNamesChunk(db: DatabaseSync, rows = BACKFILL_CHUNK_ROWS, deadlineMs = SWEEP_SLICE_MS, now: () => number = () => performance.now()): { seen: number; more: boolean; gone: number } {
+  const state = readIndexState(db, STEP_NAMES_GONE);
+  if (state.done) return { seen: 0, more: false, gone: 0 };
+  return inTransaction(db, () => {
+    const deadline = now() + deadlineMs, named: number[] = [], from = Math.max(state.cursor, STEP_NAMES_SINCE - 1);
+    let reached = from, last = readIndexState(db, STEP_NAMES_ROW).cursor, seen = 0, more = false;
+    const walk = (where: string, ...values: number[]) => db.prepare(`SELECT rowid AS mrow, at, CASE WHEN kind='activity' AND json_valid(json) THEN coalesce(json_type(json,'$.tool.step.file'),json_type(json,'$.tool.step.folder')) END AS name
+      FROM messages INDEXED BY messages_at WHERE ${where} ORDER BY at, rowid DESC`).iterate(...values) as Iterable<{ mrow: number; at: number; name: string | null }>;
+    // the rest of the time the last chunk stopped in, then every later one
+    for (const batch of [...(last ? [walk("at=? AND rowid<?", from, last)] : []), walk("at>?", from)]) {
+      for (const row of batch) {
+        if (seen && (seen >= rows || now() >= deadline)) { more = true; break; }
+        seen++;
+        reached = row.at;
+        last = row.mrow;
+        if (row.name !== null) named.push(row.mrow);
+      }
+      if (more) break;
+    }
+    const drop = db.prepare("UPDATE messages SET json=json_remove(json,'$.tool.step.file','$.tool.step.folder') WHERE rowid=?");
+    for (const row of named) drop.run(row);
+    const gone = state.skipped + named.length;
+    writeIndexState(db, STEP_NAMES_GONE, { done: more ? 0 : 1, cursor: reached, skipped: gone });
+    writeIndexState(db, STEP_NAMES_ROW, { done: more ? 0 : 1, cursor: more ? last : 0, skipped: 0 });
+    return { seen, more, gone: more ? 0 : gone };
   });
 }
 
@@ -523,6 +560,19 @@ export async function runTranscriptBackfill(db: DatabaseSync, stillOpen: () => b
         if (!more) break;
       }
       notifyAttachmentIndexComplete();
+      const nameSizer = sliceSizer({ start: 64, max: BACKFILL_CHUNK_ROWS });
+      while (!readIndexState(db, STEP_NAMES_GONE).done) {
+        if (!stillOpen()) return;
+        await serviceFront();
+        await yieldToUpgradeAndDisk();
+        await pause();
+        const began = performance.now(), chunk = asBackground(db, () => dropStepNamesChunk(db, nameSizer.next()));
+        nameSizer.took(Math.max(1, chunk.seen), performance.now() - began);
+        failures.prepare = 0;
+        // the old bytes leave the log too, off this thread; what can't go now stays owed there
+        if (chunk.gone) void scrubWalAfterDelete().catch(() => {});
+        await yieldLoop();
+      }
       // every thread, one at a time, in slices: a thread the owner opens first is prepared ahead of this pass by its own turn
       do {
         wake = false;

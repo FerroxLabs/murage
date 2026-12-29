@@ -11,13 +11,13 @@ import { deviceGate } from "./page-kit";
 import { PageCards } from "../PageCards";
 
 /** The cards of Phone and other devices. */
-export function companionCards(profileEmail: string | undefined, mode?: SettingsMode): SettingsPageCard[] {
+export function companionCards(profileEmail: string | undefined, mode?: SettingsMode, arrival?: string | null): SettingsPageCard[] {
   return [
-    { id: "companion.pairing", anchor: "companion-heading", simple: true, render: () => <CompanionSection profileEmail={profileEmail} mode={mode} /> },
+    { id: "companion.pairing", anchor: "companion-heading", simple: true, render: () => <CompanionSection profileEmail={profileEmail} mode={mode} arrival={arrival} /> },
   ];
 }
 
-export default function CompanionPage({ mode, desktop }: SettingsPageProps) {
+export default function CompanionPage({ mode, desktop, anchor }: SettingsPageProps) {
   const { state } = useStore();
-  return <PageCards cards={companionCards(state.config?.profile?.email, mode).map(card => ({ ...card, render: () => deviceGate(desktop, card.anchor, card.render) }))} mode={mode} />;
+  return <PageCards cards={companionCards(state.config?.profile?.email, mode, anchor).map(card => ({ ...card, render: () => deviceGate(desktop, card.anchor, card.render) }))} mode={mode} />;
 }

@@ -4,9 +4,8 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import { EMPTY_HELPERS, helperLine, helpersAfterEvent, pickSubtasks, type Subtask } from "@/lib/subtasks";
-import { groupActivityRuns, groupTranscript } from "@/lib/activity-runs";
-import { HelperRows, HelpersLine, HelpersSummary } from "@/components/HelpersLine";
-import { TurnNarrationRun } from "@/components/TurnNarrationRun";
+import { groupTranscript } from "@/lib/activity-runs";
+import { HelperRows, HelpersLine } from "@/components/HelpersLine";
 import type { Message } from "@/state/store";
 import en from "@/locales/en.json";
 
@@ -117,7 +116,7 @@ describe("reconnect", () => {
 const msg = (id: string, at: number, extra: Partial<Message> = {}): Message =>
   ({ id, role: "bot", kind: "text", text: id, at, ...extra }) as Message;
 
-describe("fold into the Worked for summary", () => {
+describe("helpers join the turn's steps line", () => {
   const runs = [[row("a", "done", { startedAt: 2_000, endedAt: 60_000, toolCount: 5 }), row("b", "failed", { startedAt: 2_500, endedAt: 30_000 })]];
   it("joins the existing fold of that turn", () => {
     const messages = [
@@ -125,37 +124,36 @@ describe("fold into the Worked for summary", () => {
       msg("n1", 3_000, { turnId: "T", kind: "activity", tool: { name: "Read", ok: true } }),
       msg("final", 90_000, { turnId: "T", turnTerminal: true }),
     ];
-    const items = groupTranscript(messages, runs);
-    const fold = items.find((i) => i.kind === "turn");
-    expect(fold && fold.kind === "turn" && fold.helpers).toHaveLength(2);
-    expect(items.some((i) => i.kind === "helpers")).toBe(false);
+    const items = groupTranscript(messages, { helperRuns: runs });
+    const fold = items.find((i) => i.kind === "steps");
+    expect(fold && fold.kind === "steps" && fold.helpers).toHaveLength(2);
+    expect(items.filter((i) => i.kind === "steps")).toHaveLength(1);
   });
-  it("becomes its own Worked for row when the turn had no narration", () => {
+  it("has a line of its own when the turn had no narration", () => {
     const messages = [msg("u", 1_000, { role: "user" }), msg("final", 90_000, { turnId: "T", turnTerminal: true })];
-    const items = groupTranscript(messages, runs);
-    const helpers = items.find((i) => i.kind === "helpers");
-    expect(helpers && helpers.kind === "helpers" && helpers.label).toBe("Worked for 1m 28s");
-    expect(items.map((i) => i.kind)).toEqual(["message", "helpers", "message"]);
+    const items = groupTranscript(messages, { helperRuns: runs });
+    const helpers = items.find((i) => i.kind === "steps");
+    expect(helpers && helpers.kind === "steps" && helpers.elapsedMs).toBe(89_000);
+    expect(items.map((i) => i.kind)).toEqual(["message", "steps", "message"]);
   });
   it("works for rooms, which do not fold narration", () => {
     const messages = [msg("u", 1_000, { role: "user" }), msg("final", 90_000, { turnId: "T", turnTerminal: true })];
-    expect(groupActivityRuns(messages, runs).map((i) => i.kind)).toEqual(["message", "helpers", "message"]);
+    expect(groupTranscript(messages, { helperRuns: runs }).map((i) => i.kind)).toEqual(["message", "steps", "message"]);
   });
   it("changes nothing without helpers", () => {
     const messages = [msg("u", 1_000, { role: "user" }), msg("n1", 3_000, { turnId: "T" }), msg("final", 90_000, { turnId: "T", turnTerminal: true })];
-    expect(groupTranscript(messages)).toEqual(groupTranscript(messages, undefined));
-    expect(groupTranscript(messages, [])).toEqual(groupTranscript(messages));
+    expect(groupTranscript(messages)).toEqual(groupTranscript(messages, {}));
+    expect(groupTranscript(messages, { helperRuns: [] })).toEqual(groupTranscript(messages));
     expect(html(createElement(HelpersLine, { helpers: [] }))).toBe("");
   });
   it("expands to label, status, duration and tool count per helper", () => {
-    const out = html(createElement(HelpersSummary, { label: "Worked for 1m 28s", helpers: runs[0], defaultOpen: true }));
+    const out = html(createElement(HelperRows, { helpers: runs[0] }));
     expect(out).toContain("Task a");
     expect(out).toContain("done");
     expect(out).toContain("58s");
     expect(out).toContain("5 tools");
     expect(out).toContain("failed");
-    const narrated = html(createElement(TurnNarrationRun, { label: "Worked for 1m", helpers: runs[0], forceOpen: true, children: "x" }));
-    expect(narrated).toContain("Task b");
+    expect(out).toContain("Task b");
   });
 });
 
@@ -163,27 +161,23 @@ describe("after a reload (stored with the closing message)", () => {
   const stored = [{ label: "Read logs", status: "done" as const, durationMs: 58_000, toolCount: 5 }, { label: "Check", status: "failed" as const, durationMs: 4_000, toolCount: 0 }];
   it("joins the turn's fold with no live state at all", () => {
     const messages = [msg("u", 1_000, { role: "user" }), msg("n1", 3_000, { turnId: "T", kind: "activity", tool: { name: "Read", ok: true } }), msg("final", 90_000, { turnId: "T", turnTerminal: true, turnHelpers: stored })];
-    const fold = groupTranscript(messages).find((i) => i.kind === "turn");
-    expect(fold && fold.kind === "turn" && fold.helpers?.map((h) => h.label)).toEqual(["Read logs", "Check"]);
-    const out = html(createElement(HelperRows, { helpers: fold && fold.kind === "turn" ? fold.helpers! : [] }));
+    const fold = groupTranscript(messages).find((i) => i.kind === "steps");
+    expect(fold && fold.kind === "steps" && fold.helpers?.map((h) => h.label)).toEqual(["Read logs", "Check"]);
+    const out = html(createElement(HelperRows, { helpers: fold && fold.kind === "steps" ? fold.helpers! : [] }));
     expect(out).toContain("58s");
     expect(out).toContain("5 tools");
   });
-  it("is its own Worked for row without narration, and in rooms", () => {
+  it("is a line of its own without narration, and in rooms", () => {
     const messages = [msg("u", 1_000, { role: "user" }), msg("final", 90_000, { turnId: "T", turnTerminal: true, turnHelpers: stored })];
     const items = groupTranscript(messages);
-    expect(items.map((i) => i.kind)).toEqual(["message", "helpers", "message"]);
-    expect(items[1].kind === "helpers" && items[1].label).toBe("Worked for 1m 29s");
-    expect(groupActivityRuns(messages).map((i) => i.kind)).toEqual(["message", "helpers", "message"]);
+    expect(items.map((i) => i.kind)).toEqual(["message", "steps", "message"]);
+    expect(items[1].kind === "steps" && items[1].elapsedMs).toBe(89_000);
+    expect(groupTranscript(messages).map((i) => i.kind)).toEqual(["message", "steps", "message"]);
   });
   it("does not double up when this window also saw the live run", () => {
     const messages = [msg("u", 1_000, { role: "user" }), msg("final", 90_000, { turnId: "T", turnTerminal: true, turnHelpers: stored })];
     const live = [[row("a", "done", { startedAt: 2_000, endedAt: 60_000 })]];
-    expect(groupTranscript(messages, live).filter((i) => i.kind === "helpers")).toHaveLength(1);
-  });
-  it("says Worked for from the catalog", () => {
-    expect(en["chat.workedFor"]).toBe("Worked for {time}");
-    expect(en["chat.worked"]).toBe("Worked");
+    expect(groupTranscript(messages, { helperRuns: live }).filter((i) => i.kind === "steps")).toHaveLength(1);
   });
 });
 

@@ -362,13 +362,16 @@ describe("audit round 1", () => {
     const cacheKey = backend().cacheKey;
     resetAppCatalogState();
     setManagedBrokerAccess(null);
-    // The same broker named, its health not probed yet: no active backend.
+    // The URL arrives before the credential. A credential is usable without a health probe.
     const { applyManagedBrokerMessage, catalogCacheTarget } = await import("./composio.ts");
-    applyManagedBrokerMessage({ type: "murage:managed-composio", access: null, fluxBrokerUrl: BROKER, fluxAccess: { url: BROKER, token: "f".repeat(64) } });
+    const message = { type: "murage:managed-composio", access: null, fluxBrokerUrl: BROKER };
+    applyManagedBrokerMessage({ ...message, fluxAccess: null });
     expect(catalogBackend(managed())).toBeNull();
     const target = catalogCacheTarget(managed());
     expect(target?.cacheKey).toBe(cacheKey);
     expect(cachedCatalog(target)).toMatchObject({ source: "cache", total: 1_600 });
+    applyManagedBrokerMessage({ ...message, fluxAccess: { url: BROKER, token: "f".repeat(64) } });
+    expect(catalogBackend(managed())).toMatchObject({ kind: "broker", cacheKey });
   });
 
   it("A4: a failed background check reaches the panel with its reason and Retry, and is not retried on every open", async () => {

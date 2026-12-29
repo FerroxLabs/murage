@@ -19,6 +19,20 @@ to anything that cannot prove it is the desktop renderer. A paired phone has
 no MCP settings. The generic `PUT /api/config` route refuses the field for
 the same reason.
 
+## Long tool results in Fuigo
+
+Fuigo uses `FUIGO_MAX_MCP_OUTPUT_BYTES` first, then `max_output_bytes` in
+the `[mcp]` section of your Fuigo `config.toml`. Either can raise or lower
+the default. Larger results can increase input costs or leave too little
+room for a reply.
+
+By default, Murage allows up to 131,072 bytes per tool result. For
+a known model window, Murage reserves 16,384 tokens for instructions, tool
+definitions and the reply, then splits the rest between two results at an
+estimated three bytes per token. The limit stays between 20,000 and 131,072
+bytes. A 32,768-token model gets 24,576 bytes per result. Fuigo marks longer
+results as truncated.
+
 ## Advanced: edit the file
 
 The same registry lives in `~/.murage/config.json`:

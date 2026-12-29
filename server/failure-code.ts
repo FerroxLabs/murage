@@ -4,7 +4,7 @@
 // The few ways a failed or retried turn is described to a bot. A provider's own failure text (a path, a response body, a key's name) stays with
 // the owner; a bot is told one of these and nothing else.
 
-export const FAILURE_CODES = ["rate_limit", "auth", "timeout", "provider_error", "other"] as const;
+export const FAILURE_CODES = ["rate_limit", "auth", "timeout", "provider_error", "access", "tools", "engine", "engine_update", "other"] as const;
 export type FailureCode = (typeof FAILURE_CODES)[number];
 
 /** Sorts a provider's failure text into a code. The text itself goes no further. */
@@ -26,7 +26,7 @@ export const isRetryLine = (name: string): boolean => /^\s*(?:retrying\b|the mod
 /** Why a turn could not START, which is more than a provider failure: Murage's own refusals at the start (a teammate this conversation cannot reach,
  * an archived bot, sharing removed, a request that no longer fits its conversation) carry their own code on the error, so the line names the real
  * reason instead of "it did not say why". `setup` is a start that failed for any other reason; its detail goes with the line for the owner. */
-export const START_REFUSAL_CODES = ["not_reachable", "archived", "sharing_removed", "team_deleted", "binding_mismatch", "shared_paused", "conversation_deleted", "setup"] as const;
+export const START_REFUSAL_CODES = ["not_reachable", "archived", "sharing_removed", "team_deleted", "binding_mismatch", "shared_paused", "conversation_deleted", "working_folder_missing", "setup"] as const;
 export type StartRefusalCode = (typeof START_REFUSAL_CODES)[number];
 export type StartFailureCode = Exclude<FailureCode, "other"> | StartRefusalCode;
 export const START_FAILURE_CODES: readonly StartFailureCode[] = [...FAILURE_CODES.filter((code): code is Exclude<FailureCode, "other"> => code !== "other"), ...START_REFUSAL_CODES];

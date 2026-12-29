@@ -39,6 +39,8 @@ export interface MarkdownDraftRecord {
   /** The editor session that preserved it. `draftRevision` counters are per
    * session, so they are only comparable between records of one writer. */
   writer?: string;
+  /** Typed after this draft was found, and not yet chosen between when the document closed. */
+  typing?: MarkdownDraftRecord;
 }
 
 export interface MarkdownDraftInput {
@@ -47,6 +49,9 @@ export interface MarkdownDraftInput {
   draftRevision: number;
   mode?: DocumentMode;
   writer?: string;
+  /** Both only when a found draft is stored again beside what was typed since. */
+  updatedAt?: number;
+  typing?: MarkdownDraftRecord;
 }
 
 /** Identifies one stored record exactly (writer, revision and write time). */
@@ -66,7 +71,13 @@ export interface ClearDraftOptions {
   writer?: string;
   /** A record from an earlier session that this session found and dealt with
    * (restored, or given up by the user). A bounded clear removes it. */
-  covers?: StoredDraftStamp | null;
+  covers?: StoredDraftStamp | readonly StoredDraftStamp[] | null;
+}
+
+/** The writing session and every stored text it read (shown, or given up by the user). */
+export interface KnownDrafts {
+  writer: string;
+  stamps: readonly StoredDraftStamp[];
 }
 
 export function draftStamp(record: MarkdownDraftRecord): StoredDraftStamp {
@@ -76,6 +87,24 @@ export function draftStamp(record: MarkdownDraftRecord): StoredDraftStamp {
 function sameStamp(record: MarkdownDraftRecord, stamp: StoredDraftStamp): boolean {
   return record.writer === stamp.writer && record.draftRevision === stamp.draftRevision && record.updatedAt === stamp.updatedAt;
 }
+
+/** Every text kept under one document: the record itself and what is nested in it, each on its own. */
+export function draftVersions(record: MarkdownDraftRecord): MarkdownDraftRecord[] {
+  const versions: MarkdownDraftRecord[] = [];
+  for (let next: MarkdownDraftRecord | undefined = record; next; next = next.typing) {
+    const { typing: _typing, ...own } = next;
+    versions.push({ ...own, bytes: encoder.encode(own.content).byteLength });
+  }
+  return versions;
+}
+
+/** The versions as one record again, the first outermost. */
+export function nestDrafts(versions: readonly MarkdownDraftRecord[]): MarkdownDraftRecord | null {
+  return versions.reduceRight<MarkdownDraftRecord | null>((typing, own) => (typing ? { ...own, bytes: own.bytes + typing.bytes, typing } : own), null);
+}
+
+const covered = (record: MarkdownDraftRecord, stamps: ClearDraftOptions["covers"]): boolean =>
+  (Array.isArray(stamps) ? stamps as readonly StoredDraftStamp[] : stamps ? [stamps as StoredDraftStamp] : []).some(stamp => sameStamp(record, stamp));
 
 export type MarkdownDraftErrorCode =
   | "draft-count-exceeded"
@@ -103,25 +132,34 @@ export interface MarkdownDraftLimits {
 export interface DraftPlan<T> {
   put?: MarkdownDraftRecord[];
   delete?: string[];
+  deletedOwners?: Set<string>;
   result: T;
 }
 
 export interface DraftBackend {
   /** Compute `plan` from a consistent snapshot of every record and apply its
    * writes atomically with that read. `write: false` must not write. */
-  transact<T>(plan: (records: readonly MarkdownDraftRecord[]) => DraftPlan<T>, options: { write: boolean }): Promise<T>;
+  transact<T>(plan: (records: readonly MarkdownDraftRecord[], deletedOwners: ReadonlySet<string>) => DraftPlan<T>, options: { write: boolean }): Promise<T>;
 }
 
 const encoder = new TextEncoder();
 
 /** Pure bound check. The same key replaces its previous draft; nothing else
- * is ever removed to make room. */
+ * is ever removed to make room. With `known` (what the writing window read),
+ * only those records and the writer's own are replaced: a text another window
+ * stored since is kept beside the new one (UI-08). */
 export function planPreserveDraft(
   records: readonly MarkdownDraftRecord[],
-  record: MarkdownDraftRecord,
+  draft: MarkdownDraftRecord,
   limits: MarkdownDraftLimits,
+  known?: KnownDrafts,
 ): DraftPlan<PreserveDraftResult> {
-  const existing = records.find(item => item.key === record.key);
+  const existing = records.find(item => item.key === draft.key);
+  const mine = draftVersions(draft);
+  const unseen = existing && known
+    ? draftVersions(existing).filter(item => item.writer !== known.writer && !covered(item, known.stamps) && !mine.some(own => own.content === item.content))
+    : [];
+  const record = unseen.length ? nestDrafts([...mine, ...unseen])! : draft;
   const count = records.length + (existing ? 0 : 1);
   if (count > limits.maxCount) {
     return { result: { ok: false, code: "draft-count-exceeded" } };
@@ -146,11 +184,13 @@ export function planClearDraft(
   const existing = records.find(item => item.key === key);
   if (!existing) return { result: { ok: true, cleared: false } };
   const upTo = options.upToDraftRevision;
-  if (upTo !== undefined && !(options.covers && sameStamp(existing, options.covers))) {
-    const foreign = options.writer !== undefined && existing.writer !== options.writer;
-    if (foreign || existing.draftRevision > upTo) return { result: { ok: true, cleared: false } };
-  }
-  return { delete: [key], result: { ok: true, cleared: true } };
+  if (upTo === undefined) return { delete: [key], result: { ok: true, cleared: true } };
+  const versions = draftVersions(existing);
+  const kept = versions.filter(item => !covered(item, options.covers)
+    && ((options.writer !== undefined && item.writer !== options.writer) || item.draftRevision > upTo));
+  if (kept.length === versions.length) return { result: { ok: true, cleared: false } };
+  const rest = nestDrafts(kept);
+  return { ...(rest ? { put: [rest] } : { delete: [key] }), result: { ok: true, cleared: true } };
 }
 
 /** Map a thrown storage error to a visible draft failure. */
@@ -165,8 +205,27 @@ export function draftFailureFrom(error: unknown): MarkdownDraftFailure {
   return { ok: false, code, ...(message ? { message } : {}) };
 }
 
+/** A draft as it is stored inside another one (`typing`). */
+export function draftRecord(identity: DocumentIdentity, draft: MarkdownDraftInput, updatedAt: number): MarkdownDraftRecord {
+  return {
+    key: documentKey(identity),
+    botId: identity.scope.botId,
+    threadId: identity.scope.threadId,
+    relativePath: identity.relativePath,
+    baseRevision: draft.baseRevision,
+    content: draft.content,
+    draftRevision: draft.draftRevision,
+    ...(draft.mode ? { mode: draft.mode } : {}),
+    bytes: encoder.encode(draft.content).byteLength + (draft.typing?.bytes ?? 0),
+    updatedAt: draft.updatedAt ?? updatedAt,
+    ...(draft.writer !== undefined ? { writer: draft.writer } : {}),
+    ...(draft.typing ? { typing: draft.typing } : {}),
+  };
+}
+
 export interface MarkdownDraftStore {
-  preserve(identity: DocumentIdentity, draft: MarkdownDraftInput): Promise<PreserveDraftResult>;
+  /** `known`: what this window may replace. Any other text under the key is kept beside the new one. */
+  preserve(identity: DocumentIdentity, draft: MarkdownDraftInput, known?: KnownDrafts): Promise<PreserveDraftResult>;
   load(identity: DocumentIdentity): Promise<LoadDraftResult>;
   clear(identity: DocumentIdentity, options?: ClearDraftOptions): Promise<ClearDraftResult>;
   /** Every preserved draft, most recent first (for a recovery list). */
@@ -191,21 +250,14 @@ export function createMarkdownDraftStore(
     return next;
   }
   return {
-    preserve(identity, draft) {
-      const record: MarkdownDraftRecord = {
-        key: documentKey(identity),
-        botId: identity.scope.botId,
-        threadId: identity.scope.threadId,
-        relativePath: identity.relativePath,
-        baseRevision: draft.baseRevision,
-        content: draft.content,
-        draftRevision: draft.draftRevision,
-        ...(draft.mode ? { mode: draft.mode } : {}),
-        bytes: encoder.encode(draft.content).byteLength,
-        updatedAt: now(),
-        ...(draft.writer !== undefined ? { writer: draft.writer } : {}),
-      };
-      return run(() => backend.transact(records => planPreserveDraft(records, record, limits), { write: true }));
+    preserve(identity, draft, known) {
+      const record = draftRecord(identity, draft, now());
+      return run(() => backend.transact<PreserveDraftResult>((records, deleted) => {
+        if (deleted.has(`bot:${record.botId}`) || deleted.has(`thread:${record.threadId}`)) {
+          return { result: { ok: false, code: "storage-unavailable" } };
+        }
+        return planPreserveDraft(records, record, limits, known);
+      }, { write: true }));
     },
     load(identity) {
       const key = documentKey(identity);
@@ -230,12 +282,14 @@ export function createMarkdownDraftStore(
 /** In-memory backend. Tests use it; it is not a fallback for real drafts,
  * because memory does not survive the crash drafts exist for. */
 export function createMemoryDraftBackend(initial: MarkdownDraftRecord[] = []): DraftBackend & { records(): MarkdownDraftRecord[] } {
+  let deletedOwners = new Set<string>();
   const map = new Map(initial.map(record => [record.key, { ...record }]));
   return {
     records: () => [...map.values()].map(record => ({ ...record })),
     async transact(plan, { write }) {
-      const planned = plan([...map.values()].map(record => ({ ...record })));
-      if (!write && (planned.put?.length || planned.delete?.length)) throw new Error("read-only draft transaction tried to write");
+      const planned = plan([...map.values()].map(record => ({ ...record })), deletedOwners);
+      if (!write && (planned.put?.length || planned.delete?.length || planned.deletedOwners)) throw new Error("read-only draft transaction tried to write");
+      if (planned.deletedOwners) deletedOwners = planned.deletedOwners;
       for (const key of planned.delete ?? []) map.delete(key);
       for (const record of planned.put ?? []) map.set(record.key, { ...record });
       return planned.result;
@@ -256,13 +310,20 @@ export function forgetMarkdownDrafts(
   backend: DraftBackend,
   owner: { botId: string } | { threadIds: readonly string[] },
 ): Promise<number> {
-  return backend.transact((records) => {
+  return backend.transact((records, deleted) => {
+    // A pane in another window may still flush a document, including a file with no draft yet.
+    const deletedOwners = new Set(deleted);
+    if ("botId" in owner) deletedOwners.add(`bot:${owner.botId}`);
+    else for (const id of owner.threadIds) deletedOwners.add(`thread:${id}`);
     const gone = records
       .filter((record) => ("botId" in owner ? record.botId === owner.botId : owner.threadIds.includes(record.threadId)))
       .map((record) => record.key);
-    return { delete: gone, result: gone.length };
+    return { delete: gone, deletedOwners, result: gone.length };
   }, { write: true });
 }
+
+// One non-document key keeps deletion and the write check in the same version-1 transaction.
+const DELETED_OWNERS = "deleted-owners";
 
 /** The renderer IndexedDB backend. Without IndexedDB every operation fails
  * with `storage-unavailable`; drafts are never silently kept in memory. */
@@ -323,9 +384,11 @@ export function createIndexedDbDraftBackend(
         const all = store.getAll();
         all.onsuccess = () => {
           try {
-            const planned = plan(all.result as MarkdownDraftRecord[]);
+            const deleted = all.result.find(item => item.key === DELETED_OWNERS);
+            const planned = plan(all.result.filter(item => item.key !== DELETED_OWNERS), deleted?.owners ?? new Set());
             result = planned.result;
-            if (!write && (planned.put?.length || planned.delete?.length)) throw new Error("read-only draft transaction tried to write");
+            if (!write && (planned.put?.length || planned.delete?.length || planned.deletedOwners)) throw new Error("read-only draft transaction tried to write");
+            if (planned.deletedOwners) store.put({ key: DELETED_OWNERS, bytes: 0, owners: planned.deletedOwners });
             for (const key of planned.delete ?? []) store.delete(key);
             for (const record of planned.put ?? []) store.put(record);
           } catch (error) {

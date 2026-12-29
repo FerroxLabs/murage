@@ -69,9 +69,64 @@ describe("Speaker lifecycle", () => {
 
     speaker.stop();
 
-    await expect(speaking).resolves.toBeUndefined();
+    await expect(speaking).resolves.toBe(false);
     expect(FakeAudio.latest!.pause).toHaveBeenCalled();
     expect(speaker.state).toEqual({ status: "idle" });
+  });
+
+  it("says whether every word was played to its end", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) =>
+      String(input).endsWith("/prepare") ? json({ ready: true, utterances: ["Hello there."] }) : new Response(new Blob(["mp3"]), { status: 200 })));
+    const speaker = new Speaker();
+    for (const [event, full] of [["onended", true], ["onerror", false]] as const) {
+      FakeAudio.latest = null;
+      const speaking = speaker.speak("Hello there.");
+      await vi.waitFor(() => expect(FakeAudio.latest).not.toBeNull());
+      (FakeAudio.latest as unknown as Record<string, () => void>)[event]();
+      await expect(speaking).resolves.toBe(full);
+    }
+  });
+
+  it.each([
+    ["the whole of it", "Create routine “<Daily>”?", ["The rest is on screen."], false],
+    ["the end of it", "Send the key? Yes or no.", ["Send the key redacted The rest is on screen."], false],
+    ["one word of it", "Open https://example.invalid now?", ["Open link now?"], false],
+    ["nothing", "Can I search\n the web? Yes or no.", ["Can I search the web?", "Yes or no."], true],
+  ])("a text prepared with other words was not heard: %s", async (_what, text, utterances, heard) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) =>
+      String(input).endsWith("/prepare") ? json({ ready: true, utterances }) : new Response(new Uint8Array([1]), { status: 200, headers: { "content-type": "audio/wav" } })));
+    const speaker = new Speaker();
+    speaker.useOutput({ streams: false, pause: () => {}, resume: () => {}, teardown: () => {}, play: async () => "ended" });
+    await expect(speaker.speak(text)).resolves.toBe(heard);
+  });
+
+  it("a sentence the server voiced with other words was not heard", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) =>
+      String(input).endsWith("/prepare") ? json({ ready: true, utterances: ["Hello there."] }) : new Response(new Uint8Array([1]), { status: 200, headers: { "content-type": "audio/wav", "x-murage-reworded": "1" } })));
+    const speaker = new Speaker();
+    speaker.useOutput({ streams: false, pause: () => {}, resume: () => {}, teardown: () => {}, play: async () => "ended" });
+    await expect(speaker.speak("Hello there.")).resolves.toBe(false);
+  });
+
+  it.each(["whole clip", "streamed clip"])("a clip whose download broke part-way is played, and is not every word: %s", async (kind) => {
+    let sent = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) =>
+      String(input).endsWith("/prepare") ? json({ ready: true, utterances: ["Hello there."] }) : new Response(new ReadableStream({
+        pull(controller) {
+          if (sent) return controller.error(new Error("the connection dropped"));
+          sent = true;
+          controller.enqueue(new Uint8Array([1, 2, 3]));
+        },
+      }, { highWaterMark: 0 }), { status: 200, headers: { "content-type": "audio/mpeg" } })));
+    const speaker = new Speaker();
+    const played: unknown[] = [];
+    speaker.useOutput({ streams: kind === "streamed clip", pause: () => {}, resume: () => {}, teardown: () => {}, play: async (clip) => {
+      if (clip instanceof Blob) played.push(clip.size);
+      else { while (!clip.done) await clip.more(); played.push(clip.chunks.reduce((n, c) => n + c.byteLength, 0)); }
+      return "ended";
+    } });
+    await expect(speaker.speak("Hello there.")).resolves.toBe(false);
+    expect(played).toEqual([3]);
   });
 
   it("aborts preparation when stopped instead of leaving a request alive", async () => {
@@ -90,7 +145,7 @@ describe("Speaker lifecycle", () => {
 
     speaker.stop();
 
-    await expect(speaking).resolves.toBeUndefined();
+    await expect(speaking).resolves.toBe(false);
     expect(signal?.aborted).toBe(true);
     expect(speaker.state).toEqual({ status: "idle" });
   });
@@ -1212,4 +1267,20 @@ describe("D24 server call audio playback", () => {
     expect(signal?.aborted).toBe(true);
     expect(speaker.state.status).toBe("idle");
   });
+});
+
+it("says when speech starts, for every kind of it, and the text when that is known", () => {
+  vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+  const speaker = new Speaker();
+  const started: Array<string | undefined> = [];
+  const off = (speaker as { onStart?: Speaker["onStart"] }).onStart?.((text) => started.push(text));
+  void speaker.speak("Can I search the web? Yes or no.");
+  speaker.stream();
+  void speaker.playCallReply({ callSessionId: "call", replyId: "reply", threadId: "thread" });
+  expect(started).toEqual(["Can I search the web? Yes or no.", undefined, undefined]);
+  off?.();
+  speaker.stream();
+  expect(started).toHaveLength(3);
+  speaker.stop();
+  vi.unstubAllGlobals();
 });

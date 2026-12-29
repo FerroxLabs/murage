@@ -69,13 +69,17 @@ posixOnly("q1026-p01bgate W17: one Stop over many open cards sends the room once
     await settle(async () => (await cards()).length === count && !(await roomOf(id)).working, 30000);
     expect((await cards()).filter((row) => !row.card.expired && !row.card.answered).length, "open cards before the Stop").toBe(count);
     expect((await roomOf(id)).tasks?.find((task) => task.threadId === asked)?.projectStatus).toBe("waiting");
+    expect(await remote("POST", `${path}/interrupt`, { threadId: asked })).toEqual({ status: 200, body: { ok: true, stopped: false } });
+    expect((await cards()).filter(row => !row.card.expired && !row.card.answered)).toHaveLength(count);
     const stream = await openSse(`${server.info.url}/api/events`, headers);
     try {
       await wait(500);
       const from = stream.frames.length;
-      expect((await remote("POST", `${path}/interrupt`, { threadId: asked })).status).toBe(200);
+      expect(await remote("POST", `${path}/interrupt`, {})).toEqual({ status: 200, body: { ok: true } });
       await settle(async () => (await cards()).every((row) => row.card.expired), 10000);
-      expect((await cards()).every((row) => row.card.expired), "every card expired").toBe(true);
+      const settled = await cards();
+      expect(settled).toHaveLength(count);
+      expect(settled.every(row => row.card.expired), "every card expired").toBe(true);
       for (let seen = -1; seen !== stream.frames.length;) { seen = stream.frames.length; await wait(1000); }
       const rooms = stream.frames.slice(from).filter((frame) => frame?.kind === "group" && frame.group?.id === id);
       return { rooms: rooms.length, last: rooms.at(-1)?.group?.tasks?.find((task: Task) => task.threadId === asked)?.projectStatus };

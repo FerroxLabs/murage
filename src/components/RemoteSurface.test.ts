@@ -183,8 +183,8 @@ describe("2. the phone-setup flow never reaches a phone", () => {
     // above. A status dot that opens an empty pane is worse than no dot.
     // Since 0.1.62 one site serves the rail and the full-width footer alike
     // (the footer row stacks on the rail), and it carries the guard.
-    // (Not on the rail: the You menu has Phone there.)
-    expect(sidebar.match(/desktop === true && density !== "icons" && \(\n\s*<SidebarPhoneButton/g) ?? []).toHaveLength(1);
+    // (1.0.28: on Pictures only too, as the design lock draws its foot.)
+    expect(sidebar.match(/desktop === true && <SidebarPhoneButton/g) ?? []).toHaveLength(1);
     expect(sidebar.match(/<SidebarPhoneButton/g) ?? []).toHaveLength(1);
   });
 });
@@ -298,14 +298,12 @@ describe("5. the desktop is untouched", () => {
     // "Needs you" row, which is an ordinary `desktop === true &&` guard and
     // needs no exception here.
     expect(sidebar.match(EMPTY_LIST_SPREAD)).toHaveLength(3);
-    // A prop could have the same non-rendering shape: `={desktop === true ?
-    // value : undefined}` passes nothing off the desktop. No sidebar prop
-    // uses it today; the pattern stays pinned so re-introducing one has to be
-    // reviewed here.
+    // Only the desktop action callbacks may be omitted. Sidebar.lock exercises both surfaces.
+    const ACTION = /on(?:AddFiles|Snooze)=\{desktop === true \? \([\w, ]+\) => (?:\{[^{}]*\}|setSnoozeTarget\(\{[^{}]*\}\)) : undefined\}/g;
     const UNDEFINED_PROP = /=\{desktop === true \? [^?:{}]+ : undefined\}/g;
     expect(sidebar.match(UNDEFINED_PROP)).toBeNull();
     for (const [name, source] of gated) {
-      const withoutEmptySpreads = source.replace(EMPTY_LIST_SPREAD, "").replace(source === sidebar ? UNDEFINED_PROP : /$^/g, "");
+      const withoutEmptySpreads = source.replace(EMPTY_LIST_SPREAD, "").replace(source === sidebar ? ACTION : /$^/g, "");
       expect(withoutEmptySpreads, name).not.toMatch(/desktop === true \? /);
       expect(withoutEmptySpreads, name).not.toMatch(/desktop === false \? /);
       expect(withoutEmptySpreads, name).not.toMatch(/desktop \?/);

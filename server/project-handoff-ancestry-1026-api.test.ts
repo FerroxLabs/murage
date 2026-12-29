@@ -279,17 +279,12 @@ it("W-PROJECT-DESK-CARD: Stop all with the lead idle closes the card of the hand
   expect(findTurn(env => env.MURAGE_BOT_ID === first)).toBeUndefined();
 }, 90_000);
 
-/** What a project bot is told when it asks for a new chat: nothing is queued, and it hands the work over the ordinary way in the same turn. */
+/** What a project bot is told when it asks for a new chat in a turn the owner did not start: nothing is queued, and it hands the work over the ordinary way in the same turn. */
 const newChatRefused = { status: 200, body: { error: expect.stringMatching(/nothing was handed over yet.*Hand it off again now, in this turn.*no destination/) } };
 
-it("W-PROJECT-NEW-CHAT: a hand-off to a new chat is refused at the tool call, and the same three hand-offs without it run three bots at once", async () => {
+it("W-PROJECT-NEW-CHAT: three ordinary hand-offs run three bots at once, and a teammate's hand-off to a new chat is refused at the tool call and spends nothing", async () => {
   const { path, threadId, members: [lead, ...workers], root } = await project("New chat");
   try {
-    // 30 refusals and then 3 hand-offs, more than the 32 one owner task may make: a refused one spends nothing
-    for (let i = 0; i < 10; i++) for (const bot of workers) {
-      const answer = await send(root, bot, "Thread for " + bot, { destination: "new" });
-      expect(answer).toEqual(newChatRefused);
-    }
     const threads: string[] = [];
     for (const bot of workers) threads.push(await handoff(root, bot, "Thread for " + bot));
     finish(root);
@@ -300,6 +295,11 @@ it("W-PROJECT-NEW-CHAT: a hand-off to a new chat is refused at the tool call, an
     expect(running.sort()).toEqual([...workers].sort());
     const said = (await api("GET", "/api/threads/" + threadId + "/messages?limit=100")).body.messages as any[];
     expect(said.filter(row => /could not start/i.test(row.tool?.name ?? ""))).toEqual([]);
+    // 36 refusals and then 2 hand-offs, more than the 32 one owner task may make: a refused one spends nothing
+    for (let i = 0; i < 18; i++) for (const bot of workers.slice(1)) {
+      expect(await send(turns[0]!, bot, "New chat for " + bot, { destination: "new" })).toEqual(newChatRefused);
+    }
+    for (const bot of workers.slice(1)) await handoff(turns[0]!, bot, "Thread for " + bot);
   } finally { await api("POST", path + "/project/control/stop", {}); }
 }, 90_000);
 

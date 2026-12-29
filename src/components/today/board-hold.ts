@@ -3,7 +3,7 @@
 //
 // Where the pointer is on Today's board (TodayBoard.tsx). The hold ends when the pointer leaves, or once it has not moved
 // for HOLD_MS (a mouse left lying on the page).
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from "react";
 
 const HOLD_MS = 30_000;
 /** A tap's click comes just after the finger lifts. */
@@ -44,4 +44,24 @@ export function useStill<T>(value: T, still: boolean): T {
   const kept = useRef(value);
   useLayoutEffect(() => { if (!still) kept.current = value; });
   return still ? kept.current : value;
+}
+
+// A held board can trail the Inbox. Register only what the mounted rows and their “more” button cover.
+let requests = new Set<string>();
+const listeners = new Set<() => void>();
+const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
+export const useTodayRequests = () => useSyncExternalStore(subscribe, () => requests);
+
+export function coverRequests(ids: string[]) {
+  if (!ids.length) return;
+  const update = (add: boolean) => {
+    requests = new Set(requests);
+    for (const id of ids) {
+      if (add) requests.add(id);
+      else requests.delete(id);
+    }
+    listeners.forEach(fn => fn());
+  };
+  update(true);
+  return () => update(false);
 }

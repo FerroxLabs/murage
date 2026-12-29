@@ -12,9 +12,12 @@ describe("parseHostMessage", () => {
     expect(parseHostMessage(init)).toEqual(init);
     const full = { ...init, lastGoodWebVersion: [2, 3000, 1], lastSeenAtMs: 5, options: { readReceipts: true, quoteReplies: "groups", enableWatchdog: false }, dryRun: true };
     expect(parseHostMessage(full)).toEqual(full);
+    const bound = { ...init, bound: { pn: "15550001111@s.whatsapp.net", lid: "99887766@lid" } };
+    expect(parseHostMessage(bound)).toEqual(bound);
   });
   it("rejects a bad init", () => {
-    for (const patch of [{ v: 2 }, { authKeyHex: "short" }, { mode: "open" }, { dataDir: 5 }, { dataDir: "" }, { appVersion: "x".repeat(100) }, { connectionId: "../x" }, { options: { quoteReplies: "some" } }, { options: 5 }]) {
+    // A binding that cannot be read must never look like "no binding yet".
+    for (const patch of [{ bound: {} }, { bound: { pn: "" } }, { bound: "15550001111" }, { bound: { pn: "1@s.whatsapp.net", lid: 5 } }, { v: 2 }, { authKeyHex: "short" }, { mode: "open" }, { dataDir: 5 }, { dataDir: "" }, { appVersion: "x".repeat(100) }, { connectionId: "../x" }, { options: { quoteReplies: "some" } }, { options: 5 }]) {
       expect(parseHostMessage({ ...init, ...patch })).toBeNull();
     }
   });

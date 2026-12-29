@@ -3,7 +3,7 @@ import { BrowserModeTransition, type BrowserChoiceBot, type BrowserChoice, type 
 import { BrowserLifecycleGate } from './browser-lifecycle-gate.ts';
 import { SessionGate } from './browser-session-gate.ts';
 const deferred = () => { let resolve!:()=>void; const promise = new Promise<void>(r=>{resolve=r;}); return {promise,resolve}; };
-function fixture(hooks: {beforeWrite?:()=>Promise<void>;validateCommit?:()=>void;paused?:(id:string)=>boolean;endPaused?:(id:string,running:(threadId:string)=>boolean)=>Promise<void>;startChat?:(id:string,threadId:string)=>Promise<void>} = {}) {
+function fixture(hooks: {beforeWrite?:()=>Promise<void>;validateCommit?:()=>void;paused?:(id:string)=>boolean;endPaused?:(id:string,running:(threadId:string)=>boolean)=>Promise<void>} = {}) {
   const bots = new Map<string,BrowserChoiceBot>([['a',{id:'a',name:'Ava',browserMode:'builtin',selectionRevision:0}],['b',{id:'b',name:'Kai',browserMode:'builtin',selectionRevision:0}]]);
   let reservation: DirectReservation | undefined;
   const lifecycle = new BrowserLifecycleGate(), sessions = new SessionGate(), held = new Set<string>();
@@ -181,38 +181,4 @@ it('the running chat keeps its step; the press waits for that turn only',async()
  expect(await f.transition.applyBrowserChoice('a',f.choice('a','chrome-extension'),true)).toMatchObject({queued:true});
  expect(f.ended).toEqual(['old1']);expect([...f.steps]).toEqual(['t']);
  f.steps.delete('t');await f.lifecycle.releaseTurn('t');expect(f.bots.get('a')!.browserMode).toBe('chrome-extension');
-});
-
-it('an authorized extension gives the chat it was pressed in a new task, once, after the old connection is closed',async()=>{
- const started:string[]=[],f=fixture({startChat:async(_id,thread)=>{expect(f.release).toHaveBeenCalledTimes(1);started.push(thread);}}),bot=f.bots.get('a')!;bot.threadId='chat';
- await f.transition.applyBrowserChoice('a',f.choice('a','chrome-extension','personal'),true);
- expect(started).toEqual(['chat']);await f.transition.recover('a');expect(started).toEqual(['chat']);
-});
-it('an Authorize pressed during a turn is kept for the chat it was pressed in, whatever chat is open when the turn ends',async()=>{
- const started:string[]=[],f=fixture({startChat:async(_id,thread)=>{started.push(thread);}}),bot=f.bots.get('a')!;bot.threadId='chat';
- await f.lifecycle.admitTurn('a','t',async()=>{});
- expect(await f.transition.applyBrowserChoice('a',f.choice('a','chrome-extension','personal'),true)).toMatchObject({queued:true});
- bot.threadId='another';expect(started).toEqual([]);await f.lifecycle.releaseTurn('t');expect(started).toEqual(['chat']);
-});
-it('no new task for a choice nobody pressed, for a browser that was not authorized, or for another browser',async()=>{
- const started:string[]=[],f=fixture({startChat:async(_id,thread)=>{started.push(thread);}}),bot=f.bots.get('a')!;bot.threadId='chat';
- await f.transition.applyBrowserChoice('a',{...f.choice('a','chrome-extension','personal'),fromChat:'chat'});
- await f.transition.applyBrowserChoice('a',f.choice('a','builtin'),true);
- await f.transition.applyBrowserChoice('a',f.choice('a','chrome-extension'),true);
- expect(started).toEqual([]);
-});
-it('"Switch now" from another chat keeps the chat an Authorize was pressed in',async()=>{
- const started:string[]=[],steps=new Set(['A']),f=fixture({paused:()=>steps.size>0,endPaused:async(_id,running)=>{for(const chat of [...steps])if(!running(chat))steps.delete(chat);},startChat:async(_id,thread)=>{started.push(thread);}});
- await f.lifecycle.admitTurn('a','A',async()=>{});
- await f.transition.applyBrowserChoice('a',{...f.choice('a','chrome-extension','personal'),fromChat:'A'},true);
- await f.lifecycle.releaseTurn('A');expect(f.bots.get('a')!.pendingBrowserChoice,'setup: the paused step holds the choice').toBeDefined();
- expect(await f.transition.switchNow('a',0,async()=>{},'B')).toEqual({applied:true});expect(started).toEqual(['A']);
-});
-it('a Stop pressed while "Switch now" waits for the reply to end: the browser changes, no new task starts, in this chat or the open one',async()=>{
- const started:string[]=[],f=fixture({startChat:async(_id,thread)=>{started.push(thread);}}),bot=f.bots.get('a')!;bot.threadId='open';
- await f.lifecycle.admitTurn('a','A',async()=>{});
- await f.transition.applyBrowserChoice('a',{...f.choice('a','chrome-extension','personal'),fromChat:'A'},true);
- bot.pendingBrowserChoice={...bot.pendingBrowserChoice!,fromChat:undefined};
- expect(await f.transition.switchNow('a',0,async()=>{await f.transition.stopPressed('a','A');bot.busy=true;await f.lifecycle.releaseTurn('A');bot.busy=false;},'A')).toEqual({applied:true});
- expect(bot.browserMode).toBe('chrome-extension');expect(started).toEqual([]);
 });

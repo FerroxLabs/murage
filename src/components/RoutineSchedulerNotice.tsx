@@ -27,5 +27,5 @@ export function useRoutineSchedulerLate(load: () => Promise<boolean>): boolean {
 /** Shown beside the problems indicator while the scheduler is behind. */
 export function RoutineSchedulerNotice({ late }: { late: boolean }) {
   if (!late) return null;
-  return <span role="status" data-testid="routine-scheduler-late" title={t("routines.schedulerLate.detail")} className="flex items-center gap-1.5 rounded-full bg-warning/10 px-2.5 py-1.5 text-[10.5px] text-warning"><CircleAlert size={11} />{t("routines.schedulerLate")}</span>;
+  return <span role="status" data-testid="routine-scheduler-late" title={t("routines.schedulerLate.detail")} className="flex items-center gap-2 text-[12.5px] text-ink-secondary"><CircleAlert size={11} />{t("routines.schedulerLate")}</span>;
 }

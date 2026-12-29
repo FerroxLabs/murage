@@ -2,21 +2,20 @@ import { describe, expect, it } from "vitest";
 import { familyOffered, offerBlock, offeredAnswer, phoneFamily, phonesOffered, shareAskOffered } from "./offered.ts";
 import { routeClass, routePolicy } from "../route-policy.ts";
 
-const base = { features: { phoneTools: true }, cloudRole: undefined, launchProof: true, sharedWorkspace: false };
+const base = { features: { phoneTools: true }, cloudRole: undefined, launchProof: true };
 
 describe("phonesOffered", () => {
-  it("is on only with the flag, on a desktop, with the launch proof, unshared", () => {
+  it("is on only with the flag, on a desktop, with the launch proof", () => {
     expect(phonesOffered(base)).toBe(true);
     expect(phonesOffered({ ...base, features: {} })).toBe(false); // default off
     expect(phonesOffered({ ...base, features: undefined })).toBe(false);
     expect(phonesOffered({ ...base, features: { phoneTools: "yes" } })).toBe(false);
     expect(phonesOffered({ ...base, cloudRole: "home" })).toBe(false); // F24: P1b not shipped
     expect(phonesOffered({ ...base, launchProof: false })).toBe(false);
-    expect(phonesOffered({ ...base, sharedWorkspace: true })).toBe(false); // F25
   });
 });
 
-const askBase = { features: { phoneShareAsk: true }, cloudRole: undefined, launchProof: true, sharedWorkspace: false };
+const askBase = { features: { phoneShareAsk: true }, cloudRole: undefined, launchProof: true };
 describe("shareAskOffered (independent of phoneTools)", () => {
   it("is on only with its own flag", () => {
     expect(shareAskOffered(askBase)).toBe(true);
@@ -26,7 +25,6 @@ describe("shareAskOffered (independent of phoneTools)", () => {
     expect(shareAskOffered({ ...askBase, features: { phoneShareAsk: "yes" } })).toBe(false);
     expect(shareAskOffered({ ...askBase, cloudRole: "home" })).toBe(false); // B1
     expect(shareAskOffered({ ...askBase, launchProof: false })).toBe(false);
-    expect(shareAskOffered({ ...askBase, sharedWorkspace: true })).toBe(false);
   });
   it("phoneTools does not need phoneShareAsk and the reverse", () => {
     expect(phonesOffered(askBase)).toBe(false);
@@ -76,18 +74,16 @@ describe("route policy for the ask paths", () => {
 });
 
 describe("offeredAnswer (1.0.12 preview switches)", () => {
-  const facts = { features: { phoneTools: true, phoneShareAsk: true }, cloudRole: undefined, launchProof: true, sharedWorkspace: false };
+  const facts = { features: { phoneTools: true, phoneShareAsk: true }, cloudRole: undefined, launchProof: true };
   it("keeps the 1.0.9 fields and adds each flag and the reason a flag that is on does nothing", () => {
     expect(offeredAnswer(facts)).toEqual({ offered: true, flag: true, shareAsk: true, shareAskFlag: true, blocked: null });
     expect(offeredAnswer({ ...facts, features: {} })).toEqual({ offered: false, flag: false, shareAsk: false, shareAskFlag: false, blocked: null });
     expect(offeredAnswer({ ...facts, features: { phoneShareAsk: true } })).toMatchObject({ offered: false, flag: false, shareAsk: true, shareAskFlag: true });
     expect(offeredAnswer({ ...facts, cloudRole: "home" })).toMatchObject({ offered: false, flag: true, shareAsk: false, shareAskFlag: true, blocked: "cloud-home" });
-    expect(offeredAnswer({ ...facts, sharedWorkspace: true })).toMatchObject({ offered: false, flag: true, blocked: "shared-workspace" });
     expect(offeredAnswer({ ...facts, launchProof: false })).toMatchObject({ offered: false, flag: true, blocked: "launch-proof" });
   });
-  it("names a Cloud home first, then a shared workspace, then the launch proof", () => {
-    expect(offerBlock({ ...facts, cloudRole: "home", sharedWorkspace: true, launchProof: false })).toBe("cloud-home");
-    expect(offerBlock({ ...facts, sharedWorkspace: true, launchProof: false })).toBe("shared-workspace");
+  it("names a Cloud home first, then the launch proof; sharing a bot is no reason any more", () => {
+    expect(offerBlock({ ...facts, cloudRole: "home", launchProof: false })).toBe("cloud-home");
     expect(offerBlock({ ...facts, launchProof: false })).toBe("launch-proof");
     expect(offerBlock(facts)).toBeNull();
   });

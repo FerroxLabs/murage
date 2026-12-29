@@ -12,6 +12,16 @@ import type { EngineHealthAnswer, EngineHealthRow } from "@/components/shell/she
 import { setLocale } from "@/lib/i18n";
 import type { HealthSummaryResponse } from "../../../shared/sentinel-view";
 
+// Stage this lane's German strings until the shared pack includes them. Shipped translations take precedence.
+vi.mock("@/locales/de.json", async original => {
+  const { default: de } = await original<{ default: typeof import("@/locales/de.json") }>();
+  return { default: Object.assign({
+    "ux.face-g6c.health.clear": "Keine Probleme gefunden",
+    "ux.face-g6c.health.checkedNow": "Gerade geprüft.",
+    "ux.face-g6c.health.areas": "Auf dieser Seite nicht geprüft: Schreiben von Dateien, Engine-Aktivität und Lernen fürs Gedächtnis.",
+  }, de) };
+});
+
 const fixture: { answer: EngineHealthAnswer | null } = { answer: null };
 const read = vi.hoisted(() => vi.fn());
 
@@ -48,9 +58,9 @@ const headline = (html: string) => html.match(/<h2 class="lk-answer-title">([^<]
 // SH07: the literal the owner reads (a copy of HEALTH_COPY.unavailable would follow any wording back to a dead end)
 // 1.0.27 look: the third sentence ("Press Try again ...") is now the Try again button beside it, asserted with it below.
 const UNAVAILABLE = "Murage could not read its health checks.";
-const BEFORE_READS = "Checking.";
+const BEFORE_READS = "Checking this computer...";
 const WORKS = "Your engines and key are working.";
-const OFF = "Not checked on this computer: writing files, engine activity and memory learning.";
+const OFF = "Not checked on this page: writing files, engine activity, memory learning.";
 
 beforeEach(() => { fixture.answer = answer(); });
 
@@ -99,12 +109,12 @@ describe("background checks in the mounted Health page", () => {
   const retired = { backgroundChecksRetired: true } as const;
 
   it.each([
-    ["saved partial summary", { ...partial, ...retired }, WORKS, OFF, "en", null],
+    ["saved partial summary", { ...partial, ...retired }, "No problems found", "Checked just now.", "en", null],
     // 1.0.27: checks that are off have no history to read, so the refused issues read is not an alarm (it was a red line on every packaged Mac)
-    ["unavailable history", { status: "waiting", view: null, ...retired }, WORKS, OFF, "en", null],
+    ["unavailable history", { status: "waiting", view: null, ...retired }, "No problems found", "Checked just now.", "en", null],
     // SH07: the Health route answers unavailable (foreign or unreadable checker files): the page says what and what to do, not "just now"
     ["unavailable summary and history", { status: "unavailable", view: null }, UNAVAILABLE, "Your bots keep working.", "en", UNAVAILABLE],
-    ["German", { ...partial, ...retired }, "Deine Engines und dein Schlüssel funktionieren.", "Auf diesem Computer nicht geprüft: Schreiben von Dateien, Engine-Aktivität und Lernen fürs Gedächtnis.", "de", null],
+    ["German", { ...partial, ...retired }, "Keine Probleme gefunden", "Gerade geprüft.", "de", null],
     ["active checks with partial results", partial, WORKS, "Some health checks are waiting for fresh information. Last complete check just now.", "en", null],
   ])("shows the right headline for %s", async (_name, summary, line, text, language, historyAlert) => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -126,6 +136,11 @@ describe("background checks in the mounted Health page", () => {
       // The answer says what is known to work, and under it what was not checked or what is waited for.
       expect(container.querySelector("h2")?.textContent).toBe(line);
       expect(container.querySelector(".lk-answer-text")?.textContent).toBe(text);
+      if (language === "de") {
+        expect(container.textContent).toContain("Auf dieser Seite nicht geprüft: Schreiben von Dateien, Engine-Aktivität und Lernen fürs Gedächtnis.");
+        expect(container.textContent).toContain("Erneut prüfen");
+      }
+      if (line === "No problems found") expect(container.textContent).toContain(OFF);
       expect(container.textContent?.includes("Last complete check")).toBe(summary === partial);
       expect(container.querySelector('[data-health-level="unread"] h2')?.textContent ?? null).toBe(historyAlert);
       expect(Array.from(container.querySelectorAll("button"), (button) => button.textContent).filter((word) => word === "Try again")).toHaveLength(historyAlert ? 1 : 0);

@@ -1,6 +1,7 @@
 export const HOST_DESKTOP: "murage:host-desktop";
 export const HOST_DESKTOP_READY: "murage:host-desktop-ready";
 export const CUA_GENERATION: "murage:cua-generation";
+export const CUA_PREVIOUS: "murage:cua-previous";
 export const CUA_STUCK: "murage:cua-stuck";
 export const CUA_INTEGRITY: "murage:cua-integrity";
 export type HostDesktopState = "locked" | "active" | "unknown";
@@ -13,6 +14,7 @@ export type HostMessage =
   | { type: typeof CUA_GENERATION; live: string | null }
   | { type: typeof CUA_GENERATION; withdrawn: string; cause: WithdrawCause }
   | { type: typeof CUA_GENERATION; retired: string; exitConfirmed: true }
+  | { type: typeof CUA_PREVIOUS; generation: string }
   | { type: typeof CUA_STUCK; generation: string }
   | { type: typeof CUA_INTEGRITY; generation: string };
 export function desktopStateFromLock(lockState: unknown): HostDesktopState;

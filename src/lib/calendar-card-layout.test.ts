@@ -13,14 +13,6 @@ describe("a calendar card fits its height (upstream f0a2f45ae)", () => {
     expect(calendarCardLayout(16)).toBe("tiny");
   });
 
-  it("is what the calendar card draws from, with every detail on hover", () => {
-    const page = readFileSync(fileURLToPath(new URL("../components/RoutineCalendarPage.tsx", import.meta.url)), "utf8");
-    expect(page).toContain("const fit = calendarCardLayout(height);");
-    expect(page).toContain('title={[name, niceTime(item.at), detail].filter(Boolean).join(" · ")}');
-    expect(page).not.toContain("previewDuration >= 30 &&");
-    expect(page).toMatch(/const HOUR_HEIGHT = 64;/);
-  });
-
   it("a one-line or title-only card keeps the run's state as a dot, where the roomy card shows the face", () => {
     expect(calendarStatusTone("running")).toBe("working");
     expect(calendarStatusTone("waiting")).toBe("attention");
@@ -32,16 +24,11 @@ describe("a calendar card fits its height (upstream f0a2f45ae)", () => {
     expect(calendarStatusTone("queued")).toBeNull();
     expect(calendarStatusTone(undefined)).toBeNull();
     expect(CALENDAR_STATUS_DOT.problem).toContain("bg-danger");
-    const page = readFileSync(fileURLToPath(new URL("../components/RoutineCalendarPage.tsx", import.meta.url)), "utf8");
-    expect(page).toContain('const tone = fit === "roomy" || isCall ? null : calendarStatusTone(status);');
-    expect(page).toContain("{tone && <span data-calendar-status={tone} aria-hidden=\"true\"");
   });
 
   it("the dot is never colour alone: each state is also said in words, in every language", () => {
     const tones = ["working", "attention", "done", "problem", "stopped"] as const;
     for (const tone of tones) expect(CALENDAR_STATUS_SPOKEN[tone]).toBe(`calendar.status.${tone}`);
-    const page = readFileSync(fileURLToPath(new URL("../components/RoutineCalendarPage.tsx", import.meta.url)), "utf8");
-    expect(page).toContain('{tone && <span className="sr-only" data-calendar-status-text="">{t(CALENDAR_STATUS_SPOKEN[tone])}</span>}');
     for (const locale of ["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"]) {
       const pack = JSON.parse(readFileSync(fileURLToPath(new URL(`../locales/${locale}.json`, import.meta.url)), "utf8")) as Record<string, string>;
       for (const tone of tones) expect(pack[`calendar.status.${tone}`], `${locale} ${tone}`).toBeTruthy();

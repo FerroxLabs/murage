@@ -6,7 +6,7 @@
 // "Phone tools (preview)" row on the Phone and other devices page), and it said the same where the switch cannot
 // help. Boots the real server (scripts/control-murage.ts) with a registered phone and a held turn that was handed
 // the phone-jobs capability, then POSTs that turn's own token to /api/internal/device/call after
-// (A) the owner turns phone tools off, and (B) the owner shares a bot (Settings sharing route), so the workspace is shared.
+// (A) the owner turns phone tools off, and (B) the owner shares a bot (Settings sharing route), which no longer turns phone tools off.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -43,7 +43,7 @@ beforeAll(async () => {
   const created = await api("POST", "/api/bots", { name: "Phone off fixture", modelSelection: { instanceId: "verification", model } });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   botId = created.body.bot.id;
-  expect((await api("PATCH", `/api/bots/${botId}`, { composio: false, computer: "off", browser: false, phoneApps: { reminders: "read" } })).status).toBe(200);
+  expect((await api("PATCH", `/api/bots/${botId}`, { composio: false, computer: "off", browser: false, autoApprove: true, phoneApps: { reminders: "read" } })).status).toBe(200);
   expect((await api("POST", `/api/bots/${botId}/messages`, { threadId: created.body.bot.threadId, text: "__fixture_hold_authority__ phone-off-se17" })).status).toBe(202);
   for (let waited = 0; waited < 30_000 && !JSON.stringify(dump()?.prompt ?? "").includes("phone-off-se17"); waited += 100) await new Promise((resolve) => setTimeout(resolve, 100));
   token = (dump()?.mcpConfig?.mcpServers as Record<string, { env?: Record<string, string> }> | undefined)?.phoneJobs?.env?.MURAGE_CONTROL_TOKEN;
@@ -58,7 +58,7 @@ it("SE17 A: phone tools turned off mid-turn: the bot is told the real switch", a
   expect(answer.body).toEqual({ ok: false, code: "off", text: "Phone tools are off. Turn them on in Settings → Phone and other devices → Preview → Phone tools (preview)." });
 }, 60_000);
 
-it("SE17 B: a bot was shared mid-turn (the workspace is shared now): the bot is told the switch cannot help here", async () => {
+it("SE17 B: a bot was shared mid-turn: the private chat's phone call still works, with the card (PHONESHARED-1028)", async () => {
   expect(token, "the held turn was handed the phone-jobs capability").toBeTruthy();
   expect((await api("PATCH", "/api/config", { features: { phoneTools: true } })).status).toBe(200);
   const other = await api("POST", "/api/bots", { name: "Shared fixture" });
@@ -66,6 +66,12 @@ it("SE17 B: a bot was shared mid-turn (the workspace is shared now): the bot is 
   // the desktop sharing route (server/sharing-routes.ts PATCH /api/bots/<id>/sharing) marks the bot shared (store.ts partitionedAt)
   const shared = await api("PATCH", `/api/bots/${other.body.bot.id}/sharing`, { mode: "all" });
   expect(shared.status, JSON.stringify(shared.body)).toBe(200);
-  const answer = await deviceCall();
-  expect(answer.body).toEqual({ ok: false, code: "off", text: "Phone tools are not available on this workspace, so they cannot be turned on here." });
+  const door = { "content-type": "application/json", "x-test-bare-loopback": "1", "x-murage-door-token": "c".repeat(64), "x-murage-phone-device": "22222222-2222-4222-8222-222222222222", "x-murage-phone-scope": "jobs" };
+  const call = deviceCall();
+  let offer: any;
+  await expect.poll(async () => (offer = ((await (await fetch(`${fixture.info.url}/api/phones/self/jobs`, { headers: door })).json()) as any).jobs?.[0]) !== undefined, { timeout: 10_000 }).toBe(true);
+  expect(offer).toMatchObject({ action: "reminders.read", bot: { id: botId } });
+  expect(offer).not.toHaveProperty("permission");
+  await fetch(`${fixture.info.url}/api/phones/self/jobs/${offer.operationId}/decline`, { method: "POST", headers: door, body: JSON.stringify({ offerId: offer.offerId }) });
+  expect((await call).body).toMatchObject({ ok: false, code: "declined" });
 }, 60_000);

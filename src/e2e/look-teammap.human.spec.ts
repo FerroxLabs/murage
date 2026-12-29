@@ -101,6 +101,19 @@ test("nothing is claimed before it is known: no Live, no numbers, no empty line 
   await expect(main(page).getByText("fixture machine words")).toBeHidden();
   await checkLook(page, main(page));
   await shot(page, "team-failed");
+  // On a phone the Details line takes a finger, closed and open, and lies over no other control.
+  const details = main(page).locator("summary", { hasText: "Details" });
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: heightFor(width) });
+    for (const state of ["closed", "open"]) {
+      await checkLook(page, main(page));
+      const own = (await details.boundingBox())!, retry = (await main(page).getByRole("button", { name: "Try again" }).boundingBox())!;
+      expect(own.height, `${state} at ${width}`).toBeGreaterThanOrEqual(44);
+      expect(retry.y, `Try again starts below Details, ${state} at ${width}`).toBeGreaterThanOrEqual(own.y + own.height - 0.5);
+      await shot(page, `team-failed-${state}-${width}`);
+      await details.click();
+    }
+  }
   down = false;
   await main(page).getByRole("button", { name: "Try again" }).click();
   await expect(main(page).getByText("Live", { exact: true })).toBeVisible();

@@ -119,7 +119,7 @@ test("float source has no recurring work or privileged bridges and both entries 
     assert.ok(read("../vite.config.ts").includes(`${kind}: fileURLToPath(new URL("./src/float/${kind}.html"`));
   }
   assert.doesNotMatch(read("../src/float/main.tsx"), /URLSearchParams|location\.search/);
-  assert.match(read("../src/components/Sidebar.tsx"), /<PinToEdgeMenuItem key="pin-to-edge" botId=\{bot.id\}/);
+  assert.match(read("../src/components/SidebarRowMenus.tsx"), /<PinToEdgeMenuItem botId=\{bot\.id\} onPinned=\{onClose\} onError=\{message => dispatch/);
 });
 test("float copy is translated in eight catalogues with matching keys, placeholders and source hashes", () => {
   const en = JSON.parse(read("../src/locales/en.json")), hashes = JSON.parse(read("../src/locales/source-hashes.json"));
