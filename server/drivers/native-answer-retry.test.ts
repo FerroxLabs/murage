@@ -40,9 +40,12 @@ for(const dead of [false,true]) it.each(['codex','claude','fuigo','gemini','pi']
  try{
   await instance.adapter.sendTurn({threadId:'retry',cwd:fixtureBotFolder(),text:engine==='claude'?'__fixture_permission_tool__':'fixture',routeAsks:true});
   const opened=await recorder.until(e=>e.type==='request.opened',8000);const id=String(opened.requestId);
+  // The ACP ask is a question: its owner picks an answer (an Allow on a question reaches the engine as a decline).
+  const questions=(opened as {questions?:{id:string}[]}).questions;
+  const press=questions?.length?{behavior:'answer' as const,answers:[{id:questions[0]!.id,selected:['yes']}]}:{behavior:'allow' as const};
   let receiptDeadline: ReturnType<typeof setTimeout> | undefined;
   try {
-   const receipt = instance.adapter.respondToRequest('retry',id,{behavior:'allow'},{answerId:'a'});
+   const receipt = instance.adapter.respondToRequest('retry',id,press,{answerId:'a'});
    if(dead){
     // Check the behavioral boundary before waiting on the explicit receipt.
     // The old Claude broker never confirms that receipt on socket loss.
@@ -55,13 +58,13 @@ for(const dead of [false,true]) it.each(['codex','claude','fuigo','gemini','pi']
   } finally { clearTimeout(receiptDeadline); }
   if(!dead){
    expect(recorder.events.filter(e=>e.type==='request.resolved'&&e.requestId===id)).toHaveLength(0);
-   expect(await instance.adapter.respondToRequest('retry',id,{behavior:'allow'},{answerId:'a'})).toEqual({state:'accepted'});
+   expect(await instance.adapter.respondToRequest('retry',id,press,{answerId:'a'})).toEqual({state:'accepted'});
    expect(attempted).toBe(2);expect(delivered).toBe(1);
    await recorder.until(e=>e.type==='turn.completed');
    if(acp||engine==='pi')expect(readFileSync(log,'utf8').trim().split('\n').map(s=>JSON.parse(s)).filter(x=>acp?x.id===900:x.type==='extension_ui_response')).toHaveLength(1);
   }else{
    await expect(recorder.until(e=>e.type==='request.resolved'&&e.requestId===id)).resolves.toMatchObject({source:'unavailable'});
-   expect(await instance.adapter.respondToRequest('retry',id,{behavior:'allow'},{answerId:'a'})).toEqual({state:'failed'});expect(attempted).toBe(1);expect(delivered).toBe(0);
+   expect(await instance.adapter.respondToRequest('retry',id,press,{answerId:'a'})).toEqual({state:'failed'});expect(attempted).toBe(1);expect(delivered).toBe(0);
   }
   const resolved=recorder.events.filter(e=>e.type==='request.resolved'&&e.requestId===id);
   expect(resolved).toHaveLength(1);expect((resolved[0] as any)?.source).toBe(dead?'unavailable':'user');

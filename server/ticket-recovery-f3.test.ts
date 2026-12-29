@@ -4,7 +4,8 @@
 // F3 02-4 (designs/F3.md section 1 "Ticket recovery", C3/C4/C5, tests 4 and 5): a synchronous ask that runs past its wait becomes a ticket that
 // survives a restart. The ticket is an ordinary started `pending_delegations` row written in the wait's own timer tick (so a reply that already
 // landed is returned, never turned into a ticket nobody settles), and its row stays until a PERSISTED receipt replaces it (receiptsPersisted).
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import fs, { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
@@ -62,6 +63,67 @@ const roomAsk = (s: Fixture, id: string) => insertRoomRequest(database(), { id, 
 const acceptedStartedRow = (s: Fixture, id: string, origin: "owner" | "room") => database().prepare(`INSERT INTO pending_delegations(id, source_thread_id, to_bot_id, from_bot_id, phase, retry_at, item, origin, turn_key,
   target_thread_id, started_at, accepted_turn_id, start_attempts, submitted_at) VALUES(?,?,?,?,'started',NULL,?,?,?,?,?,?,1,?)`)
   .run(id, s.from.threadId, s.target.id, s.from.id, JSON.stringify({ message: "look into it", depth: 0, attempts: 0 }), origin, `dlg-${id}`, s.target.threadId, Date.now(), "turn-1", Date.now());
+
+describe("receipt recovery", () => {
+  const answer = (s: Fixture, id: string) => ({ id, sourceThreadId: s.from.threadId, toBotId: s.target.id, toBotName: "Helper", status: "done" as const, result: released("the answer"), reply: { text: "the answer" } });
+  const lines = (s: Fixture, id: string) => s.store.messagesFor(s.from.threadId).filter(line => line.id === handoffReplyId(id)).map(line => line.text);
+  const expected = ["@Helper replied to the delegated task:\n\nthe answer"];
+  it.each(["read lock", "no hard links"] as const)("receipt file: answer survives immediate restart with %s", fault => {
+    const s = setup();
+    writeFileSync(receiptsFile(), fault === "read lock" ? "[]" : "[");
+    const { readFileSync: read, linkSync: link } = fs;
+    if (fault === "read lock") fs.readFileSync = ((...args: Parameters<typeof read>) => {
+      if (args[0] === receiptsFile()) throw Object.assign(new Error("locked"), { code: "EBUSY" });
+      return read(...args);
+    }) as typeof read;
+    else fs.linkSync = (from, to) => {
+      if (from === receiptsFile()) throw Object.assign(new Error("unsupported"), { code: "ENOTSUP" });
+      link(from, to);
+    };
+    syncBuiltinESMExports();
+    let failure: unknown;
+    try {
+      _loadPending();
+      acceptedStartedRow(s, "fresh", "owner");
+      try { finishHandoff(answer(s, "fresh"), () => undefined); } catch (error) { failure = error; }
+      _simulateRestart();
+      closeDatabase();
+    } finally { fs.readFileSync = read; fs.linkSync = link; syncBuiltinESMExports(); }
+    _loadPending();
+    reconcileStartedDelegations();
+    expect([failure, lines(s, "fresh"), findDelegationReceipt("fresh")?.result, startedRow("fresh")]).toEqual([undefined, expected, "the answer", undefined]);
+    expect(receiptsOnDisk().map(item => item.id)).toEqual(["fresh"]);
+    expect(readdirSync(DATA_DIR).filter(name => name.startsWith("delegation-receipts.json.corrupt-"))).toEqual([]);
+  });
+
+  const restart = () => { _simulateRestart(); closeDatabase(); _loadPending(); reconcileStartedDelegations(); };
+  const saved = (s: Fixture, id: string) => ({ ...answer(s, id), finishedAt: Date.now(), result: "the answer" });
+
+  it("a hand-off finishes after damage and its reply survives restart exactly once", () => {
+    const s = setup();
+    writeFileSync(receiptsFile(), "[");
+    _loadPending();
+    acceptedStartedRow(s, "fresh", "owner");
+    expect(() => finishHandoff(answer(s, "fresh"), () => undefined)).not.toThrow();
+    expect(lines(s, "fresh")).toEqual(expected);
+    restart();
+    expect([lines(s, "fresh"), findDelegationReceipt("fresh")?.result, startedRow("fresh")]).toEqual([expected, "the answer", undefined]);
+    expect(readdirSync(DATA_DIR).filter(name => name.startsWith("delegation-receipts.json.corrupt-"))).toEqual([]);
+  });
+
+  it.each(["null", "{}"])("one bad entry between owed replies (%s)", bad => {
+    const s = setup();
+    const bytes = `[${JSON.stringify(saved(s, "first"))},${bad},${JSON.stringify(saved(s, "last"))}]`;
+    writeFileSync(receiptsFile(), bytes);
+    restart();
+    expect([lines(s, "first"), lines(s, "last")]).toEqual([expected, expected]);
+    expect(receiptsOnDisk().map(item => item.id)).toEqual(["first", "last"]);
+    restart();
+    expect([lines(s, "first"), lines(s, "last")]).toEqual([expected, expected]);
+    const copies = readdirSync(DATA_DIR).filter(name => name.startsWith("delegation-receipts.json.corrupt-"));
+    expect(copies).toEqual([]);
+  });
+});
 
 describe("F3 02-4: the receipt that replaces a started row is a persisted one (C5, test 5)", () => {
   it("receipts file write fails twice (finalize, then the resettle), then a restart: the row is never removed, the request runs until boot, boot writes a persisted interrupted receipt, owed line, resolution 200", () => {

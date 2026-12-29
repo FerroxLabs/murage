@@ -62,8 +62,8 @@ export function PullbackObserver() {
         if (name === 'editor') { const { SectionContextDialog } = await import('../components/SectionContextDialog'); setAux(h(SectionContextDialog, { section: 'fixture', label: 'Fixture team', onClose: close })); }
         if (name === 'memory') { const { MemoryLauncher } = await import('../components/MemoryLauncher'); setAux(h(MemoryLauncher, { botId: 'pullback-bot', botName: 'Pullback bot' })); }
         if (name === 'shortcuts') { const { KeyboardShortcutsDialog } = await import('../components/KeyboardShortcutsDialog'); setNative(h(KeyboardShortcutsDialog, { open: true, onClose: () => setNative(null) })); }
-        if (name === 'bots') { const { ArchivedBotsPanel } = await import('../components/Sidebar'); setAux(h(ArchivedBotsPanel, { bots: [{ ...state.bots[0], hidden: true }], groups: [], onClose: close, onRestored: () => {}, onDeleted: () => {} })); }
-        if (name === 'channels') { const { ArchivedChannelsPanel } = await import('../components/Sidebar'); setAux(h(ArchivedChannelsPanel, { groups: [{ id: 'archived-channel', name: 'Fixture channel', memberIds: [], messages: [], section: '', createdAt: 1, threadId: 'archived-thread', defaultResponder: { kind: 'mentions' }, bulletin: '', unread: false }], onClose: close, onRestored: () => {} })); }
+        if (name === 'bots') { const { ArchivedBotsPanel } = await import('../components/SidebarArchived'); setAux(h(ArchivedBotsPanel, { bots: [{ ...state.bots[0], hidden: true }], groups: [], onClose: close, onRestored: () => {}, onDeleted: () => {} })); }
+        if (name === 'channels') { const { ArchivedChannelsPanel } = await import('../components/SidebarArchived'); setAux(h(ArchivedChannelsPanel, { groups: [{ id: 'archived-channel', name: 'Fixture channel', memberIds: [], messages: [], section: '', createdAt: 1, threadId: 'archived-thread', defaultResponder: { kind: 'mentions' }, bulletin: '', unread: false }], onClose: close, onRestored: () => {} })); }
       },
       nativeCase: async (name, warm, strict) => {
         const { NativeFixture, loadNative } = await import('./pullback-layers.native');

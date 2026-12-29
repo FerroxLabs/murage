@@ -6,6 +6,7 @@
 // copy for one team, and what the bot is doing for other teams now. Desktop
 // only: every route it reads is the owner's (server/sharing-routes.ts).
 // Loaded on first open, behind SettingsPanel's lazy boundary.
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { useCallback, useEffect, useState } from "react";
 import { api, type Bot } from "@/state/store";
 import { cn } from "@/lib/cn";
@@ -192,6 +193,7 @@ export default function BotTeamsSection({ bot }: { bot: Bot }) {
   const [mode, setMode] = useState<Mode>("none");
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [notes, setNotes] = useState<{ text: string; saved: string; revision: string; newer?: string } | null>(null);
+  useFrameDraft(notes !== null && notes.text !== notes.saved);
   const [copyTeam, setCopyTeam] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ error: boolean; text: string } | null>(null);

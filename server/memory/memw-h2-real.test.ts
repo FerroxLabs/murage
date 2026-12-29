@@ -4,6 +4,7 @@
 // index only after that callback, and every charge it sends carries opening: true while the open is pending. The helper answers the
 // process.send callback on every path: success (null), a closed channel (error: it exits 0, worker.ts index-opening send) and no IPC (resolves).
 import { fork, type ChildProcess } from "node:child_process";
+import { waitForExit } from "../testing/cleanup.ts";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
@@ -12,8 +13,14 @@ import { afterEach, expect, it } from "vitest";
 
 type Msg = { type: string; [key: string]: unknown };
 const manifest = JSON.parse(readFileSync(resolve("shared/memory-model-manifest.json"), "utf8"));
-let child: ChildProcess | null = null, root = "";
-afterEach(() => { child?.kill("SIGKILL"); child = null; if (root) rmSync(root, { recursive: true, force: true }); root = ""; });
+let child: ChildProcess | undefined, root = "";
+afterEach(async () => {
+  await waitForExit(child, { signal: "SIGKILL" });
+  if (child) expect.soft(child.exitCode !== null || child.signalCode !== null, "helper exited before cleanup").toBe(true);
+  child = undefined;
+  if (root) rmSync(root, { recursive: true, force: true });
+  root = "";
+});
 
 it("a real helper sends index-opening before anything else about the index, then its open charges carry opening: true and it initialises", async () => {
   root = mkdtempSync(join(tmpdir(), "memw-h2-real-"));

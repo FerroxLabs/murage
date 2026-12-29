@@ -37,6 +37,8 @@ posixOnly("a notification and how the phone was paired", () => {
     const { status, body } = await who.phone.bearer(who.token, "GET", `/api/mobile/push/${refs().at(-1)!.event_ref}`);
     return { status, title: body?.title, words: status === 200 ? body.body : null, chat: body?.target?.threadId ?? null, row: Boolean(body?.target?.messageId) };
   };
+  /** How many notifications of any kind this phone was sent for this bot. */
+  const buzzes = (who: Noticed, botId: string) => db((d) => (d.prepare("SELECT count(*) AS n FROM push_events WHERE binding_id=? AND bot_id=?").get(who.binding, botId) as { n: number }).n);
   beforeAll(async () => {
     door = await openPhoneDoor(fixture.info.url, DOOR);
     own = await noticed("own"); demo = await noticed("demo"); visitor = await noticed("demo");
@@ -49,7 +51,7 @@ posixOnly("a notification and how the phone was paired", () => {
     await idle(bot.id);
   };
 
-  it("a routine's result is read on the owner's phone and not on one paired with the demo code", async () => {
+  it("a routine's result is read on the owner's phone and does not reach one paired with the demo code", async () => {
     const bot = await createBot("Morning notes");
     const made = await api("POST", "/api/routines", { botId: bot.id, name: "Notes", prompt: "write the notes", enabled: false, schedule: { type: "interval", everyMinutes: 30, anchorAt: Date.now() } });
     expect(made.status, JSON.stringify(made.body)).toBeLessThan(300);
@@ -58,14 +60,14 @@ posixOnly("a notification and how the phone was paired", () => {
     await expect.poll(() => rows().length, { timeout: 40_000 }).toBeGreaterThan(0);
     const threadId = rows()[0]!.thread_id;
     expect(await opened(own, threadId)).toEqual({ status: 200, title: expect.stringContaining("Morning notes"), words: "Ask reply", chat: threadId, row: true });
-    expect(await opened(demo, threadId)).toEqual({ ...PLAIN, chat: threadId });
+    expect([buzzes(demo, bot.id), buzzes(visitor, bot.id)]).toEqual([0, 0]);
   }, 120_000);
 
-  it("a reply in the owner's chat is read on the owner's phone and not on one paired with the demo code", async () => {
+  it("a reply in the owner's chat is read on the owner's phone and does not reach one paired with the demo code", async () => {
     const bot = await createBot("Owner's chat");
     await sent(own.phone, bot);
     expect(await opened(own, bot.threadId)).toEqual({ status: 200, title: expect.stringContaining("Owner's chat"), words: "Ask reply", chat: bot.threadId, row: true });
-    expect(await opened(demo, bot.threadId)).toEqual({ ...PLAIN, chat: bot.threadId });
+    expect([buzzes(demo, bot.id), buzzes(visitor, bot.id)]).toEqual([0, 0]);
   }, 120_000);
 
   it("a reply to a message from a phone paired with the demo code is the plain notice on every such phone", async () => {
@@ -75,7 +77,7 @@ posixOnly("a notification and how the phone was paired", () => {
       .toEqual({ sender: { ...PLAIN, chat: bot.threadId }, other: { ...PLAIN, chat: bot.threadId } });
   }, 120_000);
 
-  it("the result of a routine the owner made in a chat is the plain notice on a phone paired with the demo code that wrote there last", async () => {
+  it("the result of a routine the owner made in a chat does not reach a phone paired with the demo code that wrote there last", async () => {
     const bot = await createBot("Figures");
     // the bot proposes the routine in the owner's turn and the owner confirms its card, so its result comes back to this chat
     await holdTurn(bot, "make a routine of this", desktop);
@@ -88,9 +90,10 @@ posixOnly("a notification and how the phone was paired", () => {
     expect(confirmed.status, JSON.stringify(confirmed.body)).toBe(200);
     await idle(bot.id);
     await sent(demo.phone, bot);
-    const named = () => db((d) => d.prepare("SELECT e.event_ref FROM push_events e JOIN messages m ON m.thread_id=e.thread_id AND m.id=e.message_id WHERE e.binding_id=? AND e.thread_id=? AND instr(m.json, 'Quarterly figures') > 0 AND json_extract(m.json,'$.kind')='routine.run'").all(demo.binding, bot.threadId) as unknown[]);
+    const named = () => db((d) => d.prepare("SELECT e.event_ref FROM push_events e JOIN messages m ON m.thread_id=e.thread_id AND m.id=e.message_id WHERE e.binding_id=? AND e.thread_id=? AND instr(m.json, 'Quarterly figures') > 0 AND json_extract(m.json,'$.kind')='routine.run'").all(own.binding, bot.threadId) as unknown[]);
+    const before = buzzes(demo, bot.id);
     expect((await api("POST", `/api/routines/${confirmed.body.resultId}/run`)).status).toBeLessThan(300);
     await expect.poll(() => named().length, { timeout: 40_000 }).toBeGreaterThan(0);
-    expect(await opened(demo, bot.threadId)).toEqual({ ...PLAIN, chat: bot.threadId });
+    expect(buzzes(demo, bot.id)).toBe(before);
   }, 120_000);
 });

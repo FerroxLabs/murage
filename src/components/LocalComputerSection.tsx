@@ -58,7 +58,7 @@ interface Status {
 
 function Step({ n, title, done, children }: { n: number; title: string; done: boolean; children?: React.ReactNode }) {
   return (
-    <div className="flex gap-3">
+    <div className="lk-frow gap-3">
       <div
         className={cn(
           "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full text-[11px]",
@@ -92,10 +92,8 @@ function ActionButton({
     <button
       onClick={onClick}
       disabled={pending !== null}
-      className={cn(
-        "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.5px] font-medium disabled:opacity-50",
-        danger ? "bg-danger/15 text-danger hover:bg-danger/20" : "bg-accent text-white hover:brightness-110",
-      )}
+      className="lk-btn gap-1.5"
+      data-kind={danger ? "danger" : "secondary"}
     >
       {pending === action && <Loader2 size={13} className="animate-spin" />}
       {children}
@@ -283,8 +281,8 @@ export function LocalComputerSection() {
         title="Isolation"
         subtitle="Shared keeps the original single-desktop behavior. Per bot gives each bot its own container, workspace, viewer port, lease, and idle timer."
       >
-        <div className="flex overflow-hidden rounded-lg border border-hairline/40">
-          {(["shared", "per-bot"] as const).map((mode, index) => (
+        <div className="lk-seg">
+          {(["shared", "per-bot"] as const).map((mode) => (
             <button
               key={mode}
               type="button"
@@ -292,17 +290,13 @@ export function LocalComputerSection() {
               data-selected={(status?.mode ?? "shared") === mode ? "true" : "false"}
               disabled={!status || policyPending}
               onClick={() => void savePolicy(mode, status?.max_instances ?? 2)}
-              className={cn(
-                "flex-1 px-3 py-2 text-[13px] disabled:opacity-50",
-                index > 0 && "border-l border-hairline/40",
-                (status?.mode ?? "shared") === mode ? "bg-accent/15 font-semibold text-accent-text" : "text-ink-secondary hover:text-ink",
-              )}
+              className="flex-1"
             >
               {mode === "shared" ? "Shared" : "Per bot"}
             </button>
           ))}
         </div>
-        <div className="mt-3 flex items-center justify-between gap-3">
+        <div className="lk-frow mt-3">
           <div>
             <div className="text-[13px] text-ink">Maximum per-bot desktops</div>
             <div className="text-[11.5px] text-ink-secondary">Limits storage and host resource use; each running desktop may use up to 4 GB and 2 CPUs.</div>

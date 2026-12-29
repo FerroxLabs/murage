@@ -64,7 +64,9 @@ const mcpEnableCard = z.object({
   command: text.optional(), args: strings.optional(), url: text.optional(), transport: z.enum(["http", "sse"]).optional(),
   pendingKeys: strings, enabled: boolean.optional(), error: text.optional(),
 }).strict();
-const card = z.object({
+// Older projections wrote absent card members as null. Check the same shape without changing the source.
+const card = z.preprocess(value => value && typeof value === "object" && !Array.isArray(value)
+  ? Object.fromEntries(Object.entries(value).filter(([, field]) => field !== null)) : value, z.object({
   title: text, options: strings,
   // bot email cards (server/email/cards.ts): a backup carries them, mail text stripped (sanitizeStagedEmailRows); a restore rebuilds them
   kind: z.enum(INSTALLATION_CARD_KINDS).optional(), publish: publishCard.optional(), mcpEnable: mcpEnableCard.optional(),
@@ -75,7 +77,7 @@ const card = z.object({
   // A guided first run survives a restore intact, so the transcript still
   // reads as the conversation it was rather than as a row of blank cards.
   setup: setupCard.optional(),
-}).passthrough();
+}).passthrough());
 const connector = z.object({ slug: text, alias: text.optional(), label: text, description: text, status: z.enum(["required", "authorizing", "connected", "failed"]), resumeKey: text, error: text.optional(), dismissed: boolean.optional(), resumed: boolean.optional() }).passthrough();
 const mcpSignIn = z.object({ name: text, host: text, bot: text, reason: z.enum(["sign-in-ended", "needs-more-access"]), status: z.enum(["required", "signed-in"]), resumeKey: text, title: text, body: text, phone: text, error: text.optional(), dismissed: boolean.optional(), resumed: boolean.optional() }).passthrough();
 const secret = z.object({ target: z.custom<string>((value) => isCredentialTargetId(value) || isMcpCredentialId(value)), label: text, description: text, placeholder: text, helpUrl: text, requestKey: text, provided: boolean.optional(), dismissed: boolean.optional(), resumed: boolean.optional(), error: text.optional() }).passthrough();

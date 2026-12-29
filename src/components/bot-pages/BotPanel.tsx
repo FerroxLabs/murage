@@ -67,7 +67,7 @@ export function BotPanel({ bot, section, embedded = false }: { bot: Bot; section
         </button>
       </div>}
 
-      <div data-settings-scroll className="min-h-0 flex-1 overflow-y-auto px-5 pb-5 [--box-pad:1.25rem]">
+      <div data-settings-scroll className="[container-type:size] min-h-0 flex-1 overflow-y-auto px-5 pb-5 [--box-pad:1.25rem]">
         <div className="flex flex-col gap-4 pt-4">
           {/* Below md this panel covers the chat, and the chat is where the
               app's error banner renders — a refused role change would land

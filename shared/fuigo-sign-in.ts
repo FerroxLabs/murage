@@ -10,10 +10,12 @@ export const FUIGO_SIGN_IN_SENTENCES = {
   xai: "Fuigo's own xAI sign-in doesn't work here yet. Choose a Grok model under Flux Router, or a Grok plan model.",
 } as const;
 export type FuigoSignIn = keyof typeof FUIGO_SIGN_IN_SENTENCES;
+export const isFuigoSignIn = (name: string): name is FuigoSignIn => Object.hasOwn(FUIGO_SIGN_IN_SENTENCES, name);
 
-/** Which of Fuigo's sign-ins a Fuigo model id runs on (`chatgpt/<model>`, `xai/<model>`), or null. */
+/** Which of Fuigo's sign-ins a Fuigo model id names (`chatgpt/<model>`, `xai/<model>`), or null. The owner's own settings may give such a
+ *  name to a model of theirs, or another name to a sign-in's: a caller that refuses a message asks server/fuigo-sign-in-model.ts. */
 export function fuigoSignInOf(model: string | null | undefined): FuigoSignIn | null {
   const at = model?.indexOf("/") ?? -1;
   const name = at > 0 ? model!.slice(0, at) : "";
-  return Object.hasOwn(FUIGO_SIGN_IN_SENTENCES, name) ? name as FuigoSignIn : null;
+  return isFuigoSignIn(name) ? name : null;
 }

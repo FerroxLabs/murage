@@ -7,6 +7,7 @@
 // on first use (POST /api/bots/:id/work-threads). The rows come from the
 // harness's `sharedRows`, which only the owner's surfaces carry, so the
 // desktop and the paired phone show them and nothing else does.
+import { leaveSettingsPage } from "@/lib/settings-leave";
 import { useEffect, useRef, useState } from "react";
 import { Users } from "lucide-react";
 import { api, useStore, type Bot } from "@/state/store";
@@ -77,7 +78,7 @@ export function SidebarSharedRows({ section, onNavigate }: { section: string; on
       {rows.map(({ bot, row }) => (
         <SharedRowButton key={`${bot.id}:${row.teamId ?? row.teamName}`} bot={bot} row={row}
           selected={state.activeView === "chat" && state.selectedId === bot.id && row.threadId !== null && bot.threadId === row.threadId}
-          onOpen={() => void open(bot, row)}
+          onOpen={() => leaveSettingsPage(() => void open(bot, row))}
           onPrefetch={() => {
             stopPrefetch();
             if (row.threadId && row.threadId !== bot.threadId) {

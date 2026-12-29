@@ -3,12 +3,12 @@
 .project-board { width: 100%; max-width: 100%; isolation: isolate; }
 .project-board-scroll { width: 100%; max-width: 100%; scrollbar-gutter: stable; }
 .project-board-columns { display: flex; align-items: stretch; gap: 12px; min-width: 0; }
-.project-board-column { flex: 0 0 280px; min-width: 0; }
+.project-board-column { background: var(--tile); border-radius: 12px; padding: 8px; flex: 0 0 280px; min-width: 0; }
 .project-board-cell { min-height: 160px; height: calc(100% - 60px); }
 .project-board-lane { margin-bottom: 16px; }
-.project-board[data-layout="phone"] .project-board-column { flex: 0 0 100%; width: 100%; }
-.project-board[data-layout="two"] .project-board-column { flex: 0 0 calc((100% - 12px) / 2); }
-.project-board-card { overflow-wrap: anywhere; }
+.project-board[data-layout="phone"] .project-board-column { background: var(--tile); border-radius: 12px; padding: 8px; flex: 0 0 100%; width: 100%; }
+.project-board[data-layout="two"] .project-board-column { background: var(--tile); border-radius: 12px; padding: 8px; flex: 0 0 calc((100% - 12px) / 2); }
+.project-board-card { background: var(--color-card); border-radius: 10px; padding: 8px 10px; overflow-wrap: anywhere; }
 .project-board-card button { touch-action: pan-y; }
 .project-board-floating { pointer-events: none; position: fixed; left: 0; top: 0; z-index: 100; width: 260px; max-width: 80vw; overflow-wrap: anywhere; opacity: .92; }
 .project-board-placeholder { height: 5px; border: 2px solid var(--color-accent); border-radius: 3px; }

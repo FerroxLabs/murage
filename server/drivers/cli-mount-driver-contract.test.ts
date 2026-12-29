@@ -166,6 +166,11 @@ describe.each(["claude", "codex"])("S1 %s launch contract", engine => {
     expect(diffWarmKey(one!, two!)).toBe("baseUrl");
     expect(flux!.pid).not.toBe(signin!.pid);
   });
+  it.each(engine === "claude" ? [true, false] : [])("T-BROWSER-UP-FRONT: a turn that is about the browser offers its tools from the first request (%s)", async preloadBrowserTools => {
+    const { mcpConfig } = await run({ preloadBrowserTools, integrations: { ...input().integrations, browser: { command: process.execPath, args: ["-e", "process.stdin.resume()"], env: {} } } });
+    const marked = Object.entries(mcpConfig.mcpServers as Record<string, any>).filter(([, server]) => server.alwaysLoad === true).map(([name]) => name);
+    expect(marked).toEqual(preloadBrowserTools ? ["browser"] : []);
+  });
   it("T-S1-NO-ADOPTION: a mounted turn cannot take the process used by an unmounted draft", async () => {
     const first = await run({ draftOnly: true, integrations: {} });
     const second = await run({ resumeCursor: engine === "claude" ? "fake-session" : "codex-thread-1" });
@@ -215,7 +220,7 @@ describe.each(["claude", "codex"])("S1 %s launch contract", engine => {
     const notices = recorder.events.filter(event => event.type === "item.started" && event.itemType === "tool" && event.toolKind === "notice");
     const dump = join(scratch, "dump.json");
     // MAIN 11:08Z allows transport loss on both audiences and drops tools whose wipe wrapper died.
-    const name = kind === "wipe" ? "notes" : kind === "non-owner" ? "browser" : kind;
+    const name = kind === "wipe" ? "notes (the connection to it was lost)" : kind === "non-owner" ? "browser" : kind;
     expect(done).toMatchObject({ ok: true });
     expect(existsSync(dump)).toBe(true);
     expect(notices).toEqual([expect.objectContaining({ threadId, title: `Murage couldn't use the ${name} for this reply.` })]);
@@ -295,7 +300,7 @@ describe.each(["claude", "codex"])("S1 %s launch contract", engine => {
     expect(await recorder.until(event => event.type === "turn.completed" && event.turnId === sent.turnId)).toMatchObject({ ok: true });
     if (mode === "silent") await serverWarned();
     expect(recorder.events.filter(event => event.type === "item.started" && event.itemType === "tool" && event.toolKind === "notice"))
-      .toEqual([expect.objectContaining({ title: "Murage couldn't use the notes for this reply." })]);
+      .toEqual([expect.objectContaining({ title: `Murage couldn't use the notes (${mode === "silent" ? "it did not answer" : "its program closed by itself"}) for this reply.` })]);
   }, 40_000);
   // q1026-mountdown: the engine's own bound (MCP_TIMEOUT) is far longer than a short reply. A server of the owner that never answers
   // must not hold the reply and must be named to the owner when the reply ends first; one that answered is not named.
@@ -325,7 +330,7 @@ describe.each(["claude", "codex"])("S1 %s launch contract", engine => {
     expect(Date.now() - started).toBeLessThan(20_000);
     const notices = recorder.events.filter(event => event.type === "item.started" && event.itemType === "tool" && event.toolKind === "notice");
     if (mode === "silent") {
-      expect(notices).toEqual([expect.objectContaining({ title: "Murage couldn't use the notes for this reply." })]);
+      expect(notices).toEqual([expect.objectContaining({ title: "Murage couldn't use the notes (it did not answer) for this reply." })]);
       expect(warning.mock.calls.some(([line]) => String(line).includes('mount="notes" cause=server'))).toBe(true);
     } else expect(notices).toEqual([]);
   }, 40_000);
@@ -340,7 +345,7 @@ describe.each(["claude", "codex"])("S1 %s launch contract", engine => {
     expect(await recorder.until(event => event.type === "turn.completed" && event.turnId === sent.turnId, 20_000)).toMatchObject({ ok: true });
     expect(existsSync(received)).toBe(true);
     if (mode === "silent") {
-      expect(noticesOf(recorder, sent.turnId)).toEqual([expect.objectContaining({ title: "Murage couldn't use the notes for this reply." })]);
+      expect(noticesOf(recorder, sent.turnId)).toEqual([expect.objectContaining({ title: "Murage couldn't use the notes (it did not answer) for this reply." })]);
       expect(warning.mock.calls.some(([line]) => String(line).includes('mount="notes" cause=server'))).toBe(true);
     } else expect(noticesOf(recorder, sent.turnId)).toEqual([]);
   }, 40_000);
@@ -361,7 +366,7 @@ describe.each(["claude", "codex"])("S1 %s launch contract", engine => {
     const first = await instance.adapter.sendTurn({ ...input(), integrations });
     expect(await recorder.until(event => event.type === "turn.completed" && event.turnId === first.turnId, 20_000)).toMatchObject({ ok: true });
     expect(existsSync(received)).toBe(true);
-    expect(noticesOf(recorder, first.turnId)).toEqual([expect.objectContaining({ title: "Murage couldn't use the notes for this reply." })]);
+    expect(noticesOf(recorder, first.turnId)).toEqual([expect.objectContaining({ title: "Murage couldn't use the notes (it did not answer) for this reply." })]);
     writeFileSync(release, "1");
     const before = listed();
     vi.stubEnv("FAKE_CLAUDE_REPLY_GATE", replyGate);
@@ -465,7 +470,7 @@ describe("T-MOUNT-DOWNSTREAM-SHORT antigravity", () => {
     expect(await recorder.until(event => event.type === "turn.completed" && event.turnId === sent.turnId, 20_000)).toMatchObject({ ok: true });
     expect(existsSync(received)).toBe(true);
     if (mode === "silent") {
-      expect(noticesOf(recorder, sent.turnId)).toEqual([expect.objectContaining({ title: "Murage couldn't use the notes for this reply." })]);
+      expect(noticesOf(recorder, sent.turnId)).toEqual([expect.objectContaining({ title: "Murage couldn't use the notes (it did not answer) for this reply." })]);
       expect(warning.mock.calls.some(([line]) => String(line).includes('mount="murage-custom-notes" cause=server'))).toBe(true);
     } else expect(noticesOf(recorder, sent.turnId)).toEqual([]);
   }, 40_000);
@@ -480,7 +485,7 @@ describe("T-MOUNT-DOWNSTREAM-SHORT antigravity", () => {
     expect(existsSync(received)).toBe(true);
     expect(warning.mock.calls.filter(([line]) => String(line).includes("seals the relay"))).toEqual([]);
     expect(done).toMatchObject({ ok: true });
-    expect(noticesOf(recorder, sent.turnId)).toEqual([expect.objectContaining({ title: "Murage couldn't use the notes for this reply." })]);
+    expect(noticesOf(recorder, sent.turnId)).toEqual([expect.objectContaining({ title: "Murage couldn't use the notes (its program closed by itself) for this reply." })]);
     expect(warning.mock.calls.some(([line]) => String(line).includes('mount="murage-custom-notes" cause=server'))).toBe(true);
   }, 40_000);
   // 1.0.26: the owner's own server that never starts was named under every reply of every chat.

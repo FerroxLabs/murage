@@ -29,6 +29,11 @@ export const ROUTER_FIXTURE = `
       // Once a model has ended (h145-ended.txt names it) the router answers 410 model_retired, in the header only, and names what to use.
       const endedFile = h145Path.join(h145Data, 'h145-ended.txt');
       if (h145Fs.existsSync(endedFile) && h145Fs.readFileSync(endedFile, 'utf8') === model) return new Response(JSON.stringify({error:{message:model + ' has been retired. Use flux-pinned-kimi-k3-1 instead.'}}), {status:410, headers:{'content-type':'application/json', 'X-Flux-Error':'model_retired'}});
+      // h145-tool-first.txt: a turn starts with one tool call, so what follows comes after a step has run.
+      if (h145Fs.existsSync(h145Path.join(h145Data, 'h145-tool-first.txt')) && !JSON.parse(String(init?.body ?? '{}')).messages.some(m => m.role === 'tool')) return new Response(h145Frame({choices:[{delta:{tool_calls:[{index:0, id:'h145-call-1', type:'function', function:{name:'agents_list_bots', arguments:'{}'}}]}, finish_reason:'tool_calls'}]}) + 'data: [DONE]' + String.fromCharCode(10, 10), {status:200, headers:{'content-type':'text/event-stream'}});
+      // h145-key-answer.txt: what the router answers for the key itself (an expired or blocked one), as {status, headers, body}.
+      const keyFile = h145Path.join(h145Data, 'h145-key-answer.txt'), keyAnswer = h145Fs.existsSync(keyFile) && h145Fs.readFileSync(keyFile, 'utf8');
+      if (keyAnswer) { const {status, headers, body} = JSON.parse(keyAnswer); return new Response(JSON.stringify(body), {status, headers:{'content-type':'application/json', ...headers}}); }
       const paid = h145Fs.existsSync(planFile) && h145Fs.readFileSync(planFile, 'utf8') === 'paid';
       if (!paid && !['flux-auto', 'flux-fast'].includes(model)) return new Response(JSON.stringify({detail:{error:'premium_locked', requested_model:model, reason:'Premium models require an active paid plan with a cleared payment.', skip_with:'/home/billing'}}), {status:402, headers:{'content-type':'application/json'}});
       if (stream === false) return Response.json({choices:[{message:{content:JSON.stringify({proposals:[], stance:[], episode:null})}, finish_reason:'stop'}], usage:{prompt_tokens:11, completion_tokens:7}});

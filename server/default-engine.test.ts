@@ -24,6 +24,8 @@
 // broke the tool they bought for their day job.
 
 import { describe, expect, it, vi } from "vitest";
+import { ProviderRegistry } from "./harness/registry.ts";
+import { makeFakeDriver } from "./testing/fake-driver.ts";
 import { DATA_DIR } from "./config.ts";
 import { Store } from "./store.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
@@ -45,6 +47,21 @@ const CLAUDE_SIGNED_IN = engine({
 });
 
 describe("which engine a brand new bot lands on", () => {
+  it.each(["grokAgent", "copilotAgent", "openclawAgent", "ompAgent", "hermesAgent", "piAgent", "customAcp",
+    "qwenAgent", "droidAgent", "geminiAgent", "devinAgent", "kiroAgent"])("new bot keeps the subscription preference for %s", async kind => {
+    const { driver } = makeFakeDriver({ kind });
+    const registry = new ProviderRegistry([driver]);
+    await registry.load({ plan: { driver: kind } });
+    try {
+      for (const authenticated of [true, false, undefined]) {
+        registry.get("plan")!.snapshot = async () => ({ state: "available", version: null, authenticated });
+        const [plan] = await registry.describe();
+        expect(pickDefaultEngine([FUIGO, plan]).instanceId).toBe(authenticated ? "plan" : "fuigo");
+        expect(pickDefaultEngine([plan, CLAUDE_SIGNED_IN]).instanceId).toBe("claude");
+      }
+    } finally { await registry.disposeAll(); }
+  });
+
   it("does not move somebody off a subscription they already pay for", () => {
     // THE ONE THAT COSTS REAL MONEY IF IT IS WRONG.
     //

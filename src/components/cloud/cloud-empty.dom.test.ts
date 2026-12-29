@@ -46,7 +46,7 @@ function screen() {
     status: [...view.querySelectorAll("p")].map((p) => p.textContent).filter((line) => line === "Your Cloud home is not connected yet."),
     lines: [...view.querySelectorAll("li")].map((li) => li.textContent),
     buttons: buttons.map((b) => b.textContent),
-    primary: buttons.filter((b) => b.className.split(/\s+/).includes("bg-accent")).map((b) => b.textContent),
+    primary: buttons.filter((b) => b.getAttribute("data-kind") === "primary").map((b) => b.textContent),
     price: /[$€£]|\d+\s*(a|per|\/)\s*month/i.test(view.textContent ?? ""),
   };
 }

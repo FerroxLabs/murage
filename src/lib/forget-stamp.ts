@@ -9,6 +9,10 @@ export const FORGET_STAMP_STORAGE_KEY = "murage-forget-stamp-1026";
 
 type StampStorage = Pick<Storage, "getItem" | "setItem">;
 let held: string | undefined;
+const changed = new Set<() => void>();
+/** Calls `listener` whenever another stamp or another run of the server is learned, the first one included, or the details were dropped: what the server holds only in its
+ * memory (a step's detail) may be gone. Answers the removal. */
+export function onForgetStamp(listener: () => void): () => void { changed.add(listener); return () => { changed.delete(listener); }; }
 
 function storage(): StampStorage | undefined {
   try { return typeof localStorage === "undefined" ? undefined : localStorage; } catch { return undefined; }
@@ -28,6 +32,18 @@ export function learnForgetStamp(value: unknown, to: StampStorage | undefined = 
   if (typeof value !== "string" || !value || value === held) return;
   held = value;
   try { to?.setItem(FORGET_STAMP_STORAGE_KEY, value); } catch { /* memory only */ }
+  for (const listener of [...changed]) listener();
+}
+
+/** The server let go of the steps' details though no new stamp was written (a Forget that could not start): the held value still counts. */
+export function detailsDropped(): void { for (const listener of [...changed]) listener(); }
+
+let run: string | undefined;
+/** The live stream's hello says which run of the server answers. */
+export function learnServerRun(bootId: unknown): void {
+  if (typeof bootId !== "string" || !bootId || bootId === run) return;
+  run = bootId;
+  for (const listener of [...changed]) listener();
 }
 
 /** What a stamp read answered: a value, no answer (network, abort, 5xx, a null stamp), or anything else (fail closed). */

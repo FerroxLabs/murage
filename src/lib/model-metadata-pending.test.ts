@@ -5,13 +5,13 @@
 // it is no longer part of the first paint. Its own file on purpose: these
 // tests observe the module BEFORE the chunk has arrived, and vitest gives each
 // test file a fresh module instance.
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { PickerPriceNote, PickerRowMeta, pickerRowTitle } from "../components/ModelPickerDialog";
+import { costTitle, pickerRowTitle } from "../components/ModelPickerDialog";
+import { costStep } from "./model-picker-view.ts";
 import { lookupModelMetadata, modelMetadataLoads, modelMetadataReady, preloadModelMetadata, subscribeModelMetadata } from "./model-metadata.ts";
-import { PRICE_UNKNOWN, isPricePending, pickerModels, type PickerEngine } from "./provider-model-picker.ts";
+import { pickerModels, type PickerEngine } from "./provider-model-picker.ts";
+import { PRICE_UNKNOWN, isPricePending } from "./provider-model-picker-dialog.ts";
 
 const claude: PickerEngine = {
   instanceId: "claudeAgent",
@@ -20,7 +20,6 @@ const claude: PickerEngine = {
   snapshot: { state: "available", authenticated: true },
   models: { default: "claude-opus-5", options: [{ id: "claude-opus-5", label: "Claude Opus 5" }, { id: "flux-fast", label: "Flux Fast" }] },
 };
-const rowMeta = (row: ReturnType<typeof pickerModels>[number]) => renderToStaticMarkup(createElement(PickerRowMeta, { row }));
 // Subscribed before anything can start the fetch (the first lookup below does).
 let heard = 0;
 const stop = subscribeModelMetadata(() => { heard += 1; });
@@ -39,15 +38,15 @@ describe("the price snapshot arrives after the first paint", () => {
     expect(opus!.label).toBe("Claude Opus 5");
     expect(opus!.pricing).toBeUndefined();
     expect(isPricePending(opus!)).toBe(true);
-    expect(pickerRowTitle(opus!)).toBe("");
-    const markup = rowMeta(opus!);
-    expect(markup).toContain("data-price-pending");
-    expect(markup).not.toContain(PRICE_UNKNOWN);
+    expect(pickerRowTitle(opus!)).toBe("Recommended");
+    // no mark yet, and the hover does not call it unknown
+    expect(costStep(opus!)).toBeUndefined();
+    expect(pickerRowTitle(opus!)).not.toContain(PRICE_UNKNOWN);
     // a Flux band is Murage's own and needs no snapshot
     expect(isPricePending(flux!)).toBe(false);
-    expect(rowMeta(flux!)).toContain("$");
-    // the dated note waits rather than showing undated
-    expect(renderToStaticMarkup(createElement(PickerPriceNote, { shown: true }))).toBe("");
+    expect(pickerRowTitle(flux!)).toContain("$");
+    // the dated words of the marks wait rather than showing undated
+    expect(costTitle()).toBeUndefined();
     expect(lookupModelMetadata("claude-opus-5", "anthropic")).toBeNull();
     expect(modelMetadataLoads()).toBe(0);
   });
@@ -61,9 +60,9 @@ describe("the price snapshot arrives after the first paint", () => {
     const [opus] = pickerModels(claude, []);
     expect(opus!.pricing?.outputPerMillion).toBe(25);
     expect(isPricePending(opus!)).toBe(false);
-    expect(rowMeta(opus!)).not.toContain("data-price-pending");
+    expect(costStep(opus!)).toBe(3);
     expect(pickerRowTitle(opus!)).toContain("Output $25/M");
-    expect(renderToStaticMarkup(createElement(PickerPriceNote, { shown: true }))).toContain("Bands are approximate");
+    expect(costTitle()).toMatch(/^Bands are approximate, from published rates, \w+ \d{4}$/);
     expect(modelMetadataLoads()).toBe(1);
   });
 });

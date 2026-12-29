@@ -67,6 +67,7 @@ async function mount(page: Page, { surface = "desktop", unreadable = false, widt
   });
   await page.goto(`${origin}/__apps?skin=${skin}&surface=${surface}`);
   await expect(page.getByRole("dialog", { name: "Connected apps" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Connected apps", exact: true })).toBeVisible();
   return calls;
 }
 const opened = (page: Page) => page.evaluate(() => (window as any).opened as string[]);
@@ -103,6 +104,7 @@ for (const [skin, width] of [["dark", 1100], ["light", 390]] as const) test(`the
   await page.keyboard.press("Escape");
   await expect(label).toHaveCount(0);
   await expect(page.getByRole("dialog", { name: "Connected apps" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Connected apps", exact: true })).toBeVisible();
   await expect(connect).toBeFocused();
   await connect.click();
   await expect(label).toBeVisible();
@@ -132,6 +134,7 @@ for (const [skin, width] of [["dark", 1100], ["light", 390]] as const) test(`the
 
 test("an additional account keeps its own wording and sends only its confirmed label", async ({ page }) => {
   const calls = await mount(page);
+  await page.getByRole("button", { name: "GitHub", exact: true }).click();
   const add = page.locator('[data-connector-action="github"]');
   await expect(add).toHaveText("Add account");
   await add.click();
@@ -176,4 +179,14 @@ test("a remote viewer cannot open the label form or authorize", async ({ page })
   await connect.click({ force: true });
   await expect(page.getByRole("textbox", { name: /^Label for/ })).toHaveCount(0);
   expect(calls.authorize).toEqual([]);
+});
+
+test("Connected apps stays inside the visual viewport when the keyboard opens", async ({ page }) => {
+  await mount(page);
+  await page.evaluate(() => document.documentElement.style.setProperty("--vvh", "320px"));
+  const dialog = page.getByRole("dialog", { name: "Connected apps" });
+  const bounds = await dialog.evaluate(element => element.getBoundingClientRect().toJSON());
+  expect(bounds.top).toBeGreaterThanOrEqual(24);
+  expect(bounds.bottom).toBeLessThanOrEqual(320 - 24);
+  await expect(dialog.getByRole("heading", { name: "Connected apps" })).toBeInViewport();
 });

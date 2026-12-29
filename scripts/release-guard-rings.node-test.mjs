@@ -131,3 +131,20 @@ test("B6(g) a ring_op run refuses publish or artifact_only, and the schedule map
   const env = workflow.jobs.prepare.steps.find((s) => s.id === "mode").env.RING_OP;
   assert.equal(env, "${{ github.event_name == 'schedule' && 'resign' || inputs.ring_op }}");
 });
+
+// Whether the runner would run a prepare step, from the step's own `if` (contains, fromJSON and == are plain JS here).
+function runs(step, ringOp) {
+  if (step.if === undefined) return true;
+  const expression = String(step.if).replace(/^\$\{\{([\s\S]*)\}\}$/, "$1");
+  return Boolean(new Function("steps", "contains", "fromJSON", `return (${expression});`)(
+    { mode: { outputs: { ring_op: ringOp } } }, (list, value) => list.includes(value), JSON.parse));
+}
+
+test("B6(h) an unreachable build download never stops halt, kill, pin-latest or the daily resign; every other run keeps the check", () => {
+  const check = workflow.jobs.prepare.steps.find((s) => s.run === "node scripts/check-release-assets.mjs");
+  assert.ok(check);
+  assert.equal(check["continue-on-error"], undefined);
+  const ops = workflow.on.workflow_dispatch.inputs.ring_op.options;
+  assert.deepEqual(ops.filter((op) => !runs(check, op)).sort(), ["halt", "kill", "pin-latest", "resign"]);
+  assert.equal(runs(check, ""), true, "a normal release run always checks its build inputs");
+});

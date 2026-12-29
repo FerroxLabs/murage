@@ -8,7 +8,7 @@ import type { VoiceEndpoint } from "../voice/voice-routes.ts";
 
 const cfg = (tts?: AppConfig["tts"]) => ({ tts }) as AppConfig;
 const FLUX: VoiceEndpoint = { via: "flux", label: "Flux Router", baseUrl: "https://api.fluxrouter.ai/v1", key: "flux-test", model: "flux-voice-speak" };
-const OPENAI: VoiceEndpoint = { via: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1", key: "own-openai", model: "gpt-4o-mini-tts" };
+const OPENAI: VoiceEndpoint = { via: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1", key: "own-openai", model: "openai-speech-fixture" };
 
 describe("choosing the voice engine", () => {
   it("defaults to hosted voices when nothing was chosen, no ElevenLabs key is saved, and Flux or an OpenAI key can speak", () => {
@@ -136,7 +136,7 @@ describe("Flux speech", () => {
     expect(sent).toEqual({
       url: "https://api.openai.com/v1/audio/speech",
       auth: "Bearer own-openai",
-      body: { model: "gpt-4o-mini-tts", input: "Hello.", voice: "cedar", response_format: "mp3" },
+      body: { model: "openai-speech-fixture", input: "Hello.", voice: "cedar", response_format: "mp3" },
     });
     const rejected = (async () => new Response("{}", { status: 401 })) as unknown as typeof fetch;
     await expect(synthesize("Hi.", "marin", OPENAI, rejected)).rejects.toThrow("OpenAI rejected the saved key");

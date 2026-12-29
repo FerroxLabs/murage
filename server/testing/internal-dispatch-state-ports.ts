@@ -139,10 +139,13 @@ export function dispatchStatePorts(context:InternalPortContext):StatePort[]{
     port("webReadGuard",()=>{const fixture=required<ReturnType<typeof webReadTestSeam>>("webReadFixture");return (guard=>fixture?.unready?{...guard,ready:false}:guard)(createGuard(fixture?.seams));}),
     // module flags and memos at their index.ts initial values (computerToolAsked :2490, catalogSearchMemo/Epoch :32586)
     port("computerToolAsked",()=>false),
+    port("switchingDriver",()=>false),
     port("catalogSearchMemo",()=>null),
     port("catalogSearchEpoch",()=>0),
     port("engineSignInResume",()=>new EngineSignInResume()),
     port("confirmedStopTurns",()=>new PendingTurnKeys()),
+    port("stopCloseDenied",()=>new PendingTurnKeys()),
+    port("roomEngineAsked",()=>new WeakSet()),
     port("acpBriefStreaks",()=>new GatewayBusyStreaks()),
     port("remoteControl",()=>new RemoteControl(context.dataDir)),
     port("reloadEnded",()=>new ReloadEndedTurns(callbacks<ConstructorParameters<typeof ReloadEndedTurns>[0]>(context,"reloadEnded",{
@@ -188,6 +191,7 @@ export function dispatchStatePorts(context:InternalPortContext):StatePort[]{
     port("ownerLimitContinuations",()=>new OwnerLimitContinuations(context.production("ownerLimitSnapshotCurrent"))),
     // A limit switch its engine turned down: the start-failure path reaches the way back and the next resend. Each at its index.ts initial
     // value: empty containers, the real sequencer, admission and unread-steer classes, and one symbol of this fixture.
+    port("birthStates",()=>new Map()),
     port("refusedBackups",()=>new Map()),
     port("limitCardPhoneCarry",()=>new Map<string,boolean>()),
     port("failoverPhoneCarry",()=>new Map<string,boolean>()),

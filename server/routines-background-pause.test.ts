@@ -38,3 +38,15 @@ it("manual work remains available and existing active time limits continue while
   f.pause(true);f.manager.runNow(routine.id);await f.manager.tick();await vi.waitFor(()=>expect(f.started).toEqual(["manual"]));
   expect(f.interrupt).not.toHaveBeenCalled();f.advance(6*60000);await f.manager.tick();expect(f.interrupt).toHaveBeenCalledTimes(1);
 });
+it("webhook and channel deliveries have no optional routine timeout", async () => {
+  const f = fixture();
+  const input = { webhookId: "hook", webhookName: "Hook", prompt: "Check", botId: "a", runOn: "ember" as const, deliveryId: "event", receivedAt: f.now() };
+  f.manager.enqueueWebhook(input);
+  f.manager.enqueueWebhook({ ...input, botId: "b", deliveryId: "message", telegramConnectionId: "paired-owner", humanPrincipal: { personId: "workspace-owner", bindingId: "local", revision: 1 } });
+  await f.manager.tick();
+  await vi.waitFor(() => expect(f.started.sort()).toEqual(["channel", "webhook"]));
+  f.advance(12 * 60 * 60_000);
+  await f.manager.enforceRunLimits();
+  expect(f.manager.listRuns().map(run => [run.status, run.timeoutMinutes])).toEqual([["running", undefined], ["running", undefined]]);
+  expect(f.interrupt).not.toHaveBeenCalled();
+});

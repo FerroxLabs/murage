@@ -12,6 +12,7 @@ import path from 'node:path';
 import { safeWipe } from './testing/safe-wipe.mjs';
 import { privateTestDirectory } from './testing/private-test-dir.ts';
 import { createBrowserExtensionService, GRANT_FAILED_TEXT, GRANT_CONTINUE_TEXT } from './browser-extension-service.ts';
+import { fixture as decisionFixture, d as decision } from './decision/fixture.ts';
 import type { BrowserExtensionCommand, BrowserExtensionResponse, BrowserExtensionHello } from '../shared/browser-extension-protocol.ts';
 
 const A = 'https://fixture.test';
@@ -619,6 +620,100 @@ describe('SABLE-B test 52: Continue (FAILS on base)', () => {
     // @ts-expect-error SABLE-B 5.7: drop is required, so fail-closed can always cut the connection.
     const missing: ServiceBroker = { profiles: () => [], request: async () => ({}) as never };
     expect('drop' in missing).toBe(false);
+  });
+});
+
+// These rows inject at fs.rename, so off Windows only (POSIX_SAVE, above).
+describe.runIf(POSIX_SAVE)('an Allow whose save fails is taken back whatever else the owner changed meanwhile', () => {
+  it('the owner sets another site to Never while the Allow is being saved, and that save fails: neither the app nor the extension keeps the Allow', async () => {
+    const f = await fixture(); await f.start(); await f.settle();
+    const X = 'https://failed-allow.example'; let once = true; let never: Promise<unknown> | undefined;
+    // The Allow's save is held until the other change has reached the extension (with the Allow in its set), then it fails.
+    const failOnce = async () => {
+      if (!once) return; once = false;
+      never = f.service.setSiteAccess(f.id, O, 'never');
+      await until(() => f.fake().approved.includes(X), 'the other change is bound');
+      throw Object.assign(Error('EIO'), { code: 'EIO' });
+    };
+    const real = fs.rename.bind(fs);
+    vi.spyOn(fs, 'rename').mockImplementation(async (...args: any[]) => { await failOnce(); return (real as any)(...args); });
+    await expect(f.service.setSiteAccess(f.id, X, 'allow')).rejects.toBeDefined();
+    await never; await f.settle(); vi.restoreAllMocks();
+    expect(once).toBe(false);
+    const sites = f.service.status().bindings.find(item => item.bindingId === f.id)?.sites as Record<string, string>;
+    expect({ app: sites[X] === 'allow', extension: f.fake().approved.includes(X), other: sites[O] }).toEqual({ app: false, extension: false, other: 'never' });
+  });
+});
+
+describe.runIf(POSIX_SAVE)('an Allow whose save fails goes back to the last access that really landed', () => {
+  const X = 'https://failed-allow.example';
+  /** Runs `step` for the n-th save (from 1) before its file is written; a step that throws makes that save fail. */
+  const onSave = (step: (n: number) => Promise<void> | void) => {
+    const real = fs.rename.bind(fs); let n = 0; const next = async () => { await step(++n); };
+    vi.spyOn(fs, 'rename').mockImplementation(async (...args: any[]) => { await next(); return (real as any)(...args); });
+  };
+  const diskFault = () => Object.assign(Error('EIO'), { code: 'EIO' });
+  const failed = (call: Promise<unknown>) => call.then(() => false, () => true);
+  const siteOf = (f: Awaited<ReturnType<typeof fixture>>) => ({ app: (f.service.status().bindings.find(item => item.bindingId === f.id)?.sites as Record<string, string>)[X] ?? 'ask', extension: f.fake().approved.includes(X) });
+
+  it('the owner allows the same site twice while the save is pending, and that save fails: neither Allow stays', async () => {
+    const f = await fixture(); await f.start(); await f.settle();
+    let second: Promise<boolean> | undefined;
+    onSave(n => { if (n === 1) { second = failed(f.service.setSiteAccess(f.id, X, 'allow')); throw diskFault(); } });
+    const first = await failed(f.service.setSiteAccess(f.id, X, 'allow'));
+    const both = [first, await second]; await f.settle(); vi.restoreAllMocks();
+    expect(both).toEqual([true, true]);
+    expect(siteOf(f)).toEqual({ app: 'ask', extension: false });
+  });
+  it('the first Allow landed, a second one of the same site fails: the first stays', async () => {
+    const f = await fixture(); await f.start(); await f.settle();
+    let second: Promise<boolean> | undefined;
+    onSave(n => { if (n === 1) second = failed(f.service.setSiteAccess(f.id, X, 'allow')); });
+    // Both share one good save. The extension takes the first Allow; it refuses the second one only after the first is done.
+    f.on('bind', (_command, apply) => apply());
+    f.on('bind', async () => { expect(await first).toBe(false); return { error: 'storage_failed' }; });
+    const first = failed(f.service.setSiteAccess(f.id, X, 'allow'));
+    const seen = [await first, await second]; await f.settle(); vi.restoreAllMocks();
+    expect(seen).toEqual([false, true]);
+    expect(siteOf(f)).toEqual({ app: 'allow', extension: true });
+  });
+  it('the owner revokes the site between the two: the revoke stays, also where the site was allowed before', async () => {
+    const f = await fixture(); await f.start(); await f.settle();
+    await f.service.setSiteAccess(f.id, X, 'allow'); await f.settle();
+    expect(siteOf(f)).toEqual({ app: 'allow', extension: true });
+    let calls: Promise<boolean>[] = [];
+    onSave(n => {
+      if (n !== 1) return;
+      calls = [failed(f.service.setSiteAccess(f.id, X, 'allow')), failed(f.service.revoke(f.id, X)), failed(f.service.setSiteAccess(f.id, X, 'allow'))];
+      throw diskFault();
+    });
+    await failed(f.service.setSiteAccess(f.id, O, 'allow'));
+    const seen = await Promise.all(calls); await f.settle(); vi.restoreAllMocks();
+    expect([seen[0], seen[2]]).toEqual([true, true]);
+    expect(siteOf(f)).toEqual({ app: 'ask', extension: false });
+  });
+  it('a site the running task was already granted: the failed Allow goes, the task keeps its own grant', async () => {
+    const f = await fixture(); await f.start(); await f.settle();
+    expect(await f.openD()).not.toMatch(FAILED); await f.settle();
+    expect(f.service.taskInfo(f.id)?.sites).toContainEqual(expect.objectContaining({ origin: D, l1: true }));
+    f.fake().tabs[0] = { ...f.fake().tabs[0], navigationEpoch: 2, origin: D, url: D + '/' };
+    expect(await f.outcome(f.fill())).toContain('ok');           // the task may use the site before the Allow
+    onSave(n => { if (n === 1) throw diskFault(); });
+    expect(await failed(f.service.setSiteAccess(f.id, D, 'allow'))).toBe(true); await f.settle(); vi.restoreAllMocks();
+    expect((f.service.status().bindings.find(item => item.bindingId === f.id)?.sites as Record<string, string>)[D]).not.toBe('allow');
+    expect(await f.outcome(f.fill())).toContain('ok');           // and still after it failed
+  });
+  it('at No limits too: the Allow would outlive it', async () => {
+    const owner = decisionFixture('unlimited');
+    try {
+      decision.installProvenanceReader({ turnGenerationFor: () => 'g', provenance: () => ({ generation: 'g', botId: 'bot', threadId: 'thread', principal: 'owner', roomOwnerOnly: true, at: 1, initiator: { k: 'owner-typed' } }), live: () => ({ botId: 'bot', turnId: 'turn', providerInstanceId: 'p', principal: 'owner', owner: true, level: 'unlimited' }) });
+      const proof = { botId: 'bot', threadId: 'thread', generation: 'g' }, claim = decision.installClaimVerifier(value => value === proof ? proof : undefined)(proof)!;
+      const f = await fixture({ authorityFor: () => ({ claim, proof, identity: { threadId: 'thread', generation: 'g' } }) }); await f.start(); await f.settle();
+      onSave(n => { if (n === 1) throw diskFault(); });
+      const refused = await failed(f.service.setSiteAccess(f.id, X, 'allow')); await f.settle(); vi.restoreAllMocks();
+      expect(refused).toBe(true);
+      expect(siteOf(f)).toEqual({ app: 'ask', extension: false });
+    } finally { owner.dispose(); }
   });
 });
 

@@ -55,3 +55,10 @@ describe("routines for an archived bot (04-B2)", () => {
     expect(runs.some((run) => run.routineId === hiddenRoutine)).toBe(false);
   });
 });
+
+it("the paired phone cannot create or change a routine on the desktop server", async () => {
+  const saved = (await call("GET", "/api/routines", desktop)).body!.routines.find((r: { id: string }) => r.id === openRoutine);
+  const added = await call("POST", "/api/routines", phone, { botId: saved.botId, name: "Another routine", prompt: "open prompt", schedule: { type: "once", at: Date.now() + 3_600_000 } });
+  const changed = await call("PATCH", "/api/routines/" + openRoutine, phone, { name: "Changed routine" });
+  expect([added.status, changed.status]).toEqual([403, 403]);
+});

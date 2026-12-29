@@ -31,6 +31,11 @@ describe("the single Flux Router connection card", () => {
     expect(html).not.toContain('<input');
     expect(html).toContain("It does not send a model request or verify that a model can answer.");
   });
+  it("says how many deletes Flux has not confirmed after the key left, and nothing with none", () => {
+    expect(render({ deletesWaiting: 2 })).toContain("Flux Router has not confirmed 2 deletes you made in Murage, so it may still keep that content. Murage asks again if you connect the Flux key you used before.");
+    expect(render({ configured: true, deletesWaiting: 1 })).toContain("has not confirmed 1 delete you made");
+    expect(render()).not.toContain("flux-deletes-waiting");
+  });
   it("does not imply that an unresolved status is disconnected", () => {
     const html = render({ configured: null });
     expect(html).toContain("Loading connection…");
@@ -193,6 +198,7 @@ describe("a computer with no unlocked keyring (LINUX-NOKEYRING-ENV-KEY)", () => 
   it("is passed on by Models settings from the status it reads", () => {
     const source = readFileSync(fileURLToPath(new URL("./ModelsSettings.tsx", import.meta.url)), "utf8");
     expect(source).toMatch(/<FluxRouterConnection [^>]*saveBlocked=\{flux\?\.saveBlocked\}/);
+    expect(source).toMatch(/<FluxRouterConnection [^>]*deletesWaiting=\{flux\?\.deletesWaiting\}/);
   });
   it("uses plain words: no em dash, never safe", () => {
     for (const line of [FLUX_KEYRING_NOTICE, FLUX_KEYRING_ENVIRONMENT_LINE]) expect(line).not.toMatch(/\u2014|\bsafe\b/i);

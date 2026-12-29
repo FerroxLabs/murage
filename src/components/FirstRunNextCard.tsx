@@ -30,7 +30,7 @@ import { FIRST_RUN_COPY } from "@/lib/first-run-copy";
 import { composeIo } from "@/lib/compose-link";
 import { firstRunPhoneVariant } from "@/lib/first-run-phone";
 import { useDesktopSurface } from "@/lib/use-surface";
-import type { Bot } from "@/state/store";
+import { useStore, type Bot } from "@/state/store";
 import {
   FIRST_RUN_CHIP,
   FIRST_RUN_FOCUS,
@@ -80,7 +80,7 @@ export function FirstRunNextCard({ bot }: { bot: Bot }) {
   // Backup setup starts here, on mount, from always-loaded code (no backup
   // is taken: first-run-backup-run.ts); only the row that reports it loads on
   // first use.
-  const backup = useFirstRunBackupRun();
+  const backup = useFirstRunBackupRun(useStore().state.appSettingsOpen);
   const [hireOpen, setHireOpen] = useState(false);
   const [phoneOpen, setPhoneOpen] = useState(false);
   // null until the read-only probe answers; then whether a code can be made.

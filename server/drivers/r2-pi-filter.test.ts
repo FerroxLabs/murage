@@ -1,3 +1,4 @@
+import { selfKillArgs, wasSelfKilled } from "../testing/platform-fixtures.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +14,7 @@ afterEach(() => { for (const root of roots.splice(0)) removeTempDirSync(root); }
 function run(outcome: string, mode = "bound", missing = false) {
   const root = mkdtempSync(join(tmpdir(), "r2-pi-filter-")); roots.push(root);
   const status = join(root, missing ? "missing/status" : "status");
-  const child = spawnSync(process.execPath, ["--experimental-strip-types",
+  const child = spawnSync(process.execPath, [...selfKillArgs, "--experimental-strip-types",
     fileURLToPath(new URL("../testing/r2-pi-filter.fixture.mjs", import.meta.url)), root, outcome, mode, status],
   { encoding: "utf8", timeout: 10_000, env: { ...process.env, MURAGE_PI_GATE_MODE_FILE: "", MURAGE_PI_GATE_STATUS_FILE: "" } });
   return { root, status, child };
@@ -21,7 +22,7 @@ function run(outcome: string, mode = "bound", missing = false) {
 describe("LASTRESORT §7.2 Pi filter process boundary", () => {
   it("T-PI-MODE: reload reads the current per-turn MODE file", () => {
     const { root, status, child } = run("reload", "open");
-    expect(child.signal).toBe("SIGKILL");
+    expect(wasSelfKilled(child)).toBe(true);
     expect(readFileSync(status, "utf8")).toBe("refuse.pi.filter");
     expect(existsSync(join(root, "accepted.json"))).toBe(false);
   });
@@ -31,7 +32,7 @@ describe("LASTRESORT §7.2 Pi filter process boundary", () => {
       f.flip();
       expect(() => releaseNativeAnswer(f.binding, "pi:answer", "late", () => { throw Error("must not write"); })).toThrow("MEMORY_CONTEXT_REVOKED");
       const { root, status, child } = run("partial");
-      expect(child.signal).toBe("SIGKILL");
+      expect(wasSelfKilled(child)).toBe(true);
       expect(readFileSync(status, "utf8")).toBe("refuse.pi.filter");
       expect(existsSync(join(root, "accepted.json"))).toBe(false);
     } finally { f.close(); }
@@ -39,7 +40,7 @@ describe("LASTRESORT §7.2 Pi filter process boundary", () => {
   for (const outcome of ["partial", "count", "malformed", "throw", "untrusted"]) {
     it(`T-PI-FILTER-${outcome.toUpperCase()}`, () => {
       const { root, status, child } = run(outcome);
-      expect(child.signal).toBe("SIGKILL");
+      expect(wasSelfKilled(child)).toBe(true);
       expect(readFileSync(status, "utf8")).toBe("refuse.pi.filter");
       expect(existsSync(join(root, "accepted.json"))).toBe(false);
       expect(child.stdout).toBe("");
@@ -48,7 +49,7 @@ describe("LASTRESORT §7.2 Pi filter process boundary", () => {
   }
   it.each([true, false])("T-PI-FILTER-STATUS-WRITE-FAILS: missing=%s (false is the green control)", missing => {
     const { root, status, child } = run("partial", "bound", missing);
-    expect(child.signal).toBe("SIGKILL");
+    expect(wasSelfKilled(child)).toBe(true);
     expect(existsSync(join(root, "accepted.json"))).toBe(false);
     if (missing) expect(existsSync(status)).toBe(false);
     else expect(readFileSync(status, "utf8")).toBe("refuse.pi.filter");

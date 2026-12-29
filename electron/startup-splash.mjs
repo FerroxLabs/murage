@@ -4,12 +4,10 @@
 // inert window (no preload, no node, no app origin) says Murage is starting.
 // It carries no app UI, so nothing in it can Send: the readiness gate stays
 // exactly where it was (the real window is created only after /api/health).
-//
-// 1.0.19 (FIRSTRUN-1019 slice A): the splash waits a short grace before it
-// appears (a fast start shows nothing of ours), holds a short minimum once it
-// has, fades once from the Chief at rest to the Chief looking up on a slow
-// daily start, and hands off to the main window when that is ready.
 
+import { windowStyles } from "./look.mjs";
+import { startupDisplayCode } from "./installation-recovery-controller.mjs";
+import { UPGRADE_TEXT } from "./upgrade-screen.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { formatElapsed } from "../shared/upgrade-wait.mjs";
@@ -27,17 +25,18 @@ const LAUNCHED_VERSION_FILE = "last-started-version";
 export const SPLASH_GRACE_MS = 600;
 /** Once drawn, the splash stays at least this long before the main window replaces it. */
 export const SPLASH_MIN_DWELL_MS = 1200;
-/** The one cross-fade on a daily start that is still loading. */
+/** Show the line here. Keep the former daily fade deadline for handoff. */
 export const SPLASH_FADE_AT_MS = 1600;
 export const SPLASH_FADE_MS = 800;
+export const SPLASH_SLOW_MS = 15_000;
 export const SPLASH_SIZE = Object.freeze({ width: 480, height: 270 });
 /** The wait window during an upgrade; on a screen with less room it takes the room there is (`upgradeSize`). */
 export const UPGRADE_SIZE = Object.freeze({ width: 480, height: 470 });
-export function upgradeSize(area) {
+export function upgradeSize(area, size = UPGRADE_SIZE) {
   const fit = (want, room) => (Number.isFinite(room) && room > 0 ? Math.min(want, Math.floor(room)) : want);
-  return { width: fit(UPGRADE_SIZE.width, area?.width), height: fit(UPGRADE_SIZE.height, area?.height) };
+  return { width: fit(size.width, area?.width), height: fit(size.height, area?.height) };
 }
-/** The splash screens: a daily start (one tip), the first start after an update, and a brand-new install. */
+/** The splash screens: a daily start (legacy mode name), the first start after an update, and a brand-new install. */
 export const SPLASH_MODES = Object.freeze(["tip", "update", "first"]);
 
 /** True when a different app version last finished starting on this machine.
@@ -73,40 +72,75 @@ export function splashMode({ userData, appVersion, picture = null, fsImpl = fs }
   return "tip";
 }
 
-// Real server stages (sent by the server as { type: "startup-stage" }) and the
-// bar position each one earns, roughly by measured time. The line says what
-// comes next. A stage can only move the bar forward, never back. The words are
-// in the eight shipped languages (STARTUP_TEXT); an unknown system language gets English.
+// The order rejects stale stages. Only completed milestones earn a part.
 export const STARTUP_STAGES = Object.freeze({
-  "module.loaded": { pct: 30, line: "Opening your conversations" },
-  "database.open": { pct: 45, line: "Loading your memory" },
-  "store.ready": { pct: 50, line: "Checking your skills" },
-  "skillSweep.done": { pct: 85, line: "Almost ready" },
-  listen: { pct: 95, line: "Almost ready" },
-  ready: { pct: 100, line: "Almost ready" },
+  "module.loaded": { done: 0, line: "Opening your conversations" },
+  "database.open": { done: 1, line: "Loading your memory" },
+  "store.ready": { done: 2, line: "Checking your skills" },
+  "skillSweep.done": { done: 3, line: "Almost ready" },
+  listen: { done: 3, line: "Almost ready" },
+  ready: { done: 4, line: "Almost ready" },
 });
+const stageNames = Object.keys(STARTUP_STAGES);
 const FIRST_LINE = "Starting Murage";
 const LINE_ORDER = ["Opening your conversations", "Loading your memory", "Checking your skills", "Almost ready"];
-/** The first lines of the window, the note about a first start after an update, and the four stage lines (in the order of LINE_ORDER).
- * `tip` and `tryIt` label a tip, `updating` and `whatsNew` are the update screen's heading and button, and `defaultTip` is the one tip shown
- * before a picture has been saved (it names nobody, so it needs no names). `{key}` is the search shortcut for this computer. */
 export const STARTUP_TEXT = Object.freeze({
-  en: { copying: "Making a copy first", first: FIRST_LINE, note: FIRST_AFTER_UPDATE_NOTE, lines: LINE_ORDER, tip: "TIP", tryIt: "Try it:", updating: "Finishing the update", whatsNew: "What's new",
-    defaultTip: { head: "Find anything in a second", line: "Every chat, note and file your team has touched is one search away.", try: "Press {key} and type a name" } },
-  de: { copying: "Zuerst wird eine Kopie angelegt", first: "Murage wird gestartet", note: "Der erste Start nach einem Update dauert etwas länger", lines: ["Deine Unterhaltungen werden geöffnet", "Dein Gedächtnis wird geladen", "Deine Skills werden angesehen", "Gleich fertig"], tip: "TIPP", tryIt: "Probier es:", updating: "Das Update wird abgeschlossen", whatsNew: "Was ist neu",
-    defaultTip: { head: "Alles in einer Sekunde finden", line: "Jeder Chat, jede Notiz und jede Datei deines Teams ist nur eine Suche entfernt.", try: "Drücke {key} und tippe einen Namen" } },
-  es: { copying: "Haciendo primero una copia", first: "Iniciando Murage", note: "El primer inicio tras una actualización tarda un poco más", lines: ["Abriendo tus conversaciones", "Cargando tu memoria", "Revisando tus habilidades", "Casi listo"], tip: "CONSEJO", tryIt: "Pruébalo:", updating: "Terminando la actualización", whatsNew: "Novedades",
-    defaultTip: { head: "Encuentra cualquier cosa en un segundo", line: "Cada chat, nota y archivo que tu equipo ha tocado está a una búsqueda de distancia.", try: "Pulsa {key} y escribe un nombre" } },
-  fr: { copying: "Création d'une copie d'abord", first: "Démarrage de Murage", note: "Le premier démarrage après une mise à jour prend un peu plus de temps", lines: ["Ouverture de tes conversations", "Chargement de ta mémoire", "Examen de tes compétences", "Presque prêt"], tip: "ASTUCE", tryIt: "Essaie :", updating: "Fin de la mise à jour", whatsNew: "Nouveautés",
-    defaultTip: { head: "Trouve n'importe quoi en une seconde", line: "Chaque conversation, note et fichier touché par ton équipe est à une recherche.", try: "Appuie sur {key} et tape un nom" } },
-  hi: { copying: "पहले एक कॉपी बनाई जा रही है", first: "Murage शुरू हो रहा है", note: "अपडेट के बाद पहली बार शुरू होने में थोड़ा ज़्यादा समय लगता है", lines: ["आपकी बातचीत खुल रही है", "आपकी मेमोरी लोड हो रही है", "आपके स्किल देखे जा रहे हैं", "लगभग तैयार"], tip: "टिप", tryIt: "आज़माएँ:", updating: "अपडेट पूरा हो रहा है", whatsNew: "नया क्या है",
-    defaultTip: { head: "कुछ भी एक सेकंड में खोजें", line: "आपकी टीम की हर चैट, नोट और फ़ाइल बस एक खोज दूर है।", try: "{key} दबाएँ और कोई नाम लिखें" } },
-  ja: { copying: "最初にコピーを作成しています", first: "Murage を起動しています", note: "アップデート後の最初の起動は少し時間がかかります", lines: ["会話を開いています", "メモリを読み込んでいます", "スキルを確認しています", "まもなく完了"], tip: "ヒント", tryIt: "試してみる:", updating: "アップデートを仕上げています", whatsNew: "新機能",
-    defaultTip: { head: "何でも1秒で見つかる", line: "チームが触れたチャット、メモ、ファイルは、検索ひとつで見つかります。", try: "{key} を押して名前を入力" } },
-  pt: { copying: "Primeiro, fazendo uma cópia", first: "Iniciando o Murage", note: "A primeira inicialização após uma atualização demora um pouco mais", lines: ["Abrindo suas conversas", "Carregando sua memória", "Conferindo suas habilidades", "Quase pronto"], tip: "DICA", tryIt: "Experimente:", updating: "Concluindo a atualização", whatsNew: "Novidades",
-    defaultTip: { head: "Encontre qualquer coisa em um segundo", line: "Cada conversa, nota e arquivo que sua equipe tocou está a uma busca de distância.", try: "Pressione {key} e digite um nome" } },
-  zh: { copying: "先创建一份副本", first: "正在启动 Murage", note: "更新后的首次启动会稍慢一些", lines: ["正在打开你的对话", "正在加载你的记忆", "正在检查你的技能", "即将就绪"], tip: "提示", tryIt: "试试看：", updating: "正在完成更新", whatsNew: "新功能",
-    defaultTip: { head: "一秒找到任何内容", line: "你的团队接触过的每个聊天、笔记和文件，一次搜索就能找到。", try: "按 {key} 并输入名称" } },
+  en: { copying: "Making a copy first", first: FIRST_LINE, note: FIRST_AFTER_UPDATE_NOTE, lines: LINE_ORDER, updating: "Finishing the update", whatsNew: "What's new",
+    failed: "Murage couldn't finish starting",
+    retry: "Try again", more: "More options", kept: "Your data is kept as it is.", code: "Code",
+    STARTUP_SLOW: "Murage took longer than usual to start, so it stopped. Try again.",
+    PORT_CONFLICT: "Another program is using Murage's ports. Quit it, then try again.",
+    DISK_FULL: "Your disk is full. Free some space, then try again.",
+    STARTUP_FAILED: "Try again. If it stops the same way, More options has the details." },
+  de: { copying: "Zuerst wird eine Kopie angelegt", first: "Murage wird gestartet", note: "Der erste Start nach einem Update dauert etwas länger", lines: ["Deine Unterhaltungen werden geöffnet", "Dein Gedächtnis wird geladen", "Deine Skills werden angesehen", "Gleich fertig"], updating: "Das Update wird abgeschlossen", whatsNew: "Was ist neu",
+    failed: "Murage konnte nicht fertig starten",
+    retry: "Erneut versuchen", more: "Weitere Optionen", kept: "Deine Daten bleiben, wie sie sind.", code: "Code",
+    STARTUP_SLOW: "Murage hat länger als üblich zum Starten gebraucht und deshalb gestoppt. Versuche es erneut.",
+    PORT_CONFLICT: "Ein anderes Programm benutzt die Ports von Murage. Beende es und versuche es erneut.",
+    DISK_FULL: "Dein Speicher ist voll. Gib etwas Platz frei und versuche es erneut.",
+    STARTUP_FAILED: "Versuche es erneut. Stoppt es wieder so, stehen die Details unter Weitere Optionen." },
+  es: { copying: "Haciendo primero una copia", first: "Iniciando Murage", note: "El primer inicio tras una actualización tarda un poco más", lines: ["Abriendo tus conversaciones", "Cargando tu memoria", "Revisando tus habilidades", "Casi listo"], updating: "Terminando la actualización", whatsNew: "Novedades",
+    failed: "Murage no pudo terminar de iniciarse",
+    retry: "Reintentar", more: "Más opciones", kept: "Tus datos se conservan como están.", code: "Código",
+    STARTUP_SLOW: "Murage tardó más de lo habitual en iniciarse y se detuvo. Inténtalo de nuevo.",
+    PORT_CONFLICT: "Otro programa está usando los puertos de Murage. Ciérralo y vuelve a intentarlo.",
+    DISK_FULL: "El disco está lleno. Libera espacio y vuelve a intentarlo.",
+    STARTUP_FAILED: "Inténtalo de nuevo. Si se detiene igual, los detalles están en Más opciones." },
+  fr: { copying: "Création d'une copie d'abord", first: "Démarrage de Murage", note: "Le premier démarrage après une mise à jour prend un peu plus de temps", lines: ["Ouverture de tes conversations", "Chargement de ta mémoire", "Examen de tes compétences", "Presque prêt"], updating: "Fin de la mise à jour", whatsNew: "Nouveautés",
+    failed: "Murage n'a pas pu finir de démarrer",
+    retry: "Réessayer", more: "Plus d'options", kept: "Tes données restent telles quelles.", code: "Code",
+    STARTUP_SLOW: "Murage a mis plus de temps que d'habitude à démarrer et s'est arrêté. Réessaie.",
+    PORT_CONFLICT: "Un autre programme utilise les ports de Murage. Ferme-le et réessaie.",
+    DISK_FULL: "Ton disque est plein. Libère de l’espace et réessaie.",
+    STARTUP_FAILED: "Réessaie. Si cela s'arrête de la même façon, les détails sont dans Plus d'options." },
+  hi: { copying: "पहले एक कॉपी बनाई जा रही है", first: "Murage शुरू हो रहा है", note: "अपडेट के बाद पहली बार शुरू होने में थोड़ा ज़्यादा समय लगता है", lines: ["आपकी बातचीत खुल रही है", "आपकी मेमोरी लोड हो रही है", "आपके स्किल देखे जा रहे हैं", "लगभग तैयार"], updating: "अपडेट पूरा हो रहा है", whatsNew: "नया क्या है",
+    failed: "Murage शुरू नहीं हो सका",
+    retry: "फिर कोशिश करें", more: "और विकल्प", kept: "आपका डेटा जैसा है वैसा ही रहता है।", code: "कोड",
+    STARTUP_SLOW: "Murage शुरू होने में ज़्यादा समय लगा, इसलिए यह रुक गया। फिर कोशिश करें।",
+    PORT_CONFLICT: "कोई और प्रोग्राम Murage के पोर्ट इस्तेमाल कर रहा है। उसे बंद करके फिर कोशिश करें।",
+    DISK_FULL: "डिस्क भर गई है। कुछ जगह खाली करके फिर कोशिश करें।",
+    STARTUP_FAILED: "फिर कोशिश करें। दोबारा ऐसे ही रुके तो और विकल्प में जानकारी देखें।" },
+  ja: { copying: "最初にコピーを作成しています", first: "Murage を起動しています", note: "アップデート後の最初の起動は少し時間がかかります", lines: ["会話を開いています", "メモリを読み込んでいます", "スキルを確認しています", "まもなく完了"], updating: "アップデートを仕上げています", whatsNew: "新機能",
+    failed: "Murage を起動できませんでした",
+    retry: "再試行", more: "その他のオプション", kept: "データはそのまま保たれます。", code: "コード",
+    STARTUP_SLOW: "Murage の起動に時間がかかったため停止しました。もう一度お試しください。",
+    PORT_CONFLICT: "別のプログラムが Murage のポートを使用しています。終了してから再試行してください。",
+    DISK_FULL: "ディスクがいっぱいです。空き容量を増やしてから再試行してください。",
+    STARTUP_FAILED: "もう一度お試しください。同じように停止する場合は、その他のオプションで詳細をご覧ください。" },
+  pt: { copying: "Primeiro, fazendo uma cópia", first: "Iniciando o Murage", note: "A primeira inicialização após uma atualização demora um pouco mais", lines: ["Abrindo suas conversas", "Carregando sua memória", "Conferindo suas habilidades", "Quase pronto"], updating: "Concluindo a atualização", whatsNew: "Novidades",
+    failed: "O Murage não conseguiu terminar de iniciar",
+    retry: "Tentar de novo", more: "Mais opções", kept: "Seus dados continuam como estão.", code: "Código",
+    STARTUP_SLOW: "O Murage demorou mais que o normal para iniciar e parou. Tente de novo.",
+    PORT_CONFLICT: "Outro programa está usando as portas do Murage. Feche-o e tente de novo.",
+    DISK_FULL: "Seu disco está cheio. Libere espaço e tente de novo.",
+    STARTUP_FAILED: "Tente de novo. Se parar do mesmo jeito, os detalhes estão em Mais opções." },
+  zh: { copying: "先创建一份副本", first: "正在启动 Murage", note: "更新后的首次启动会稍慢一些", lines: ["正在打开你的对话", "正在加载你的记忆", "正在检查你的技能", "即将就绪"], updating: "正在完成更新", whatsNew: "新功能",
+    failed: "Murage 未能完成启动",
+    retry: "重试", more: "更多选项", kept: "你的数据保持原样。", code: "代码",
+    STARTUP_SLOW: "Murage 启动时间比平时长，已停止。请重试。",
+    PORT_CONFLICT: "其他程序正在使用 Murage 的端口。请关闭该程序后重试。",
+    DISK_FULL: "磁盘已满。请腾出一些空间后重试。",
+    STARTUP_FAILED: "请重试。如果仍以同样方式停止，详情见“更多选项”。" },
 });
 /** 1.0.22 q1022-startmem: the shell's boot watch (main.mjs, boot-progress-watch.mjs onStatus) hands every read of the start-up note here.
  * The rescue copy's step goes to the start-up window (`bootStep`), made by `create` when this start has none (unpackaged, or opened at
@@ -129,41 +163,18 @@ export function pageLanguage(language) {
   return /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$/.test(tag) ? tag : memoryUpgradeLocale(language);
 }
 
-// The Murage mark (brand/mark.svg, lucide galaxy, ISC), inlined so the page
-// loads nothing. Strokes follow the colour scheme through currentColor.
-const MARK = `<svg class="m" width="64" height="64" viewBox="0 0 24 24" role="img" aria-label="Murage" ` +
-  `fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">` +
-  `<path d="M16.005 15.108a5.041 6.52 28.25 00-8.008-6.217 5.041 6.52 28.25 008.008 6.217A11.884 7.288-60.76 014.029 7.001"/>` +
-  `<path d="M17 21h.01"/><path d="M7 3h.01"/><path d="M7.997 8.891a11.885 7.288-60.756 0111.977 8.107"/>` +
-  `<circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/></svg>`;
-
 /** The same mark for the upgrade window, large and cut off at the top right (1.0.27). Decoration: the words say what is happening. */
 const BIG_MARK = `<svg class="big" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="${GALAXY_STROKE}" stroke-linecap="round" stroke-linejoin="round">` +
-  GALAXY_PATHS.map((d) => `<path d="${d}"/>`).join("") + `<circle cx="${GALAXY_CORE.cx}" cy="${GALAXY_CORE.cy}" r="${GALAXY_CORE.r}" fill="currentColor" stroke="none"/></svg>`;
+  GALAXY_PATHS.map((d) => `<path ${d.includes("h.01") ? 'class="dot"' : 'pathLength="1"'} d="${d}"/>`).join("") + `<circle cx="${GALAXY_CORE.cx}" cy="${GALAXY_CORE.cy}" r="${GALAXY_CORE.r}" fill="currentColor" stroke="none"/></svg>`;
 
-// One small glyph per tip, drawn here (never taken from the saved picture), keyed by the tip's id. An id with no glyph here gets a plain dot.
-const TIP_GLYPHS = Object.freeze({
-  search: `<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>`,
-  brief: `<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>`,
-  hire: `<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M19 8v6M16 11h6"/>`,
-  drop: `<path d="M12 15V3M7 8l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>`,
-  needs: `<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10 21a2 2 0 0 0 4 0"/>`,
-  routines: `<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>`,
-  byname: `<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>`,
-  voice: `<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/>`,
-  today: `<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/>`,
-  levels: `<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>`,
-  phone: `<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>`,
-  notify: `<path d="M3 11v2a1 1 0 0 0 1 1h3l5 4V6L7 10H4a1 1 0 0 0-1 1zM16 9a4 4 0 0 1 0 6"/>`,
-});
-const GLYPH_DOT = `<circle cx="12" cy="12" r="3"/>`;
+const ALERT = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>`;
 
 // The page's own script. It receives every change as one object through `window.__set` (the shell calls it with executeJavaScript), so
 // the window is never reloaded between stages: nothing flashes. The elapsed-time helper is embedded from shared/upgrade-wait.mjs (it is
 // self-contained for exactly this). Everything on the page is text set with textContent.
 export const SPLASH_SCRIPT = `(() => {
 const $ = (id) => document.getElementById(id);
-const reduce = Boolean(window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches);
+const reduce = Boolean(document.body.dataset.reduce || window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches);
 const formatElapsed = ${formatElapsed.toString()};
 const ARIA_EVERY_MS = 10000;
 let locale = "en", elapsed = null, ticker = 0, mode = "", heading = "", ariaAt = 0, ariaText = "", ariaTimer = 0, high = 0, sent = 0;
@@ -193,6 +204,7 @@ const setBar = (pct) => {
 const send = (action) => { sent += 1; document.title = "murage-splash:" + action + ":" + sent; };
 const onClick = (id, action) => { const el = $(id); if (el && el.addEventListener) el.addEventListener("click", () => send(action)); };
 onClick("min", "minimize"); onClick("quit", "quit"); onClick("wn", "whatsnew");
+onClick("failedQuit", "quit"); onClick("retry", "retry"); onClick("more", "more");
 // the bar always carries the sentence of now; it is spoken at most every ten seconds, and one that came too soon is spoken when they are up (a
 // view that does not change is not sent again, so nothing else would ever correct what was said last)
 const speak = () => { ariaTimer = 0; ariaAt = performance.now(); text("s", ariaText); };
@@ -203,13 +215,58 @@ const announce = (sentence, force) => {
   if (force || wait <= 0) { if (ariaTimer) clearTimeout(ariaTimer); speak(); } else if (!ariaTimer) ariaTimer = setTimeout(speak, wait);
 };
 const body = document.body, dataset = body && body.dataset ? body.dataset : null;
-const layout = dataset && dataset.layout ? dataset.layout : "";
-const strip = layout === "tip" || layout === "first";
-if (strip && !reduce) setElapsed(0);
+const layout = dataset?.layout;
+locale = document.documentElement.lang || "en";
+let stage = dataset?.first || "", step = "", done = 0, copy = null, slowAt = null;
+const opening = $("t")?.textContent;
+const paint = (state) => {
+  const box = $("pb"), failed = state.kind === "failed";
+  if (state.kind === "show" && !reduce) dataset.go = "1";
+  if (state.kind === "line") dataset.line = "1";
+  if (state.kind === "stage") {
+    delete dataset.end;
+    done = state.done; stage = state.line; step = ""; copy = null;
+  }
+  if (state.kind === "step") { step = state.text; copy = null; }
+  if (state.kind === "copy") { step = state.line; copy = state.percent; }
+  if (state.kind === "slow") { slowAt = performance.now() - state.elapsedMs; dataset.slow = "1"; }
+  if (failed || done === 4) {
+    step = ""; stage = ""; copy = null; slowAt = null; delete dataset.slow;
+    dataset.end = failed ? "failed" : "ready";
+  }
+  if (failed) {
+    delete dataset.go;
+    box.classList.remove("act", "on");
+    done = Math.min(done, 3);
+    text("why", state.reason);
+    text("code", state.code);
+  }
+  const title = failed ? state.title : done === 4 ? dataset.opening : dataset.slow && layout !== "update" ? dataset.working : opening;
+  const line = step || (dataset.line || dataset.slow ? stage : "");
+  text("t", title);
+  text("p", step ? "" : line);
+  text("c", step);
+  const known = typeof copy === "number";
+  if (known) box.setAttribute("aria-valuenow", copy); else box.removeAttribute("aria-valuenow");
+  for (let i = 0; i < 4; i++) {
+    const part = $("part" + i);
+    part.className = "sg" + (i < done ? " done" : i > done ? "" : failed ? " fail" : known ? " num" : " now");
+  }
+  if (known) $("fill").style.width = copy + "%";
+  if (known || slowAt === null) setElapsed(null);
+  else if (!elapsed) setElapsed(performance.now() - slowAt);
+  if (known) text("e", formatPercent(copy));
+  const detail = failed ? state.reason : line && line + (known ? " " + formatPercent(copy) : "") + ".";
+  announce(title + "." + (detail ? " " + detail : ""), state.kind === "show" || failed);
+  return $("col").offsetHeight;
+};
 window.__set = (state) => {
   if (!state || typeof state !== "object") return;
-  if (state.kind === "show") { if (strip && !reduce) setElapsed(typeof state.elapsedMs === "number" ? state.elapsedMs : 0); return; }
-  if (state.kind === "fade") { if (!reduce && dataset) dataset.fade = "1"; return; }
+  if (state.kind === "failed") {
+    dataset.start = "1"; dataset.layout = layout;
+    delete dataset.mode;
+  }
+  if (dataset?.start && state.kind !== "upgrade") return paint(state);
   if (state.kind === "stage") { setBar(state.pct); text("p", state.line); if (mode) { text("t", heading); announce(heading + ". " + state.line + "."); } return; }
   // the inner step a slow start is in (1.0.21 N2 bootprog), in its own slot; an upgrade view (mode set) owns that slot
   if (state.kind === "step") { if (!mode) text("c", typeof state.text === "string" ? state.text : ""); return; }
@@ -221,6 +278,7 @@ window.__set = (state) => {
   mode = state.mode;
   document.body.dataset.mode = mode;
   document.body.dataset.layout = "upgrade";
+  delete dataset.start; delete dataset.go;
   heading = state.heading || state.title || "";
   text("n", ""); text("c", ""); setElapsed(null);
   text("t", state.title || ""); text("p", state.line || "");
@@ -233,39 +291,7 @@ window.__set = (state) => {
 
 const esc = (value) => String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-/** A saved face (standalone SVG text) as an image data URI. It is only ever an <image> source, never markup, so nothing in it can run. */
-function faceUri(svg) {
-  return `data:image/svg+xml;base64,${Buffer.from(String(svg), "utf8").toString("base64")}`;
-}
-
-/** The roster row of a daily start: the person's own teammates' real faces as images (data URIs only), up to five, then "+N". */
-function teamRow(picture) {
-  const team = picture && picture.team;
-  if (!team || !Array.isArray(team.faces) || team.faces.length === 0) return "";
-  const faces = team.faces.slice(0, 5).map((svg) => `<img src="${faceUri(svg)}" width="22" height="22" alt="">`).join("");
-  const more = Number.isInteger(team.more) && team.more > 0 ? `<span class="more">+${team.more}</span>` : "";
-  return `<div class="team" aria-hidden="true">${faces}${more}</div>`;
-}
-
-/** The hero block of each screen. The lockup builder is shared/murage-lockup.mjs; a saved face goes in as a data URI. */
-function heroBlock({ layout, picture, words, dark, platform, version }) {
-  const light = !dark;
-  const faceA = picture ? faceUri(picture.faceA) : null;
-  const faceB = picture ? faceUri(picture.faceB) : null;
-  // a cached face that fails the lockup's checks is never fatal: the bundled Ember is drawn instead
-  const lockup = (size, face) => { try { return lockupSvg({ size, light, face, ember: "static" }); } catch { return lockupSvg({ size, light, ember: "static" }); } };
-  if (layout === "first") return `<div class="hero first">${lockupSvg({ size: 52, light, ember: "none" })}</div>`;
-  if (layout === "update") return `<div class="hero upd">${lockup(40, faceA)}</div>`;
-  const tip = picture
-    ? picture.tip
-    : { id: "search", ...words.defaultTip, try: words.defaultTip.try.replace("{key}", platform === "darwin" ? "Cmd+K" : "Ctrl+K") };
-  const glyph = Object.hasOwn(TIP_GLYPHS, tip.id) ? TIP_GLYPHS[tip.id] : GLYPH_DOT;
-  return `<div class="hero tip"><div class="stack"><div class="lka">${lockup(30, faceA)}</div><div class="lkb">${lockup(30, faceB ?? faceA)}</div></div>` + teamRow(picture) +
-    `<div class="eb"><svg class="gl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${glyph}</svg>${esc(words.tip)}</div>` +
-    `<h3>${esc(tip.head)}</h3><p>${esc(tip.line)}</p><div class="try">${esc(words.tryIt)} ${esc(tip.try)}</div></div>`;
-}
-
-export function splashPage({ dark = false, pct = 0, line, note = "", language, mode, picture = null, version = "", platform = process.platform } = {}) {
+export function splashPage({ dark = false, pct = 0, line, note = "", language, mode, version = "", reducedMotion = false } = {}) {
   const words = STARTUP_TEXT[memoryUpgradeLocale(language)] ?? STARTUP_TEXT.en;
   line = line ?? words.first;
   const layout = SPLASH_MODES.includes(mode) ? mode : "classic";
@@ -273,16 +299,16 @@ export function splashPage({ dark = false, pct = 0, line, note = "", language, m
   note = note || layout === "update" ? words.note : "";
   const fresh = layout !== "classic";
   const width = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
-  const bg = fresh ? (dark ? "#111" : "#f7f7f8") : (dark ? "#16171a" : "#f7f7f8");
   const fg = dark ? "#e8e8ea" : "#1b1b1f";
   const quiet = dark ? "#a4a4ac" : "#5a5a62";
   const orange = dark ? "#ff6b35" : "#e8541a";
-  const hero = fresh ? heroBlock({ layout, picture, words, dark, platform, version }) : "";
-  const heading = layout === "update" ? esc(words.updating) : "";
+  const labels = UPGRADE_TEXT[memoryUpgradeLocale(language)] ?? UPGRADE_TEXT.en;
+  const logo = lockupSvg({ size: 30, light: !dark, ember: "none" });
+  const heading = layout === "update" ? words.updating : labels["finishing.title"];
   const pill = layout === "update" ? `<button type="button" id="wn" class="pill">${esc(words.whatsNew)}</button>` : "";
-  const html = `<!doctype html><html lang="${esc(pageLanguage(language))}"><meta charset="utf-8"><title>Murage</title>` +
+  const html = `<!doctype html><html lang="${esc(pageLanguage(language))}" data-skin="${dark ? "dark" : "light"}"><meta charset="utf-8"><title>Murage</title>` +
     `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">` +
-    `<style>html,body{margin:0;height:100%;background:${bg};color:${fg};` +
+    `<style>${windowStyles()}html,body{margin:0;height:100%;background:var(--color-app);color:${fg};` +
     `font:15px -apple-system,Segoe UI,sans-serif;display:flex;flex-direction:column;align-items:center;` +
     `justify-content:center;gap:16px;-webkit-app-region:drag;user-select:none}` +
     `body{box-sizing:border-box;padding:0 28px;text-align:center}` +
@@ -301,35 +327,59 @@ export function splashPage({ dark = false, pct = 0, line, note = "", language, m
     `.n{font-size:12px;margin-top:-6px}.n:empty{display:none}` +
     `.ctl,.q,.big{display:none}h1:empty,.c:empty,.e:empty,.ctl button:empty{display:none}` +
     `.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}` +
-    `.strip{display:contents}.hero,.pill{display:none}.ver{display:none}` +
-    // the new screens: one hero, then a strip (a daily or first start) or the update lines
-    `body[data-layout=tip] .hero.tip,body[data-layout=first] .hero.first,body[data-layout=update] .hero.upd{display:flex}` +
-    `body[data-layout=tip] .m,body[data-layout=first] .m,body[data-layout=update] .m{display:none}` +
-    `.hero{flex-direction:column;align-items:center;justify-content:center;line-height:0}.hero svg{display:block}` +
-    `.team{display:flex;align-items:center;justify-content:center;gap:6px;margin:-4px 0 14px}.team img{display:block;width:22px;height:22px;border-radius:50%}` +
-    `.team .more{font:600 11px/22px -apple-system,Segoe UI,sans-serif;color:#8a8a92;margin-left:2px}` +
-    `.hero.upd{margin-bottom:-4px}.hero.first{margin-bottom:24px}` +
-    `.stack{display:grid;margin-bottom:14px}.stack>div{grid-area:1/1;line-height:0}` +
-    `.lkb{opacity:0}body[data-fade] .lkb{opacity:1;transition:opacity ${SPLASH_FADE_MS}ms ease}body[data-fade] .lka{opacity:0;transition:opacity ${SPLASH_FADE_MS}ms ease}` +
-    `.hero.tip .eb{display:flex;align-items:center;justify-content:center;gap:6px;font:600 10px/1 -apple-system,Segoe UI,sans-serif;letter-spacing:.14em;color:${dark ? "#6e6e76" : "#6e6e76"};margin-bottom:7px}` +
-    `.hero.tip .gl{width:11px;height:11px;color:${dark ? "#ff8a5c" : "#c4501f"}}` +
-    `.hero.tip h3{margin:0;font:600 16px/1.3 -apple-system,Segoe UI,sans-serif;letter-spacing:-.01em;color:${dark ? "#f2f2f3" : "#1b1b1f"}}` +
-    `.hero.tip p{margin:6px 0 0;font-size:12.5px;line-height:1.45;color:${dark ? "#9a9aa2" : "#5a5a62"};max-width:360px}` +
-    `.hero.tip .try{margin-top:9px;font-size:12px;line-height:1.4;color:${dark ? "#ff9c74" : "#b8481f"}}` +
-    `body[data-layout=tip],body[data-layout=first]{gap:0;padding-bottom:34px}` +
-    `body[data-layout=tip] .strip,body[data-layout=first] .strip{position:absolute;left:0;right:0;bottom:0;height:34px;display:flex;align-items:center;justify-content:center;gap:10px;font-size:11px;color:#6e6e76;font-variant-numeric:tabular-nums}` +
-    `body[data-layout=tip] .strip .bar,body[data-layout=first] .strip .bar{width:120px;height:3px;order:2}` +
-    `body[data-layout=tip] .strip .r,body[data-layout=first] .strip .r{order:1;font-size:11px}body[data-layout=tip] .strip .e,body[data-layout=first] .strip .e,body[data-layout=tip] .strip .c,body[data-layout=first] .strip .c{order:3;font-size:11px;opacity:1}` +
-    `body[data-layout=tip] .strip i,body[data-layout=first] .strip i,body[data-layout=update] .strip i{display:none}` +
-    `body[data-layout=update]{gap:0}body[data-layout=update] h1{order:1;margin-top:12px;font-size:17px;line-height:1.25}` +
-    `body[data-layout=update] .n{order:2;display:block;margin:5px 0 0;font-size:12.5px;line-height:1.45;opacity:1;color:${dark ? "#9a9aa2" : "#5a5a62"};max-width:360px}body[data-layout=update] .n:empty{display:none}` +
-    `body[data-layout=update] .bar{order:3;margin-top:14px;width:220px;height:3px}body[data-layout=update] .r{order:4;margin-top:9px;font:500 11px/1 -apple-system,Segoe UI,sans-serif;color:#6e6e76;font-variant-numeric:tabular-nums}` +
-    `body[data-layout=update] .ver{display:inline;white-space:pre}body[data-layout=update] .pill{order:5;display:block}` +
-    `.pill{margin-top:14px;border:0;border-radius:999px;background:${dark ? "#f2f2f3" : "#1b1b1f"};color:${dark ? "#111" : "#fff"};font:600 12px/1 -apple-system,Segoe UI,sans-serif;padding:8px 16px;cursor:pointer;-webkit-app-region:no-drag}` +
-    `.pill:focus-visible{outline:2px solid #ff6b35;outline-offset:2px}` +
+    `.col,.headline,.foot{display:contents}
+.sg,.ver,.pill,#why,#code,.actions,.headline svg,#c:empty,#e:empty{display:none}
+.lk{line-height:0}.lk svg{display:block;height:30px;width:auto}
+body[data-start]{--ink:${dark ? "#f5f5f5" : "#0d0d0d"};--muted:${dark ? "#a8a8a8" : "#555"};--control:${dark ? "#2a2a2a" : "#e2e2e2"};--danger:${dark ? "#f87171" : "#b3261e"};
+  align-items:stretch;justify-content:flex-start;position:relative;width:100%;padding:111px 32px 26px;overflow-x:hidden;overflow-y:auto;scrollbar-width:none;text-align:left;color:var(--ink);font:14px/20px -apple-system,"Segoe UI",system-ui,sans-serif;overflow-wrap:anywhere}
+body[data-start]::after{pointer-events:none;content:"";position:fixed;inset:0;box-shadow:inset 0 0 0 1px ${dark ? "#ffffff1a" : "#00000024"}}
+[data-start] .lk{position:absolute;top:22px;left:28px}
+[data-start] .big{display:block;position:absolute;top:-70px;right:-20px;width:184px;height:184px;color:#ff6b35;pointer-events:none}
+[data-start] .col{display:block;position:relative;flex:none;margin-top:auto}
+[data-start] .headline{display:flex;align-items:flex-start;gap:9px}
+[data-start] h1{font:700 26px/30px -apple-system,"Segoe UI",system-ui,sans-serif;letter-spacing:-.025em;text-wrap:balance}
+[data-start] h1:is(:lang(hi),:lang(ja),:lang(zh)){font-size:23px;line-height:32px;letter-spacing:0}
+[data-start] .bar{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;width:100%;height:6px;margin-top:14px;background:none;border-radius:0}
+[data-start] .bar b,[data-start] i,[data-start] #p:empty{display:none}
+[data-start] .sg{display:block;border-radius:99px;overflow:hidden;box-shadow:inset 0 0 0 1.5px ${dark ? "#5c5c5c" : "#8c8c8c"}}
+[data-start] .done,[data-start] #fill{background:${orange};box-shadow:none}
+[data-start] .now{box-shadow:none;background:repeating-linear-gradient(-45deg,${orange} 0 5px,var(--control) 5px 10px);background-size:28.28px 100%;animation:slide 1.2s linear infinite}
+[data-start] .num{box-shadow:none;background:var(--control)}
+.num #fill{display:block;height:100%;border-radius:99px;transition:width .4s ease}
+[data-start] .fail{box-shadow:inset 0 0 0 1.5px var(--danger)}
+[data-start] .r{align-items:baseline;justify-content:space-between;gap:12px;margin-top:9px;min-height:20px;color:var(--muted)}
+[data-start] :is(#e,.ver){margin-left:auto}
+[data-start] #e{color:var(--ink);font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}
+[data-start][data-layout=update]:not([data-slow]):not([data-end]) :is(.ver,.pill){display:block;flex:none}
+[data-start][data-layout=update]:not([data-end]) .foot{display:flex;align-items:flex-end;gap:16px;margin-top:10px}
+[data-start] .foot{display:none;font-size:12.5px;line-height:18px;color:var(--muted);text-wrap:pretty}
+[data-start] .n{flex:1;margin:0;font-size:inherit;line-height:inherit;opacity:1}
+.foot button{flex:none;white-space:nowrap}
+.foot button,.actions button{font:inherit;font-size:13px;font-weight:600;line-height:20px;color:var(--ink);background:var(--control);border:0;border-radius:8px;padding:6px 14px;cursor:pointer;-webkit-app-region:no-drag}
+.foot button:focus-visible,.actions button:focus-visible{outline:2px solid ${orange};outline-offset:2px}
+.foot .pill{font-size:12px;line-height:16px;border-radius:99px;padding:5px 12px}
+[data-end=failed] .headline svg{display:block;flex:none;margin-top:4px;color:var(--danger)}
+[data-end=failed] .r{display:none}
+[data-end=failed] #why,[data-end=failed] #code{display:block;margin-top:8px;color:var(--muted);text-wrap:pretty}
+#code{font-size:12px;line-height:16px}
+[data-end=failed] .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+#retry{background:${dark ? "#ff6b35" : "#c2410c"};color:${dark ? "#160800" : "#fff"}}
+#failedQuit{background:none;color:var(--muted);padding-inline:8px}
+@keyframes slide{to{background-position:28.28px 0}}
+@keyframes rise{from{opacity:0;transform:translateY(6px)}}
+@keyframes draw{to{stroke-dashoffset:0}}
+@keyframes show{from{opacity:0}}
+[data-go] :is(.lk,h1,.bar,.r){animation:rise .36s cubic-bezier(.2,.7,.2,1) both}
+[data-go] h1{animation-delay:.06s}[data-go] .bar{animation-delay:.12s}[data-go] .r{animation-delay:.18s}
+[data-go] .big path:not(.dot){stroke-dasharray:1;stroke-dashoffset:1;animation:draw .9s cubic-bezier(.3,.6,.2,1) .05s forwards}
+[data-go] .big :is(circle,.dot){animation:show .4s ease .55s both}
+[data-start][data-line] #p{animation:show .24s ease both}
+[data-reduce][data-start] *{animation:none!important;transition:none!important}
+@media (prefers-reduced-motion:reduce){[data-start] *{animation:none!important;transition:none!important}}
+` +
     // the upgrade window: the big mark behind, and everything else in one left-aligned column that stands on the bottom edge
-    `body[data-layout=upgrade]{align-self:stretch;align-items:stretch;justify-content:flex-end;gap:0;padding:0 32px 26px;text-align:left;overflow:hidden}` +
-    `body[data-layout=upgrade] .hero,body[data-layout=upgrade] .pill,body[data-layout=upgrade] .m,body[data-layout=upgrade] i{display:none}` +
+    `body[data-layout=upgrade]{background:${dark ? "#111" : "#f7f7f8"};align-self:stretch;align-items:stretch;justify-content:flex-end;gap:0;padding:0 32px 26px;text-align:left;overflow:hidden}` +
+    `body[data-layout=upgrade] .lk,body[data-layout=upgrade] i{display:none}` +
     `body[data-layout=upgrade] .big{--g:min(320px,68vh);display:block;pointer-events:none;position:fixed;width:var(--g);height:var(--g);top:calc(var(--g)*-.38);right:calc(var(--g)*-.11);color:${orange}}` +
     `body[data-layout=upgrade] h1,body[data-layout=upgrade] .r,body[data-layout=upgrade] .q,body[data-layout=upgrade] .ctl{position:relative}` +
     `body[data-layout=upgrade] h1{font-size:36px;font-weight:700;line-height:1.14;letter-spacing:-.025em;text-wrap:balance;overflow-wrap:break-word;word-break:auto-phrase}` +
@@ -350,16 +400,21 @@ export function splashPage({ dark = false, pct = 0, line, note = "", language, m
     // opening: nothing left to minimize or quit; the room stays, so the big sentence does not jump
     `body[data-mode=finishing] .ctl,body[data-mode=finishing] .q{visibility:hidden}` +
     `@media (max-height:400px){body[data-layout=upgrade]{padding-bottom:18px}body[data-layout=upgrade] .big{--g:50vh}body[data-layout=upgrade] h1,body[data-layout=upgrade] h1:lang(hi),body[data-layout=upgrade] h1:lang(ja),body[data-layout=upgrade] h1:lang(zh){font-size:26px}body[data-layout=upgrade] .q{margin-top:12px}}` +
-    `@media (prefers-reduced-motion:reduce){i,.bar.act::after{animation:none}.bar b{transition:none}body[data-layout=upgrade] .bar.act::after{left:0;width:100%;background:repeating-linear-gradient(90deg,${orange} 0 8px,transparent 8px 16px)}body[data-layout=upgrade] .bar.on::after{display:none}.lkb{transition:none!important}}</style>` +
-    `<body data-layout="${layout}">${hero}${BIG_MARK}${MARK}<h1 id="t">${heading}</h1>` +
-    `<div class="strip"><div class="bar${width ? "" : " act"}" id="pb" role="progressbar" aria-label="Murage" aria-valuemin="0" aria-valuemax="100"${width ? ` aria-valuenow="${width}"` : ""}><b id="bar"></b></div>` +
-    `<div class="r"><i></i><span class="ver">Murage ${esc(version)} · </span><span id="p">${esc(line)}</span><span class="pc" id="pc" aria-hidden="true"></span></div><div class="c" id="c" aria-hidden="true"></div><div class="e" id="e" aria-hidden="true"></div></div>` +
-    `<div class="q" id="q"></div><div class="ctl" id="ctl"><button type="button" id="min"></button><button type="button" id="quit" aria-describedby="q"></button></div>` +
-    `<div class="n" id="n">${esc(note)}</div>${pill}` + `<div class="sr" id="s" role="status" aria-live="polite"></div><script>${SPLASH_SCRIPT}</script></body></html>`;
+    `@media (prefers-reduced-motion:reduce){i,.bar.act::after{animation:none}.bar b{transition:none}body[data-layout=upgrade] .bar.act::after{left:0;width:100%;background:repeating-linear-gradient(90deg,${orange} 0 8px,transparent 8px 16px)}body[data-layout=upgrade] .bar.on::after{display:none}}</style>` +
+    `<body data-layout="${layout}"${fresh ? ' data-start="1"' : ""}${reducedMotion ? ' data-reduce="1"' : ""} data-first="${esc(words.first)}" data-opening="${esc(labels["finishing.title"])}" data-working="${esc(labels["working.title"])}">` +
+    `<div class="lk">${logo}</div>${BIG_MARK}<div class="col" id="col"><div class="headline">${ALERT}<h1 id="t">${fresh ? esc(heading) : ""}</h1></div><div id="why"></div>` +
+    `<div class="bar${!fresh && !width ? " act" : ""}" id="pb" role="progressbar" aria-label="Murage" aria-valuemin="0" aria-valuemax="100"${width ? ` aria-valuenow="${width}"` : ""}><b id="bar"></b>` +
+    `<div id="part0" class="sg now"><span id="fill"></span></div><div id="part1" class="sg"></div><div id="part2" class="sg"></div><div id="part3" class="sg"></div></div>` +
+    `<div class="r"><i></i><span id="p">${fresh ? "" : esc(line)}</span><span id="c" aria-hidden="true"></span><strong id="e" aria-hidden="true"></strong>` +
+    `${layout === "update" ? `<span class="ver">Murage ${esc(version)}</span>` : ""}<span class="pc" id="pc" aria-hidden="true"></span></div>` +
+    `<div class="foot"><div class="n" id="n">${esc(note)}</div>${pill}</div><div id="code"></div>` +
+    `<div class="actions"><button id="retry">${esc(words.retry)}</button><button id="more">${esc(words.more)}</button><button id="failedQuit">${esc(labels.quit)}</button></div>` +
+    `<div class="q" id="q"></div><div class="ctl" id="ctl"><button type="button" id="min"></button><button type="button" id="quit" aria-describedby="q"></button></div></div>` +
+    `<div class="sr" id="s" role="status" aria-live="polite"></div><script>${SPLASH_SCRIPT}</script></body></html>`;
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 }
 
-const TITLE_ACTION = /^murage-splash:(minimize|quit|whatsnew):\d+$/;
+const TITLE_ACTION = /^murage-splash:(minimize|quit|whatsnew|retry|more):\d+$/;
 
 /**
  * The splash window and its clock.
@@ -372,15 +427,16 @@ const TITLE_ACTION = /^murage-splash:(minimize|quit|whatsnew):\d+$/;
  * `workArea(win)` gives the room on the window's screen, so the larger upgrade window never goes past a small one.
  * `timers` ({ now, setTimeout, clearTimeout }) is for tests.
  */
-export function createStartupSplash({ BrowserWindow, dark = false, icon, note = "", language, onUserClose, onWhatsNew, onMark, mode, picture = null, version = "", reducedMotion = false, platform = process.platform, workArea, sinceLaunchMs = 0, grace, timers } = {}) {
+export function createStartupSplash({ BrowserWindow, dark = false, icon, note = "", language, onUserClose, onWhatsNew, onMark, mode, version = "", reducedMotion = false, workArea, sinceLaunchMs = 0, grace, timers } = {}) {
   // a monotonic clock: a system clock change mid-start can neither stretch nor cut the dwell
   const clock = { now: () => performance.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (handle) => clearTimeout(handle), ...timers };
   const layout = SPLASH_MODES.includes(mode) ? mode : "classic";
   const graceMs = layout === "classic" ? 0 : Math.max(0, Number.isFinite(grace) ? grace : SPLASH_GRACE_MS);
   // `version` and `sinceLaunchMs` may be given as functions: asked once, and a failure reads as "unknown" (the splash is cosmetic)
   const asked = (value, fallback) => { try { return typeof value === "function" ? value() : value; } catch { return fallback; } };
+  dark = asked(dark, false);
   version = String(asked(version, "") ?? "");
-  const early = Math.max(0, Math.min(10000, Number(asked(sinceLaunchMs, 0)) || 0));
+  const early = Math.max(0, Number(asked(sinceLaunchMs, 0)) || 0);
   const createdAt = clock.now();
   const handles = new Set();
   const later = (fn, ms) => {
@@ -392,35 +448,60 @@ export function createStartupSplash({ BrowserWindow, dark = false, icon, note = 
   const cancel = (handle) => { if (handle) { try { clock.clearTimeout(handle); } catch { /* cosmetic */ } handles.delete(handle); } };
   const mark = (name) => { try { onMark?.(name); } catch { /* cosmetic */ } };
   let win = null;
-  let pct = 0;
+  const words = STARTUP_TEXT[memoryUpgradeLocale(language)] ?? STARTUP_TEXT.en;
+  let stageIndex = -1;
+  let failure = null, acting = false, pageLost = false;
   let shownAt = null;
   let fadeStartedAt = null;
   let graceTimer = null;
-  let fadeTimer = null;
+  let lineTimer = null;
   let revealRequested = false;
   // true from the first upgrade view on: the stage messages stop writing text (the upgrade view owns it) and closing the window is a choice to quit
   let upgrading = false;
   let closing = false;
-  const run = (code) => {
-    try { void Promise.resolve(win?.webContents?.executeJavaScript?.(code)).catch(() => {}); } catch { /* cosmetic */ }
+  let size = SPLASH_SIZE, revision = 0;
+  const call = async (state) => {
+    const current = ++revision;
+    const deadline = state.kind === "failed" ? later(more, 3_000) : null;
+    try {
+      const height = await win.webContents.executeJavaScript(`window.__set(${JSON.stringify(state)})`);
+      if (!win || upgrading || current !== revision || !Number.isFinite(height)) return;
+      const next = upgradeSize(asked(() => workArea?.(win), null), { width: SPLASH_SIZE.width, height: Math.max(SPLASH_SIZE.height, height + 137) });
+      if (next.width === size.width && next.height === size.height) return;
+      win.setSize(next.width, next.height);
+      size = next;
+      win.center();
+    } catch { if (state.kind === "failed") more(); }
+    finally { cancel(deadline); }
   };
-  const call = (state) => run(`window.__set(${JSON.stringify(state)})`);
+  const more = () => {
+    if (!win || !failure || acting) return;
+    acting = true;
+    failure.more();
+  };
   /** Draw the window now (once). */
   const showNow = () => {
     if (!win || shownAt !== null) return;
     cancel(graceTimer); graceTimer = null;
     shownAt = clock.now();
     try { win.show?.(); } catch { /* cosmetic */ }
-    call({ kind: "show", elapsedMs: early + (shownAt - createdAt) });
+    if (!upgrading && !failure) call({ kind: "show" });
     mark("splash.shown");
   };
-  /** The one cross-fade, only on a daily start that is still loading. */
-  const startFade = () => {
-    fadeTimer = null;
-    if (!win || closing || revealRequested || upgrading || fadeStartedAt !== null || shownAt === null || layout !== "tip" || reducedMotion) return;
-    fadeStartedAt = clock.now();
-    call({ kind: "fade", ms: SPLASH_FADE_MS });
-    mark("splash.fade");
+  const showLine = () => {
+    lineTimer = null;
+    if (!win || revealRequested || upgrading || failure) return;
+    if (layout === "tip" && !reducedMotion) fadeStartedAt = clock.now();
+    call({ kind: "line" });
+    mark("splash.line");
+  };
+  const makeAccessible = () => {
+    try { win.setMinimizable?.(true); win.setSkipTaskbar?.(false); } catch { /* cosmetic */ }
+  };
+  const showSlow = () => {
+    if (!win || revealRequested || upgrading || failure || stageNames[stageIndex] === "ready") return;
+    makeAccessible();
+    call({ kind: "slow", elapsedMs: early + clock.now() - createdAt });
   };
   try {
     win = new BrowserWindow({
@@ -434,78 +515,95 @@ export function createStartupSplash({ BrowserWindow, dark = false, icon, note = 
       center: true,
       show: graceMs <= 0,
       skipTaskbar: true,
-      backgroundColor: layout === "classic" ? (dark ? "#16171a" : "#f7f7f8") : (dark ? "#111111" : "#f7f7f8"),
+      backgroundColor: dark ? "#0a0a0a" : "#f7f7f7",
       ...(icon ? { icon } : {}),
       webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
     });
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("will-navigate", (event) => event.preventDefault());
-    // The person's way out while the upgrade is the only thing on screen (Windows and Linux have no menu here): closing quits, which stops the
-    // child. The next start picks up from the last whole step.
-    // The controls on the page (it has no frame) tell the shell through the page title, since the page has no preload: minimize, quit (the
-    // same as closing, which the page explains beside the button), or What's new on the update screen. Three explicit cases and nothing else:
-    // what's new can never fall into the quit branch, and any other title is ignored.
+    // This isolated page has no preload. Only its fixed button names are commands.
     win.webContents.on("page-title-updated", (event, title) => {
       const action = TITLE_ACTION.exec(String(title))?.[1];
-      if (!action) return;
+      if (!action || closing) return;
       try { event?.preventDefault?.(); } catch { /* cosmetic */ }
       switch (action) {
         case "minimize": try { win?.minimize?.(); } catch { /* cosmetic */ } break;
-        case "quit": if (upgrading) { try { onUserClose?.(); } catch { /* cosmetic */ } } break;
+        case "quit": if (upgrading || failure) { try { onUserClose?.(); } catch { /* cosmetic */ } } break;
+        case "more": more(); break;
+        case "retry":
+          if (failure && !acting) {
+            acting = true;
+            void failure.retry().catch(() => { acting = false; more(); });
+          }
+          break;
         case "whatsnew": try { onWhatsNew?.(); } catch { /* cosmetic */ } break;
         default: break;
       }
     });
     win.on?.("close", () => { if (upgrading && !closing) { try { onUserClose?.(); } catch { /* cosmetic */ } } });
-    void Promise.resolve(win.loadURL(splashPage({ dark, note: layout === "update" ? true : layout === "classic" ? note : "", language, mode: layout === "classic" ? undefined : layout, picture, version, platform }))).catch(() => {});
+    const unavailable = () => { pageLost = true; more(); };
+    win.webContents.on("render-process-gone", unavailable);
+    win.on?.("unresponsive", unavailable);
+    void Promise.resolve(win.loadURL(splashPage({ dark, note, language, mode: layout, version, reducedMotion }))).catch(unavailable);
     if (graceMs <= 0) { shownAt = createdAt; } else {
       graceTimer = later(showNow, graceMs - early);
     }
-    if (layout === "tip" && !reducedMotion) fadeTimer = later(startFade, SPLASH_FADE_AT_MS - early);
+    if (graceMs > 0 || layout === "first") {
+      lineTimer = later(showLine, SPLASH_FADE_AT_MS - early);
+      later(showSlow, SPLASH_SLOW_MS - early);
+    }
   } catch {
     win = null; // a splash is cosmetic: never let it break startup
   }
   return {
-    /** Move the bar to a real stage. Unknown stages and stages that do not move it forward are ignored. The page is not reloaded.
-     * While an upgrade view is up it owns the text, so only the end of start-up (ready) still moves the bar, to the end. */
+    restart() {
+      if (!win || failure || upgrading) return;
+      stageIndex = -1;
+      call({ kind: "stage", done: 0, line: words.first });
+    },
     stage(name) {
-      const entry = Object.hasOwn(STARTUP_STAGES, name) ? STARTUP_STAGES[name] : null;
-      if (!win || !entry || entry.pct <= pct) return false;
-      pct = entry.pct;
+      const index = stageNames.indexOf(name);
+      if (!win || failure || index <= stageIndex) return false;
+      stageIndex = index;
       if (upgrading) { if (name === "ready") call({ kind: "bar", pct: 100 }); return true; }
-      // a milestone is not a percentage of anything the owner can count on: only the end of start-up (ready) fills the bar
-      call({ kind: "stage", pct: name === "ready" ? 100 : null, line: startupLine(language, entry.line) });
+      const entry = STARTUP_STAGES[name];
+      call({ kind: "stage", done: entry.done, line: startupLine(language, entry.line) });
       return true;
     },
-    /** Name the inner step a slow start is in (boot-step-words.mjs bootStepLine; "" clears it). It has its own quiet line and never moves
-     * the bar; while an upgrade view is up that view owns the text, so it is ignored. */
     step(text) {
-      if (!win || closing || upgrading || typeof text !== "string") return false;
+      if (!win || failure || upgrading || typeof text !== "string") return false;
       call({ kind: "step", text: text.slice(0, 120) });
       return true;
     },
-    /** 1.0.22 q1022-startmem (MAIN-RULING 2026-11-25T18:04Z): the start-up note's step (server/boot-progress.ts, read by
-     * boot-progress-watch.mjs) while the rescue copy runs before listen ("database.memory-rescue-copy:<percent>") shows as the line
-     * "Making a copy first (42%)" in this window, so a long copy is seen moving. The bar shows activity, never a percent of the copy
-     * (it never goes back). Also over an upgrade view (a migration that failed sets memory aside and the copy runs next): its line is
-     * replaced until the view next changes. Any other step is ignored. */
     bootStep(step) {
       const match = typeof step === "string" ? /^database\.memory-rescue-copy(?::(\d{1,2}))?$/.exec(step) : null;
-      if (!win || !match) return false;
-      const table = STARTUP_TEXT[memoryUpgradeLocale(language)] ?? STARTUP_TEXT.en;
+      if (!win || failure || !match) return false;
+      const percent = match[1] === undefined ? null : Number(match[1]);
       showNow();
-      call({ kind: "stage", pct: null, line: match[1] === undefined ? table.copying : `${table.copying} (${Number(match[1])}%)` });
+      if (upgrading || layout === "classic") call({ kind: "stage", pct: null, line: percent === null ? words.copying : `${words.copying} (${percent}%)` });
+      else call({ kind: "copy", percent, line: words.copying });
+      return true;
+    },
+    fail(reason, code, retry, openRecovery) {
+      if (!win || pageLost || win.isDestroyed() || failure || layout === "classic") return false;
+      failure = { retry, more: openRecovery };
+      upgrading = false;
+      makeAccessible();
+      showNow();
+      if (win.isMinimized?.()) win.restore();
+      const detail = reason === "STARTUP_FAILED" ? ` ${words.code} ${startupDisplayCode(code)}` : "";
+      call({ kind: "failed", title: words.failed, reason: words[reason], code: words.kept + detail });
       return true;
     },
     /** Show an upgrade view (electron/upgrade-screen.mjs) in this same window. The first one makes the window larger, and, while the view says
      * the upgrade needs Murage to stay open, minimizable and listed in the taskbar. An upgrade is never held back by the grace and never fades. */
     set(view) {
-      if (!win || !view || typeof view !== "object") return false;
+      if (!win || failure || !view || typeof view !== "object") return false;
       if (!upgrading) {
         upgrading = true;
-        cancel(fadeTimer); fadeTimer = null;
+        cancel(lineTimer); lineTimer = null;
         showNow();
-        const size = upgradeSize(asked(() => workArea?.(win), null));
+        size = upgradeSize(asked(() => workArea?.(win), null));
         try { win.setSize?.(size.width, size.height); win.center?.(); } catch { /* cosmetic */ }
       }
       try { win.setMinimizable?.(view.keepOpen !== false); win.setSkipTaskbar?.(view.keepOpen === false); } catch { /* cosmetic */ }
@@ -521,7 +619,7 @@ export function createStartupSplash({ BrowserWindow, dark = false, icon, note = 
     whenRevealable(fn) {
       if (typeof fn !== "function") return 0;
       revealRequested = true;
-      cancel(fadeTimer); fadeTimer = null;
+      cancel(lineTimer); lineTimer = null;
       const now = clock.now();
       let at = now;
       if (win && !closing && !upgrading && shownAt !== null) {
@@ -538,7 +636,7 @@ export function createStartupSplash({ BrowserWindow, dark = false, icon, note = 
       win = null;
       closing = true;
       for (const handle of [...handles]) cancel(handle);
-      graceTimer = fadeTimer = null;
+      graceTimer = lineTimer = null;
       try { if (w && !w.isDestroyed()) w.destroy(); } catch { /* already gone */ }
     },
     get win() { return win; },
@@ -546,6 +644,6 @@ export function createStartupSplash({ BrowserWindow, dark = false, icon, note = 
     get upgrading() { return upgrading; },
     /** True once the window has been drawn (the grace has passed or an upgrade needed it). */
     get visible() { return shownAt !== null && Boolean(win); },
-    get faded() { return fadeStartedAt !== null; },
+    get failed() { return Boolean(failure); },
   };
 }

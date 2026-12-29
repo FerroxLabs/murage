@@ -10,7 +10,7 @@ import { closeCapability, closeCapabilitySeam, CLOSE_PROTOCOL, verifyAgentBrowse
 import { closeOwnedBrowser, ownedCloseCli } from "./browser-owned-close.ts";
 import { resolveAgentBrowserReleaseAsset } from "./browser-engine-release.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
-const fixture = vi.hoisted(() => ({ output: "agent-browser 0.45.0", code: 0, spawns: vi.fn() }));
+const fixture = vi.hoisted(() => ({ output: "agent-browser 0.45.1", code: 0, spawns: vi.fn() }));
 vi.mock("./cloud-home/browser-process.ts", async original => ({
   ...await original<typeof import("./cloud-home/browser-process.ts")>(),
   spawnCloudBrowser: (args: string[]) => {
@@ -23,7 +23,7 @@ vi.mock("./cloud-home/browser-process.ts", async original => ({
 let dir: string;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "browser-panel-compat-"));
-  fixture.output = "agent-browser 0.45.0"; fixture.code = 0; fixture.spawns.mockClear();
+  fixture.output = "agent-browser 0.45.1"; fixture.code = 0; fixture.spawns.mockClear();
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); removeTempDirSync(dir); });
 const spec = () => {
@@ -43,7 +43,7 @@ it.each(["linux-x64", "darwin-arm64", "win32-x64"])("a completed version check a
   expect(closeCapability(s)).toEqual({ cap: "legacy-v1" });
   expect(fixture.spawns).not.toHaveBeenCalled();
 });
-// Targets without a native close proof on 0.45.0-omb.1: a verified, pinned engine still gets no close capability there.
+// Targets without a native close proof on 0.45.1-omb.3: a verified, pinned engine still gets no close capability there.
 it.each(["darwin-x64", "linux-arm64"])("a completed version check and pinned %s admission stay refused without its native close proof", async target => {
   const s = spec(); vi.spyOn(closeCapabilitySeam, "admission").mockReturnValue(admission(s.command, target));
   await verifyAgentBrowserBinary(s.command, s.env); fixture.spawns.mockClear();
@@ -91,10 +91,12 @@ it("a launch-bound owner window keeps its strict exhaustion protocol even on a l
   expect(cli).not.toHaveBeenCalled();
 });
 it("the protocol table does not treat an unknown vendor revision as qualified", () => {
-  expect(CLOSE_PROTOCOL["0.45.0-omb.2"]).toBeUndefined();
+  expect(CLOSE_PROTOCOL["0.45.1-omb.1"] ?? CLOSE_PROTOCOL["0.45.1-omb.2"]).toBeUndefined();
   // revisions the pins left are no longer qualified
   for (const old of ["0.36.0-omb.2", "0.36.0-omb.3", "0.36.0-omb.4"]) expect(CLOSE_PROTOCOL[old]).toBeUndefined();
-  // only the targets with a native close proof on 0.45.0-omb.1
-  expect([...CLOSE_PROTOCOL["0.45.0-omb.1"].targets]).toEqual(["linux-x64", "darwin-arm64", "win32-x64"]);
-  for (const target of ["darwin-x64", "linux-arm64", "linux-musl-x64", "linux-musl-arm64"]) expect(CLOSE_PROTOCOL["0.45.0-omb.1"].targets.has(target)).toBe(false);
+  // the Cloud home still runs 0.45.0-omb.1 and must be able to close it
+  expect([...CLOSE_PROTOCOL["0.45.0-omb.1"].targets]).toEqual(["linux-x64"]);
+  // only the targets with a native close proof on 0.45.1-omb.3
+  expect([...CLOSE_PROTOCOL["0.45.1-omb.3"].targets]).toEqual(["linux-x64", "darwin-arm64", "win32-x64"]);
+  for (const target of ["darwin-x64", "linux-arm64", "linux-musl-x64", "linux-musl-arm64"]) expect(CLOSE_PROTOCOL["0.45.1-omb.3"].targets.has(target)).toBe(false);
 });

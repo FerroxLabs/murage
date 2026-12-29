@@ -113,7 +113,7 @@ describe("the call screens wear it", () => {
     // the screen is a stacking context, so the mood's -z-10 sits above its ground and beneath its content
     expect(callView).toContain('className="pointer-events-auto absolute inset-0 isolate z-30 flex');
     // keyboard hints only where there is a keyboard
-    expect(callView).toMatch(/\{keyboardHints && \(\n\s+<div className="text-\[11\.5px\] text-ink-secondary\/70" data-call-keyboard-hints>/);
+    // CallScreenAwake.dom.test.ts checks the actual hints with and without a keyboard.
     expect(callView).toContain("const keyboardHints = useKeyboardHints();");
     expect(callView).toContain("<CallAvatar bot={bot} phase={phase} held={held} inhale={inhale} connecting={connecting} muted={muted} lost={lost} signals={signals} />");
     expect(callView).toContain("const auraPhase = auraPhaseFor({ phase, connecting, muted, held, lost });");
@@ -129,7 +129,7 @@ describe("the call screens wear it", () => {
     expect(groupView).toContain("focused={focused}");
     expect(groupView).toContain("<CallMood phase={auraPhase} color={moodAura.mood} signals={signals} />");
     expect(groupView).toContain('className="pointer-events-auto absolute inset-0 isolate z-30 flex');
-    expect(groupView).toMatch(/\{keyboardHints && \(\n\s+<div className="text-\[11\.5px\] text-ink-secondary\/70" data-call-keyboard-hints>/);
+    // CallScreenAwake.dom.test.ts checks the actual hints with and without a keyboard.
     expect(groupView).toContain("const keyboardHints = useKeyboardHints();");
     expect(groupView).toContain("useAvatarAura(speakingMember ?? workingMember ?? members[0] ?? { color: \"orange\" })");
     expect(groupView).toContain("useEffect(() => botVoice.attach(), []);");

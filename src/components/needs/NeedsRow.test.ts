@@ -58,7 +58,7 @@ describe("the door never answers for the owner", () => {
   });
   it("a written snooze leaves the hidden set once the server reads it back, and Undo waits for the write", () => {
     const inbox = read("../Inbox.tsx");
-    expect(inbox).toContain("snoozeWritten.current.set(item.id, revisionNow.current + 1)");
+    expect(inbox.slice(inbox.indexOf("const snooze ="))).toContain("stateWritten.current.set(item.id, revisionNow.current + 1)");
     expect(inbox).toContain("filter(([, at]) => at <= startedAt)");
     expect(inbox).toContain("(written ?? Promise.resolve()).catch(() => undefined).then(() => saveState(item, { snoozedUntil: null }))");
   });

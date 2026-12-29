@@ -38,6 +38,16 @@ const numbered = (...bots: Bot[]) => reducer(initialState, roster(bots.length ? 
 const realNow = answerClock.now;
 afterEach(() => { answerClock.now = realNow; vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+it.each([["stream", frame], ["http", answer]] as const)("a newer %s record clears a finished review and ignores delayed copies", (_, receive) => {
+  const request = { rev: 1, generation: "edit", at: 1, reason: "outside", byBotId: "writer", byThreadId: "chat" } as const;
+  const old = bot("x", 4, { pendingRevision: { ...request, fields: { name: "Fern" }, baseRevision: "prior" } });
+  const active = bot("x", 5, { name: "Fern" });
+  const state = run(numbered(old), receive(active), frame(old));
+  expect(held(state)?.pendingRevision).toBeUndefined();
+  expect(held(state)?.name).toBe("Fern");
+  expect(held(run(state, frame({ ...old, tasksSeq: 6 }), receive(active)))?.pendingRevision).toEqual(old.pendingRevision);
+});
+
 describe("answer life (§0.4, r6 L6)", () => {
   it("an answer is tagged with its send time; past ANSWER_TTL_MS it is expired at dispatch, and a spread copy is caught", () => {
     const now = answerClock.now;
@@ -638,3 +648,11 @@ describe("P13 (client half): the DELETE effect's classes", () => {
   });
 });
 
+
+it("DAYFIX9 a complete own-browser selection clears Guest in answers and frames", () => {
+  for (const deliver of [answer, frame]) {
+    const state = numbered(bot("x", 4, { browserMode: "builtin", browserProfile: "guest" }));
+    expect(held(reducer(state, deliver(bot("x", 5))))?.browserProfile).toBe("guest");
+    expect(held(reducer(state, deliver(bot("x", 5, { browserMode: "builtin" }))))?.browserProfile).toBeUndefined();
+  }
+});

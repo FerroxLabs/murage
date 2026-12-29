@@ -3,7 +3,8 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { QuestionBadge, SnoozeChoices, SnoozedMarker } from "./ConversationSnooze";
+import { QuestionBadge, SnoozedMarker } from "./ConversationSnooze";
+import { SnoozeChoices } from "./SnoozeChoices";
 
 const now = Date.parse("2026-09-24T15:30:00-04:00");
 const clock = { timeZone: "America/New_York", locale: "en-US" };
@@ -40,7 +41,7 @@ describe("the snooze choices", () => {
     expect(markup).toContain('aria-label="Snooze for 1 hour, until 4:30 PM"');
     expect(markup).toContain('aria-label="Snooze for tomorrow morning, until Fri 9:00 AM"');
     expect(markup).toContain('aria-label="Snooze for next week, until Mon 9:00 AM"');
-    expect(markup).toContain(">Pick a time<");
+    expect(markup).toContain(">Pick a time…<");
     expect(markup).not.toContain("Unsnooze");
   });
 

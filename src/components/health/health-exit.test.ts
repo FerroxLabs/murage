@@ -9,7 +9,7 @@ import { createElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { initialState, reducer, type AppState, type Bot } from "@/state/store";
-import { LAZY_RETRY_TEXT, LazyBoundary, PANEL_ERROR_TEXT } from "@/components/LazyBoundary";
+import { LazyBoundary } from "@/components/LazyBoundary";
 import { LazyFallback } from "@/components/LazyFallback";
 import { healthReturn, trackShellOrigins, type ShellOrigins } from "../shell/shell-nav";
 import { OPEN_ON_TOP } from "@/lib/escape-layer";
@@ -91,11 +91,13 @@ describe("Health while it loads or after it failed to load", () => {
     boundary.state = { failed: true, broken: false };
     const failed = renderToStaticMarkup(boundary.render() as ReactElement);
     expectWayOut(failed);
-    expect(failed).toContain(LAZY_RETRY_TEXT.replace("'", "&#x27;"));
+    expect(failed).toContain("This didn&#x27;t open");
+    expect(failed).toContain(">Try again</button>");
     boundary.state = { failed: false, broken: true };
     const broken = renderToStaticMarkup(boundary.render() as ReactElement);
     expectWayOut(broken);
-    expect(broken).toContain(PANEL_ERROR_TEXT.replace("'", "&#x27;"));
+    expect(broken).toContain("This didn&#x27;t open");
+    expect(broken).toContain(">Try again</button>");
   });
 
   it("leaves Health from the loading header", () => {

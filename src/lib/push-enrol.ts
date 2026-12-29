@@ -1,6 +1,7 @@
 // Spec §3.5 "Enrolment" steps 2 and 3, from the page's side. Only inside the
 // phone app, only when hello() listed the methods. Every open reissues the
 // tokens (Plan 3a Decision 2); a host that lost the binding gets a fresh one.
+import { waitingCount } from "../../shared/inbox";
 import { parseIssueTokens } from "../../shared/mobile-push";
 import { callNative, nativeHas, type NativeMethod } from "./native-shell";
 
@@ -126,7 +127,8 @@ async function sync(deps: PushDeps, fresh: boolean): Promise<PushState> {
 export async function reportBadge(deps: PushDeps): Promise<void> {
   if (!deps.has("setBadgeCount")) return;
   const answer = await deps.get("/api/inbox?view=decisions&page=0&pageSize=1");
-  const decisions = (answer.body as { decisions?: unknown } | null)?.decisions;
+  const page = answer.body as Parameters<typeof waitingCount>[0] | null;
+  const decisions = page && typeof page.decisions === "number" ? waitingCount(page) : undefined;
   // Still getting ready: its zero is not the answer, so the badge is left as it is.
   if ((answer.body as { preparing?: unknown } | null)?.preparing === true) return;
   if (answer.status === 200 && typeof decisions === "number" && Number.isInteger(decisions) && decisions >= 0) {

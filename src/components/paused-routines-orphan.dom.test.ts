@@ -37,7 +37,7 @@ describe('SU07 Paused routines of a deleted bot', () => {
     expect(row('Weekly report').textContent).toContain('Its bot was deleted');
     expect(buttons(row('Weekly report')), 'SU07 an orphan routine offers Delete, not a Resume that always fails; Edit can pick another bot').toEqual(['Delete', 'Edit']);
     expect(buttons(row('Morning check'))).toEqual(['Resume', 'Edit']);
-    expect(row('Team standup').textContent).toContain('Its room was deleted');
+    expect(row('Team standup').textContent).toContain('Its channel was deleted');
     expect(buttons(row('Team standup')), 'SU07 a room goal whose room was deleted offers Delete too').toEqual(['Delete', 'Edit']);
     expect(buttons(row('Launch plan')), 'SU07 a room goal whose coordinator bot was deleted offers Delete too').toEqual(['Channel', 'Delete', 'Edit']);
     expect(row('Launch plan').textContent).toContain('Its bot was deleted');

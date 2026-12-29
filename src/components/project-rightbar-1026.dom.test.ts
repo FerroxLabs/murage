@@ -6,7 +6,7 @@
 // RB1 Threads | Context is one segmented control: each tab names the panel it controls and the panel is labelled by the
 //     selected tab, and switching tabs still switches the panel.
 // RB2 New thread is an icon and the words "New thread" (no typed "＋" glyph in its name), and still starts a thread.
-// RB3 Main leads with the lead's face, not a dot, and is the current row while it is open, with the accent bar (design B5).
+// RB3 Main leads with the lead's face, not a dot, and is the current row while it is open, with the selected background (design B5).
 // RB4 every other thread row, and every queued hand-off, leads with one status dot whose status is its group's.
 // RB5 a group heading is its label plus a separate count badge (the waiting group's badge is the amber one), and the
 //     count is the number of rows under it.
@@ -144,11 +144,11 @@ describe("RB3 Main leads with the lead's face and is current while open", () => 
     expect(main!.getAttribute("aria-current")).toBe("true");
     expect(row("Launch date")?.getAttribute("aria-current"), "a thread that is not open is not current").toBeNull();
   });
-  it("RB3b the open row, and only it, carries the accent bar (design B5)", async () => {
+  it("RB3b the open row, and only it, carries the selected background (design B5)", async () => {
     await open();
     expect(row("Main")?.getAttribute("aria-current"), "Main is the open row").toBe("true");
-    expect(row("Main")?.className, "the current row carries the accent bar").toContain("after:bg-accent");
-    expect(row("Launch date")?.className, "a row that is not open has no accent bar").not.toContain("after:bg-accent");
+    expect(row("Main")?.className, "the current row carries the selected background").toContain("bg-(--sel)");
+    expect(row("Launch date")?.className, "a row that is not open has no selected background").not.toContain("bg-(--sel)");
   });
 });
 

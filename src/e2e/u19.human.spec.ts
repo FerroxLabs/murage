@@ -112,29 +112,74 @@ for (const removed of ["routines", "bots", "groups"] as const) {
   });
 }
 
-for (const location of ["header", "empty"] as const) {
-  test(`${location} rename resets identity and focus between same-named bots`, async ({ page }) => {
-    const title = page.getByRole("main").getByRole("button", { name: "Rename Same name", exact: true });
-    await expect(title).toHaveCount(2);
-    const target = location === "header" ? title.first() : title.last();
-    await target.focus();
+// 1.0.28 bar: the name in the header (on a phone, Bot settings in its "..." menu) opens the bot's page, where the name is
+// a field that saves as it is typed.
+test("header rename resets identity and focus between same-named bots", async ({ page }) => {
+  const phone = page.viewportSize()!.width < 768;
+  const title = page.locator("[data-chat-header]").getByRole("button", { name: phone ? "More actions" : "Open Same name's profile", exact: true });
+  const profile = page.getByRole("dialog", { name: "Bot settings: Same name", exact: true });
+  const name = page.locator("#bot-setting-name").getByRole("textbox");
+  const renames = () => page.evaluate(() => window.u19.actions.filter((a) => a.type === "updateBot"));
+  const open = async (id: string) => {
+    await title.focus();
     await page.keyboard.press("Enter");
-    const input = page.getByRole("textbox", { name: "Rename", exact: true });
-    await expect(input).toBeFocused();
-    await input.fill("Uncommitted A");
-    // Keep the tree mounted and switch by shortcut while the input owns focus.
-    await page.keyboard.press("Control+2");
-    await selected(page, "b");
-    await expect(input).toHaveCount(0);
-    expect(await page.evaluate(() => window.u19.actions.filter((a) => a.type === "updateBot"))).toEqual([]);
-    await target.focus();
-    await page.keyboard.press("Enter");
-    await expect(input).toHaveValue("Same name");
-    await expect(input).toBeFocused();
-    await input.fill("Renamed B");
-    await page.keyboard.press("Enter");
-    expect(await page.evaluate(() => window.u19.actions.filter((a) => a.type === "updateBot"))).toEqual([
-      { type: "updateBot", botId: "b", patch: { name: "Renamed B" } },
-    ]);
-  });
-}
+    if (phone) await page.getByRole("menuitem", { name: /^Bot settings/ }).press("Enter");
+    await expect(profile.locator(`[data-bot-settings-pane="${id}"]`)).toBeVisible();
+    await expect.poll(() => profile.evaluate((node) => node.contains(document.activeElement))).toBe(true);
+    if (phone) await profile.getByRole("combobox", { name: "Section", exact: true }).selectOption({ label: "Identity & instructions" });
+    else await profile.getByRole("button", { name: "Identity & instructions", exact: true }).press("Enter");
+    await expect(name).toHaveValue("Same name");
+  };
+  await open("a");
+  // While the name is being edited the shortcut stays with the page, and a switch from elsewhere leaves the page on its own bot.
+  const stillA = async () => {
+    await expect(profile.locator('[data-bot-settings-pane="a"]')).toBeVisible();
+    await expect(name).toBeFocused();
+    await expect(name).toHaveValue("Same name");
+    expect(await renames()).toEqual([]);
+  };
+  await name.focus();
+  await page.keyboard.press("Control+2");
+  await stillA();
+  await selected(page, "a");
+  await page.evaluate(() => window.u19.patch({ selectedId: "b" }));
+  await stillA();
+  await name.fill("Renamed A");
+  expect(await renames()).toEqual([{ type: "updateBot", botId: "a", patch: { name: "Renamed A" } }]);
+  await page.evaluate(() => { window.u19.actions.length = 0; window.u19.patch({ selectedId: "a", bots: window.u19.state().bots.map((bot) => bot.id === "a" ? { ...bot, name: "Same name" } : bot) }); });
+  await profile.getByRole("button", { name: "Close bot settings", exact: true }).press("Enter");
+  await expect(profile).toHaveCount(0);
+  await expect(title).toBeFocused();
+  expect(await renames()).toEqual([]);
+  await page.keyboard.press("Control+2");
+  await selected(page, "b");
+  await open("b");
+  await name.fill("Renamed B");
+  expect(await renames()).toEqual([{ type: "updateBot", botId: "b", patch: { name: "Renamed B" } }]);
+  await expect(page.locator("[data-chat-header]").getByText("Renamed B", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.u19.state().bots.map((bot) => bot.name))).toEqual(["Same name", "Renamed B", "Same name"]);
+});
+
+test("empty rename resets identity and focus between same-named bots", async ({ page }) => {
+  const target = page.getByRole("main").getByRole("button", { name: "Rename Same name", exact: true });
+  await expect(target).toHaveCount(1);
+  await target.focus();
+  await page.keyboard.press("Enter");
+  const input = page.getByRole("textbox", { name: "Rename", exact: true });
+  await expect(input).toBeFocused();
+  await input.fill("Uncommitted A");
+  // Keep the tree mounted and switch by shortcut while the input owns focus.
+  await page.keyboard.press("Control+2");
+  await selected(page, "b");
+  await expect(input).toHaveCount(0);
+  expect(await page.evaluate(() => window.u19.actions.filter((a) => a.type === "updateBot"))).toEqual([]);
+  await target.focus();
+  await page.keyboard.press("Enter");
+  await expect(input).toHaveValue("Same name");
+  await expect(input).toBeFocused();
+  await input.fill("Renamed B");
+  await page.keyboard.press("Enter");
+  expect(await page.evaluate(() => window.u19.actions.filter((a) => a.type === "updateBot"))).toEqual([
+    { type: "updateBot", botId: "b", patch: { name: "Renamed B" } },
+  ]);
+});

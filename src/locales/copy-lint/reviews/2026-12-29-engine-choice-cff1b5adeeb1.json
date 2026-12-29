@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "stuck-words-reader",
+    "account": "gpt-6.3-astra read-only, codex acct7"
+  },
+  "author": "cl-1028-enginejoin",
+  "date": "2026-12-29",
+  "base": "c09722d27331c4d2020c06fda4df12024035b67c",
+  "scope": "engineChoice.gateway",
+  "strings": {
+    "en:engineChoice.gateway": {
+      "text": "Murage can’t confirm that Fuigo will use Flux Router. Check Fuigo’s gateway settings, including config.toml and FUIGO_API_BASE_URL.",
+      "en": "Murage can’t confirm that Fuigo will use Flux Router. Check Fuigo’s gateway settings, including config.toml and FUIGO_API_BASE_URL.",
+      "verdict": "pass"
+    },
+    "de:engineChoice.gateway": {
+      "text": "Murage kann nicht bestätigen, dass Fuigo Flux Router nutzt. Prüfe die Gateway-Einstellungen von Fuigo, auch in config.toml und FUIGO_API_BASE_URL.",
+      "en": "Murage can’t confirm that Fuigo will use Flux Router. Check Fuigo’s gateway settings, including config.toml and FUIGO_API_BASE_URL.",
+      "verdict": "pass"
+    },
+    "es:engineChoice.gateway": {
+      "text": "Murage no puede confirmar que Fuigo vaya a usar Flux Router. Revisa la configuración de la puerta de enlace de Fuigo, incluido el archivo config.toml y la variable FUIGO_API_BASE_URL.",
+      "en": "Murage can’t confirm that Fuigo will use Flux Router. Check Fuigo’s gateway settings, including config.toml and FUIGO_API_BASE_URL.",
+      "verdict": "pass"
+    },
+    "fr:engineChoice.gateway": {
+      "text": "Murage ne peut pas confirmer que Fuigo utilisera Flux Router. Vérifie les réglages de la passerelle de Fuigo, notamment dans config.toml et FUIGO_API_BASE_URL.",
+      "en": "Murage can’t confirm that Fuigo will use Flux Router. Check Fuigo’s gateway settings, including config.toml and FUIGO_API_BASE_URL.",
+      "verdict": "pass"
+    },
+    "hi:engineChoice.gateway": {
+      "text": "Murage पुष्टि नहीं कर सका कि Fuigo, Flux Router का इस्तेमाल करेगा। Fuigo की गेटवे सेटिंग जाँचें, खासकर config.toml और FUIGO_API_BASE_URL में।",
+      "en": "Murage can’t confirm that Fuigo will use Flux Router. Check Fuigo’s gateway settings, including config.toml and FUIGO_API_BASE_URL.",
+      "verdict": "pass"
+    },
+    "ja:engineChoice.gateway": {
+      "text": "Fuigo が Flux Router を使うかどうか確認できません。config.toml や FUIGO_API_BASE_URL など、Fuigo のゲートウェイ設定を確認してください。",
+      "en": "Murage can’t confirm that Fuigo will use Flux Router. Check Fuigo’s gateway settings, including config.toml and FUIGO_API_BASE_URL.",
+      "verdict": "pass"
+    },
+    "pt-br:engineChoice.gateway": {
+      "text": "O Murage não conseguiu confirmar se o Fuigo vai usar o Flux Router. Confira as configurações do gateway do Fuigo, inclusive em config.toml e FUIGO_API_BASE_URL.",
+      "en": "Murage can’t confirm that Fuigo will use Flux Router. Check Fuigo’s gateway settings, including config.toml and FUIGO_API_BASE_URL.",
+      "verdict": "pass"
+    },
+    "zh:engineChoice.gateway": {
+      "text": "Murage 无法确认 Fuigo 是否会使用 Flux Router。请检查 Fuigo 的网关设置，包括 config.toml 和 FUIGO_API_BASE_URL。",
+      "en": "Murage can’t confirm that Fuigo will use Flux Router. Check Fuigo’s gateway settings, including config.toml and FUIGO_API_BASE_URL.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

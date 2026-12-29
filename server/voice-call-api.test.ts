@@ -317,6 +317,18 @@ it("D24 phone code omission moves to the real prepare/speak provider boundary", 
   expect(payloads.join(" ")).not.toContain("```");
 });
 
+it("a spoken sentence says when its words were replaced", async () => {
+  await api("PUT", "/api/config", { tts: { provider: "flux" } });
+  const reworded = async (text: string) => {
+    const speech = await fetch(`${fixture.info.url}/api/tts/speak`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, voiceId: "marin" }) });
+    expect(speech.status).toBe(200);
+    await speech.arrayBuffer();
+    return speech.headers.get("x-murage-reworded");
+  };
+  expect(await reworded("Create routine “<Daily>”?")).toBe("1");
+  expect(await reworded("Create routine “Daily”, on Sept 14?")).toBeNull();
+});
+
 it.each([
   "```\npassword:\n```\nhunter2",
   "    password:\n\nhunter2",

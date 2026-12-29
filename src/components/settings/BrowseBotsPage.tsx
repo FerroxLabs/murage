@@ -6,6 +6,7 @@
 import { useState } from "react";
 import { BotAvatar, type BotAvatarProps } from "../Avatar";
 import { sw } from "@/lib/settings-words";
+import { sameNameBots } from "@/lib/duplicate-bot-names";
 import { BOT_ROLE_TITLE, botRole } from "@/lib/bot-role";
 import { useStoreIfAny } from "@/state/store";
 import { browsableBots } from "@/lib/settings-shell-bots";
@@ -16,6 +17,11 @@ type Row = BotAvatarProps["bot"] & { id: string; name: string; hidden?: boolean;
 export function filterBotRows<T extends { name: string }>(bots: readonly T[], query: string): T[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   return bots.filter((bot) => words.every((word) => bot.name.toLowerCase().includes(word)));
+}
+
+export function botRowDetails(bot: Row, bots: readonly Row[]): string | null {
+  if (!sameNameBots(bots, bot).length) return null;
+  return [bot.section, BOT_ROLE_TITLE[botRole(bot)]].filter(Boolean).join(" · ");
 }
 
 export function BrowseBotsPage({ bots, openId, onOpen }: { bots: readonly Row[]; openId?: string | null; onOpen: (id: string) => void }) {
@@ -40,12 +46,12 @@ export function BrowseBotsPage({ bots, openId, onOpen }: { bots: readonly Row[];
               <BotAvatar bot={bot} label="" size={15} animated={false} />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[13.5px] font-medium text-ink">{bot.name}</span>
-                <span className="block truncate text-[12px] text-ink-secondary">{BOT_ROLE_TITLE[botRole(bot)]}</span>
+                <span className="block truncate text-[12px] text-ink-secondary">{botRowDetails(bot, all) ?? BOT_ROLE_TITLE[botRole(bot)]}</span>
               </span>
               <button
                 type="button"
                 onClick={() => onOpen(bot.id)}
-                aria-label={sw("settings.browse.openBot", { name: bot.name })}
+                aria-label={[sw("settings.browse.openBot", { name: bot.name }), botRowDetails(bot, all)].filter(Boolean).join(", ")}
                 className="min-h-8 rounded-md px-2.5 text-[13px] font-medium text-ink hover:bg-control/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus max-md:min-h-11"
               >
                 {sw("settings.browse.open")}

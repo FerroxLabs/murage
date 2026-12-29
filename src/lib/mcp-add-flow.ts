@@ -18,7 +18,7 @@ export type ProbeReason =
   | "spawn" | "timeout" | "closed" | "cancelled" | "initialize" | "protocol" | "still-installing"
   | "needs-sign-in" | "needs-key" | "key-rejected" | "sign-in-ended" | "needs-more-access"
   | "not-found" | "unreachable" | "wrong-address" | "moved" | "https-required" | "local-confirm"
-  | "address-changed" | "blocked-address" | "server-error" | "no-answer";
+  | "address-changed" | "blocked-address" | "server-error" | "no-answer" | "refused";
 
 export type LocalKind = "this-computer" | "local-network";
 

@@ -54,7 +54,7 @@ async function start({ error, newest, running = '1.0.20' }) {
   const scope = {
     MEMORY_INDEX_STOPPED, upgradeTimeoutCode, withHideInherit, readMemoryUpgradeStatus, clearMemoryUpgradeStatus,
     ...marker, ...screen,
-    path, process: { platform: 'win32', env: {}, resourcesPath: '/fixture/resources' }, restoredConnections: null, restoredHarnessEnvironment: env => env,
+    path, process: { platform: 'win32', execPath: process.execPath, env: {}, resourcesPath: '/fixture/resources' }, restoredConnections: null, restoredHarnessEnvironment: env => env,
     app: { isPackaged: true, getVersion: () => running, getPath: () => '/fixture/user-data', getAppPath: () => '/fixture/resources/app.asar', getLocale: () => 'en-US', on: appEvents.on.bind(appEvents), quit: () => { seen.quits++; } },
     companionToken: 'private-companion', modelProviderCommitToken: 'private-model-provider-commit', mcpCommitToken: 'private-mcp-commit',
     secureCredentials: {}, credentialStoreUnavailable: false, desktopSurfaceSecret: '', browserHost: null,

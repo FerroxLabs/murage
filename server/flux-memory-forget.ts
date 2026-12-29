@@ -17,7 +17,7 @@ import { fluxUsageHeaders } from "./flux-usage-tags.ts";
 import { FLUX_KEY_BOUND_CODE, FLUX_MEMORY_API_BASE } from "./flux-memory-capture.ts";
 import { FLUX_MEMORY_APP, FLUX_MEMORY_APP_HEADER } from "./flux-memory-wire.ts";
 import {
-  dropFluxReceipts, dueFluxForgets, dueFluxMessageForgets, finishFluxForget, finishFluxMessageForget, fluxKeyFingerprint, fluxMessageReceipts, fluxRouteProven, fluxThreadReceipts,
+  allFluxForgets, currentFluxForget, dropFluxReceipts, dueFluxForgets, dueFluxMessageForgets, finishFluxForget, finishFluxMessageForget, fluxKeyFingerprint, fluxMessageForgetsOfKey, fluxMessageReceipts, fluxRouteProven, fluxThreadReceipts,
   nextFluxForgetAt, setFluxKeyOff, updateFluxForget, updateFluxMessageForget, type FluxForgetRow, type FluxMessageForgetRow,
 } from "./flux-memory-spaces.ts";
 
@@ -35,6 +35,11 @@ export const FORGET_TIMEOUT_MS = 30_000;
 export const FALLBACK_MS = 60 * 60_000;
 /** The ids fallback sends at most this many source ids per call. */
 export const FALLBACK_BATCH = 100;
+/** A key the owner removes or changes waits at most this long for the deletes still owed with it. */
+export const KEY_CHANGE_LIMIT_MS = 5_000;
+const KEY_CHANGE_LINES = 8;
+/** Before a key goes, an accepted delete (or one that overtook a capture) is asked again this often, until the limit. */
+const KEY_CHANGE_AGAIN_MS = 500;
 const OP_ID = /^[A-Za-z0-9._:-]{1,200}$/;
 const BODY_MAX = 65_536;
 
@@ -83,6 +88,11 @@ export class FluxMemoryForget {
   private running: Promise<void> | null = null;
   private again = false;
   private stopped = false;
+  /** Set from the last pass before a key change until the change is settled (keySettled): requests end with it, no row waits for its
+   * grace or backoff, and no ordinary pass starts. */
+  private leaving: AbortSignal | null = null;
+  /** Ends the ordinary pass's request when the key is about to go. */
+  private ordinary = new AbortController();
   // No parameter property: the server runs under Node type stripping.
   constructor(deps: FluxForgetDeps) { this.deps = deps; }
 
@@ -101,6 +111,54 @@ export class FluxMemoryForget {
     this.timer = null;
   }
 
+  /** The owner disconnects Flux or saves another key (`nextKey`): a row is bound to its key, so each one still open with the current key is
+   * asked now, before that key is gone, and an accepted delete is polled until Flux says it is done. Never throws and never holds the
+   * change longer than the limit; what stays open keeps its row (fluxDeletesWaiting tells the owner). The worker then rests until
+   * keySettled: the key is still the old one while the desktop writes the new one. */
+  async sendBeforeKeyGoes(nextKey: string | null | undefined, limitMs: number = KEY_CHANGE_LIMIT_MS): Promise<void> {
+    try {
+      const key = this.deps.key();
+      if (this.stopped || !key || key === nextKey) return;
+      const limit = AbortSignal.timeout(limitMs);
+      this.leaving = limit;
+      // the ordinary pass ends first: it never uses the key after this, nor writes over an answer below
+      this.ordinary.abort();
+      await this.running;
+      const db = this.deps.db(), fp = fluxKeyFingerprint(key), jobs: Array<() => Promise<void>> = [];
+      const ask = async (row: FluxForgetRow): Promise<void> => {
+        await this.step(row);
+        const now = currentFluxForget(db, row);
+        // last in the line: accepted and not yet done, or asked before its capture reached Flux
+        if (now?.state !== "polling" && !(now?.lastStatus === 404 && this.deps.busy(now))) return;
+        // the whole pass is one step of the row's own backoff, however often it asks
+        const next = { ...now, attempts: row.attempts, polls: row.state === now.state ? row.polls : now.polls };
+        const accepted = row.state === "owed" && now.state === "polling";
+        jobs.push(async () => { await this.pause(accepted ? 0 : KEY_CHANGE_AGAIN_MS, limit); if (!limit.aborted) await ask(next); });
+      };
+      const rows = (state: FluxForgetRow["state"]) => allFluxForgets(db).filter((row) => row.keyFp === fp && row.state === state).map((row) => () => ask(row));
+      jobs.push(...rows("owed"), ...fluxMessageForgetsOfKey(db, fp).map((row) => () => this.forgetMessage(row)), ...rows("polling"));
+      const line = async () => { for (let job = jobs.shift(); job && !limit.aborted; job = jobs.shift()) await job().catch(() => {}); };
+      await Promise.all(Array.from({ length: KEY_CHANGE_LINES }, line));
+    } catch { this.log("[flux] memory-forget before a key change failed"); }
+  }
+
+  /** The key change ended (saved, undone or given up; index.ts, the credential fence): the worker goes on with the key that is there now. */
+  keySettled(): void {
+    if (!this.leaving) return;
+    this.leaving = null;
+    this.ordinary = new AbortController();
+    this.rearm();
+  }
+
+  private pause(ms: number, limit: AbortSignal): Promise<void> {
+    if (!ms || limit.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => { clearTimeout(timer); limit.removeEventListener("abort", done); resolve(); };
+      const timer = setTimeout(done, ms);
+      limit.addEventListener("abort", done);
+    });
+  }
+
   private arm(ms: number): void {
     if (this.stopped) return;
     if (this.timer !== null) (this.deps.clearTimer ?? ((t) => clearTimeout(t as ReturnType<typeof setTimeout>)))(this.timer);
@@ -110,13 +168,14 @@ export class FluxMemoryForget {
 
   /** One pass over the due rows. Only one pass runs at a time; a poke during it runs another after it. */
   tick(): Promise<void> {
+    if (this.leaving) return Promise.resolve();
     if (this.running) { this.again = true; return this.running; }
     this.running = (async () => {
       try {
         do {
           this.again = false;
           await this.pass();
-        } while (this.again && !this.stopped);
+        } while (this.again && !this.stopped && !this.leaving);
       } finally {
         this.running = null;
         this.rearm();
@@ -141,7 +200,7 @@ export class FluxMemoryForget {
     let rows: FluxForgetRow[];
     try { rows = dueFluxForgets(this.deps.db(), this.now()); } catch { return; }
     for (const row of rows) {
-      if (this.stopped) return;
+      if (this.stopped || this.leaving) return;
       try { await this.step(row); }
       catch {
         // a database or parse error leaves the row as it was, due again soon
@@ -151,7 +210,7 @@ export class FluxMemoryForget {
     let messages: FluxMessageForgetRow[];
     try { messages = dueFluxMessageForgets(this.deps.db(), this.now()); } catch { return; }
     for (const row of messages) {
-      if (this.stopped) return;
+      if (this.stopped || this.leaving) return;
       try { await this.forgetMessage(row); }
       catch { try { updateFluxMessageForget(this.deps.db(), row, { attempts: row.attempts, nextAt: this.now() + ERROR_MS, lastStatus: row.lastStatus }); } catch { /* the next pass sees it */ } }
     }
@@ -166,7 +225,7 @@ export class FluxMemoryForget {
     const later = (ms: number, status: number | null, attempts = row.attempts) => updateFluxMessageForget(db, row, { attempts, nextAt: this.now() + ms, lastStatus: status });
     if (!key) { later(NO_KEY_MS, row.lastStatus); return; }
     const thread = { space: "", keyFp: "", kind: "thread", threadId: row.threadId, threadTag: "", botId: "", state: "owed", opId: null, attempts: 0, polls: 0, nextAt: 0, createdAt: 0, lastStatus: null, fallbackAt: null } as FluxForgetRow;
-    if (this.deps.busy(thread)) { later(BUSY_MS, row.lastStatus); return; }
+    if (!this.leaving && this.deps.busy(thread)) { later(BUSY_MS, row.lastStatus); return; }
     const fp = fluxKeyFingerprint(key);
     let otherKey = false;
     for (const capture of fluxMessageReceipts(db, row)) {
@@ -197,7 +256,7 @@ export class FluxMemoryForget {
         headers: { authorization: `Bearer ${key}`, [FLUX_MEMORY_APP_HEADER]: FLUX_MEMORY_APP, ...fluxUsageHeaders({ feature: "memory", botId: row?.botId, threadId: row?.threadId }), ...(payload === undefined ? {} : { "content-type": "application/json" }) },
         ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
         redirect: "manual",
-        signal: AbortSignal.timeout(FORGET_TIMEOUT_MS),
+        signal: this.leaving ?? AbortSignal.any([this.ordinary.signal, AbortSignal.timeout(FORGET_TIMEOUT_MS)]),
         ...(this.deps.dispatcher ? { dispatcher: this.deps.dispatcher(url) } : {}),
       } as RequestInit);
       let body: unknown = null;
@@ -235,7 +294,7 @@ export class FluxMemoryForget {
     // bound to the key it was captured with: another key sends nothing
     if (fp !== row.keyFp) { updateFluxForget(db, row, { nextAt: now + SLOW_MS, lastStatus: -1 }); return; }
     // a capture of this thread (or of this bot, anywhere) in flight: wait until it settles, then the grace
-    if (this.deps.busy(row)) { updateFluxForget(db, row, { nextAt: now + BUSY_MS }); return; }
+    if (!this.leaving && this.deps.busy(row)) { updateFluxForget(db, row, { nextAt: now + BUSY_MS }); return; }
     const retry = (at: number, status: number) => updateFluxForget(db, row, { state: "owed", opId: null, attempts: row.attempts + 1, nextAt: at + backoff(FORGET_BACKOFF_MS, row.attempts, SLOW_MS), lastStatus: status });
     const done = (status: number | string) => { finishFluxForget(db, row); this.log(`[flux] memory-forget ok kind=${row.kind} status=${status}`); };
 
@@ -261,6 +320,8 @@ export class FluxMemoryForget {
     }
 
     const spaceUrl = `${FLUX_MEMORY_API_BASE}/spaces/${encodeURIComponent(row.space)}`;
+    // only before a key change: a capture of it may still be on its way to Flux
+    const overtakes = this.deps.busy(row);
     const answer = row.kind === "bot"
       ? await this.request("DELETE", spaceUrl, key, undefined, row)
       : await this.request("POST", `${spaceUrl}/forget`, key, { thread: row.threadTag }, row);
@@ -280,8 +341,8 @@ export class FluxMemoryForget {
       retry(at, answer.status);
       return;
     }
-    // the row's own space is gone for the row's own key: done
-    if (answer.status === 404 && code === "memory_not_found") { done(404); return; }
+    // the row's own space is gone for the row's own key: done. Not when this overtook a capture: its space may only not be there yet
+    if (answer.status === 404 && code === "memory_not_found") { if (overtakes) retry(at, 404); else done(404); return; }
     if (answer.status === 409 && row.kind === "thread" && code === "memory_thread_forgotten") { done("409 thread_forgotten"); return; }
     if (answer.status === 409 && code === FLUX_KEY_BOUND_CODE) { this.keyBound(row, at); return; }
     if (answer.status === 409) {

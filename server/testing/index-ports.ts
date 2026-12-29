@@ -130,7 +130,7 @@ export function freshIndexPorts(context?: InternalPortContext): StatePort[] {
     "cappedRoomRoots", "reportedUnconfirmedDirectStops", "desktopActionCalls", "desktopActionWithdrawn", "userChromeConnected", "rebindAfterHold", "lastResortMessages",
     "stillWaitingNoted", "sseClients",
     "imagesNotSentNoted", "routineOriginThreads", "localVmLifecycleBusy", "checkpointRestoreLeases",
-    "heldDispatches", "heldScans", "askerWakeRetry", "delegationRetryBots",
+    "outsideWorkMarks", "heldDispatches", "heldScans", "askerWakeRetry", "delegationRetryBots",
     "finalizingDelegations", "deferredDelegationRetries", "leadAtDispatch", "sharedApprovedRequests", "heldScanAgain",
     "pageLockNoted", "archivingBots", "skillSetupFlights", "ownerRaisedSecretCards",
     "restartStoppedSends", "roomRequestEndsWaiting", "roomSettlesWaiting",
@@ -154,7 +154,7 @@ export function freshIndexPorts(context?: InternalPortContext): StatePort[] {
     "restartOnlyLeases",
   ];
   const ports: StatePort[] = [
-    ...["refusalStopJoins", "refusalStopGenerations", "confirmedStopGenerations"].map(name => ({ name, fresh: () => new PendingTurnKeys(), reason: "Real bounded production Stop join state; seeded only by extracted writers." })),
+    ...["refusalStopJoins", "refusalStopGenerations", "confirmedStopGenerations", "stopCloseDenied"].map(name => ({ name, fresh: () => new PendingTurnKeys(), reason: "Real bounded production Stop join state; seeded only by extracted writers." })),
     { name: "shellSessions", fresh: () => new ShellSessionRegistry(), reason: "Real production shell session registry; no prepared shell authority." },
     { name: "busyResends", fresh: () => new BusyResends(), reason: "Real production busy resend queue (12fab26744), empty: no resend is scheduled." },
     { name: "gatewayBusyStreaks", fresh: () => new GatewayBusyStreaks(), reason: "Real production Flux busy streak counter, empty." },
@@ -173,6 +173,7 @@ export function freshIndexPorts(context?: InternalPortContext): StatePort[] {
     { name: "fuigoCustodyUnresolved", fresh: () => 0, reason: "Production's boot value: no custody file exists in any shipped build (O1 m2 S1a F1/F3), so the D1.6 admission fence stays open." },
     { name: "routineDispatchOpen", fresh: () => false, reason: "Routine dispatch remains closed until the real lifecycle opens it." },
     { name: "ROUTINE_RESULT_PUBLICATION_WAIT_MS", fresh: () => indexSourceData("ROUTINE_RESULT_PUBLICATION_WAIT_MS"), reason: "Production's exact bounded result-publication wait." },
+    { name: "leftBehindAnswers", fresh: () => undefined, reason: "The production reader fills its own answer cache on first use." },
     { name: "threadDepsCache", fresh: () => undefined, reason: "Production's initially uninitialized dependency cache." },
     { name: "unresolvedFrameDrops", fresh: () => 0, reason: "Production-default scoped stream diagnostic counter." },
     { name: "ROUTINE_WEEKDAY_NAMES", fresh: () => indexSourceData("ROUTINE_WEEKDAY_NAMES"), reason: "Production's literal weekday names." },
@@ -199,6 +200,7 @@ export function freshIndexPorts(context?: InternalPortContext): StatePort[] {
     { name: "devMacCua", fresh: () => process.platform === "darwin" && devDesktopSecretOffered(), reason: "The unchanged production initializer (index.ts devMacCua)." },
     { name: "MEMBER_BUSY_REFUSALS", fresh: () => indexSourceData("MEMBER_BUSY_REFUSALS"), reason: "Production's literal member-busy refusal reasons." },
     { name: "HOST_WEB_TOOL", fresh: () => indexSourceData("HOST_WEB_TOOL"), reason: "Production's literal host web tool pattern." },
+    { name: "OWNER_DESKTOP_ONLY", fresh: () => "owner-desktop", reason: "Production's sender context for a failure whose parent message is gone." },
     { name: "fenceNoticeDirectory", fresh: () => join(DATA_DIR, "fence-notices"), reason: "Notice path in the isolated Vitest installation." },
     ...maps.map(name => ({ name, fresh: () => new Map(), reason: "Fresh per-case Map; real production writers own all entries." })),
     ...sets.map(name => ({ name, fresh: () => new Set(), reason: "Fresh per-case Set; real production writers own all entries." })),

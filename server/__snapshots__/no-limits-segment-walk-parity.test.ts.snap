@@ -1728,7 +1728,7 @@ exports[`readable forms Full access: owner > 'read-15' Full access snapshot 1`] 
 {
   "action": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -1752,7 +1752,7 @@ exports[`readable forms Full access: owner > 'read-16' Full access snapshot 1`] 
 {
   "action": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -1797,7 +1797,7 @@ exports[`readable forms Full access: owner > 'read-18' Full access snapshot 1`] 
 {
   "action": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -3410,7 +3410,7 @@ exports[`readable forms Full access: routine > 'cwd-relative-RED' Full access sn
 {
   "action": {
     "approve": null,
-    "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level.",
+    "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage asks before a command like this.",
     "reason": "protected-path",
     "rule": "protected-path",
     "source": "always-ask",
@@ -3455,7 +3455,7 @@ exports[`readable forms Full access: routine > 'cwd-subshell-RED' Full access sn
 {
   "action": {
     "approve": null,
-    "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level.",
+    "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage asks before a command like this.",
     "reason": "protected-path",
     "rule": "protected-path",
     "source": "always-ask",
@@ -3500,7 +3500,7 @@ exports[`readable forms Full access: routine > 'cwd-wrapper-RED' Full access sna
 {
   "action": {
     "approve": null,
-    "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level.",
+    "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage asks before a command like this.",
     "reason": "protected-path",
     "rule": "protected-path",
     "source": "always-ask",
@@ -3654,7 +3654,7 @@ exports[`readable forms Full access: routine > 'read-1' Full access snapshot 1`]
 {
   "action": {
     "approve": null,
-    "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level.",
+    "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage asks before a command like this.",
     "reason": "protected-path",
     "rule": "protected-path",
     "source": "always-ask",
@@ -3678,7 +3678,7 @@ exports[`readable forms Full access: routine > 'read-2' Full access snapshot 1`]
 {
   "action": {
     "approve": null,
-    "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level.",
+    "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage asks before a command like this.",
     "reason": "protected-path",
     "rule": "protected-path",
     "source": "always-ask",
@@ -3702,7 +3702,7 @@ exports[`readable forms Full access: routine > 'read-3' Full access snapshot 1`]
 {
   "action": {
     "approve": null,
-    "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level.",
+    "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage asks before a command like this.",
     "reason": "protected-path",
     "rule": "protected-path",
     "source": "always-ask",
@@ -3726,7 +3726,7 @@ exports[`readable forms Full access: routine > 'read-4' Full access snapshot 1`]
 {
   "action": {
     "approve": null,
-    "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level.",
+    "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage asks before a command like this.",
     "reason": "protected-path",
     "rule": "protected-path",
     "source": "always-ask",
@@ -3750,7 +3750,7 @@ exports[`readable forms Full access: routine > 'read-5' Full access snapshot 1`]
 {
   "action": {
     "approve": null,
-    "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level.",
+    "note": "This points a program Murage does not know as read-only at a folder your computer needs to run. Murage asks before a command like this.",
     "reason": "protected-path",
     "rule": "protected-path",
     "source": "always-ask",
@@ -3974,7 +3974,7 @@ exports[`readable forms Full access: routine > 'read-15' Full access snapshot 1`
 {
   "action": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -3999,7 +3999,7 @@ exports[`readable forms Full access: routine > 'read-16' Full access snapshot 1`
 {
   "action": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -4024,7 +4024,7 @@ exports[`readable forms Full access: routine > 'read-17' Full access snapshot 1`
 {
   "action": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -4049,7 +4049,7 @@ exports[`readable forms Full access: routine > 'read-18' Full access snapshot 1`
 {
   "action": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -4333,7 +4333,7 @@ exports[`readable forms Full access: routine > 'round4-opaque-RED' Full access s
 {
   "action": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -4358,7 +4358,7 @@ exports[`readable forms Full access: routine > 'round4-opaque-RUN' Full access s
 {
   "action": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",

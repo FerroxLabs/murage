@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { teamImportPreview } from "./team-import";
+import { undoRoomsThenRoutines } from "./team-import-result";
 
 describe("team import preview", () => {
   it.each([1, 2])("previews version %s team files", (version) => {
@@ -99,5 +100,24 @@ Create the team.`);
       chiefOfStaff: "Scout",
       apps: [{ label: "Reddit", optional: false }],
     });
+  });
+});
+
+describe("undo of a team import (OLDFOLDERSTUCK-1028)", () => {
+  const result = { importedGroupIds: ["room"], importedRoutineIds: ["daily", "weekly"] };
+  it("a room the server refuses to delete leaves every routine of the team", async () => {
+    const gone: string[] = [];
+    await expect(undoRoomsThenRoutines(result, async () => { throw new Error("cannot delete"); }, async id => { gone.push(id); })).rejects.toThrow("cannot delete");
+    expect(gone).toEqual([]);
+  });
+  it("a second Undo after one that stopped half way goes on past what is already gone", async () => {
+    const gone: string[] = [], missing = () => Promise.reject(Object.assign(new Error("not found"), { status: 404 }));
+    await undoRoomsThenRoutines(result, missing, async id => { if (id === "daily") return missing(); gone.push(id); });
+    expect(gone).toEqual(["weekly"]);
+  });
+  it("otherwise the room and its routines all go", async () => {
+    const gone: string[] = [], remove = async (id: string) => { gone.push(id); };
+    await undoRoomsThenRoutines(result, remove, remove);
+    expect(gone).toEqual(["room", "daily", "weekly"]);
   });
 });

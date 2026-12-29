@@ -1,3 +1,4 @@
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { useEffect, useRef, useState } from "react";
 import { Switch } from "./SettingsPrimitives";
 import { NotifyMeSettings } from "./NotifyMeSettings";
@@ -30,6 +31,7 @@ export function NotificationSettings() {
     dirtyRef.current = true; setDirty(true); setDraft(next); setSaved(false); setError("");
   };
   const quiet = draft.quietHours;
+  useFrameDraft(dirty && JSON.stringify(draft) !== JSON.stringify(resolveNotificationPreferences(state.config?.notifications)));
   const setQuietEnabled = (enabled: boolean) => {
     // Never replace an existing stored zone with the viewing device's zone.
     const value = quiet ?? (enabled ? { enabled, start: "22:00", end: "08:00", timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } : undefined);

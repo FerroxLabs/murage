@@ -42,7 +42,7 @@ const phoneEnvelope = (deviceId: string): Record<string, string> => ({ "x-test-b
 const PHONE_DEVICE = "11111111-1111-4111-8111-111111111111";
 const companion = { "x-test-bare-loopback": "1", "x-murage-companion": "1", "x-murage-companion-token": DOOR };
 /** A chat send from the paired phone app as the door forwards it: it names the sending device (companion/src/routes.ts sendDeviceHeaders). */
-const phoneSend = { ...companion, "x-murage-send-device": PHONE_DEVICE, "x-murage-send-device-class": "app" };
+const phoneSend = { ...companion, "x-murage-door-token": DOOR, "x-murage-paired-profile": DOOR, "x-murage-send-device": PHONE_DEVICE, "x-murage-send-device-class": "app" };
 const quiet = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const botState = async (id: string) => (await api("GET", "/api/bots?messages=0")).body.bots.find((bot: any) => bot.id === id);
 const idle = async (id: string) => { await expect.poll(async () => (await botState(id))?.busy, { timeout: 30000 }).toBe(false); };
@@ -227,8 +227,8 @@ posixOnly("phone authority wiring through the real server (S11)", () => {
     await settleTurns(bot.threadId, 1);
     expect(minted(bot.threadId)).toHaveLength(0);
     await idle(bot.id);
-    // S20: an unproven send holds no authority, so the bot is told the phone is for direct asks only
-    expect(dumpRows(bot.threadId).map((row) => row.system as string).every((system) => system.includes(PHONE_COPY.withheld))).toBe(true);
+    // PHONESHARED-1028 row 17: an unproven send holds no authority, and its turn has no words about the owner's phone
+    expect(dumpRows(bot.threadId).map((row) => row.system as string).every((system) => !system.includes(PHONE_COPY.withheld))).toBe(true);
     expect(dumpRows(bot.threadId)).toHaveLength(1);
   }, 90000);
 
@@ -464,7 +464,7 @@ posixOnly("phone authority wiring through the real server (S11)", () => {
     expect((await send(bot, "words nobody proved", null)).status).toBe(202);
     await expect.poll(() => dumpRows(bot.threadId).length, { timeout: 30000 }).toBe(2);
     expect(dumpRows(bot.threadId)[1].phoneJobs).toBeUndefined();
-    expect(dumpRows(bot.threadId)[1].system).toContain(PHONE_COPY.withheld);
+    expect(dumpRows(bot.threadId)[1].system).not.toContain(PHONE_COPY.withheld);
     expect(dumpRows(bot.threadId)[1].system).not.toContain(PHONE_COPY.instructions[0]);
     await idle(bot.id);
 

@@ -103,6 +103,11 @@ it("the sharing flag defaults on, survives config loading, and stays off scoped 
   expect(projected.features).toEqual({ projectsLead: true });
 });
 
+it("a scoped surface is told whose account a connection is, never what the owner called it", () => {
+  const modelConnections = [{ id: "key-1", preset: "anthropic", label: "Fixture private name" }, { id: "old-flux", preset: "flux", label: "Fixture private name", alias: true }];
+  expect(scopedConfig({ profile: {}, modelConnections }).modelConnections).toEqual([{ id: "key-1", preset: "anthropic", label: "Anthropic" }, { id: "old-flux", preset: "flux", label: "Flux Router", alias: true }]);
+});
+
 it("an owner project tag selects a member's desk, never a nonmember's home", () => {
   const { store, iris, sam, carl } = fixture(); const room = store.createGroup("Project", [iris.id, sam.id], false, "Sales");
   database().prepare("INSERT INTO project_settings(group_id,updated_at) VALUES(?,1)").run(room.id);

@@ -44,7 +44,7 @@ async function startFixture(core: boolean) {
     process.env.MURAGE_MEMCORE = ${core ? "'1'" : "'0'"};
     process.env.FAKE_TELEGRAM_DIR = path.join(process.env.MURAGE_DATA_DIR, 'telegram');
     fs.mkdirSync(process.env.FAKE_TELEGRAM_DIR);
-    await import(path.join(process.cwd(), 'server/testing/telegram-fetch-preload.mjs'));
+    await import(${JSON.stringify(new URL("./testing/telegram-fetch-preload.mjs", import.meta.url).href)});
     const { registerHooks } = await import('node:module');
     registerHooks({load(url, context, next) {
       const patch = (anchor, replacement, prefix = '') => {

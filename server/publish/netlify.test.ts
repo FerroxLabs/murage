@@ -115,3 +115,32 @@ it("live check only fetches https addresses", async () => {
   expect((await liveCheck({ url: "http://x.netlify.app", expect: "a", fetchImpl, sleep: async () => {}, tries: 1 })).live).toBe(false);
   expect(fetchImpl).not.toHaveBeenCalled();
 });
+
+it("a request that changes something never says nothing was changed when its answer is lost", async () => {
+  for (const lost of [async () => json(502, {}), async () => { throw new TypeError("fetch failed"); }]) {
+    const fetchImpl = lost as typeof fetch;
+    const made = await fail(() => createSite({ token: TOKEN, name: "my-shop", fetchImpl }));
+    expect(made.message).toContain("an empty site may have been made at https://my-shop.netlify.app");
+    for (const run of [() => deployZip({ token: TOKEN, siteId: "s", zip, fetchImpl }), () => deleteDeploy({ token: TOKEN, deployId: "d", fetchImpl }), () => deleteSite({ token: TOKEN, siteId: "s", fetchImpl })]) {
+      const error = await fail(run);
+      expect(error).toMatchObject({ code: "host-down", unconfirmed: true });
+      expect(error.message).not.toMatch(/nothing was changed/i);
+      expect(error.message).toMatch(/may have gone through|may be gone already/);
+    }
+    expect((await fail(() => getSite({ token: TOKEN, siteId: "s", fetchImpl }))).message).toContain("Nothing was changed.");
+  }
+});
+
+it("a take-down whose answer is lost asks whether the site is gone", async () => {
+  const answer = (left: number) => async (_: unknown, init?: RequestInit) => { if (init?.method === "DELETE") throw new TypeError("fetch failed"); return json(left, {}); };
+  await expect(deleteSite({ token: TOKEN, siteId: "s", fetchImpl: answer(404) as typeof fetch })).resolves.toBe(false);
+  expect((await fail(() => deleteSite({ token: TOKEN, siteId: "s", fetchImpl: answer(200) as typeof fetch }))).message).toContain("It is still online.");
+});
+
+it("a site made with an unreadable answer is not called nothing: the empty site may be there", async () => {
+  for (const body of ["{\"id\":", "{}", "<html>"]) {
+    const error = await fail(() => createSite({ token: TOKEN, name: "my-shop", fetchImpl: (async () => new Response(body, { status: 201 })) as typeof fetch }));
+    expect(error).toMatchObject({ code: "host-down", unconfirmed: true });
+    expect(error.message).toContain("an empty site may have been made at https://my-shop.netlify.app");
+  }
+});

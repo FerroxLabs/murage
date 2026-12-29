@@ -1,14 +1,16 @@
-import { Suspense, lazy, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { FluxMark } from "./ProviderIcons";
+import { useFrameDraft } from "@/lib/settings-drafts";
+import { Fragment, Suspense, lazy, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { orderedModelMetadata, preloadModelMetadata, subscribeModelMetadata, modelMetadataRevision, type FillableModelRow } from "@/lib/model-metadata";
 import { Card, InAdvanced, Part, Switch } from "./SettingsPrimitives";
 import { fluxDesktopSigninEnabled } from "@/lib/feature-flags";
 import { api, useStore, type ConfigStatus } from "@/state/store";
 import { configAfterFluxKeyChange } from "@/lib/spend-meter";
 import { extractKeys, modelProviderCandidates } from "../../shared/key-extract";
-import type { KeyProviderPreset, ProviderCatalog, ProviderConnectionMutation, ProviderModel, ProviderPreset, PublicProviderConnection } from "../../shared/provider-connections";
+import type { KeyProviderPreset, ProviderCatalog, ProviderConnectionMutation, ProviderModel, ProviderPreset, PublicProviderConnection, SignInPreset } from "../../shared/provider-connections";
 import { t } from "@/lib/i18n";
 import type { FluxConnectionMutation, FluxConnectionStatus } from "../../shared/flux-connection";
-import { isRetiredFluxModel } from "../../shared/flux-models";
+import { usableChatModel } from "@/lib/provider-model-picker";
 import { FluxRouterConnection } from "./FluxRouterConnection";
 import { LocalModelsSettings } from "./LocalModelsSettings";
 // Plan sign-in (ChatGPT, Grok): its own chunk, fetched when Models opens.
@@ -34,7 +36,7 @@ export function ModelCatalogRows({ models, query = "", searchContext = "", showC
   </div>)}</>;
 }
 function chatModels(connection: PublicProviderConnection): ProviderModel[] {
-  return orderedModelMetadata(connection.catalog.models).filter(model => model.enabled && model.chatEligible && model.capabilities.chat && !isRetiredFluxModel(model.id) && !model.outputModalities.some(type => type === "image" || type === "video"));
+  return orderedModelMetadata(connection.catalog.models).filter(model => usableChatModel(model) && !model.outputModalities.some(type => type === "image" || type === "video"));
 }
 /** The one line under a connection's name. 1.0.21: a fetched list with no chat model in it never reads "0 chat models
  *  listed", and a connection that needs attention says it is not used until the reason below it is fixed (never "manage
@@ -43,6 +45,7 @@ export function connectionStatusLine(connection: PublicProviderConnection, chatM
   if (connection.signIn?.state === "needs-sign-in") return t("modelSignIn.rowEnded");
   if (connection.state === "saved") return connection.signIn ? t("modelSignIn.rowNotFetched") : "Key saved · model list not fetched";
   if (connection.state === "needs-attention") return "Not in use until the problem below is fixed";
+  if (chatModelCount === 0 && connection.signIn) return t("modelPicker.catalogUnavailable");
   if (chatModelCount === 0) return "Key saved · this provider's list has no chat models Murage can use yet. Refresh models to check again.";
   return `${chatModelCount.toLocaleString()} chat model${chatModelCount === 1 ? "" : "s"} listed`;
 }
@@ -58,6 +61,7 @@ function failureMessage(error: unknown, action: string): string {
 function ExistingKey({ id, label, configured, onSaved, settingControl }: { settingControl?: string; id: string; label: string; configured: boolean; onSaved: (status: ConfigStatus) => void }) {
   const key = useRef<HTMLInputElement>(null);
   const [hasValue, setHasValue] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
+  useFrameDraft(hasValue);
   const [removing, setRemoving] = useState(false);
   const running = useRef(false);
   useEffect(() => { const element = key.current; return () => { if (element) element.value = ""; }; }, []);
@@ -85,7 +89,13 @@ function ExistingKey({ id, label, configured, onSaved, settingControl }: { setti
   </div>;
 }
 
-export function ModelsSettings() {
+/** The one "models.providers" card, or (split) nothing around pieces that each go to a slot of their own. */
+function Whole({ split, children }: { split?: true; children: ReactNode }) { return split ? <>{children}</> : <Part id="models.providers">{children}</Part>; }
+function Piece({ split, id, children }: { split?: true; id: string; children: ReactNode }) { return split ? <Part id={`models.${id}`}>{children}</Part> : <>{children}</>; }
+
+/** `split`: the redrawn Models page puts each account's own controls behind its row, so every piece goes to a slot of its own
+ *  (components/settings/ModelAccounts.tsx) instead of the one "models.providers" card. What a piece does is the same. */
+export function ModelsSettings({ openAIOnly = false, split, signInNow = null }: { openAIOnly?: boolean; split?: true; signInNow?: { plan: SignInPreset; press: number } | null } = {}) {
   useSyncExternalStore(subscribeModelMetadata, modelMetadataRevision, modelMetadataRevision);
   useEffect(() => { void preloadModelMetadata(); }, []);
   const { state, dispatch } = useStore();
@@ -95,6 +105,7 @@ export function ModelsSettings() {
   const [removing, setRemoving] = useState<{ id: string; label: string; revision: string } | null>(null);
   const [flux, setFlux] = useState<FluxConnectionStatus | null>(null), [fluxError, setFluxError] = useState("");
   const key = useRef<HTMLInputElement>(null), name = useRef<HTMLInputElement>(null), rename = useRef<HTMLInputElement>(null), running = useRef(false);
+  useFrameDraft(() => Boolean(hasKey || name.current?.value || rename.current?.value !== rename.current?.defaultValue));
   const mounted = useRef(true);
   const readList = async () => {
     const [listResult, fluxResult] = await Promise.allSettled([api("/api/provider-connections"), api("/api/flux-connection")]);
@@ -123,8 +134,8 @@ export function ModelsSettings() {
       setHasKey(Boolean(raw)); setHints([]); setChosen(null); setError(""); setKeyIssue("Use the Flux Router card above to connect or replace your key."); return;
     }
     const candidates = detected.filter(preset => preset !== "flux");
-    setHasKey(Boolean(raw)); setHints(candidates); setChosen(candidates.length === 1 ? candidates[0] : null); setError("");
-    setKeyIssue(extracted.length > 1 ? "Paste one API key at a time." : extracted.length === 1 && !candidates.length ? "This key is not a supported model key. Use Add a key below for service keys." : "");
+    setHasKey(Boolean(raw)); setHints(candidates); setChosen(openAIOnly ? "openai" : candidates.length === 1 ? candidates[0] : null); setError("");
+    setKeyIssue(openAIOnly && detected.length && !detected.includes("openai") ? t("engineChoice.openai") : extracted.length > 1 ? "Paste one API key at a time." : extracted.length === 1 && !candidates.length ? "This key is not a supported model key. Use Add a key below for service keys." : "");
   };
   const mutate = async (change: ProviderConnectionMutation): Promise<Snapshot> => {
     if (window.muragebox) {
@@ -190,9 +201,30 @@ export function ModelsSettings() {
   const search = query.trim().toLowerCase();
   const fluxConnection = snapshot?.connections.find(connection => connection.id === "legacy-flux");
   const fluxModels = fluxConnection ? chatModels(fluxConnection).filter(model => !search || `${model.label} ${model.id} Flux Router`.toLowerCase().includes(search)) : [];
+  const keyForm = <>
+      <form className="mt-4 space-y-3" onSubmit={event => { event.preventDefault(); void add(); }}>
+        <label className="block text-[13px]">{openAIOnly ? t("engineChoice.openai") : "API key"}<input ref={key} type="password" data-setting-control="models-heading" aria-label={openAIOnly ? t("engineChoice.openai") : "Model API key"} defaultValue="" autoComplete="off" spellCheck={false} maxLength={4096} disabled={Boolean(busy)} onInput={recognize} placeholder="Paste a model API key" className={`${input} mt-1.5`} /></label>
+        {!openAIOnly && hasKey && !keyIssue && (hints.length === 1 ? <p className="text-[12px] text-success">Recognized as {labels[hints[0]]}. Nothing is sent until you add the connection.</p> : <fieldset><legend className="text-[12px] text-ink-secondary">Which provider issued this key?</legend><div className="mt-2 grid grid-cols-2 gap-2">{(hints.length ? hints : presets).map(preset => <button key={preset} type="button" aria-pressed={chosen === preset} disabled={Boolean(busy)} onClick={() => setChosen(preset)} className={`${button} ${chosen === preset ? "ring-2 ring-accent" : ""}`}>{labels[preset]}</button>)}</div></fieldset>)}
+        {keyIssue && <p role="alert" className="text-[12px] text-danger">{keyIssue}</p>}
+        {!openAIOnly && <label className="block text-[13px]">Connection name <span className="text-ink-secondary">(optional)</span><input ref={name} aria-label="Connection name (optional)" defaultValue="" maxLength={80} disabled={Boolean(busy)} placeholder="For example: Work account" className={`${input} mt-1.5`} /></label>}
+        <button type="submit" disabled={!snapshot || Boolean(busy) || !hasKey || !chosen || Boolean(keyIssue)} className={button}>{busy === "create" ? "Saving connection…" : "Add connection"}</button>
+      </form>
+      <p className="mt-3 text-[11px] leading-relaxed text-ink-secondary">{snapshot?.storage === "encrypted" ? "New connections are encrypted by your operating system. Saved keys are never shown." : snapshot ? "Development mode uses local configuration storage, not OS encryption." : "Loading connection storage…"}</p>
+  </>;
+  if (openAIOnly) return <div>{keyForm}
+    {notice && <p role="status">{notice}</p>}
+    {error && <p role="alert" className="text-danger">{error}</p>}
+  </div>;
+  // The model lists have a card of their own, so with every row closed they still stand there (split).
+  const fluxList = flux?.configured && !flux.conflict && fluxConnection && <InAdvanced part="models.catalogs"><section aria-label="Flux Router models" className="rounded-xl bg-card p-4"><h4 className="text-[14px] font-medium text-ink"><FluxMark className="me-1 inline-block align-middle" />{fluxModels.length} matching Flux chat models</h4><div className="mt-2 max-h-80 overflow-y-auto"><ModelCatalogRows models={chatModels(fluxConnection)} query={search} searchContext="Flux Router" showCapabilities={false} /></div>{fluxConnection.catalog.error && <p className="mt-2 text-[12px] text-danger">{fluxConnection.catalog.error.message}</p>}{fluxConnection.catalog.stale && <p className="mt-2 text-[12px] text-ink-secondary">Showing the last saved catalog. Test connection to check for updates.</p>}</section></InAdvanced>;
+  const plans = snapshot?.connections ?? [], plansChanged = () => { notifyConnectionsChanged(); void reload(); };
+  const openCodeKey = <ExistingKey settingControl="existing-keys-heading" id="opencode" label="OpenCode provider" configured={state.config?.opencodeGo?.configured ?? false} onSaved={existingSaved} />;
+  const oldKeys = (snapshot?.connections ?? []).filter(connection => connection.legacy && ["legacy-openai-image", "legacy-xai", "legacy-openai-compatible"].includes(connection.id));
+  const oldKey = (connection: PublicProviderConnection) => <ExistingKey key={connection.id} id={connection.id} label={connection.label} configured={connection.configured} onSaved={existingSaved} />;
   return <div className="min-w-0 space-y-5 empty:hidden">
-    <Part id="models.providers">
-    <FluxRouterConnection configured={flux?.configured ?? null} conflict={flux?.conflict} choices={flux?.choices} saveBlocked={flux?.saveBlocked}
+    <Whole split={split}>
+    <Piece split={split} id="flux">
+    <FluxRouterConnection configured={flux?.configured ?? null} conflict={flux?.conflict} choices={flux?.choices} saveBlocked={flux?.saveBlocked} deletesWaiting={flux?.deletesWaiting}
       onSave={async key => { if (!flux) throw new Error("Flux status is unavailable"); await fluxChanged({ action: flux.configured ? "replace" : "connect", revision: flux.revision, key }); }}
       onSignin={fluxDesktopSigninEnabled(state.config) && window.muragebox?.fluxSignin ? async () => {
         if (!flux) throw new Error("Flux status is unavailable");
@@ -207,55 +239,56 @@ export function ModelsSettings() {
       onTest={fluxTest}
       onDisconnect={async () => { if (!flux) throw new Error("Flux status is unavailable"); await fluxChanged({ action: "disconnect", revision: flux.revision }); }}>
       {fluxError && <p role="alert" className="mt-2 text-[12px] leading-relaxed text-danger">{fluxError}</p>}
-      {flux?.configured && !flux.conflict && fluxConnection && <InAdvanced part="models.catalogs"><section aria-label="Flux Router models" className="rounded-xl bg-card p-4"><h4 className="text-[14px] font-medium text-ink">{fluxModels.length} matching Flux chat models</h4><div className="mt-2 max-h-80 overflow-y-auto"><ModelCatalogRows models={chatModels(fluxConnection)} query={search} searchContext="Flux Router" showCapabilities={false} /></div>{fluxConnection.catalog.error && <p className="mt-2 text-[12px] text-danger">{fluxConnection.catalog.error.message}</p>}{fluxConnection.catalog.stale && <p className="mt-2 text-[12px] text-ink-secondary">Showing the last saved catalog. Test connection to check for updates.</p>}</section></InAdvanced>}
+      {!split && fluxList}
     </FluxRouterConnection>
-    <Suspense fallback={null}><SubscriptionSignIn connections={snapshot?.connections ?? []} onChanged={() => { notifyConnectionsChanged(); void reload(); }} /></Suspense>
+    </Piece>
+    {split && fluxList}
+    <Suspense fallback={null}><SubscriptionSignIn split={split} startNow={signInNow} connections={plans} onChanged={plansChanged} /></Suspense>
+    <Piece split={split} id="add">
     <section aria-labelledby="models-title" className="rounded-xl border border-hairline/40 p-4">
       <h3 id="models-title" className="text-[15px] font-medium text-ink">Model connections</h3>
       <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">Paste one model API key. Recognition happens on this computer; unclear keys need a provider choice.</p>
       <p className="mt-2 text-[12px] leading-relaxed text-ink-secondary">API usage goes through that provider account, separately from engine subscriptions.</p>
-      <form className="mt-4 space-y-3" onSubmit={event => { event.preventDefault(); void add(); }}>
-        <label className="block text-[13px]">API key<input ref={key} type="password" data-setting-control="models-heading" aria-label="Model API key" defaultValue="" autoComplete="off" spellCheck={false} maxLength={4096} disabled={Boolean(busy)} onInput={recognize} placeholder="Paste a model API key" className={`${input} mt-1.5`} /></label>
-        {hasKey && !keyIssue && (hints.length === 1 ? <p className="text-[12px] text-success">Recognized as {labels[hints[0]]}. Nothing is sent until you add the connection.</p> : <fieldset><legend className="text-[12px] text-ink-secondary">Which provider issued this key?</legend><div className="mt-2 grid grid-cols-2 gap-2">{(hints.length ? hints : presets).map(preset => <button key={preset} type="button" aria-pressed={chosen === preset} disabled={Boolean(busy)} onClick={() => setChosen(preset)} className={`${button} ${chosen === preset ? "ring-2 ring-accent" : ""}`}>{labels[preset]}</button>)}</div></fieldset>)}
-        {keyIssue && <p role="alert" className="text-[12px] text-danger">{keyIssue}</p>}
-        <label className="block text-[13px]">Connection name <span className="text-ink-secondary">(optional)</span><input ref={name} aria-label="Connection name (optional)" defaultValue="" maxLength={80} disabled={Boolean(busy)} placeholder="For example: Work account" className={`${input} mt-1.5`} /></label>
-        <button type="submit" disabled={!snapshot || Boolean(busy) || !hasKey || !chosen || Boolean(keyIssue)} className={button}>{busy === "create" ? "Saving connection…" : "Add connection"}</button>
-      </form>
-      <p className="mt-3 text-[11px] leading-relaxed text-ink-secondary">{snapshot?.storage === "encrypted" ? "New connections are encrypted by your operating system. Saved keys are never shown." : snapshot ? "Development mode uses local configuration storage, not OS encryption." : "Loading connection storage…"}</p>
+      {keyForm}
     </section>
-    </Part>
+    </Piece>
+    </Whole>
     <InAdvanced part="models.catalogs"><div tabIndex={-1} className="outline-none"><Card title="Model catalogs" subtitle="The chat models each connection lists. Search them here, or refresh a connection to fetch its newest list."><label className="block min-w-0"><span className="sr-only">Search chat models</span><input value={query} onChange={event => setQuery(event.target.value)} data-setting-control="model-catalogs-heading" aria-label="Search chat models" placeholder="Search chat models or accounts" className={input} /></label></Card></div></InAdvanced>
     <Part id="models.catalogs">
     <div className="flex flex-wrap gap-2"><button type="button" disabled={Boolean(busy)} onClick={() => void reload()} className={button}>Refresh connections</button></div>
     {notice && <p role="status" className="text-[12px] text-success">{notice}</p>}{error && <p role="alert" className="text-[12px] text-danger">{error}</p>}
     {snapshot?.connections.length === 0 && <p className="text-[13px] text-ink-secondary">No additional model connections yet. Existing default keys are managed below.</p>}
-    {!flux && snapshot?.connections.filter(connection => connection.preset === "flux").map(connection => <p key={connection.id} className="text-[12px] text-ink-secondary">Saved Flux connection: {connection.label}. Refresh connections to manage it in the Flux Router card.</p>)}
+    {!flux && snapshot?.connections.filter(connection => connection.preset === "flux").map(connection => <p key={connection.id} className="text-[12px] text-ink-secondary"><FluxMark className="me-1 inline-block align-middle" />Saved Flux connection: {connection.label}. Refresh connections to manage it in the Flux Router card.</p>)}
     </Part>
-    <Part id="models.providers">
+    <Whole split={split}>
+    <Piece split={split} id="said">
     {notice && <p className="text-[12px] text-success">{notice}</p>}{error && <p className="text-[12px] text-danger">{error}</p>}
+    </Piece>
     {snapshot?.connections.filter(connection => connection.preset !== "flux").map(connection => {
       const models = chatModels(connection), matching = models.filter(model => !search || `${model.label} ${model.id} ${connection.label} ${labels[connection.preset]}`.toLowerCase().includes(search));
-      return <section key={connection.id} aria-label={`${connection.label} connection`} className="min-w-0 rounded-xl border border-hairline/40 p-4">
+      const list = <InAdvanced part="models.catalogs"><section aria-label={`${connection.label} models`} className="rounded-xl bg-card p-4"><h4 className="text-[14px] font-medium text-ink">{connection.label}: {matching.length} matching chat models</h4><div className="mt-2 max-h-80 overflow-y-auto"><ModelCatalogRows models={models} query={search} searchContext={`${connection.label} ${labels[connection.preset]}`} /></div></section></InAdvanced>;
+      return <Fragment key={connection.id}><Piece split={split} id={`connection.${connection.id}`}><section aria-label={`${connection.label} connection`} className="min-w-0 rounded-xl border border-hairline/40 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2"><div className="min-w-0"><h4 className="break-words text-[14px] font-medium">{connection.label}</h4><p className="text-[12px] text-ink-secondary">{labels[connection.preset]} · {connection.legacy ? "Existing default" : connection.enabled ? "Enabled" : "Disabled"}</p></div>{!connection.legacy && !connection.signIn && <div className="flex min-h-11 items-center gap-2 text-[12px]"><span aria-hidden="true">Use connection</span><Switch aria-label={`Use ${connection.label}`} checked={connection.enabled} disabled={Boolean(busy)} onClick={() => void changeConnection({ action: "update", id: connection.id, revision: connection.revision, enabled: !connection.enabled })} className={focus} /></div>}</div>
         <p className="mt-2 text-[12px] text-ink-secondary">{connectionStatusLine(connection, models.length)}</p>
         {connection.catalog.error && <p className="mt-2 break-words text-[12px] text-danger">{connection.catalog.error.message}</p>}
         {connection.catalog.stale && connection.catalog.fetchedAt && <p className="mt-1 text-[12px] text-ink-secondary">Showing last saved models from {new Date(connection.catalog.fetchedAt).toLocaleString()}.</p>}
-        <div className="mt-3 flex flex-wrap gap-2"><button type="button" className={button} disabled={Boolean(busy)} onClick={() => void refresh(connection.id)}>Refresh models for {connection.label}</button>{connection.legacy ? <a href="#existing-model-keys" className={`flex min-h-11 items-center rounded-lg px-3 text-[12px] text-accent ${focus}`}>Manage existing key below</a> : connection.signIn ? <a href="#signin-heading" className={`flex min-h-11 items-center rounded-lg px-3 text-[12px] text-accent ${focus}`}>{t("modelSignIn.rowManage")}</a> : <><button type="button" className={button} disabled={Boolean(busy)} onClick={() => setEditing(connection.id)}>Rename {connection.label}</button><button type="button" className={button} disabled={Boolean(busy)} onClick={() => setRemoving({ id: connection.id, label: connection.label, revision: connection.revision })}>Remove {connection.label}</button></>}</div>
+        <div className="mt-3 flex flex-wrap gap-2"><button type="button" className={button} disabled={Boolean(busy)} onClick={() => void refresh(connection.id)}>Refresh models for {connection.label}</button>{split && (connection.legacy || connection.signIn) ? null : connection.legacy ? <a href="#existing-model-keys" className={`flex min-h-11 items-center rounded-lg px-3 text-[12px] text-accent ${focus}`}>Manage existing key below</a> : connection.signIn ? <a href="#signin-heading" className={`flex min-h-11 items-center rounded-lg px-3 text-[12px] text-accent ${focus}`}>{t("modelSignIn.rowManage")}</a> : <><button type="button" className={button} disabled={Boolean(busy)} onClick={() => setEditing(connection.id)}>Rename {connection.label}</button><button type="button" className={button} disabled={Boolean(busy)} onClick={() => setRemoving({ id: connection.id, label: connection.label, revision: connection.revision })}>Remove {connection.label}</button></>}</div>
         {editing === connection.id && <form className="mt-3 flex flex-wrap gap-2" onSubmit={event => { event.preventDefault(); const value = rename.current?.value.trim(); if (value) void changeConnection({ action: "update", id: connection.id, revision: connection.revision, label: value }); }}><input ref={rename} aria-label={`New name for ${connection.label}`} defaultValue={connection.label} maxLength={80} className={`${input} flex-1`} disabled={Boolean(busy)} /><button className={button} disabled={Boolean(busy)}>Save name</button><button type="button" className={button} onClick={() => setEditing(null)}>Cancel rename</button></form>}
         {removing?.id === connection.id && <div className="mt-3 rounded-lg bg-card p-3 text-[12px]"><p>Remove {removing.label}? Its saved key will be removed. Bots using it will need another connection.</p><div className="mt-2 flex flex-wrap gap-2"><button type="button" className={button} disabled={Boolean(busy)} onClick={() => void changeConnection({ action: "remove", id: removing.id, revision: removing.revision })}>Remove saved connection</button><button type="button" className={button} onClick={() => setRemoving(null)}>Cancel removal</button></div></div>}
-        <InAdvanced part="models.catalogs"><section aria-label={`${connection.label} models`} className="rounded-xl bg-card p-4"><h4 className="text-[14px] font-medium text-ink">{connection.label}: {matching.length} matching chat models</h4><div className="mt-2 max-h-80 overflow-y-auto"><ModelCatalogRows models={models} query={search} searchContext={`${connection.label} ${labels[connection.preset]}`} /></div></section></InAdvanced>
+        {!split && list}
         <p className="mt-2 text-[11px] leading-relaxed text-ink-secondary">Catalog information is not a successful model test. Image and video models are excluded from this chat list.</p>
-      </section>;
+      </section></Piece>{split && list}</Fragment>;
     })}
-    </Part>
+    </Whole>
     {/* Spec V1: permanent, never conditional on anything having been detected. */}
     <InAdvanced part="models.local-servers"><LocalModelsSettings /></InAdvanced>
-    <Part id="models.existing-keys">
+    {split && <>{[["opencode", openCodeKey] as const, ...oldKeys.map(each => [each.id, oldKey(each)] as const)].map(([id, key]) => <Part key={id} id={`models.old-key.${id}`}>{key}<p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">Saving can reload engines and interrupt running tasks.</p></Part>)}</>}
+    {!split && <Part id="models.existing-keys">
     <section id="existing-model-keys" aria-labelledby="existing-keys-title" className="rounded-xl border border-hairline/40 p-4">
       <h3 id="existing-keys-title" className="text-[14px] font-medium">Existing/default connections</h3><p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">These update the keys already used by existing setups. No keys are copied into new connections. Saving can reload engines and interrupt running tasks.</p>
-      <ExistingKey settingControl="existing-keys-heading" id="opencode" label="OpenCode provider" configured={state.config?.opencodeGo?.configured ?? false} onSaved={existingSaved} />
-      {snapshot?.connections.filter(connection => connection.legacy && ["legacy-openai-image", "legacy-xai", "legacy-openai-compatible"].includes(connection.id)).map(connection => <ExistingKey key={connection.id} id={connection.id} label={connection.label} configured={connection.configured} onSaved={existingSaved} />)}
+      {openCodeKey}
+      {oldKeys.map(oldKey)}
     </section>
-    </Part>
+    </Part>}
   </div>;
 }

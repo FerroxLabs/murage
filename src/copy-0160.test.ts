@@ -4,6 +4,9 @@
 // The 0.1.60 Mac pass copy flags, held by their exact product strings: no em
 // dash in Settings, General and Settings, Engines, and no "safe" or "safely"
 // in Bot settings, Permissions, Review ordinary approvals.
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { BotPermissionDefault } from "./components/BotPermissionDefault";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { peerContactHint } from "@/lib/permission-mode";
@@ -32,7 +35,8 @@ describe("0.1.60 copy flags", () => {
 
   it("the error screen never says safe", () => {
     const screen = source("./components/RootErrorBoundary.tsx");
-    expect(screen).toContain("Reloading the window loses nothing.");
+    expect(screen).toContain("Your saved chats and settings stay. Unfinished edits may be lost.");
+    expect(en["ux.face-g6c.err.window.text"]).toBe("Your saved chats and settings stay. Unfinished edits may be lost.");
     expect(screen).not.toMatch(/window is safe/);
   });
 
@@ -58,14 +62,22 @@ describe("0.1.60 copy flags", () => {
     for (const [key, value] of Object.entries(en).filter(([key]) => key.startsWith("ux.lcopyb.level.") || key === "ux.lcopyb.fullAccess.stillAsks")) {
       expect(value, key).not.toMatch(/routines? turns still|webhooks? (and|or) routines? (turns )?still|trigger links? (and|or) routines? still/i);
     }
+    for (const onThisComputer of [false, true]) for (const noLimits of [false, true]) {
+      const shown = renderToStaticMarkup(createElement(BotPermissionDefault, {
+        onThisComputer, bot: { autoApprove: true, fullAccess: true, noLimits }, desktop: true,
+        onChoose: () => {}, onOption: () => {},
+      })).replace(/&#x27;/g, "'");
+      expect(shown).toContain(noLimits
+        ? "This bot, its routines and trigger links run at No limits unless you choose a lower level. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder."
+        : en[onThisComputer ? "ux.lcopyb.level.fullHere" : "ux.lcopyb.level.full"]);
+    }
     for (const key of ["ux.lcopyb.level.unlimitedHere", "ux.lcopyb.level.unlimited", "ux.lcopyb.level.fullHere", "ux.lcopyb.level.full"] as const) {
-      expect(source("./components/BotPermissionDefault.tsx")).toContain(`t("${key}")`);
       expect(en[key]).toContain(key.includes("unlimited")
-        ? "Trigger links from other apps and routines use the bot's level. Other people's chats stay at Ask unless you explicitly set that bot's level. A setting carried over from 1.0.18 does not count."
+        ? "Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice."
         : "Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.");
     }
     const hint = peerContactHint({ autoApprove: true, fullAccess: true, approvePeerComms: true });
-    expect(hint).toBe("On, but Full access skips this in your own chats and in routines at that level. Trigger links from other apps still ask at Full access. At No limits, trigger links from other apps and routines use the bot's level. Switch to Auto to be asked each time.");
+    expect(hint).toBe("On, but Full access skips this in your own chats and in routines at that level. Trigger links from other apps still ask at Full access. Trigger links use the bot's level. Routines can run at a lower level. Switch to Auto to be asked each time.");
   });
 
   // Linux and Windows pass copy flags

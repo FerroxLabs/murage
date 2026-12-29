@@ -63,14 +63,24 @@ export async function compressDist(dir) {
   return written;
 }
 
-/** The vite half: runs after the bundle, the diagram frame included, is on disk. */
+/** Spend the extra minification time only on the main entry, before Rollup hashes it. */
 export function precompressPlugin() {
   let outDir = resolve("dist");
+  let compactEntry = false;
   return {
     name: "murage-precompress",
     apply: "build",
     configResolved(config) {
       outDir = resolve(config.root, config.build.outDir);
+      compactEntry = config.build.minify === "esbuild";
+    },
+    renderChunk: {
+      order: "post",
+      async handler(code, chunk, options) {
+        if (!compactEntry || !chunk.isEntry || chunk.name !== "main") return;
+        const { minify } = await import("terser");
+        return minify(code, { module: true, compress: { passes: 2 }, sourceMap: Boolean(options.sourcemap) });
+      },
     },
     async closeBundle() {
       await compressDist(outDir);

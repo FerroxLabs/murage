@@ -22,7 +22,7 @@ import type { StoredRemoteMcpServer } from "./mcp-registry.ts";
 import { relayMcpCall, type RelayContext, type RelayResult } from "./mcp-relay.ts";
 import { resolveDialUrl, resolveRequestAuth } from "./mcp-secrets.ts";
 import type { RemoteSseSessions } from "./remote-mcp-sse-sessions.ts";
-import { collectTools, parseRpcResponse } from "./remote-mcp-client.ts";
+import { parseRpcResponse, remoteToolPages, rpcResult } from "./remote-mcp-client.ts";
 import { classifyFrame, serverRequestReply, SseFrameReader } from "./drivers/remote-mcp-proxy-core.ts";
 
 /** The sentence when a chat would not mount the entry, whatever the server answers. */
@@ -87,6 +87,8 @@ function answerIn(text: string, id: number): Frame | null {
   return frames.findLast((frame) => classifyFrame(frame, id) === "answer") ?? null;
 }
 
+/** How long a Test reads pages after the first one: the server already answered, only its count is still open. */
+const PAGES_MS = 8_000;
 /** Most requests of its own one server may have answered within one Test (a chat has no such bound; a Test is short). */
 const MAX_SERVER_REQUESTS = 64;
 
@@ -129,8 +131,8 @@ export async function testRemoteServerAsChat(cfg: AppConfig, name: string, serve
   const relay = deps.relay ?? relayMcpCall;
   // Its own generation: an SSE session it opens is never one a turn holds, and is closed when Test ends.
   const generation = `settings-test-${randomUUID()}`;
-  const call = (message: Frame, sessionId?: string, protocolVersion?: string) => relay({
-    name, server, message, sessionId, protocolVersion, generation, signal: deps.signal,
+  const call = (message: Frame, sessionId?: string, protocolVersion?: string, signal = deps.signal) => relay({
+    name, server, message, sessionId, protocolVersion, generation, signal,
     postTokenRejected: deps.postTokenRejected, sseSessions: deps.sseSessions,
   });
   const refused = (result: Extract<RelayResult, { ok: false }>): McpProbeResult =>
@@ -158,9 +160,17 @@ export async function testRemoteServerAsChat(cfg: AppConfig, name: string, serve
     if (!list.ok) return refused(list);
     const auth = resolveRequestAuth(name, server);
     const secrets = [...Object.values(auth.headers), ...(auth.bearer ? [auth.bearer] : []), resolveDialUrl(name, server) ?? ""].filter(Boolean);
-    const listed = collectTools(await frameIn(list, 2, deps.signal, answering(session, protocol)), secrets);
-    if (!listed) return wrongAddress();
-    return { ok: true, ...listed, transport: session && deps.sseSessions.has(session) ? "sse" : "http" };
+    const pages = remoteToolPages(secrets);
+    if (!pages.add(rpcResult(await frameIn(list, 2, deps.signal, answering(session, protocol))))) return wrongAddress();
+    // the pages after the first, within PAGES_MS; a page that cannot be had only means there are more tools
+    const inTime = AbortSignal.any([AbortSignal.timeout(PAGES_MS), ...(deps.signal ? [deps.signal] : [])]);
+    await pages.readOn(async (cursor, page) => {
+      if (inTime.aborted) return undefined;
+      const more = await call({ jsonrpc: "2.0", id: 2 + page, method: "tools/list", params: { cursor } }, session, protocol, inTime).catch(() => null);
+      if (!more?.ok) return undefined;
+      return rpcResult(await frameIn(more, 2 + page, inTime, answering(session, protocol)));
+    });
+    return { ok: true, ...pages.list(), transport: session && deps.sseSessions.has(session) ? "sse" : "http" };
   } catch {
     return { ok: false, reason: "unreachable", error: "The server could not be reached." };
   } finally {

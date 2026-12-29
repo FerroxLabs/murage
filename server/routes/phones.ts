@@ -25,6 +25,8 @@ export interface PhoneRouteDeps {
   jobs: PhoneJobs;
   authorities: PhoneAuthorities;
   grant(botId: string): PhoneApps;
+  /** The chat is the owner's own private chat with this bot, read now (index.ts ownerPhoneThread). An error or an unknown is false. */
+  privateChat(botId: string, threadId: string): boolean;
   /** Posts one activity row to the thread. The text names the action and the phone, never contents. */
   activity(threadId: string, text: string): void;
   /** Whether share and ask is offered right now (its own flag): an ask mint report is answered only then. */
@@ -66,10 +68,17 @@ const answer = (status: number, body: unknown): PhoneRouteAnswer => ({ status, b
 const REVOKED = answer(403, { error: "revoked" });
 const NOT_RUNNER = answer(403, { error: "This route is for the phone's own runner." });
 
-/** What the thread's activity row says per action, past tense (PHONE_COPY.did). The phone is named by kind; nothing the phone returned is in it. */
-
-export function activityText(action: string, platform: "ios" | "android" | undefined): string {
+/** Activity names the requested time and phone for alarms, never the label or returned contents. */
+export function activityText(action: string, platform: "ios" | "android" | undefined, outcome?: string, job?: { args: unknown; phoneName: string }): string {
   const phone = platform === "ios" ? PHONE_COPY.activity.iphone : platform === "android" ? PHONE_COPY.activity.android : PHONE_COPY.activity.other;
+  if (action === "alarms.timer" || action === "alarms.set") {
+    const did = outcome === "clock_app_opened" || platform === "android" && outcome !== "set" ? PHONE_COPY.clockRequest : PHONE_COPY.did;
+    if (!job) return `${did[action]} on ${phone}`;
+    const { seconds, hour, minute } = job.args as { seconds: number; hour: number; minute: number };
+    const time = action === "alarms.set" ? `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`
+      : seconds % 60 === 0 ? `${seconds / 60} minute${seconds === 60 ? "" : "s"}` : `${seconds} second${seconds === 1 ? "" : "s"}`;
+    return `${did[action]} for ${time} on ${job.phoneName.replace(/[\s\u2014]+/g, " ").trim() || phone}`;
+  }
   return `${(PHONE_COPY.did as Record<string, string>)[action] ?? PHONE_COPY.activity.fallback}${PHONE_COPY.activity.on}${phone}`;
 }
 
@@ -111,7 +120,10 @@ export async function phoneRoute(req: PhoneRouteRequest, deps: PhoneRouteDeps): 
       if (body.value.scope === "ask" && !deps.askOffered()) return answer(404, { error: "no such route" });
       // Only a jobs mint clears the jobs barrier. An ask mint has no barrier to clear: its refusal is the generation the door sends,
       // which only grows, so the new token (a higher generation) is accepted and every older one stays refused.
-      if (body.value.scope !== "ask") deps.revocations.clear(body.value.deviceId);
+      if (body.value.scope !== "ask") {
+        deps.jobs.forgetPhone(body.value.deviceId);
+        deps.revocations.clear(body.value.deviceId);
+      }
       else deps.registry.setDeviceIdOptIn(body.value.deviceId, body.value.wantsDeviceId === true);
       return answer(200, { ok: true });
     }
@@ -196,13 +208,18 @@ export async function phoneRoute(req: PhoneRouteRequest, deps: PhoneRouteDeps): 
     if (status !== 200) return answer(status, { error: status === 409 ? "That job is not waiting for a result." : status === 413 ? `That result is over ${RESULT_MAX_BYTES} bytes.` : "That result could not be read." });
     // A result that landed as DONE posts one activity row. A phone that answered with a refusal ends the job FAILED and posts nothing.
     const after = deps.jobs.byOperation(deviceId, operationId);
-    if (before && "handled" in after && after.reason === "done") {
-      try { deps.activity(before.authority.threadId, activityText(before.action, deps.registry.get(deviceId)?.platform)); } catch { /* the row is a courtesy; the bot has its result */ }
+    if (before && "handled" in after && after.reason === "done" && isPrivate(deps, before.authority)) {
+      const outcome = (raw as { result?: { outcome?: string } }).result?.outcome;
+      try { deps.activity(before.authority.threadId, activityText(before.action, deps.registry.get(deviceId)?.platform, outcome, before)); } catch { /* the row is a courtesy; the bot has its result */ }
     }
     return answer(200, { ok: true });
   }
 
   return answer(404, { error: "no such route" });
+}
+
+function isPrivate(deps: PhoneRouteDeps, authority: { botId: string; threadId: string }): boolean {
+  try { return deps.privateChat(authority.botId, authority.threadId) === true; } catch { return false; }
 }
 
 /** The lease recheck: the cutoff reads the world once more. Every check must hold or the lease is refused and the bot hears it did not run. */
@@ -211,6 +228,7 @@ function leaseHolds(deps: PhoneRouteDeps, deviceId: string, operationId: string)
   const job = deps.jobs.detail(deviceId, operationId);
   if (!job) return false;
   if (deps.authorities.live(job.authority.generation) === null) return false;
+  if (!isPrivate(deps, job.authority)) return false;
   const reg = deps.registry.get(deviceId);
   if (!reg) return false;
   const tool = toolOf(job.action);

@@ -27,12 +27,12 @@ it("the sidebar row carries the sentence, the explanation and a jump to the chat
   expect(html).not.toMatch(/Nothing was done/);
   element.props.onClick(); expect(jumped).toBe(1);
 });
-it("F15 keeps folded runs on engine boundaries and exposes the narration seam", () => {
+it("F15 keeps steps lines on engine boundaries and exposes the narration seam", () => {
   const row = (id: string, engine: string, extra = {}): Message => ({ id, at: 1, role: "bot", kind: "activity", engine: { instanceId: engine, driverKind: "fake", model: "one", capabilityHash: "hash" }, tool: { name: "read_file", ok: true }, ...extra });
   const messages = [row("a1", "a"), row("a2", "a"), row("b1", "b"), row("b2", "b"), row("c1", "c", { kind: "text", text: "Working", turnId: "c" }), row("c2", "c", { kind: "text", text: "Done", turnId: "c", turnTerminal: true })];
   const items = groupTranscript(messages), dividers = engineDividers(messages, engine => engine.instanceId);
-  expect(items.filter(item => item.kind === "run")).toHaveLength(2);
-  const seamIds = items.flatMap(item => item.kind === "helpers" ? [] : item.kind === "message" ? [item.message.id] : item.messages.map(row => row.id)).filter(id => dividers.has(id));
+  expect(items.filter(item => item.kind === "steps")).toHaveLength(2);
+  const seamIds = items.flatMap(item => item.kind === "message" ? [item.message.id] : item.messages.map(row => row.id)).filter(id => dividers.has(id));
   expect(seamIds).toEqual(["b1", "c1"]);
 });
 

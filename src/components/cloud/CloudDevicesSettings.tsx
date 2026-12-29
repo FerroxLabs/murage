@@ -4,6 +4,9 @@
 // Settings > Devices on a Cloud home opened in a browser: the browsers and computers connected to this home, this one marked,
 // each one's owner state (an owner, an owner until a date, or chat only), and two one-click actions: make an owner browser
 // chat-only, and disconnect this browser. Other devices are removed on the owner's Murage Cloud page.
+import { t } from "@/lib/i18n";
+import { Row, Rows } from "../ui/Row";
+import { Badge } from "../ui/Badge";
 import { useEffect, useState } from "react";
 import { bindOf, forgetThisBrowser, listDevices, loadDevice, makeChatOnly, type HomeDevice } from "@/lib/cloud-door";
 
@@ -34,20 +37,13 @@ export function CloudDevicesSettingsView({ devices, mine, failed, busy, onForget
     <div className="space-y-3">
       {failed ? <p className="text-[12.5px] text-ink-secondary" role="alert">{DEVICES_COPY.failed}</p> : null}
       {devices && devices.length === 0 ? <p className="text-[12.5px] text-ink-secondary">{DEVICES_COPY.empty}</p> : null}
-      {devices ? <ul className="space-y-1.5">{devices.map(device => (
-        <li key={device.id} className="flex items-center justify-between gap-3 text-[13px] text-ink">
-          <span className="flex flex-col">
-            <span>{label(device)}{mine && device.keyHash === mine ? <strong className="ml-2 text-[12px] font-medium">{DEVICES_COPY.thisBrowser}</strong> : null}</span>
-            <span className="text-[12px] text-ink-secondary">{factorText(device)}</span>
-          </span>
-          <span className="flex items-center gap-3">
-            {device.factor === "remembered-owner" ? (
-              <button type="button" disabled={busy} onClick={() => onMakeChatOnly(device.id)} className="min-h-8 rounded-lg border border-hairline/40 px-2.5 py-1 text-[12px] text-ink hover:bg-control focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50">{DEVICES_COPY.makeChatOnly}</button>
-            ) : null}
-            <span className="text-[12px] text-ink-secondary">{device.lastSeenAt ? `Last used ${new Date(device.lastSeenAt).toLocaleDateString()}` : ""}</span>
-          </span>
-        </li>))}</ul> : null}
-      <button type="button" disabled={busy} onClick={onForget} className="min-h-9 rounded-lg border border-hairline/40 px-3 py-1.5 text-[13px] text-ink hover:bg-control focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50">{DEVICES_COPY.forget}</button>
+      {devices && <Rows>{devices.map(device => (
+        <Row key={device.id} wrap title={label(device)}
+          meta={<><span>{factorText(device)}</span>{device.lastSeenAt ? <> · {t("ux.face-g6c.cloud.last", { date: new Date(device.lastSeenAt).toLocaleDateString() })}</> : null}</>}
+          trail={mine && device.keyHash === mine && <Badge>{DEVICES_COPY.thisBrowser}</Badge>}
+          actions={device.factor === "remembered-owner" && <button type="button" disabled={busy} onClick={() => onMakeChatOnly(device.id)} className="lk-btn lk-small">{DEVICES_COPY.makeChatOnly}</button>} />
+      ))}</Rows>}
+      <button type="button" disabled={busy} onClick={onForget} className="lk-btn" data-kind="danger">{DEVICES_COPY.forget}</button>
       <p className="text-[12px] text-ink-secondary">{DEVICES_COPY.removeOthers}</p>
     </div>
   );

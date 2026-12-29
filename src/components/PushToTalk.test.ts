@@ -11,6 +11,7 @@
 // is four facts and one answer, and getting it wrong means either a dead
 // button on a phone or a second, worse microphone next to the native one on a
 // Mac.
+import { setCleanupEnabled } from "@/lib/dictation-cleanup";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createElement } from "react";
@@ -469,6 +470,17 @@ describe("dictation clean-up on the batch path", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   const clip = () => new Blob([new Uint8Array(MIN_CLIP_BYTES)], { type: "audio/webm" });
+
+  it("transcribes without cleanup after Off even with a stale clip target and no storage", async () => {
+    vi.stubGlobal("localStorage", undefined);
+    const post = vi.fn(async (_url: string) => new Response(JSON.stringify({ text: "spoken" })));
+    vi.stubGlobal("fetch", post);
+    setCleanupEnabled(false);
+    try {
+      await postClip(clip(), 1000, undefined, { botId: "bot" });
+      expect(post.mock.calls.map(([url]) => url)).toEqual(["/api/voice/transcribe"]);
+    } finally { setCleanupEnabled(true); }
+  });
 
   it("starts the inline notice before posting a clip with clean-up, without a response or click", async () => {
     const order: string[] = [];

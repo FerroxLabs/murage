@@ -420,6 +420,7 @@ import { logProposalTurn, proposalFrom, proposalReply, proposeThroughMcp } from 
 import { fakeReviewByTool, fakeReviewReply, fakeReviewToolArgs } from "./fake-review.ts";
 import { replayWebRead, replayCommands } from "./fake-web-read.ts";
 import { callFirstCustomTool, customToolReply, customToolServer } from "./fake-custom-tool.ts";
+import { playEngineEnd } from "./fake-engine-end.ts";
 import { fixtureRequested } from "./fixture-request.ts";
 import { yesterdayAnswer, yesterdaySearchInput, yesterdayTopicOf } from "./owner-day-tool-fixture.ts";
 
@@ -622,6 +623,7 @@ const dumpEnv = Object.fromEntries(
     "FUIGO_AGENT",
     "FUIGO_WORKSPACE_REWIND_GIT",
     // FUIGO-NO-SILENT-HANG pins: retries, connect limit, uncharged 401 park
+    "FUIGO_MAX_MCP_OUTPUT_BYTES",
     "FUIGO_MAX_RETRIES",
     "FUIGO_CONNECT_TIMEOUT_SECS",
     "FUIGO_COMPACTION_WALL_CLOCK_SECS",
@@ -885,7 +887,10 @@ const runFuigoScript = (prompt: any) => {
       scriptRequestIds.add(step.request.id);
       out({ jsonrpc: "2.0", id: step.request.id, method: step.request.method, params: { sessionId: sid, ...step.request.params } });
     } else if (step.result) { result(prompt.id, step.result); setImmediate(runStrandedInterjection); }
-    else if (step.error) out({ jsonrpc: "2.0", id: prompt.id, error: step.error });
+    else if (step.error) {
+      if (step.nextPrompt) process.env.FAKE_ACP_SCRIPT = JSON.stringify(step.nextPrompt);
+      out({ jsonrpc: "2.0", id: prompt.id, error: step.error });
+    }
     else if (typeof step.exit === "number") process.exit(step.exit);
     else if (step.useTool) void (Array.isArray(step.useTool) ? step.useTool : [step.useTool])
       .reduce((done: Promise<void>, call: { tool: string; arguments?: object }) => done.then(() => useToolFromHistory(sid, call, restored, current)), Promise.resolve()).then(() => { if (step.thenResult) { result(prompt.id, step.thenResult); setImmediate(runStrandedInterjection); } });
@@ -1277,7 +1282,7 @@ function connectMcpServers(servers: unknown, listedAll?: () => void, listedOne?:
       if (typeof entry.name === "string") heldMcpCall.set(entry.name, (name, args, meta, batch) => new Promise((resolve, reject) => {
         if (gone()) return reject(new Error(goneAnswer.error.message));
         const id = nextCallId++;
-        pending.set(id, (message) => message?.error ? reject(new Error(String(message.error.message))) : resolve(String(message?.result?.content?.[0]?.text ?? "")));
+        pending.set(id, (message) => message?.error ? reject(new Error(String(message.error.message))) : resolve(process.env.FAKE_ACP_FULL_RESULT === "1" ? JSON.stringify(message?.result?.content) : String(message?.result?.content?.[0]?.text ?? "")));
         const call = { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args, ...(meta ? { _meta: meta } : {}) } };
         write(batch ? [call] : call);
       }));
@@ -1992,7 +1997,7 @@ function handle(msg: any) {
         writeMainDump(process.env.FAKE_ACP_DUMP, JSON.stringify(dumpState, null, 2));
       }
       const initDelay = Number(process.env.FAKE_ACP_INIT_DELAY_MS) || 0;
-      const answer = () => result(msg.id, { protocolVersion: 1, authMethods, ...(process.env.FAKE_ACP_AGENT_VERSION ? { agentInfo: { name: "fixture", version: process.env.FAKE_ACP_AGENT_VERSION } } : {}), ...(mode.startsWith("fuigo-retry:disc-") || process.env.FAKE_ACP_RETRY_DISCARD === "1" ? { agentCapabilities: { _meta: { "fuigo/capabilities": { retryDiscard: { version: 1 } } } } } : {}), ...(process.env.FAKE_ACP_PROMPT_SCOPE === "1" ? { agentCapabilities: { _meta: { "fuigo/promptScope": 1 } } } : {}), ...(initCapture ? { agentCapabilities: initCapture.agentCapabilities } : {}), _meta: { modelState: { currentModelId: "fake-acp-model" }, ...fakeAgentVersion() } });
+      const answer = () => result(msg.id, { protocolVersion: 1, authMethods, ...(process.env.FAKE_ACP_AGENT_VERSION ? { agentInfo: { name: "fixture", version: process.env.FAKE_ACP_AGENT_VERSION } } : {}), ...(mode.startsWith("fuigo-retry:disc-") || process.env.FAKE_ACP_RETRY_DISCARD === "1" ? { agentCapabilities: { _meta: { "fuigo/capabilities": { retryDiscard: { version: 1 } } } } } : {}), ...(process.env.FAKE_ACP_PROMPT_SCOPE === "1" ? { agentCapabilities: { _meta: { "fuigo/promptScope": 1, ...(process.env.FAKE_ACP_RETRY_DISCARD === "1" ? { "fuigo/capabilities": { retryDiscard: { version: 1 } } } : {}) } } } : {}), ...(initCapture ? { agentCapabilities: initCapture.agentCapabilities } : {}), _meta: { modelState: { currentModelId: "fake-acp-model" }, ...fakeAgentVersion() } });
       if (initDelay > 0) setTimeout(answer, initDelay); else answer();
       break;
     }
@@ -2393,6 +2398,8 @@ function handle(msg: any) {
             else if (step === "missing") ask(9300, undefined, "Ask with no prompt id");
             else if (step === "null") ask(9310, { promptId: null }, "Ask with a null prompt id");
             else if (step === "stale-text") chunk("STALE TURN ONE TEXT", { promptId: first });
+            else if (step === "queue" || step === "queue-old") setTimeout(() => rawOut({ jsonrpc: "2.0", method: "_fuigo/queue/changed",
+              params: { sessionId: sid, entries: [], runningPromptId: step === "queue" ? sent : first, _meta: { promptId: null } } }), 550);
             else if (step === "unknown") rawOut({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, _meta: { promptId: null }, update: { sessionUpdate: "fixture_unknown_kind" } } });
             else if (step === "status") rawOut({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, _meta: { promptId: null }, update: { sessionUpdate: "available_commands_update", availableCommands: [] } } });
           }
@@ -2401,9 +2408,22 @@ function handle(msg: any) {
             out({ jsonrpc: "2.0", method: "_fuigo/session_notification", params: { sessionId: sid, update: { sessionUpdate: "turn_completed", prompt_id: pscopeCurrent, stop_reason: "end_turn", background: 0 } } });
             recordMethod("session/prompt.result");
             result(msg.id, { stopReason: "end_turn", _meta: { inputTokens: 10, outputTokens: 5 } });
-          }, 400);
+          }, script.startsWith("queue") ? 1100 : 400);
           break;
         }
+      }
+      // FAKE_ENGINE_END_DIR (fake-engine-end.ts): the engine ends by itself in the middle of this prompt
+      if (process.env.FAKE_ENGINE_END_DIR) {
+        const say = (update: Record<string, unknown>) => out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params?.sessionId, update } });
+        const chunk = (text: string) => say({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+        const toolCall = { toolCallId: "tc-end", title: "sleep 45", kind: "execute", rawInput: { command: "sleep 45" } };
+        if (playEngineEnd(promptTextOf(msg), {
+          text: chunk,
+          tool: () => say({ sessionUpdate: "tool_call", status: "in_progress", ...toolCall }),
+          card: () => out({ jsonrpc: "2.0", id: 9790, method: "session/request_permission", params: { sessionId: msg.params?.sessionId, toolCall,
+            options: [{ optionId: "allow-once", kind: "allow_once" }, { optionId: "reject", kind: "reject_once" }] } }),
+          finish: () => { chunk(" And the rest."); result(msg.id, { stopReason: "end_turn" }); },
+        })) return;
       }
       if (r3Root) {
         void (async () => {
@@ -2843,7 +2863,10 @@ function handle(msg: any) {
         });
         return;
       }
-      if (mode === "credit-exhausted") {
+      if (mode === "credit-exhausted" || mode === "credit-exhausted-after-text") {
+        if (mode === "credit-exhausted-after-text") {
+          out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "half a draft" } } } });
+        }
         out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "Internal error", data: {
           http_status: 402,
           // Fuigo 1.0.18 tags a provider rejection `api`. The typed kind rides
@@ -2935,6 +2958,12 @@ function handle(msg: any) {
         whenFile(process.env.FAKE_ACP_PROMPT_GATE!, () => {
           // FAKE_ACP_GATED_TOOL=1: the released turn shows output (a running tool) before it answers
           if (process.env.FAKE_ACP_GATED_TOOL === "1") out({ jsonrpc: "2.0", method: "session/update", params: { update: { toolCallId: "tc-gated", sessionUpdate: "tool_call", title: "sleep", rawInput: { command: "sleep 45" } } } });
+          if (kind === "provider") {
+            out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "Internal error", data: {
+              http_status: 503, error_kind: "api", message: "API error (status 503 Service Unavailable): service unavailable",
+            } } });
+            return;
+          }
           if (kind === "error") { out({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "The prompt failed" } }); return; }
           // one valid frame over the limit and no result: the driver's overflow handler ends the turn
           if (kind === "overflow") { out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: fixtureOversizeText() } } } }); return; }
@@ -3055,12 +3084,24 @@ function handle(msg: any) {
           const sid = msg.params?.sessionId;
           const frame = JSON.stringify(split === "request"
             ? { jsonrpc: "2.0", id: 9300, method: "session/request_permission", params: { sessionId: sid, toolCall: { toolCallId: "pscope-split-9300", title: "Ask begun before the handoff", kind: "execute" }, options: [{ optionId: "allow-once", kind: "allow_once" }, { optionId: "reject", kind: "reject_once" }] } }
+            : split === "model"
+            ? { jsonrpc: "2.0", method: "_fuigo/session_notification", params: { sessionId: sid, _meta: { promptId: null, originPromptId: null }, update: { sessionUpdate: "model_changed", model_id: "m-two" } } }
             : { jsonrpc: "2.0", method: "session/update", params: {
               sessionId: split === "foreign-status" ? "fixture-other-session" : sid,
               _meta: { promptId: null, ...(split === "replay" ? { isReplay: true } : {}) },
               update: { sessionUpdate: "available_commands_update", availableCommands: [] },
             } });
           const cut = Math.floor(frame.length / 3);
+          const gate = process.env.FAKE_ACP_GATE_FILE;
+          if (split === "model" && gate) {
+            // Each marker shares a write with its half so the test can wait for the real reader.
+            const marker = (sessionUpdate: string) => JSON.stringify({ jsonrpc: "2.0", method: "_fuigo/session_notification", params: { sessionId: sid, update: { sessionUpdate } } }) + "\n";
+            whenFile(gate, () => {
+              process.stdout.write(marker("session_summary_generated") + frame.slice(0, cut));
+              whenFile(gate + ".finish", () => process.stdout.write(frame.slice(cut) + "\n" + marker("config_notice")));
+            });
+            return;
+          }
           process.stdout.write(frame.slice(0, cut));
           pscopeSplitTail = frame.slice(cut);
         }

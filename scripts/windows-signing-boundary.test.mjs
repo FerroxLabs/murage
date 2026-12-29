@@ -9,7 +9,8 @@ import { signingDigest } from "./windows-signing-authority.mjs";
 const cleanup = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 export async function boundaryFixture(change = value => value) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "boundary-rpc-")), address = path.join(root, "pipe");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "boundary-rpc-"));
+  const address = process.platform === "win32" ? `\\\\.\\pipe\\${path.basename(root)}` : path.join(root, "pipe");
   const messages = [], sockets = new Set();
   const result = { exitCode: 0, receiptSha256: signingDigest("receipt") };
   const server = net.createServer(socket => {
@@ -26,7 +27,7 @@ export async function boundaryFixture(change = value => value) {
       }
     });
   });
-  await new Promise(resolve => server.listen(address, resolve));
+  await new Promise((resolve, reject) => server.once("error", reject).listen(address, resolve));
   cleanup.push(async () => {
     for (const socket of sockets) socket.destroy();
     await new Promise(resolve => server.close(resolve)); fs.rmSync(root, { recursive: true, force: true });

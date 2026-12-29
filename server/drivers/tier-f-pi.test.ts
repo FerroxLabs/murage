@@ -1,5 +1,6 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { selfKillArgs, wasSelfKilled } from "../testing/platform-fixtures.ts";
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -104,7 +105,7 @@ describe("Tier F Pi decisions", () => {
       // PRODUCT CHANGE §7.2: an untrusted bound filter terminates, including
       // every old walk fixture. Exercise it in a child, never the test runner.
       const status = join(root, "status");
-      const child = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", `
+      const child = spawnSync(process.execPath, [...selfKillArgs, "--experimental-strip-types", "--input-type=module", "-e", `
         import gate, { DEFAULT_HOOKS } from ${JSON.stringify(new URL("./pi-permission-gate.ts", import.meta.url).href)};
         const SECRET = ${JSON.stringify(SECRET)};
         process.env.MURAGE_PI_GATE = "fixture";
@@ -117,7 +118,7 @@ describe("Tier F Pi decisions", () => {
           { cwd: ${JSON.stringify(join(root, "project"))}, hasUI: true });
         process.stdout.write(JSON.stringify(${JSON.stringify(expected)}));
       `], { encoding: "utf8", timeout: 10_000, env: { ...process.env, MURAGE_PI_GATE_MODE_FILE: "" } });
-      expect(child.signal).toBe("SIGKILL");
+      expect(wasSelfKilled(child)).toBe(true);
       expect(readFileSync(status, "utf8")).toBe("refuse.pi.filter");
       expect(child.stdout).toBe(""); expect(child.stderr).not.toContain(SECRET);
     }

@@ -1,3 +1,4 @@
+import { fakeHostDescriptorSource } from "./testing/fake-host-descriptor.ts";
 import { brokerPathAccepted, brokerPathFromArgv } from "./permission-pipe.ts";
 import { LEDGER_REFUSAL_LINE } from "./ledger-refusal.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
@@ -24,6 +25,9 @@ const messages = async (thread: string) => fixtureMessageEvidence(join(fixture.i
 beforeAll(async () => {
   fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
     const fs = await import('node:fs'); const path = await import('node:path');
+    const dataDir = fs.realpathSync(process.env.MURAGE_DATA_DIR);
+    process.env.MURAGE_USER_DATA = dataDir;
+    ${fakeHostDescriptorSource({ driverSource: "", driverEnv: {} })}
     process.env.MURAGE_AGENT_BROWSER_PATH = process.execPath;
     process.env.FAKE_CLAUDE_DUMP_EACH_TURN = '1';
     const file = path.join(process.env.MURAGE_DATA_DIR, 'config.json');
@@ -519,3 +523,49 @@ it("FPFIXA-R8 M1b connections first: Stop of a kept turn whose question ended wi
     for (const threadId of [second, bot.threadId]) await Promise.race([api("POST", `/api/bots/${bot.id}/interrupt`, { threadId }), new Promise(resolve => setTimeout(resolve, 5_000))]);
   }
 }, 60_000);
+
+const waitingFor = async (bot: any, id: string) => (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).tasks.find((t: any) => t.threadId === id).waitingFor?.resource;
+
+it("Chrome stays bound before a queued chat reaches its engine, even without screen tools", async () => {
+  const { bot, second } = await create("extension");
+  const made = await api("POST", "/api/routines", { name: "Morning pages", prompt: "__fixture_hold_authority__ morning", botId: bot.id, schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 }, enabled: false });
+  expect(made.status).toBe(201);
+  const run = await api("POST", `/api/routines/${made.body.routine.id}/run`);
+  expect(run.status).toBe(201);
+  const bindings = async () => (await api("GET", `/api/bots/${bot.id}/browser-extension`)).body.bindings;
+  try {
+    await expect.poll(async () => (await bindings()).length, { timeout: 20_000 }).toBe(1);
+    let started = false;
+    const chat = hold(bot.id, second, "chrome-chat").then(dump => { started = true; return dump; });
+    await expect.poll(async () => await waitingFor(bot, second) || started, { timeout: 20_000 }).toBeTruthy();
+    expect(await waitingFor(bot, second)).toBe("browser");
+    expect((await bindings()).some((b: any) => b.threadId === second)).toBe(false);
+    expect((await api("POST", `/api/routine-runs/${run.body.run.id}/cancel`)).status).toBe(200);
+    const mounted = mount(await chat);
+    expect((await bindings()).some((b: any) => b.threadId === second)).toBe(true);
+    expect((await rpc(mounted, "agent_browser_open", { url: "https://fixture.test/" })).status).toBe(200);
+  } finally {
+    await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: second });
+    await api("POST", `/api/routine-runs/${run.body.run.id}/cancel`);
+    await api("DELETE", `/api/routines/${made.body.routine.id}`);
+  }
+}, 90_000);
+
+it("Chrome stays bound as Allow resumes a step with another chat queued for the screen", async () => {
+  const { bot, second } = await create("extension");
+  // The fake host descriptor covers Mac and Linux. A shared folder keeps the approved holder on Windows.
+  const patch = process.platform === "win32" ? { cwd: fixture.fixtureFinishGateDir } : { computer: "local" };
+  expect((await api("PATCH", `/api/bots/${bot.id}`, patch)).status).toBe(200);
+  try {
+    const mounted = mount(await hold(bot.id, second, "approval-holder"));
+    expect((await rpc(mounted, "agent_browser_open", { url: "https://fixture.test/" })).status).toBe(200);
+    expect((await rpc(mounted)).status).toBe(200);
+    const click = rpc(mounted, "agent_browser_click", { selector: "button" });
+    const approval = async () => (await messages(second)).find(m => m.card?.tool === "browser_extension_action" && !m.card.answered)?.card;
+    await expect.poll(approval, { timeout: 5000 }).toBeTruthy();
+    expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "__fixture_hold_authority__ queued" })).status).toBe(202);
+    await expect.poll(() => waitingFor(bot, bot.threadId)).toBe(process.platform === "win32" ? "working-folder" : "computer");
+    expect((await api("POST", `/api/bots/${bot.id}/respond`, { threadId: second, requestId: (await approval()).requestId, behavior: "allow" })).status).toBe(200);
+    expect((await click).status).toBe(200);
+  } finally { for (const threadId of [bot.threadId, second]) await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId }); }
+}, 90_000);

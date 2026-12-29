@@ -4,6 +4,7 @@
 // One way to move between the shell's places (HANDOFF-1013-UX-L2A.md).
 // Lanes call these instead of dispatching raw actions, so a door's behaviour
 // has one definition.
+import { leaveSettingsPage } from "@/lib/settings-leave";
 import { useMemo, useRef } from "react";
 import { useStore, type Action, type AppState } from "@/state/store";
 import { openInboxLink } from "@/lib/open-inbox-link";
@@ -34,7 +35,7 @@ export function shellNav(dispatch: (action: Action) => void, getState?: () => Sh
       if (!threadId || !state || !bot || bot.threadId === threadId) { dispatch({ type: "select", id: botId }); return; }
       // Another of the bot's conversations (a background task, a routine's run): switch the bot to it first,
       // exactly as an Inbox link does. If the switch is refused, open the bot where it is.
-      void openInboxLink({ threadId }, state, dispatch).catch(() => dispatch({ type: "select", id: botId }));
+      leaveSettingsPage(() => { void openInboxLink({ threadId }, state, dispatch).catch(() => dispatch({ type: "select", id: botId })); });
     },
     openChats: () => dispatch({ type: "showAllChats" }),
     openRoutines: () => dispatch({ type: "showRoutines" }),

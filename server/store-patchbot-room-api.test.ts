@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { countControlSource, sendCountCommand } from "./testing/bounded-reads.ts";
@@ -12,9 +11,9 @@ import { countControlSource, sendCountCommand } from "./testing/bounded-reads.ts
 // Count the entire turn, including activity, subscribers and the deferred-save flush.
 const instrumentation = `
   const fs=await import('node:fs'),path=await import('node:path');
-  const {Store}=await import(${JSON.stringify(fileURLToPath(new URL("./store.ts", import.meta.url)))});
-  const {bootSettled}=await import(${JSON.stringify(fileURLToPath(new URL("./after-listen.ts", import.meta.url)))});
-  const {flushCoalesced}=await import(${JSON.stringify(fileURLToPath(new URL("./atomic.ts", import.meta.url)))});
+  const {Store}=await import(${JSON.stringify(new URL("./store.ts", import.meta.url).href)});
+  const {bootSettled}=await import(${JSON.stringify(new URL("./after-listen.ts", import.meta.url).href)});
+  const {flushCoalesced}=await import(${JSON.stringify(new URL("./atomic.ts", import.meta.url).href)});
   const dir=process.env.MURAGE_DATA_DIR;let store,armed=null,active=null,phase='turn',sameTasks=false,sawCompletion=false,held;
   const count=(kind)=>{if(active){active[phase][kind]++;if(kind==='indices'){const stack=String(new Error().stack).split('\\n').slice(2,6).join(' | ');active.stacks[stack]=(active.stacks[stack]??0)+1;}}};
   const wrap=(tasks)=>new Proxy(tasks.map(task=>new Proxy(task,{

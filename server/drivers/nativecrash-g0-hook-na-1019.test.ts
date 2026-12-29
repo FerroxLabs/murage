@@ -6,7 +6,7 @@ import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import { CodexHookGate } from './codex-hook.ts';
+import { CodexHookGate, hookSocketPath } from './codex-hook.ts';
 import { deliverNative, type NativeAskSlot } from './native-ask.ts';
 import { consumingFixture } from '../testing/consuming-fixture.ts';
 import { removeTempDir } from '../testing/cleanup.ts';
@@ -26,7 +26,7 @@ function wire(path: string, message: unknown): Promise<string> {
 it('G0-HK: onFencedRefusal(e, socket) runs before the transport receipt, and the receipt carries the error', async () => {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'nc-hk-'))); cleanups.push(() => removeTempDir(dir));
   const f = consumingFixture(undefined, { threadId: 'nc-hk' }); cleanups.push(() => f.close());
-  const gate = new CodexHookGate(join(dir, 'g.sock')); await gate.listen(); cleanups.push(() => { gate.close(); gate.release(); });
+  const gate = new CodexHookGate(process.platform === 'win32' ? hookSocketPath() : join(dir, 'g.sock')); await gate.listen(); cleanups.push(() => { gate.close(); gate.release(); });
   const order: string[] = []; let claimed: unknown; let receiptError: unknown; let socketSeen = false;
   gate.arm({
     releaseBinding: f.binding, token: 'tok', onSession() {},

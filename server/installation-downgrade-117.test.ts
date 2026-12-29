@@ -275,9 +275,10 @@ it("the real CLI --to 13 with every call ended: phone-calls.db stays in place, a
   const legacyProjectionIndexes = (JSON.parse(readFileSync(new URL("./testing/schema-1.0.2-fresh.json", import.meta.url), "utf8")) as { objects: Array<{ type: string; name: string }> }).objects
     .filter(row => row.type === "index" && /^(inbox_|setup_marks_).*_4$/.test(row.name)).map(row => row.name).sort();
   expect(legacyProjectionIndexes).toHaveLength(23);
-  expect(out.removed).toEqual(expect.arrayContaining(legacyProjectionIndexes.map(name => name.replace(/_4$/, "_5"))));
+  const projectionIndexes = [...legacyProjectionIndexes.map(name => name.replace(/_4$/, "_5")), "inbox_items_failures_5"];
+  expect(out.removed).toEqual(expect.arrayContaining(projectionIndexes));
   const newerObjects = [
-    ...legacyProjectionIndexes.map(name => name.replace(/_4$/, "_5")),
+    ...projectionIndexes,
     "own_write_holds", "own_write_holds_thread", "own_write_holds_due", "own_write_holds_ref", "own_write_holds_open", "own_writer_card_insert", "own_writer_card_update",
     "routine_link_members", "routine_link_nodes", "routine_link_ready", "routine_link_member_order", "routine_link_before_insert", "routine_link_after_insert", "routine_link_before_update", "routine_link_after_update", "routine_link_before_delete",
     "send_attempts", "send_attempt_bindings", "send_actions", "send_replay_exclusions", "send_replay_epochs", "turn_cleanup_owed", "send_retirement_keys", "retired_send_ids",

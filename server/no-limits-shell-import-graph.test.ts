@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { fileURLToPath } from 'node:url';
 import { readFileSync, readdirSync } from 'node:fs';
-import { dirname, join, normalize } from 'node:path';
+import { join, posix } from 'node:path';
 import { expect, it } from 'vitest';
 import ts from 'typescript';
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -20,7 +20,7 @@ const imports = (text: string): string[] => {
   return paths;
 };
 function files(dir: string): string[] {
-  return readdirSync(join(root, dir), { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? files(join(dir, entry.name)) : [join(dir, entry.name)]);
+  return readdirSync(join(root, dir), { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? files(posix.join(dir, entry.name)) : [posix.join(dir, entry.name)]);
 }
 it('FA-IMPORT: Full access shell readers cannot reach No limits role modules', () => {
   const seen = new Set<string>();
@@ -29,7 +29,7 @@ it('FA-IMPORT: Full access shell readers cannot reach No limits role modules', (
     if (seen.has(file)) continue;
     seen.add(file);
     for (const dependency of imports(source(file))) {
-      if (dependency.startsWith('.') && dependency.endsWith('.ts')) queue.push(normalize(join(dirname(file), dependency)));
+      if (dependency.startsWith('.') && dependency.endsWith('.ts')) queue.push(posix.join(posix.dirname(file), dependency));
     }
   }
   // MAIN RULING 1115-DIGEST-ADOPTED D30; no-limits-shell.ts:9 and no-limits-archives.ts:5.
@@ -48,7 +48,7 @@ it('M-ONE: legacy call graph cannot reach owner readers or role modules',()=>{
    if(ts.isVariableStatement(node))for(const d of node.declarationList.declarations)if(ts.isIdentifier(d.name))nodes.set(d.name.text,d);
    if(ts.isImportDeclaration(node)&&ts.isStringLiteral(node.moduleSpecifier)&&node.moduleSpecifier.text.startsWith('.')&&!node.importClause?.isTypeOnly){
     const named=node.importClause?.namedBindings;
-    if(named&&ts.isNamedImports(named))for(const b of named.elements)if(!b.isTypeOnly)bindings.set(b.name.text,{file:normalize(join(dirname(file),node.moduleSpecifier.text)),name:(b.propertyName??b.name).text});
+    if(named&&ts.isNamedImports(named))for(const b of named.elements)if(!b.isTypeOnly)bindings.set(b.name.text,{file:posix.join(posix.dirname(file),node.moduleSpecifier.text),name:(b.propertyName??b.name).text});
    }
   }
   const entry={nodes,bindings};modules.set(file,entry);return entry;

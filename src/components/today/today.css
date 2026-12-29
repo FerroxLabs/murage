@@ -4,7 +4,7 @@
 
 @layer components {
   /* ── Head ── */
-  .t-top { padding: var(--lk-2) var(--lk-4) 0; }
+  .t-top { padding: var(--page-top) var(--page-side) 0; }
   .t-switch { display: flex; flex-direction: column; align-items: flex-end; gap: var(--lk-1); }
   .t-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--lk-2) var(--lk-4); align-items: start; }
   .t-lead { color: var(--color-ink-secondary); font: var(--lk-t-lead); }
@@ -25,10 +25,11 @@
 
 /* The parts below are drawn by other files with utility classes, which win over every layer: these rules lie outside them. */
 .t-tell [data-composer] { padding: 0; }
-.t-tell [data-composer-pill] { flex-flow: row nowrap; align-items: flex-end; gap: var(--lk-1); padding: 7px; border: 1px solid var(--lk-line); border-radius: var(--lk-r-card); background: var(--color-card); box-shadow: none; }
+.t-tell [data-composer-queue], .t-tell [data-composer-pill] { flex-flow: row nowrap; align-items: flex-end; gap: var(--lk-1); padding: 7px; border: 1px solid var(--lk-line); border-radius: var(--lk-r-card); background: var(--color-card); box-shadow: none; }
 /* A message that waits stands on a row of its own above the text field, never beside it. */
-.t-tell [data-composer-pill]:has([data-queued-stack]) { flex-wrap: wrap; }
-.t-tell [data-composer-pill]:focus-within { border-color: var(--color-focus); }
+.t-tell [data-composer-queue] { border-bottom: 0; border-radius: var(--lk-r-card) var(--lk-r-card) 0 0; padding-bottom: var(--lk-1); }
+.t-tell:has([data-composer-queue]) [data-composer-pill] { flex-wrap: wrap; border-top: 0; border-radius: 0 0 var(--lk-r-card) var(--lk-r-card); padding-top: 0; }
+.t-tell [data-composer]:focus-within :is([data-composer-queue], [data-composer-pill]) { border-color: var(--color-focus); }
 .t-tell [data-composer-pill] textarea { flex: 1 1 8rem; width: auto; min-width: 0; padding: 6px var(--lk-2); }
 .t-tell [data-composer-controls] { display: flex; flex: none; gap: var(--lk-1); margin: 0; }
 .t-tell [data-composer-controls] button { width: 36px; height: 36px; min-height: 36px; margin: 0; border-radius: var(--lk-r-control); }

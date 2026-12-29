@@ -200,7 +200,7 @@ it("P7 a non-owner turn's budget stop at the real door reaches the proxy child a
   });
   await budget.done;
   expect(budget.refusals, "the turn's own budget refused it").toEqual([{ state: "checking", reason: "retained-budget" }]);
-  expect(budget.terminal?.frame?.error?.message, "the engine is told the budget line").toBe("I stopped this turn because it grew past a safety limit. Nothing was removed from memory.");
+  expect(budget.terminal?.frame?.error?.message, "the engine is told the budget line").toBe("I stopped this turn because it grew past a limit. Nothing was removed from memory.");
   // any other refusal at the door (the generation was displaced): no budget word, the context line
   const other = await proxy(false, [{ op: "fetch", url: `${base}/body?bytes=${64 * 1024}` }], turn => { turn.replace(); });
   await other.done;

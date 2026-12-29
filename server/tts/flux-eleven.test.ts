@@ -26,7 +26,7 @@ import type { AppConfig } from "../config.ts";
 
 const cfg = (tts?: AppConfig["tts"]) => ({ tts }) as AppConfig;
 const FLUX: VoiceEndpoint = { via: "flux", label: "Flux Router", baseUrl: "https://flux.test/v1", key: "k1", model: "flux-voice-speak" };
-const OPENAI: VoiceEndpoint = { via: "openai", label: "OpenAI", baseUrl: "https://openai.test/v1", key: "k2", model: "gpt-4o-mini-tts" };
+const OPENAI: VoiceEndpoint = { via: "openai", label: "OpenAI", baseUrl: "https://openai.test/v1", key: "k2", model: "openai-speech-fixture" };
 const NONE = { host: null, lookup: null, speech: null, transcribe: null } as any;
 const AUDIO = () => new Response(new Uint8Array([7]), { status: 200, headers: { "content-type": "audio/mpeg" } });
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });

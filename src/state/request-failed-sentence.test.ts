@@ -1,10 +1,19 @@
 // 0.1.60 audit C3: api() fell back to `${status} ${statusText}` ("502 Bad
 // Gateway") when the harness answered without a sentence of its own.
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
-import { requestFailedSentence } from "./store";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api, requestFailedSentence } from "./store";
 
 describe("a failed request without a sentence of its own", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it.each([
+    ["no route: GET /api/browser-choice/setup-list", requestFailedSentence(404)],
+    ["This bot has moved.", "This bot has moved."],
+  ])("api() keeps the 404 body and shows a sentence for %s", async (error, message) => {
+    const body = { error };
+    vi.stubGlobal("fetch", async () => Response.json(body, { status: 404 }));
+    await expect(api("/api/browser-choice/setup-list")).rejects.toMatchObject({ message, status: 404, body });
+  });
   it.each([400, 401, 403, 404, 408, 409, 429, 500, 502, 503, 504])("%i is a plain sentence", status => {
     const text = requestFailedSentence(status);
     expect(text).toMatch(/^[A-Z].*\.$/);

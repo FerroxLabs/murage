@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { HINT_DELAY_MS, anchorHasNoBox,HINT_MIN_WIDTH, hintAllowed, hintKey, hintSeen, markHintSeen, resetHints } from "./hints-seen";
 import { COACH_MARKS, pageCovered } from "@/components/ui/CoachMarks";
 import { en } from "@/locales";
+import { t } from "./i18n";
 
 function memoryStorage(seed: Record<string, string> = {}) {
   const map = new Map(Object.entries(seed));
@@ -64,6 +65,10 @@ describe("hints once", () => {
     const storage = memoryStorage({ [hintKey("chat", "level-chip")]: "1", [hintKey("settings", "search")]: "1", "murage.help.width": "400" });
     resetHints(storage);
     expect([...storage.map.keys()]).toEqual(["murage.help.width"]);
+  });
+
+  it("the Auto hint allows for deletions without a prompt", () => {
+    expect(t(COACH_MARKS[0].text, { name: "Sable" })).toContain("Auto works on its own and may ask before sending, paying or deleting.");
   });
 
   it("each coach mark has words, at most two per screen, and points at a control that exists", () => {

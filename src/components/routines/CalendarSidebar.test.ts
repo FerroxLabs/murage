@@ -10,7 +10,7 @@ vi.mock("@/components/Avatar", () => ({ BotAvatar: () => null }));
 const { CalendarSidebar } = await import("./CalendarSidebar");
 
 const bot = (over: Partial<Bot>): Bot => ({ id: over.name, name: "Pearl", title: "", description: "", ...over } as Bot);
-const render = (bots: Bot[]) => renderToStaticMarkup(createElement(CalendarSidebar, { bots, anchor: Date.parse("2026-09-19T12:00:00Z"), onSelectDate: () => {}, onCreate: () => {} }));
+const render = (bots: Bot[]) => renderToStaticMarkup(createElement(CalendarSidebar, { bots, anchor: Date.parse("2026-09-19T12:00:00Z"), onSelectDate: () => {}, days: 7, counts: new Map() }));
 
 it("shows a bot's own role, or its description, and never a made-up one", () => {
   const html = render([

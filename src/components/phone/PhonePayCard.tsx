@@ -8,15 +8,14 @@
 // a confirmed remote surface only (SettingsModal), so never on the first paint.
 import { Monitor } from "lucide-react";
 import { t } from "@/lib/i18n";
-import { SettingsStub } from "@/components/SettingsStub";
+import { Notice } from "../ui/Notice";
 
 export function PhonePayCard() {
   return (
-    <div data-phone-pay-card>
-      <SettingsStub title={t("ux.l7.pay.title")} state="other-surface" line={t("ux.l7.pay.line")} testId="phone-pay-card" />
-      <p data-phone-pay-hint className="mt-2 flex items-center gap-1.5 px-1 text-[12px] text-ink-secondary">
-        <Monitor size={13} aria-hidden="true" />{t("ux.l7.pay.hint")}
-      </p>
+    <div data-phone-pay-card data-settings-stub="other-surface" data-testid="phone-pay-card">
+      <Notice icon={Monitor} title={t("ux.l7.pay.title")} text={t("ux.l7.pay.line")}>
+        <p data-phone-pay-hint className="lk-meta">{t("ux.l7.pay.hint")}</p>
+      </Notice>
     </div>
   );
 }

@@ -956,6 +956,23 @@ describe("ClaudeDriver warm process (fake CLI)", () => {
   });
 
 
+  it("keeps the process when what was still ending at settle is gone a moment later", async () => {
+    await create();
+    const plain = { draftOnly: true as const, warmIdentity: identity() }; // a turn without tool servers keeps its process
+    const one = await run("t-ending", "one", plain);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const before = recorder.events.length; let looks = 0; // looks since the engine answered "two": the ended command's own shell is still listed twice
+    probe.override = async () => {
+      if (!recorder.events.slice(before).some((e) => e.type === "content.delta" || e.type === "item.completed")) return new Set();
+      looks++; return new Set(looks < 3 ? [4_000_000] : []);
+    };
+    const two = await run("t-ending", "two", plain);
+    expect(two.pid).toBe(one.pid);
+    await expect.poll(() => looks, { timeout: 5_000 }).toBeGreaterThan(2);
+    const three = await run("t-ending", "three", plain);
+    expect(three.pid).toBe(one.pid);
+  });
+
   // Background-work detection fails closed: anything short of a clean answer recycles.
   it("recycles when the process probe has no answer (null)", async () => {
     await create();

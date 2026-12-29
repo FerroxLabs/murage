@@ -62,11 +62,9 @@ describe("the phone layout of the New Bot / New Team panel", async () => {
     expect(source).toContain("max-md:rounded-none");
     expect(source).toContain("overlay-inset");
   });
-  it("keeps a thumb-sized close control on the phone", () => {
-    expect(source).toMatch(/aria-label="Close"[^\n]*max-md:size-11/);
-  });
+  // The phone browser case measures Close inside the translated drawer.
   it("shares the portal fix with the New Team and New Channel panels opened from the same + menu", () => {
-    for (const file of ["./NewTeamDialog.tsx", "./Sidebar.tsx"]) {
+    for (const file of ["./NewTeamDialog.tsx", "./NewRoomPanel.tsx"]) {
       expect(readFileSync(new URL(file, import.meta.url), "utf8")).toMatch(/return (?:\()?\s*<LayerSurface handle=\{layer\}><div\s+className="overlay-inset fixed inset-x-0 top-0/);
     }
   });

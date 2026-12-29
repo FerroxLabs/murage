@@ -18,6 +18,9 @@
   .t-needs .lk-row[data-acts] > .lk-row-main { flex: 1 1 11rem; }
   .t-needs .lk-row[data-acts] > .lk-row-acts { max-width: 100%; margin-inline-start: auto; }
   .t-needs .lk-row-acts:empty { display: none; }
+  .t-needs .lk-row[data-acts] > .lk-row-acts:has(.t-approval) { display: contents; }
+  .t-needs .lk-row-acts:has(.t-approval) > * { position: relative; z-index: 1; }
+  .t-approval { flex: 1 1 100%; min-width: 0; padding-inline-start: 40px; overflow-wrap: anywhere; }
   .t-end { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 2px var(--lk-2); }
   .t-work { display: flex; gap: var(--lk-2); }
   .t-work .lucide-square { width: 12px; height: 12px; fill: currentColor; }
@@ -73,11 +76,11 @@
 
   @media (pointer: coarse) {
     .t-bot { height: 44px; padding-inline-start: 8px; }
-    .t-raw > summary { min-height: 44px; }
+    .t-raw > summary, .t-approval summary { min-height: 44px; align-content: center; }
   }
   @container lk-page (max-width: 519px) {
     .t-bot { height: 44px; padding-inline-start: 8px; }
-    .t-raw > summary { min-height: 44px; }
+    .t-raw > summary, .t-approval summary { min-height: 44px; align-content: center; }
     .t-go > .lk-btn, .t-work > .t-wide, .t-work .t-word { display: none; }
     .t-go > .lk-row-arrow { display: block; }
     .t-needs .lk-row[data-acts] > .lk-row-acts { flex: 1 1 100%; margin: 0; }
@@ -93,7 +96,7 @@
 /* Drawn by other files with utility classes, which win over every layer. */
 .t-needs [data-needs-quick] { height: 36px; min-height: 0; padding: 0 14px; border: 1px solid var(--color-hairline); border-radius: var(--lk-r-control); background: var(--lk-btn); color: var(--color-ink); font: var(--lk-t-strong); }
 .t-needs [data-needs-quick]:hover { background: var(--lk-btn-hover); }
-.t-needs [data-first] [data-needs-quick]:first-child { border-color: var(--color-accent-border); background: var(--color-accent); color: var(--color-accent-ink); font-weight: 600; }
+.t-needs [data-first] [data-needs-quick]:first-child, .t-needs [data-first][data-review] .t-go > .lk-btn { border-color: var(--color-accent-border); background: var(--color-accent); color: var(--color-accent-ink); font-weight: 600; }
 .t-needs [data-needs-quick]:active { transform: scale(0.97); }
 .t-needs [data-needs-resolved] { border: 0; border-radius: var(--lk-r-row); background: transparent; }
 @media (pointer: coarse) { .t-needs [data-needs-quick] { height: 44px; } }

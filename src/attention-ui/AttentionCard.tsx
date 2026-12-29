@@ -4,9 +4,10 @@ import { useEffect, useId, useRef, useState } from "react";
 import { t } from "@/lib/i18n";
 import { cleanAttentionText, type AttentionItem } from "./bridge";
 
-/** What is known about a message that is not simply sent: it arrived and its turn is over, or nobody can tell yet. */
+/** What is known about a message that is not simply sent: it is on hold, it was taken back, its bot is gone, it arrived and its turn is over,
+ * or nobody can tell yet. */
 export function deliveryMessage(reason?: string) {
-  return reason === "arrived" ? `${t("ux.l4b.submittedFailed")} ${t("ux.l4b.missing")}` : reason === "delivery-unknown" ? t("send.checkFailed") : null;
+  return reason === "held" ? t("trayPanel.sendHeld") : reason === "taken-back" ? t("ux.l1.added.takenBack") : reason === "gone" ? t("trayPanel.sendGone") : reason === "arrived" ? `${t("ux.l4b.submittedFailed")} ${t("ux.l4b.missing")}` : reason === "delivery-unknown" ? t("send.checkFailed") : null;
 }
 export function refusalMessage(reason?: string) {
   return reason === "locked" ? t("trayPanel.refusedLocked") : reason === "card" ? t("trayPanel.refusedCard") : t("trayPanel.refusedOpen");
@@ -14,9 +15,9 @@ export function refusalMessage(reason?: string) {
 
 /** The unsent Reply is controlled: `draft` / `onDraft` live in the items reader, keyed by cardId, so the
  * words survive this card unmounting (pill collapse, float reselect) and a refresh that keeps its cardId. */
-export function AttentionCard({ item, onAnswered, refreshing = false, replyTyping = true, requestReplyFocus, openLabel, showBotName = true, draft, onDraft }: {
+export function AttentionCard({ item, onAnswered, refreshing = false, replyTyping = true, requestReplyFocus, openLabel, singleRequest = true, showBotName = true, draft, onDraft }: {
   item: AttentionItem; onAnswered: () => void; refreshing?: boolean; replyTyping?: boolean;
-  requestReplyFocus?: () => Promise<boolean>; openLabel?: string; showBotName?: boolean;
+  requestReplyFocus?: () => Promise<boolean>; openLabel?: string; singleRequest?: boolean; showBotName?: boolean;
   draft?: { text: string; replying: boolean }; onDraft?: (next: { text: string; replying: boolean } | null) => void;
 }) {
   const replying = draft?.replying ?? false, text = draft?.text ?? "";
@@ -121,8 +122,8 @@ export function AttentionCard({ item, onAnswered, refreshing = false, replyTypin
   }, [replying]);
   const actionRow = <div className="attention-actions">
     {item.actionToken && <>
-      <button type="button" className="attention-primary" disabled={refreshing || spent} onClick={() => void answer("allow")}>{t("trayPanel.allow")}</button>
-      <button type="button" disabled={refreshing || spent} onClick={() => void answer("deny")}>{t("trayPanel.deny")}</button>
+      <button type="button" className={singleRequest && !replying ? "attention-primary" : undefined} disabled={refreshing || spent} onClick={() => void answer("allow")}>{t("trayPanel.allow")}</button>
+      <button type="button" className="attention-quiet" disabled={refreshing || spent} onClick={() => void answer("deny")}>{t("trayPanel.deny")}</button>
       <button type="button" ref={replyButton} disabled={refreshing || spent} onClick={() => void startReply()}>{t("trayPanel.reply")}</button>
     </>}
     <button type="button" className="attention-link" disabled={refreshing || openedToken === item.openToken} onClick={() => void open()}>{openLabel ?? t("trayPanel.open")}</button>
@@ -132,15 +133,15 @@ export function AttentionCard({ item, onAnswered, refreshing = false, replyTypin
       {showBotName && <p className="attention-secondary attention-bot">{item.display.botName}</p>}
       <h3>{item.display.title}</h3>
       {item.level && <p>{t("trayPanel.level", { level: item.level })}</p>}
-      <p className="attention-visually-hidden">{t("trayPanel.willRun")}</p>
+      <p className="sr-only">{t("trayPanel.willRun")}</p>
       <pre className="attention-detail">{item.display.willRun}</pre>
     </> : <p>{t("trayPanel.requestWaiting")}</p>}
-    {/* Notify me v2 item 2: one orange Allow, Open as a link at the end; Reply swaps this row for field + Send + Cancel.
+    {/* Notify me v2 item 2: only a single request highlights Allow, Open as a link at the end; Reply swaps this row for field + Send + Cancel.
       A card whose field needs a focus request first (the pill, typing gated off until DESIGN item 3) keeps the row: pressing Reply
       again is how a restored draft gets focus there (S8R P2-P9). */}
     {(!replying || requestReplyFocus) && actionRow}
     {replying && <form className="attention-reply" onSubmit={event => { event.preventDefault(); void answer("reply"); }}>
-      <label className="attention-visually-hidden" htmlFor={replyId}>{t("trayPanel.replyLabel")}</label>
+      <label className="sr-only" htmlFor={replyId}>{t("trayPanel.replyLabel")}</label>
       <div className="attention-reply-row">
         <textarea id={replyId} ref={replyInput} rows={1} maxLength={2000} value={text} disabled={locked} placeholder={t("trayPanel.replyLabel")}
           onFocus={() => { if (intent.current === null) intent.current = ++intentSeq.current; }}

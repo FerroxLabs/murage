@@ -53,7 +53,7 @@ export function MemoryLauncher({
       if (!dialog.current?.open) native.show();
     } else native.close();
   }, [open, desktop]);
-  useEffect(() => { setOpen(false); }, [botId]);
+  useEffect(() => { setOwnOpen(false); }, [botId]);
   const closed = () => native.dismiss(() => setOpen(false));
   return <>
     {showTrigger && <button type="button" onClick={() => setOpen(true)} aria-label={t("chatHeader.openMemoryFor", { name: botName })} title={t("chatHeader.memory")}

@@ -29,14 +29,22 @@ export function backupFailureNotice(status,announcedKey,folderName){
  // could start. Nothing was tried, so no reason is on record. A backup still
  // waiting for its drive, space or a busy file is not told: Murage retries it
  // by itself (MAIN-RULING :20079).
+ const interrupted=status?.waiting?.cause==="interrupted"||status?.waiting?.cause==="busy";
+ const missingKey=status?.waiting?.code==="BACKUP_RECOVERY_KEY_MISSING";
+ if(missingKey||(interrupted&&status.waiting.attempts>=2)){
+   const key=status.waiting.base+":retry";
+   return {body:{action:"report",stage:missingKey?"references":"capture",code:status.waiting.code,notify:key!==announcedKey,next:"automatic"},key};
+ }
  const missed=status?.phase==="skipped"&&status.job?.error==="catchup-expired";
  const review=status?.phase==="needs-review"||missed;
  // With no reason on record this is the unknown failure, never "nothing to say".
  const failure=review?normalizeCaptureFailure(missed?{stage:"precondition"}:status.captureFailure??{}):normalizeCaptureFailure(status?.retainedFailure);
  if(!failure)return{body:{action:"clear"},key:null};
  const job=typeof status.job?.id==="string"?status.job.id.slice(0,200):"";
- // A missed window is one failure per job: one notification.
- const key=missed?`${job}:deadline-passed`:`${job}:${failure.stage}:${failure.code}`;
+ // Pausing needs action even if this occurrence already promised an automatic retry.
+ const daily=status.job?.occurrence?.includes(":daily:");
+ const key=daily&&!missed?status.job.occurrence.replace(/:retry:[1-9][0-9]*$/,"")+":paused":
+   missed?`${job}:deadline-passed`:`${job}:${failure.stage}:${failure.code}`;
  // The item inside the data folder, when the refusal names one (audit A-01).
  // The missing folder by its own name, as Settings says it (0.1.60 Windows final L1).
  const folder=failure.code==="BACKUP_FOLDER_MISSING"&&typeof folderName==="string"&&folderName.length<=120?folderName:null;
@@ -45,7 +53,13 @@ export function backupFailureNotice(status,announcedKey,folderName){
  // A daily backup that waited its whole day and was replaced unrun is a missed
  // one, told once by its own job (H10-3); its row too stays until a backup succeeds.
  const replaced=typeof status.retainedFailure?.job==="string"?`${status.retainedFailure.job.slice(0,200)}:deadline-passed`:null;
- if(!review)return{body:{...detail,notify:replaced!==null&&replaced!==announcedKey,next:status.enabled?"retry":"off"},key:replaced};
+ const toldDuringWait=status.retainedFailure?.base&&announcedKey===status.retainedFailure.base+":retry";
+ if(status.retry){
+   const key=status.retry.base+":retry";
+   const notify=(status.retry.attempts>=2||status.job.occurrence.includes(":manual:"))&&key!==announcedKey;
+   return {body:{...detail,notify,next:"automatic"},key};
+ }
+ if(!review)return{body:{...detail,notify:replaced!==null&&replaced!==announcedKey&&!toldDuringWait,next:status.enabled?"retry":"off"},key:replaced};
  return{body:{...detail,notify:key!==announcedKey,...(status.enabled?{next:missed?"retry":"paused"}:{})},key};
 }
 
@@ -93,8 +107,8 @@ export async function announceBackupFailure({status,folderName,userData,post,sho
 
 // 1.0.7: a Back up now that worked said nothing once Murage reopened; only
 // Settings > Backups showed it. One notification per such backup, after the
-// reopen. Only a manual backup (the person pressed Back up now and watched
-// Murage close): daily backups stay quiet, and their page already lists what
+// reopen. Manual and first backups report success. Later daily copies
+// stay quiet, and their page already lists what
 // was left out. The words carry the backup folder's label and a count, never a
 // file name or a path inside the data folder.
 const RESULT_FILE="backup-result-announced.json";
@@ -103,7 +117,8 @@ const MANUAL=/^\d+:manual:/;
 /** The sentence to show for the backup that just finished, or null. */
 export function backupResultNotice(status,announcedKey,folderName){
  const job=status?.job,receipt=status?.lastVerified;
- if(!job||job.phase!=="returned"||typeof job.id!=="string"||typeof job.occurrence!=="string"||!MANUAL.test(job.occurrence))return null;
+ const first=/^\d+:daily:first(?:$|:)/.test(job?.occurrence);
+ if(!job||job.phase!=="returned"||typeof job.id!=="string"||typeof job.occurrence!=="string"||(!first&&!MANUAL.test(job.occurrence)))return null;
  if(!receipt||receipt.jobId!==job.id)return null;
  const key=job.id.slice(0,200);
  if(key===announcedKey)return null;
@@ -112,7 +127,7 @@ export function backupResultNotice(status,announcedKey,folderName){
  const recovered=Array.isArray(status.lastSkipped?.items)&&status.lastSkipped.items.some(item=>item?.reason===RECOVERED_ROWS);
  const count=Number.isSafeInteger(status.lastSkipped?.count)&&status.lastSkipped.count>0?status.lastSkipped.count-(recovered?1:0):0;
  const left=(recovered?` ${RECOVERED_ROWS_NOTICE}`:"")+(count?` ${count} ${count===1?"item was":"items were"} left out. Settings → Backups lists ${count===1?"it":"them"}.`:"");
- return{key,title:"Backup saved and checked",body:`Your workspace is backed up to ${folder}.${left}`};
+ return{key,...(first?{firstTime:status.schedule?.time,count,recovered}:{}),title:"Backup saved and checked",body:`Your workspace is backed up to ${folder}.${left}`};
 }
 
 function readKey(userData,file){
@@ -124,11 +139,13 @@ function writeKey(userData,file,key){
 }
 
 /** Show the result once. Never throws: a notification is never worth a failed start. */
-export function announceBackupResult({status,folderName,userData,showNotice=()=>{}}){
+export function announceBackupResult({status,folderName,userData,showFirst,showNotice=()=>{}}){
  try{
   const notice=backupResultNotice(status,readKey(userData,RESULT_FILE),folderName);
   if(!notice)return null;
-  writeKey(userData,RESULT_FILE,notice.key);
+  const sent=()=>writeKey(userData,RESULT_FILE,notice.key);
+  if(notice.firstTime&&showFirst){showFirst(notice,sent);return notice;}
+  sent();
   try{showNotice(notice);}catch{/* the Backups page still says it */}
   return notice;
  }catch{return null;}

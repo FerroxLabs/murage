@@ -15,7 +15,7 @@ vi.mock("@/state/store", async (original) => ({ ...(await original<Record<string
     if (init?.method === "POST") posts.push(JSON.parse(init.body ?? "null")); else gets.push(path); return {
     paused: { telegram: false, slack: false, discord: false }, paired: { telegram: true, slack: false, discord: false },
     actions: [{ runId: "run-1", channel: "telegram", botId: "chief", botName: "Chief", what: "send the invoice", status: "completed", at: 1, actions: [] }] }; } }));
-vi.mock("@/components/Inbox", () => ({ Inbox: () => null }));
+vi.mock("@/components/Inbox", () => ({ Inbox: ({ foot }: { foot: React.ReactNode }) => foot }));
 vi.mock("@/components/Files", () => ({ openFiles: () => {} }));
 vi.mock("@/components/OpenBotListButton", () => ({ OpenBotListButton: () => null }));
 vi.mock("@/components/shell/lane-slots", () => ({ OtherWorkspacesStrip: () => null }));

@@ -13,6 +13,7 @@ vi.mock("@/state/store", () => ({
   useStore: () => ({ state: { bots: [], groups: [], routineRuns: [], config: { browserProfiles: [] }, pageIntent: {} }, dispatch: mocks.dispatch }),
 }));
 vi.mock("@/lib/focus-message", () => ({ landOnSearchHit: mocks.land }));
+vi.mock("@/lib/use-surface", () => ({ useDesktopSurface: () => true }));
 vi.mock("./ChatPickerSearch", () => ({
   ChatPickerSearch: ({ onOpen }: { onOpen: (hit: unknown) => void }) => createElement("button", { onClick: () => onOpen({ threadId: "t", messageId: "m" }) }, "Open fixture hit"),
 }));
@@ -54,7 +55,7 @@ const SITES: Array<[site: string, run: () => Promise<string>]> = [
   ["BrowserChoice.tsx:28 switch now", async () => {
     rejectOn(path => path.endsWith("/browser-choice/switch-now"));
     await mount(createElement(BrowserChoice, { bot: { ...bot, pendingBrowserChoice: { mode: "chrome-extension" } } as Bot, compact: true }));
-    await click("Switch now (stops the turn)"); return alertText();
+    await click("Switch now (stops all of Ava's running replies)"); return alertText();
   }],
   ["BrowserChoice.tsx:30 retry the old browser release", async () => {
     rejectOn(path => path.endsWith("/browser-choice/retry"));

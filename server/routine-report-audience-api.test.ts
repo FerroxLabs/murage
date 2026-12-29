@@ -99,11 +99,15 @@ async function routineCard(tag: string, where: "own" | "room", kind: "report" | 
     // setup: the first check (the run above, once the chat's turn has stopped) is the baseline (no card); the file then changes and the
     // owner's Run checks it again. The routine was made in `where`, so that chat is the run's source.
     await expect.poll(async () => (await runs()).find(r => r.id === runId)?.watch?.outcome, wait).toBe("baseline");
+    const first = (await runs()).find(r => r.id === runId);
+    // A repeat press within a second returns the first manual run.
+    await expect.poll(() => Date.now() - first.createdAt, wait).toBeGreaterThanOrEqual(1000);
     writeFileSync(join(folder, "status.txt"), "second, changed");
     const again = await api("POST", `/api/routines/${routineId}/run`, {});
     expect(again.status, again.text).toBeLessThan(300);
     runId = again.body.run?.id ?? again.body.id;
     expect(runId, again.text).toBeTruthy();
+    expect(runId).not.toBe(first.id);
     await expect.poll(async () => (await runs()).find(r => r.id === runId)?.watch?.outcome, wait).toBe("changed");
   }
   if (kind === "files") {

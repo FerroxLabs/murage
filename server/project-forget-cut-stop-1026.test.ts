@@ -11,6 +11,7 @@
 // q1026-final; OPEN NO-OWNER none): since the :27231 refusal (installation-memory-downgrade.ts assertPreservableDatabase) a step back to 13
 // with a words Forget refuses before any write, so STOP-0 holds that refusal and the untouched folder. The folder STOP-1..3b recover is the
 // one a 1.0.26 build before that refusal left (967989039e6): its --to 13 dropped the Forget stores (dropForgetStores) and kept the cut only in the file.
+import { selfKillExit } from "./testing/self-kill.ts";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -40,7 +41,7 @@ const scratch = mkdtempSync(join(tmpdir(), "murage-forgetcut-stop-"));
 const STOP_AT_CLOCK_WRITE = join(scratch, "stop-at-clock-write.mjs");
 writeFileSync(STOP_AT_CLOCK_WRITE, `import { DatabaseSync } from "node:sqlite";
 const prepare = DatabaseSync.prototype.prepare;
-DatabaseSync.prototype.prepare = function (sql, ...rest) { if (/^\\s*INSERT INTO project_forget_clock/.test(String(sql))) process.kill(process.pid, "SIGKILL"); return prepare.call(this, sql, ...rest); };
+DatabaseSync.prototype.prepare = function (sql, ...rest) { if (/^\\s*INSERT INTO project_forget_clock/.test(String(sql))) { process.getBuiltinModule("fs").writeSync(1, "clock write reached"); process.kill(process.pid, "SIGKILL"); } return prepare.call(this, sql, ...rest); };
 `);
 useOutsideStoreFixture();
 afterAll(() => removeTempDirSync(scratch));
@@ -100,9 +101,10 @@ function folderBytes(dir: string, into: Record<string, string> = {}, prefix = ""
 /** The update, stopped for real between creating the clock table and writing the saved cut into it. */
 function updateStoppedAtClockWrite(): void {
   const run = spawnSync(process.execPath, ["--experimental-strip-types", "--import", STOP_AT_CLOCK_WRITE, "--input-type=module", "-e",
-    `const { database } = await import(${JSON.stringify(join(TREE, "server/database.ts"))}); database();`],
+    `const { database } = await import(${JSON.stringify(new URL("./database.ts", import.meta.url).href)}); database();`],
   { cwd: TREE, encoding: "utf8", env: { ...process.env, MURAGE_DATA_DIR: DATA_DIR, NODE_ENV: "test" }, timeout: 240_000 });
-  expect(run.signal, `setup: the update stopped at the clock write ${`${run.stdout}\n${run.stderr}`.slice(-2000)}`).toBe("SIGKILL");
+  expect(run.stdout, run.stderr).toContain("clock write reached");
+  expect({ code: run.status, signal: run.signal }, `setup: the update stopped at the clock write ${`${run.stdout}\n${run.stderr}`.slice(-2000)}`).toEqual(selfKillExit);
 }
 
 /** What the stop left on disk: the clock table, and whether it holds a time. */

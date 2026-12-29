@@ -11,3 +11,10 @@ for(const locale of ['en','de','es','fr','hi','ja','pt-br','zh'])it(`recall noti
   const text=recallNoticeText(line);expect(text).toBeTruthy();expect(text).not.toMatch(/memoryRecall\.|\{subject\}|\u2014/);
  }
 });
+
+it("a verified sign-in with unknown billing leaves Send again on the card", async () => {
+  const { isSignInSkipLine } = await import("../../shared/signin-resume-copy");
+  const line = "Your message was not sent again.";
+  expect.soft(isSignInSkipLine(line)).toBe(true);
+  expect(recallNoticeText(line)).toBe("Signed in. Your message was not sent again. Send again");
+});

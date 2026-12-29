@@ -72,3 +72,15 @@ it('H19 shares one sign-in across two paths to the same Copilot and withdraws it
   expect(copilotSupport.isAuthenticated!(env, { cli: real } as never)).toBeUndefined();
   expect(copilotSupport.isAuthenticated!(env, { cli: linked } as never)).toBeUndefined();
 });
+
+it('a late Copilot catalog cannot overwrite a newer sign-in', async () => {
+  let refuse!: (error: Error) => void;
+  vi.mocked(discoverAcpModels).mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }))
+    .mockResolvedValueOnce({ default: 'auto', options: [{ id: 'auto', label: 'Auto' }] });
+  const env = { HOME: '/isolated-late' }, config = { cli: 'fake' };
+  const old = resolveCopilotModels(env, config);
+  await resolveCopilotModels(env, config);
+  refuse(new AcpDiscoveryRpcError(-32000, 'Not signed in'));
+  await old.catch(() => {});
+  expect(await copilotSupport.isAuthenticated(env, config as never)).toBe(true);
+});

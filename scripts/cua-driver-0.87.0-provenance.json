@@ -1,0 +1,148 @@
+{
+  "version": "0.87.0",
+  "source": "https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.87.0",
+  "sourceCommit": "58fd2cf726de3cfae1cba29e0498a2fd97b2bdd1",
+  "registry": "https://registry.npmjs.org",
+  "verifiedAt": "2026-12-27",
+  "previousVersion": "0.73.7",
+  "installScriptsExecuted": false,
+  "nativeExecutablesRun": "Linux x86_64 in offline Xvfb only. Mac universal and Windows releases verified with Sigstore.",
+  "license": "MIT",
+  "telemetry": "Disabled with CUA_DRIVER_RS_TELEMETRY_ENABLED=0 and CUA_DRIVER_RS_UPDATE_CHECK=false.",
+  "macCodesignVerified": false,
+  "macCodesignToVerifyOnAMac": [
+    "codesign -dvv cua-driver  (expect Authority Developer ID Application: Cua AI, Inc. (YCK386LBJ7), flags runtime)",
+    "codesign --verify --strict cua-driver",
+    "cua-driver --version prints 'cua-driver 0.87.0'",
+    "cua-driver permissions status --json raises no prompt (status-only; source: cli.rs run_permissions_status sends check_permissions prompt:false or launches the app with --status-only)"
+  ],
+  "packages": [
+    {
+      "target": "release-asset-darwin-universal",
+      "name": "cua-driver-rs-0.87.0-darwin-universal-binary.tar.gz",
+      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.87.0/cua-driver-rs-0.87.0-darwin-universal-binary.tar.gz",
+      "tarballSha256": "e76bb4bda0a75246a23b89bf8145975d622545f9a0c79b6e00ef2eba7d34a24d",
+      "archiveBytes": 38588745,
+      "checksumsTxtSha256": "e16a807f71ec97b30691d50e065e9516196ce7d3a7338ddee64de3f5b25553b0",
+      "members": [
+        "cua-driver",
+        "libcua_driver_sdk.dylib",
+        "cua_driver_node_runtime.node",
+        "cua_driver_abi.h"
+      ],
+      "executable": {
+        "name": "cua-driver",
+        "sha256": "05a72258b0dd58bcc2fca04f02f3e2506b3b87443b86494f0a6e256e3860b9f9",
+        "bytes": 50307360,
+        "format": "Mach-O universal",
+        "architectures": [
+          "x86_64",
+          "arm64"
+        ],
+        "minos": "13.0.0"
+      }
+    },
+    {
+      "target": "wrapper",
+      "name": "@trycua/cua-driver",
+      "tarball": "https://registry.npmjs.org/@trycua/cua-driver/-/cua-driver-0.87.0.tgz",
+      "integrity": "sha512-hvQgVFRaM739QXC1izQYqgBNuC16kf5SMa/U+fua1sRRZBpRnx4Byafk7elluEJlbfsU8ZmZWrNscn9j/WEeog==",
+      "shasum": "a5ffa746ac0f606c0251759d75aab56b4599945c",
+      "dependencies": {
+        "@ubjs/core": "0.31.0-3",
+        "@ubjs/node": "0.31.0-3"
+      },
+      "tarballSha256": "7d99bcb4a8a952c08e6f0db4a242e020268ca05d01f94cf50a3f051f3d8b9a58"
+    },
+    {
+      "target": "darwin-arm64",
+      "name": "@trycua/cua-driver-darwin-arm64",
+      "tarball": "https://registry.npmjs.org/@trycua/cua-driver-darwin-arm64/-/cua-driver-darwin-arm64-0.87.0.tgz",
+      "tarballSha256": "a5000781dbbabeef62e6cd47b8bbaa15d1fe8845329105fc669c8a85058afad6",
+      "integrity": "sha512-w55i07QpIogmEyvaH42tKyUaUt4KqD34OGkkoBUAElJKh3yFbjIgmAswFqjBKY8/yHGjirSMF5Zpn/SLeUIZCA==",
+      "shasum": "280238269615f3f0ef394f3316a3d4f49511d21e",
+      "files": [
+        {
+          "name": "libcua_driver_sdk.dylib",
+          "sha256": "0d42e085612d57a93e69fb3e24d1eeecfcbec68a0050a150b74b58ad5d396bda",
+          "bytes": 17677744
+        },
+        {
+          "name": "cua_driver_node_runtime.node",
+          "sha256": "ce37365dd650e74392a246b4f7e2e180a2ba7bbfab342f0c9e4818fe92c3ad7f",
+          "bytes": 889584
+        }
+      ]
+    },
+    {
+      "target": "darwin-x64",
+      "name": "@trycua/cua-driver-darwin-x64",
+      "tarball": "https://registry.npmjs.org/@trycua/cua-driver-darwin-x64/-/cua-driver-darwin-x64-0.87.0.tgz",
+      "tarballSha256": "7ab73a4680b2282fe83fba194b424932d60220607bfd88d008cdd8176d4fb7c4",
+      "integrity": "sha512-dQb/ZDO6va67PiyJRFFQkVb2weIPAQVz4V7BrlbuBnFJGNLBXXM1Tvon1E7f5aaONrkOBmVJvivgD7lrRRjYGw==",
+      "shasum": "1be44abc6bd60079a6ea8b7e73922e3b5f00ae94",
+      "files": [
+        {
+          "name": "libcua_driver_sdk.dylib",
+          "sha256": "0734548f273914dde2d1a9cad7cce34e950332af2186327c1426a7e5136f9e59",
+          "bytes": 19295648
+        },
+        {
+          "name": "cua_driver_node_runtime.node",
+          "sha256": "146143affbdbe81db5b293f9fcf3effbf5e6e0f7c4d7ab7ef6a8cd83293e7c87",
+          "bytes": 857984
+        }
+      ]
+    }
+  ],
+  "toolSurface": {
+    "toolCount": 38,
+    "present": [
+      "bring_to_front",
+      "browser_cdp",
+      "browser_prepare",
+      "check_for_update",
+      "check_permissions",
+      "click",
+      "clipboard_read",
+      "clipboard_write",
+      "drag",
+      "end_session",
+      "get_agent_cursor_state",
+      "get_browser_state",
+      "get_config",
+      "get_desktop_state",
+      "get_recording_state",
+      "get_session",
+      "get_window_state",
+      "health_report",
+      "hover",
+      "invoke_menu",
+      "kill_app",
+      "launch_app",
+      "list_apps",
+      "list_sessions",
+      "list_windows",
+      "parallel_mouse_drag",
+      "parse_visual_regions",
+      "press_key",
+      "run_steps",
+      "scroll",
+      "set_agent_cursor",
+      "set_config",
+      "set_value",
+      "set_window_frame",
+      "start_recording",
+      "start_session",
+      "stop_recording",
+      "type_text"
+    ],
+    "contract": {
+      "contract_version": "0.12.0",
+      "tools_list_schema_version": "1",
+      "capability_version": "1",
+      "mcp_protocol_version": "2025-06-18"
+    }
+  },
+  "status": "PASS_ASSET_AND_NPM_HASHES_LINUX_RUN__MAC_SIGNATURE_AND_RUN_PENDING"
+}

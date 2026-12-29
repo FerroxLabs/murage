@@ -59,7 +59,7 @@ export interface BindOptions {
 }
 export const FIXTURE_GLOBALS: Record<string, unknown> = {
   undefined, Infinity, NaN, Buffer, URL, URLSearchParams, JSON, Object, Array, String, Number, Boolean, Math, Date,
-  Set, Map, WeakMap, WeakSet, Promise, Error, TypeError, RangeError, SyntaxError, AggregateError, RegExp, AbortController,
+  Set, Map, WeakMap, WeakSet, Promise, Error, TypeError, RangeError, SyntaxError, URIError, AggregateError, RegExp, AbortController,
   Intl, performance, BigInt, parseInt, parseFloat, isNaN, isFinite, encodeURI, decodeURI, DOMException,
   ArrayBuffer, DataView, Uint16Array, Uint32Array, Int32Array, atob, btoa, globalThis,
   setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate, AbortSignal,

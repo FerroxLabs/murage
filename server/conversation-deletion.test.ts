@@ -19,6 +19,7 @@ import { isCleared, JSONL_FORMAT, rowSkeleton, type Step } from "./engine-plan-c
 import {
   ConversationDeletions,
   claudeProjectKey,
+  engineHomeFor,
   engineSlug,
   fuigoMemoryKey,
   fuigoSessionKey,
@@ -491,6 +492,28 @@ describe("ConversationDeletions", () => {
     expect(text).toContain("\"kept\"");
     expect(text).toContain("{torn");
     expect(text).toContain("no session");
+  });
+
+  it("Windows deletion removes the session and search row under lower-case fuigo_home", async () => {
+    const data = fresh("data"), home = fresh("home"), scoped = fresh("fuigo"), db = messagesDb(data);
+    const desk = join(data, "workspaces", BOT, "threads", THREAD);
+    touch(join(desk, "notes.md"));
+    const session = join("sessions", fuigoSessionKey(desk), "01a0d905", "chat_history.jsonl");
+    touch(join(scoped, session), MARKER_TEXT);
+    touch(join(home, ".fuigo", session), "other account");
+    const index = join(scoped, "sessions", "session_search.sqlite");
+    fuigoSearchIndex(index, [{ id: "01a0d905", cwd: desk, title: "Test", content: MARKER_TEXT }]).close();
+    const env = { HOME: home, fuigo_home: scoped };
+    const platform = process.platform;
+    let engineHomes;
+    try {
+      Object.defineProperty(process, "platform", { value: "win32" });
+      engineHomes = engineHomeFor("fuigo", env);
+    } finally { Object.defineProperty(process, "platform", { value: platform }); }
+    await runConversationDeletion(new ConversationDeletions({ dataDir: data, database: () => db }), { threadIds: [THREAD], engineHomes }, () => true);
+    expect(existsSync(join(scoped, session))).toBe(false);
+    expect(fileHas(index, MARKER_TEXT)).toBe(false);
+    expect(readFileSync(join(home, ".fuigo", session), "utf8")).toBe("other account");
   });
 
   it("finds a long Fuigo folder by its hashed name, and its log lines and memory notes", async () => {

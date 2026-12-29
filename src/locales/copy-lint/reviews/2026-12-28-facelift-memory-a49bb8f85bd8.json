@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "facelift-wording-reader",
+    "account": "Independent read-only review of the joined facelift wording corrections and reviewer list"
+  },
+  "author": "facelift-copy-reader",
+  "date": "2026-12-28",
+  "base": "3949e5819e2ec19df3e01d50e42f7492edfa476f",
+  "scope": "Memory and project wording in eight languages",
+  "strings": {
+    "en:memoryPanel.forget.text": {
+      "text": "{name} stops using it from the next reply and it leaves {name}'s notebook. Your chats are not changed. This can't be taken back.",
+      "en": "{name} stops using it from the next reply and it leaves {name}'s notebook. Your chats are not changed. This can't be taken back.",
+      "verdict": "pass"
+    },
+    "en:projects.settings.memoryIntro": {
+      "text": "What this project remembers, in Murage's memory. Every thread recalls from it. Forget removes a memory: bots stop using it from the next reply.",
+      "en": "What this project remembers, in Murage's memory. Every thread recalls from it. Forget removes a memory: bots stop using it from the next reply.",
+      "verdict": "pass"
+    },
+    "en:projects.settings.forgotten": {
+      "text": "Forgotten. Your bots stop using it from the next reply.",
+      "en": "Forgotten. Your bots stop using it from the next reply.",
+      "verdict": "pass"
+    },
+    "de:memoryPanel.forget.text": {
+      "text": "Ab der nächsten Antwort nutzt {name} diese Erinnerung nicht mehr. Sie verschwindet aus dem Notizbuch von {name}. Deine Chats bleiben unverändert. Das lässt sich nicht zurücknehmen.",
+      "en": "{name} stops using it from the next reply and it leaves {name}'s notebook. Your chats are not changed. This can't be taken back.",
+      "verdict": "pass"
+    },
+    "de:projects.settings.memoryIntro": {
+      "text": "Was dieses Projekt in Murages Gedächtnis speichert. Alle Threads greifen darauf zu. Mit „Vergessen“ entfernst du eine Erinnerung. Bots verwenden sie ab der nächsten Antwort nicht mehr.",
+      "en": "What this project remembers, in Murage's memory. Every thread recalls from it. Forget removes a memory: bots stop using it from the next reply.",
+      "verdict": "pass"
+    },
+    "de:projects.settings.forgotten": {
+      "text": "Vergessen. Deine Bots verwenden diese Erinnerung ab der nächsten Antwort nicht mehr.",
+      "en": "Forgotten. Your bots stop using it from the next reply.",
+      "verdict": "pass"
+    },
+    "es:memoryPanel.forget.text": {
+      "text": "A partir de la próxima respuesta, {name} dejará de usar este recuerdo. Se borrará del cuaderno de {name}. Tus chats no cambian. Esto no se puede deshacer.",
+      "en": "{name} stops using it from the next reply and it leaves {name}'s notebook. Your chats are not changed. This can't be taken back.",
+      "verdict": "pass"
+    },
+    "es:projects.settings.memoryIntro": {
+      "text": "Lo que este proyecto guarda en la memoria de Murage. Todos los hilos pueden recordarlo. Si eliges «Olvidar», los bots dejan de usar ese recuerdo a partir de la próxima respuesta.",
+      "en": "What this project remembers, in Murage's memory. Every thread recalls from it. Forget removes a memory: bots stop using it from the next reply.",
+      "verdict": "pass"
+    },
+    "es:projects.settings.forgotten": {
+      "text": "Se olvidó. Tus bots dejarán de usar este recuerdo a partir de la próxima respuesta.",
+      "en": "Forgotten. Your bots stop using it from the next reply.",
+      "verdict": "pass"
+    },
+    "fr:memoryPanel.forget.text": {
+      "text": "À partir de la prochaine réponse, {name} n’utilisera plus ce souvenir. Il sera retiré du carnet de {name}. Tes chats ne changent pas. C’est irréversible.",
+      "en": "{name} stops using it from the next reply and it leaves {name}'s notebook. Your chats are not changed. This can't be taken back.",
+      "verdict": "pass"
+    },
+    "fr:projects.settings.memoryIntro": {
+      "text": "Ce que le projet garde dans la mémoire de Murage. Tous les fils peuvent s’en souvenir. « Oublier » retire un souvenir et les bots cessent de l’utiliser à partir de la prochaine réponse.",
+      "en": "What this project remembers, in Murage's memory. Every thread recalls from it. Forget removes a memory: bots stop using it from the next reply.",
+      "verdict": "pass"
+    },
+    "fr:projects.settings.forgotten": {
+      "text": "Oublié. Tes bots n’utiliseront plus ce souvenir à partir de la prochaine réponse.",
+      "en": "Forgotten. Your bots stop using it from the next reply.",
+      "verdict": "pass"
+    },
+    "hi:memoryPanel.forget.text": {
+      "text": "अगले जवाब से {name} इस मेमोरी का इस्तेमाल नहीं करेगा। यह {name} की नोटबुक से हट जाएगी। आपकी चैट नहीं बदलतीं। इसे वापस नहीं लिया जा सकता।",
+      "en": "{name} stops using it from the next reply and it leaves {name}'s notebook. Your chats are not changed. This can't be taken back.",
+      "verdict": "pass"
+    },
+    "hi:projects.settings.memoryIntro": {
+      "text": "यह प्रोजेक्ट Murage की मेमोरी में जो याद रखता है। हर थ्रेड इसे याद कर सकता है। “भूल जाएँ” से मेमोरी हटती है और बॉट अगले जवाब से उसका इस्तेमाल नहीं करेंगे।",
+      "en": "What this project remembers, in Murage's memory. Every thread recalls from it. Forget removes a memory: bots stop using it from the next reply.",
+      "verdict": "pass"
+    },
+    "hi:projects.settings.forgotten": {
+      "text": "भुला दिया गया। आपके बॉट अगले जवाब से इस मेमोरी का इस्तेमाल नहीं करेंगे।",
+      "en": "Forgotten. Your bots stop using it from the next reply.",
+      "verdict": "pass"
+    },
+    "ja:memoryPanel.forget.text": {
+      "text": "次の返信から、{name}はこの記憶を使いません。{name}のノートブックからも削除されます。チャットは変わりません。元に戻すことはできません。",
+      "en": "{name} stops using it from the next reply and it leaves {name}'s notebook. Your chats are not changed. This can't be taken back.",
+      "verdict": "pass"
+    },
+    "ja:projects.settings.memoryIntro": {
+      "text": "このプロジェクトがMurageのメモリに保存した内容です。すべてのスレッドで参照します。「忘れる」で記憶を取り除くと、ボットは次の返信からその記憶を使いません。",
+      "en": "What this project remembers, in Murage's memory. Every thread recalls from it. Forget removes a memory: bots stop using it from the next reply.",
+      "verdict": "pass"
+    },
+    "ja:projects.settings.forgotten": {
+      "text": "忘れました。ボットは次の返信からこの記憶を使いません。",
+      "en": "Forgotten. Your bots stop using it from the next reply.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryPanel.forget.text": {
+      "text": "A partir da próxima resposta, {name} não usará mais essa memória. Ela sairá do caderno de {name}. Seus chats não mudam. Isso não pode ser desfeito.",
+      "en": "{name} stops using it from the next reply and it leaves {name}'s notebook. Your chats are not changed. This can't be taken back.",
+      "verdict": "pass"
+    },
+    "pt-br:projects.settings.memoryIntro": {
+      "text": "O que este projeto guarda na memória do Murage. Todas as conversas podem consultar esse conteúdo. Ao escolher “Esquecer”, os bots param de usar essa memória a partir da próxima resposta.",
+      "en": "What this project remembers, in Murage's memory. Every thread recalls from it. Forget removes a memory: bots stop using it from the next reply.",
+      "verdict": "pass"
+    },
+    "pt-br:projects.settings.forgotten": {
+      "text": "Esquecido. Seus bots não usarão mais essa memória a partir da próxima resposta.",
+      "en": "Forgotten. Your bots stop using it from the next reply.",
+      "verdict": "pass"
+    },
+    "zh:memoryPanel.forget.text": {
+      "text": "从下一条回复起，{name} 将不再使用这条记忆。它会从 {name} 的笔记本中移除。你的聊天不会改变。此操作无法撤回。",
+      "en": "{name} stops using it from the next reply and it leaves {name}'s notebook. Your chats are not changed. This can't be taken back.",
+      "verdict": "pass"
+    },
+    "zh:projects.settings.memoryIntro": {
+      "text": "此项目保存在 Murage 中的记忆。每个话题都可以调用这些记忆。选择“忘记”可移除记忆，从下一条回复起，机器人将不再使用这条记忆。",
+      "en": "What this project remembers, in Murage's memory. Every thread recalls from it. Forget removes a memory: bots stop using it from the next reply.",
+      "verdict": "pass"
+    },
+    "zh:projects.settings.forgotten": {
+      "text": "已忘记。从下一条回复起，你的机器人将不再使用这条记忆。",
+      "en": "Forgotten. Your bots stop using it from the next reply.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

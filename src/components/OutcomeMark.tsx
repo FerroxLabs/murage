@@ -13,6 +13,7 @@ import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import type { ThreadOutcomes } from "@/lib/outcomes";
 import { isSalesBot, outcomeChoices, type OutcomeKind, type OutcomeView } from "../../shared/outcome-choices";
+import { escapeCancels } from "@/lib/composer-enter";
 
 const oKey = (name: string) => `outcome.${name}` as LocaleKey;
 const markLabel = (kind: OutcomeKind) => t(oKey(`mark.${kind}`));
@@ -149,7 +150,7 @@ export function OutcomeStrip({ outcome }: { outcome: OutcomeView }) {
         <form
           className="flex flex-wrap items-center gap-1.5"
           onSubmit={event => { event.preventDefault(); void save(); }}
-          onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setOpen(false); } }}
+          onKeyDown={event => { if (escapeCancels(event)) { event.stopPropagation(); setOpen(false); } }}
         >
           <input aria-label={t(oKey("value"))} inputMode="decimal" className={cn(FIELD, "w-24")} placeholder={t(oKey("value"))} value={value} onChange={event => setValue(event.target.value)} autoFocus />
           <input aria-label={t(oKey("currency"))} className={cn(FIELD, "w-16 uppercase")} maxLength={3} value={currency} onChange={event => setCurrency(event.target.value)} />

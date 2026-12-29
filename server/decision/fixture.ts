@@ -7,7 +7,12 @@ import type { RequestOpenedEvent, TurnProvenance, Registration, ServiceCall } fr
 import { DATA_DIR } from '../config.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { mkdirSync } from 'node:fs';
-beforeEach(() => {closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});});
+beforeEach(() => {
+  closeDatabase();
+  // Windows protection retries are bound to the identity of this directory.
+  removeTempDirSync(DATA_DIR, { keepRoot: true });
+  mkdirSync(DATA_DIR, { recursive: true });
+});
 export const baseCard = () => ({ approve: null, source: 'always-ask' as const });
 export const baseRun = () => ({ approve: 'BASE', source: 'auto-mode' as const });
 // MAIN RULING INT-CONFLICT-DEFAULT 8f0c8d60f5 / e0135c57f5: assert the new isolated cwd independently of frozen policy bytes.

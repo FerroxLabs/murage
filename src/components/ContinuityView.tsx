@@ -1,5 +1,6 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { useState, type ReactNode } from "react";
 import { Switch } from "./SettingsPrimitives";
 import { NOT_ON_PLAN_LINE } from "../../shared/flux-refusal-copy.ts";
@@ -103,6 +104,7 @@ function SingleEditor({ title, label, kind, keyName, limit, data, now, busy, pla
   const text = draft?.text ?? record?.text ?? "";
   const over = continuityBytes(text) > limit;
   const dirty = draft !== null && draft.text !== (record?.text ?? "");
+  useFrameDraft(dirty);
   const stale = draftIsStale(draft, record);
   return <div className="space-y-1.5">
     <h4 className="text-[13px] font-medium text-ink">{title}</h4>
@@ -135,6 +137,7 @@ function ListEditor({ title, kind, noun, data, now, busy, disputes, onKeep, onSa
   const [editing, setEditing] = useState<(ContinuityDraft & { id: string }) | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const full = rows.length >= data.limits.perKind;
+  useFrameDraft(Boolean(adding || (editing && rows.some(row => row.id === editing.id && row.text !== editing.text))));
   const addOver = continuityBytes(adding) > data.limits.bytes;
   return <div className="space-y-2">
     <h4 className="text-[13px] font-medium text-ink">{title} <span className={NOTE}>({rows.length} of {data.limits.perKind})</span></h4>

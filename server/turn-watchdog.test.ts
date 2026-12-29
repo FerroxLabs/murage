@@ -577,3 +577,19 @@ describe("TurnWatchdog.setRunningLimit (LONGWORK-STALL-60-ROOMS)", () => {
     expect(dog.silenceLimitMs("room")).toBe(20 * 60_000);
   });
 });
+
+// up2-1225 #8907
+describe("a clock set back while a reply is stuck", () => {
+  it("still notices the silence after the usual time", () => {
+    const { dog, stalls, tick } = rig();
+    tick(3_600_000);
+    dog.watch("t1", "bot1");
+    tick(STALL / 2); dog.sweep();
+    tick(-3_600_000); dog.sweep(); // the clock is corrected by an hour
+    expect(stalls).toEqual([]);
+    tick(STALL / 2 - 1); dog.sweep();
+    expect(stalls).toEqual([]);
+    tick(1); dog.sweep();
+    expect(stalls.map((turn) => turn.threadId)).toEqual(["t1"]);
+  });
+});

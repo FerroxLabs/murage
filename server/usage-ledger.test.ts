@@ -176,3 +176,19 @@ it("rolls back legacy unknown replacement if terminal insertion fails", () => {
   expect(db.prepare("SELECT settle_key FROM usage_ledger").all()).toEqual([{ settle_key: `unknown:${r.id}` }]);
   expect(projectUsage(db, { groupId: "g" })).toMatchObject({ totals: { workMs: 5000 }, interrupted: true });
 });
+
+describe("a turn whose engine reported no usage", () => {
+  it("is booked as not reported, never as 0 tokens", async () => {
+    const { requestUsage } = await import("../shared/prompt-cache-usage.ts");
+    const db = new DatabaseSync(":memory:");
+    initializeProjectTables(db);
+    const row = () => db.prepare("SELECT input,output,tokens_reported AS reported FROM usage_ledger ORDER BY rowid DESC LIMIT 1").get();
+    const request = { id: "r1", groupId: "g1", projectGoalId: null, workItemId: null, rootId: "r1", attempt: 1, dispatchedAt: 1, ownerWaitMs: 0, waitingSince: null, executionAudience: null };
+    const terminal = { threadId: "t", botId: "b", engine: "openai-compat", turnGeneration: "g", at: 2, ok: false };
+    settleProjectUsage(db, request as never, { ...terminal, providerTurnId: "a", usage: requestUsage(undefined, undefined, undefined) });
+    expect(row()).toEqual({ input: null, output: null, reported: 0 });
+    // Part of a turn reported: what it said is kept.
+    settleProjectUsage(db, { ...request, id: "r2" } as never, { ...terminal, providerTurnId: "c", usage: { input: 5, output: 1, usageAccounting: { inputComplete: false } } });
+    expect(row()).toEqual({ input: 5, output: 1, reported: 1 });
+  });
+});

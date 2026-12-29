@@ -14,7 +14,7 @@ process.env.FAKE_CLAUDE_DUMP_EACH_TURN = '1';
 process.env.MURAGE_USER_DATA = process.env.MURAGE_DATA_DIR;
 process.env.FAKE_TELEGRAM_DIR = path.join(process.env.MURAGE_DATA_DIR, 'telegram');
 fs.mkdirSync(process.env.FAKE_TELEGRAM_DIR);
-await import(path.join(process.cwd(), 'server/testing/telegram-fetch-preload.mjs'));
+await import(${JSON.stringify(new URL("./testing/telegram-fetch-preload.mjs", import.meta.url).href)});
 const driver = path.join(process.env.MURAGE_DATA_DIR, 'host.mjs');
 fs.writeFileSync(driver, '#!' + process.execPath + '\\n' + \`import {createInterface} from 'node:readline';
 for await (const line of createInterface({input:process.stdin})) { const rpc=JSON.parse(line); if(rpc.id===undefined)continue;
@@ -45,7 +45,7 @@ async function bot(name:string) {
   const model=instances.find((x:any)=>x.instanceId==='verification').models.options[0].id;
   const made=await api('POST','/api/bots',{name,modelSelection:{instanceId:'verification',model}});expect(made.status).toBe(201);
   const b=made.body.bot;
-  expect((await api('PATCH',`/api/bots/${b.id}`,{computer:null,browser:false,composio:false,autoReview:'off',hostComputerConsent:'declined'})).status).toBe(200);
+  expect((await api('PATCH',`/api/bots/${b.id}`,{computer:null,acknowledgeLocalAuto:true,browser:false,composio:false,autoReview:'off',hostComputerConsent:'declined'})).status).toBe(200);
   expect((await raiseLevel(api,b.id,{noLimits:true,acknowledgeNoLimits:true,acknowledgeLocalAuto:true,hostComputerConsent:'declined'})).status).toBe(200);
   return b;
 }

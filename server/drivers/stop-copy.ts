@@ -14,10 +14,11 @@ export function plainDuration(ms: number): string {
 }
 
 /** An engine process that ended before its reply: its exit code and signal
- * as the owner reads them, and the last words it wrote when there are any. */
-export function engineClosedLine(engine: string, code: number | null | undefined, signal?: string | null, lastWords?: string): string {
+ * as the owner reads them, and the last words it wrote when there are any.
+ * `gotMessage` is false when it ended before the message was written to it: then there was no reply to finish. */
+export function engineClosedLine(engine: string, code: number | null | undefined, signal?: string | null, lastWords?: string, gotMessage = true): string {
   const how = [code !== null && code !== undefined ? `exit code ${code}` : "", signal ? `signal ${signal}` : ""].filter(Boolean).join(", ");
-  return `${engine} closed${how ? ` (${how})` : ""} before it finished its reply${lastWords ? `: ${lastWords}` : ""}`;
+  return `${engine} closed${how ? ` (${how})` : ""} before it ${gotMessage ? "finished its reply" : "got your message"}${lastWords ? `: ${lastWords}` : ""}`;
 }
 
 /** A turn the engine ended itself for a reason other than finishing: why, then

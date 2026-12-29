@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "version": "0.87.0",
+  "contractVersion": "0.12.0",
+  "release": "cua-driver-rs-v0.87.0",
+  "sourceCommit": "58fd2cf726de3cfae1cba29e0498a2fd97b2bdd1",
+  "checksumsSha256": "e16a807f71ec97b30691d50e065e9516196ce7d3a7338ddee64de3f5b25553b0",
+  "sigstoreIdentity": "https://github.com/trycua/cua/.github/workflows/cd-rust-cua-driver.yml@refs/tags/cua-driver-rs-v0.87.0",
+  "sigstoreIssuer": "https://token.actions.githubusercontent.com",
+  "authenticodeSubject": "Cua AI, Inc.",
+  "zips": {
+    "x64": {
+      "name": "cua-driver-rs-0.87.0-windows-x86_64-binary.zip",
+      "sha256": "5a0ceb799f8d7660f9479e47ade86c0c8b255886147d075bcec2581b87d63f78",
+      "size": 27014034
+    },
+    "arm64": {
+      "name": "cua-driver-rs-0.87.0-windows-arm64-binary.zip",
+      "sha256": "eb7b1fbc833bce6b3f945f1b87991db46761fc86867047ee725ef019e38ffcad"
+    }
+  },
+  "staged": {
+    "x64": {
+      "cua-driver.exe": {
+        "sha256": "4b90fd6bd42090d3fe168d0f9831f43144c51302d6c60ddf6b0054be649f9d57",
+        "size": 30275408
+      }
+    }
+  }
+}

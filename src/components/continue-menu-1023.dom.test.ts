@@ -92,7 +92,8 @@ it("S1: Continue in a new chat from the chat list opens a new chat continued fro
     const view = mount(h(StoreProvider, null, h(Surface)));
     await until(() => current?.threadId === open && frames.some(frame => frame.kind === "caught-up"));
     act(() => view.container.querySelector<HTMLButtonElement>('[aria-label="Chat list"]')!.click());
-    const button = view.container.querySelector<HTMLButtonElement>('[aria-label="Continue Old work in a new chat"]');
+    act(() => view.container.querySelector<HTMLButtonElement>('[aria-label="Actions for Old work"]')!.click());
+    const button = document.querySelector<HTMLButtonElement>('[aria-label="Continue Old work in a new chat"]');
     expect(button).not.toBeNull();
     act(() => button!.click());
     await until(() => continues.length === 1);

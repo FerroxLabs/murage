@@ -8,7 +8,7 @@ import { writeFileAtomic } from "./atomic.ts";
 import { channelReply, taskOutcomeReply } from "./channels/reply-text.ts";
 import { normalizeTelegramUpdate } from "./telegram-update.ts";
 import { TelegramTransportError, type TelegramTransport } from "./telegram-transport.ts";
-import { formatTelegramHtml } from "./telegram-format.ts";
+import { formatTelegramHtml, telegramReplyParts } from "./telegram-format.ts";
 import { TelegramApprovals, type TelegramApprovalActions } from "./telegram-approvals.ts";
 
 const identity = z.string().regex(/^[1-9]\d{0,15}$/).refine(value => Number.isSafeInteger(Number(value)));
@@ -45,6 +45,8 @@ interface Options {
   now?: () => number;
 }
 export interface ChannelVoiceNote { name: string; mime: string; bytes: Uint8Array; text: string; from: string }
+const replyParts = (result: { status: string; output?: string; error?: string }) =>
+  telegramReplyParts(result.output || (result.error ? channelReply("channelReply.taskFailed") : taskOutcomeReply(result.status)));
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 function fail(): never { throw new Error("Telegram channel state is invalid or unavailable; original data was preserved."); }
 
@@ -61,6 +63,8 @@ export class TelegramChannel {
   private deliveryFailure = false;
   private approvals?: TelegramApprovals;
   private expiryNoticeSent = false;
+  /** A rate limit on a side line is waited out, as for a reply. */
+  private noticeNotBefore = 0;
   constructor(options: Options) {
     if (!identity.safeParse(options.botIdentityId).success || !z.string().min(1).max(180).safeParse(options.targetBotId).success) fail();
     this.options = options;
@@ -85,6 +89,17 @@ export class TelegramChannel {
       if (this.state.records.some(record => record.state === "sending")) this.mutate(state => { for (const record of state.records) if (record.state === "sending") record.state = "uncertain"; });
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") fail(); }
     if(this.state.binding)this.options.onVerifiedSender?.(this.state.binding.senderId);
+  }
+  /** The records that stay when one more message of the paired owner is taken, or null when 200 are still unfinished. A failed or unconfirmed
+   *  delivery is finished too: Settings counts it, but the oldest of them make room. */
+  private keptRecords(): State["records"] | null {
+    const kept = this.state.records.filter(record => !["sent", "cancelled"].includes(record.state));
+    while (kept.length >= 200) {
+      const oldest = kept.findIndex(record => ["uncertain", "rejected"].includes(record.state));
+      if (oldest < 0) return null;
+      kept.splice(oldest, 1);
+    }
+    return kept;
   }
   private deliveryId(id: number) { return `telegram:${this.options.botIdentityId}:${id}`; }
   private mutate(update: (state: State) => void) {
@@ -212,8 +227,8 @@ export class TelegramChannel {
           continue;
         }
         if (!active()) return;
-        const records = this.state.records.filter(record => !["sent", "cancelled"].includes(record.state));
-        if (records.length >= 200) { this.pollError = "pending-limit"; return false; }
+        const records = this.keptRecords();
+        if (!records) { this.pollError = "pending-limit"; return false; }
         const approval = /^\/(?:approve|deny|allow|reject|pair)(?:\s|$)/i.test(message.text) || /^(?:approve|deny|allow|reject|yes|no)$/i.test(message.text.trim());
         if (!approval && !signinRefusal && this.options.project) {
           const deliveryId = this.deliveryId(update.updateId);
@@ -255,6 +270,23 @@ export class TelegramChannel {
       }
     }
   }
+  /** One line beside the replies, best effort. Marked before it is handed over, because a lost answer does not prove it
+   *  never arrived; only a line that surely did not go, for a passing reason, is tried again. */
+  private async sendNotice(updateIds: number[], text: string, active: () => boolean, signal: AbortSignal) {
+    const now = () => this.options.now?.() ?? Date.now();
+    if (now() < this.noticeNotBefore) return;
+    const mark = (sent: boolean) => this.mutate(state => {
+      for (const item of state.records) if (updateIds.includes(item.updateId)) { if (sent) item.noticeSent = true; else delete item.noticeSent; }
+    });
+    mark(true);
+    try {
+      await this.options.transport.sendMessage({ chatId: this.state.binding!.chatId, text: formatTelegramHtml(text), parseMode: "HTML", signal });
+    } catch (error) {
+      if (!active() || !(error instanceof TelegramTransportError) || error.uncertain || !["rate-limit", "unavailable", "offline", "timeout"].includes(error.code)) return;
+      mark(false);
+      if (error.code === "rate-limit") this.noticeNotBefore = now() + (error.retryAfterSeconds ?? 30) * 1000;
+    }
+  }
   private cancelStaleProject(record: State["records"][number]) {
     if ((record.state !== "queued" && record.state !== "sending") || !record.runId || record.prompt ||
         this.options.projectCurrent?.(record.runId, record.deliveryId, record.response)) return false;
@@ -267,6 +299,14 @@ export class TelegramChannel {
   cancelStaleProjects() {
     // A later rejoin must not revive a reply whose send is waiting for a retry.
     for (const record of this.state.records) this.cancelStaleProject(record);
+  }
+  /** The message that follows the one just sent. The state file holds only the message on its way, in the shape earlier
+   *  releases read; the rest comes from the run's own result. */
+  private partAfter(record: State["records"][number]): string | undefined {
+    const result = record.runId ? this.options.runResult(record.runId) : null;
+    if (!result) return undefined;
+    const parts = replyParts(result), at = parts.indexOf(record.response!);
+    return at < 0 ? undefined : parts[at + 1];
   }
   private async drain(active: () => boolean, signal: AbortSignal) {
     let full = false;
@@ -287,7 +327,7 @@ export class TelegramChannel {
           continue;
         }
         if (!active()) return;
-        this.mutate(state => { const item = state.records.find(item => item.updateId === record.updateId)!; item.runId = run.id; item.state = "queued"; });
+        this.mutate(state => { const item = state.records.find(item => item.updateId === record.updateId)!; item.runId = run.id; item.state = "queued"; delete item.noticeSent; });
         record = this.state.records.find(item => item.updateId === record.updateId)!;
       }
       // Only project receipts have a run id and no direct prompt. Recheck even a cached retry.
@@ -297,55 +337,75 @@ export class TelegramChannel {
         const result = this.options.runResult(record.runId!);
         if (!active()) return;
         if (result && !["completed", "failed", "cancelled", "blocked", "stopped"].includes(result.status) && result.notice && !record.noticeSent) {
-          try {
-            await this.options.transport.sendMessage({ chatId: this.state.binding.chatId, text: formatTelegramHtml(result.notice), parseMode: "HTML", signal });
-            if (active()) this.mutate(state => { state.records.find(item => item.updateId === record.updateId)!.noticeSent = true; });
-          } catch { /* best effort: the run is untouched and the next pass tries again */ }
+          await this.sendNotice([record.updateId], result.notice, active, signal);
         }
         if (!result || !["completed", "failed", "cancelled", "blocked", "stopped"].includes(result.status)) continue;
-        const response = (result.output || (result.error ? channelReply("channelReply.taskFailed") : taskOutcomeReply(result.status))).slice(0, 4096);
+        const response = replyParts(result)[0]!;
         this.mutate(state => { state.records.find(item => item.updateId === record.updateId)!.response = response; });
         record = this.state.records.find(item => item.updateId === record.updateId)!;
       }
-      if (!record.response || !["accepted", "queued"].includes(record.state) || !active() || (record.retryAt !== undefined && (this.options.now?.() ?? Date.now()) < record.retryAt)) continue;
-      const chatId = this.state.binding.chatId;
-      this.mutate(state => { state.records.find(item => item.updateId === record.updateId)!.state = "sending"; });
-      try {
-        await this.options.transport.sendMessage({ chatId, text: formatTelegramHtml(record.response), parseMode: "HTML", signal });
-        if (!active()) return;
-        this.mutate(state => { const item = state.records.find(item => item.updateId === record.updateId)!; item.state = "sent"; delete item.retryAt; delete item.deliveryError; });
-        // A room's voice notes can belong to a different turn.
-        if (!project) await this.sendVoiceNotes(record.runId, chatId, signal);
-      } catch (error) {
-        if (active()) this.mutate(state => {
-          const item = state.records.find(item => item.updateId === record.updateId)!;
-          // Access changed during transmission. A definite failure can settle, but cannot retry.
-          if (item.state === "uncertain") {
-            if (error instanceof TelegramTransportError && !error.uncertain) item.state = "cancelled";
-            return;
+      while (record.response && ["accepted", "queued"].includes(record.state) && active() && this.state.binding && (record.retryAt === undefined || (this.options.now?.() ?? Date.now()) >= record.retryAt)) {
+        const chatId = this.state.binding.chatId;
+        this.mutate(state => { state.records.find(item => item.updateId === record.updateId)!.state = "sending"; });
+        try {
+          await this.options.transport.sendMessage({ chatId, text: formatTelegramHtml(record.response), parseMode: "HTML", signal });
+          if (!active()) return;
+          const next = this.partAfter(record);
+          this.mutate(state => {
+            const item = state.records.find(item => item.updateId === record.updateId)!;
+            delete item.retryAt; delete item.deliveryError;
+            if (next === undefined || item.state !== "sending") { item.state = "sent"; return; }
+            item.state = "queued"; item.response = next; delete item.sendAttempts;
+          });
+          record = this.state.records.find(item => item.updateId === record.updateId)!;
+          if (record.state === "queued") {
+            if (this.cancelStaleProject(record)) break;
+            continue;
           }
-          const attempts = (item.sendAttempts ?? 0) + 1;
-          if (error instanceof TelegramTransportError && !error.uncertain && attempts < 3 && ["rate-limit", "unavailable", "offline", "timeout"].includes(error.code)) {
-            item.state = "queued"; item.sendAttempts = attempts;
-            const known = deliveryError.safeParse(error.code); item.deliveryError = known.success ? known.data : "invalid-request";
-            const seconds = error.code === "rate-limit" && error.retryAfterSeconds !== undefined ? error.retryAfterSeconds : Math.min(30, 1.5 * 2 ** (attempts - 1));
-            item.retryAt = (this.options.now?.() ?? Date.now()) + seconds * 1000;
-          } else if (error instanceof TelegramTransportError && !error.uncertain) {
-            item.state = "rejected"; item.sendAttempts = attempts;
-            const known = deliveryError.safeParse(error.code); item.deliveryError = known.success ? known.data : "invalid-request";
-            delete item.retryAt;
-          } else {
-            item.state = "uncertain";
-            delete item.deliveryError;
-            if (error instanceof TelegramTransportError) {
-              const known = deliveryError.safeParse(error.code);
-              if (known.success) item.deliveryError = known.data;
+          // A room's voice notes can belong to a different turn.
+          if (!project) await this.sendVoiceNotes(record.runId, chatId, signal);
+          break;
+        } catch (error) {
+          if (active()) this.mutate(state => {
+            const item = state.records.find(item => item.updateId === record.updateId)!;
+            // Access changed during transmission. A definite failure can settle, but cannot retry.
+            if (item.state === "uncertain") {
+              if (error instanceof TelegramTransportError && !error.uncertain) item.state = "cancelled";
+              return;
             }
-          }
-        });
-        if (active()) this.deliveryFailure = true;
-        throw error;
+            const attempts = (item.sendAttempts ?? 0) + 1;
+            if (error instanceof TelegramTransportError && !error.uncertain && attempts < 3 && ["rate-limit", "unavailable", "offline", "timeout"].includes(error.code)) {
+              item.state = "queued"; item.sendAttempts = attempts;
+              const known = deliveryError.safeParse(error.code); item.deliveryError = known.success ? known.data : "invalid-request";
+              const seconds = error.code === "rate-limit" && error.retryAfterSeconds !== undefined ? error.retryAfterSeconds : Math.min(30, 1.5 * 2 ** (attempts - 1));
+              item.retryAt = (this.options.now?.() ?? Date.now()) + seconds * 1000;
+            } else if (error instanceof TelegramTransportError && !error.uncertain) {
+              item.state = "rejected"; item.sendAttempts = attempts;
+              const known = deliveryError.safeParse(error.code); item.deliveryError = known.success ? known.data : "invalid-request";
+              delete item.retryAt;
+            } else {
+              item.state = "uncertain";
+              delete item.deliveryError;
+              if (error instanceof TelegramTransportError) {
+                const known = deliveryError.safeParse(error.code);
+                if (known.success) item.deliveryError = known.data;
+              }
+            }
+          });
+          if (active()) this.deliveryFailure = true;
+          throw error;
+        }
       }
     }
+    if (full && active() && this.state.binding) await this.tellWaiting(active, signal);
+  }
+  /** One line for a full spell: the first message that waits says so, later ones join it in silence. On a waiting
+   *  message `noticeSent` means that line; it is cleared when the message gets its place. */
+  private async tellWaiting(active: () => boolean, signal: AbortSignal) {
+    const waiting = this.state.records.filter(record => record.state === "accepted" && !record.response);
+    const untold = waiting.filter(record => !record.noticeSent).map(record => record.updateId);
+    if (!untold.length) return;
+    if (untold.length === waiting.length) return this.sendNotice(untold, channelReply("channelReply.messageWaits"), active, signal);
+    this.mutate(state => { for (const item of state.records) if (untold.includes(item.updateId)) item.noticeSent = true; });
   }
 }

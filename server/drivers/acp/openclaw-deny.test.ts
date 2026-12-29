@@ -22,6 +22,7 @@ import * as oc from "./openclaw.ts";
 const CLI = join(process.cwd(), "server/testing/fake-acp-cli.ts");
 // f9e659dbf1 forbids safe/safely/unsafe in visible refusals; keep the exact refusal.
 const REFUSAL = "OpenClaw cannot run this turn with your folder restrictions.";
+const ACCESS = "OpenClaw works only with No limits for now. Murage can't yet check that it keeps to your protected folders. Pick another AI for this bot, or read about No limits first.";
 const NOTICE = "OpenClaw runs read-only here because it cannot enforce Murage’s protected-folder, refused-folder and wipe rules.";
 const COVERED = { refusedReads: true, skillRoots: true, extraTools: true, nativeHarnesses: true, delegation: true, readBoundary: true };
 const config = { cli: CLI, fullAuto: false, agent: "fred" };
@@ -65,6 +66,51 @@ function lazyGuard(gw = gateway(), coverage: Record<string, boolean> | undefined
 function notices(title: string) { return events!.events.filter(e => e.type === "item.started" && e.itemType === "tool" && e.origin === "murage" && e.title === title); }
 
 describe("OpenClaw deny set", () => {
+  it.each([
+    ["Full access", { stopLine: true }],
+    ["Auto", { routeAsks: true }],
+    ["Ask", { routeAsks: true, askLevel: true }],
+    ["No limits", { stopLine: true, noLimits: true }],
+  ] as const)("registered OpenClaw explains access only for a coverage refusal at %s", async (_, flags) => {
+    const cli = join(scratch, "gateway.mjs");
+    const prompt = join(scratch, "prompt.json");
+    writeFileSync(cli, `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === "--version") console.log("OpenClaw 2026.12.23");
+else if (args[2] === "sessions.patch") {
+  const { key, permissionMode } = JSON.parse(args[args.indexOf("--params")+1]);
+  console.log(JSON.stringify({ ok: true, key, entry: { permissionMode } }));
+} else await import(${JSON.stringify(new URL("../../testing/fake-acp-cli.ts", import.meta.url).href)});
+`, { mode: 0o755 });
+    writeFileSync(join(scratch, "openclaw.json"), "{}");
+    instance = await oc.OpenclawAgentDriver.create({
+      instanceId: "oc-owner", displayName: "OpenClaw", enabled: true, config: { ...config, cli },
+      environment: { OPENCLAW_STATE_DIR: scratch, FAKE_ACP_MODE: "no-auth", FAKE_ACP_PROMPT_DUMP: prompt },
+    });
+    bindFixtureAdapter(instance.adapter);
+    events = recordEvents(instance.adapter);
+    const done = await send(flags);
+    if ("noLimits" in flags) {
+      expect(done).toMatchObject({ ok: true });
+      expect(readFileSync(prompt, "utf8")).toContain(turn.text);
+      expect(notices(ACCESS)).toHaveLength(0);
+    } else {
+      expect(done).toMatchObject({ ok: false, stopReason: "submission_refused" });
+      expect(existsSync(prompt)).toBe(false);
+      expect(notices(ACCESS)).toHaveLength(1);
+    }
+  });
+
+  it.each(["old", "stopped"])("OpenClaw keeps its original refusal for %s", async reason => {
+    await create(oc.createOpenclawPrePromptGuard({
+      probeVersion: reason === "old" ? async () => "2026.7.1" : version,
+      call: async () => { throw new Error("offline"); },
+    }));
+    expect(await send()).toMatchObject({ ok: false });
+    expect(notices(REFUSAL)).toHaveLength(1);
+    expect(notices(ACCESS)).toHaveLength(0);
+  });
+
   it("R1 patches the exact bridge key read-only for every level, audience and fullAuto setting", async () => {
     for (const flags of [{ routeAsks: true }, { stopLine: true }, {}, { askLevel: true as const, routeAsks: true }]) {
       for (const audience of ["owner", "non-owner"] as const) for (const fullAuto of [false, true]) {

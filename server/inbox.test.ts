@@ -1,3 +1,5 @@
+import { murageLine } from "./murage-line.ts";
+import { TURN_INTERRUPTED_NOTE, TURN_STOPPED_NOTE } from "./turn-outcome.ts";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -741,4 +743,15 @@ it("rebuilds v4 question projections at v5, replaces write triggers and preserve
   const changed = { id: "new-question", at: 100, role: "bot", kind: "options", card: { ...card, requestId: "new-question", expired: true } };
   db.prepare("UPDATE messages SET json=? WHERE id='new-question'").run(JSON.stringify(changed));
   expect(listInbox(db, { view: "all" }, access, now).items[0]).toMatchObject({ segment: "question", title: "Question expired" });
+});
+
+it("Needs you shows a broken-off turn in To read without counting an owner Stop", () => {
+  const { db } = fixture();
+  for (const [id, name] of [["stop", TURN_STOPPED_NOTE], ["lost", TURN_INTERRUPTED_NOTE]]) {
+    put(db, murageLine({ id, role: "bot", kind: "activity", tool: { name, ok: false } }));
+  }
+  put(db, { id: "ordinary", kind: "activity", tool: { name: TURN_INTERRUPTED_NOTE, ok: false } });
+  const page = listInbox(db, { view: "to-read" }, access, 200);
+  expect(page.items.map(row => [row.title, row.link.messageId, row.decision])).toEqual([["Run interrupted", "lost", false]]);
+  expect(page.decisions).toBe(0);
 });

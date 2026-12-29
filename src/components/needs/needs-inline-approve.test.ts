@@ -166,6 +166,6 @@ describe("the Needs you row", () => {
     expect(inbox).toContain("details={item.kind === \"request\"}");
     expect(inbox).toContain("<InboxQuickAnswer");
     expect(inbox).toContain("labelledBy={`needs-row-line-${item.id}`}");
-    expect(inbox).toMatch(/onSettled=\{\(\) => settledInline\(item\)\}/);
+    expect(inbox).toMatch(/onSettled=\{outcome => settledInline\(item, outcome\)\}/);
   });
 });

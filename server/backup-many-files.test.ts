@@ -29,6 +29,7 @@ it.skipIf(optionalBackupAgeUnavailable())("backs up and restores 60,000 files of
     const dir = join(desk, project, "node_modules", `pkg-${d}`); mkdirSync(dir, { recursive: true });
     for (let i = 0; i < 1000; i++) writeFileSync(join(dir, `f${i}.js`), "");
   }
+  for (const project of ["site", "api"]) writeFileSync(join(desk, project, "package.json"), JSON.stringify({ dependencies: { "pkg-0": "1" } }));
   // Real work with long, nested names.
   for (let d = 0; d < folders; d++) {
     const dir = join(desk, "research-notes-archive", `quarter-${String(d).padStart(3, "0")}-interviews-and-transcripts`); mkdirSync(dir, { recursive: true });
