@@ -160,18 +160,27 @@ const saved = (origin, change = () => {}) => {
   return normalizeNotifySurfaces(JSON.parse(JSON.stringify(state)), "linux");
 };
 
-// N05 (MAIN 12-20): back to the 1.0.25 default; Allow / Deny / Reply are on for a new install and off for an upgrade until its owner turns them on.
-test("owner's choice: a new Linux install answers from the notification by default; an upgrade keeps yesterday's plain notice", async () => {
+test("owner's choice: Linux defaults to answers but an upgrade keeps a saved plain notice", async t => {
   const fresh = rig({ choice: saved("new") });
   await fresh.offer("local");
   assert.equal(fresh.posted.length, 1, "new install: native notification on, answering on");
   assert.ok(fresh.posted[0][5].includes("allow") && fresh.posted[0][5].includes("deny") && fresh.posted[0][5].includes("open"));
   assert.deepEqual(fresh.plain, []);
-  const upgraded = rig({ choice: saved("upgrade") });
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "notify-upgrade-"));
+  t.after(() => safeWipeSync(profileDir));
+  fs.writeFileSync(path.join(profileDir, "messages.db"), "");
+  const open = () => createNotifySurfaces({ profileDir, platform: "linux" });
+  const unconfigured = rig({ store: open() });
+  await unconfigured.offer("local");
+  assert.deepEqual(buttons(unconfigured), [["default", "allow", "deny", "open"]]);
+  // The old file predates chosenAlerts. A saved false is still a choice.
+  fs.writeFileSync(path.join(profileDir, NOTIFY_SURFACES_FILE), JSON.stringify({ v: 1, origin: "upgrade", notifyActions: false }));
+  const upgraded = rig({ store: open() });
   await upgraded.offer("local");
   assert.deepEqual(upgraded.posted, [], "an upgrade never gains buttons the owner did not choose");
   assert.equal(upgraded.plain.length, 1);
   assert.equal(upgraded.connections(), 0);
+  assert.equal(upgraded.minted.length, 0);
 });
 
 test("owner's choice: the saved switches decide, in every combination, and survive the settings round trip", async () => {

@@ -13,7 +13,7 @@ import * as inbox from "./inbox.ts";
 import { initializeInbox, listInbox, owedThreads, type InboxAccess } from "./inbox.ts";
 import * as legacy from "./inbox.legacy-reference.ts";
 import { bumpMessagesVersion } from "./inbox-version.ts";
-import type { InboxPage } from "../shared/inbox.ts";
+import type { InboxPage, InboxQuery } from "../shared/inbox.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
 /** The answer without the cursor and the snoozed-owed count the old code never
@@ -57,6 +57,19 @@ function seed(rows = ROWS) {
   }
   db.exec("COMMIT");
   return db;
+}
+
+// These seeds have no owner sends. Their failure timestamps follow insertion order.
+function expected(db: DatabaseSync, query: InboxQuery, scope: InboxAccess, now: number) {
+  const result = legacy.listInbox(db, query, scope, now);
+  if (query.view !== "decisions" || query.page || query.query) return result;
+  const remaining = new Set(scope.threads.map(thread => thread.threadId));
+  const failedReplies = ["Sign in needed", "Provider needs attention"]
+    .flatMap(title => legacy.listInbox(db, { view: "all", query: title, pageSize: 100 }, scope, now).items)
+    .filter(row => row.kind === "error" && row.status === "failed")
+    .sort((a, b) => b.at - a.at)
+    .filter(row => remaining.delete(row.link.threadId));
+  return failedReplies.length ? { ...result, failedReplies } : result;
 }
 
 /** Counts Inbox reads. "Full" is an answer's read of the kept counters (one
@@ -137,7 +150,7 @@ it("the rewritten queries return exactly what the old ones did, on every view", 
   const views = ["decisions", "approvals", "questions", "connections", "routines", "to-read", "results", "all"] as const;
   for (const view of views) for (const page of [0, 1]) for (const includeSnoozed of [false, true]) {
     const query = { view, page, pageSize: 25, includeSnoozed };
-    expect(plain(listInbox(db, query, access, 9_000_000)), `${view} p${page}`).toEqual(legacy.listInbox(db, query, access, 9_000_000));
+    expect(plain(listInbox(db, query, access, 9_000_000)), `${view} p${page}`).toEqual(expected(db, query, access, 9_000_000));
   }
   expect(plain(listInbox(db, { view: "all", query: "routine 3" }, access, 9_000_000))).toEqual(legacy.listInbox(db, { view: "all", query: "routine 3" }, access, 9_000_000));
   expect([...owedThreads(db, access)].sort()).toEqual([...legacy.owedThreads(db, access)].sort());
@@ -206,13 +219,13 @@ it("the rewritten queries match the old ones on every row shape, mark and search
   for (const now of [9_000_000, 9_600_000]) for (const view of views) for (const query of searches) for (const includeSnoozed of [false, true]) for (const page of query === "" ? [0, 2] : [0]) {
     const q = { view, page, pageSize: 10, includeSnoozed, query };
     const label = `${view} "${query}" snoozed=${includeSnoozed} p${page} now=${now}`;
-    const mine = plain(listInbox(db, q, access, now)), theirs = legacy.listInbox(db, q, access, now);
+    const mine = plain(listInbox(db, q, access, now)), theirs = expected(db, q, access, now);
     expect(mine, label).toEqual(theirs);
     if (now === 9_000_000) expect(plain(cached(db, q, access, now)), `cached ${label}`).toEqual(theirs);
     compared++;
   }
   const narrow: InboxAccess = { owner: true, threads: access.threads.slice(0, 3) };
-  for (const view of views) expect(plain(listInbox(db, { view }, narrow, 9_000_000)), `narrow ${view}`).toEqual(legacy.listInbox(db, { view }, narrow, 9_000_000));
+  for (const view of views) expect(plain(listInbox(db, { view }, narrow, 9_000_000)), `narrow ${view}`).toEqual(expected(db, { view }, narrow, 9_000_000));
   expect([...owedThreads(db, access)].sort()).toEqual([...legacy.owedThreads(db, access)].sort());
   expect([...owedThreads(db, narrow)].sort()).toEqual([...legacy.owedThreads(db, narrow)].sort());
   // SNOOZED IS NOT ANSWERED (UX L2B). Owed rows snoozed past the first clock are off `decisions` and come back as
@@ -283,7 +296,7 @@ it("the full Needs-you projection never scans messages, and returns what the old
   // Same answer as the old query on the big seed, every view.
   for (const view of ["decisions", "approvals", "questions", "connections", "routines", "to-read", "results", "all"] as const) {
     const query = { view, pageSize: 25 };
-    expect(plain(listInbox(db, query, access, 9_000_000)), view).toEqual(legacy.listInbox(db, query, access, 9_000_000));
+    expect(plain(listInbox(db, query, access, 9_000_000)), view).toEqual(expected(db, query, access, 9_000_000));
   }
   expect([...owedThreads(db, access)].sort()).toEqual([...legacy.owedThreads(db, access)].sort());
   expect(page.total).toBeGreaterThan(0);

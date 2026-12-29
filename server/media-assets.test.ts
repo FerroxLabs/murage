@@ -672,9 +672,10 @@ describe("byte route through sendDelegated", () => {
 // D-LOCAL-IMAGE B0: admission and issued metadata are workspace-only.
 describe("local workspace image admission", () => {
   async function imageFixture(bytes = png()) {
-    const f = fixture(), root = join(f.workspaces, f.botId), path = join(root, "picture.png");
-    const fs = await import("node:fs"); writeFileSync(path, bytes);
-    const ref = { source: "workspace", scope: { botId: f.botId, threadId: f.threadId }, relativePath: "picture.png", revision: mediaWorkspaceRevision(fs.realpathSync.native(root), "picture.png", fs.lstatSync(path)) };
+    const f = fixture(), fs = await import("node:fs");
+    const root = fs.realpathSync.native(join(f.workspaces, f.botId)), path = join(root, "picture.png");
+    writeFileSync(path, bytes);
+    const ref = { source: "workspace", scope: { botId: f.botId, threadId: f.threadId }, relativePath: "picture.png", revision: mediaWorkspaceRevision(root, "picture.png", fs.lstatSync(path)) };
     return { f, root, path, ref };
   }
   it("S2/T3 refuses an IHDR-only stopped writer before issuing a capability", async () => {

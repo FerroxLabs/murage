@@ -46,7 +46,8 @@ export function settingsConciergeMdx(index: readonly SettingsIndexEntry[] = SETT
     // A transcription key saved by an older version renders only while in use (Sean 11-06), so Help does not list it.
     if (entry.scope === "app" && entry.anchor === "voice-key-heading") continue;
     const path = where(entry).map(plain);
-    const label = plain(entry.label());
+    // Search calls this "Approvals". Help points to the heading on the card.
+    const label = plain(entry.id === "bot.permissions.level" ? t("ux.lcopyb.level.newChats") : entry.label());
     lines.push(`## ${path.slice(1).join(", ")}: ${label}`, "", `**${[...path, label].join(" → ")}**`, "");
     const onScreen = ON_SCREEN[entry.id];
     if (onScreen) lines.push(onScreen(), "");

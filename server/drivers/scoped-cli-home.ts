@@ -346,7 +346,7 @@ function acquireLease(root: string): boolean {
 /** Give the lease back: only a lease naming this process is removed, never another holder's, and only under the claim. While another
  *  claimer judges it, the lease stays (others wait) and the release is tried again shortly. */
 function releaseLease(root: string, holder: number = ownProcessRecord().pid, delay = 20): void {
-  const outcome = underClaim(scopeLockPath(root), judged => (JSON.parse(readFileSync(judged, "utf8")) as Partial<ProcessRecord>).pid === holder);
+  const outcome = underClaim(scopeLockPath(root), judged => (registerBusyloopPayloadSite("read", JSON.parse(readFileSync(judged, "utf8"))) as Partial<ProcessRecord>).pid === holder);
   if (outcome === "busy") setTimeout(() => releaseLease(root, holder, Math.min(delay * 2, 1_000)), delay).unref();
 }
 /** For tests: the lease taken and given back exactly as the scope setups above take it. */

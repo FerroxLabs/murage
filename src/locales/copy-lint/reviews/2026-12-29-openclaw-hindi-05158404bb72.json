@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "flux-refusal-copy-reader",
+    "account": "gpt-6.3-astra read-only, codex acct9"
+  },
+  "author": "cl-1028-facetrain",
+  "date": "2026-12-29",
+  "base": "4af71a6b10d23f6b5aa3ce119aa285c579c6469d",
+  "scope": "Hindi OpenClaw folder limits",
+  "strings": {
+    "hi:openclaw.guidance": {
+      "text": "फ़िलहाल OpenClaw सिर्फ़ «कोई सीमा नहीं» मोड में काम करता है। Murage अभी यह जाँच नहीं सकता कि OpenClaw ने आपके फ़ोल्डरों के लिए तय की गई सीमाओं का पालन किया है या नहीं। इस बॉट के लिए कोई दूसरा AI चुनें या पहले «कोई सीमा नहीं» के बारे में पढ़ें।",
+      "en": "OpenClaw works only with No limits for now. Murage can't yet check that it keeps to your protected folders. Pick another AI for this bot, or read about No limits first.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

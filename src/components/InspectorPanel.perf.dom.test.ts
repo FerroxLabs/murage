@@ -39,7 +39,7 @@ it("retains only 400 live rows through a slow initial load, eviction and thread 
     expect(rowButtons()).toHaveLength(400);
     expect(view.container.querySelectorAll("pre")).toHaveLength(0);
     // Reintroducing an evicted record by reload must not resurrect its expansion.
-    act(() => view.container.querySelector<HTMLButtonElement>('button[title="Reload from disk"]')!.click());
+    act(() => view.container.querySelector<HTMLButtonElement>('button[aria-label="Reload from disk"]')!.click());
     await settle();
     await act(async () => finish(new Response(JSON.stringify({ entries: [{ kind: "runtime", at: "2026-08-17T10:00:00.000Z", data: { threadId: bot.threadId, provider: "claudeAgent", eventId: "live4600", createdAt: "2026-08-17T10:00:00.000Z", type: "turn.started" } }], total: { runtime: 1, native: 0 } }))));
     await settle();
@@ -99,4 +99,19 @@ it("R73-H1: the initial inspector fetch carries the desktop surface header and t
   } finally {
     restore();
   }
+});
+
+it("Inspector switches from Events to Raw with the keyboard", async () => {
+  const restore = installDOMHarness();
+  try {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ entries: [], total: { runtime: 0, native: 0 } })));
+    const bot = { id: "inspect", threadId: "thread", name: "Wren", messages: [] } as unknown as Bot;
+    const { container } = mount(h(InspectorPanel, { bot }));
+    await settle();
+    const selected = () => container.querySelector<HTMLButtonElement>('[role="radio"][aria-checked="true"]');
+    expect(selected()?.textContent).toBe("Events");
+    act(() => { selected()!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+    expect(selected()?.textContent).toBe("Raw");
+    expect(document.activeElement).toBe(selected());
+  } finally { restore(); }
 });

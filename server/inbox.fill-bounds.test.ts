@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { INBOX_FILL_SQL, fillInboxProjection, initializeInbox, inboxProjectionReady, inboxProjectionSlice, listInbox, startInboxProjectionFill } from "./inbox.ts";
-import { initializeMessageTables } from "./message-tables.ts";
+import { initializeMessageTables, TURN_INDEX_DDL } from "./message-tables.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 
 const databases: DatabaseSync[] = [];
@@ -65,6 +65,27 @@ describe("a fill slice costs the slice, not the history", () => {
       expect(detail).not.toMatch(/messages_inbox/);
       expect(detail).not.toMatch(/SCAN m/);
     }
+  });
+
+  it("looks up the turn of a failed reply without walking the conversation", () => {
+    const db = open();
+    initializeMessageTables(db);
+    db.exec(TURN_INDEX_DDL);
+    initializeInbox(db);
+    expect(plan(db, INBOX_FILL_SQL.raw)).toMatch(/SEARCH .*\(thread_id=\? AND <expr>=\?\)/);
+  });
+
+  it("seeks the owner send even in a long conversation without one", () => {
+    const db = open();
+    initializeMessageTables(db);
+    initializeInbox(db);
+    bulk(db, 1000, 2);
+    db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,json) VALUES('t1','failed',1,'bot','activity',?)")
+      .run(JSON.stringify({ id: "failed", role: "bot", kind: "activity", tool: { ok: false, name: "error: unfinished" } }));
+    const calls = vi.spyOn(db, "prepare");
+    expect(listInbox(db, { view: "decisions" }, access).failedReplies).toMatchObject([{ link: { messageId: "failed" } }]);
+    const plans = calls.mock.calls.slice().flatMap(([sql]) => db.prepare("EXPLAIN QUERY PLAN " + sql).all().map(row => row.detail));
+    expect(plans.join("\n")).toMatch(/SEARCH .*USING COVERING INDEX .*\(role=\? AND kind=\? AND thread_id=\?\)/);
   });
 
   it("is the same cost at 100 and at 6,000 conversations and at 30k and 600k messages", () => {

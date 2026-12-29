@@ -10,6 +10,7 @@ import { relative, sep } from "node:path";
 import { rootsFor } from "../data-roots.ts";
 import { forgetNotebookLines, notebookFolderBot, workspacesDiskEmpty } from "../workspace.ts";
 import { holdsDigest, keptRows, type KeptRow } from "./forgotten-phrases.ts";
+import { recordLines } from "./word-sequence.ts";
 import { forgottenLineKey } from "./line-keys.ts";
 import { botLinesCleaned, holdsHeldLine, nothingOwedAt, owedBotLines } from "./restore.ts";
 
@@ -32,7 +33,7 @@ export function keptRule(dataDir: string, mine: readonly KeptRow[], run: readonl
 let cleaned = false;
 /** This step back took lines out of a notebook, or may have: a stop after that never says that nothing was changed. */
 export const notebooksCleaned = (): boolean => cleaned;
-function sweep(dataDir: string, bots: readonly string[], match: (line: string, file: string) => boolean): boolean {
+function sweep(dataDir: string, bots: readonly string[], match: (line: string, file: string, index: number, lines: string[]) => boolean | string): boolean {
   const pass = forgetNotebookLines(bots, [], { match, dataDir });
   if (pass.removed || !pass.complete) cleaned = true;
   return pass.complete;
@@ -56,7 +57,7 @@ function pendingNotebookKeys(db: DatabaseSync): Set<string> {
 /** What a Forget still owes this bot's notebook, for the prompt: a notebook its pass could not write still holds the forgotten lines, so they are
  *  left out until a later pass takes them out of the file. Undefined: nothing is owed. Every prompt asks, and the rows of finished Forgets stay, so
  *  "nothing is owed to any bot" is kept until the next Forget: each one raises the deletion epoch in the commit that writes what it owes. */
-export function owedNotebookLine(db: DatabaseSync, bot: string): ((line: string) => boolean) | undefined {
+export function owedNotebookLine(db: DatabaseSync, bot: string) {
   const epoch = db.prepare("SELECT deletion_epoch AS v FROM memory_meta WHERE id=1").get()?.v;
   if (epoch !== undefined && nothingOwedAt.get(db) === Number(epoch)) return undefined;
   const owed = owedBotLines(db), pending = pendingNotebookKeys(db);
@@ -64,8 +65,8 @@ export function owedNotebookLine(db: DatabaseSync, bot: string): ((line: string)
   if (!owed.size && !pending.size && epoch !== undefined && !db.isTransaction) nothingOwedAt.set(db, Number(epoch));
   const own = owed.get(bot);
   if (!own && !pending.size) return undefined;
-  const held = own && holdsHeldLine(own);
-  return line => held?.(line) === true || pending.has(forgottenLineKey(line) ?? "");
+  const held = own && holdsHeldLine(own), record = recordLines(pending);
+  return (line: string, file?: string, index = 0, lines = [line]) => held?.(line) || record.edit(line,file,index,lines);
 }
 /** Every bot with a notebook in the folder. Throws when the folder is there but cannot be reached (a link to a disk that is not connected, no
  *  permission, not a folder): that is never "no notebooks". */
@@ -94,7 +95,7 @@ export function finishCutOffNotebookForgets(db: DatabaseSync, dataDir: string): 
     else complete = false;
   }
   if (pending.size) {
-    if (sweep(dataDir, notebookBots(dataDir), line => pending.has(forgottenLineKey(line) ?? ""))) db.exec("UPDATE memory_tombstones SET reason='notebook-complete' WHERE target_type='import' AND reason='notebook-pending'");
+    if (sweep(dataDir, notebookBots(dataDir), recordLines(pending).edit)) db.exec("UPDATE memory_tombstones SET reason='notebook-complete' WHERE target_type='import' AND reason='notebook-pending'");
     else complete = false;
   }
   return complete;

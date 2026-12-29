@@ -59,6 +59,7 @@ describe("where the offer is made", () => {
   it("stays reachable afterwards, next to the paired devices", () => {
     const panel = source("CompanionSection.tsx");
     const start = panel.indexOf('title="Paired devices"');
-    expect(panel.slice(start, panel.indexOf('<Card title="Recent activity">', start))).toContain("<KeepAwakeOffer");
+    expect(panel).toContain("const awake = pairedCount > 0 && <KeepAwakeOffer");
+    expect(panel.slice(start, panel.indexOf('<Card title="Recent activity">', start))).toContain("{target && hasAwake ? <div id={PHONE_ROWS.awake}>{awake}</div> : awake}");
   });
 });

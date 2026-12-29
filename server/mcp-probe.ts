@@ -22,22 +22,70 @@ export type McpProbeFailureReason =
   | "not-in-chats"
   /** q1023-connparity-fix: a legacy SSE server's stream ended or broke while a call waited on it for its answer
    * (remote-mcp-sse-sessions.ts pump). The engine proxy treats it as every other mid-call stream break. */
-  | "stream-broke";
+  | "stream-broke"
+  /** Something answers at this address and turned the request down for a reason of its own (refusedOrNowhere). */
+  | "refused";
 
 /** What a server's list holds past the tools a probe keeps. */
 export interface McpToolsBeyondList {
-  /** Tools in the answer, when more than the probe kept. */
+  /** Tools counted over the pages read, when more than the probe kept. */
   toolsTotal?: number;
-  /** The server has a further page, which no probe asks for. */
+  /** The server has a further page that was not read. */
   toolsMore?: true;
 }
 
-/** Say what was left out, so Settings shows the server's real size and not the probe's limit. */
-export function toolsBeyondList(tools: readonly unknown[], nextCursor: unknown, kept: number): McpToolsBeyondList {
-  return {
-    ...(tools.length > kept ? { toolsTotal: tools.length } : {}),
-    ...(typeof nextCursor === "string" && nextCursor ? { toolsMore: true as const } : {}),
-  };
+const MAX_TOOLS = 100;
+/** A chat reads no more pages of one server either (drivers/chat-mcp-client.ts CHAT_MCP_MAX_LIST_PAGES). */
+export const MAX_TOOL_PAGES = 100;
+
+/** A server's tools/list over its pages: the first 100 tools are kept, every tool is counted once. A page that repeats a cursor,
+ * fails or lies past the limit ends the reading, and the list says that there are more. */
+export class ToolPages {
+  readonly #tools: McpProbeTool[] = [];
+  readonly #names = new Set<string>();
+  readonly #cursors = new Set<string>();
+  readonly #clean: (text: string) => string;
+  #total = 0;
+  #pages = 0;
+  #more = false;
+  /** The page to ask for next; undefined when the reading is over. */
+  next: string | undefined;
+  constructor(clean: (text: string) => string) { this.#clean = clean; }
+  /** False: this is not a tools list. */
+  add(result: unknown): boolean {
+    this.next = undefined;
+    if (!isRecord(result) || !Array.isArray(result.tools)) return false;
+    this.#pages += 1;
+    for (const raw of result.tools as unknown[]) {
+      const name = isRecord(raw) && typeof raw.name === "string" ? raw.name : "";
+      // a tool is counted once, and only with a name; this also covers a server that ignores the cursor and sends its first page again
+      if (!name.trim() || this.#names.has(name)) continue;
+      this.#names.add(name);
+      this.#total += 1;
+      if (this.#tools.length >= MAX_TOOLS) continue;
+      const { description } = raw as Record<string, unknown>;
+      this.#tools.push({
+        name: this.#clean(name).slice(0, 200),
+        ...(typeof description === "string" ? { description: this.#clean(description).slice(0, 500) } : {}),
+      });
+    }
+    const cursor = typeof result.nextCursor === "string" ? result.nextCursor : "";
+    this.#more = cursor !== "";
+    if (cursor && !this.#cursors.has(cursor) && this.#pages < MAX_TOOL_PAGES) { this.#cursors.add(cursor); this.next = cursor; }
+    return true;
+  }
+  get read(): boolean { return this.#pages > 0; }
+  list(): { tools: McpProbeTool[] } & McpToolsBeyondList {
+    return {
+      tools: [...this.#tools],
+      ...(this.#total > this.#tools.length ? { toolsTotal: this.#total } : {}),
+      ...(this.#more ? { toolsMore: true as const } : {}),
+    };
+  }
+  /** Reads the pages after the first; `ask` answers a page's result, or anything else when it could not be had. */
+  async readOn(ask: (cursor: string, page: number) => Promise<unknown>): Promise<void> {
+    while (this.next !== undefined) this.add(await ask(this.next, this.#pages));
+  }
 }
 
 export type McpProbeResult =
@@ -59,7 +107,6 @@ export type McpProbeResult =
   };
 
 const MAX_STDOUT_BYTES = 1_048_576;
-const MAX_TOOLS = 100;
 const DEFAULT_TIMEOUT_MS = 8_000;
 /** First-run windows for commands that download before they start (spec 3.6). */
 export const INSTALLER_WINDOW_MS = 150_000;
@@ -155,8 +202,11 @@ export function probeMcpServer(
     let stdoutBytes = 0;
     let frameBytes = 0;
     let initialized = false;
+    const pages = new ToolPages((text) => redactConfiguredValues(text, Object.values(server.env)));
     let timer: ReturnType<typeof setTimeout> | undefined;
     const onAbort = () => finish(fail("cancelled"));
+    /** The server stopped answering: a failed test, unless its first page is in: it answered the handshake and has more tools. */
+    const lost = (kind: Parameters<typeof publicProbeError>[0]) => finish(pages.read ? { ok: true, ...pages.list() } : fail(kind));
     const finish = (result: McpProbeResult) => {
       if (settled) return;
       settled = true;
@@ -170,7 +220,7 @@ export function probeMcpServer(
       try {
         child.stdin.write(`${JSON.stringify(frame)}\n`);
       } catch {
-        finish(fail("closed"));
+        lost("closed");
       }
     };
     // The wrapper's stdout: one release envelope per line. Only an envelope this Test's release issued is opened, and
@@ -183,9 +233,10 @@ export function probeMcpServer(
       try { child.send?.(opened.ack, (error) => { if (error) finish(fail("closed")); }); } catch { finish(fail("closed")); return; }
       // the cap is on what the server said, as for a chat; the envelope around it is Murage's own
       frameBytes += Buffer.byteLength(opened.frame);
-      if (frameBytes > MAX_STDOUT_BYTES) { finish(fail("protocol")); return; }
+      if (frameBytes > MAX_STDOUT_BYTES) { lost("protocol"); return; }
       onFrame(opened.frame);
     });
+    let pagesAsked = 0;
     const onFrame = (line: string) => {
       let frame: unknown;
       try {
@@ -214,39 +265,30 @@ export function probeMcpServer(
         write({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
         return;
       }
-      if (value.id !== 2) return;
+      if (value.id !== 2 + pagesAsked) return;
       if (!initialized) {
         finish(fail("initialize"));
         return;
       }
-      const result = value.result as { tools?: unknown; nextCursor?: unknown } | undefined;
-      if (value.jsonrpc !== "2.0" || "error" in value || !Array.isArray(result?.tools)) {
-        finish(fail("protocol"));
+      if (value.jsonrpc !== "2.0" || "error" in value || !pages.add(value.result)) {
+        lost("protocol");
         return;
       }
-      const tools: McpProbeTool[] = [];
-      for (const raw of result.tools.slice(0, MAX_TOOLS)) {
-        if (!raw || typeof raw !== "object") continue;
-        const candidate = raw as Record<string, unknown>;
-        if (typeof candidate.name !== "string" || !candidate.name.trim()) continue;
-        tools.push({
-          name: redactConfiguredValues(candidate.name, Object.values(server.env)).slice(0, 200),
-          ...(typeof candidate.description === "string"
-            ? { description: redactConfiguredValues(candidate.description, Object.values(server.env)).slice(0, 500) }
-            : {}),
-        });
-      }
-      finish({ ok: true, tools, ...toolsBeyondList(result.tools, result.nextCursor, tools.length) });
+      if (pages.next === undefined) { finish({ ok: true, ...pages.list() }); return; }
+      // the pages after the first get a Test's ordinary time, never an installer's long window
+      if (pagesAsked === 0) { clearTimeout(timer); timer = setTimeout(() => lost("timeout"), Math.min(timeoutMs, DEFAULT_TIMEOUT_MS)); }
+      pagesAsked += 1;
+      write({ jsonrpc: "2.0", id: 2 + pagesAsked, method: "tools/list", params: { cursor: pages.next } });
     };
 
     timer = setTimeout(() => {
-      finish(fail(installerWindow !== null ? "still-installing" : "timeout"));
+      lost(installerWindow !== null ? "still-installing" : "timeout");
     }, timeoutMs);
     signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout.on("data", (chunk: Buffer) => {
       stdoutBytes += chunk.byteLength;
       if (stdoutBytes > (chat ? 4 * MAX_STDOUT_BYTES : MAX_STDOUT_BYTES)) {
-        finish(fail("protocol"));
+        lost("protocol");
         return;
       }
       splitter.push(chunk);
@@ -261,18 +303,18 @@ export function probeMcpServer(
       child.on("message", (message: unknown) => {
         const type = (message as { type?: unknown } | null)?.type;
         // the owner's command exited or could not be started: give the wrapper's stderr line a moment to arrive
-        if (type === "mcp-server-unavailable") { const late = setTimeout(() => finish(fail(WRAPPER_SPAWN_FAILED.test(wrapperSaid) ? "spawn" : "closed")), 150); late.unref?.(); }
+        if (type === "mcp-server-unavailable") { const late = setTimeout(() => lost(WRAPPER_SPAWN_FAILED.test(wrapperSaid) ? "spawn" : "closed"), 150); late.unref?.(); }
         // the door refused the wrapper: nothing more of this server may be read
         else if (type === "turn-release-terminal") finish(fail("protocol"));
       });
     } else child.stderr.resume();
-    child.once("error", () => finish(fail("spawn")));
+    child.once("error", () => lost("spawn"));
     // (the wrapper's stderr has ended by now, so its launch-failure line, if any, is in)
-    child.once("close", () => finish(fail(chat && WRAPPER_SPAWN_FAILED.test(wrapperSaid) ? "spawn" : "closed")));
+    child.once("close", () => lost(chat && WRAPPER_SPAWN_FAILED.test(wrapperSaid) ? "spawn" : "closed"));
     // Defensive hardening: asynchronous stdin errors are not caught by
     // write's try/catch. Settle the probe if one arrives. The fixture proves
     // a closed-stdin probe answers; it does not prove a reachable EPIPE crash.
-    child.stdin.on("error", () => finish(fail("closed")));
+    child.stdin.on("error", () => lost("closed"));
 
     if (signal?.aborted) {
       onAbort();

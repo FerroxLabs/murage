@@ -23,6 +23,13 @@ describe('shared operand roles', () => {
     expect(write(['ln', '/etc/x', './n'])).toContain('/etc/x');
     expect(write(['ln', '-s', '/etc/x', './n'])).toEqual(['./n']);
   });
+  it('chrt runs its command with or without a priority in front', () => {
+    for (const lead of [['-b'], ['-b', '--'], ['-b', '0'], ['-b', '0', '--']]) {
+      const roles = commandRoles(['chrt', ...lead, 'tee', '/etc/x']);
+      expect(roles.program, lead.join(' ')).toBe('tee');
+      expect(writeSlots(roles).map(s => s.value), lead.join(' ')).toEqual(['/etc/x']);
+    }
+  });
   it('wrappers keep real valued-option and command locations', () => {
     const r = commandRoles(['sudo', '-u', 'root', 'env', '-C', '/etc', 'tee', 'config']);
     expect(r.program).toBe('tee'); expect(r.wrappers).toEqual(['sudo', 'env']);

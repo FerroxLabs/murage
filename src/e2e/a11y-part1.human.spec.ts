@@ -70,6 +70,9 @@ for (const skin of ["light", "dark"] as const) {
     test("axe finds nothing serious or critical, with the help panel open", async ({ page }) => {
       await open(page, skin);
       await page.click("#open");
+      // Read the panel as drawn: in the first moments of its fade in (180 ms) any text is faint, in every version.
+      await page.locator("#panel").evaluate((panel) => Promise.all(panel.getAnimations().map((animation) => animation.finished)));
+      expect(await style(page, "#panel", "opacity")).toBe("1");
       await page.addScriptTag({ path: axeScriptPath });
       const violations = await page.evaluate(async () => {
         const axe = (window as unknown as { axe: { run: (node: Element, options: object) => Promise<{ violations: Array<{ id: string; impact: string | null; nodes: Array<{ target: unknown }> }> }> } }).axe;

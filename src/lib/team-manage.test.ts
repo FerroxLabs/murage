@@ -1,6 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from "vitest";
+import { asAnswer, fromAnswer } from "@/state/answer-tag";
 
 import {
   removeTeam,
@@ -115,20 +116,24 @@ describe("renameSidebarLayout", () => {
 });
 
 describe("teamChangePatches", () => {
+  const room = { id: "ch", name: "Ops", threadId: "main", memberIds: ["ava"], defaultResponder: { kind: "everyone" as const }, bulletin: "", createdAt: 1 };
   it("turns a cleared team, role or archive mark into undefined so the screen clears it", () => {
     const patches = teamChangePatches({
       bots: [{ id: "ben", section: null, chiefOfStaff: false, chiefScope: null, individual: null, hidden: true }],
-      groups: [{ id: "ch", name: "Ops", section: null, hidden: null }],
+      groups: [room],
     });
     expect(patches.bots[0]).toEqual({ id: "ben", patch: { section: undefined, chiefOfStaff: false, chiefScope: undefined, individual: undefined, hidden: true } });
     expect("section" in patches.bots[0].patch).toBe(true);
-    expect(patches.groups[0]).toEqual({ id: "ch", patch: { name: "Ops", section: undefined, hidden: undefined } });
-    expect("section" in patches.groups[0].patch).toBe(true);
+    expect(patches.groups[0]).toEqual(room);
+    expect(patches.groups[0].section).toBeUndefined();
+    expect(patches.groups[0].hidden).toBeUndefined();
   });
 
-  it("carries the room's number with its patch, so the store orders it against the copy it holds (I-H2)", () => {
-    const patches = teamChangePatches({ bots: [], groups: [{ id: "ch", name: "Ops", section: "Ops", hidden: null, recordSeq: 5, recordEpoch: "e1" }] });
-    expect(patches.groups[0]).toEqual({ id: "ch", patch: { name: "Ops", section: "Ops", hidden: undefined, recordSeq: 5, recordEpoch: "e1" } });
+  it("keeps the whole numbered room and the request time of the rename", () => {
+    const group = asAnswer({ ...room, section: "Ops", recordSeq: 5, recordEpoch: "e1" });
+    const patches = teamChangePatches({ bots: [], groups: [group] });
+    expect(patches.groups[0]).toEqual(group);
+    expect(fromAnswer(patches.groups[0])).toEqual(fromAnswer(group));
   });
 });
 

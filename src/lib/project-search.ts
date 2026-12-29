@@ -7,7 +7,8 @@
 // so a forgotten line is never a hit), the project's memories through the
 // memory list's own query, and the names of the files in the project folder
 // (never their contents). It adds no index.
-import { useEffect, useState } from "react";
+import { useMemoryRows } from "./memory-rows";
+import { useEffect } from "react";
 import { api, type Group } from "@/state/store";
 import type { MemoryListRow } from "../../shared/memory";
 
@@ -26,7 +27,7 @@ type Audience = { id: string; kind: string; ownerKey?: string };
 type Hit = { threadId: string; messageId: string; snippet?: string };
 
 export function useProjectSearch(group: Group, query: string): ProjectSearchHit[] | null {
-  const [hits, setHits] = useState<ProjectSearchHit[] | null>(null);
+  const [hits, setHits] = useMemoryRows<ProjectSearchHit[] | null>(null);
   const q = query.trim();
   useEffect(() => {
     if (!q) { setHits(null); return; }
@@ -63,6 +64,6 @@ export function useProjectSearch(group: Group, query: string): ProjectSearchHit[
       if (live) setHits([...shown, ...memories, ...named.slice(0, LIMIT - shown.length - memories.length)]);
     });
     return () => { live = false; };
-  }, [group.id, group.name, group.threadId, group.tasks, q]);
+  }, [group.id, group.name, group.threadId, group.tasks, q, setHits]);
   return hits;
 }

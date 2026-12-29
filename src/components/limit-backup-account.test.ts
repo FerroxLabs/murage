@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { LimitBackupRow } from "./ThreadFollowControls";
+import { LimitBackupRow } from "./BotModelRows";
 
 const fixture = vi.hoisted(() => ({ api: vi.fn(), instances: [] as any[] }));
 vi.mock("@/state/store", () => ({ api: fixture.api, useStore: () => ({ state: { instances: fixture.instances } }) }));

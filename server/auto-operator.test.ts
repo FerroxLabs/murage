@@ -249,7 +249,9 @@ posixOnly("Auto operators created by the Chief still ask the person", () => {
       expect(secretCard.secret.answered ?? secretCard.secret.saved ?? undefined).toBeUndefined();
 
       // the person decides; only then does the turn move
-      expect((await api("POST", `/api/bots/${operator.id}/respond`, { requestId: card.card.requestId, behavior: "deny" })).status).toBe(200);
+      const reply = { requestId: card.card.requestId, behavior: "deny" };
+      expect(await api("POST", `/api/bots/${operator.id}/respond`, reply)).toMatchObject({ status: 409, body: { error: "request_unavailable" } });
+      expect((await desktopApi("POST", `/api/bots/${operator.id}/respond`, reply)).status).toBe(200);
       await expect.poll(async () => (await botState(operator.id))?.busy, { timeout: 20_000 }).toBe(false);
     },
     150_000,

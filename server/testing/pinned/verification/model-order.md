@@ -18,8 +18,9 @@ Owner: models-order owns the ordering labels and their rendering; models-fresh o
 
 | Exact English | Source / surface | Meaning |
 | --- | --- | --- |
-| Older versions | ModelPickerDialog, ModelsSettings, OrderedModelOptions | Quiet label before superseded versions, still visible and keyboard reachable |
-| Current model: {model} | ThreadFollowControls | Saved backup selection absent from the current catalog |
+| Older versions | ModelsSettings, OrderedModelOptions | Quiet label before superseded versions, still visible and keyboard reachable |
+| Older models | ModelPickerDialog | One folded row with the count of superseded versions; the model in use is never folded |
+| Current model: {model} | BotModelRows | Saved backup selection absent from the current catalog |
 | base · {model} | shared/model-order, all duplicate-label surfaces | Shared-prefix id with no variant suffix |
 | direct · {model} | shared/model-order, all duplicate-label surfaces | Bare id beside a prefixed route id |
 

@@ -13,7 +13,7 @@ import * as jobs from "./jobs.ts";
 import { setMemoryMode } from "./repository.ts";
 import { storeAnchorMessage } from "./testing/anchor-message.ts";
 import { MEMORY_IDLE_SWEEP_MS, MEMORY_WORKER_INIT_MS, MemoryWorkerController } from "./worker-controller.ts";
-import type { MemorySearchInput } from "./worker-protocol.ts";
+import { queryClockMs, type MemorySearchInput } from "./worker-protocol.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 
 vi.mock("node:child_process",async importOriginal=>({...await importOriginal<typeof import("node:child_process")>(),fork:vi.fn()}));
@@ -98,8 +98,9 @@ it("a query spawns the helper",async()=>{
   const query=helper.send.mock.calls.map(([message])=>message).find(message=>message.type==="query") as {requestId:string}|undefined;
   expect(query).toBeDefined();
   const hits=[{id:"record",version:1,score:1}];
+  const receivedAt=queryClockMs();
   helper.emit("message",{type:"query-result",requestId:query!.requestId,result:{hits,vectorRows:0}});
-  await expect(result).resolves.toEqual({hits,vectorRows:0});
+  await expect(result).resolves.toEqual({hits,vectorRows:0,sentAtMs:receivedAt});
   await controller.stop();
   await expect(controller.search(input,new AbortController().signal)).rejects.toThrow("MEMORY_WORKER_NOT_READY");
 });

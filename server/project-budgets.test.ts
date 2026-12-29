@@ -31,7 +31,7 @@ it("warns once, pauses from running work, and raising never resumes", () => {
   expect(gate.check({ groupId: "g", kind: "card_run", now }).ok).toBe(false);
   expect(db.prepare("SELECT run_state FROM project_settings").get()?.run_state).toBe("paused");
   const current = projectBudgetsForGroup(db, "g")[0]!;
-  expect(patchProjectBudget(db, { budgetId: budget.id, expectedRevision: current.revision, maxWorkMinutes: 240, now }, gate).ok).toBe(true);
+  expect(patchProjectBudget(db, { budgetId: budget.id, periodStart: budget.periodStart, expectedRevision: current.revision, maxWorkMinutes: 240, now }, gate).ok).toBe(true);
   expect(gate.check({ groupId: "g", kind: "card_run", now }).ok).toBe(true);
   expect(db.prepare("SELECT run_state FROM project_settings").get()?.run_state).toBe("paused");
   expect(lines).toHaveLength(2);
@@ -39,7 +39,7 @@ it("warns once, pauses from running work, and raising never resumes", () => {
 it("zone changes recompute period start and rollover keeps the project paused", () => {
   const budget = createDefaultPeriodBudget(db, { groupId: "g", period: "day", tz: "UTC", now });
   const gate = createProjectBudgetGate(db);
-  expect(patchProjectBudget(db, { budgetId: budget.id, expectedRevision: budget.revision, tz: "America/New_York", now }, gate).ok).toBe(true);
+  expect(patchProjectBudget(db, { budgetId: budget.id, periodStart: budget.periodStart, expectedRevision: budget.revision, tz: "America/New_York", now }, gate).ok).toBe(true);
   expect(projectBudgetsForGroup(db, "g")[0]!.periodStart).toBe(Date.parse("2026-03-10T04:00:00Z"));
   db.prepare("UPDATE project_settings SET run_state='paused'").run();
   gate.check({ groupId: "g", kind: "wake", now: now + 86400000 });
@@ -49,9 +49,9 @@ it("zone changes recompute period start and rollover keeps the project paused", 
 it("lowering below usage pauses immediately and rejects a stale revision", () => {
   const budget = createDefaultPeriodBudget(db, { groupId: "g", period: "week", tz: "UTC", now });
   const gate = createProjectBudgetGate(db, { running: () => [{ groupId: "g", workMs: 60 * 60000 }] });
-  expect(patchProjectBudget(db, { budgetId: budget.id, expectedRevision: 0, maxWorkMinutes: 30, now }, gate).ok).toBe(true);
+  expect(patchProjectBudget(db, { budgetId: budget.id, periodStart: budget.periodStart, expectedRevision: 0, maxWorkMinutes: 30, now }, gate).ok).toBe(true);
   expect(projectBudgetsForGroup(db, "g")[0]!.state).toBe("paused");
-  expect(patchProjectBudget(db, { budgetId: budget.id, expectedRevision: 0, maxWorkMinutes: 200, now }, gate).ok).toBe(false);
+  expect(patchProjectBudget(db, { budgetId: budget.id, periodStart: budget.periodStart, expectedRevision: 0, maxWorkMinutes: 200, now }, gate).ok).toBe(false);
 });
 
 it("fault: a used-up budget stops new starts and the card work already running, with no clock",async()=>{
@@ -94,10 +94,10 @@ it("goal and period ceilings both apply, and only an owner Resume runs the raise
   expect(db.prepare("SELECT state FROM project_goals").get()?.state).toBe("paused");
   expect(resumeProjectGoal(db,{goalId:"goal",actor:{kind:"owner"},now:now+60000,memberIds:["lead","bot"]}).ok).toBe(false);
   const current=projectBudgetsForGroup(db,"g").find(b=>b.id===goalBudget.id)!;
-  expect(patchProjectBudget(db,{budgetId:current.id,expectedRevision:current.revision,maxWorkMinutes:2,now:now+60000},gate).ok).toBe(true);
+  expect(patchProjectBudget(db,{budgetId:current.id,periodStart:current.periodStart,expectedRevision:current.revision,maxWorkMinutes:2,now:now+60000},gate).ok).toBe(true);
   expect(db.prepare("SELECT state FROM project_goals").get()?.state).toBe("paused");
   expect(resumeProjectGoal(db,{goalId:"goal",actor:{kind:"owner"},now:now+60000,memberIds:["lead","bot"]}).ok).toBe(true);
-  expect(patchProjectBudget(db,{budgetId:period.id,expectedRevision:period.revision,maxWorkMinutes:1,now:now+60000},gate).ok).toBe(true);
+  expect(patchProjectBudget(db,{budgetId:period.id,periodStart:period.periodStart,expectedRevision:period.revision,maxWorkMinutes:1,now:now+60000},gate).ok).toBe(true);
   expect(gate.check({groupId:"g",goalId:"goal",kind:"card_run",now:now+60000})).toMatchObject({ok:false,budgetId:period.id});
   expect(db.prepare("SELECT run_state FROM project_settings").get()?.run_state).toBe("paused");
 });
@@ -117,4 +117,14 @@ it("checks learning against period and active goals without writes, pauses or ro
  expect(settleProjectUsage(db,request,{botId:"bot",threadId:"room",engine:"fake",turnGeneration:"learning-token",at:now,ok:true,usage:{input:1,output:0}})).toBe(true);
  db.prepare("UPDATE project_budgets SET max_tokens=1 WHERE id=?").run(period.id);expect(gate.checkLearning({groupId:"g",now})).toMatchObject({ok:false,budgetId:period.id});
  db.exec("UPDATE project_goals SET state='done';UPDATE project_budgets SET max_tokens=NULL WHERE period!='goal'");expect(gate.checkLearning({groupId:"g",now:now+86400000}).ok).toBe(true);
+});
+it("PC-crossing carries the matching budget and period on both lines", () => {
+  const b = createDefaultPeriodBudget(db, { groupId: "g", period: "week", tz: "UTC", now });
+  const marks: unknown[] = [];
+  let elapsed = 96 * 60000;
+  const gate = createProjectBudgetGate(db, { running: () => [{ groupId: "g", workMs: elapsed }], line: (...args) => marks.push(args[2]) });
+  gate.check({ groupId: "g", kind: "card_run", now });
+  elapsed = 120 * 60000;
+  gate.check({ groupId: "g", kind: "card_run", now });
+  expect(marks).toMatchObject(["warned", "paused"].map(crossing => ({ crossing, budgetId: b.id, periodStart: b.periodStart })));
 });

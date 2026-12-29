@@ -51,6 +51,10 @@ const FAILURE_WORDS: Record<FailureCode, string> = {
   auth: "it is not signed in to its provider",
   timeout: "its provider took too long to answer",
   provider_error: "its provider had an error",
+  access: "its AI service refused it over payment, a spending limit or account access",
+  tools: "its tools were not ready",
+  engine: "its engine did not start, or stopped before it finished",
+  engine_update: "its engine needs an update first",
   other: "it did not say why",
 };
 /** The one phrase for a hand-off or start whose conversation the owner deleted (a delegation receipt, a start that lost its task). */
@@ -61,6 +65,10 @@ const START_WORDS: Record<StartFailureCode, string> = {
   auth: FAILURE_WORDS.auth,
   timeout: FAILURE_WORDS.timeout,
   provider_error: FAILURE_WORDS.provider_error,
+  access: FAILURE_WORDS.access,
+  tools: FAILURE_WORDS.tools,
+  engine: FAILURE_WORDS.engine,
+  engine_update: FAILURE_WORDS.engine_update,
   not_reachable: "it cannot be reached from this conversation",
   archived: "it is archived",
   sharing_removed: "it is no longer shared with this team",
@@ -68,8 +76,15 @@ const START_WORDS: Record<StartFailureCode, string> = {
   binding_mismatch: "the request no longer fits its conversation",
   shared_paused: "sharing is paused",
   conversation_deleted: CONVERSATION_DELETED,
+  working_folder_missing: "its working folder is missing or cannot be opened. In that bot’s settings, choose Working folder again. If this conversation uses the old folder, start a new one",
   setup: "Murage could not set up its turn. Its conversation has the details",
 };
+/** Keep the same destination on the worker's refusal and the asking chat's copy. */
+export function folderFailure(code: unknown, bot: { id: string; name: string } | null | undefined, threadId?: string | null) {
+  return code === "working_folder_missing" && bot && threadId
+    ? { startFailure: { code: "working_folder_missing" as const, botId: bot.id, name: bot.name, threadId } } : {};
+}
+
 /** A kept start code: one of today's, or a code an earlier build kept ("other" reads as a setup failure). */
 /** A start code as a line takes it: today's codes, or "other" (an older caller, a kept ending), which names the start a setup failure. */
 export type StartWhy = StartFailureCode | "other";
@@ -114,6 +129,7 @@ const oneLine = (text: string): string => text.trim().replace(/\s+/g, " ");
 
 /** The closed table. A line's parameters are only BotName, numbers, codes and already-released words (`Outbound`); the compile-time check
  * below fails on any raw `string` parameter. */
+const PROJECT_HANDOFF_RETRY = "Hand it off again now, in this turn, with the same bot and message and no destination: a project member normally gets a thread of its own for each task. Do this for every hand-off that got this answer before you tell the owner it is queued";
 const TABLE = {
   // refusals and short answers on the hand-off routes
   unknown_sender: () => "unknown sender",
@@ -131,7 +147,8 @@ const TABLE = {
   source_gone: () => "source conversation no longer exists",
   source_deleted: () => "this conversation was deleted",
   fresh_needs_owner: () => "a new chat for this task needs the owner's own request: hand it off without destination \"new\"",
-  fresh_in_project: () => "nothing was handed over yet, because destination \"new\" does not work in a project. Hand it off again now, in this turn, with the same bot and message and no destination: a project member normally gets a thread of its own for each task. Do this for every hand-off that got this answer before you tell the owner it is queued",
+  fresh_in_project: () => "nothing was handed over yet, because in a project a new chat opens only in a turn the owner's own message started. " + PROJECT_HANDOFF_RETRY,
+  fresh_shared: () => "nothing was handed over yet, because in a project a new chat opens only in a turn the owner's own message started, and only for a bot that is not shared with other teams. " + PROJECT_HANDOFF_RETRY,
   no_longer_on_roster: () => "that bot is no longer on your roster",
   handoff_limit: (p: { max: number }) => `at most ${p.max} peer handoffs are allowed per turn`,
   task_other_conversation: () => "that task belongs to a different conversation",

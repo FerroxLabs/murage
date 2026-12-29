@@ -1,5 +1,6 @@
 // Owner: sc-safety (fixture admission); production declarations retain their original owners.
 import { expect, it, vi } from "vitest";
+import { fileURLToPath } from "node:url";
 import { extractFunction } from "./source-extract.ts";
 import { freshIndexPorts } from "./index-ports.ts";
 import { ShellSessionRegistry } from "../shell-session-state.ts";
@@ -51,7 +52,7 @@ it("H-SCOPE-9 integrity catches instance and shared-prototype method patches aft
 it("H-SCOPE-7 declaration IDs survive local aliases and re-exports", async () => {
   const {resolveCaseDeclaration,declarationKey}=await import("./case-ports.ts");
   const ts=(await import("typescript")).default;
-  const plain=ts.createSourceFile(new URL("../index.ts",import.meta.url).pathname,'import {partitionToolRefusal} from "./shared-bots-roster.ts";',99,true);
+  const plain=ts.createSourceFile(fileURLToPath(file),'import {partitionToolRefusal} from "./shared-bots-roster.ts";',99,true);
   const renamed=ts.createSourceFile(plain.fileName,'import {partitionToolRefusal as p} from "./shared-bots-roster.ts"; const alias=p;',99,true);
   const first=resolveCaseDeclaration(plain,"partitionToolRefusal"),second=resolveCaseDeclaration(renamed,"alias");
   expect(first?.file).toContain("shared-bots-roster.ts");
@@ -94,7 +95,7 @@ it("H-SCOPE-6 a purported state port cannot replace declaration or import code",
 
 it("H-SCOPE-8 namespace members have the same declaration ID as a named import", async () => {
   const {resolveCaseDeclaration}=await import("./case-ports.ts");const ts=(await import("typescript")).default;
-  const sf=ts.createSourceFile(new URL("../index.ts",import.meta.url).pathname,'import * as roster from "./shared-bots-roster.ts"; import {partitionToolRefusal as p} from "./shared-bots-roster.ts"; const namespaceAlias=roster; function selected(){return roster.partitionToolRefusal;}',99,true);
+  const sf=ts.createSourceFile(fileURLToPath(file),'import * as roster from "./shared-bots-roster.ts"; import {partitionToolRefusal as p} from "./shared-bots-roster.ts"; const namespaceAlias=roster; function selected(){return roster.partitionToolRefusal;}',99,true);
   const named=resolveCaseDeclaration(sf,"p");
   expect(named?.file).toContain("shared-bots-roster.ts");
   expect(resolveCaseDeclaration(sf,"roster.partitionToolRefusal")).toEqual(named);
@@ -234,9 +235,9 @@ it("H-SCOPE-10 JSON cannot replace the production redaction and provenance write
 });
 it("H-SCOPE-8 builtin aliases resolve to their external declaration", async () => {
   const {resolveCaseDeclaration,declarationKey}=await import("./case-ports.ts"),ts=(await import("typescript")).default;
-  const source=ts.createSourceFile(file.pathname,'import {readFileSync as read} from "node:fs"; import * as disk from "node:fs"; const alias=read;',ts.ScriptTarget.Latest,true);
+  const source=ts.createSourceFile(fileURLToPath(file),'import {readFileSync as read} from "node:fs"; import * as disk from "node:fs"; const alias=read;',ts.ScriptTarget.Latest,true);
   const named=resolveCaseDeclaration(source,"read")!,namespace=resolveCaseDeclaration(source,"disk.readFileSync")!,alias=resolveCaseDeclaration(source,"alias")!;
-  expect(named.file).toMatch(/@types\/node\/fs\.d\.ts$/);
+  expect(named.file.replaceAll("\\","/")).toMatch(/@types\/node\/fs\.d\.ts$/);
   expect(named.start).toBeGreaterThan(0);
   expect(declarationKey(named)).toBe(declarationKey(namespace));expect(declarationKey(named)).toBe(declarationKey(alias));
 });
@@ -349,7 +350,7 @@ it("H-SCOPE-10 dynamic imports resolve real modules without importing the server
 });
 
 it("H-SCOPE-10 absolute and query spellings cannot import the server bootstrap",async()=>{
-  for(const specifier of [new URL("../index.ts",import.meta.url).pathname,new URL("../index.ts",import.meta.url).href+"?bootstrap"]) {
+  for(const specifier of [fileURLToPath(file),file.href+"?bootstrap"]) {
     const bound=await extractFunction({file,text:`function selected(){return import(${JSON.stringify(specifier)});}`,select:"selected"}).preflight();
     await expect(bound.value()).rejects.toThrow("FIXTURE_IMPORT_PORT_REQUIRED index.ts");
   }

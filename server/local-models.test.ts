@@ -277,6 +277,15 @@ describe("Local models by network name (Tailscale MagicDNS, mDNS, LAN names)", (
     expect(readLocalServers()).toEqual([]);
   });
 
+  it("a stale key edit reports the new address even when the previous name no longer resolves", async () => {
+    const llama = await llamaServer(), server = await addFixtureHost(llama.root);
+    const before = llama.calls.length;
+    const answer = await route()(request("PATCH", `/api/local-models/servers/${server.id}`, { address: "http://nas.local:8080/v1", apiKey: "replacement" }));
+    expect(answer).toMatchObject({ status: 409, body: { code: "address-changed", address: server.address, hasKey: true } });
+    expect(llama.calls).toHaveLength(before);
+    expect(readLocalServers()[0]!.apiKey).toBe(KEY);
+  });
+
   it("refuses an edit to a name that resolves publicly", async () => {
     const llama = await llamaServer();
     const server = await addFixtureHost(llama.root);
@@ -489,10 +498,10 @@ describe("engine writers accept an added server and remove what they wrote (spec
     ensureKimiInjectAlias(`${server.id}::${MODEL}`, { HOME: home });
     const renamed = await route()(request("PATCH", `/api/local-models/servers/${server.id}`, { name: "Beast" }));
     expect(renamed).toMatchObject({ status: 200, body: { server: { label: "llama.cpp on Beast" }, cleanup: [] } });
-    const rekeyed = await route()(request("PATCH", `/api/local-models/servers/${server.id}`, { apiKey: "sk-new-key" }));
+    const rekeyed = await route()(request("PATCH", `/api/local-models/servers/${server.id}`, { address: server.address, apiKey: "replacement" }));
     const cleanup = (rekeyed.body as { cleanup: Array<{ engine: string; status: string }> }).cleanup;
     expect(cleanup.find((row) => row.engine === "kimiAgent")?.status).toBe("removed");
-    expect(localHost(server.id)?.apiKey).toBe("sk-new-key");
+    expect(localHost(server.id)?.apiKey).toBe("replacement");
   });
 });
 

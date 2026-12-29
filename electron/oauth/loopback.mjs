@@ -15,12 +15,16 @@
 //    browser cannot be opened;
 //  - the page it shows carries no code, state or token.
 
+import { windowStyles, mark } from "../look.mjs";
 export const LOOPBACK_HOST = "127.0.0.1";
 
 export function callbackPage(ok) {
   const heading = ok ? "You're signed in" : "Sign-in did not finish";
   const body = ok ? "You can close this tab and go back to Murage." : "Go back to Murage and try again.";
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${heading}</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#111;color:#eee;font-family:system-ui,sans-serif;padding:24px}h1{font-size:18px;margin:0}p{margin-top:10px;font-size:14px;color:#aaa}</style></head><body><div><h1>${heading}</h1><p>${body}</p></div></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${heading}</title><style>${windowStyles()}</style></head>
+<body class="window"><main class="center">
+${mark(ok ? "ok" : "warn", '<circle cx="12" cy="12" r="10"/>' + (ok ? '<path d="m8 12 3 3 5-6"/>' : '<path d="M12 7v5m0 4h.01"/>'))}
+<h1>${heading}</h1><p>${body}</p></main></body></html>`;
 }
 
 function listen(server, port) {

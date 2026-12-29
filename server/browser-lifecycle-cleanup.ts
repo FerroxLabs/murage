@@ -149,6 +149,7 @@ export class BrowserCleanupCoordinator {
   readonly #retryMs: readonly number[];
   readonly #write: CleanupJournalWriter;
   readonly #erased?: (bots: readonly string[]) => void;
+  readonly #eraseProfile?: (partitionId: string) => Promise<void>;
   readonly #pending = new Map<string, BrowserCleanupRequest>();
   readonly #waiters = new Map<string, Waiter>();
   readonly #inflight = new Map<string, Promise<boolean>>();
@@ -162,6 +163,9 @@ export class BrowserCleanupCoordinator {
     retryMs?: readonly number[];
     write?: CleanupJournalWriter;
     cloudErased?: (bots: readonly string[]) => void;
+    /** Desktop: removes what the bots' own browser saved for a deleted profile. Before Electron is asked, so its
+     * acknowledgement is the last step; a refusal keeps the deletion journaled and it is tried again. */
+    eraseProfile?: (partitionId: string) => Promise<void>;
   }) {
     this.#file = options.file;
     this.#send = options.send;
@@ -169,6 +173,7 @@ export class BrowserCleanupCoordinator {
     this.#retryMs = options.retryMs?.length ? options.retryMs : [1_000, 5_000, 30_000, 120_000];
     this.#write = options.write ?? writeFileAtomic;
     this.#erased = options.cloudErased;
+    this.#eraseProfile = options.eraseProfile;
     this.#load();
   }
 
@@ -333,6 +338,13 @@ export class BrowserCleanupCoordinator {
     const current = this.#pending.get(request.requestId);
     if (!current) return true;
     if (current.phase !== "committed") return false;
+    if (this.#eraseProfile && current.kind === "profile") {
+      try { await this.#eraseProfile(current.partitionId); }
+      catch (error) {
+        console.error(`browser cleanup: saved profile files are still there: ${error instanceof Error ? error.message : String(error)}`);
+        return false;
+      }
+    }
     const result = new Promise<boolean>((resolve) => {
       const prior = this.#waiters.get(request.requestId);
       if (prior) {

@@ -137,6 +137,36 @@ describe("partition (U2, V1, V2)", () => {
     expect(closed("")).toEqual([{ threadId: T, requestId: "done", messageId: null }]);
   });
 
+  it("the chat's own handles: each card lands once; an eligible one comes back under its own request id, every other under the handle it was asked by", () => {
+    const first = card(T, "native-1");
+    const done = card(T, "native-2");
+    const wipe = card(T, "native-3", { noLimits: { n2: true, initiator: "owner" } });
+    const second = card(T, "native-4");
+    const theirs = card(U, "native-5");
+    answer(T, done.id);
+    const p = (row: { id: string }) => `p.${row.id}`;
+    const asked = [first, done, wipe, second, theirs].map(p);
+    const { out, batches } = preview(T, [...asked, "p.never-stored"]);
+    expect((out.body.eligible as any[]).map((c) => [c.requestId, c.messageId])).toEqual([["native-1", first.id], ["native-4", second.id]]);
+    expect((out.body.eligible as any[])[0].digest).toBe(approvalDigestSync(T, "native-1", store.messageById(T, first.id)!.card as never));
+    expect((out.body.excluded as any[]).map((c) => [c.requestId, c.reasonKey])).toEqual([[p(wipe), "always-ask"]]);
+    expect(ids(out.body.closed as never)).toEqual([p(done), p(theirs), "p.never-stored"]);
+    expect(JSON.stringify(out.body)).not.toContain("native-5");
+    expect(batches.open(out.body.batchId, "desktop", ["native-1", "native-4"]).ok).toBe(true);
+    // one card under both its names is answered once
+    const twice = preview(T, [p(first), "native-1"]).out.body;
+    expect(ids(twice.eligible as never)).toEqual(["native-1"]);
+    expect(twice.closed).toHaveLength(1);
+  });
+
+  it("a card withheld from this reader keeps its request id and words back when asked by handle", () => {
+    const row = card(T, "native-w");
+    const deps: ThreadDeps = { ...storeDeps(store), rowById: () => ({ ...row, senderSubject: "fixture-desktop-context" }) as never, viewer: "" };
+    const { out } = preview(T, [`p.${row.id}`], deps);
+    expect(out.body).toMatchObject({ eligible: [], closed: [], excluded: [{ requestId: `p.${row.id}`, messageId: null, summary: "", reasonKey: "needs-look" }] });
+    expect(JSON.stringify(out.body)).not.toContain("native-w");
+  });
+
   it("S3: a forged id from thread U is closed, never eligible, and its row is never fetched", () => {
     card(U, "theirs");
     card(T, "mine");

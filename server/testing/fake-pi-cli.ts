@@ -167,13 +167,13 @@ const finishRun = (input: number, output: number) => {
 };
 
 // FAKE_PI_SCRIPT: a JSON array played on prompt. Each entry is a pi frame, or {wait: ms}, {exit: code},
-// {closeStdout: true}. The arrays in pi-settle.test.ts are recorded real pi orders.
+// {closeStdout: true}; "$MURAGE_PI_GATE" in a frame is the turn's secret, as the real gate holds it. The arrays in pi-settle.test.ts are recorded real pi orders.
 const playScript = async (file: string) => {
   for (const step of JSON.parse(readFileSync(file, "utf8")) as Array<Record<string, unknown>>) {
     if (typeof step.wait === "number") await new Promise((resolve) => setTimeout(resolve, step.wait as number));
     else if (typeof step.exit === "number") { process.exit(step.exit); }
     else if (step.closeStdout === true) { process.stdout.end(); }
-    else send(step);
+    else send(JSON.parse(JSON.stringify(step).replaceAll("$MURAGE_PI_GATE", process.env.MURAGE_PI_GATE ?? "")));
   }
 };
 
@@ -269,7 +269,7 @@ const streamHostConfirmTurn = () => {
 // gate: pi-permission-gate asking before a bash call runs. The title carries
 // the per-turn secret the driver handed over in MURAGE_PI_GATE (as the real
 // gate does), and the message the call as JSON. FAKE_PI_GATE_CALL overrides
-// the call; FAKE_PI_GATE_FORGE sends a wrong secret instead, as any other
+// the call (with `call`, the step it is about; FAKE_PI_GATE_CALL_FAILS=1: allowed, it ran and failed); FAKE_PI_GATE_FORGE sends a wrong secret instead, as any other
 // extension would have to.
 const streamGateTurn = () => {
   send({ type: "agent_start" });
@@ -279,8 +279,14 @@ const streamGateTurn = () => {
   const call = process.env.FAKE_PI_GATE_CALL ?? JSON.stringify({ tool: "bash", input: { command: [["r", "m"].join(""), "-rf", "~/Documents/old"].join(" ") } });
   // FAKE_PI_GATE_FORGE is any other extension's `confirm` carrying the gate's title shape (Rule 13).
   if (process.env.FAKE_PI_GATE_FORGE) send({ type: "extension_ui_request", id: "ask-host", method: "confirm", title: `murage-gate:${secret}`, message: call });
-  else sendGateAsk("ask-host", call);
+  else {
+    const about = gateCall();
+    if (about) send({ type: "tool_execution_start", toolCallId: about, toolName: "bash", args: { command: "x" } });
+    sendGateAsk("ask-host", call);
+  }
 };
+/** The step FAKE_PI_GATE_CALL says its ask is about (`call`): it starts before the ask and, refused, ends as pi ends a blocked call. */
+const gateCall = (): string | undefined => { const call = process.env.FAKE_PI_GATE_CALL; return call ? (JSON.parse(call) as { call?: string }).call : undefined; };
 const sendGateAsk = (id: string, call: string) => send({ type: "extension_ui_request", id, method: "editor", title: `murage-gate:${process.env.MURAGE_PI_GATE ?? ""}`, prefill: call });
 
 // question: an `input` ask, which is a question for the human, not a permission.
@@ -626,6 +632,7 @@ function handle(cmd: any) {
       if (cmd.id === "ask-host" && process.env.FAKE_PI_GATE_TWICE === "1") { sendGateAsk("ask-host-2", JSON.stringify({ tool: "bash", input: { command: "ls" } })); return; }
       // pi stops at the abort: a cancelled gate answer runs no tool
       if (aborted) return;
+      if (cmd.id === "ask-host" && mode === "gate" && gateCall()) send({ type: "tool_execution_end", toolCallId: gateCall(), toolName: "bash", isError: !String(cmd.value).includes('"allow":true') || process.env.FAKE_PI_GATE_CALL_FAILS === "1" });
       if (cmd.id === "ask-1" || cmd.id === "ask-host" || cmd.id === "ask-host-2" || cmd.id === "ask-q" || cmd.id === "ask-e") finishPermissionTurn();
       return;
     case "abort":

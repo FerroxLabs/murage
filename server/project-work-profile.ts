@@ -54,6 +54,9 @@ export function projectFolderRoot(cwd: string | undefined, dataDir: string, fold
   // the folder at that path is still the one the owner set (store.ts patchGroup pins folderId), not a replacement made at the same path
   try { const root = canonicalProjectRoots([{ path: cwd }], { dataDir })[0]!; return root.path === cwd && `${root.dev}:${root.ino}` === folderId ? root : undefined; } catch { return undefined; }
 }
+export function currentWorkRoot(root: ProjectWorkRoot): boolean {
+  try { const current = directory(root.path); return current.canonicalPath === root.path && current.dev === root.dev && current.ino === root.ino; } catch { return false; }
+}
 export function projectFileApproval(input: { tool: unknown; paths?: readonly string[]; roots: readonly ProjectWorkRoot[]; deskRoots?: readonly string[]; ownerAudience: boolean; effectiveProfile: EffectiveProjectProfile; driverKind?: string; call?: GrantCall }): boolean {
   const { paths, call } = input;
   if (!input.ownerAudience || input.effectiveProfile !== "auto-in-roots" || !isOwnWorkspaceFileTool(input.tool) || !paths?.length) return false;
@@ -64,9 +67,7 @@ export function projectFileApproval(input: { tool: unknown; paths?: readonly str
     // The approval and partition fences must have seen every target the engine supplied.
     if (!contract.ok || !contract.paths?.every(path => paths.includes(path))) return false;
   }
-  const roots = input.roots.filter(root => {
-    try { const current = directory(root.path); return current.canonicalPath === root.path && current.dev === root.dev && current.ino === root.ino; } catch { return false; }
-  }).map(root => root.path);
+  const roots = input.roots.filter(currentWorkRoot).map(root => root.path);
   const desks=(input.deskRoots??[]).filter(root=>{try{return directory(root).canonicalPath===resolve(root);}catch{return false;}});
   return paths.every(path => roots.some(root => within(root,path,false)) || desks.some(root => within(root,path,true)));
 }

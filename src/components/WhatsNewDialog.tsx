@@ -1,12 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// What's new: one page per release, in the approved 0.1.59 design (the
-// whats-new-art/mockup-boards WN1, WN3 and WN4 layouts). The words and the
-// picture names for every version are data in whats-new-pages.ts; this file
-// draws them. Sizes and colours are the mockups'; the colours are the `--wn-*`
-// art-panel tokens in styles.css, which do not follow the skin.
-//
+// Release copy and picture names live in whats-new-pages.ts. The 0.1.61 edition retains its approved English copy.
 // A page is a hero, then a tiles card and a list card when the page has tiles
 // or lines, so a release with one or two pictures still gets its own page. A
 // list card with a few short lines folds the page's full list under them.
@@ -17,9 +12,13 @@
 // none of it, pictures included, rides the first paint. Whoever mounts it
 // decides what each shortcut does and records the page as seen when it
 // closes, however it closes: X, Escape, Got it, Let's go, or any shortcut.
+import "@/lib/face-g5-words";
 import { useNativeDialogLayer } from "@/lib/native-dialog-layer";
 import type { LoadedLayerProps } from "@/components/LazyOverlay";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { t } from "@/lib/i18n";
+import "./ui/look.css";
+import "./ui/look-more.css";
 import { cn } from "@/lib/cn";
 import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "./ui/BoxShell";
 import teamHero from "@/assets/whats-new/team-hero.webp";
@@ -38,6 +37,8 @@ import tileDesktops from "@/assets/whats-new/tile-desktops.webp";
 import tileLabs from "@/assets/whats-new/tile-labs.webp";
 import tileFuigoStart from "@/assets/whats-new/tile-fuigo-start.webp";
 import tileOnePlace from "@/assets/whats-new/tile-one-place.webp";
+import { APP_VERSION } from "@/lib/whats-new";
+import { ClaudeCodeOffer } from "./ClaudeCodeOffer";
 import { whatsNewCards, whatsNewContent, type WhatsNewAction, type WhatsNewArt, type WhatsNewCardKind } from "./whats-new-pages";
 
 export type { WhatsNewAction } from "./whats-new-pages";
@@ -60,6 +61,9 @@ export function whatsNewCardCount(version: string | undefined): number {
   return page ? whatsNewCards(page).length : 0;
 }
 
+/** The list card shows at most this many lines of a page that names no short ones; the rest is under Every change. */
+const MORE_SHOWN = 6;
+
 /** The tiles card's grid: as many columns as tiles, up to three. */
 const TILE_GRID: Record<number, string> = {
   1: "grid-cols-1",
@@ -67,58 +71,47 @@ const TILE_GRID: Record<number, string> = {
   3: "grid-cols-3 max-[820px]:grid-cols-2 max-sm:grid-cols-1",
 };
 
-// Shared control styles. 44px targets everywhere; a visible focus ring that
-// reads on the dark panels.
-const focusRing = "outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--wn-accent)]";
-const primaryDark = cn("min-h-11 cursor-pointer rounded-xl border-0 bg-[var(--wn-accent)] px-5 text-[14px] font-semibold text-[var(--wn-on-accent)] hover:brightness-110", focusRing);
-const ghostDark = cn("min-h-11 cursor-pointer rounded-xl border border-[var(--wn-ghost-edge)] bg-transparent px-[18px] text-[14px] font-medium text-[var(--wn-ink)] hover:bg-white/5", focusRing);
-const headingFocus = "outline-none";
-// What scrolls on a card takes focus, so a keyboard alone can scroll it on a short or narrow window.
-const bodyFocus = "outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--wn-accent)]";
-
-function CloseIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-      <path d="M3 3l10 10M13 3L3 13" />
-    </svg>
-  );
-}
+const focusRing = "focus-visible:outline-2 focus-visible:outline-focus";
+const button = "lk-btn min-h-11";
+const heading = "text-[22px] leading-7 font-semibold outline-none";
+const bodyFocus = "outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus";
 
 /** One dot per card, the current one a long pill. Each dot is a button that
  *  goes to its card, on every card. A one-card page has no pager. */
 function Pager({ index, count, onGo }: { index: number; count: number; onGo?: (index: number) => void }) {
   if (count < 2) return null;
   return (
-    <span role="group" aria-label={`Card ${index + 1} of ${count}`} className="flex">
+    <span role="group" aria-label={t("ux.face-g5.news.group", { n: index + 1, total: count })} className="mr-auto flex items-center">
       {Array.from({ length: count }, (_, dot) => (
         <button
           key={dot}
           type="button"
           data-whats-new-dot={dot}
-          aria-label={`Card ${dot + 1}`}
+          aria-label={t("ux.face-g5.news.card", { n: dot + 1 })}
           aria-current={dot === index ? "step" : undefined}
           onClick={() => onGo?.(dot)}
-          className={cn("flex min-h-11 min-w-6 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent p-0 px-[3px]", focusRing)}
+          className={cn("flex min-h-11 min-w-8 max-[520px]:min-w-11 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent p-0 px-[3px]", focusRing)}
         >
-          <span aria-hidden="true" className={cn("block h-1.5 rounded-[3px]", dot === index ? "w-[18px] bg-[var(--wn-accent)]" : "w-1.5 bg-[var(--wn-ghost-edge)]")} />
+          <span aria-hidden="true" className={cn("block h-1.5 rounded-[3px]", dot === index ? "w-[18px] bg-ink" : "w-1.5 bg-[var(--tile-h)]")} />
         </button>
       ))}
+      <span role="status" className="lk-meta ml-1">{t("ux.face-g5.news.progress", { n: index + 1, total: count })}</span>
     </span>
   );
 }
 
-function ReleaseNotesLink({ url }: { url: string }) {
-  return <a href={url} target="_blank" rel="noopener noreferrer" className={cn("flex min-h-11 items-center rounded-xl px-3 text-[13.5px] font-medium text-[var(--wn-accent-ink)] hover:text-[var(--wn-accent-ink-hover)]", focusRing)}>Read the full release notes</a>;
+function ReleaseNotesLink({ url, original }: { url: string; original: boolean }) {
+  return <a href={url} target="_blank" rel="noopener noreferrer" className={cn("flex min-h-11 items-center rounded-xl px-3 text-[13.5px] font-medium text-ink hover:underline", focusRing)}>{original ? <>Read the full release notes</> : t("ux.face-g5.news.notes")}</a>;
 }
 
-/** The list card's lines: two columns of short bold lines, one column on a phone. */
+/** The list card's lines: two columns of short lines, one column on a phone. */
 function MoreList({ lines }: { lines: readonly string[] }) {
   return (
     <ul className="relative m-0 grid list-none grid-cols-2 gap-x-9 gap-y-3.5 p-0 max-sm:grid-cols-1">
       {lines.map((line) => (
         <li key={line} className="flex items-start gap-3">
-          <span aria-hidden="true" className="mt-[7px] size-1.5 shrink-0 rounded-full bg-[var(--wn-accent)]" />
-          <span className="text-[14.5px] font-semibold leading-[1.45]">{line}</span>
+          <span aria-hidden="true" className="mt-[7px] size-1 shrink-0 rounded-full bg-ink-secondary" />
+          <span className="text-[13.5px] leading-5">{line}</span>
         </li>
       ))}
     </ul>
@@ -142,7 +135,7 @@ export interface WhatsNewCardProps {
 
 /** One card, by index. Rendered alone by the tests; the dialog wraps it. */
 export function WhatsNewCard({ index, version, releaseNotesUrl, onNext, onBack, onGo, onClose, onAction, headingRef }: WhatsNewCardProps): ReactNode {
-  const page = whatsNewContent(version);
+  const page = whatsNewContent(version, t);
   if (!page) return null;
   const cards = whatsNewCards(page);
   const kind: WhatsNewCardKind | undefined = cards[index];
@@ -150,97 +143,102 @@ export function WhatsNewCard({ index, version, releaseNotesUrl, onNext, onBack, 
   const count = cards.length, last = index === count - 1;
   const titleId = `whats-new-title-${index + 1}`;
   const { hero, tiles, more } = page;
+  const short = page.moreShort ?? (more.length > MORE_SHOWN ? more.slice(0, MORE_SHOWN) : undefined);
+  const original = version === "0.1.61";
+  const pager = <Pager index={index} count={count} onGo={onGo} />;
+  const notes = <ReleaseNotesLink url={releaseNotesUrl} original={original} />;
+  const next = <button type="button" className={button} onClick={onNext}>{original ? <>Next</> : t("ux.face-g5.news.next")}</button>;
+  const back = <button type="button" className={button} data-kind="quiet" onClick={onBack}>{t("ux.face-g5.news.back")}</button>;
+  const done = <button type="button" className={button} onClick={onClose}>{original ? <>Let's go</> : t("ux.face-g5.news.start")}</button>;
   if (kind === "hero") {
     return (
-      <section aria-labelledby={titleId} data-whats-new-card="hero" data-whats-new-version={version} className={cn(BOX_FRAME, "whats-new-card relative max-h-[calc(100dvh-32px-2*max(var(--inset-top),var(--inset-bottom)))] w-[min(820px,calc(100vw-32px))] rounded-[22px] border border-[var(--wn-edge)] bg-[var(--wn-panel)] text-[var(--wn-ink)] shadow-[0_30px_90px_rgba(0,0,0,0.6)]")}>
-        {/* On the card, not in what scrolls: a short window cannot take Close away. */}
-        <button type="button" aria-label="Close" onClick={onClose} className={cn("absolute right-3.5 top-3.5 z-10 flex size-11 cursor-pointer items-center justify-center rounded-xl border-0 bg-[var(--wn-close-ground)] text-[var(--wn-close-ink)] hover:text-[var(--wn-ink-strong)]", focusRing)}><CloseIcon /></button>
+      <section aria-labelledby={titleId} data-whats-new-card="hero" data-whats-new-version={version} className={cn(BOX_FRAME, "whats-new-card lk-dialog max-h-[calc(100dvh-32px-2*max(var(--inset-top),var(--inset-bottom)))] w-[min(560px,calc(100vw-24px))]")}>
         <BoxBody tabIndex={0} role="region" aria-labelledby={titleId} className={bodyFocus}>
-        <div className="relative h-[342px] bg-[var(--wn-ground)] max-md:h-[260px] [@media(max-height:720px)]:h-[250px]">
-          <img src={WHATS_NEW_ART[hero.art]} alt={hero.alt} width={820} height={342} decoding="async" className={cn("block h-full w-full", hero.fit)} />
-          <div className="absolute left-[34px] top-[26px] flex gap-2">
-            <span className="rounded-full border border-[var(--wn-chip-edge)] bg-[var(--wn-chip-ground)] px-[11px] py-1.5 text-[12px] font-semibold tracking-[0.06em] text-[var(--wn-accent-ink)]">NEW IN MURAGE {version}</span>
+          <div className="relative h-[190px] bg-[var(--wn-ground)]">
+            <img src={WHATS_NEW_ART[hero.art]} alt={hero.alt} width={560} height={190} decoding="async" className={cn("block h-full w-full", hero.fit)} />
+            <span className="absolute bottom-4 left-5 rounded-full bg-black/60 px-2 py-1 text-[12px] font-medium text-white">
+              {original ? `NEW IN MURAGE ${version}` : t("ux.face-g5.news.version", { version })}
+            </span>
           </div>
-          <h2 id={titleId} ref={headingRef} tabIndex={-1} className={cn("whats-new-display absolute bottom-[30px] left-[34px] right-[34px] m-0 text-[58px] leading-none tracking-[-0.01em] text-[var(--wn-ink-strong)] max-sm:text-[44px]", headingFocus)}>{hero.title}</h2>
-        </div>
-        <p className="m-0 px-[34px] pb-2 pt-6 text-[15.5px] leading-[1.55] text-[var(--wn-ink-body)] max-sm:px-5">{hero.body}</p>
+          <div className="p-5">
+            <h2 id={titleId} ref={headingRef} tabIndex={-1} className={heading}>{hero.title}</h2>
+            <p className="mt-2 text-[13.5px] leading-5 text-ink-secondary">{hero.body}</p>
+          </div>
+          {version === APP_VERSION && <div className="px-5 pb-5 text-[13.5px] leading-5 text-ink-secondary">
+            {t("setup.newDefaults")}
+            <div><ClaudeCodeOffer onOpen={() => onAction("claudeCode")} /></div>
+          </div>}
         </BoxBody>
-        <BoxFoot className="flex-wrap justify-start gap-2.5 px-[34px] pb-[26px] pt-3 max-sm:px-5">
-            <button type="button" className={primaryDark} onClick={() => onAction(hero.action)}>{hero.button}</button>
-            {last
-              ? <><button type="button" className={ghostDark} onClick={onClose}>Got it</button><ReleaseNotesLink url={releaseNotesUrl} /></>
-              : <button type="button" className={ghostDark} onClick={onNext}>Next</button>}
-            <span className="grow" />
-            <Pager index={index} count={count} onGo={onGo} />
+        <BoxFoot className="lk-dialog-foot border-t border-[var(--lk-line-soft)]">
+          {pager}
+          <button type="button" aria-label={t("projects.dialog.close")} data-kind="quiet" className={button} onClick={onClose}>{t("projects.dialog.close")}</button>
+          {last ? <><button type="button" className={button} onClick={onClose}>{t("ux.face-g5.news.got")}</button>{notes}</> : next}
+          <button type="button" className={button} data-kind="primary" onClick={() => onAction(hero.action)}>{hero.button}</button>
         </BoxFoot>
       </section>
     );
   }
   if (kind === "highlights") {
     return (
-      <section aria-labelledby={titleId} data-whats-new-card="highlights" className={cn(BOX_FRAME, "whats-new-card box-border max-h-[calc(100dvh-32px-2*max(var(--inset-top),var(--inset-bottom)))] w-[min(1040px,calc(100vw-32px))] gap-4 rounded-[22px] border border-[var(--wn-edge-soft)] bg-[var(--wn-panel-deep)] text-[var(--wn-ink)] shadow-[0_30px_90px_rgba(0,0,0,0.6)]")}>
-        <BoxHead className="flex-col items-stretch gap-1.5 px-8 pt-[30px] max-sm:px-5">
-          <span className="text-[12px] font-semibold tracking-[0.08em] text-[var(--wn-accent-ink)]">AND THERE'S MORE</span>
-          <h2 id={titleId} ref={headingRef} tabIndex={-1} className={cn("whats-new-display m-0 text-[42px] leading-[1.05]", headingFocus)}>{page.tilesTitle ?? "Made for bigger work"}</h2>
+      <section aria-labelledby={titleId} data-whats-new-card="highlights" className={cn(BOX_FRAME, "whats-new-card lk-dialog max-h-[calc(100dvh-32px-2*max(var(--inset-top),var(--inset-bottom)))] w-[min(560px,calc(100vw-24px))]")}>
+        <BoxHead className="lk-dialog-head flex-col items-stretch gap-1.5">
+          <span className="lk-meta">{original ? "AND THERE'S MORE" : t("ux.face-g5.news.highlights")}</span>
+          <h2 id={titleId} ref={headingRef} tabIndex={-1} className={heading}>{page.tilesTitle ?? "Made for bigger work"}</h2>
         </BoxHead>
-        <BoxBody tabIndex={0} role="region" aria-labelledby={titleId} className={cn("px-8 py-1 max-sm:px-5", bodyFocus)}>
-        <ul className={cn("m-0 grid list-none gap-3.5 p-0", TILE_GRID[Math.min(tiles.length, 3)])}>
+        <BoxBody tabIndex={0} role="region" aria-labelledby={titleId} className={cn("lk-dialog-body", bodyFocus)}>
+        <ul className={cn("m-0 grid list-none gap-3 p-0", TILE_GRID[Math.min(tiles.length, 3)])}>
           {tiles.map((tile) => (
             <li key={tile.action} className="flex">
               <button
                 type="button"
                 data-whats-new-tile={tile.action}
                 onClick={() => onAction(tile.action)}
-                className={cn("flex w-full cursor-pointer flex-col overflow-hidden rounded-2xl border border-[var(--wn-tile-edge)] bg-[var(--wn-tile)] p-0 text-left text-[var(--wn-ink)] transition-colors hover:border-[var(--wn-ghost-edge)]", focusRing)}
+                className={cn("flex w-full cursor-pointer flex-col overflow-hidden rounded-[14px] border border-[var(--lk-line)] bg-panel p-0 text-left hover:bg-[var(--tile)]", focusRing)}
               >
-                <img src={WHATS_NEW_ART[tile.art]} alt={tile.alt} width={316} height={150} decoding="async" className="block h-[150px] w-full object-cover [@media(max-height:720px)]:h-[100px]" />
+                <img src={WHATS_NEW_ART[tile.art]} alt={tile.alt} width={316} height={150} decoding="async" className="block h-[100px] w-full object-cover" />
                 <span className="flex flex-col gap-1 px-3.5 pb-3.5 pt-3">
                   <span className="flex items-center gap-2"><span aria-hidden="true" className={cn("size-2 rounded-full", tile.dot)} /><span className="text-[14.5px] font-semibold">{tile.title}</span></span>
-                  <span className="text-[13px] leading-normal text-[var(--wn-ink-muted)]">{tile.body}</span>
+                  <span className="lk-meta">{tile.body}</span>
                 </span>
               </button>
             </li>
           ))}
         </ul>
         </BoxBody>
-        <BoxFoot className="flex-wrap justify-start gap-2.5 px-8 pb-[26px] max-sm:px-5">
-          <button type="button" className={ghostDark} onClick={onBack}>Back</button>
-          {last
-            ? <><button type="button" className={cn(primaryDark, "px-[22px]")} onClick={onClose}>Let's go</button><ReleaseNotesLink url={releaseNotesUrl} /></>
-            : <><button type="button" className={primaryDark} onClick={onNext}>Next</button><button type="button" className={ghostDark} onClick={onClose}>Got it</button></>}
-          <span className="grow" />
-          <span className="text-[12.5px] text-[var(--wn-ink-faint)] max-sm:hidden">Click any card to try it</span>
-          <span className="ml-3.5"><Pager index={index} count={count} onGo={onGo} /></span>
+        <BoxFoot className="lk-dialog-foot">
+          {pager}
+          {back}
+          {last ? <>{done}{notes}</> : <>
+            {next}
+            <button type="button" data-kind="quiet" className={button} onClick={onClose}>{original ? <>Got it</> : t("ux.face-g5.news.got")}</button>
+          </>}
+          <span className="lk-meta w-full">{original ? <>Click any card to try it</> : t("ux.face-g5.news.try")}</span>
         </BoxFoot>
       </section>
     );
   }
   return (
-    <section aria-labelledby={titleId} data-whats-new-card="more" className={cn(BOX_FRAME, "whats-new-card relative box-border max-h-[calc(100dvh-32px-2*max(var(--inset-top),var(--inset-bottom)))] w-[min(900px,calc(100vw-32px))] gap-[22px] rounded-[22px] border border-[var(--wn-edge-soft)] bg-[var(--wn-panel)] text-[var(--wn-ink)] shadow-[0_30px_90px_rgba(0,0,0,0.6)]")}>
-      <svg width="420" height="420" viewBox="0 0 420 420" aria-hidden="true" className="pointer-events-none absolute -right-[120px] -top-[150px]">
-        <g fill="none" stroke="var(--wn-accent)" strokeOpacity="0.18"><circle cx="210" cy="210" r="90" /><circle cx="210" cy="210" r="140" /><circle cx="210" cy="210" r="190" /></g>
-      </svg>
-      <BoxHead className="relative flex-col items-stretch gap-1.5 px-[38px] pt-[34px] max-sm:px-5">
-        <span className="text-[12px] font-semibold tracking-[0.08em] text-[var(--wn-accent-ink)]">AND A LOT MORE</span>
-        <h2 id={titleId} ref={headingRef} tabIndex={-1} className={cn("whats-new-display m-0 text-[42px] leading-[1.05]", headingFocus)}>{page.moreTitle ?? <>Plus a long list of small wins</>}</h2>
+    <section aria-labelledby={titleId} data-whats-new-card="more" className={cn(BOX_FRAME, "whats-new-card lk-dialog max-h-[calc(100dvh-32px-2*max(var(--inset-top),var(--inset-bottom)))] w-[min(560px,calc(100vw-24px))]")}>
+      <BoxHead className="lk-dialog-head flex-col items-stretch gap-1.5">
+        <span className="lk-meta">{original ? "AND A LOT MORE" : t("ux.face-g5.news.more")}</span>
+        <h2 id={titleId} ref={headingRef} tabIndex={-1} className={heading}>{page.moreTitle ?? <>Plus a long list of small wins</>}</h2>
       </BoxHead>
-      <BoxBody tabIndex={0} role="region" aria-labelledby={titleId} className={cn("relative px-[38px] max-sm:px-5", bodyFocus)}>
-      {page.moreSummary && <p data-whats-new-summary className="relative m-0 mb-4 text-[15px] leading-[1.55] text-[var(--wn-ink-body)]">{page.moreSummary}</p>}
-      <MoreList lines={page.moreShort ?? more} />
+      <BoxBody tabIndex={0} role="region" aria-labelledby={titleId} className={cn("lk-dialog-body", bodyFocus)}>
+      {page.moreSummary && <p data-whats-new-summary className="mb-4 text-[13.5px] leading-5 text-ink-secondary">{page.moreSummary}</p>}
+      <MoreList lines={short ?? more} />
       {/* With short lines on the card, the full list is still here, folded until asked for. */}
-      {page.moreShort && (
+      {short && (
         <details data-whats-new-all className="relative mt-5">
-          <summary className={cn("flex min-h-11 cursor-pointer items-center rounded-xl text-[13.5px] font-medium text-[var(--wn-accent-ink)] hover:text-[var(--wn-accent-ink-hover)]", focusRing)}>{page.moreAllLabel ?? "Every change"}</summary>
+          <summary className={cn("flex min-h-11 cursor-pointer items-center rounded-xl text-[13.5px] font-medium text-ink hover:underline", focusRing)}>{page.moreAllLabel ?? t("ux.face-g5.news.all")}</summary>
           <div className="pt-2"><MoreList lines={more} /></div>
         </details>
       )}
       </BoxBody>
-      <BoxFoot className="relative flex-wrap justify-start gap-2.5 px-[38px] pb-7 max-sm:px-5">
-        {index > 0 && <button type="button" className={ghostDark} onClick={onBack}>Back</button>}
-        <button type="button" className={cn(primaryDark, "px-[22px]")} onClick={onClose}>Let's go</button>
-        <ReleaseNotesLink url={releaseNotesUrl} />
-        <span className="grow" />
-        <Pager index={index} count={count} onGo={onGo} />
+      <BoxFoot className="lk-dialog-foot">
+        {pager}
+        {index > 0 && back}
+        {done}
+        {notes}
       </BoxFoot>
     </section>
   );

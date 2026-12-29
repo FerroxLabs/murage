@@ -11,7 +11,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   LOCAL_COMPUTER_AUTO_WARNING,
-  LOCAL_COMPUTER_FULL_ACCESS_WARNING,
   LOCAL_COMPUTER_NO_LIMITS_WARNING,
   LocalComputerAutoWarning,
 } from "./LocalComputerAutoWarning";
@@ -33,11 +32,11 @@ describe("the this-computer warning names the mode being switched on", () => {
     const markup = render("full");
     expect(markup).toContain("Allow Full access on this computer?");
     expect(markup).not.toContain("Allow Auto mode on this computer?");
-    expect(markup).toContain(LOCAL_COMPUTER_FULL_ACCESS_WARNING);
+    expect(markup).toContain(`Full access will let this bot click, type, and run tools on this computer without asking first. ${t("ux.l1.confirm.fullStill")} Continue only if you are watching.`);
   });
 
   it("never promises Full access keeps the stops Auto keeps", () => {
-    expect(LOCAL_COMPUTER_FULL_ACCESS_WARNING).not.toContain("still stop");
+    expect(render("full")).not.toContain("still stop");
     expect(render("full")).not.toContain("Destructive and sensitive actions still stop");
   });
 
@@ -56,6 +55,17 @@ describe("the this-computer warning names the mode being switched on", () => {
       const expected = renderToStaticMarkup(createElement("p", null, t("ux.lcopyb.level.unlimitedHere")));
       expect(markup).toContain(expected.slice(3, -4));
       if (code !== "en") expect(t("ux.lcopyb.level.unlimitedHere")).not.toBe(LOCAL_COMPUTER_NO_LIMITS_WARNING);
+    } finally {
+      await setLocale("en");
+    }
+  });
+
+  it.each(["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"])("says what Full access still asks for, in the card's own sentence, in %s", async (code) => {
+    try {
+      await setLocale(code);
+      const escaped = renderToStaticMarkup(createElement("p", null, t("ux.l1.confirm.fullStill"))).slice(3, -4);
+      expect(render("full")).toContain(escaped);
+      if (code !== "en") expect(render("full")).not.toContain("Full access will let this bot");
     } finally {
       await setLocale("en");
     }

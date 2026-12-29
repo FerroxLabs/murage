@@ -226,6 +226,10 @@ const REFUSAL_LINES: Record<string, string> = {
   // H145: Flux refused the saved model for this plan (server/drivers/headless-text-only.ts "plan").
   "refused:unsupported:plan:planLocked": NOT_ON_PLAN_LINE,
   "refused:unsupported:auth:modelRetired": "Flux no longer offers this model. Pick a different model for this bot.",
+  // Flux refuses the key itself: the engine is fine, so the held line names the key.
+  "refused:unsupported:auth:keyExpired": "The provider did not accept this key. Change it in Settings or sign in again.",
+  "refused:unsupported:auth:keyNotAccepted": "The provider did not accept this key. Change it in Settings or sign in again.",
+  "refused:unsupported:auth:keyBlocked": "This Flux Router key is blocked. Contact support@fluxrouter.ai.",
   "refused:unsupported": "Held: this engine cannot answer using only text",
   "refused:transient": "Paused: the engine did not answer in time",
   "refused:unstable": "Stopped: this run did not finish",

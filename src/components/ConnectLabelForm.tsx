@@ -8,6 +8,7 @@
 // Nothing here starts a sign-in on its own; only a confirmed, non-empty label
 // reaches onConfirm, typed as a ConfirmedConnectLabel so nothing else fits
 // where a sign-in asks for one.
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { useState } from "react";
 
 import {
@@ -18,6 +19,7 @@ import {
   type ConfirmedConnectLabel,
 } from "@/lib/connect-app";
 import { t } from "@/lib/i18n";
+import { escapeCancels } from "@/lib/composer-enter";
 
 export { confirmedConnectLabel };
 
@@ -93,7 +95,7 @@ export function ConnectLabelFormView(props: ConnectLabelFormViewProps) {
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             // Cancel only the label form; a dialog around it stays open.
-            if (event.key !== "Escape") return;
+            if (!escapeCancels(event)) return;
             event.preventDefault();
             event.stopPropagation();
             onCancel();
@@ -127,6 +129,7 @@ export function ConnectLabelFormView(props: ConnectLabelFormViewProps) {
 
 export function ConnectLabelForm(props: ConnectLabelFormProps) {
   const [draft, setDraft] = useState(props.initial);
+  useFrameDraft(draft !== props.initial);
   const [problem, setProblem] = useState("");
   return <ConnectLabelFormView {...props} draft={draft} setDraft={setDraft} problem={problem} setProblem={setProblem} />;
 }

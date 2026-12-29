@@ -6,7 +6,10 @@ import { cleanup, installDOMHarness, mount, settle } from "../testing/dom-harnes
 import { BrowserExtensionPanel } from "./BrowserExtensionPanel";
 
 const fixture = vi.hoisted(() => ({ api: vi.fn(), dispatch: vi.fn() }));
-vi.mock("@/state/store", () => ({ api: fixture.api, useStore: () => ({ dispatch: fixture.dispatch }) }));
+vi.mock("@/state/store", async original => ({
+  ...await original<typeof import("@/state/store")>(),
+  api: fixture.api, useStore: () => ({ dispatch: fixture.dispatch }),
+}));
 
 const base = "/api/bots/fixture/browser-extension";
 const sitesPath = `${base}/sites?profileId=profile`;

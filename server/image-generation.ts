@@ -8,10 +8,11 @@ import { redactSecretsInText } from "./redact.ts";
 import { IMAGE_GENERATION_REFERENCE_MAX, IMAGE_GENERATION_REFERENCE_MAX_TOTAL_BYTES } from "../shared/media-assets.ts";
 import { GENERATED_IMAGE_MAX_BYTES, GENERATED_IMAGE_RECEIVE_MAX_BYTES, decodeGeneratedImage, type DecodedGeneratedImage } from "./generated-image.ts";
 import {
-  FLUX_FAMILY_IDS, FLUX_LEGACY_IDS, IMAGE_FORMATS, IMAGE_NEGATIVE_PROMPT_MAX, IMAGE_PROMPT_HARD_MAX, IMAGE_QUALITIES, IMAGE_RESOLUTIONS, OPENAI_IMAGE_MODELS,
-  assembleImagePrompt, builtInImageCapabilities, exactTarget, fluxBuiltInModels, fluxImageModelLabel, openRouterCapabilities, parseFluxImageCatalogue, promptTooLongMessage,
+  FLUX_FAMILY_IDS, FLUX_LEGACY_IDS, IMAGE_FORMATS, IMAGE_NEGATIVE_PROMPT_MAX, IMAGE_PROMPT_HARD_MAX, IMAGE_QUALITIES, IMAGE_RESOLUTIONS, OPENAI_IMAGE_DEFAULT, OPENAI_IMAGE_MODELS,
+  assembleImagePrompt, builtInImageCapabilities, exactTarget, fluxBuiltInModels, fluxImageModelLabel, isRetiredFluxImageModel, openRouterCapabilities, parseFluxImageCatalogue, promptTooLongMessage,
   resolveImageSize, sentModelFor, type FluxCatalogue, type ImageModelCapabilities, type ImageSizeRequest, type ResolvedImageSize,
 } from "../shared/image-capabilities.ts";
+import { currentFluxImage, isEndingFluxImage, isShutDownModel, shutDownImageLine } from "../shared/model-shutdowns.ts";
 import {
   BUFFERED_DEADLINE_MS, ImageDeliveryError, LONG_RENDER_SECONDS, RENDER_CEILING_MS, defaultSleep, idleTimeoutMs, idleWatch, parseImageJob, pollImageJob, readImageEventStream,
 } from "./image-delivery.ts";
@@ -71,6 +72,8 @@ export interface ImageModelOption {
   capabilities: ImageModelCapabilities;
   /** An older id that stands for a base model at a fixed quality and size. */
   aliasOf?: string;
+  /** Flux ends it soon (shared/model-shutdowns.ts): works for whoever has it, offered to nobody new. */
+  ending?: true;
   /** What the Flux catalogue says about the model right now, when it says. */
   status?: { state: "ok" | "degraded" | "down"; checkedAt?: string; lastGoodAt?: string };
 }
@@ -240,8 +243,9 @@ const EDIT_URLS: Partial<Record<ImageProvider, string>> = {
   openai: "https://api.openai.com/v1/images/edits", xai: "https://api.x.ai/v1/images/edits", openrouter: "https://openrouter.ai/api/v1/images",
   flux: "https://api.fluxrouter.ai/v1/images/edits", google: GOOGLE_API,
 };
-/** OpenRouter models admitted for reference edits, each pinned to one upstream endpoint. */
-const OPENROUTER_EDIT_ENDPOINTS: Readonly<Record<string, string>> = { "openai/gpt-image-2": "openai" };
+/** OpenRouter models admitted for reference edits, each pinned to one upstream endpoint. OpenAI documents PNG output for each, so a list
+ * that leaves the format out still counts as PNG. */
+const OPENROUTER_EDIT_ENDPOINTS: Readonly<Record<string, string>> = { "openai/gpt-image-2.6-flare": "openai", "openai/gpt-image-2": "openai" };
 const OPENROUTER_EDIT_REASON = "Reference editing is not enabled for this OpenRouter model.";
 const OPENROUTER_EDIT_UNVERIFIED = "Reference editing could not be verified on this model's pinned endpoint.";
 const CREATES_ONLY = "This model only creates images; it does not edit references.";
@@ -368,7 +372,7 @@ function endpointRows(info: unknown): Array<{ tag: string; parameters: unknown }
     ? [{ tag: item.provider_tag, parameters: item.supported_parameters }] : []);
 }
 function rasterCompatible(parameters: unknown, match: EndpointMatch): boolean {
-  return (rasterFormat(parameters) === match.outputFormat || (match.modelId === "openai/gpt-image-2" && values(parameters, "output_format").length === 0))
+  return (rasterFormat(parameters) === match.outputFormat || (Boolean(pinnedEditTag(match.modelId)) && values(parameters, "output_format").length === 0))
     && (!match.quality || values(parameters, "quality").includes(match.quality)) && (!match.size || values(parameters, "size").includes(match.size));
 }
 /**
@@ -404,7 +408,7 @@ export function parseOpenRouterImageCatalog(payload: unknown): ImageModelOption[
     seen.add(row.id);
     if (!record(row.architecture) || !strings(row.architecture.output_modalities).includes("image")) continue;
     const format = rasterFormat(row.supported_parameters);
-    const documentedGpt2 = row.id === "openai/gpt-image-2" && values(row.supported_parameters, "output_format").length === 0;
+    const documentedGpt2 = Boolean(pinnedEditTag(row.id)) && values(row.supported_parameters, "output_format").length === 0;
     const video = strings(row.architecture.output_modalities).includes("video");
     const generate = !video && Boolean(format || documentedGpt2);
     const qualities = values(row.supported_parameters, "quality"), sizes = values(row.supported_parameters, "size");
@@ -418,15 +422,16 @@ export function parseOpenRouterImageCatalog(payload: unknown): ImageModelOption[
   }
   return models;
 }
+const ending = (id: string): Partial<ImageModelOption> => isEndingFluxImage(id) ? { ending: true } : {};
 /** The models a connection offers without asking its provider; the release check (scripts/model-freshness.mjs) reads them here. */
 export function staticCatalog(connection: Pick<ImageConnection, "id" | "provider">): ImageCatalog {
   const base = { connectionId: connection.id, provider: connection.provider };
-  if (connection.provider === "openai") return { ...base, defaultModel: "gpt-image-2", models: OPENAI_IMAGE_MODELS.map(id => modelOption(id, id, builtInImageCapabilities("openai", id)!)) };
+  if (connection.provider === "openai") return { ...base, defaultModel: OPENAI_IMAGE_DEFAULT, models: OPENAI_IMAGE_MODELS.filter(id => !isShutDownModel(id)).map(id => modelOption(id, id, builtInImageCapabilities("openai", id)!)) };
   if (connection.provider === "flux") return { ...base, defaultModel: "flux-image", capabilitySource: "built-in",
-    models: fluxBuiltInModels().map(model => modelOption(model.id, model.label, model.capabilities, model.aliasOf ? { aliasOf: model.aliasOf } : {})) };
+    models: fluxBuiltInModels().filter(model => currentFluxImage(model.id) === model.id).map(model => modelOption(model.id, model.label, model.capabilities, { ...(model.aliasOf ? { aliasOf: model.aliasOf } : {}), ...ending(model.id) })) };
   if (connection.provider === "google") return { ...base, defaultModel: GOOGLE_DEFAULT_MODEL, models: GOOGLE_MODELS.map(model => modelOption(model.id, model.label, builtInImageCapabilities("google", model.id)!)) };
   if (connection.provider === "xai") return { ...base, defaultModel: null, models: [modelOption("grok-imagine-image-2.0", "Grok Imagine Image 2.0", builtInImageCapabilities("xai", "grok-imagine-image-2.0")!, { editQualities: [] })] };
-  return { ...base, defaultModel: "openai/gpt-image-2", models: [] };
+  return { ...base, defaultModel: `openai/${OPENAI_IMAGE_DEFAULT}`, models: [] };
 }
 /** The Flux rows with a catalogue: its entries first, each alias as a row of
  * its own, and every built-in id the catalogue does not mention kept so an
@@ -440,19 +445,20 @@ function fluxCatalogFrom(connection: ImageConnection, catalogue: FluxCatalogue):
     const legacy = FLUX_LEGACY_IDS[id] && !FLUX_FAMILY_IDS.has(id) ? builtInImageCapabilities("flux", id) : null;
     return legacy ? { ...legacy, maxReferences: from.maxReferences, maxReferenceBytes: from.maxReferenceBytes, maxReferenceBytesTotal: from.maxReferenceBytesTotal, delivery: from.delivery, source: "catalogue" } : null;
   };
-  for (const entry of catalogue.entries) {
+  const entries = catalogue.entries.filter(entry => currentFluxImage(entry.id) === entry.id);
+  for (const entry of entries) {
     const status = entry.status ? { status: entry.status } : {};
     const legacy = pinned(entry.id, entry.capabilities);
-    rows.push(modelOption(entry.id, entry.label, legacy ?? entry.capabilities, { availability: "catalog-listed", ...status, ...(legacy ? { aliasOf: FLUX_LEGACY_IDS[entry.id]!.base } : {}) }));
+    rows.push(modelOption(entry.id, entry.label, legacy ?? entry.capabilities, { availability: "catalog-listed", ...status, ...(legacy ? { aliasOf: FLUX_LEGACY_IDS[entry.id]!.base } : {}), ...ending(entry.id) }));
     seen.add(entry.id);
   }
-  for (const entry of catalogue.entries) for (const alias of entry.aliases) {
+  for (const entry of entries) for (const alias of entry.aliases) {
     if (seen.has(alias)) continue;
-    rows.push(modelOption(alias, fluxImageModelLabel(alias) ?? alias, pinned(alias, entry.capabilities) ?? entry.capabilities, { availability: "catalog-listed", aliasOf: entry.id }));
+    rows.push(modelOption(alias, fluxImageModelLabel(alias) ?? alias, pinned(alias, entry.capabilities) ?? entry.capabilities, { availability: "catalog-listed", aliasOf: entry.id, ...ending(entry.id) }));
     seen.add(alias);
   }
   for (const model of staticCatalog(connection).models) if (!seen.has(model.id)) rows.push(model);
-  return { connectionId: connection.id, provider: "flux", defaultModel: catalogue.defaultModel ?? "flux-image", capabilitySource: "catalogue", models: rows };
+  return { connectionId: connection.id, provider: "flux", defaultModel: catalogue.defaultModel ? currentFluxImage(catalogue.defaultModel) : "flux-image", capabilitySource: "catalogue", models: rows };
 }
 const dataUrl = (reference: ImageReference) => `data:${reference.mime};base64,${reference.bytes.toString("base64")}`;
 /**
@@ -533,7 +539,7 @@ function safeUsage(payload: Record<string, unknown>): GeneratedImageMetadata["us
 }
 /** Up to three other models on this connection that pass `accepts`, by id. */
 function otherModels(catalog: ImageCatalog, current: string, edit: boolean, accepts: (capabilities: ImageModelCapabilities) => boolean): string[] {
-  return catalog.models.filter(model => model.id !== current && model.generate && !model.disabledReason && !model.aliasOf && (!edit || model.edit) && accepts(model.capabilities)).map(model => model.id).slice(0, 3);
+  return catalog.models.filter(model => model.id !== current && model.generate && !model.disabledReason && !model.ending && !model.aliasOf && !isRetiredFluxImageModel(model.id) && (!edit || model.edit) && accepts(model.capabilities)).map(model => model.id).slice(0, 3);
 }
 const orChoose = (models: string[], none: string) => models.length ? `choose ${models.join(", ")}` : none;
 
@@ -617,7 +623,7 @@ export interface ImageProbeResult { ok: boolean; free: boolean; durationMs: numb
  * An older alias id is one line naming its base, quality and size (the bot
  * passes quality on the base instead); the router's alias maps stay here. */
 export function imageModelsForBots(catalog: ImageCatalog): unknown[] {
-  return catalog.models.map(model => {
+  return catalog.models.filter(model => !model.ending).map(model => {
     const { qualityAliases: _aliases, sizeAliases: _sizes, sizeRule, ...capabilities } = model.capabilities;
     const common = { id: model.id, label: model.label, generate: model.generate, edit: model.edit, availability: model.availability,
       ...(model.lastGoodAt !== undefined ? { lastGoodAt: new Date(model.lastGoodAt).toISOString() } : {}), ...(model.lastFailedAt !== undefined ? { lastFailedAt: new Date(model.lastFailedAt).toISOString() } : {}),
@@ -862,10 +868,12 @@ export class ImageGenerationService {
       // the built-in table on any failure, so checks after it stay local.
       externalReadStarted = connection.provider === "openrouter";
       const catalog = await this.getCatalog(connection.id, { signal, discoverEdits: false }); active();
-      const modelId = request.model ?? catalog.defaultModel;
+      const named = request.model ?? catalog.defaultModel;
+      const modelId = named && connection.provider === "flux" ? currentFluxImage(named) : named;
       if (connection.provider === "flux" && ["flux-image-gpt2-high", "flux-image-gpt2-xl"].includes(modelId ?? "")) fail("unsupported-model", "This Flux GPT Image 2 alias is unavailable. Choose flux-image-gpt25-xhigh or flux-image-gpt25-xl explicitly; your selection was not changed.");
       if (!modelId) { const offered = catalog.models.filter(item => item.generate && !item.disabledReason).map(item => item.id); fail("model-required", `This image connection has no default model, so a model must be named. Nothing was sent. ${offered.length ? `Pass model: ${offered.join(", ")}, or choose` : "Choose"} a model in Settings → Images.`); }
       const model = catalog.models.find(item => item.id === modelId);
+      if (!model && isShutDownModel(modelId)) fail("unsupported-model", shutDownImageLine(modelId!));
       if (!model?.generate) fail("unsupported-model", "This model is not available for supported raster image generation.");
       const caps = model!.capabilities;
       if (edit) {

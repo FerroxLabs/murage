@@ -45,6 +45,20 @@ export const FLUX_RETIRED_MODELS: readonly string[] = Object.freeze([
   "flux-pinned-kimi-k2-7-code-highspeed", "flux-pinned-qwen3-coder-plus", "flux-pinned-qwen-3-coder-cerebras", "flux-pinned-qwen3-max",
   "flux-pinned-codestral", "flux-pinned-devstral-medium",
 ]);
+/** The successor Flux names for each ended pin (MAIN-RULING r245). It can cost more, so the refusal names it and the owner picks it.
+ *  devstral-medium has none. */
+const FLUX_SUCCESSORS: Readonly<Record<string, string>> = Object.freeze({
+  "flux-pinned-kimi-k2-6": "flux-pinned-kimi-k3-1", "flux-pinned-kimi-k2-5": "flux-pinned-kimi-k3-1",
+  "flux-pinned-kimi-k2-groq": "flux-pinned-kimi-k3-1", "flux-pinned-kimi-k2-7-code": "flux-pinned-kimi-k3-1",
+  "flux-pinned-kimi-k2-7-code-highspeed": "flux-pinned-kimi-k3-1-highspeed", "flux-pinned-codestral": "flux-pinned-mistral-small",
+  "flux-pinned-qwen3-coder-plus": "flux-pinned-qwen3-7-plus", "flux-pinned-qwen-3-coder-cerebras": "flux-pinned-qwen3-7-plus",
+  "flux-pinned-qwen3-max": "flux-pinned-qwen4-max",
+});
+/** The successor to name to the owner of a bot on this pin; null when there is none. */
+export function fluxOwnerPick(id: string | null | undefined): string | null {
+  const bare = (id ?? "").replace(/^flux(?:::|\/)/, "");
+  return Object.hasOwn(FLUX_SUCCESSORS, bare) ? FLUX_SUCCESSORS[bare]! : null;
+}
 const RETIRED = new Set(FLUX_RETIRED_MODELS);
 /** A retired Flux pin, bare or behind an engine's own prefix (`flux::`, `flux/`). */
 export function isRetiredFluxModel(id: string | null | undefined): boolean {
@@ -58,4 +72,10 @@ const SHIPPED = new Set(FLUX_SHIPPED_MODELS);
 /** One of the Flux models Murage recognises (a tier, a pin or a retired pin), by its bare id: such a pick is never refused here. */
 export function isShippedFluxModel(id: string | null | undefined): boolean {
   return typeof id === "string" && (SHIPPED.has(id) || RETIRED.has(id));
+}
+
+/** The bare Flux model behind a picker id, or null when the id is not Flux Router's: `flux-auto`, Codex's `flux::flux-auto` and
+ *  OpenCode's `flux/flux-auto`. `ollama::flux-auto` is a local model that happens to be named flux-auto, so it is not one. */
+export function fluxModelId(id: string | null | undefined): string | null {
+  return /^(?:flux(?:::|\/)|(?!.*::))(flux-.*)$/s.exec(id ?? "")?.[1] ?? null;
 }

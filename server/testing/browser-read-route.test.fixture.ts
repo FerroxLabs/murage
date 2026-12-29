@@ -1,4 +1,5 @@
 import { afterEach, expect, vi } from 'vitest';
+import { privateTestDirectorySync } from './private-test-dir.ts';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -45,7 +46,8 @@ import { BrowserExtensionApprovals } from '../browser-extension-approvals.ts';
 import { randomUUID } from 'node:crypto';
 import type { BrowserExtensionCommand, BrowserExtensionResponse, BrowserExtensionHello } from '../../shared/browser-extension-protocol.ts';
 export async function extensionReadFixture(noLimits = false, never = false, origin: 'owner' | 'owner-channel' | 'routine' | 'other' = 'owner', mode: 'step' | 'task' = 'task', extra: Partial<Parameters<typeof createBrowserExtensionService>[0]> = {}, captureGate?: () => Promise<void>, pageText = source) {
-  const dir = browserReadTempDir('webread-extension-');
+  const { root, directory: dir } = privateTestDirectorySync(join(tmpdir(), 'webread-extension-'));
+  dirs.push(root);
   const world = createContext({ document: { documentElement: { outerHTML: `<p>${pageText}</p>` } } });
   let captures = 0, nativeReads = 0;
   const engineCalls: string[] = [];

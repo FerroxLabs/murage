@@ -11,6 +11,8 @@ import { FLUX_BILLING_PAGE } from "./flux-links.ts";
 import type { ProviderErrorInfo } from "./provider-error.ts";
 import type { ProviderPreset } from "./provider-connections.ts";
 
+export const DEEPSEEK_KEY_NOTE = "DeepSeek Harness needs a DeepSeek API key. Configure it in dsh or set DEEPSEEK_API_KEY, then check again.";
+
 /** Whose account the request ran on: the owner's own sign-in, the owner's own pasted key, or their Flux plan. */
 export type ServiceAccount = "own-sign-in" | "own-key" | "flux";
 export interface ServiceIdentity {

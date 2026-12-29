@@ -89,6 +89,15 @@ export const SECTION_PAGES: readonly SettingsPageEntry[] = [
   { id: "about", group: "app", simple: true },
 ];
 
+/** The headings on the full Settings page (settings-page-2 DESIGN.md section 2), as locale keys: Models and who pays, What bots
+ *  can use, Phone and messaging, Every bot, This app. A group without one keeps its heading. Ids, order and pages are the same. */
+export const NEW_GROUP_NAMES: Readonly<Partial<Record<SettingsPageGroup, string>>> = {
+  keys: "settings.names.group.keys",
+  access: "settings.names.group.access",
+  phone: "settings.names.group.phone",
+  allBots: "settings.names.group.allBots",
+};
+
 /** The heading each page sat under before the approved names, as locale keys: still found by Settings search and the
  *  palette (decision 5: "the old names stay as search aliases"). */
 export const OLD_GROUP_NAMES: Readonly<Record<SettingsPage, readonly string[]>> = {

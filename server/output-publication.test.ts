@@ -178,6 +178,14 @@ it("keeps verified receipts for a failed or cancelled turn but registers and ann
   expect(receipts[0]!.messageId).toBeUndefined();
 });
 
+it("lists the files of a turn that lost only its closing text", async () => {
+  const f = fixture();
+  f.dispatch();
+  f.write("outputs/report.html", "<p>whole</p>");
+  await f.publisher.publishTerminalOutputs({ type: "turn.completed", threadId: f.bot.threadId, eventId: "cut", turnId: `turn-${f.runId}`, ok: false, stopReason: "max_tokens", closingTextCut: true } as never);
+  expect(f.cards().map(card => card.text)).toEqual(["Saved file: report.html"]);
+});
+
 it("treats a stopped turn (ok:true, stopReason cancelled) like a cancelled one: receipts retained, nothing registered or announced (STOP1, U-02)", async () => {
   const f = fixture();
   f.dispatch();

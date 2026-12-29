@@ -1,8 +1,11 @@
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
 import { awaitOwnedWork, OWNED_WORK_TIMEOUT_MS } from './server-child-lifecycle.mjs';
 import { createLocalEngineLogin } from './engine-login-local.mjs';
+
+const { cuaCleanupStage, cuaStopStageMs } = createRequire(import.meta.url)("./cua-windows-runtime.cjs");
 
 // Execute the production cleanup function with only synthetic owned resources.
 // In particular, no Electron app, installed engine or user's profile is opened.
@@ -26,6 +29,7 @@ function fixture({ login, android = Promise.resolve() }) {
     SERVER_CHILD_STOP_TIMEOUT_MS: 17000, desktopStartup: Promise.resolve(), backupToolCheck: Promise.resolve(),
     backupRemoteOperations: new Set(), credentialWrites: new Set(), companionStarts: new Set(),
     stopDesktopCompanion: done, browserLifecycleCleanups: new Map(), browserHost: null,
+    cuaCleanupStage, cuaStopStageMs,
     cuaReady: Promise.resolve(), CUA_STOP_TIMEOUT_MS: 2500, stopCua: done, beginCuaShutdown() {},
     desktopDataOwner: { release }, exitedServerChildren: new Set(),
   };
@@ -70,17 +74,18 @@ it('GH21: a real sign-in already checking its final reply cannot hold backup cle
     if (path === '/api/engine-setup-check') return reply;
     throw Error('Unexpected synthetic request');
   });
-  const runner = createLocalEngineLogin({ api, spawn: () => child, killTree() {} });
+  const runner = createLocalEngineLogin({ platform: "darwin", api, spawn: () => child, killTree() {} });
   expect(await runner.start({ sender: { send() {} }, instanceId: 'synthetic' })).toMatchObject({ ok: true });
   child.emit('close', 0);
   for (let n = 0; n < 20; n++) await Promise.resolve();
-  expect(api).toHaveBeenCalledWith('/api/engine-setup-check', { instanceId: 'synthetic' }, { timeoutMs: 120000 });
+  expect(api).toHaveBeenCalledWith('/api/engine-setup-check', { instanceId: 'synthetic', signingIn: true }, { timeoutMs: 120000, signal: expect.any(AbortSignal) });
   const f = fixture({ login: Promise.resolve() });
   f.deps.localEngineLogin = runner;
   let outcome = 'pending';
   const cleanup = f.run().then(() => { outcome = 'done'; }, () => { outcome = 'failed'; });
   await vi.advanceTimersByTimeAsync(OWNED_WORK_TIMEOUT_MS + 1);
   expect(outcome).toBe('failed');
+  expect(runner.isOpen()).toBe(false);
   expect(f.release).not.toHaveBeenCalled();
   finishReply({ status: 200, body: { result: 'ready' } });
   await cleanup; await f.run();

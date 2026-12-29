@@ -50,7 +50,7 @@ describe("GET /api/help/search", () => {
 
   // LEDGER-1026 H07: help answers with Sean's locked Forget sentence (12-07), never the "Forget means gone" draft.
   it("answers a Forget question with the locked sentence and never the draft claim", () => {
-    const locked = "Forget removes this memory. Your bots stop using it at once and it leaves their notebooks. Your chats are not changed: delete a chat to remove its messages.";
+    const locked = "Forget removes this memory. Your bots stop using it from the next reply and it leaves their notebooks. Your chats are not changed: delete a chat to remove its messages.";
     const texts = (q: string) => ((get(`?q=${encodeURIComponent(q)}`)?.body as HelpSearchAnswer).results).map((r) => r.text);
     expect(texts("forget means gone").filter((t) => /forget means gone/i.test(t))).toEqual([]);
     expect(texts("forget memory notebooks chats").some((t) => t.includes(locked))).toBe(true);
@@ -64,7 +64,7 @@ describe("GET /api/help/search", () => {
 // LEDGER-1026 H07 through the booted server (ASTRA :19793): a real server with its own data directory and port answers the
 // help panel's request at server/index.ts (GET /api/help/search). Two cases, so each assertion is reached on its own.
 describe.skipIf(process.platform === "win32")("GET /api/help/search on a booted server", () => {
-  const locked = "Forget removes this memory. Your bots stop using it at once and it leaves their notebooks. Your chats are not changed: delete a chat to remove its messages.";
+  const locked = "Forget removes this memory. Your bots stop using it from the next reply and it leaves their notebooks. Your chats are not changed: delete a chat to remove its messages.";
   let fixture: VerificationServer, headers: Record<string, string>;
   const texts = async (q: string) => {
     const response = await fetch(`${fixture.info.url}/api/help/search?q=${encodeURIComponent(q)}`, { headers });

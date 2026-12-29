@@ -1,3 +1,4 @@
+import { pinEngineAccount } from "../engine-account-env.ts";
 import { registerBusyloopPayloadSite, fluxRouteFor, registerBusyloopRequestSite } from "../../shared/flux-route.ts";
 import { plainMentions } from "./outsider-turn.ts";
 import { classifyBedrockName } from "../bedrock-env.ts";
@@ -127,6 +128,7 @@ async function runHeadlessCliNow(o: HeadlessRunOptions): Promise<TextOnlyTurnRes
   let commitFailed: MemorySendCommitFailed | undefined;
   // The bot this reflection runs for: the launcher refuses a Cloud run that names none.
   const env: Record<string, string | undefined> = { ...o.env };
+  pinEngineAccount(env);
   cloudTurnBot(env, o.context?.botId);
   const spawnIt = () => spawnCli(o.cli, o.args, { cwd: o.cwd, env, stdio: ["pipe", "pipe", "pipe"] }, job);
   // Each attempt owns a unique root. A refused send must not write the private words: the gate decides and commits the release first
@@ -202,7 +204,8 @@ async function runHeadlessCliNow(o: HeadlessRunOptions): Promise<TextOnlyTurnRes
     if (!resultTimer && chunk.includes('"result"')) resultTimer = setTimeout(() => { void stop(); }, o.postResultGraceMs ?? 10_000);
   });
   const ledgerUsage = (usage: TextOnlyTurnResult["usage"]) => (o.fluxUsage ?? o.schemaInPrompt)
-    ? fluxUsageReport({ prompt_tokens: usage?.inputTokens, completion_tokens: usage?.outputTokens, replyBytes: bytes, engineRun: true })
+    ? fluxUsageReport({ prompt_tokens: usage?.inputTokens, completion_tokens: usage?.outputTokens, replyBytes: bytes, engineRun: true,
+        atReserve: !resultSeen && (aborted || deadlineHit || timedOut) })
     : headlessUsageReport(usage, resultSeen, o.requestBytes ?? 0, bytes, answerBytes);
   const accountUsage = () => {
     const reported = reportedUsage ?? parseHeadlessMessages(Buffer.concat(chunks), observeFluxFrame).result?.usage;
@@ -412,7 +415,7 @@ async function withOneSchemaRetry(signal: AbortSignal, gate: LearningGate, run: 
     return { ...(preserveFirst ? first : second), ...(usage ? { usage } : {}), ...(first.reportedOverLimit || second.reportedOverLimit ? { reportedOverLimit: true } : {}) };
   } finally {
     // with no report at all the call is left to the lease's own finish, exactly as a single run is
-    if (reports.length || journaled) reportMemoryUsage({...sumUsageReports(reports),...(journaled?{extraUnseen}:{})});
+    if (reports.length || journaled) reportMemoryUsage({...sumUsageReports(reports),...(journaled?{extraUnseen,atReserve:false}:{atReserve:reports[0]?.atReserve})});
   }
 }
 
@@ -448,8 +451,11 @@ async function headlessAttempt(input: TextOnlyTurnInput, cfg: HeadlessEngineConf
     if (!bound.ok) { removeTempRoot(cfg.tmpBase, temp.root); return settledWithout(bound.verdict); }
     cleanup = bound.cleanup;
     model = bound.model;
-    env = buildReflectionEnv(cfg.engine, cfg.pathValue ?? augmentedPath(), temp.home, temp.root, bound.env);
-    if (cfg.engine === "fuigo") pinReflectionFuigoConfig(temp.home);
+    env = buildReflectionEnv(cfg.engine, cfg.pathValue ?? augmentedPath(), temp.home, temp.root, bound.env, input.providerRoute?.contextWindow);
+    if (cfg.engine === "fuigo") {
+      env.FUIGO_DEFAULT_MODEL = model;
+      pinReflectionFuigoConfig(temp.home);
+    }
     // Flux Memory: a reflection is background work, so a Flux-routed child carries off/off
     // (PROPOSAL-v2 5.4, same overlay the engine's turns use).
     if (reflectionRoutesToFlux(input, cfg)) {

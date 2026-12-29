@@ -26,7 +26,12 @@ export function browserProfilesForPatch(profiles: BrowserProfileRecord[]): Array
 }
 
 export function browserProfileReplacementPatch(next: BrowserProfileRecord[], expected: BrowserProfileRecord[]) {
-  return { browserProfiles: browserProfilesForPatch(next), expectedBrowserProfiles: browserProfilesForPatch(expected) };
+  const deleting = expected.some(({ id }) => !next.some(profile => profile.id === id));
+  return {
+    browserProfiles: browserProfilesForPatch(next),
+    expectedBrowserProfiles: browserProfilesForPatch(expected),
+    ...(deleting && { expectedBrowserPartitions: expected.map(profile => profile.partitionId ?? profile.id) }),
+  };
 }
 
 /** A live turn may still be issuing browser actions against this partition.
@@ -41,4 +46,14 @@ export function browserProfileDeletionBlockReason(
   return running.length === 1
     ? `${names} is still running. Stop that bot before deleting this browser profile.`
     : `${names} are still running. Stop those bots before deleting this browser profile.`;
+}
+
+/** "Work Microsoft" → "work-microsoft"; collisions get a numeric suffix. */
+export function profileIdFor(name: string, taken: BrowserProfileRecord[]): string {
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "profile";
+  let candidate = base;
+  for (let n = 2; candidate === "guest" || taken.some((profile) => profile.id === candidate); n += 1) {
+    candidate = `${base}-${n}`;
+  }
+  return candidate;
 }

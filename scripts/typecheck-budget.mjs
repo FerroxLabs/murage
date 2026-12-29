@@ -74,6 +74,7 @@ export function assertChecked(name, expected, checked) {
 export async function runProgram(name, { list = false, original = false, noEmit = false, roots: selectedRoots } = {}) {
   const entry = budgets.programs[name];
   if (!entry) throw new Error(`Unrecorded TypeScript program: ${name}`);
+  if (entry.entryParts !== undefined && (!Number.isInteger(entry.entryParts) || entry.entryParts < 1)) throw new Error(`${name}: invalid entryParts`);
   if (entry.recordedPeakMiB !== null) checkPeak(entry.recordedPeakMiB, entry.capMiB);
   const capMiB = effectiveCap(entry);
   const ambient = heapCap(process.env.NODE_OPTIONS);
@@ -96,14 +97,15 @@ export async function runProgram(name, { list = false, original = false, noEmit 
     const second = new Set(candidates[1]);
     const ambient = candidates[0].filter(file => second.has(file));
     covered = await runProgram(name, { list: true, noEmit: true, roots: [resolve(root, 'server/index.ts'), ...ambient] });
+  } else if (!original && !list && !selectedRoots && entry.shards === 1 && entry.entryParts > 1) {
+    covered = await runProgram(name, { list: true, original: true });
   }
   const groups = selectedRoots ? [selectedRoots] : original || entry.shards === 1 ? [null] : partitions(ts, entry.config, entry.shards, root, entry.partition, covered);
   const dir = mkdtempSync(join(tmpdir(), 'murage-types-'));
   const files = new Set();
   let failed = false;
   try {
-    // The first group of a dependencies partition is the entrypoint graph: one program,
-    // checked in parts. Every other group stays one compiler run.
+    // The first group can be the entire program or the entrypoint graph of a dependencies partition.
     const parts = covered && !list ? entry.entryParts ?? 1 : 1;
     const runs = groups.flatMap((roots, index) => index === 0 && parts > 1 ? Array.from({ length: parts }, (_, part) => ({ roots, part })) : [{ roots }]);
     for (const [index, { roots, part }] of runs.entries()) {

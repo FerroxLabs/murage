@@ -1,4 +1,5 @@
 import { MCP_CARD_STALE } from "../../shared/credential-request.ts";
+import { PHONE_COPY } from "../../shared/phone-copy.ts";
 import { OWNER_PERMISSION_REPLY_TOO_LARGE } from '../permission-reply.ts';
 import {PERMISSION_UNDELIVERED_STOP_REASON,isStopFailed} from './host-stop-interrupt.ts';
 import { sanitizeDisplayTextUnit } from '../transcript-page.ts';
@@ -10,7 +11,7 @@ import { noLimitsWipe } from '../no-limits-wipe.ts';
 import { degradedWipeContext, wipeContextFor, wipeEnvironment } from '../wipe/context.ts';
 import { sessionScriptContext } from '../no-limits-wipe-scripts.ts';
 import { completeDecisionGeneration, installGenerationRetirement } from "./generation-retirement.ts";
-import { turnSucceeded } from "../turn-outcome.ts";
+import { turnWorkWhole } from "../turn-outcome.ts";
 import {explicitNoLimits} from '../permission-inheritance.ts';
 import { captureWipeInput, retainedWipe } from './wipe-input.ts';
 import { CHANNEL_MESSAGES_OFF, noLimitsAppliesTo, type NoLimitsOrigin } from '../no-limits-origin.ts';
@@ -167,7 +168,7 @@ export function installRequestIngress(bus:T.RequestIngress):()=>void{return bus.
     // A native delivery failure ends the turn before respond() returns its
     // receipt. Fence the generation without turning that failure into a Stop.
     if(!event.ok&&event.stopReason==='approval_delivery_failed')for(const e of matching)if(!e.cancellation)e.approvalDeliveryFailed=true;
-    void (turnSucceeded(event)?completeDecisionGeneration({threadId:event.threadId,generation}):cancelRequests({kind:'generation',threadId:event.threadId,generation},'cancelled')).catch(()=>{});
+    void (turnWorkWhole(event)?completeDecisionGeneration({threadId:event.threadId,generation}):cancelRequests({kind:'generation',threadId:event.threadId,generation},'cancelled')).catch(()=>{});
    }
    else for(const e of matching){if(event.behavior==='allow'&&e.deliveryStarted&&e.receiptAnswer?.behavior==='allow'){
     // A matching native resolution confirms delivery at every permission level.
@@ -408,6 +409,7 @@ export function decide(handle:T.RequestHandle,base:T.BaseVerdictFn):T.Outcome {
   const wipes=wipeEvidence(r.action);
   if(wipes.length)outcome=approval(e,'wipe',wipes);
   else if(isQuestion(r))outcome=approval(e,'question',[]);
+  else if(r.source.kind==='service'&&r.source.service==='phone'&&r.source.call.approval?.action.phoneOnly===true)outcome=approval(e,'base',[]);
   else outcome=engineEdgeOutcome(e)??{kind:'run'};
  }else if(r.actor==='unproven'){
   // Excluded origins retain their existing deny and catastrophe evidence.
@@ -454,7 +456,8 @@ function approval(e:Entry,why:T.ApprovalRecordView['why'],items:readonly T.Evide
    checkedCall({tool:r.action.tool,input:{},approval:{queueRef:e.requestId,epoch:r.key,action:extra}});
    if(engineBuilder&&(!Array.isArray(extra.options)||!extra.options.every((v:unknown)=>typeof v==='string')))throw new Error('invalid-engine-options');
    if(extra.requestId!==undefined&&extra.requestId!==e.requestId)throw new Error('request-id-mismatch');
-   action={...action,...extra};
+   // Projection represents absent builder fields as null. Omit them before signing the card.
+   action={...action,...Object.fromEntries(Object.entries(extra).filter(([,value])=>value!==null))};
   }catch(error){
    // Never log request content or an arbitrary provider error message. Unknown
    // exceptions retain a cause fingerprint so distinct faults are not hidden.
@@ -582,13 +585,19 @@ export function lookupApprovalContinuation(threadId:string,botId:string,messageI
   return continuationInitiator({actor,initiator:facts.initiator});
  },{k:'other-human'});
 }
-function patchTerminal(row:records.RecordRow,label:string,answer?:T.ApprovalAnswer){
+function patchTerminal(row:records.RecordRow,label:string,answer?:T.ApprovalAnswer,closedLine?:string){
  if(row.queue_kind && row.state!=='open')afterCommit(()=>host?.recoveredAttention?.close(row.thread_id,row.id));
  if(row.queue_kind==='mcp'&&row.state==='superseded')label=MCP_CARD_STALE;
+ if(row.queue_kind==='phone'){
+  if(label==='Allowed')label=PHONE_COPY.waiting;
+  if(row.state==='expired'||row.state==='cancelled')label='unavailable';
+ }
  // These producers expose canonical terminal values to continuation readers.
  const canonicalService=['peer','event-limit','routine','browser','host-computer'].includes(row.queue_kind??'')||row.queue_kind==='skill'&&JSON.parse(row.evidence).action.tool==='switch_skill';
  if(canonicalService)label=label==='Allowed'?'allow':label==='Denied'?'deny':label==='Cancelled'||label==='Expired'?'unavailable':label;
  const s=requiredHost().store,m=s.messageById(row.thread_id,row.chat_message_id,{buildIndex:false});
+ if(row.queue_kind==='phone'&&!m?.card&&closedLine===PHONE_COPY.handoffFailed)
+  s.appendMessage(row.thread_id,murageLine({role:'bot',kind:'text',text:closedLine}));
  const folderExpired=m?.card?.folderTrust&&(row.state==='expired'||row.state==='cancelled');
  const sendExpired=m?.card?.answerAsSend&&(row.state==='expired'||row.state==='cancelled');
  const questionExpired=(row.state==='expired'||row.state==='cancelled')&&!folderExpired&&!sendExpired&&m?.card?.cardClass?.reason==='question';
@@ -597,16 +606,25 @@ function patchTerminal(row:records.RecordRow,label:string,answer?:T.ApprovalAnsw
  // 1021 Retry: a terminal card never keeps Send again (cancel, renewal, restart, unconfirmed all end it here).
  const {deliveryRetry:_retry,...shown}=m?.card??({} as Record<string,unknown>);
  if(m?.card)s.patchMessagePoint(row.thread_id,row.chat_message_id,{card:{...(shown as typeof m.card),answered:folderExpired||questionExpired?'expired':label,dismissed:!folderExpired&&!questionExpired&&!(canonicalService&&(label==='allow'||label==='deny')),
+  ...(row.queue_kind==='phone'&&label==='unavailable'?{held:closedLine??PHONE_COPY.expired}:{}),
   ...(folderExpired||sendExpired||questionExpired?{expired:true,dismissed:false}:{}),...(row.state==='expired'||row.state==='cancelled'||row.state==='superseded'?{orphaned:true}:{}),
   // The owner's settled question card stays in place and shows what was answered,
   // whether it was tapped on the card or typed as a reply. Secret answers are never recorded.
   ...(row.why==='question'&&row.state==='answered'&&answer&&answer.behavior!=='allow'&&!(answer.behavior==='deny'&&answer.message===REFUSAL)?{answered:answer.behavior==='deny'?'skipped':'answer',dismissed:false,
    ...(answer.behavior==='answer'&&answer.answers?{answers:recordableAnswers(questionsForCard(m.card),answer.answers)}:{})}:{})}});
 }
-export async function settle(ref:T.ApprovalRef,state:Exclude<T.ApprovalState,'open'>,answer?:T.ApprovalAnswer):Promise<void>{
- const row=requireRow(ref),e=entryForRef(ref);if(row.state!=='open'&&!(row.state==='answered'&&row.delivery==='pending'&&!e?.deliveryStarted&&state!=='answered')&&!(state==='superseded'&&row.source_kind==='engine'&&row.state!=='superseded'))return;
- transaction(db=>{records.updateRecord(db,row.id,{state,settled_at:Date.now(),...(row.delivery==='pending'&&state!=='answered'?{delivery:'none'}:{}),...(answer?{answer:JSON.stringify(answer)}:{})});patchTerminal({...row,state},state==='answered'?(answer?.behavior==='deny'?'Denied':'Allowed'):state==='superseded'?'Continued at the new level':state==='expired'?'Expired':'Cancelled');});
- if(e){e.terminal=true;if(e.row)e.row.state=state;}
+export async function settle(ref:T.ApprovalRef,state:Exclude<T.ApprovalState,'open'>,answer?:T.ApprovalAnswer,closedLine?:string):Promise<void>{
+ const row=requireRow(ref),e=entryForRef(ref);
+ // A raise to No limits can release an open card before the phone takes it.
+ const waitingPhone=row.queue_kind==='phone'&&state==='expired'&&row.state==='answered'
+  &&(closedLine===PHONE_COPY.handoffFailed||requiredHost().store.messageById(row.thread_id,row.chat_message_id,{buildIndex:false})?.card?.answered===PHONE_COPY.waiting);
+ if(row.state!=='open'&&!waitingPhone&&!(row.state==='answered'&&row.delivery==='pending'&&!e?.deliveryStarted&&state!=='answered')&&!(state==='superseded'&&row.source_kind==='engine'&&row.state!=='superseded'))return;
+ transaction(db=>{
+  records.updateRecord(db,row.id,{state,settled_at:Date.now(),...(row.delivery==='pending'&&state!=='answered'?{delivery:'none'}:{}),
+   ...(waitingPhone&&row.delivery==='pending'?{answer:null,answer_id:null}:{}),...(answer?{answer:JSON.stringify(answer)}:{})});
+  patchTerminal({...row,state},state==='answered'?(answer?.behavior==='deny'?'Denied':'Allowed'):state==='superseded'?'Continued at the new level':state==='expired'?'Expired':'Cancelled',undefined,closedLine);
+ });
+ if(e){e.terminal=true;if(e.row)e.row.state=state;if(row.queue_kind==='phone'&&state==='expired')e.cancelled=true;}
  if(row.queue_kind&&state!=='answered'){const q=queues.get(row.queue_kind as T.ServiceId);if(!q)throw new Error('queue-recovery-source-missing');const item=q.pendingApprovals().find(i=>i.approvalId===row.id);if(item)await withDeadline(q.cancel(item,state),5000);}
 }
 /** A persisted wipe card and live owner authority bind this pre-release credit. */
@@ -702,9 +720,9 @@ async function sendInSettlement(row:records.RecordRow|undefined,e:Entry|undefine
   if(retry&&!retry.rearm())return Promise.resolve({state:'failed' as const});
   return row?.queue_kind?(q&&item?q.respond(item,prior,{answerId},settlement):Promise.resolve({state:'failed' as const})):target&&transport?transport.respond(target,current,{answerId}):Promise.resolve({state:'failed' as const});
  };
- let accepted=false,deliveryFailed=false,reason='no-target';
+ let accepted=false,refused=false,deliveryFailed=false,reason='no-target';
  for(let attempt=0;attempt<2;attempt++){
-  try{const run=()=>withDeadline(item?.call.tool==='switch_skill'&&settlement.kind==='owner'?Promise.resolve(respond()):scheduleDelivery<Awaited<ReturnType<typeof respond>>>(respond),10000);const result=e&&owner(e)?await noLimitsSlot(e,run,false):await run();if(!result){if(stillVisible&&dispatched&&!stillVisible())break;return;}if(result.state==='cancelled'){reason='cancelled';break;}if(result.state==='not-run'||result.state==='unconfirmed'){projectSkillResult(row,e,result);return;}if(e?.permissionReplyHold&&answer.behavior==='allow')return;if(result.state==='accepted'||result.state==='already'){accepted=true;break;}if(result.state==='failed'){reason=row?.queue_kind?'queue-failed':target?'no-open-entry':'no-target';}if(result.state==='failed'&&target){deliveryFailed=true;break;}}catch(error){if(stillVisible&&!dispatched)throw error;if(target&&(error as {terminal?:boolean})?.terminal===true){reason='terminal-throw';deliveryFailed=true;break;}reason='deadline';}
+  try{const run=()=>withDeadline(item?.call.tool==='switch_skill'&&settlement.kind==='owner'?Promise.resolve(respond()):scheduleDelivery<Awaited<ReturnType<typeof respond>>>(respond),10000);const result=e&&owner(e)?await noLimitsSlot(e,run,false):await run();if(!result){if(stillVisible&&dispatched&&!stillVisible())break;return;}if(result.state==='cancelled'){reason='cancelled';break;}if(result.state==='not-run'||result.state==='unconfirmed'){projectSkillResult(row,e,result);return;}if(e?.permissionReplyHold&&answer.behavior==='allow')return;if(result.state==='accepted'||result.state==='already'){accepted=true;refused=result.refused===true;break;}if(result.state==='failed'){reason=row?.queue_kind?'queue-failed':target?'no-open-entry':'no-target';}if(result.state==='failed'&&target){deliveryFailed=true;break;}}catch(error){if(stillVisible&&!dispatched)throw error;if(target&&(error as {terminal?:boolean})?.terminal===true){reason='terminal-throw';deliveryFailed=true;break;}reason='deadline';}
   // Native acknowledgements can arrive before the transport's promise ends.
   const receipt=row&&records.readRecord(database(),row.id);
   if(receipt?.answer_id===answerId&&receipt.delivery==='accepted'){accepted=true;break;}
@@ -718,6 +736,10 @@ async function sendInSettlement(row:records.RecordRow|undefined,e:Entry|undefine
  // A release the guard refused re-carded this record (open again, new target): not a delivery failure, the new card waits.
  // H113: a writer hold renewed this record (new card, answer cleared) while the attempt was in flight; the renewed card owns the pending ask, so this attempt settles nothing on it, also after a Stop closed the renewed card (ASTRA :24308).
  if(row&&!accepted){const now=records.readRecord(database(),row.id);if(now&&(now.state==='open'||now.answer_id!==answerId))return;}
+ if(!accepted&&row?.why==='question'&&e?.cancellation==='superseded'&&JSON.parse(row.evidence).action.tool==='mcp_approval'){
+  transaction(db=>{records.updateRecord(db,row.id,{delivery:'unconfirmed'});patchTerminal({...row,state:'superseded'},'unavailable');});
+  return;
+ }
  const delivery=accepted||e?.receiptDelivery==='accepted'?'accepted':deliveryFailed?'failed':'unconfirmed';
  if(e)e.receiptDelivery=delivery;
  // cause22 caps r3: the owner's changed allow was over the engine's reply cap, so the driver denied that ONE ask with the fixed
@@ -727,6 +749,13 @@ async function sendInSettlement(row:records.RecordRow|undefined,e:Entry|undefine
   // a card's record carries the deny too, so nothing downstream (the outcome, the decision log, a task allowance) reads an allow
   if(row)transaction(db=>{records.updateRecord(db,row.id,{answer:JSON.stringify({behavior:'deny',message:OWNER_PERMISSION_REPLY_TOO_LARGE})});patchTerminal({...row,state:'answered'},OWNER_PERMISSION_REPLY_TOO_LARGE);});
   try{requiredHost().store.appendMessage(e.threadId,murageLine({role:'bot',kind:'text',text:OWNER_PERMISSION_REPLY_TOO_LARGE}));}catch{}
+ }
+ // #52: the engine received a rejection for the owner's Allow (request-delivery.ts `refused`). The receipt and the record say so, and
+ // the card reads as closed: never Approved, and never Denied, which only the owner does.
+ else if(accepted&&refused&&prior.behavior==='allow'){
+  const told:T.ApprovalAnswer={behavior:'deny',message:REFUSAL};
+  if(e)e.receiptAnswer=freeze(boundedProjection(told));
+  if(row)transaction(db=>{records.updateRecord(db,row.id,{answer:JSON.stringify(told)});patchTerminal({...row,state:'answered'},'unavailable');});
  }
  // 1021 Retry: a failed engine permission card is decided by settleFailed (offered or endFailed), never patched here.
  const retryClass=!accepted&&deliveryFailed&&!!row&&!!e&&!!target&&!!transport&&row.source_kind==='engine'&&!row.queue_kind&&(prior.behavior==='allow'||prior.behavior==='deny')&&!e.replyTooLargeShown&&!e.permissionReplyHold&&!e.cancelled&&!e.cancellation;
@@ -867,7 +896,7 @@ async function retryWork(id:string,e:Entry|undefined):Promise<void>{
  // Step 6: the gate's silent returns write nothing; read the row again.
  const after=records.readRecord(database(),id);if(!after)return;
  if(after.state!=='answered'){if(after.delivery==='pending')records.updateRecord(database(),id,{delivery:'none'});return;}
- if(after.delivery==='accepted'){patchRetry(after);patchTerminal(after,stored.behavior==='deny'?'Denied':'Allowed');return;}
+ if(after.delivery==='accepted'){patchRetry(after);if(JSON.parse(after.answer!).behavior===stored.behavior)patchTerminal(after,stored.behavior==='deny'?'Denied':'Allowed');return;}
  if(after.delivery==='unconfirmed'){patchRetry(after);return;}
  // MUTANT:retry-refused-settle
  if(after.delivery==='pending'&&after.answer_id===answerId){
@@ -880,6 +909,8 @@ async function retryWork(id:string,e:Entry|undefined):Promise<void>{
 }
 export async function answerApproval(ref:T.ApprovalRef,answer:T.ApprovalAnswer,settlement:Settlement=automaticSettlement()):Promise<void>{
  const e=entryForRef(ref),row=requireRow(ref);
+ // Native presses use the synchronous lease path. Only a level change can release a phone card here.
+ if(row.queue_kind==='phone'&&answer.behavior==='allow'&&(settlement.kind!=='automatic'||settlement.cause!=='level-upgrade'))return;
  if(e?.registration.snapshot){const snap=captures.get(scopedKey(e.threadId,e.registration.key))?.snapshot;if(snap&&snap.inputHash!==row.input_hash)throw new Error('approval-input-violation');}
  if(row.state!=='open'&&!row.answer_id)return;
  if(e?.delivery)return e.delivery;
@@ -1226,9 +1257,18 @@ export async function recover():Promise<void>{return skillSettlementWork.drain(a
  for(const r of records.failedEngineAnswers(db)){const m=requiredHost().store.messageById(r.thread_id,r.chat_message_id,{buildIndex:false});if(m?.card?.deliveryRetry)endFailed(r,undefined);}
  for await(const r of recoveryRows('engine','answered')){if(r.delivery!=='pending')continue;records.updateRecord(db,r.id,{delivery:'unconfirmed'});patchTerminal(r,r.answer&&JSON.parse(r.answer).behavior==='deny'?'Denied':'Allowed, not run (restart)');
  }
+ for(const lease of records.openPhoneLeases(db))transaction(()=>{
+  const row=records.readRecord(db,lease.id),store=requiredHost().store;
+  if(row?.queue_kind==='phone'&&row.thread_id===lease.threadId&&store.messageById(row.thread_id,row.chat_message_id,{buildIndex:false})?.card)
+   patchTerminal(row,'unavailable',undefined,PHONE_COPY.mayHaveRun);
+  else store.appendMessage(lease.threadId,murageLine({role:'bot',kind:'text',text:PHONE_COPY.mayHaveRun}));
+  records.deleteContinuationRecord(db,lease.key);
+ });
+ for(const id of records.waitingPhoneApprovals(db,PHONE_COPY.waiting))await settle(refFor(id),'expired',undefined,PHONE_COPY.restarted);
  for await(const row of recoveryRows('service','open')){
   if(!queues.has(row.queue_kind as T.ServiceId))throw new Error('queue-recovery-source-missing');
   if(row.queue_kind==='skill'&&JSON.parse(row.evidence).action.tool==='switch_skill'){const q=queues.get('skill');if(q?.approval&&!q.approval(row.id))projectSkillResult(row,undefined,{state:'unconfirmed',message:UNCONFIRMED_SKILL_SWITCH});}
+  if(row.queue_kind==='phone'){showHeldView(row,await recoveryItem(queues.get('phone')!,row.id));await settle(refFor(row.id),'expired',undefined,PHONE_COPY.restarted);}
   if(row.queue_kind==='peer'&&JSON.parse(row.evidence).action.answerAsSend===true){showHeldView(row,await recoveryItem(queues.get('peer')!,row.id));await settle(refFor(row.id),'expired');}
  }
  for(const q of queues.values())for await(let item of queueRecoveryItems(q)){
@@ -1246,6 +1286,7 @@ export async function recover():Promise<void>{return skillSettlementWork.drain(a
    continue;
   }
   if(row&&row.state!=='open'){
+   if(row.queue_kind==='phone'){await withDeadline(q.cancel(item,'expired'),5000);continue;}
    if(row.queue_kind==='peer'&&JSON.parse(row.evidence).action.answerAsSend===true){await withDeadline(q.cancel(item,'cancelled'),5000);continue;}
    if(row.state==='answered'){
     if(row.delivery!=='pending'&&row.delivery!=='failed')continue;

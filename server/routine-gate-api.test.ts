@@ -27,6 +27,79 @@ const makeBot = async (name: string) => {
 };
 const runOf = async (id: string) => (await api("GET", "/api/routines")).body.runs.find((run: any) => run.id === id);
 
+it("two windows retry a failed run once across a spending hold and restart", async () => {
+  fixture = await launchVerificationServer(process.env, undefined, { env: { FAKE_CLAUDE_MODE: "api-error" }, instrumentationSource: `
+    const fs = await import("node:fs"), path = await import("node:path");
+    const { registerHooks } = await import("node:module");
+    registerHooks({ load(url, context, next) {
+      const loaded = next(url, context);
+      if (!url.endsWith("/server/index.ts")) return loaded;
+      const anchor = "spendHold: run => {";
+      return { ...loaded, source: String(loaded.source).replace(anchor, anchor +
+        ' if (globalThis.hold()) return "Flux work waits";') };
+    } });
+    globalThis.hold = () => fs.existsSync(path.join(process.env.MURAGE_DATA_DIR, "hold"));
+  ` });
+  try {
+    const login = async () => {
+      const proof = await (await fetch(fixture.info.url + "/api/desktop-secret")).json() as { secret: string };
+      headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
+    };
+    await login();
+    model = (await api("GET", "/api/instances")).body.instances.find((engine: any) => engine.instanceId === "verification").models.options[0].id;
+    const bot = await makeBot("Reporter");
+    const { routine } = (await api("POST", "/api/routines", { botId: bot.id, name: "Daily report", prompt: "Write today's report",
+      schedule: { type: "once", at: Date.now() + 86_400_000 } })).body;
+    const path = "/api/routines/" + routine.id + "/run";
+    const { run } = (await api("POST", path)).body;
+    await expect.poll(async () => (await runOf(run.id))?.status, { timeout: 30_000 }).toBe("failed");
+    const failed = await runOf(run.id);
+    const hold = join(fixture.info.dataDir, "hold");
+    writeFileSync(hold, "");
+    const retry = () => api("POST", path + "?retryOf=" + failed.id);
+    const [one, two] = await Promise.all([retry(), retry()]);
+    expect(one.status).toBe(201);
+    expect(two.body.run.id).toBe(one.body.run.id);
+    const child = one.body.run.id;
+    expect(child).not.toBe(failed.id);
+    const messages = (await api("GET", "/api/threads/" + failed.threadId + "/messages?limit=100")).body.messages;
+    expect(messages.find((m: any) => m.routineRunPrompt)?.routineRunPrompt.runId).toBe(failed.id);
+    await expect.poll(async () => (await runOf(child))?.spendWait, { timeout: 10_000 }).toBe("Flux work waits");
+    expect((await api("POST", path + "?retryOf=" + child)).status).toBe(409);
+    await fixture.restart();
+    await login();
+    expect((await retry()).body.run).toMatchObject({ id: child, status: "queued" });
+    rmSync(hold);
+    await expect.poll(async () => (await runOf(child))?.status, { timeout: 30_000 }).toBe("failed");
+    expect((await retry()).body.run).toMatchObject({ id: child, status: "failed" });
+    expect((await api("GET", "/api/routines")).body.runs.filter((r: any) => r.routineId === routine.id)).toHaveLength(2);
+    expect((await api("DELETE", "/api/routine-runs/" + child)).status).toBe(200);
+    expect((await retry()).status).toBe(409);
+  } finally { await fixture.close(); }
+}, 120_000);
+
+it("a stale reconnect retry cannot queue an edited routine", async () => {
+  fixture = await launchVerificationServer(process.env, undefined, { env: { FAKE_CLAUDE_MODE: "api-error" } });
+  try {
+    const proof = await (await fetch(fixture.info.url + "/api/desktop-secret")).json() as { secret: string };
+    headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
+    model = (await api("GET", "/api/instances")).body.instances.find((engine: any) => engine.instanceId === "verification").models.options[0].id;
+    const original = { name: "Morning", prompt: "Read the report", botId: (await makeBot("Reader")).id };
+    const { routine } = (await api("POST", "/api/routines", { ...original, deliverTo: "list",
+      schedule: { type: "once", at: Date.now() + 86_400_000 } })).body;
+    const path = "/api/routines/" + routine.id;
+    const { run } = (await api("POST", path + "/run")).body;
+    await expect.poll(async () => (await runOf(run.id))?.status, { timeout: 30_000 }).toBe("failed");
+    for (const edit of [{ name: "Evening" }, { prompt: "Share the report" }, { botId: (await makeBot("Writer")).id }]) {
+      expect((await api("PATCH", path, { ...original, ...edit })).status).toBe(200);
+      const retry = await api("POST", path + "/run?retryOf=" + run.id);
+      const history = (await api("GET", "/api/routines")).body.runs;
+      expect({ status: retry.status, queued: history.some((r: { routineId: string; id: string }) =>
+        r.routineId === routine.id && r.id !== run.id) }, JSON.stringify(edit)).toEqual({ status: 409, queued: false });
+    }
+  } finally { await fixture.close(); }
+}, 120_000);
+
 posixOnly("F2 routine gates through the real server", () => {
   beforeAll(async () => {
     fixture = await launchVerificationServer(process.env, undefined, {
@@ -95,4 +168,54 @@ posixOnly("F2 routine gates through the real server", () => {
     // 14 (guard): the owner's own chat on a Cloud VM bot is not an automation and still starts
     expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "owner asks the box", threadId: bot.threadId })).status).toBe(202);
   }, 90_000);
+});
+
+describe("Routine tool startup", () => {
+  beforeAll(async () => {
+    fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+      const path=await import("node:path"), tmp=process.env.MURAGE_DATA_DIR;
+      process.env.FAKE_CLAUDE_INPUT_LOG=path.join(tmp,"engine-input");
+      process.env.MURAGE_MCP_REQUIRED_WAIT_MS="800";
+      process.env.FAKE_CLAUDE_MCP_READY_MS=JSON.stringify({agents:1500});
+    ` });
+    const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
+    headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
+    model = (await api("GET", "/api/instances")).body.instances.find((engine: any) => engine.instanceId === "verification").models.options[0].id;
+  }, 120_000);
+  afterAll(async () => { await fixture?.close(); });
+
+  it.each(["delete", "pause", "resume", "stop", "keep", "project", "room"])("tool wait before submission: %s", async action => {
+    const bot = await makeBot("Report bot");
+    const group = action === "project"
+      ? (await api("POST", "/api/projects", { clientId: "wait-project", purpose: "Reports", mode: "bots", members: [bot.id], leadBotId: bot.id })).body.group
+      : action === "room" ? (await api("POST", "/api/groups", { name: "Reports", memberIds: [bot.id],
+        setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } })).body.group : undefined;
+    const { routine } = (await api("POST", "/api/routines", { botId: bot.id, name: "Report", prompt: "Write a report",
+      ...(group ? { target: "room-goal", groupId: group.id } : {}),
+      schedule: { type: "once", at: Date.now() + 86_400_000 } })).body;
+    if (action === "room" || action === "project") expect(group?.id).toBeTruthy();
+    const path = "/api/routines/" + routine.id;
+    const frames = () => {
+      const file = join(fixture.info.dataDir, "engine-input");
+      return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
+    };
+    const before = frames().length;
+    const { run } = (await api("POST", path + "/run")).body;
+    await expect.poll(() => frames().slice(before).filter(f => f.request?.subtype === "mcp_status").length, { timeout: 30_000 }).toBeGreaterThan(1);
+    const waiting = await runOf(run.id);
+    expect(waiting.status).toBe(action === "project" ? "completed" : "running");
+    if (action === "delete" || group) expect((await api("DELETE", path)).status).toBe(200);
+    if (action === "pause" || action === "resume") expect((await api("PATCH", path, { enabled: false })).status).toBe(200);
+    if (action === "resume") expect((await api("PATCH", path, { enabled: true })).status).toBe(200);
+    if (action === "stop") expect((await api("POST", "/api/routine-runs/" + run.id + "/cancel")).status).toBe(200);
+    await expect.poll(async () => (await runOf(run.id))?.status, { timeout: 30_000 }).toMatch(/^(cancelled|completed|failed)$/);
+    await expect.poll(async () => {
+      const fleet = (await api("GET", "/api/bots?messages=0")).body;
+      const owner = group ? fleet.groups.find((g: any) => g.id === group.id) : fleet.bots.find((b: any) => b.id === bot.id);
+      if (group) return Boolean(owner.working || owner.busyBotId);
+      return owner.tasks.find((t: any) => t.threadId === waiting.threadId)?.busy;
+    }, { timeout: 30_000 }).not.toBe(true);
+    const prompts = frames().slice(before).filter(f => f.type === "user");
+    expect(prompts).toHaveLength(action === "keep" ? 1 : 0);
+  }, 60_000);
 });

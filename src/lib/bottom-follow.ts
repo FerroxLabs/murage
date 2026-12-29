@@ -50,10 +50,22 @@ export function useBottomFollowResize(scrollRef: RefObject<HTMLElement | null>, 
   useLayoutEffect(() => {
     const scroller = scrollRef.current, transcript = transcriptRef.current;
     if (!scroller || !transcript || observeKey === null) return;
-    const observer = new ResizeObserver(() => { followBottomGrowth(scroller, followingRef.current, heldRef?.current ?? null); });
+    // The pane itself can change too (a file opens beside the chat, the window gets shorter). A reader at the end stays there, also one who
+    // let go of following (a grab of the scrollbar) without leaving it; new rows alone never move that reader.
+    const isAtEnd = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < BOTTOM_FOLLOW_THRESHOLD;
+    const paneSize = () => `${scroller.clientWidth}x${scroller.clientHeight}`;
+    let size = paneSize(), atEnd = isAtEnd();
+    const observer = new ResizeObserver(() => {
+      const paneChanged = size !== (size = paneSize());
+      followBottomGrowth(scroller, followingRef.current || (paneChanged && atEnd), heldRef?.current ?? null);
+      atEnd = isAtEnd();
+    });
+    const onScroll = () => { if (size === paneSize()) atEnd = isAtEnd(); };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
     // border-box: the transcript's bottom inset is padding, so a composer
     // that grows is a resize to follow too, not only new rows.
     observer.observe(transcript, { box: "border-box" });
-    return () => observer.disconnect();
+    observer.observe(scroller);
+    return () => { observer.disconnect(); scroller.removeEventListener("scroll", onScroll); };
   }, [followingRef, heldRef, observeKey, scrollRef, transcriptRef]);
 }

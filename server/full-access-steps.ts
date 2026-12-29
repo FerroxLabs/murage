@@ -4,7 +4,7 @@
 // Full access answers almost every step a bot takes once engines route their
 // asks to Murage (the stop line needs them to), so its approvals fold into one
 // quiet line per run of steps: "Approved 12 steps (Full access)", counting up,
-// opening to list the steps (src/components/ApprovedStepsRow.tsx). The
+// opening to list the steps (src/components/StepsLine.tsx). The
 // decision log keeps one row per step regardless.
 import type { Message } from "./store.ts";
 

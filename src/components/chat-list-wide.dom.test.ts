@@ -107,24 +107,26 @@ beforeEach(async () => {
   vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([{ width: 100, height: 20 }] as unknown as DOMRectList);
   const real = Element.prototype.getBoundingClientRect;
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-    const column = document.querySelector("[data-chat-list-column]");
-    if (this.tagName === "MAIN") return { width: pane - (column ? 360 : 0), height: 800, top: 0, left: 0, right: pane, bottom: 800, x: 0, y: 0, toJSON() {} } as DOMRect;
+    if (this.matches("aside[data-native-view-overlay]:not([data-over])")) return new DOMRect(0, 0, window.innerWidth - pane, 800);
+    const column = document.querySelector("[data-chat-list-column]:not([hidden])");
+    if (this.tagName === "MAIN") return { width: pane - (column ? 300 : 0), height: 800, top: 0, left: 0, right: pane, bottom: 800, x: 0, y: 0, toJSON() {} } as DOMRect;
     // ChatView's transcript column shares its <main> with the workspace pane when that pane is drawn.
     // A compact workspace pane is drawn over the transcript (absolute), so it takes no width from it.
     if (this.getAttribute("data-testid") === "chat-column") {
-      const width = pane - (column ? 360 : 0) - (document.querySelector('[data-testid="workspace-pane"]:not([data-layout="compact"])') ? workspace : 0);
+      const width = pane - (column ? 300 : 0) - (document.querySelector('[data-testid="workspace-pane"][data-layout="rail"]:not([hidden])') ? workspace : 0);
       return { width, height: 800, top: 0, left: 0, right: width, bottom: 800, x: 0, y: 0, toJSON() {} } as DOMRect;
     }
-    if (this.hasAttribute("data-chat-list-column")) return { width: 360, height: 800, top: 0, left: 0, right: 360, bottom: 800, x: 0, y: 0, toJSON() {} } as DOMRect;
+    if (this.hasAttribute("data-chat-list-column")) return { width: 300, height: 800, top: 0, left: 0, right: 300, bottom: 800, x: 0, y: 0, toJSON() {} } as DOMRect;
     return real.call(this);
   });
   // WorkspacePane's own compact rule reads its <main>'s clientWidth.
   const realClient = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth")!.get!;
   vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(function (this: Element) {
-    return this.tagName === "MAIN" ? pane - (document.querySelector("[data-chat-list-column]") ? 360 : 0) : realClient.call(this);
+    return this.tagName === "MAIN" ? pane - (document.querySelector("[data-chat-list-column]:not([hidden]):not([data-over])") ? 300 : 0) : realClient.call(this);
   });
   localStorage.clear();
   pane = 1400;
+  vi.stubGlobal("innerWidth", 1600);
   workspace = 500;
   fixture.server = { gen: { epoch: "e1", rev: 1 }, snippets: { "a-1": ORDINARY, "a-2": SECRET, "a-3": "a third line", "b-1": "bee line", "b-2": "bee two" }, hits: [] };
   fixture.api = [];
@@ -238,7 +240,7 @@ it("W7c Dock writes wide; after a reload the column is closed and the chip and M
   expect(column()).toBeNull();
 }, 60_000);
 
-it("W7d no room: a 600 px pane gets no Dock and opens a remembered wide as the pop-up; a shrink closes the column, a grow brings it back", async () => {
+it("W7d no room: a 600 px pane gets no Dock and opens a remembered wide as the pop-up; a shrink and grow keep the column", async () => {
   localStorage.setItem("murage.chatListMode", "wide");
   pane = 600; // a 1000 px window with a full sidebar
   await draw();
@@ -251,13 +253,14 @@ it("W7d no room: a 600 px pane gets no Dock and opens a remembered wide as the p
   pane = 1400;
   await act(async () => { chip().click(); }); await settle();
   expect(column(), "with room the chip opens the remembered Wide").not.toBeNull();
-  pane = 640; // a sidebar drag or window shrink while open: 640 - 360 < 320
+  const docked = column();
+  pane = 640; // a sidebar drag or window shrink while open: 640 - 300 < 600
   await act(async () => { window.dispatchEvent(new Event("resize")); }); await settle();
-  expect(column(), "losing room closes the column").toBeNull();
+  expect(column()).toBe(docked);
   expect(localStorage.getItem("murage.chatListMode"), "the mode is kept").toBe("wide");
   pane = 1400;
-  await act(async () => { chip().click(); }); await settle();
-  expect(column(), "Wide returns when there is room").not.toBeNull();
+  await act(async () => { window.dispatchEvent(new Event("resize")); }); await settle();
+  expect(column()).toBe(docked);
 }, 60_000);
 
 it("W7e Wide follows the selected bot and lists the new bot's chats", async () => {
@@ -381,24 +384,25 @@ it("W7b (M1) Settings over Wide: Escape closes Settings and the column stays, ev
   expect(column(), "with no layer on top, Escape inside closes the column").toBeNull();
 }, 60_000);
 
-it("W7g the room rule measures the transcript, not the workspace pane beside it: no Dock while the pane leaves too little; Dock once it closes; opening it while docked closes the column", async () => {
-  pane = 1100; // <main> 1100 px; with the 500 px workspace pane open the transcript has 600 px: 600 - 360 < 320
+it("W7g the later of Files and the chat list covers the other when they cannot share the room", async () => {
+  await import("./WorkspacePane");
+  pane = 1100; // <main> 1100 px; with the 500 px workspace pane open the transcript has 600 px: 600 - 300 < 600
   await draw();
   await act(async () => { fixture.store.dispatch({ type: "workspacePane", action: { type: "show" } }); });
   await draw(); await settle();
   expect(document.querySelector('[data-testid="workspace-pane"]'), "the workspace pane is drawn beside the transcript").not.toBeNull();
   await act(async () => { chip().click(); }); await settle();
   expect(popup(), "the pop-up opens").not.toBeNull();
-  expect(button("Dock the chat list beside the chat"), "the workspace pane leaves no room: no Dock").toBeNull();
+  expect(button("Dock the chat list beside the chat"), "the list can fit over Files").not.toBeNull();
   await act(async () => { chip().click(); }); await settle();
   await act(async () => { fixture.store.dispatch({ type: "workspacePane", action: { type: "setOpen", open: false } }); });
   await draw(); await settle();
   expect(document.querySelector('[data-testid="workspace-pane"]')).toBeNull();
-  await dockNow(); // 1100 - 360 >= 320 once the pane is gone
+  await dockNow(); // 1100 - 300 >= 600 once the pane is gone
   await act(async () => { fixture.store.dispatch({ type: "workspacePane", action: { type: "show" } }); });
   await draw();
   await act(async () => { window.dispatchEvent(new Event("resize")); }); await settle();
-  expect(column(), "opening the workspace pane while docked closes the column").toBeNull();
+  expect(column()?.hasAttribute("inert"), "Files covers the mounted column").toBe(true);
   expect(localStorage.getItem("murage.chatListMode"), "the mode is kept").toBe("wide");
 }, 60_000);
 
@@ -465,27 +469,35 @@ it("W7a (M2) Enter in the column's search picks the first match and the column s
   expect(document.activeElement?.closest("[data-chat-list-column]"), "focus stays in the column, not on the chip").not.toBeNull();
 }, 60_000);
 
-it("W7g (Astra 239912c84e High) Dock never turns the workspace pane compact: a transcript with room still gets no Dock when the shared <main> would fall under the pane's compact width", async () => {
-  workspace = 320; // the workspace pane at its narrowest
-  pane = 1000; // transcript 680 px (680 - 360 >= 320), but the <main> would drop to 640 px, under 320 + 360, and hide the transcript
+it("W7g (Astra 239912c84e High) Dock preserves room for the transcript and the minimum Files width", async () => {
+  workspace = 360; // the workspace pane at its narrowest
+  pane = 1000; // 640 px for the transcript. Docking would leave only 340.
   await draw();
   await act(async () => { fixture.store.dispatch({ type: "workspacePane", action: { type: "show" } }); });
   await draw(); await settle();
   expect(document.querySelector('[data-testid="workspace-pane"]'), "the workspace pane is drawn beside the transcript").not.toBeNull();
   await act(async () => { chip().click(); }); await settle();
   expect(popup(), "the pop-up opens").not.toBeNull();
-  expect(button("Dock the chat list beside the chat"), "docking would turn the workspace pane compact: no Dock").toBeNull();
-  await act(async () => { chip().click(); }); await settle();
-  pane = 1040; // the <main> keeps 680 px after the column
-  await dockNow();
-  expect(document.querySelector('[data-testid="workspace-pane"]'), "the workspace pane stays beside the transcript").not.toBeNull();
+  await act(async () => { button("Dock the chat list beside the chat")!.click(); }); await settle();
+  const files = document.querySelector<HTMLElement>('[data-testid="workspace-pane"]')!;
+  expect(files.hasAttribute("inert")).toBe(true);
+  expect(column()?.hidden).toBe(false);
+  pane = 1260; // 300 for the list, 360 for Files and exactly 600 for chat
+  await act(async () => {
+    fixture.store.dispatch({ type: "workspacePane", action: { type: "setWidth", width: workspace } });
+    window.dispatchEvent(new Event("resize"));
+  });
+  await draw();
+  expect(files.isConnected).toBe(true);
+  expect(files.hidden).toBe(false);
+  expect(column()?.hidden).toBe(false);
 }, 60_000);
 
 // The workspace pane is a lazy chunk: wait for it (a setup wait, before any behaviour assertion).
 const paneDrawn = async () => { for (let i = 0; i < 100 && !document.querySelector('[data-testid="workspace-pane"]'); i++) await settle(); };
 
-it("W7h (Opus 2a6fd4c1d1 M1) a compact workspace pane reopened over the transcript closes the column; once it closes the pane is a rail again", async () => {
-  pane = 600; // a narrow window: the workspace pane's own rule makes it compact (600 < 320 + 360)
+it("W7h (Opus 2a6fd4c1d1 M1) a compact workspace pane reopened over the transcript covers the column; once it fits the pane is a rail again", async () => {
+  pane = 559; // Below 560 Files covers the transcript.
   await draw();
   await act(async () => { fixture.store.dispatch({ type: "workspacePane", action: { type: "show" } }); });
   await draw(); await paneDrawn();
@@ -493,30 +505,36 @@ it("W7h (Opus 2a6fd4c1d1 M1) a compact workspace pane reopened over the transcri
   expect(document.querySelector('[data-testid="workspace-pane"]')?.getAttribute("data-layout"), "setup: the pane went compact in the narrow window").toBe("compact");
   await act(async () => { fixture.store.dispatch({ type: "workspacePane", action: { type: "setOpen", open: false } }); });
   await draw();
-  pane = 1000; // the window is widened with Files closed; the pane's store still says compact
+  pane = 1040; // the window is widened with Files closed; the pane's store still says compact
   await act(async () => { window.dispatchEvent(new Event("resize")); }); await settle();
-  await dockNow(); // no workspace pane: 1000 - 360 >= 320; the <main> keeps 640 px
+  await dockNow(); // no workspace pane: 1040 - 300 >= 600, leaving 740 px
   await act(async () => { fixture.store.dispatch({ type: "workspacePane", action: { type: "show" } }); });
-  await draw(); await paneDrawn(); // it mounts compact (its store kept compact; at 640 px its own rule agrees)
+  await draw(); await paneDrawn(); // it mounts compact from its stored state
   const aside = document.querySelector<HTMLElement>('[data-testid="workspace-pane"]');
   expect(aside?.getAttribute("data-layout"), "the reopened pane is compact").toBe("compact");
   expect(aside?.hidden, "and drawn over the transcript").toBe(false);
   expect(document.querySelector('[data-testid="chat-column"]')?.getAttribute("aria-hidden"), "the transcript is covered").toBe("true");
-  expect(column(), "a pane over the transcript closes the column, so no pick lands on a hidden chat").toBeNull();
+  expect(column()?.hasAttribute("inert"), "a covered list cannot take a pick").toBe(true);
   expect(localStorage.getItem("murage.chatListMode"), "the mode is kept").toBe("wide");
-  await resized(shell()); await draw(); // the pane's own observer: the <main> got the column's 360 px back
+  await resized(shell()); await draw();
+  expect(aside?.dataset.layout).toBe("over");
+  expect(column()?.hasAttribute("inert")).toBe(true);
+  pane = 1340; // 300 for the docked list, 440 for Files and 600 for the transcript
+  await act(async () => { window.dispatchEvent(new Event("resize")); });
+  await resized(shell()); await draw();
+  expect(column()?.hidden).toBe(false);
   expect(document.querySelector('[data-testid="workspace-pane"]')?.getAttribute("data-layout"), "the pane is a rail beside the transcript again").toBe("rail");
 }, 60_000);
 
-it("W7i (Opus 2a6fd4c1d1 M2) the chat pane's own size change (a sidebar drag, no window resize) closes the column when the room goes", async () => {
+it("W7i (Opus 2a6fd4c1d1 M2) the chat pane's own size change (a sidebar drag, no window resize) keeps the column when the room goes", async () => {
   await draw();
   await dockNow();
-  pane = 700; // a smaller drag that leaves the room: 700 - 360 >= 320
-  await resized(document.querySelector('[data-testid="chat-column"]')!); await settle();
+  pane = 900; // a smaller drag leaves exactly 600 for the chat
+  await resized(document.querySelector('aside[data-native-view-overlay]')!); await settle();
   expect(column(), "a pane resize that keeps the room keeps the column (Opus r9 Low: room still there)").not.toBeNull();
   pane = 600; // the sidebar is dragged wider: only the chat pane changes size
-  await resized(document.querySelector('[data-testid="chat-column"]')!); await settle();
-  expect(column(), "the pane's resize closes the column: 600 - 360 < 320").toBeNull();
+  await resized(document.querySelector('aside[data-native-view-overlay]')!); await settle();
+  expect(column()?.hasAttribute("data-over"), "the pane resize raises the open column").toBe(true);
   expect(localStorage.getItem("murage.chatListMode"), "the mode is kept").toBe("wide");
 }, 60_000);
 
@@ -554,3 +572,15 @@ it("W7b (search) Escape in the column's empty search closes the column to the ch
   expect(document.activeElement, "focus returns to the chip").toBe(chip());
   expect(localStorage.getItem("murage.chatListMode"), "Escape keeps the remembered mode").toBe("wide");
 }, 60_000);
+
+it("the chat list offers All chats alongside Dock and opens the row actions by keyboard", async () => {
+  await draw();
+  await act(async () => chip().click());
+  await settle();
+  expect(button("Dock the chat list beside the chat")).toBeTruthy();
+  expect(button("Expand to All chats")).toBeTruthy();
+  const options = button("Actions for Ann chat 2");
+  expect(options).toBeTruthy();
+  await key(options!, { key: "ArrowDown" });
+  expect(document.activeElement?.textContent).toContain("Rename");
+});

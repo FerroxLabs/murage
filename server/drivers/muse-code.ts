@@ -1,3 +1,5 @@
+import { pinEngineAccount } from "../engine-account-env.ts";
+import { createHash } from "node:crypto";
 import { askExecWipe, deliverWipeGuardTerminal, wipeGuardTurnEnvironment } from './murage-exec-wipe.ts';
 import { renderDriverReplay, textForNativeSession } from '../turn-context.ts';
 import { SEATBELT_LAUNCH_ATTEMPTS, takeNoLimitsPowerFallbackNotice } from "../host-power.ts";
@@ -56,7 +58,7 @@ import { awaitCliTreeStopped, describeSpawnFailure, engineJob, engineExecutableM
 import { programFolderOrThrow } from "../bot-folder.ts";
 import { hostPowerPlatform } from "../host-power.ts";
 import { probeFolder } from "../probe-folder.ts";
-import { redactSecretsInText } from "../redact.ts";
+import { redactSecretsForCard, redactSecretsInText } from "../redact.ts";
 import { answersFromMessage, fromCodex, type QuestionAnswer, type QuestionSpec } from "../question-normalize.ts";
 import { AskStopRefusal, ASK_STOP_NOTE, ASK_STOP_PROMPT, ASK_STOP_REASON, askStopUnavailableLine, replyCarriesAskStopNote } from "./ask-stop.ts";
 import { notOwnersEngineLine, notOwnersTurn } from "./outsider-turn.ts";
@@ -66,6 +68,7 @@ import { providerCloseDeadlineMs } from "./child-teardown.ts";
 import { createStopGate, GateStopped, type GateEntry, type StopGate } from "./stop-gate.ts";
 import { appendTurnText } from "./bounded-lines.ts";
 import { signInNeededLine } from "../engine-signin-recipe.ts";
+import { stepCalled, stepReturned } from "../step-detail.ts";
 import { engineNotClosedSentence, sendRefusedNotClosedSentence } from "../direct-late-close.ts";
 
 const DRIVER_KIND = "museCode";
@@ -140,6 +143,7 @@ export function museChildEnv(
   const key = instance[MUSE_KEY_ENV];
   if (key?.trim()) env[MUSE_KEY_ENV] = key;
   Object.assign(env, MUSE_FORCED_ENV);
+  pinEngineAccount(env, base, platform);
   return env;
 }
 
@@ -236,7 +240,7 @@ export function museInitialCatalog(model: string | undefined): ModelCatalog {
 
 export interface MuseChoice { choiceId: string; label?: string; decision: string; scope?: string }
 export interface MuseSubject {
-  kind?: string; access?: string; command?: string; path?: string; host?: string; target?: string; toolName?: string; workspaceRoot?: string;
+  kind?: string; access?: string; command?: string; path?: string; host?: string; port?: number; target?: string; toolName?: string; workspaceRoot?: string;
 }
 interface MuseApproval {
   approvalId: string;
@@ -321,12 +325,14 @@ export function museToolStart(item: MuseItem): { title: string; summary?: string
   return { title, ...(summary ? { summary } : {}), ...(args ? { input: args } : item.commandText !== undefined ? { input: { command: item.commandText } } : {}) };
 }
 
-export function museToolOutput(item: MuseItem): { ok: boolean; result?: string; detail?: string } {
+export function museToolOutput(item: MuseItem): { ok: boolean; result?: string; detail?: string; refused?: "unknown" } {
   const ok = item.status === "completed" && (item.exitCode === undefined || item.exitCode === 0);
   const text = item.visibleOutput ?? item.result?.summary ?? item.text ?? item.summary?.join("\n") ?? item.fallbackText ?? "";
   const result = text ? redactSecretsInText(text.slice(0, MAX_TOOL_OUTPUT)) : undefined;
   const detail = item.status !== "completed" ? redactSecretsInText(item.failureReason || `Muse reported ${item.status}.`) : undefined;
-  return { ok, ...(result ? { result } : {}), ...(detail ? { detail } : {}) };
+  // any other end (a call declined or stopped) is not known to be a failure (step-facts.ts stepEnd)
+  const unclear = item.status !== "completed" && item.status !== "failed";
+  return { ok, ...(result ? { result } : {}), ...(detail ? { detail } : {}), ...(unclear ? { refused: "unknown" as const } : {}) };
 }
 
 /** Muse's questions as card questions, keyed by Muse's own ids. */
@@ -465,6 +471,7 @@ interface Host {
   rootExit: Promise<void>;
   localRefusal?: Error;
   commands: number;
+  systemDigest?: string;
   shutdownFailed?: boolean;
   admissions: Map<string, MuseAdmission>;
   connection: Connection;
@@ -788,7 +795,7 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
     let auxiliaryShutdownUnconfirmed = false;
     let refreshing: Promise<void> | undefined;
     let version: string | null | undefined;
-    let versionProbe: Promise<string | null> | undefined;
+    let versionProbe: Promise<typeof version> | undefined;
     let versionProbing = false;
     const childEnv = () => museChildEnv(process.env, input.environment);
     // Presence is shared across routes. Session/turn work only reads this admission; status and catalog reads re-check it.
@@ -1001,7 +1008,7 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
       return refreshing;
     };
 
-    const probeVersion = (): Promise<string | null> => {
+    const probeVersion = (): Promise<typeof version> => {
       guardSpawn();
       if (versionProbe) return versionProbe;
       versionProbing = true;
@@ -1029,26 +1036,28 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
           liveChildren.delete(child); auxiliary.delete(child); auxiliaryCleanup.delete(child);
         })();
         auxiliaryCleanup.set(child, clean);
-        let out = "", failed = false;
+        let out = "", failed = false, timedOut = false;
         child.stdout.setEncoding("utf8"); child.stderr.resume();
         child.stdout.on("data", (chunk: string) => { out = (out + chunk).slice(0, 4096); });
         let timer: NodeJS.Timeout | undefined;
         await new Promise<void>(resolve => {
           child.once("exit", () => { rootDone(); resolve(); });
           child.once("error", () => { failed = true; if (!child.pid) rootDone(); resolve(); });
-          timer = setTimeout(() => { failed = true; resolve(); }, VERSION_TIMEOUT_MS); timer.unref?.();
+          timer = setTimeout(() => { timedOut = true; resolve(); }, VERSION_TIMEOUT_MS); timer.unref?.();
         });
         if (timer) clearTimeout(timer);
         await clean();
         if (hostPowerRefused(child)) return null;
-        if (!failed && child.exitCode === 0 && out.trim()) powerRecovered();
-        return failed || child.exitCode !== 0 || !out.trim() ? null : /(\d+\.\d+\.\d+[\w.-]*)/.exec(out)?.[1] ?? out.trim();
+        if (timedOut || (child.exitCode === 0 && !out.trim())) return undefined;
+        if (failed || child.exitCode !== 0) return null;
+        powerRecovered();
+        return /(\d+\.\d+\.\d+[\w.-]*)/.exec(out)?.[1] ?? out.trim();
       });
       void versionProbe.then(() => { versionProbing = false; }, () => { versionProbing = false; });
       const probe = versionProbe;
       void probe.then(result => {
-        // Null is retryable only after the probe has confirmed cleanup (or never spawned).
-        if (result === null && versionProbe === probe) versionProbe = undefined;
+        // An unanswered or failed check is retryable only after the probe has confirmed cleanup (or never spawned).
+        if (result == null && versionProbe === probe) versionProbe = undefined;
       }, () => {});
       return versionProbe;
     };
@@ -1146,12 +1155,17 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
       const args = parseArgs(approval.rawArgs);
       const filePath = subject.kind === "fileAccess" && subject.path ? resolvePath(subject.workspaceRoot ?? state.cwd ?? process.cwd(), subject.path) : undefined;
       const operationInput=shell!==undefined?{command:shell,...(active.permissionNow?.().noLimits?{cwd:state.cwd}:{})}:active.permissionNow?.().noLimits&&filePath?{...(args??subject),path:filePath,cwd:state.cwd}:args??subject;
+      // Whole, as Muse sent it: Approve all and the card show exactly what runs. For anything but a command or a file, the arguments say what it does.
+      const host = subject.host && subject.port !== undefined ? `${subject.host}:${subject.port}` : subject.host;
+      const target = shell ?? subject.path ?? host ?? subject.target;
+      const called = shell !== undefined || subject.kind === "fileAccess" ? "" : args ? JSON.stringify(redactSecretsForCard(args)) : redactSecretsInText(approval.rawArgs ?? "");
       state.pending.set(approval.approvalId,{host:state.host!,active,kind:'approval',sessionId:approval.sessionId,approval,operationInput});
       emit({
         type: "request.opened", threadId: state.threadId, turnId: active.turnId, requestId: approval.approvalId, requestType: "permission",
         executionCwd: state.cwd,
         tool: shell !== undefined ? "shell" : tool,
-        summary: redactSecretsInText(oneLine(shell ?? subject.path ?? subject.host ?? subject.target ?? approval.toolName ?? `${ENGINE} asks to continue`, 500)),
+        summary: redactSecretsInText(target ?? approval.toolName ?? `${ENGINE} asks to continue`),
+        ...(called && called !== "{}" ? { toolInput: target === undefined ? called : `${redactSecretsInText(target)}\n${called}` } : {}),
         toolCall: {name:shell!==undefined?"shell":tool,input:operationInput},
         ...(subject.kind ? { toolKind: subject.kind === "shell" ? "execute" : subject.kind === "fileAccess" ? (subject.access === "read" ? "read" : "edit") : subject.kind } : {}),
         ...(filePath ? { filePaths: [filePath] } : {}),
@@ -1190,9 +1204,14 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
           } else if (item.kind === "reasoning") {
             if (!seen) emit({ type: "item.started", threadId, turnId: active.turnId, itemId: item.itemId, itemType: "reasoning" });
           } else if (TOOL_KINDS.has(item.kind)) {
-            if (!seen) emit({ type: "item.started", threadId, turnId: active.turnId, itemId: item.itemId, itemType: "tool", origin: "engine", ...museToolStart(item) });
+            const at = { threadId, turnId: active.turnId, itemId: item.itemId }, start = museToolStart(item);
+            // a helper is titled with its task, which is no name
+            if (!seen) stepCalled(at, item.kind === "subagent" ? undefined : { tool: start.title, input: start.input });
+            if (!seen) emit({ type: "item.started", threadId, turnId: active.turnId, itemId: item.itemId, itemType: "tool", origin: "engine", ...start });
             if (!isRunning(item.status) && (!seen || isRunning(seen.status))) {
-              emit({ type: "item.completed", threadId, turnId: active.turnId, itemId: item.itemId, itemType: "tool", ...museToolOutput(item) });
+              const answer = museToolOutput(item);
+              stepReturned(at, answer.result);
+              emit({ type: "item.completed", threadId, turnId: active.turnId, itemId: item.itemId, itemType: "tool", ...answer });
             }
             if (item.status === "completed") active.postureBarrier?.boundary();
             if (active.posture === "ask" && museChangeItem(item)) haltForAskStop(state, active);
@@ -1561,7 +1580,9 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
         const rendered = renderMurageTurn(turn, NEUTRAL_TOOL_SURFACE, session.mounts);
         const current = turn.transcript?.length ? [renderDriverReplay(turn.transcript, turn.replayMetadata), "", "[Latest message:]", rendered.text].join("\n")
           : textForNativeSession(rendered, continuation ? undefined : session.restored);
-        let text = rendered.system && session.started ? `${rendered.system}\n\n${current}` : current;
+        // A kept host has the previous instructions, which the owner can edit between turns.
+        const systemDigest = rendered.system && createHash("sha256").update(rendered.system).digest("hex");
+        let text = rendered.system && host.systemDigest !== systemDigest ? `${rendered.system}\n\n${current}` : current;
         if (active.posture === "ask") text = `${ASK_STOP_PROMPT}\n\n${text}`;
         const images = (turn.images ?? []).map((image) => ({ type: "image", mediaType: image.mimeType, base64Data: image.data }));
         if (stoppedBeforeTurn(state, active, host)) return;
@@ -1583,6 +1604,7 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
             onSubmit: admission => { active.pendingNativeCommandId = commandId; active.startAdmission = admission; },
             onWrite: () => {
               if (state.active !== active || host.fatal || active.stopping || active.finished) return;
+              host.systemDigest = systemDigest;
               active.nativeTurnId = commandId;
               if (active.earlyTerminal) { const terminal = active.earlyTerminal; active.earlyTerminal = undefined; onNotification(state, host, "turn/completed", terminal); }
             },
@@ -1720,27 +1742,25 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
         const active = state?.active;
         if (!state || !active || active.finished) return;
         if (active.stopping) {
-          if (!state.host?.shutdownFailed || active.fatalPending) return active.stopping;
-          return active.stopping = endUnconfirmed(state, active);
-        }
-        if (state.host && !state.host.fatal && state.host.selection?.classification === "regular" && state.sessionId && active.nativeTurnId) {
+          if (state.host?.shutdownFailed && !active.fatalPending) active.stopping = endUnconfirmed(state, active);
+        } else if (state.host && !state.host.fatal && state.host.selection?.classification === "regular" && state.sessionId && active.nativeTurnId) {
           const host = state.host;
           const interruptMethod = "turn/interrupt";
           const interrupt = musePromptCommand(host.connection, host.admissions, interruptMethod, { sessionId: state.sessionId, turnId: active.nativeTurnId }, {
             stopped: () => host.closed || Boolean(host.fatal) || state.active !== active || active.finished,
           });
           const ended = new Promise<void>((resolve) => { active.onFinished = resolve; });
-          const stopping = active.stopping = Promise.race([
+          active.stopping = Promise.race([
             interrupt.then(() => ended), // turn/completed (cancelled) settles it
             new Promise((resolve) => setTimeout(resolve, INTERRUPT_CONFIRM_MS).unref?.()),
           ]).catch(() => {}).then(() => endUnconfirmed(state, active));
-          return Promise.race([interrupt.then(() => {}, () => stopping), stopping]);
+        } else {
+          // Before Muse accepts a turn, close the host that carries its key.
+          active.stopping = endUnconfirmed(state, active);
         }
-        // Stop before Muse has a turn to interrupt (resume, approval mode, start, model switch): the host it is setting up
-        // carries the key, so it ends with the turn and its whole tree is confirmed stopped. The session id stays, and the
-        // next turn launches again, resumes and sets the approval mode again.
-        const stopping = active.stopping = endUnconfirmed(state, active);
-        return stopping;
+        // Acknowledgement leaves the turn running until turn/completed or confirmed host shutdown.
+        await active.stopping;
+        return active.finished ? { closeConfirmed: true } : { closeConfirmed: false, reason: "stop-failed" };
       },
       async respondToRequest(threadId, requestId, decision): Promise<RequestOutcome> {
         const execWipe = execWipeAsks.get(execWipeKey(threadId, requestId));
@@ -1892,9 +1912,10 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
         version ??= await probeVersion();
         if (!executable) return { state: "unavailable", reason: MUSE_NOT_INSTALLED_NOTE, authenticated: false };
         if (powerFailures) return powerStatus();
+        if (version === undefined) return { state: "unavailable", authUnverified: true };
         if (version === null) {
           version = undefined;
-          return { state: "unavailable", reason: MUSE_NOT_INSTALLED_NOTE, authenticated: false };
+          return { state: "unavailable", reason: "Muse Code did not start when Murage checked its version; check the engine installation", setupAction: "repair" };
         }
         if (!museSignedIn(input.environment, childEnv())) {
           // Installed but signed out (SE27): available and not signed in, so the setup card shows Murage's own Sign in, not Install.

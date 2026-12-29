@@ -192,7 +192,7 @@ it("the line is a band in the app's top stack, never a box fixed over the rail a
   expect(mount).toBeGreaterThan(0);
   expect(app.indexOf("<ReconnectAppsBanner", mount + 1)).toBe(-1);
   // Mounted before the row that holds the rail and the main view, so it takes its own height above both.
-  const main = app.indexOf('<div className="relative flex min-h-0 flex-1">');
+  const main = app.indexOf('<div className="group/room relative flex min-h-0 flex-1" data-working=');
   expect(main).toBeGreaterThan(mount);
   expect(app.slice(app.lastIndexOf("\n", mount), mount)).not.toMatch(/fixed|absolute/);
   const view = readFileSync("src/components/ReconnectAppsBanner.tsx", "utf8");

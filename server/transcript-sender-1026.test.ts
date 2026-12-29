@@ -337,6 +337,67 @@ describe("TS-REFUSAL sender on live and resumed terminal controls", () => {
   }, 120_000);
 });
 
+describe("TS-STOP with mixed senders", () => {
+  it("paired Stop everywhere reaches a running turn from another sender", async () => {
+    const bot = await boot(turns, join(WS, "everywhere"));
+    const path = `/api/bots/${bot.id}`;
+    const busy = async () => (await api(desktop, "GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).busy;
+    try {
+      expect((await api(unsigned(), "POST", path + "/messages", { text: HOLD })).status).toBe(202);
+      expect(await poll(() => existsSync(HELD), 40_000)).toBe(true);
+      expect(await busy()).toBe(true);
+      const stop = await api(signed(), "POST", path + "/interrupt", { all: true });
+      expect({ stop, running: Boolean(await busy()) }).toEqual({
+        stop: { status: 200, body: { ok: true, stopped: 1, unconfirmed: 0 } }, running: false,
+      });
+    } finally {
+      writeFileSync(GATE, "go");
+      await closeDoors();
+      rmSync(GATE, { force: true }); rmSync(HELD, { force: true });
+    }
+  }, 120_000);
+
+  it.each(["direct", "room", "bot in room"])("%s holds only the paired owner's waiting work", async mode => {
+    const bot = await boot(turns, join(WS, mode));
+    const room = mode.endsWith("room");
+    const target = room ? (await api(desktop, "POST", "/api/groups", { name: "Shared", memberIds: [bot.id],
+      setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } })).body.group : bot;
+    const { threadId } = target;
+    const path = room ? `/api/groups/${target.id}` : `/api/bots/${bot.id}`;
+    const send = (headers: Record<string, string>, text: string) => api(headers, "POST", path + "/messages", { threadId, text, ...(!room && { noSteer: true }) });
+    const mine = "Keep this message", other = "Continue this message";
+    const pending = async () => ((await api(signed(), "GET", "/api/bots")).body.pendingSends?.[threadId] ?? []).map((row: any) => [row.text, row.state]);
+    try {
+      expect((await send(unsigned(), HOLD)).status).toBe(202);
+      expect(await poll(() => existsSync(HELD), 40_000)).toBe(true);
+      if (mode === "bot in room") expect((await api(desktop, "PATCH", "/api/config", { features: { roomsQueue: false } })).status).toBe(200);
+      const queued = await send(signed(), mine);
+      expect(queued.body.queued).toBe(true);
+      expect((await send(unsigned(), other)).body.queued).toBe(true);
+      expect(await pending()).toEqual([[mine, "queued"]]);
+      const route = mode === "room" ? path : `/api/bots/${bot.id}`;
+      const stop = await api(signed(), "POST", route + "/interrupt", { threadId, ...(!room && { queueIds: [] }) });
+      const held = await pending();
+      writeFileSync(GATE, "go");
+      const continued = await poll(async () => {
+        const rows = await history(unsigned(), threadId);
+        return rows.some(m => m.text === other) && rows.filter(m => m.text === ANSWER).length >= 2;
+      }, 20_000);
+      const rows = await history(desktop, threadId);
+      const sent = rows.some(m => m.text === mine);
+      const replies = rows.filter(m => m.text === ANSWER).length;
+      expect({ stop, held, continued, sent, replies, after: await pending() }).toEqual({
+        replies: 2,
+        stop: { status: 200, body: { ok: true, unconfirmed: true } },
+        held: [[mine, "refused"]], continued: true, sent: false, after: [[mine, "refused"]],
+      });
+    } finally {
+      await closeDoors();
+      rmSync(GATE, { force: true }); rmSync(HELD, { force: true });
+    }
+  }, 120_000);
+});
+
 describe("TS-MIXED plain queued turns", () => {
   afterAll(closeDoors);
   it("runs adjacent signed and unsigned sends as separate prompts and streams each reply only to its own reader", async () => {
@@ -939,11 +1000,18 @@ describe("TS-SURFACES sender-bound previews, titles and queue copies", () => {
     expect((await api(desktop, "PATCH", "/api/config", { features: { phoneShareAsk: true } })).status).toBe(200);
     const shown = await Promise.all((["owner", "demo"] as const).map(async reader => {
       const res = await fetch(`${browserUrl}/api/phones/self/targets`, { headers: { authorization: `Bearer ${ASK_TOKEN[reader]}` } });
+      if (reader === "demo") {
+        expect(res.status).toBe(403);
+        const refusal = await res.json();
+        expect(refusal).toEqual({ code: "unproven", error: expect.any(String) });
+        expect(JSON.stringify(refusal)).not.toContain(title);
+        return null;
+      }
       expect(res.status).toBe(200);
       const row = (await res.json() as any).recent.find((t: any) => t.threadId === bot.threadId);
       return row?.title;
     }));
-    expect(shown).toEqual(["New task", title]);
+    expect(shown).toEqual(["New task", null]);
   });
   it("TS-CANCEL a cancelled request keeps its original sender", async () => {
     const shown = await Promise.all(readers.map(async r => {
@@ -1063,7 +1131,7 @@ describe("TS-EXPIRED", () => {
 
 describe("TS-DETAIL", () => {
   afterAll(closeDoors);
-  it("TS-DETAIL the paired phone reconstructs its own preview and a generic notice for the unsigned question; a phone paired with the demo code gets the generic notice for both", async () => {
+  it("TS-DETAIL the owner's phone previews only its own question. A demo phone opens a prior notice as generic and gets no owner notice", async () => {
     const { DatabaseSync } = await import("node:sqlite");
     const { randomUUID } = await import("node:crypto");
     const { GENERIC_TEXT } = await import("../shared/mobile-push.ts");
@@ -1071,30 +1139,36 @@ describe("TS-DETAIL", () => {
     const bot = await boot(questions.map(question => [["text", "Choose.\n\n```murage-question\n" + JSON.stringify({
       questions: [{ question, options: [{ label: "Blue" }, { label: "Green" }] }],
     }) + "\n```\n"]]), join(WS, "push-turn"));
-    const device = randomUUID(), binding = randomUUID();
+    const owner = { deviceId: randomUUID(), bindingId: randomUUID() };
+    const demo = { deviceId: randomUUID(), bindingId: randomUUID(), demo: true as const };
+    const phones = [owner, demo];
     const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
     try {
-      // As in phone-thread-mark-api, supply only the existing device binding. The turn creates the card and the push event.
       db.exec("PRAGMA busy_timeout=10000");
-      db.prepare("INSERT INTO push_bindings (binding_id, device_id, publisher_token, created_at, preview_content) VALUES (?,?,?,?,1)").run(binding, device, randomUUID(), Date.now());
-      const shown = [];
-      const devices = { ...browserStore(), authenticatePush: (value: string | undefined) => value === device || value === binding
-        ? { bindingId: binding, deviceId: device, ...(value === device ? { demo: true as const } : {}) } : null };
+      const bind = db.prepare("INSERT INTO push_bindings (binding_id, device_id, publisher_token, created_at, preview_content) VALUES (?,?,?,?,1)");
+      for (const phone of phones) bind.run(phone.bindingId, phone.deviceId, randomUUID(), Date.now());
+      const devices = { ...browserStore(), authenticatePush: (value: string | undefined) => phones.find(phone => phone.bindingId === value) ?? null };
       const { handlePushBearer } = await import("../companion/src/push-door.ts");
+      const read = (phone: typeof owner, ref: string) => handlePushBearer({ method: "GET", path: `/api/mobile/push/${ref}`, authorization: `Bearer ${phone.bindingId}`, body: null }, {
+        devices, companionToken: token(), harness: request => api(request.headers, "GET", request.path),
+      });
+      // These existing bindings first report their pairing when opening the unsigned question's notices.
+      const events = db.prepare("SELECT event_ref FROM push_events WHERE binding_id=? AND thread_id=? AND kind='question'");
       for (const [i, headers] of [unsigned(), signed()].entries()) {
         const target = i === 0 ? bot : (await api(desktop, "POST", "/api/bots", { name: "Orchard", modelSelection: { instanceId: "help", model: "claude-sonnet-5" } })).body.bot;
         expect((await api(headers, "POST", `/api/bots/${target.id}/messages`, { text: "Ask about the park" })).status).toBe(202);
-        const row = await poll(() => db.prepare("SELECT event_ref FROM push_events WHERE binding_id=? AND thread_id=? AND kind='question'").get(binding, target.threadId) as { event_ref: string } | undefined, 30000);
+        const event = (phone: typeof owner) => events.get(phone.bindingId, target.threadId) as { event_ref: string } | undefined;
+        const row = await poll(() => event(owner), 30000);
         expect(row).toBeTruthy();
-        for (const reader of [binding, device]) {
-          const response = await handlePushBearer({ method: "GET", path: `/api/mobile/push/${row!.event_ref}`, authorization: `Bearer ${reader}`, body: null }, {
-            devices, companionToken: token(), harness: request => api(request.headers, "GET", request.path),
-          });
-          expect(response.status).toBe(200);
-          shown.push((response.body as { body: string }).body);
-        }
+        expect(await read(owner, row!.event_ref)).toMatchObject({ status: 200, body: { body: i === 0 ? GENERIC_TEXT.question.body : questions[1] } });
+        const other = event(demo);
+        if (i === 0) {
+          expect(other).toBeTruthy();
+          expect(await read(demo, other!.event_ref)).toMatchObject({ status: 200, body: { body: GENERIC_TEXT.question.body } });
+          expect(await read(owner, other!.event_ref)).toMatchObject({ status: 404, body: { code: "unavailable" } });
+        } else expect(other).toBeUndefined();
+        expect(await read(demo, row!.event_ref)).toMatchObject({ status: 404, body: { code: "unavailable" } });
       }
-      expect(shown).toEqual([GENERIC_TEXT.question.body, GENERIC_TEXT.question.body, questions[1], GENERIC_TEXT.question.body]);
     } finally { db.close(); }
   }, 120000);
 });
@@ -1240,7 +1314,7 @@ describe("TS-ROOM-COPY", () => {
 
 describe("TS-INBOX", () => {
   afterAll(closeDoors);
-  it("TS-INBOX keeps the first prompt with its sender", async () => {
+  it("TS-INBOX the owner's devices list every chat with its title, a reader without the owner's proof gets no list", async () => {
     const title = "BlueHarbour";
     const question = "Which notebook is open?";
     const fence = { questions: [{ question, options: [{ label: "Blue" }, { label: "Green" }] }] };
@@ -1251,7 +1325,7 @@ describe("TS-INBOX", () => {
     expect((await api(signed(), "POST", `/api/bots/${paired.id}/messages`, { text: pairedTitle })).status).toBe(202);
     const shown = async (headers: Record<string, string>) => {
       const result = await api(headers, "GET", "/api/inbox");
-      const items = JSON.stringify(result.body.items);
+      const items = JSON.stringify(result.body.items ?? []);
       const body = JSON.stringify(result.body);
       return [result.status, items.includes(title), items.includes(pairedTitle),
         body.includes(title), body.includes(pairedTitle), body.includes(question)];
@@ -1259,8 +1333,8 @@ describe("TS-INBOX", () => {
     expect(await poll(async () => (await shown(desktop)).slice(1, 3).every(Boolean), 40000)).toBe(true);
     expect([await shown(desktop), await shown(unsigned()), await shown(signed())]).toEqual([
       [200, true, true, true, true, false],
-      [200, true, false, true, false, false],
-      [200, false, true, false, true, false],
+      [404, false, false, false, false, false],
+      [200, true, true, true, true, false],
     ]);
   }, 90000);
 });

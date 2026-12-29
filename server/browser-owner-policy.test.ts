@@ -30,6 +30,7 @@ describe("the tier answers (DESIGN 3)", () => {
     ["PUT", "/api/config", { profile: { name: "A" } }], ["PUT", "/api/config", { tts: { key: "k" }, language: "fr" }], ["PUT", "/api/config", { xai: { key: "k" } }],
     ["POST", "/api/flux-connection", { key: "k" }], ["DELETE", "/api/flux-connection"], ["POST", "/api/provider-connections/mutate", { preset: "google", key: "k" }],
     ["POST", "/api/starter-profiles", { profileId: "starter-solo-business" }], ["POST", "/api/starter-profiles", { action: "catalog" }],
+    ["PATCH", "/api/groups/g1", { section: null, undo: { section: "Studio", projects: [], back: [] } }],
     ["PATCH", "/api/bots/b1", { name: "x", persona: "y", modelSelection: {}, cwd: "/home/x", section: "s", fullAccess: false, autoApprove: false }],
     ["PATCH", "/api/bots/b1", { useMyChrome: false, browserTransport: null, phoneApps: [], approvePeerComms: false, computer: "cloud" }],
     ["PATCH", "/api/bots/b1/tasks/t1", { title: "x", modelSelection: {}, cwd: "/x" }], ["PATCH", "/api/groups/g1", { name: "r", memberIds: ["a"] }],
@@ -58,6 +59,8 @@ describe("the tier answers (DESIGN 3)", () => {
     ["PATCH", "/api/routines/r1", { fullAccessChannelMessages: true }, "full_access"], ["PATCH", "/api/bots/b1", { permissionMode: "auto" }, "full_access"], ["PATCH", "/api/bots/b1", { permissionMode: "full" }, "full_access"],
     ["PATCH", "/api/bots/b1", { phoneApps: ["x"] }, "bot_widen"], ["PATCH", "/api/bots/b1", { useMyChrome: true }, "bot_widen"], ["PATCH", "/api/bots/b1", { mystery: 1 }, "bot_widen"],
     ["PATCH", "/api/bots/b1", { approvePeerComms: true }, "bot_widen"], ["PATCH", "/api/bots/b1/tasks/t1", { mystery: 1 }, "bot_widen"], ["POST", "/api/bots", { name: "N", phoneApps: ["x"] }, "bot_widen"],
+    ["PUT", "/api/config", { imagePriceSeen: "sample" }, "config_change"],
+    ["PATCH", "/api/config", { language: "fr", imagePriceSeen: "sample" }, "config_change"],
     ["PUT", "/api/config", { openaiCompat: { url: "https://x.example/v1" } }, "traffic_moved"], ["PUT", "/api/config", { mystery: 1 }, "config_change"], ["PATCH", "/api/config", { features: { browser: true } }, "config_change"],
     ["PUT", "/api/config", { profile: { name: "A" }, vps: { sshAlias: "x" } }, "config_change"],
     ["POST", "/api/starter-profiles", { profileId: "mine" }, "new_skill"], ["POST", "/api/skills/import", {}, "new_skill"],
@@ -94,6 +97,12 @@ describe("the tier answers (DESIGN 3)", () => {
     ["POST", "/api/phones/minted", {}], ["POST", "/api/media/bytes/x", {}], ["POST", "/api/not-a-route-anyone-listed", {}], ["POST", "/api/terms", {}], ["PUT", "/api/bots/b1/browser-extension/mode", { mode: "step" }],
   ];
   it.each(refused)("%s %s is refused", (method, path, body) => { expect(tier(method, path, body).tier, `${method} ${path}`).toBe("refused"); });
+
+  it.each(["/api/bots/b1", "/api/bots/b1/tasks/t1", "/api/groups/g1/tasks/t1"])("an engine revision keeps the existing decision on %s", path => {
+    const pick = { modelSelection: { instanceId: "fixture", model: "sample" }, ifEngineRev: 3 };
+    expect(tier("PATCH", path, pick).tier).toBe("plain");
+    expect(tier("PATCH", path, { ...pick, fullAccess: true })).toMatchObject({ tier: "code", label: "full_access" });
+  });
 
   it("fails closed: a route with no rule is refused and says why", () => {
     expect(browserOwnerRule("POST", "/api/zz-new-route")).toBeUndefined();
@@ -244,6 +253,7 @@ const INVENTORY_NO_RULE = [
   "POST /api/groups/a/project/duplicate",
   "POST /api/groups/a/project/export",
   // the 1.0.26 update line's Keep / Remove limit and Keep asking / OK / Turn on: desktop-only, a remembered browser is refused
+  "POST /api/groups/a/project/files/undo",
   "POST /api/groups/a/project/limit",
   // group P (q1026-foldp): POST project/memory-drop (this row), POST tasks/a/move, PUT project/files and PUT project/sources stay refused to a remembered browser until decided
   "POST /api/groups/a/project/memory-drop",
@@ -424,6 +434,7 @@ describe("the matrix over every ROUTE_POLICY request", () => {
     expect(unruled).toEqual(INVENTORY_NO_RULE);
     // MAIN RULING INT-CONFLICT-DEFAULT: retain the old HighLevel sample refusal alongside the newly discovered sample.
     expect(tier("DELETE", "/api/highlevel/connections/hl_AAAA", {}).tier).toBe("refused");
+    for (const retired of ["/api/groups/a/project/files/place", "/api/project-drops"]) expect(tier("POST", retired, {}).tier).toBe("refused");
     for (const line of unruled) { const [method, sample] = line.split(" ") as [string, string]; expect(tier(method, sample, {}).tier, line).toBe("refused"); }
   });
   it("every write a browser may reach carries a body read when its answer depends on the body", () => {

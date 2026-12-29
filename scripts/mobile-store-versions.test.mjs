@@ -22,3 +22,11 @@ it.each([
     expect(compareVersions(value, String(floor)), key + " " + value).toBeGreaterThanOrEqual(0);
   }
 });
+
+it("assigns the development team to every automatically signed iOS configuration", () => {
+  const automaticConfigurations = [...project.matchAll(/^\t{3}buildSettings = \{\n([\s\S]*?)^\t{3}\};/gm)]
+    .map(([, settings]) => settings)
+    .filter(settings => /^\s*CODE_SIGN_STYLE = Automatic;$/m.test(settings));
+  expect(automaticConfigurations.map(settings => settings.match(/^\s*DEVELOPMENT_TEAM = (\w+);$/m)?.[1]))
+    .toEqual(Array(8).fill("PX6SP9GPWJ"));
+});

@@ -19,8 +19,10 @@ describe("Settings search and the open page", () => {
   });
 
   it("keeps the page mounted, hidden while a search is showing", () => {
-    expect(pane).toMatch(/<div data-settings-page-body hidden=\{q \? true : undefined\} className=\{q \? "hidden" : "contents"\}>/);
-    const body = pane.slice(pane.indexOf("data-settings-page-body"));
+    // One body, drawn by the window here and by the settings page (settings-frame).
+    expect(pane).toContain("{pageBody}");
+    expect(modal).toMatch(/<div data-settings-page-body hidden=\{q \? true : undefined\} className=\{q \? "hidden" : "contents"\}>/);
+    const body = modal.slice(modal.indexOf("data-settings-page-body"));
     expect(body).toContain("SettingsPageMount");
     expect(readFileSync(new URL("./settings/page-registry.tsx", import.meta.url), "utf8")).toContain('connections: () => import("./pages/ConnectionsPage")');
   });

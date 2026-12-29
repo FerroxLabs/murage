@@ -33,7 +33,7 @@ test.beforeAll(async () => {
           document.documentElement.dataset.skin=new URLSearchParams(location.search).get('skin')||'dark';
           function Fixture(){const store=useStore();React.useEffect(()=>{store.dispatch({type:'toggleAppSettings',open:true});},[]);return store.state.appSettingsOpen?React.createElement(SettingsModal):null;}
           createRoot(document.getElementById('root')).render(React.createElement(StoreProvider,null,React.createElement(Fixture)));`;
-        if (id === "\0notes") return `import React from 'react';import {createRoot} from 'react-dom/client';import {ImagesLeftOutRow} from '/src/components/ImagesLeftOutRow.tsx';import {RuntimeErrorCard} from '/src/components/RuntimeErrorCard.tsx';import {TeamFeedbackToast,archiveFeedback} from '/src/components/Sidebar.tsx';import '/src/styles.css';
+        if (id === "\0notes") return `import React from 'react';import {createRoot} from 'react-dom/client';import {ImagesLeftOutRow} from '/src/components/ImagesLeftOutRow.tsx';import {RuntimeErrorCard} from '/src/components/RuntimeErrorCard.tsx';import {TeamFeedbackToast} from '/src/components/TeamFeedbackToast.tsx';import {archiveFeedback} from '/src/components/Sidebar.tsx';import '/src/styles.css';
           document.documentElement.dataset.skin=new URLSearchParams(location.search).get('skin')||'dark';
           const raw='API error (status 400): {"error":{"message":"flux-pinned-deepseek-v4-pro does not accept image input","type":"invalid_request_error"}}';
           function Notes(){return React.createElement('div',{style:{padding:16,display:'grid',gap:12,maxWidth:760}},

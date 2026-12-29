@@ -6,6 +6,7 @@
 // host descriptor. What the engine was given (its MCP mounts and system prompt), the stored task route line and the
 // extension binding state are the witnesses.
 // Owners: ladder + witnesses = q1025-browserladder; the stored grant = q1024-journeybuild; rulings = MAIN.
+import { computerFixtureFields } from "./testing/auto-host-facts.ts";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
@@ -29,8 +30,12 @@ const CHAT_ROW = "../src/components/BrowserUnavailableRow.tsx";
 const drawNote = async (props: { reason: string; botId: string; botName: string }): Promise<string> =>
   renderToStaticMarkup(createElement((await import(/* @vite-ignore */ CHAT_ROW)).BrowserUnavailableRow, props));
 // BF-C3 draws a transcript note with the chat's own row; the app's store (outside this server) holds the server's own bot answer.
-const chatStore = vi.hoisted(() => ({ bots: [] as unknown[] }));
-vi.mock("../src/state/store", () => ({ api: async () => ({}), useStore: () => ({ state: { bots: chatStore.bots, config: { browserProfiles: [] } }, dispatch: () => undefined }) }));
+const chatStore = vi.hoisted(() => ({ bots: [] as unknown[], config: { browserProfiles: [] } }));
+vi.mock("../src/state/store", () => ({
+  api: async () => ({}),
+  useStore: () => ({ state: chatStore, dispatch: () => undefined }),
+  useStoreSnapshot: () => () => chatStore,
+}));
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { turnSecret } from "./turn-credential.ts";
 import { spawnBoundProxy } from "./testing/bound-proxy-fixture.ts";
@@ -298,7 +303,7 @@ const createBot = async (name: string, patch: Record<string, unknown>) => {
   const created = await api("POST", "/api/bots", { name, modelSelection: { instanceId: "verification", model } });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   const bot = created.body.bot;
-  const patched = await api("PATCH", `/api/bots/${bot.id}`, { composio: false, ...patch });
+  const patched = await api("PATCH", `/api/bots/${bot.id}`, computerFixtureFields({ composio: false, ...patch }));
   expect(patched.status, JSON.stringify(patched.body)).toBe(200);
   return bot;
 };
@@ -372,7 +377,7 @@ const floorRead = async (servers: Record<string, any>, trigger: string, host: st
 };
 const routeLineOf = async (bot: any) => (await liveBot(bot.id)).tasks.find((t: any) => t.threadId === bot.threadId)?.routeLine;
 const enableFixtureScreen = async (bot: any) => {
-  expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "local", hostComputerConsent: "allowed" })).status).toBe(200);
+  expect((await api("PATCH", `/api/bots/${bot.id}`, computerFixtureFields({ computer: "local", hostComputerConsent: "allowed" }))).status).toBe(200);
 };
 const callFixtureScreen = async (servers: Record<string, any>, body: object) => {
   expect(servers.computer, "setup: the screen was mounted").toBeDefined();
@@ -859,7 +864,7 @@ it("browsermode extension capacity: the second bot reports the occupied extensio
   }
 }, 90_000);
 
-it("browsermode Cloud home: a disconnected extension offers one Connect action after an owner browse", async () => {
+it("browsermode Cloud home: a disconnected extension offers one way to set it up after an owner browse", async () => {
   const origin = "https://home.example.test";
   const cloud = await launchVerificationServer({}, undefined, {
     cloud: { publicOrigin: origin, bootstrapSecret: "fixture-browsermode-bootstrap-value" },
@@ -937,7 +942,7 @@ it("browsermode Cloud home: a disconnected extension offers one Connect action a
     expect(note).toContain("browser-cause:browser_extension_setup_required");
     chatStore.bots = [(await call("GET", route)).body.bot];
     const card = await drawNote({ reason: note!, botId: bot.id, botName: bot.name });
-    expect(card, "the one Cloud extension action is Connect").toMatch(/<button[^>]*>Connect<\/button>/u);
+    expect(card, "the one Cloud extension action opens the setup").toMatch(/<button[^>]*>Set it up<\/button>/u);
     expect(card.match(/<button/gu)).toHaveLength(1);
   } finally { await proxy?.close(); await cloud.close(); }
 }, 90_000);

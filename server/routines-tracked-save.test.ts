@@ -91,6 +91,10 @@ const DRIVERS: Record<string, (f: Fixture) => unknown> = {
     expect(f.m.chatRoutineOf(f.goalThread)).toEqual({ groupId: "group-1", routineId: f.g.id, routineName: "G" });
     expect(f.m.chatRoutineOf("missing-fixture-thread")).toBeUndefined();
   },
+  promptCheck: f => {
+    expect(f.m.promptCheck(f.running.id)).not.toThrow();
+    expect(f.m.promptCheck("missing-fixture-run")).toThrow("The routine was stopped before the bot could start.");
+  },
   inboxRunOrder: f => expect(f.m.inboxRunOrder(f.running.id)).toBeTypeOf("number"),
   inboxLatestRunId: f => expect(f.m.inboxLatestRunId(f.a.id)).toBe(f.running.id),
   inboxRunAfter: f => expect(f.m.inboxRunAfter()?.id).toBeDefined(),
@@ -258,6 +262,7 @@ const DRIVERS: Record<string, (f: Fixture) => unknown> = {
   confirmChannelTurn: f => { f.m.confirmChannelTurn({ runId: f.running.id }, "confirmed-turn"); },
   liveDispatchRunIds: f => expect(f.m.liveDispatchRunIds()).toContain(f.running.id),
   finishGoalRun: f => f.m.finishGoalRun(f.goal.id, "completed", "Done"),
+  ownerAnsweredGoal: f => { f.m.finishGoalRun(f.goal.id, "needs-input", "Which one?"); f.m.ownerAnsweredGoal(f.m.runById(f.goal.id)!.threadId!); },
   runSeatWait: f => { f.m.runSeatWait(f.running.id, "working-folder"); f.m.runSeatWait(f.running.id, null); },
   notePinnedBundle: f => f.m.notePinnedBundle(f.thread, "bundle-1"),
   // ROUTINE-DELIVER-1010: the durable delivery marker. The failed manual run of B is settled with its result still owed (pending)

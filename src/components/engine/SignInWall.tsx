@@ -10,7 +10,7 @@ import { setupStep } from "../EngineSetup";
 import { UseFuigoInstead, wallLead } from "./UseFuigoInstead";
 
 /** The bot and the engine list a sign-in wall needs to decide what leads it. */
-export type FuigoWall = { bot: Pick<Bot, "id" | "threadId" | "modelSelection" | "engineRev">; instances: readonly InstanceInfo[] };
+export type FuigoWall = { messageId?: string; bot: Pick<Bot, "id" | "threadId" | "modelSelection" | "engineRev">; instances: readonly InstanceInfo[] };
 
 export function signInWall(instance: InstanceInfo, forceSignIn: boolean, wall: FuigoWall | undefined,
   card: (secondary: boolean) => ReactNode): ReactNode {

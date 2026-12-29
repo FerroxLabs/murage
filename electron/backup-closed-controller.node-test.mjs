@@ -16,7 +16,7 @@ import {closedVolumeProblem} from "./backup-closed-volume.mjs";
 import {pathToFileURL} from "node:url";
 import {createRequire,syncBuiltinESMExports} from "node:module";
 import {createHash,randomUUID} from "node:crypto";
-import {createBackupScheduleHost} from "./backup-schedule-host.mjs"; import {helpStepBacks} from "./previous-release.mjs";
+import {createBackupScheduleHost,forgetAttemptOfOlderVersion} from "./backup-schedule-host.mjs"; import {helpStepBacks} from "./previous-release.mjs";
 import {launchClosedCapture,runBackupScheduleTrigger} from "../scripts/backup-schedule-trigger.ts";
 // Closed backup is POSIX-only: win32 descriptors are refused (backup-closed-profile.mjs,
 // backup-closed-jobs.mjs). These cases need real POSIX owner uids and mode bits,
@@ -32,7 +32,7 @@ function fixture(t,{volume=()=>null}={}){
   let clock=Date.parse("2026-09-13T08:00:00Z");
   const coordinator=new BackupCoordinator({stateDirectory:closedControlDirectory(installation),now:()=>clock});let current=null,consent=true,installs=0,removes=0;
   const provider={supported:true,read:async()=>current,install:async job=>{installs++;current={jobId:job.jobId,owner:job.owner,files:job.files,registered:true,running:false};},remove:async()=>{assert.equal(coordinator.status().enabled,false);removes++;current=null;}};
-  const controller=createClosedBackupController({profile:()=>profile,triggerSource,backupSupported:()=>true,provider,backup:()=>({internalStatus:()=>coordinator.status(),configure:async(rev,s)=>coordinator.configure(rev,s)}),confirmInstall:async()=>consent,volumeProblem:()=>volume()});
+  const controller=createClosedBackupController({profile:()=>profile,triggerSource,backupSupported:()=>true,provider,backup:()=>({internalStatus:()=>coordinator.status(),configure:async(rev,s)=>coordinator.configure(rev,s),changeClosed:async(rev,closedApp)=>coordinator.configure(rev,{...coordinator.status().schedule,closedApp})}),confirmInstall:async()=>consent,volumeProblem:()=>volume()});
   const stage=()=>{const control=closedControlDirectory(installation),pointer=JSON.parse(readFileSync(path.join(control,"closed-job-pointer.json")));return readClosedBackupStage(path.join(control,pointer.directory));};
   return{root,profile,provider,controller,coordinator,stage,now:()=>clock,setNow:value=>{clock=value;},installs:()=>installs,removes:()=>removes,setConsent:value=>{consent=value;},setCurrent:value=>{current=value;},getCurrent:()=>current};
 }
@@ -157,8 +157,9 @@ test("on Linux a due closed backup with no desktop session waits and says why in
   assert.deepEqual(await run({HOME:"/home/me"}),{status:"unavailable"});assert.equal(launches,0);
   const first=f.coordinator.status().lastClosedResult;
   assert.deepEqual(first,{status:"unavailable",reason:"capability-unavailable",at:f.now(),revision:1});
-  // Checked again while it waits: the same result is not rewritten.
-  f.setNow(f.now()+20000);await run({HOME:"/home/me"});assert.deepEqual(f.coordinator.status().lastClosedResult,first);
+  assert.equal(f.coordinator.status().lastAttempt,"closed");
+  // Checked again while it waits: every run is counted, and the same result is told again with its own time.
+  f.setNow(f.now()+20000);await run({HOME:"/home/me"});assert.deepEqual(f.coordinator.status().lastClosedResult,{...first,at:f.now()});
   assert.equal((await run({WAYLAND_DISPLAY:"wayland-0"})).status,"verified");assert.equal(launches,1);
   // Other platforms do not depend on these variables. The macOS volume check
   // reads real device ids, which on a Linux host with /tmp on its own tmpfs
@@ -299,6 +300,7 @@ async function desktop({root,installation,userData,executable,resources,provider
     backupStopCommitted:()=>false,desktopRecoveryMode:false,announceLastBackupFailure:async()=>{},createNativeClosedBackupProvider:()=>provider,closedBackupController:null,createClosedBackupController,
     closedInstallationIdentity,closedVolumeProblem,assertClosedProfileBinding,desktopShutdownStarted:false,desktopBackupTool:{currentTool:()=>({}),status:()=>({checking:false}),waitReady:async()=>{}},backupScheduleHost:null,
     dialog:{showMessageBox:async()=>({response:1}),showOpenDialog:async()=>({canceled:true})},mainWindow:null,cleanupForBackupRestart:async()=>{},backupUnavailableReason:()=>null,
+    forgetAttemptOfOlderVersion,
     createBackupScheduleHost:options=>{const host=createBackupScheduleHost({...options,...hostFixture});hosts.push(host);return host;},
     // Train 8 (37f325c1817): the ready callback stops crash-orphaned Companion sidecars before any startup route can return.
     safeStorage,safeStorageSeal:storage=>({storage}),slog:()=>{},reconcileCompanionOrphans:options=>{companionSweeps.push(options);}});
@@ -324,7 +326,7 @@ export class BackupCoordinator extends Real{constructor(options){super({now:()=>
   const setClock=value=>{clock=value;globalThis[Symbol.for("sp15a-clock")]=value;};
   // The credential store, the folder dialogs and the server's capture worker. A closed run never prepares or relaunches.
   const hostFixture={now:()=>clock,readProtected:async()=>binding,writeProtected:async(_key,value)=>{binding=value;},chooseDestination:async()=>destination,chooseKey:async()=>keyFile,confirmReferences:async()=>true,defaultDestination:()=>destination,backupFolderRefusal:()=>null,
-    createRecoveryKey:async()=>assert.fail("fixture: the key exists"),discardRecoveryKey:async()=>{},
+    createRecoveryKey:async()=>assert.fail("fixture: the key exists"),discardRecoveryKey:async()=>{},rememberKeyFile(){},
     verifyEncrypted:undefined,relaunchBlocked:()=>null,elevated:()=>false,waitingNow:async()=>[],announceUnavailable(){},reportOutcome(){},reportProgress(){},reportWorkerProgress(){},reportCaptureFailure(){},firstRunChanged(){},recoveryKeyKnown:()=>true,
     prepare:async()=>assert.fail("fixture: no live handoff in this row"),relaunch:async()=>assert.fail("closed capture must exit without normal relaunch"),restartForBackup:()=>assert.fail("closed capture must not restart"),
     capture:async request=>{captures.push(clock);assert.equal(await request.readIdentity(),key);const bytes=Buffer.from("fictional immutable encrypted artifact");writeFileSync(request.output,bytes,{flag:"wx",mode:0o600});
@@ -370,3 +372,52 @@ function replug(root){
   syncBuiltinESMExports();
   return{restore(){Object.assign(fs,saved);syncBuiltinESMExports();}};
 }
+
+test("untouched daily schedule registers a closed job and Undo keeps daily backups on",async t=>{
+  if(process.platform==="win32"){assert.equal((await import("./backup-closed-native.mjs")).createNativeClosedBackupProvider({home:tmpdir()}).supported,false);return;}
+  const f=fixture(t);
+  const schedule={enabled:true,installationRef:"i",destinationRef:"d",recoveryRef:"r",timezone:"UTC",time:"09:00",catchupMs:3600000,maxBytes:100000000,maxDurationMs:60000,selection:{scope:"application-data",credentialPolicy:"preserve-in-encrypted-fidelity"},preUpgrade:false};
+  f.coordinator.configure(0,schedule);
+  f.setConsent(false);
+  await f.controller.applyDefault();
+  assert.equal(f.installs(),1);
+  assert.equal((await f.controller.status()).closedApp,true);
+  f.provider.remove=async()=>{assert.equal(f.coordinator.status().schedule.closedApp,false);f.setCurrent(null);};
+  await f.controller.undoDefault(f.coordinator.status().revision);
+  assert.equal(f.coordinator.status().enabled,true);
+  assert.equal(f.coordinator.status().schedule.closedApp,false);
+  assert.equal(f.getCurrent(),null);
+  await f.controller.restageForUpgrade();
+  assert.equal(f.installs(),1);
+});
+
+for(const check of ["registration","file","catchup"])test("1.0.27 saved schedule keeps its missing Off and missed night "+check,async t=>{
+  if(process.platform==="win32")return assert.equal((await import("./backup-closed-native.mjs")).createNativeClosedBackupProvider({home:tmpdir()}).supported,false);
+  const f=fixture(t),control=closedControlDirectory(f.profile.installation);
+  mkdirSync(control,{recursive:true,mode:0o700});
+  const file=path.join(control,"backup-coordinator.json");
+  // Saved by the 1.0.27 coordinator with closed backups unticked.
+  const saved='{"version":1,"revision":1,"configuredAt":1789286400000,"schedule":{"enabled":true,"installationRef":"i","destinationRef":"d","recoveryRef":"r","timezone":"UTC","time":"09:00","catchupMs":3600000,"maxBytes":100000000,"maxDurationMs":60000,"selection":{"scope":"application-data","credentialPolicy":"preserve-in-encrypted-fidelity"},"preUpgrade":false},"seen":[],"watermark":0}';
+  writeFileSync(file,saved,{mode:0o600});
+  f.setNow(f.now()+3660000);
+  await f.controller.restageForUpgrade();
+  if(check==="registration")return assert.equal(f.installs(),0);
+  if(check==="file")return assert.equal(readFileSync(file,"utf8"),saved);
+  assert.equal((await f.coordinator.tick()).phase,"waiting-backup-mode");
+});
+
+test("Undo retries a failed removal on the next launch without turning daily backups off",async t=>{
+  if(process.platform==="win32")return assert.equal((await import("./backup-closed-native.mjs")).createNativeClosedBackupProvider({home:tmpdir()}).supported,false);
+  const f=fixture(t);
+  f.coordinator.configure(0,{enabled:true,installationRef:"i",destinationRef:"d",recoveryRef:"r",timezone:"UTC",time:"09:00",catchupMs:3600000,maxBytes:100000000,maxDurationMs:60000,selection:{scope:"application-data",credentialPolicy:"preserve-in-encrypted-fidelity"},preUpgrade:false});
+  await f.controller.applyDefault();
+  f.provider.remove=async()=>{throw Error("busy");};
+  assert.equal((await f.controller.undoDefault(f.coordinator.status().revision)).state,"disabled-removal-pending");
+  const next=createClosedBackupController({profile:()=>f.profile,triggerSource:path.join(f.root,"bundled-trigger.js"),backupSupported:()=>true,provider:f.provider,backup:()=>({internalStatus:()=>f.coordinator.status()})});
+  await next.restageForUpgrade();
+  assert.equal((await next.status()).state,"disabled-removal-pending");
+  f.provider.remove=async()=>f.setCurrent(null);
+  await next.restageForUpgrade();
+  assert.equal(f.getCurrent(),null);
+  assert.equal(f.coordinator.status().enabled,true);
+});

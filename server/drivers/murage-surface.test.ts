@@ -145,13 +145,15 @@ it.each([
   { driver: ClaudeDriver, cli: "fake-claude-cli.ts", key: "FAKE_CLAUDE_DUMP", phone: "mcp__phone__tap_text", browser: "mcp__browser__agent_browser_open" },
   { driver: CodexDriver, cli: "fake-codex-app-server.ts", key: "FAKE_CODEX_DUMP", phone: "mcp__murage_phone__tap_text", browser: "mcp__browser__agent_browser_open" },
   { driver: PiDriver, cli: "fake-pi-cli.ts", key: "FAKE_PI_DUMP", phone: "phone_tap_text", browser: null },
+  { driver: AntigravityDriver, cli: "fake-agy-cli.ts", key: "FAKE_AGY_DUMP", phone: null, browser: 'the tool "agent_browser_open" on MCP server "murage-browser"' },
 ])("$driver.driverKind names the phone and browser tools under the names it mounts them as", async ({ driver, cli, key, phone, browser }) => {
   const dir = mkdtempSync(join(tmpdir(), "relfix-phone-surface-"));
   const dump = join(dir, "dump.json");
   const config = driver.decodeConfig({ cli: fileURLToPath(new URL(`../testing/${cli}`, import.meta.url)), fullAuto: true, permissionMode: "acceptEdits" });
   const instance = await driver.create({ instanceId: "relfix-fixture", displayName: "PF", enabled: true, config: config as never, environment: { HOME: dir, USERPROFILE: dir, [key]: dump } });
   const recorder = recordEvents(instance.adapter);
-  const integrations = { agents: { command: process.execPath, args: [IDLE_MCP], env: {} }, phone: { command: process.execPath, args: [IDLE_MCP], env: {} },
+  const integrations = { agents: { command: process.execPath, args: [IDLE_MCP], env: {} },
+    ...(phone ? { phone: { command: process.execPath, args: [IDLE_MCP], env: {} } } : {}),
     ...(browser ? { browser: { command: process.execPath, args: [IDLE_MCP], env: {} } } : {}) };
   try {
     const text = `Read the screen, then call ${murageTool("tap_text", "phone")}.` + (browser ? `\nOpen it with ${murageTool("agent_browser_open", "browser")}.` : "");
@@ -165,8 +167,9 @@ it.each([
       const rows = [JSON.parse(readFileSync(dump, "utf8"))];
       shown = JSON.stringify(rows.map(row => ({ prompt: row.prompt, systemPrompt: row.systemPrompt, calls: row.calls, message: row.message })));
     }
-    expect(shown).toContain(phone);
-    if (browser) expect(shown).toContain(browser);
+    if (phone) expect(shown).toContain(phone);
+    else expect(shown).toContain("Not available in this turn: the owner's phone.");
+    if (browser) expect(shown).toContain(JSON.stringify(browser).slice(1, -1));
     expect(shown).not.toContain("{{murage-tool:");
   } finally { recorder.stop(); await instance.dispose(); removeTempDirSync(dir); }
 }, 60000);

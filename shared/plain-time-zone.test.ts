@@ -19,6 +19,12 @@ describe("time zones in plain words", () => {
     expect(plainTimeZone(zone)).toBe(said);
   });
 
+  // up2-1225 #8517: the Etc/GMT ids carry the opposite sign: Etc/GMT+5 is five hours BEHIND.
+  it.each([["Etc/GMT+5", "UTC-5"], ["Etc/GMT-3", "UTC+3"], ["Etc/GMT-14", "UTC+14"], ["Etc/GMT+0", "UTC"], ["Etc/GMT0", "UTC"]])("says the fixed zone %s as %s", (zone, said) => {
+    expect(plainTimeZone(zone)).toBe(said);
+    expect(plainTimeZone(zone, "de")).toBe(said);
+  });
+
   it("never answers with an IANA id, an abbreviation or an offset", () => {
     for (const zone of Intl.supportedValuesOf("timeZone")) {
       const said = plainTimeZone(zone);

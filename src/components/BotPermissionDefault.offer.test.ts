@@ -1,10 +1,18 @@
-// No DOM or app data: the guarded apply and what "Apply to my open conversations" sends.
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { applyPermissionPreviewOnce } from "./BotPermissionDefault";
+import { applyPermissionPreviewOnce, OpenConversationPermissions } from "./BotPermissionDefault";
 import { settingsPanelSource } from "../../server/testing/settings-panel-source.ts";
 
-const source = () => readFileSync(new URL("./BotPermissionDefault.tsx", import.meta.url), "utf8");
+vi.mock("@/state/store", () => ({
+  useStoreActions: () => ({ flushBotPatches }),
+  api: async () => ({ eligible: [{ from: "ask" }], targetLevel: "auto" }),
+}));
+const flushBotPatches = async () => {};
+
+const source = () => readFileSync("src/components/BotPermissionDefault.tsx", "utf8");
 
 describe("bringing open conversations up to the saved level", () => {
   it("runs the apply operation only once while a request is pending", async () => {
@@ -37,9 +45,24 @@ describe("bringing open conversations up to the saved level", () => {
     expect(text).toContain("result.changed.length");
   });
 
-  it("keeps Apply to my open conversations, asks for a legacy acknowledgement first, and answers [Review conversations]", () => {
+  it("shows Apply to my open chats for an eligible conversation", async () => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    try {
+      await act(async () => root.render(createElement(OpenConversationPermissions, {
+        botId: "nova", mode: "auto", acknowledged: true, onConfirmLevel: vi.fn(),
+      })));
+      expect(host.querySelector("button")?.textContent).toBe("Apply to my open chats");
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps Apply to my open chats, asks for a legacy acknowledgement first, and answers [Review conversations]", () => {
     const text = source();
-    expect(text).toContain("Apply to my open conversations");
+    expect(text).toContain('t("ux.lcopyb.level.apply")');
     expect(text).toContain("if (!acknowledged) { onConfirmLevel(); return; }");
     expect(text).toContain("await applyPermissionPreviewOnce(applying, async () => {");
     expect(text).toContain("if (reviewAsk > 0) void reviewRef.current();");

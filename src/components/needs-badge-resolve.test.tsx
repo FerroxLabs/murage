@@ -46,11 +46,12 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); document.body.replaceChildren(); vi.restoreAllMocks(); });
 
-describe("answering the only Needs you item", () => {
-  it("drops the sidebar badge to 0 with the page, without waiting for a frame, a poll or a focus", async () => {
+describe("acting on an uncounted notice", () => {
+  it("keeps the sidebar at zero and refreshes it with the page, without a frame, poll or focus", async () => {
     await act(async () => root.render(createElement(Both)));
     await settle();
-    expect(badge()).toBe("1");
+    expect(badge()).toBe("0");
+    mocks.reads.length = 0;
     const find = () => [...document.querySelectorAll("button")].find(button => button.textContent?.trim() === "Apply");
     for (let tries = 0; tries < 50 && !find(); tries++) await settle();
     const apply = find();
@@ -58,6 +59,8 @@ describe("answering the only Needs you item", () => {
     await act(async () => { apply!.click(); });
     await settle();
     expect(mocks.writes.length).toBe(1);
+    expect(mocks.reads.some(path => path.endsWith("pageSize=1"))).toBe(true);
+    expect(find()).toBeUndefined();
     expect(badge()).toBe("0");
   });
 
@@ -65,7 +68,8 @@ describe("answering the only Needs you item", () => {
     mocks.memory = true;
     await act(async () => root.render(createElement(Both)));
     await settle();
-    expect(badge()).toBe("1");
+    expect(badge()).toBe("0");
+    mocks.reads.length = 0;
     const find = () => [...document.querySelectorAll("button")].find(button => /^Keep all/.test(button.textContent?.trim() ?? ""));
     for (let tries = 0; tries < 50 && !find(); tries++) await settle();
     const keep = find();
@@ -73,6 +77,8 @@ describe("answering the only Needs you item", () => {
     await act(async () => { keep!.click(); });
     await settle();
     expect(mocks.writes.length).toBe(1);
+    expect(mocks.reads.some(path => path.endsWith("pageSize=1"))).toBe(true);
+    expect(find()).toBeUndefined();
     expect(badge()).toBe("0");
   });
 });

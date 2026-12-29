@@ -5,6 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { UnifiedBrowserController } from "./browser-control.ts";
+import { fixture as decisionFixture, d } from "./decision/fixture.ts";
 import type { NativeBrowser, BrowserFrame } from "./browser-native-relay.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 const directories: string[] = [];
@@ -90,6 +91,39 @@ describe("unified browser ownership boundary",()=>{
     held=await f.controller.reopen("shared","owner",held.generation);expect(held.protectedDocument).toBe(false);
     await f.controller.release("shared","owner",held.generation);
     await expect(f.controller.dispatch("shared","tools/call",{name:"agent_browser_snapshot"},()=>false)).rejects.toThrow();expect(f.called()).toBe(0);
+  });
+});
+describe("a live view that connects but shows nothing",()=>{
+  afterEach(()=>{vi.useRealTimers();});
+  const viewed=async()=>{
+    vi.useFakeTimers();
+    const f=fixture();const connect=vi.spyOn(f.native,"connect");
+    const look=async(after:number)=>{await vi.advanceTimersByTimeAsync(after);await f.controller.refresh("shared");await vi.advanceTimersByTimeAsync(0);return f.controller.status("shared");};
+    await look(0);expect(connect).toHaveBeenCalledTimes(1);
+    return {f,connect,look};
+  };
+  it("is connected once more, and the picture that comes then is shown",async()=>{
+    const {f,connect,look}=await viewed();
+    await look(9_000);expect(connect).toHaveBeenCalledTimes(1);
+    const again=await look(1_000);expect(connect).toHaveBeenCalledTimes(2);
+    expect(again.connected).toBe(true);
+    f.frame(1);expect(f.controller.frame("shared",again.generation)?.seq).toBe(1);
+    await look(60_000);expect(connect).toHaveBeenCalledTimes(2);
+  });
+  it("is not connected over and over while it stays silent, and one with a picture is left alone",async()=>{
+    const silent=await viewed();
+    for(let i=0;i<5;i++)await silent.look(10_000);
+    expect(silent.connect).toHaveBeenCalledTimes(2);
+    const shown=await viewed();shown.f.frame(1);
+    for(let i=0;i<5;i++)await shown.look(10_000);
+    expect(shown.connect).toHaveBeenCalledTimes(1);
+  });
+  it("never asks the owner's own Chrome a second time",async()=>{
+    vi.useFakeTimers();
+    const f=fixture();const connect=vi.spyOn(f.native,"connect");
+    f.controller.register("chrome",{...f.spec,env:{AGENT_BROWSER_CDP:"ws://127.0.0.1:1/fixture"}});
+    for(let i=0;i<4;i++){await f.controller.refresh("chrome");await vi.advanceTimersByTimeAsync(10_000);}
+    expect(connect).toHaveBeenCalledTimes(1);
   });
 });
 // A protected page is a privacy barrier, not a broken browser: the tools stay
@@ -204,4 +238,20 @@ it("never times out a person's hold, even after a year without a view", async ()
     expect(f.controller.status("shared").held).toBe(true);
     await expect(f.controller.dispatch("shared", "tools/call", {name:"agent_browser_snapshot"}, () => true)).rejects.toMatchObject({code:"browser_held"});
   } finally { await f.controller.close(); vi.useRealTimers(); }
+});
+
+describe("an address with a user name and password in it",()=>{
+  it.each(["unlimited","full","ask"] as const)("at %s",async level=>{
+    const owner=decisionFixture(level);
+    d.installProvenanceReader({turnGenerationFor:()=>"g",provenance:()=>({generation:"g",botId:"bot",threadId:"thread",principal:"owner",roomOwnerOnly:true,at:1,initiator:{k:"owner-typed"}}),live:()=>({botId:"bot",turnId:"turn",providerInstanceId:"p",principal:"owner",owner:true,level})});
+    const proof={botId:"bot",threadId:"thread",generation:"g"};
+    const claim=d.installClaimVerifier(value=>value===proof?proof:undefined)(proof)!;
+    const f=fixture();const url="https://user:pass@example.com/";
+    try{
+      const opening=f.controller.dispatch("shared","tools/call",{name:"agent_browser_open",arguments:{url}},()=>true,{authority:{claim,proof,identity:{threadId:"thread",generation:"g"}}} as never);
+      // No limits: only a wipe stops a bot, so the page opens as it did before.
+      if(level==="unlimited"){await opening;expect(f.opened).toEqual([url]);}
+      else{await expect(opening).rejects.toThrow("must not hold a user name or password");expect(f.opened).toEqual([]);}
+    }finally{owner.dispose();}
+  });
 });

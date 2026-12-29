@@ -209,7 +209,7 @@ test("shortcuts, Expand, and the header button use the current bot", async ({ pa
     await expect(page.getByRole("button", { name: /^New chat$/ })).toBeVisible();
     await page.keyboard.press("Escape");
   } else {
-    await expect(page.locator("[data-chat-header-secondary]").getByRole("button", { name: "New chat", exact: true })).toBeVisible();
+    await expect(page.locator("[data-chat-header]").getByRole("button", { name: /^New chat with / })).toBeVisible();
   }
 });
 

@@ -59,6 +59,14 @@ export async function openSidebar(page: Page): Promise<Locator> {
   return sidebar;
 }
 
+/** Opens a project's own conversation from the sidebar: its row shows its chats (1.0.29), and Main is the first of them. */
+export async function openProjectMain(page: Page, name: string): Promise<void> {
+  const project = (await openSidebar(page)).locator("[data-sidebar-project]").filter({ hasText: name });
+  const row = project.locator('[data-sb-kind="project"]');
+  if (await row.getAttribute("aria-expanded") === "false") await row.click();
+  await project.getByRole("button", { name: /^Main\b/ }).click();
+}
+
 /** The key that sends from the composer or the edit box on every project.
  *  On a touch screen Return is a newline and the arrow button sends
  *  (composer-enter.ts, 1f95efd7); Ctrl/⌘+Enter sends everywhere, as it does

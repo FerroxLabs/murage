@@ -1,16 +1,21 @@
+import "@/lib/face-g6b-words";
 import { useState } from "react";
 
+import { t } from "@/lib/i18n";
+import { Button } from "./ui/Button";
+import { Card } from "./ui/Card";
+import { Row, Rows } from "./ui/Row";
 import type { PhoneDevice } from "./PhoneSetupFlow";
 
 /** "5 min ago", for a device list. */
 export function lastSeenLabel(at: number, now = Date.now()): string {
-  if (!Number.isFinite(at)) return "unknown";
+  if (!Number.isFinite(at)) return t("ux.face-g6b.pair.unknown");
   const seconds = Math.round((now - at) / 1000);
-  if (seconds < 90) return "just now";
+  if (seconds < 90) return t("ux.face-g6b.pair.now");
   const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 60) return t("ux.face-g6b.pair.minutes", { time: minutes });
   const hours = Math.round(minutes / 60);
-  return hours < 24 ? `${hours} h ago` : `${Math.round(hours / 24)} d ago`;
+  return hours < 24 ? t("ux.face-g6b.pair.hours", { time: hours }) : t("ux.face-g6b.pair.days", { time: Math.round(hours / 24) });
 }
 
 /** The pairing screen's answer to a full fleet.
@@ -37,42 +42,34 @@ export function ReplaceOldDevice({
   const [confirming, setConfirming] = useState<string | null>(null);
   if (!candidates.length) return null;
   return (
-    <div
-      role="group"
-      aria-label="Replace an old device"
-      className="mt-4 w-full max-w-[390px] rounded-xl border border-hairline/40 px-4 py-3 text-left"
-    >
-      <div className="text-[13px] font-medium text-ink">Replace an old device</div>
-      <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-secondary">
-        This computer already has {max ?? candidates.length} devices, so a new one can't join. Remove one you no
-        longer use. The code on screen keeps working.
-      </p>
-      <ul className="mt-2 flex flex-col gap-1.5">
+    <Card title={t("ux.face-g6b.pair.old")} className="mt-4 w-full text-left">
+      <p className="lk-meta px-4">{t("ux.face-g6b.pair.full", { max: max ?? candidates.length })}</p>
+      <Rows>
         {candidates.map((device) => {
           const seen = lastSeenLabel(device.lastSeenAt);
+          const asking = confirming === device.id;
+          const action = (
+            <ReplaceDeviceAction
+              name={device.name}
+              seen={seen}
+              busy={busy}
+              confirming={asking}
+              onAsk={() => setConfirming(device.id)}
+              onCancel={() => setConfirming(null)}
+              onConfirm={() => {
+                setConfirming(null);
+                onReplace(device.id);
+              }}
+            />
+          );
           return (
-            <li key={device.id} className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="truncate text-[12.5px] text-ink">{device.name}</div>
-                <div className="text-[11px] text-ink-secondary">Last seen {seen}</div>
-              </div>
-              <ReplaceDeviceAction
-                name={device.name}
-                seen={seen}
-                busy={busy}
-                confirming={confirming === device.id}
-                onAsk={() => setConfirming(device.id)}
-                onCancel={() => setConfirming(null)}
-                onConfirm={() => {
-                  setConfirming(null);
-                  onReplace(device.id);
-                }}
-              />
-            </li>
+            <Row key={device.id} title={device.name} wrap meta={t("ux.face-g6b.pair.last", { seen })} actions={!asking && action}>
+              {asking && action}
+            </Row>
           );
         })}
-      </ul>
-    </div>
+      </Rows>
+    </Card>
   );
 }
 
@@ -96,35 +93,17 @@ export function ReplaceDeviceAction({
 }) {
   if (!confirming) {
     return (
-      <button
-        type="button"
-        disabled={busy}
-        onClick={onAsk}
-        aria-label={`Replace ${name}, last seen ${seen}`}
-        className="min-h-9 shrink-0 rounded-lg px-3 text-[12px] text-danger hover:bg-control disabled:opacity-40"
-      >
-        Replace
-      </button>
+      <Button disabled={busy} onClick={onAsk} aria-label={t("ux.face-g6b.pair.ask", { name, seen })} className="min-[520px]:h-8">
+        {t("ux.face-g6b.pair.replace")}
+      </Button>
     );
   }
   return (
-    <div className="flex shrink-0 items-center gap-1">
-      <button
-        type="button"
-        disabled={busy}
-        onClick={onConfirm}
-        className="min-h-9 rounded-lg bg-danger px-3 text-[12px] font-medium text-white disabled:opacity-40"
-      >
-        Remove {name}?
-      </button>
-      <button
-        type="button"
-        disabled={busy}
-        onClick={onCancel}
-        className="min-h-9 rounded-lg px-2 text-[12px] text-ink-secondary hover:bg-control disabled:opacity-40"
-      >
-        Cancel
-      </button>
+    <div className="flex min-w-0 flex-wrap gap-2">
+      <Button kind="danger" disabled={busy} onClick={onConfirm} className="h-auto min-h-9 max-w-full whitespace-normal [overflow-wrap:anywhere]">
+        {t("ux.face-g6b.pair.remove", { name })}
+      </Button>
+      <Button kind="quiet" disabled={busy} onClick={onCancel}>{t("projects.common.cancel")}</Button>
     </div>
   );
 }

@@ -124,3 +124,26 @@ describe("ElevenLabs transcription send contract", () => {
     expect(call).not.toHaveBeenCalled();
   });
 });
+
+describe("the size of a whole clip", () => {
+  const clipOf = (pieces: number) => {
+    const seen = { sent: 0 };
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) { if (seen.sent >= pieces) return controller.close(); seen.sent += 1; controller.enqueue(new Uint8Array(4 * 1024 * 1024)); },
+    }, { highWaterMark: 0 });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { headers: { "content-type": "audio/mpeg" } })));
+    return seen;
+  };
+  it("stops reading a clip past the limit", async () => {
+    const seen = clipOf(30);
+    // A word, not the clip itself: a failure must not print 120 MB.
+    const outcome = await eleven.synthesizeClip("Hello", "fixtureVoice", "fixture-voice", false).then(() => "kept it all", (error: Error) => error.message);
+    expect(outcome).toContain("too large a clip");
+    expect(seen.sent).toBeLessThan(20);
+  });
+  it("returns a long clip whole", async () => {
+    clipOf(10);
+    const clip = await eleven.synthesizeClip("Hello", "fixtureVoice", "fixture-voice", false);
+    expect("bytes" in clip && clip.bytes.byteLength).toBe(40 * 1024 * 1024);
+  });
+});

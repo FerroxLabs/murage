@@ -1,6 +1,6 @@
 import { clearKeptSendsForSignOut } from "./drafts";
 import { callNative, nativeHas } from "./native-shell";
-import { PAIR_AGAIN_PATH } from "./session-check";
+import { endSession, PAIR_AGAIN_PATH, sessionSignedOut } from "./session-check";
 
 /** "Sign out this device", from the device.
  *
@@ -13,39 +13,51 @@ import { PAIR_AGAIN_PATH } from "./session-check";
 export type RemoteSignOutResult = { ok: true } | { ok: false; error: string };
 
 const signOutRetry = "Couldn't sign out. Try again.";
-let revokingDevice = false;
-let cleanupAccount: { account: string; legacyAccount?: string } | undefined;
+type Account = { account: string; legacyAccount?: string };
+/** Whose sign-out is at the computer now. */
+let revoking: Account | undefined;
+let cleanupAccount: Account | undefined;
 
-/** A session check must let the manual sign-out finish its local cleanup first. */
+/** This device's own sign-out is under way, or its local cleanup still has to succeed: it goes on to pairing by itself. */
 export function manualSignOutPending(): boolean {
-  return revokingDevice || cleanupAccount !== undefined;
+  return revoking !== undefined || cleanupAccount !== undefined;
 }
 
-async function finishLocalSignOut(): Promise<RemoteSignOutResult> {
-  if (cleanupAccount && !(await clearKeptSendsForSignOut(cleanupAccount.account, cleanupAccount.legacyAccount).catch(() => false))) {
-    return { ok: false, error: signOutRetry };
-  }
-  cleanupAccount = undefined;
-  return { ok: true };
+let cleaning: Promise<RemoteSignOutResult> | undefined;
+/** Removes what this device kept for the account that signed out. Nothing to do is done; a second caller waits for the first. A session that
+ * is over while the computer's answer is still out counts as that answer: it can be lost. */
+export function finishLocalSignOut(): Promise<RemoteSignOutResult> {
+  if (sessionSignedOut()) cleanupAccount ??= revoking;
+  const owed = cleanupAccount;
+  if (!owed) return Promise.resolve({ ok: true });
+  return cleaning ??= clearKeptSendsForSignOut(owed.account, owed.legacyAccount).catch(() => false).then((cleared): RemoteSignOutResult => {
+    cleaning = undefined;
+    if (!cleared) return { ok: false, error: signOutRetry };
+    cleanupAccount = undefined;
+    return { ok: true };
+  });
 }
 
 export async function signOutThisDevice(fetchImpl: typeof fetch = fetch, account?: string, legacyAccount?: string): Promise<RemoteSignOutResult> {
   if (cleanupAccount) return finishLocalSignOut();
-  let res: Response;
-  revokingDevice = account !== undefined;
+  const mine = account !== undefined ? { account, legacyAccount } : undefined;
+  let refused: string | undefined;
+  revoking = mine;
   try {
-    res = await fetchImpl("/session/device", { method: "DELETE", credentials: "same-origin" });
+    const res = await fetchImpl("/session/device", { method: "DELETE", credentials: "same-origin" });
+    if (!res.ok && res.status !== 401) {
+      const body = (await res.json().catch(() => ({}))) as { error?: unknown };
+      refused = typeof body.error === "string" ? body.error : signOutRetry;
+    }
   } catch {
-    return { ok: false, error: "Couldn't reach your computer. Check the connection and try again." };
-  } finally {
-    revokingDevice = false;
+    refused = "Couldn't reach your computer. Check the connection and try again.";
   }
-  if (res.ok || res.status === 401) {
-    cleanupAccount = account !== undefined ? { account, legacyAccount } : undefined;
-    return finishLocalSignOut();
-  }
-  const body = (await res.json().catch(() => ({}))) as { error?: unknown };
-  return { ok: false, error: typeof body.error === "string" ? body.error : signOutRetry };
+  revoking = undefined;
+  if (refused !== undefined && !sessionSignedOut()) return { ok: false, error: refused };
+  cleanupAccount = mine;
+  // the page closes before anything that can fail
+  endSession();
+  return finishLocalSignOut();
 }
 
 /** Where a signed-out device goes: the app's own re-pair screen when this

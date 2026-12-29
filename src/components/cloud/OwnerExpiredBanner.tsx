@@ -3,6 +3,9 @@
 //
 // A Cloud home's owner browser whose owner factor ran out: it can still chat, and the home says so in /api/config (owner:false).
 // One calm line with the way back. Nothing renders off a Cloud home page, or while the owner factor is good.
+import { Lock } from "lucide-react";
+import { Band } from "../ui/Band";
+import { t } from "@/lib/i18n";
 import { uxCloud } from "@/lib/cloud-ux-copy";
 import { onCloudHomePage } from "@/lib/owner-code";
 import { useStore } from "@/state/store";
@@ -11,7 +14,7 @@ import { useStore } from "@/state/store";
 export const ownerExpired = (config: { owner?: boolean } | null | undefined, homePage: boolean): boolean => homePage && config?.owner === false;
 
 export function OwnerExpiredBannerView() {
-  return <div role="status" aria-live="polite" className="bg-control px-4 py-2 text-center text-[13px] font-medium text-ink">{uxCloud("ux.cloud.ownerBanner.expired")}</div>;
+  return <Band priority="owner" icon={Lock} title={t("ux.face-g6c.band.owner.what")} text={uxCloud("ux.cloud.ownerBanner.expired")} />;
 }
 
 export function OwnerExpiredBanner() {

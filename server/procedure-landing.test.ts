@@ -599,3 +599,14 @@ it("r6-2: the idle consolidation no longer carries the outbox pass", async () =>
   expect(idle).not.toContain("reconcileOutstandingChanges");
   expect(source).toContain("startRecoveryScheduler({");
 });
+
+it("private chats suppress procedure chips on both list and live delivery", async () => {
+  const f = fixture(); pinSkill(f); reply(f);
+  settle(f); await review(f);
+  const scope = { botId: f.bot.id, threadId: f.threadId };
+  const db = database();
+  const [chip] = procedureChipItemsForThread(db, scope);
+  expect(chip).toBeDefined();
+  db.prepare(`INSERT OR REPLACE INTO memory_scope_bindings SELECT 'memory-owner-settings',id,'system','owner-settings',1,'granted',? FROM memory_scopes LIMIT 1`).run(JSON.stringify({ excludedThreadIds: [f.threadId] }));
+  expect([procedureChipItemsForThread(db, scope), improvedMomentForEvent(db, chip!.eventId)]).toEqual([[], null]);
+});

@@ -11,6 +11,7 @@
 // (proxy-turn-release) seals: the `turn-release-terminal` notice on its supervisor channel, with the reason.
 import { spawn } from "node:child_process";
 import { withHideInherit } from "../../shared/win-hide-child-process.mjs";
+import { NotModelRequest } from "../../shared/engine-transport.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -52,14 +53,14 @@ export async function realProxyRig(events: RigEvents): Promise<Rig> {
         if (body.operation === "upstream") {
           // the turn's answer to a reserve: yes, or (once, when the schedule says so) no
           if (refusals > 0) { refusals--; res.writeHead(409).end(); return; }
-          res.end(JSON.stringify({ reserved: true }));
+          NotModelRequest("Test rig: the harness side of the release channel answers the proxy.", res.end(JSON.stringify({ reserved: true })));
           return;
         }
         // every frame may go to the engine
-        res.end(JSON.stringify({ instanceId: body.instanceId, sequence: body.sequence, frame: body.frame, permit: "A".repeat(43) }));
+        NotModelRequest("Test rig: the harness side of the release channel answers the proxy.", res.end(JSON.stringify({ instanceId: body.instanceId, sequence: body.sequence, frame: body.frame, permit: "A".repeat(43) })));
         return;
       }
-      if (!url.startsWith("/api/internal/mcp-remote/") || url.endsWith("/wipe-metadata")) { res.end("{}"); return; }
+      if (!url.startsWith("/api/internal/mcp-remote/") || url.endsWith("/wipe-metadata")) { NotModelRequest("Test rig: the harness side of the release channel answers the proxy.", res.end("{}")); return; }
       const held: Held = { res, state: "held" };
       res.on("close", () => {
         activity++;
@@ -93,7 +94,7 @@ export async function realProxyRig(events: RigEvents): Promise<Rig> {
     activity++;
     let envelope: Json;
     try { envelope = JSON.parse(line); } catch { return; }
-    if (child.connected) child.send({ type: "turn-release-ack", instanceId, sequence: envelope.sequence }, () => undefined);
+    if (child.connected) NotModelRequest("Test rig: acknowledges a frame the proxy let out.", child.send({ type: "turn-release-ack", instanceId, sequence: envelope.sequence }, () => undefined));
     const frame = JSON.parse(String(envelope.frame)) as Json;
     if (typeof frame.method === "string") events.sent(frame); else events.answered(frame.id, frame);
   });
@@ -111,22 +112,22 @@ export async function realProxyRig(events: RigEvents): Promise<Rig> {
   const at = (handle: unknown) => handle as Held;
   return {
     real: true,
-    engine(message: Json) { wrote = true; if (!exited && child.stdin!.writable) child.stdin!.write(`${JSON.stringify(message)}\n`); },
+    engine(message: Json) { wrote = true; if (!exited && child.stdin!.writable) NotModelRequest("Test rig: the engine's MCP line on the proxy's stdin.", child.stdin!.write(`${JSON.stringify(message)}\n`)); },
     whole(handle, status, body, headers) {
       at(handle).state = "done";
       at(handle).res.writeHead(status, { "content-type": "application/json", ...headers });
-      at(handle).res.end(body ?? "");
+      NotModelRequest("Test rig: the held tool-server relay answers the proxy.", at(handle).res.end(body ?? ""));
     },
     open(handle, status, headers) {
       at(handle).state = "stream";
       at(handle).res.writeHead(status, headers);
       at(handle).res.flushHeaders();
     },
-    chunk(handle, text) { at(handle).res.write(text); },
+    chunk(handle, text) { NotModelRequest("Test rig: the held tool-server relay answers the proxy.", at(handle).res.write(text)); },
     end(handle) { at(handle).state = "done"; at(handle).res.end(); },
     breakBody(handle) { at(handle).state = "done"; at(handle).res.socket?.destroy(); },
     reject(handle) { at(handle).state = "done"; at(handle).res.socket?.destroy(); },
-    refuseReserve(handle) { refusals++; at(handle).res.write(": more\n\n"); },
+    refuseReserve(handle) { refusals++; NotModelRequest("Test rig: the held tool-server relay answers the proxy.", at(handle).res.write(": more\n\n")); },
     // no `deadline`: the process has the real clock (30 s and 10 min), which a schedule cannot move
     seals: () => notices,
     async settle(until) {

@@ -53,7 +53,7 @@ const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIO
 /** What `view=` tells apart on the roster and thread routes: the boot roster against a thread opening. */
 const KNOWN_VIEW = /[?&]view=(sidebar|switch)(?:[&#]|$)/;
 const MAX_SEGMENTS = 8;
-const FRAME_KINDS = new Set(`bot bot.deleted call computer computer-control config deletion-owed group group.deleted inbox.changed learning.improved learning.remembered memory.waiting message message.patch notify open-cards.ready project.board project.strip replay room.requests routine routine.deleted routine.run routine.run.deleted runtime screen screen.unavailable sends sidebar.order thread webhook webhook.attempt webhook.deleted`.split(" "));
+const FRAME_KINDS = new Set(`bot bot.deleted call computer computer-control config deletion-owed group group.deleted inbox.changed instances.changed learning.improved learning.remembered memory.waiting message message.patch notify open-cards.ready project.board project.strip replay room.requests routine routine.deleted routine.run routine.run.deleted runtime screen screen.unavailable sends sidebar.order thread webhook webhook.attempt webhook.deleted`.split(" "));
 
 /** `METHOD /api/bots/:x/read`: fixed words only, whatever the request said. */
 export function routeLabel(method: string | undefined, url: string | undefined): string {

@@ -115,6 +115,13 @@ test("a diagram draws inside a sandboxed, opaque-origin frame", async ({ page })
   await page.screenshot({ path: test.info().outputPath("diagram-light.png") });
 });
 
+test("a diagram whose box contains itself does not freeze the chat", async ({ page }) => {
+  test.skip(!haveDeps, "mermaid/dompurify are not installed");
+  await open(page, "```mermaid\nflowchart TD\n  subgraph Team\n    subgraph Team\n      A --> B\n    end\n  end\n```\n\nand the text after it");
+  await expect(page.locator("[data-mermaid-state='drawn'], [data-mermaid-state='error']")).toHaveCount(1);
+  await expect(page.getByText("and the text after it")).toBeVisible();
+});
+
 test("a hostile diagram runs nothing and cannot reach the app or its bridge", async ({ page }) => {
   test.skip(!haveDeps, "mermaid/dompurify are not installed");
   const attack = [

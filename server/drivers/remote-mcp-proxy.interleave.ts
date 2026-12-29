@@ -352,7 +352,7 @@ export async function runSchedule(seed: number | null, replay: Action[] | null =
     const shakeFailed = (code: string) => {
       if (post.kind !== "handshake") return;
       post.generation.handshakeAnswered = true;
-      if (liveNow && post.generation.origin === "auto" && !["server-error", "wrong-address", "session-gone"].includes(code) && unanswered++ === 0) closes(post);
+      if (liveNow && post.generation.origin === "auto" && !["server-error", "wrong-address", "refused", "session-gone"].includes(code) && unanswered++ === 0) closes(post);
     };
     if (post.state === "stream") {
       if (as === "deadline") {

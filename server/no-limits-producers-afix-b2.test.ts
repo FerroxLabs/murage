@@ -1,9 +1,8 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { fixturePath as join, scratch, systemFile } from './testing/no-limits-paths.ts';
 import type { Word } from './shell/lex.ts';
 import { newContext, simpleCommand, type Provenance } from './shell/walk.ts';
 import { collectProducer } from './no-limits-producers.ts';
@@ -15,7 +14,7 @@ const fixtures: string[] = [];
 afterEach(() => { for (const root of fixtures.splice(0)) rmSync(root, { recursive: true, force: true }); });
 const word = (text: string): Word => ({ parts: [{ kind: 'lit', text, quote: 'single' }] });
 function fixture(): FsContext & { cwd: string; home: string } {
-  const cwd = mkdtempSync(join(tmpdir(), 'afix-nlsym-b2-')); fixtures.push(cwd);
+  const cwd = scratch('afix-nlsym-b2-'); fixtures.push(cwd);
   for (const name of ['src', 'out', 'home']) mkdirSync(join(cwd, name));
   writeFileSync(join(cwd, 'plain'), 'ordinary fixture');
   return { cwd, home: join(cwd, 'home') };
@@ -28,7 +27,7 @@ function operation(ctx: FsContext, name: string, args: string[], stdin?: Provena
 it.each(['Rename-Item', 'rni'])('reordered %s parameters retain source-tree taint and next/h selection', name => {
   for (const protectedTarget of [true, false]) {
     const ctx = fixture();
-    symlinkSync(protectedTarget ? '/etc/hosts' : join(ctx.cwd, 'plain'), join(ctx.cwd, 'src/h'));
+    symlinkSync(protectedTarget ? systemFile : join(ctx.cwd, 'plain'), join(ctx.cwd, 'src/h'));
     for (const args of [
       ['-NewName', 'next', '-Path', './src'],
       ['-LiteralPath', './src', '-NewName', 'next'],
@@ -55,7 +54,7 @@ it('shared Rename-Item roles assign source and NewName independently of paramete
 it.each(['Copy-Item', 'cpi', 'cp', 'Move-Item'])('literal pipeline %s inspects the actual destination child and ordinary twin', name => {
   for (const protectedTarget of [true, false]) {
     const ctx = fixture();
-    symlinkSync(protectedTarget ? '/etc/hosts' : join(ctx.cwd, 'plain'), join(ctx.cwd, 'out/plain'));
+    symlinkSync(protectedTarget ? systemFile : join(ctx.cwd, 'plain'), join(ctx.cwd, 'out/plain'));
     for (const words of [[], [word('plain')]]) {
       const op = operation(ctx, name, ['-Destination', './out'], { kind: 'literal', text: 'plain', words });
       expect(op.directDecisions.some(hit => hit.reason === 'effective-destination')).toBe(protectedTarget);

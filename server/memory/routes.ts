@@ -129,8 +129,7 @@ if(memcoreOn())setChatWindowHost({core:()=>memcoreIfOpen(DATA_DIR)?.database??nu
 export const memcoreMountEnv=(ownerTyped:boolean):Record<string,string>=>memcoreOn()?{MURAGE_MEMCORE:"1",...ownerTyped?{MURAGE_MEMORY_FORGET:"1"}:{}}:{};
 /** A kept engine session of this bot may hold a note the owner forgot or corrected since (door.ts memcoreSessionStale). Switch off: never. */
 export const memcoreSessionForgot=(botId:string,sessionKey:string):boolean=>memcoreOn()&&memcoreSessionStale(botId,sessionKey);
-/** The same question asked at a running turn's own writes (server/index.ts memcoreNoteCheck). No turn's own forget makes an exception here
- * (DESIGN-FORGETONE2-1026 section 6: the asking turn is stopped before anything is deleted, memory/forget-one.ts, not built yet). */
+/** Stale input cannot be sent again, even when Forget keeps the owner's direct turn running. */
 export const memcoreWriteRefused=(botId:string,sessionKey:string):boolean=>memcoreSessionForgot(botId,sessionKey);
 /** Server start, before any turn (index.ts, where finishOwedForgets goes: DESIGN-FORGETONE2-1026 section 2): with the switch on, the core
  * file is opened here and nothing catches what its open throws, so a damaged file whose 1.0.24 purge state cannot be read

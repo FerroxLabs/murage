@@ -88,7 +88,12 @@ export class RootRegistry {
  }
  containsIdentity(stat:PathStat):boolean {this.ensureBuilt();return this.identities.has(String(stat.dev)+':'+String(stat.ino));}
  /** Integration inventory handoff: include every indexed lexical/physical root. */
- snapshot():readonly string[] {this.ensureBuilt();if(this.buildFault)throw Error('wipe-root-inventory-unavailable');return [...new Set([...this.owners.values()].flatMap(paths=>[...paths.values()].flatMap(forms=>[...forms])))];}
+ snapshot():readonly string[] {
+  this.ensureBuilt();if(this.buildFault)throw Error('wipe-root-inventory-unavailable');
+  const roots=new Set<string>();
+  for(const paths of this.owners.values())for(const forms of paths.values())for(const form of forms)roots.add(form);
+  return [...roots];
+ }
  rootForOwner(owner:string):string|undefined {this.ensureBuilt();return this.owners.get(owner)?.keys().next().value;}
  containsRoot(path:string):boolean {return this.contains(canonicalPath(path));}
  clear():void {this.children.clear();this.tree=node();this.owners.clear();this.botOwners.clear();this.faults.clear();this.ownerIdentities.clear();this.identities.clear();}

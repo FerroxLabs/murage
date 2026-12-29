@@ -5,7 +5,7 @@
 // fake link server in this process. The Settings side is POST /api/mcp/servers/<name>/test; the chat side is what an
 // engine's proxy sends for a real fixture turn: initialize, notifications/initialized and tools/list on
 // /api/internal/mcp-remote/<name> with the token the turn's mount carries.
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -17,8 +17,7 @@ import { startFakeRemoteMcp, type FakeRemoteMcp } from "./testing/fake-remote-mc
 const FIXTURE_VALUE = ["fixture", "value", "w1b"].join("-");
 // W4/W4b: a command server that writes, to the file named in argv[2], the argv of the process that started it (its
 // parent, Linux /proc); then it serves the MCP handshake and two tools. With "banner" in argv[3] it first prints a
-// line that is not MCP on stdout, as servers that log to stdout do: the chat's wrapper hands an engine nothing after
-// such a line (the release refuses it and the mount is sealed for the turn), while a bare client can skip it.
+// line that is not MCP on stdout, as servers that log to stdout do: the chat's wrapper skips it and passes the rest on.
 const scratch = mkdtempSync(join(tmpdir(), "connparity-1022-"));
 const COMMAND_SERVER = join(scratch, "command-server.mjs");
 writeFileSync(COMMAND_SERVER, `import { readFileSync, writeFileSync } from "node:fs";
@@ -166,17 +165,16 @@ describe("q1022-connparity: Settings → Test and a chat turn see the same serve
     }
   });
 
-  it.skipIf(process.platform !== "linux")("W4b a command server whose stdout carries a line that is not MCP fails Test, as it gives every chat no tools (the chat's wrapper refuses it)", async () => {
+  it.skipIf(process.platform !== "linux")("W4b a command server whose stdout carries a line that is not MCP passes Test with its tools, as the chat's wrapper skips the line", async () => {
     const marker = join(scratch, "w4b-parent.json");
     const created = await desktopApi("POST", "/api/mcp/servers", { name: "bareonly", command: process.execPath, args: [COMMAND_SERVER, marker, "banner"] });
     expect(created.status, JSON.stringify(created.body)).toBe(201);
     try {
       const settings = await settingsTest("bareonly");
-      // the server really was started (so this is its own failure under the wrapper, not a launch problem)
-      expect(existsSync(marker)).toBe(true);
-      // a bare client skips the line and lists the tools; a chat never talks to it bare, so Test must not pass
-      expect(settings.view, JSON.stringify(settings.raw)).toEqual({ ok: false });
-      expect(settings.raw.reason).toBe("protocol");
+      // started by the chat's wrapper, which passes the server's MCP lines on and drops the printed one (mcp-bridge.ts forEngine);
+      // that a real chat turn gets the same tools: connparity-command-chat-1023.e2e.test.ts W6b
+      expect(readFileSync(marker, "utf8")).toMatch(/mcp-wipe-proxy\.(?:ts|js)/);
+      expect(settings.view, JSON.stringify(settings.raw)).toEqual({ ok: true, tools: ["alpha", "beta"] });
     } finally {
       await desktopApi("DELETE", "/api/mcp/servers/bareonly");
     }

@@ -64,7 +64,7 @@ const newRoutineEditor = async (page: import("@playwright/test").Page, sentence:
   const sheet = page.getByRole("dialog", { name: "New routine" });
   await expect(sheet).toBeVisible();
   await sheet.getByRole("textbox").fill(sentence);
-  await sheet.getByRole("button", { name: "Pick a time", exact: true }).click();
+  await sheet.getByRole("button", { name: "Pick a time yourself", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "New routine" });
   await expect(editor.getByLabel("Start time", { exact: true })).toBeVisible();
   return editor;
@@ -79,7 +79,7 @@ test("a one-time routine saved with the form's own default time is switched on w
   // The default is a 5-minute mark ahead of now, not the current instant.
   expect.soft(minutes % 5).toBe(0);
   const startedAt = Date.now();
-  await editor.getByRole("button", { name: "Schedule routine", exact: true }).click();
+  await editor.getByRole("button", { name: "Save routine", exact: true }).click();
   await expect(editor).toHaveCount(0);
   await expect.poll(() => byName("Say hello once"), { timeout: 15_000 }).toBeTruthy();
   const saved = await byName("Say hello once");
@@ -101,7 +101,7 @@ test("a one-time moment that passed minutes ago is offered Run now, and one clic
   });
   await editor.getByLabel("Start date", { exact: true }).fill(past.date);
   await editor.getByLabel("Start time", { exact: true }).fill(past.time);
-  await editor.getByRole("button", { name: "Schedule routine", exact: true }).click();
+  await editor.getByRole("button", { name: "Save routine", exact: true }).click();
   const offer = editor.getByRole("alert").filter({ hasText: "That time just passed. Run it now instead?" });
   await expect(offer).toBeVisible();
   expect(await byName("Just passed once")).toBeUndefined();

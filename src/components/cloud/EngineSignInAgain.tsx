@@ -38,7 +38,7 @@ export function EngineSignInAgainView({ plan, busy, error, onSignIn, dialog }: {
       {error ? <p role="alert" className="text-[13px] text-danger">{error}</p> : null}
       <div>
         <button type="button" disabled={busy} data-engine-sign-in-again onClick={onSignIn}
-          className="inline-flex min-h-11 items-center justify-center rounded-lg bg-control px-3.5 py-2 text-[13px] font-medium text-ink hover:bg-inset disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus">
+          className="lk-btn">
           Sign in again
         </button>
       </div>

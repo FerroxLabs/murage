@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1028-sidebar-copyrev",
+    "account": "claude opus 5.6 subagent, fresh read-only copy seat for cl-1028-sidebar: the new and changed sidebar strings in eight languages and this reviewers list entry; wrote and proposed none of them"
+  },
+  "author": "cl-1028-sidebar",
+  "date": "2026-12-25",
+  "base": "a3442aee633f692a1d650094530f86d4888ae43e",
+  "scope": "strings and lint files without a valid review",
+  "strings": {
+    "de:nav.view.picturesNote": {
+      "text": "Ein schmaler Streifen. Zeig auf ein Bild, dann siehst du den Namen.",
+      "en": "A slim strip. Names on hover.",
+      "verdict": "pass"
+    },
+    "fr:nav.tip.new": {
+      "text": "Nouvelle conversation, bot ou équipe",
+      "en": "New chat, bot or team",
+      "verdict": "pass"
+    },
+    "zh:nav.tip.new": {
+      "text": "新对话、机器人或团队",
+      "en": "New chat, bot or team",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

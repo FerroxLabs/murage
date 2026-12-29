@@ -1,0 +1,21 @@
+@layer components {
+  .update-banner {
+    width:360px;
+    background:var(--color-panel);
+    border:1px solid color-mix(in srgb,var(--color-hairline) 50%,transparent);
+    border-radius:16px;
+    box-shadow:var(--ui-lift-shadow);
+    overflow-wrap:anywhere;
+  }
+  .update-banner .lk-btn {
+    gap:6px;
+    max-width:100%;
+    height:auto;
+    min-height:var(--lk-h);
+    white-space:normal;
+  }
+  .update-banner .lk-btn[data-icon-only] { min-height:var(--lk-h-icon); }
+  .update-banner .lk-btn::after { content:""; position:absolute; inset:-5px 0; }
+  .update-banner .lk-btn[data-icon-only]::after { inset:-8px; }
+  .update-banner .lk-btn[data-kind=primary]:disabled { background:var(--color-control); border-color:transparent; color:var(--color-ink-secondary); }
+}

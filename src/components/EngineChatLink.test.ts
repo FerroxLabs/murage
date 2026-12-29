@@ -72,7 +72,7 @@ describe("in a reply", () => {
 describe("the press", () => {
   it("hands the link over and starts nothing: the only press target is the event", () => {
     const code = readFileSync(new URL("./EngineChatLink.tsx", import.meta.url), "utf8");
-    expect(code).toContain("window.dispatchEvent(new CustomEvent(OPEN_ENGINE_CHAT_LINK_EVENT, { detail: href }))");
+    expect(code).toContain("window.dispatchEvent(new CustomEvent(OPEN_ENGINE_CHAT_LINK_EVENT, { detail: { href, label: event.currentTarget.textContent } }))");
     expect(code).not.toMatch(/startLocalLogin|bridge\.start|\.start\(|api\(/);
   });
 

@@ -29,6 +29,13 @@ describe("workingNow", () => {
     expect(items.map((item) => [item.botName, item.threadId, item.what])).toEqual([["Max", "t2", "filing receipts"], ["Max", "t1", "matching invoices"], ["Nova", "n1", ""]]);
   });
 
+  it("does not list an idle open chat because another chat of the bot runs", () => {
+    const tasks = [{ threadId: "t1", title: "open", activity: "idle", busy: false }, { threadId: "t2", title: "filing receipts", activity: "working", busy: true, turnStartedAt: T0 }];
+    expect(workingNow([bot({ activity: "working", busy: true, tasks })]).map((item) => item.threadId)).toEqual(["t2"]);
+    // Its work is in a room: no chat of its own runs, and the bot still counts.
+    expect(workingNow([bot({ activity: "working", busy: true, tasks: [tasks[0]] })])).toHaveLength(1);
+  });
+
   it("counts a hidden bot: hiding it does not stop it", () => {
     expect(workingNow([bot({ hidden: true, activity: "working" })])).toHaveLength(1);
   });

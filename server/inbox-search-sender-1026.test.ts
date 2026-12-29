@@ -4,9 +4,8 @@
 // inbox_approval_matches) and these witnesses; the sender boundary it uses (transcript-page.ts senderWithheld, index.ts transcriptViewer)
 // is q1026-h122-transcript's; intake = MAIN.
 //
-// Inbox search also matches the command an approval card shows. A door reader must only find commands sent from its own sender context
-// (or rows that recorded none), the same rows its transcript shows: a command from another context in the SAME conversation must not
-// match, count or take a place on a page. The desktop owner still finds every command. Real server (scripts/control-murage.ts), real
+// Inbox search also matches the command an approval card shows. The Inbox is the owner's (inbox-access.ts inboxAccessFor): on every device of
+// their own they find every command, whoever's line it came from, because only they can answer it; another person has no Inbox. Real server (scripts/control-murage.ts), real
 // GET /api/inbox, fixture rows only; no engine runs. An open approval card cannot come from a seeded file (the import expires it,
 // decision/records.ts terminalLegacy) and the boot sweep retires one stored before start, so the rows are written into the running
 // server's messages table, as a turn would leave them; the Inbox projection follows them through its own triggers (inbox.ts).
@@ -71,27 +70,24 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await fixture?.close(); });
 
-describe("Inbox command search keeps each sender context's commands", () => {
+describe("Inbox command search is the owner's", () => {
   it("the desktop owner finds every command in the conversation", async () => {
     expect(await search(desktop, "fixtures")).toEqual({ total: 3, ids: ["unrecorded", "withheld", "own"] });
     expect(await search(desktop, "cobaltwharf")).toEqual({ total: 1, ids: ["withheld"] });
   });
 
-  it("an unsigned door finds its own command and an unrecorded one, never another context's", async () => {
-    expect(await search(unsigned(), "amberline")).toEqual({ total: 1, ids: ["own"] });
-    expect(await search(unsigned(), "archive fixtures")).toEqual({ total: 1, ids: ["unrecorded"] });
-    expect(await search(unsigned(), "cobaltwharf")).toEqual({ total: 0, ids: [] });
-    expect(await search(unsigned(), "deploy fixtures")).toEqual({ total: 1, ids: ["own"] });
+  it("the owner's own phone finds what the desktop finds, whoever's line a command came from", async () => {
+    expect(await search(signed(), "fixtures")).toEqual({ total: 3, ids: ["unrecorded", "withheld", "own"] });
+    expect(await search(signed(), "fixtures", 1, 1)).toEqual({ total: 3, ids: ["withheld"] });
+    expect(await search(signed(), "amberline")).toEqual({ total: 1, ids: ["own"] });
   });
 
-  it("a withheld command takes no place in the count or on a page", async () => {
-    expect(await search(unsigned(), "fixtures", 0, 1)).toEqual({ total: 2, ids: ["unrecorded"] });
-    expect(await search(unsigned(), "fixtures", 1, 1)).toEqual({ total: 2, ids: ["own"] });
-    expect(await search(unsigned(), "fixtures", 2, 1)).toEqual({ total: 2, ids: [] });
-  });
-
-  it("a signed device does not find the unsigned context's command either", async () => {
-    expect(await search(signed(), "amberline")).toEqual({ total: 0, ids: [] });
-    expect(await search(signed(), "fixtures")).toEqual({ total: 1, ids: ["unrecorded"] });
+  // an older door hands such a pairing the owner's Inbox proof: it is refused all the same
+  it("another person's device has no Inbox, whatever door proof it carries: nothing to search, count or mark", async () => {
+    const other = unsigned();
+    for (const view of ["approvals", "decisions", "all"]) expect((await api(other, `/api/inbox?view=${view}&query=fixtures`)).status).toBe(404);
+    const id = (await api(desktop, "/api/inbox?view=approvals&query=fixtures")).body.items[0].id;
+    const mark = await fetch(`${fixture.info.url}/api/inbox/state`, { method: "POST", headers: { ...other, "content-type": "application/json" }, body: JSON.stringify({ id, action: "read" }) });
+    expect(mark.status).toBe(404);
   });
 });

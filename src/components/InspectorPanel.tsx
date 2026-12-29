@@ -20,11 +20,20 @@ import { desktopSurfaceHeaders, ensureDesktopSurfaceSecret, openLiveEvents } fro
 import type { RuntimeEvent } from "../../server/contracts.ts";
 import { useWindowDrag } from "@/hooks/use-window-drag";
 
+import { useSidePanelRoom } from "@/lib/side-panel-room";
+import { t } from "@/lib/i18n";
+import { Segmented } from "./ui/Segmented";
+import { EmptyState } from "./ui/EmptyState";
+import { IconButton } from "./ui/Button";
+import { PANEL_OVER } from "./SidePanelHead";
+
 type Lens = "events" | "raw";
 
 export function InspectorPanel({ bot }: { bot: Bot }) {
   const windowDrag = useWindowDrag();
   const { dispatch } = useStore();
+  const close = () => dispatch({ type: "toggleInspector", open: false });
+  const { over, props } = useSidePanelRoom(460, true, "inspector");
   const threadId = bot.threadId;
   const [lens, setLens] = useState<Lens>("events");
   const [page, setPage] = useState<InspectorPage | null>(null);
@@ -197,63 +206,32 @@ export function InspectorPanel({ bot }: { bot: Bot }) {
   const countComplete = page?.totalComplete?.[lens === "raw" ? "native" : "runtime"] ?? true;
 
   return (
-    <aside
+    <aside {...props}
       className={cn(
         "animate-panel-in flex h-full flex-col border-l border-hairline/40 bg-panel",
-        "md:w-[460px] md:shrink-0",
-        // A 460px fixed column beside the chat leaves main.w=0 and scrolls the
-        // document sideways on anything under ~800px — a narrow desktop window
-        // as much as a phone. Below md it covers the chat instead. Scoped with
-        // max-md: rather than cancelled with md:, per Sidebar.tsx's note about
-        // Tailwind v4 emitting a containing block for fixed descendants.
-        "max-md:absolute max-md:inset-0 max-md:z-40 max-md:w-full",
+        "md:w-[460px] md:shrink-0 max-md:absolute max-md:inset-0 max-md:z-40 max-md:w-full",
+        over && PANEL_OVER,
         // Covering the chat means covering its header's status-bar inset too.
         "max-md:pt-[var(--inset-top)] max-md:pb-[var(--inset-bottom)]",
       )}
     >
-      <div {...windowDrag} className="flex items-center justify-between px-4 py-3">
-        <span className="flex items-center gap-2 text-[15px] font-semibold text-ink">
-          <Bug size={16} className="text-ink-secondary" /> Inspector
-        </span>
-        <button
-          onClick={() => dispatch({ type: "toggleInspector", open: false })}
-          aria-label="Close the Inspector"
-          title="Close the Inspector"
-          className="rounded-md p-1 text-ink-secondary hover:bg-raised hover:text-ink"
-        >
-          <X size={18} />
-        </button>
+      <div {...windowDrag} className="flex min-h-14 shrink-0 flex-wrap items-center gap-x-2 px-3 py-1">
+        <h2 className="flex min-w-0 flex-1 max-[520px]:basis-full items-center gap-2 text-[14.5px] font-semibold text-ink">
+          <Bug size={16} aria-hidden="true" /><span className="truncate">{t("chatHeader.inspector")}</span>
+        </h2>
+        <Segmented<Lens> label={t("chatHeader.inspector")} options={[
+          { value: "events", label: t("ux.face-g4.events") }, { value: "raw", label: t("ux.face-g4.raw") },
+        ]} value={lens} onPick={setLens} />
+        <IconButton icon={RefreshCw} name={t("ux.face-g4.reload")} onClick={() => managedRefresh.current()} />
+        <IconButton icon={X} name={t("ux.face-g4.closeInspector")} onClick={close} />
       </div>
-
-      <div className="flex items-center gap-2 border-b border-hairline/40 px-4 pb-3">
-        <div className="flex shrink-0 rounded-lg bg-inset p-0.5">
-          {(["events", "raw"] as const).map((l) => (
-            <button
-              key={l}
-              onClick={() => setLens(l)}
-              className={cn(
-                "rounded-md px-2.5 py-1 text-[12px] font-medium capitalize",
-                lens === l ? "bg-raised text-ink" : "text-ink-secondary hover:text-ink",
-              )}
-            >
-              {l}
-            </button>
-          ))}
-        </div>
-        <span className="ml-auto text-right text-[11px] text-ink-secondary">
+      <div ref={listRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto px-2 text-[13px]">
+        {(!page || shown > 0) && !error && <div role="status" className="lk-meta px-2 py-1 text-right">
           {page ? inspectorCountLabel(shown, total, countComplete) : "loading…"}
-        </span>
-        <button onClick={() => managedRefresh.current()} className="rounded-md p-1 text-ink-secondary hover:bg-raised hover:text-ink" title="Reload from disk">
-          <RefreshCw size={14} />
-        </button>
-      </div>
-
-      <div ref={listRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto font-mono text-[11.5px]">
+        </div>}
         {error && <div className="px-4 py-3 text-danger">couldn't load: {error}</div>}
         {page && rows.length === 0 && !error && (
-          <div className="px-4 py-6 text-ink-secondary">
-            {lens === "raw" ? "No native protocol messages recorded for this thread yet." : "No runtime events for this thread yet."}
-          </div>
+          <EmptyState icon={Bug} title={t("ux.face-g4.nothing")} text={t("ux.face-g4.steps", { bot: bot.name })} />
         )}
         {rows.map((row) => row.kind === "claim" ? (
           <ClaimRow key={row.key} row={row}
@@ -286,9 +264,9 @@ function Row({ row, open, onToggle }: { row: InspectorRow; open: boolean; onTogg
         row.tone === "error" && "bg-danger/10",
       )}
     >
-      <button onClick={onToggle} className="flex w-full items-start gap-2 px-3 py-1.5 text-left hover:bg-raised/60">
+      <button onClick={onToggle} aria-expanded={open} className="lk-menu-row">
         <span className="mt-[1px] shrink-0 text-ink-secondary">{open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}</span>
-        <span className="shrink-0 tabular-nums text-ink-secondary">{formatTime(row.at)}</span>
+        <span className="order-last shrink-0 tabular-nums text-ink-secondary">{formatTime(row.at)}</span>
         <span
           className={cn(
             "shrink-0 rounded px-1 text-[10.5px]",
@@ -301,7 +279,7 @@ function Row({ row, open, onToggle }: { row: InspectorRow; open: boolean; onTogg
         <span className={cn("min-w-0 flex-1 truncate", row.tone === "error" ? "text-danger" : "text-ink")}>{row.summary}</span>
       </button>
       {open && (
-        <pre className="max-h-[50vh] overflow-auto whitespace-pre-wrap break-all border-t border-hairline/20 bg-app px-3 py-2 text-[11px] leading-relaxed text-ink">
+        <pre className="max-h-[50vh] overflow-auto whitespace-pre-wrap break-all rounded-[10px] bg-inset px-3 py-2 font-mono text-[12px] leading-relaxed text-ink">
           {JSON.stringify(row.data, null, 2)}
         </pre>
       )}

@@ -84,3 +84,14 @@ export const INBOX_RAW_COLUMNS_V4 = `m.rowid AS source_row, m.thread_id, m.id AS
       WHEN 'activity' THEN CASE WHEN json_extract(m.json,'$.actorKind')='murage' AND json_extract(m.json,'$.murage.kind')='status' AND json_type(m.json,'$.murage.digestDay')='text' THEN 'result' WHEN json_extract(m.json,'$.tool.authRequired')=1 OR json_extract(m.json,'$.tool.setup')=1 THEN 'connection' ELSE 'routine' END
       WHEN 'routine.run' THEN 'routine' WHEN 'goal.run' THEN 'routine'
       ELSE 'result' END AS kind_segment`;
+
+export const INBOX_RAW_VALID_V4 = `CASE WHEN json_valid(m.json) THEN CASE m.kind
+      WHEN 'options' THEN json_type(m.json,'$.card.requestId')='text' OR json_type(m.json,'$.card.routineRequest')='object' OR json_type(m.json,'$.card.skillRequest')='object'
+      WHEN 'secret' THEN json_type(m.json,'$.secret')='object'
+      WHEN 'connector' THEN json_type(m.json,'$.connector')='object'
+      WHEN 'mcpSignIn' THEN json_type(m.json,'$.mcpSignIn')='object'
+      WHEN 'routine.run' THEN json_extract(m.json,'$.routineRun.status') NOT IN ('queued','running')
+      WHEN 'goal.run' THEN json_extract(m.json,'$.goalRun.status')!='working'
+      WHEN 'activity' THEN (json_extract(m.json,'$.actorKind')='murage' AND json_extract(m.json,'$.murage.kind')='status' AND json_type(m.json,'$.murage.digestDay')='text') OR (json_extract(m.json,'$.tool.ok')=0 AND (json_extract(m.json,'$.tool.setup')=1 OR json_extract(m.json,'$.tool.authRequired')=1 OR json_type(m.json,'$.tool.providerError')='object'))
+      WHEN 'text' THEN json_type(m.json,'$.artifactIds[0]')='text' AND length(json_extract(m.json,'$.artifactIds[0]'))=36
+    END ELSE 0 END`;

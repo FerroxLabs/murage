@@ -312,6 +312,12 @@ function isSqliteRecoveryTable(item: SchemaRow): boolean {
   return made !== null && made[2] === item.name && made[3].slice(1).split(",").every((column, index) => column === `c${index}`);
 }
 
+/** The same table under a name the person chose for it (`.recover --lost-and-found NAME`): its columns alone tell it. */
+function isNamedSqliteRecoveryTable(item: SchemaRow): boolean {
+  const extra = item.type === "table" ? /^CREATE TABLE .+?\(rootpgno INTEGER,pgno INTEGER,nfield INTEGER,id INTEGER((?:,c\d+)+)\)$/.exec(normalizedSql(item.sql) ?? "")?.[1] : undefined;
+  return extra !== undefined && extra.slice(1).split(",").every((column, index) => column === `c${index}`);
+}
+
 function columnShape(db: DatabaseSync, table: string): string[] {
   return db.prepare(`PRAGMA table_xinfo("${table}")`).all()
     .map(column => `${column.name}:${String(column.type).toUpperCase()}:${column.notnull}:${column.dflt_value}:${column.pk}:${column.hidden}`);
@@ -593,10 +599,11 @@ function refuseObject(type: unknown, name: unknown, reason: "unknown" | "definit
 
 /** Drops the tables SQLite's recovery left (isSqliteRecoveryTable) from a STAGED copy and returns their names. Their rows can hold mail
  * bodies and deleted or forgotten words, so no backup carries them; the live file keeps them. The caller has secure_delete on and
- * vacuums after it, so no freed page keeps the bytes, and tells the owner (RECOVERED_ROWS_NOTICE). */
-export function dropSqliteRecoveryTables(db: DatabaseSync): string[] {
-  const names = (db.prepare("SELECT type,name,tbl_name,sql FROM main.sqlite_schema").all() as SchemaRow[]).filter(isSqliteRecoveryTable).map(item => item.name);
-  for (const name of names) db.exec(`DROP TABLE main."${name}"`);
+ * vacuums after it, so no freed page keeps the bytes, and tells the owner (RECOVERED_ROWS_NOTICE). `anyName`: also under a name of the
+ * person's own; a backup made while Murage is closed leaves such a table out as one Murage never made (dropForeignObjects). */
+export function dropSqliteRecoveryTables(db: DatabaseSync, options: { anyName?: true } = {}): string[] {
+  const names = (db.prepare("SELECT type,name,tbl_name,sql FROM main.sqlite_schema").all() as SchemaRow[]).filter(options.anyName ? isNamedSqliteRecoveryTable : isSqliteRecoveryTable).map(item => item.name);
+  for (const name of names) db.exec(`DROP TABLE main."${name.replaceAll('"', '""')}"`);
   return names;
 }
 
@@ -770,7 +777,7 @@ export function setAsideUnreadableRows(db: DatabaseSync): SetAsideRow[] {
   /** One reading of every row by the inspection's rules: the rows it would refuse, by rowid, each loop by its rows, and for every row
    * with no parent of its own the row it follows. */
   const scan = () => {
-    const bad = new Map<number, SetAsideRow>(), loops: number[][] = [], follows = new Map<number, { rowid: number; id: string }>();
+    const bad = new Map<number, SetAsideRow>(), loops: number[][] = [], follows = new Map<number, { rowid: number; id: string; explicit?: boolean }>();
     // every row of a conversation, read or not: the row before it, and each name's row
     const prior = new Map<number, { rowid: number; id: string } | null>(), named = new Map<string, number>();
     const mark = (row: { rowid: unknown; thread_id: unknown; id: unknown }, reason: string) => { const rowid = Number(row.rowid); if (!bad.has(rowid)) bad.set(rowid, { thread: label(row.thread_id), id: label(row.id), reason }); };
@@ -792,6 +799,12 @@ export function setAsideUnreadableRows(db: DatabaseSync): SetAsideRow[] {
           current = parents.get(current)!.parent;
         }
         for (const visited of path) colors.set(visited, 2);
+      }
+      // A child can name a later row. Resolve those links only once the whole thread is known.
+      for (const { parent, row } of parents.values()) {
+        if (parent === null || follows.has(row.rowid)) continue;
+        const target = named.get(`${thread}\0${parent}`);
+        if (target !== undefined && bad.has(target)) follows.set(row.rowid, { rowid: target, id: parent, explicit: true });
       }
     };
     // the row before, read or not: a row with no parent of its own follows it in the file as it is, so skipping one never re-chains
@@ -918,7 +931,10 @@ export function setAsideUnreadableRows(db: DatabaseSync): SetAsideRow[] {
         if (bad.has(rowid) || !bad.has(row.rowid)) continue;
         if (!rechained.has(rowid)) rechained.set(rowid, /^[\w-]{1,160}$/.test(row.id) ? row.id : "");
         const parent = ancestor(row.rowid, /^[\w-]{1,160}$/.test(row.id) ? row.id : null);
-        if (parent === remaining(rowid)) continue;
+        if (row.explicit) {
+          // Keep the original root if the missing link has no known surviving ancestor.
+          if (!parent || parent === row.id || !named.has(`${thread(rowid)}\0${parent}`) || !parentOf(rowid).known) continue;
+        } else if (parent === remaining(rowid)) continue;
         splice.run(parent, rowid);
         if (tooLarge(rowid)) throw new InstallationSnapshotError("INVALID_RESTORE_MESSAGE");
       }
@@ -1189,6 +1205,14 @@ async function snapshotSqliteWhileOwned<T extends object>(dataDir: string, desti
       discardInboxProjection(db);
       recovered = dropSqliteRecoveryTables(db);
     }, beforeIndex: db => {
+      // Only the private settle connection (secure_delete on, no live approval guard). Older readers require
+      // absent fields. A merge patch of direct null members leaves nested values and the rest of the row intact.
+      db.exec(`UPDATE messages SET json=json_patch(json,json_object('card',json(patch.fields)))
+        FROM (SELECT m.rowid AS id, json_group_object(field.key,NULL) AS fields
+          FROM messages m, json_each(CASE WHEN typeof(m.json)='text' AND instr(m.json,'null')
+            AND length(CAST(m.json AS BLOB))<=67108864 AND json_valid(m.json) THEN m.json END,'$.card') field
+          WHERE field.type='null' AND typeof(field.key)='text' GROUP BY m.rowid) patch
+        WHERE messages.rowid=patch.id`);
       // the first inspection stopped at the memory proof or an older definition, before it read a conversation row: the rows are read here
       // in that case too
       if (rowRefusal || memoryAside || memoryRepaired || staleDerived) {

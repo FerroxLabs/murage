@@ -55,7 +55,7 @@ export const SETUP_CARD_VARIANTS = [
   "notify",
   /** chat: hire your first teammates (1.0.19). Settles by its own record. */
   "hire",
-  /** detect: Grok Bot data was found on this computer (1.0.19). Settles by
+  /** detect: offer to bring Grok Bots over from this computer. Settles by
    *  its own record. */
   "move-grok",
 
@@ -149,9 +149,10 @@ export type SetupOwnRecordKey = (typeof SETUP_OWN_RECORD_KEYS)[number];
 
 /** The hire card's promise. It stays only when a hired bot starts at Full access on this install (the server's own resolver,
  *  Store.ownerCreatedLevel); otherwise the sentence ends at "first" (SWEEP-1210 SC04, ruling :21186). */
-export const HIRE_AUTOMATIC_CLAUSE = ", and each one starts in Automatic";
+export const HIRE_FULL_CLAUSE = ", and each one starts in Full access";
+export const HIRE_LEGACY_CLAUSE = ", and each one starts in Automatic";
 export function hireCopy(text: string, startsFull: boolean): string {
-  return startsFull ? text : text.replace(HIRE_AUTOMATIC_CLAUSE, "");
+  return startsFull ? text : text.replace(HIRE_FULL_CLAUSE, "");
 }
 
 export function isOwnRecordVariant(variant: SetupCardVariant): boolean {

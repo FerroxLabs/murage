@@ -6,8 +6,9 @@
 // typed); the folder, settings and panel controls carry drawn icons instead of emoji glyphs; the search field has its
 // own magnifier; and the members' faces and "<lead> answers" are one button that opens Members.
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createElement as h } from 'react';
-import { cleanup, installDOMHarness, mount, settle } from '../testing/dom-harness';
+import { act, createElement as h } from 'react';
+import { cleanup, installDOMHarness, mount, press, settle } from '../testing/dom-harness';
+import { GroupCallButton } from './CallControls';
 import { ProjectHeader, ProjectStarters } from './ProjectPage';
 import { initialState, type Bot, type Group } from '../state/store';
 import type { ProjectRead } from '../lib/project-client';
@@ -46,14 +47,33 @@ describe('project top pill bar (1.0.26 overhaul)', () => {
     expect(pill?.getAttribute('aria-live')).toBe('polite');
   });
 
-  it('the folder chip shows a drawn folder icon and the bare folder name, and opens Context', async () => {
+  it('arrows reach folded Call and Tab returns to the thread menu button', async () => {
+    vi.stubGlobal('muragebox', {});
+    try {
+      const group = room();
+      mount(h(ProjectHeader, { group, project: project('running'), members, panelOpen: false, onSettings: vi.fn(),
+        onContext: vi.fn(), onTogglePanel: vi.fn(), tools: h(GroupCallButton, { group, members }) }));
+      const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="Thread menu"]')!;
+      await act(async () => trigger.click());
+      const call = document.querySelector<HTMLButtonElement>('[role="menu"] [data-testid="call-button-g1"]')!;
+      expect(call).toBeTruthy();
+      press('End');
+      press('ArrowDown');
+      expect(document.activeElement).toBe(call);
+      press('Tab');
+      expect(document.activeElement).toBe(trigger);
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('the folder control shows a drawn folder icon and names the full path, and opens Context', async () => {
     const onContext = vi.fn();
     mount(h(ProjectHeader, { group: room(), project: project('running'), members, panelOpen: false, onSettings: vi.fn(), onContext, onTogglePanel: vi.fn() }));
     await settle();
-    const chip = document.querySelector<HTMLButtonElement>('header button[title="Sources and files"], header button[data-pill="folder"]')!;
+    const chip = document.querySelector<HTMLButtonElement>('header button[aria-label="fixture-project"]')!;
     expect(chip).not.toBeNull();
     expect(chip.querySelector('svg')).not.toBeNull();
-    expect(chip.textContent).toBe('fixture-project');
+    expect(chip.title).toBe('/fixture/work/fixture-project');
     chip.click();
     expect(onContext).toHaveBeenCalledTimes(1);
   });
@@ -63,13 +83,14 @@ describe('project top pill bar (1.0.26 overhaul)', () => {
     for (const name of ['Project settings', 'Toggle side panel']) {
       const button = bar.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
       expect(button.querySelector('svg')).not.toBeNull();
-      expect(button.textContent).toBe('');
+      expect(button.title).toBe(name === 'Project settings' ? name : 'Threads and context');
     }
     expect(bar.querySelector('button[aria-label="Toggle side panel"]')!.getAttribute('aria-pressed')).toBe('true');
   });
 
   it('the search field carries its own magnifier inside the field', async () => {
     const bar = await open(room(), project('running'));
+    await act(async () => bar.querySelector<HTMLButtonElement>('button[aria-label="Search this project"]')!.click());
     const input = bar.querySelector<HTMLInputElement>('input[type="search"]')!;
     expect(input.parentElement!.querySelector(':scope > svg')).not.toBeNull();
   });
@@ -87,20 +108,20 @@ describe('project top pill bar (1.0.26 overhaul)', () => {
     expect(onSettings).toHaveBeenCalledWith('members');
   });
 
-  it('the Main crumb says where you are in bold and keeps the whole sentence', async () => {
+  it('the Main pill says where you are and keeps the whole sentence', async () => {
     await open(room({ threadId: 'project-g1', tasks: [{ threadId: 't2', title: 'Fixture thread' }, { threadId: 'project-g1', title: 'Main' }] } as Partial<Group>), project('running'));
     const crumb = document.querySelector<HTMLElement>('nav[aria-label]')!;
-    expect(crumb.querySelector('b')?.textContent).toBe('Main');
-    expect(crumb.textContent).toContain('Main · Ember coordinates · 1 other thread');
+    expect(crumb.querySelector('[aria-label="Project threads"]')?.textContent).toContain('Main');
+    expect(crumb.querySelector('button')?.title).toContain('Main · Ember coordinates · 1 other thread');
   });
 
   it('a narrow bar may hide the folder and team words, so each button keeps its name and the team lists its members', async () => {
     const bar = await open(room(), project('running'));
-    const folder = bar.querySelector<HTMLButtonElement>('button[title="Sources and files"]');
+    const folder = bar.querySelector<HTMLButtonElement>('button[aria-label="fixture-project"]');
     expect(folder?.getAttribute('aria-label')).toBe('fixture-project');
     const team = [...bar.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('Ember answers'));
     expect(team?.getAttribute('aria-label')).toBe('Ember answers');
-    expect(team?.getAttribute('title')).toBe('Ember, Draft Partner, Review Partner');
+    expect(team?.getAttribute('title')).toBe('Ember answers · Ember, Draft Partner, Review Partner');
   });
 
   it('a starter sentence keeps its wrapping chip (regression guard: the pills are single-line, starters are not)', async () => {

@@ -1,4 +1,4 @@
-// In-app auto-updater (electron-updater). Downloads are user-driven; macOS
+// In-app auto-updater (electron-updater). The coordinator starts verified downloads; macOS
 // retains the downloaded ZIP until the explicit install starts native staging.
 // One state object is broadcast on every transition.
 //
@@ -8,6 +8,8 @@
 // the packaged app ships no node_modules.
 import { app, clipboard, ipcMain as electronIpcMain, net } from "electron";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { loadPresenceAddon } from "./presence-guard.mjs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import {
@@ -28,6 +30,23 @@ import { installWindowsUpdateVerifier } from "./windows-update-signature.mjs";
 import { createUpdateNotifications, updateNotificationsEnabled } from "./update-notifications.mjs";
 
 const require = createRequire(import.meta.url);
+
+/** Only the local cost flag. No network names or addresses leave the OS. */
+async function meteredConnection() {
+  if (process.platform === "linux") {
+    return new Promise(resolve => {
+      execFile("/usr/bin/busctl", ["--system", "get-property", "org.freedesktop.NetworkManager",
+        "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager", "Metered"],
+      { timeout: 2000, windowsHide: true }, (error, output) => resolve(!error && /^u [13]$/.test(output.trim())));
+    });
+  }
+  const addon = loadPresenceAddon({ resourcesPath: process.resourcesPath, load: require });
+  const result = addon.metered();
+  if (result !== undefined) return result;
+  // Give the Mac path monitor time for its initial callback without holding the main thread.
+  await new Promise(resolve => setTimeout(resolve, 500));
+  return addon.metered() === true;
+}
 
 let autoUpdater = null;
 let win = null;
@@ -125,7 +144,7 @@ export function registerUpdaterIpc(ipcMain = electronIpcMain) {
   ipcMain.handle("update:set-early", (_event, early) => writeGetUpdatesEarly(updateChannelFile(), early === true));
   ipcMain.handle("update:check", () => updaterCoordinator?.check(true));
   ipcMain.handle("update:download", () => updaterCoordinator?.download());
-  ipcMain.handle("update:install", () => updaterCoordinator?.install());
+  ipcMain.handle("update:install", (_event, proceed) => updaterCoordinator?.install(proceed === true && state.action === "backup-failed"));
   ipcMain.handle("update:retry", () => updaterCoordinator?.retry());
 }
 
@@ -180,7 +199,7 @@ function buildDesktopRingFeed(autoUpdater) {
   });
 }
 
-export function startUpdater({ beforeInstall = null, scheduleChecks = true, installerFallback = null, returnAuthority = null, notificationServices = null } = {}) {
+export function startUpdater({ isMetered, beforeInstall = null, scheduleChecks = true, installerFallback = null, returnAuthority = null, notificationServices = null } = {}) {
   const publishOffer = () => {
     if (!scheduleChecks || !installerFallback || !updaterCoordinator) return;
     const pending = installerFallback.peekPendingOffer?.(runningVersion());
@@ -214,7 +233,7 @@ export function startUpdater({ beforeInstall = null, scheduleChecks = true, inst
     setState({ status: "error", message: "updater unavailable" });
     return;
   }
-  autoUpdater.autoDownload = false; // button-driven download
+  autoUpdater.autoDownload = false; // The coordinator owns metering and verification.
   // Squirrel.Mac installs a native-staged update on ordinary termination too.
   // Set this before any download: backup-mode quits must not arm an update.
   // The existing explicit quitAndInstall path starts native staging later.
@@ -238,6 +257,7 @@ export function startUpdater({ beforeInstall = null, scheduleChecks = true, inst
     nativeUpdater: autoUpdater.autoInstallOnAppQuit ? autoUpdater.nativeUpdater : null,
     handOffInstall: handOff ? handOffDownloadedPackage(packageType) : null,
     beforeInstall,
+    isMetered: isMetered ?? (() => meteredConnection()),
     launchPause,
     returnAuthority,
     windowsStageFile: process.platform === "win32" ? join(app.getPath("userData"), "murage-updater-stage", "staged.pid") : null,

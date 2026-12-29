@@ -5,7 +5,7 @@
 import { browserEngineDown, browserStartFailed } from "./browser-engine-error.ts";
 import { BROWSER_TAB_CLOSED } from "./browser-lock.ts";
 
-// get_accessibility_tree is not here: at the pinned driver it takes no window or pid (0.73.7 input schema: session only) and
+// get_accessibility_tree is not here: 0.84.1 no longer serves it, and in older drivers it takes no window or pid and
 // answers for the whole desktop, so like get_desktop_state it is X (design: a tool with no window argument moves to X).
 const WINDOW_TOOLS = ["click", "double_click", "right_click", "drag", "scroll", "set_value", "invoke_menu", "get_window_state",
   "zoom", "bring_to_front", "set_window_frame"] as const;
@@ -17,6 +17,48 @@ const FREE_TOOLS = ["start_session", "end_session", "get_session", "list_session
   "get_agent_cursor_state", "set_agent_cursor_theme", "set_agent_cursor_badge"] as const;
 
 export type ScreenClass = "window" | "pid" | "app" | "list" | "free" | "never";
+
+function sendsEnter(name: string, args: Record<string, unknown>): boolean {
+  if (name === "type_text") return typeof args.text === "string" && /[\r\n]/u.test(args.text);
+  const key = name === "hotkey" && Array.isArray(args.keys) ? args.keys.at(-1) : name === "press_key" ? args.key : undefined;
+  return typeof key === "string" && /[\r\n]|(?:^|\+)\s*(?:(?:numpad|kp|vk)[ _-]?)?(?:enter|return)\s*$/iu.test(key);
+}
+
+/** One Windows turn. A value write can leave a different field focused in that window. */
+export class WindowsBrowserInput {
+  private writes: { pid: number; windowId: number }[] = [];
+
+  retainOpenWindows(rows: WindowRow[]) {
+    this.writes = this.writes.filter(write => rows.some(row => row.pid === write.pid && row.windowId === write.windowId));
+  }
+
+  prepare(name: string, args: Record<string, unknown>, rows: WindowRow[]): "refuse" | ((result: unknown) => void) | undefined {
+    const row = rows.find(item => item.windowId === args.window_id);
+    const pid = row?.pid ?? args.pid;
+    const target = windowTarget(args.target) ? args.target.window_id : undefined;
+    const pidOnly = args.window_id === undefined && target === undefined;
+    const write = this.writes.find(item => item.pid === pid && (pidOnly || item.windowId === args.window_id || item.windowId === target));
+    if (name === "set_value" && row) {
+      // Replace before dispatch so a lost write reply or a late click reply cannot lift this hold.
+      this.writes = this.writes.filter(item => item !== write);
+      this.writes.push({ pid: row.pid, windowId: row.windowId });
+      return;
+    }
+    if (!write) return;
+    if (sendsEnter(name, args)) return "refuse";
+    if (name === "click" && (args.button ?? "left") === "left" && args.delivery_mode === "foreground") {
+      return result => {
+        const reply = result as { isError?: boolean; error?: unknown; structuredContent?: { effect?: string; error?: unknown; delivery?: { mode?: string } } };
+        const click = reply?.structuredContent;
+        if (reply?.isError || reply?.error || click?.error) return;
+        if (click?.delivery?.mode && click.delivery.mode !== "foreground") return;
+        if (click?.effect === "confirmed" || click?.effect === "partial" || click?.effect === "unverifiable") {
+          this.writes = this.writes.filter(item => item !== write);
+        }
+      };
+    }
+  }
+}
 
 export function screenClass(name: string): ScreenClass {
   if ((WINDOW_TOOLS as readonly string[]).includes(name)) return "window";
@@ -30,7 +72,7 @@ export function screenClass(name: string): ScreenClass {
 export const SCREEN_UNKNOWN_TEXT = "That window could not be identified, so nothing was done on the screen. Read one app window, then act on that window.";
 
 export type WindowKind = "app" | "browser" | "murage" | "unknown";
-export type ScreenVerdict = "send" | "browser" | "owner-stopped" | "murage" | "unknown";
+export type ScreenVerdict = "small" | "send" | "browser" | "owner-stopped" | "murage" | "unknown";
 /** The turn's browser as the server knows it. "working" (also one the owner holds or is asked about) and "owner-stopped" keep browser windows closed. */
 export type TurnBrowserState = "none" | "not-connected" | "stopped" | "failed" | "working" | "owner-stopped";
 export type ScreenTurn = { noLimits: boolean; browser: TurnBrowserState };
@@ -84,7 +126,19 @@ const identityOf = (...names: unknown[]) => names.map(text).filter(Boolean).join
 // the profile and the number of other tabs in between. A page that only mentions Murage ("Murage - Docs - Google Chrome") is not it.
 const MURAGE_PAGE = /^murage(?: and \d+ more pages?)?(?: [-\u2013\u2014] (?:google chrome|chromium|brave|vivaldi|opera|mozilla firefox|safari|arc)(?:$| )| [-\u2013\u2014] (?:[^-\u2013\u2014]+ [-\u2013\u2014] )?microsoft\W+edge|$)/iu;
 
-export type WindowRow = { pid: number; windowId: number; identity: string; title?: string };
+export type WindowRow = { pid: number; windowId: number; identity: string; title?: string; small?: boolean };
+
+function tooSmall(row: Record<string, unknown>) {
+  const bounds = row.bounds as { width?: unknown; height?: unknown } | undefined;
+  const width = row.width ?? bounds?.width, height = row.height ?? bounds?.height;
+  return (typeof width === "number" && width < 80) || (typeof height === "number" && height < 80);
+}
+
+function windowRank(row: Record<string, unknown>) {
+  if (tooSmall(row)) return 2;
+  return row.minimized || row.is_on_screen === false || row.on_current_space === false ||
+    (row.layer != null && row.layer !== 0) || (row.kind && row.kind !== "normal") ? 1 : 0;
+}
 
 const text = (value: unknown) => typeof value === "string" && value.trim() ? value.trim() : undefined;
 
@@ -103,7 +157,7 @@ export function windowRows(result: unknown): WindowRow[] | null {
   const out: WindowRow[] = [];
   for (const row of rows as Record<string, unknown>[]) {
     if (!Number.isInteger(row?.pid) || !Number.isInteger(row?.window_id)) return null;
-    out.push({ pid: row.pid as number, windowId: row.window_id as number, identity: identityOf(row.bundle_id, row.app_name), title: text(row.title) });
+    out.push({ pid: row.pid as number, windowId: row.window_id as number, identity: identityOf(row.bundle_id, row.app_name), title: text(row.title), small: tooSmall(row) || undefined });
   }
   return out;
 }
@@ -137,13 +191,13 @@ const windowTarget = (value: unknown): value is { kind: "window"; window_id: num
 export function judgeWithoutRead(name: string, args: Record<string, unknown>, turn: ScreenTurn): ScreenVerdict | "read" {
   const kind = screenClass(name);
   if (kind === "never") return "unknown";
-  // Before the free tools: move_cursor with scope "desktop" moves the real OS pointer (0.73.7 schema).
+  // Before the free tools: move_cursor with scope "desktop" moves the real OS pointer (0.84.1 schema).
   if (args.scope !== undefined && args.scope !== "window") return "unknown";
-  // coordinate_frame "desktop" with a pid or window id means the same as scope "desktop" (0.73.7 schema).
+  // coordinate_frame "desktop" with a pid or window id means the same as scope "desktop" (0.84.1 schema).
   if (args.coordinate_frame !== undefined && args.coordinate_frame !== "window") return "unknown";
-  // start_session's capture_scope is a session-wide frame (0.73.7 schema, deprecated); only "window" may be stored.
+  // start_session's capture_scope is a session-wide frame (0.73.7 schema, gone in 0.84.1); only "window" may be stored.
   if (args.capture_scope !== undefined && args.capture_scope !== "window") return "unknown";
-  // get_window_state's screenshot_out_file makes the driver write a file at a path the bot names (0.73.7 schema).
+  // get_window_state's screenshot_out_file makes the driver write a file at a path the bot names (0.84.1 schema).
   if (args.screenshot_out_file !== undefined) return "unknown";
   if (kind === "free" || kind === "list") return args.target === undefined ? "send" : "unknown";
   if (args.target !== undefined && !windowTarget(args.target)) return "unknown";
@@ -157,7 +211,7 @@ export function judgeWithoutRead(name: string, args: Record<string, unknown>, tu
     const urls = args.urls === undefined ? [] : Array.isArray(args.urls) ? args.urls : [args.urls];
     // Only a web address is a browser's; any other scheme (murage:, file:) would open whatever app the system names for it.
     if (named.some(value => /:\/\//u.test(value)) || urls.some(url => !/^https?:\/\//iu.test(String(url)))) return "unknown";
-    // The driver matches a launch name against any unambiguous part of an app's display name (pinned 0.73.7), so a part of a browser's name is a browser.
+    // The driver matches a launch name against any unambiguous part of an app's display name (pinned 0.84.1), so a part of a browser's name is a browser.
     const part = text(args.name)?.toLowerCase();
     const kinds = named.map(windowKind);
     if (part && "murage".includes(part)) kinds.push("murage");
@@ -189,7 +243,9 @@ export function judgeWithRead(name: string, args: Record<string, unknown>, rows:
     const row = rows.find(item => item.windowId === args.window_id);
     if (!row || (args.pid !== undefined && row.pid !== args.pid)) return "unknown";
     if (args.target !== undefined && !onRow(args.target, row)) return "unknown";
-    return screenVerdict(turn, rowKind(row, rows));
+    const targetKind = rowKind(row, rows);
+    const verdict = screenVerdict(turn, targetKind);
+    return verdict === "send" && name === "bring_to_front" && targetKind === "browser" && row.small ? "small" : verdict;
   }
   const owned = rows.filter(item => item.pid === args.pid);
   if (owned.length === 0) return "unknown";
@@ -199,7 +255,7 @@ export function judgeWithRead(name: string, args: Record<string, unknown>, rows:
   return screenVerdict(turn, foremost(owned.map(item => shownKind(item.identity, item.title))));
 }
 
-// The fields the pinned driver (0.73.7) answers in a window or app row: its list_windows and list_apps output schemas, plus the flat
+// The fields the pinned driver (0.84.1) answers in a window or app row: its list_windows and list_apps output schemas, plus the flat
 // x, y, width and height. Any other field may carry another window's title, so it is left out of the bot's list.
 const ROW_FIELDS = new Set(["pid", "window_id", "app_name", "bundle_id", "name", "title", "kind", "bounds", "x", "y", "width", "height",
   "z_index", "layer", "is_on_screen", "minimized", "on_current_space", "current_space_id", "space_ids", "active", "running", "last_used", "launch_path"]);
@@ -218,10 +274,14 @@ export function listedRows(result: unknown, turn: ScreenTurn): unknown | null {
     return (row: Record<string, unknown>, at: number) => screenVerdict(turn, kinds[at] === "unknown" && list === "windows" && Number.isInteger(row?.pid)
       ? foremost(kinds.filter((_, other) => rows[other]?.pid === row.pid)) : kinds[at]!) === "send";
   };
-  // The real list_apps row carries that app's own windows (0.73.7), so a browser window under a plainly named process is dropped there too.
-  const plainRows = (list: string, rows: Record<string, unknown>[]): Record<string, unknown>[] => rows.filter(keep(list, rows)).map(row => Object.fromEntries(Object.entries(row)
+  // The real list_apps row carries that app's own windows (0.84.1), so a browser window under a plainly named process is dropped there too.
+  const plainRows = (list: string, rows: Record<string, unknown>[]): Record<string, unknown>[] => {
+    const visible = rows.filter(keep(list, rows));
+    if (list === "windows") visible.sort((a, b) => windowRank(a) - windowRank(b));
+    return visible.map(row => Object.fromEntries(Object.entries(row)
     .filter(([key, value]) => key === "windows" ? Array.isArray(value) : ROW_FIELDS.has(key) && holdsNoText(value))
     .map(([key, value]) => [key, key === "windows" ? plainRows(key, value as Record<string, unknown>[]) : value])));
+  };
   const filterList = (value: unknown) => {
     if (Array.isArray(value)) return plainRows("apps", value);
     if (value && typeof value === "object") {
@@ -235,7 +295,7 @@ export function listedRows(result: unknown, turn: ScreenTurn): unknown | null {
   };
   const structured = reply.structuredContent === undefined ? undefined : filterList(reply.structuredContent);
   if (reply.structuredContent !== undefined && structured === null) return null;
-  // The real driver (0.73.7) answers its list in structuredContent and one plain sentence naming every window title as text.
+  // The real driver (0.84.1) answers its list in structuredContent and one plain sentence naming every window title as text.
   // Then the filtered list is the whole answer, as text too: the driver's own words are never read and never handed on.
   if (structured !== undefined && !Array.isArray(structured)) return { content: [{ type: "text", text: JSON.stringify(structured) }], structuredContent: structured };
   const content: unknown[] = [];

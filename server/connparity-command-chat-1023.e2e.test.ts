@@ -205,7 +205,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(wrapperOf(underTest)).toEqual(wrapperOf(inChat));
   }, 180_000);
 
-  it("W6b a command server that prints a line that is not MCP: a real chat turn gets no tools from it, and Test does not pass", async () => {
+  it("W6b a command server that prints a line that is not MCP: a real chat turn skips the line and uses its tools, and Test passes with the same tools", async () => {
     const marker = join(home, "w6b-starts.jsonl");
     const created = await shell.desktop("POST", "/api/mcp/servers", { name: "cmdbanner", command: process.execPath, args: [commandServer, marker, "banner"] });
     expect(created.status, JSON.stringify(created.body)).toBe(201);
@@ -214,9 +214,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const chat = await chatTurn("cmdbanner");
     // both sides really started the server: these are its own results, not a launch problem
     expect(starts(marker)).toHaveLength(2);
-    // the field report: this server gives a chat no tools
-    expect(chat.view).toEqual({ ok: false });
-    // THE parity: Test must not pass where the chat gets nothing
+    // a printed line costs the server nothing (mcp-bridge.ts forEngine): the chat lists its tools and one runs
+    expect({ view: chat.view, tool: chat.line?.tool, text: chat.line?.text, isError: chat.line?.isError })
+      .toEqual({ view: { ok: true, tools: ["alpha", "beta"] }, tool: "alpha", text: "alpha ran", isError: false });
+    // THE parity: what Test says is what the chat got
     expect(settings.view, JSON.stringify(settings.raw)).toEqual(chat.view);
   }, 180_000);
 

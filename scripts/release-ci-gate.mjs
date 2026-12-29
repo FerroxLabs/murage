@@ -58,7 +58,7 @@ export const FULL_RUN_JOBS = [
   CUSTODY_JOB,
   ...Object.keys(VITEST_SHARDS).map(os => `quality gates (${os})`),
   ...Object.entries(VITEST_SHARDS).flatMap(([os, shards]) => Array.from({ length: shards }, (_, i) => `Vitest shard ${i + 1}/${shards} (${os})`)),
-  ...Array.from({ length: 6 }, (_, i) => `human specs ${i + 1}/6 (Ubuntu)`),
+  ...Array.from({ length: 8 }, (_, i) => `human specs ${i + 1}/8 (Ubuntu)`),
   "Signal Windows storage qualification (elevated)",
   "S4 power block (Linux arm64)",
   "control-plane check + workerd tests + dry run",

@@ -25,9 +25,10 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { consumingHttpWriter, declareNoStoredResponse, denyConsumingHttp, emitConsumingTurnResponse, preflightConsumingResponse, registerConsumingDescriptor, refuseConsumingTurn, type ConsumingTurnBinding } from "./consuming-turn-response.ts";
+import { omitPictures, turnModelVision } from "./model-vision.ts";
 import { gatewayTurnBinding } from "./model-gateway-release.ts";
 import { checkedOpenTurns } from "./memory/lineage-write.ts";
-import { readConsumingUpstream, UpstreamAccounting } from "./memory/upstream-reader.ts";
+import { isUpstreamTransportFailure, noteUpstreamTransportFailure, readConsumingUpstream, UpstreamAccounting } from "./memory/upstream-reader.ts";
 import { UPSTREAM_OVERSIZE_CODE } from "./memory/release-budget.ts";
 import { LEDGER_REFUSAL_LINE } from "./ledger-refusal.ts";
 import { providerDispatcher } from "./provider-dispatcher.ts";
@@ -81,6 +82,8 @@ function sendPlanLimit(res: ServerResponse, provider: SignInPreset, until: numbe
   res.writeHead(429, { "content-type": "application/json", "cache-control": "no-store", "retry-after": String(Math.max(1, Math.ceil((until - now) / 1000))) })
     .end(JSON.stringify({ error: { message: planLimitLine(provider, until), type: "usage_limit_reached", code: "plan_limit_reached", resets_at: Math.floor(until / 1000) } }));
 }
+
+const UPSTREAM_UNREACHABLE = "The connection to the model service failed. Try again in a moment.";
 
 async function readJson(req: IncomingMessage): Promise<Json | null> {
   const chunks: Buffer[] = [];
@@ -191,6 +194,12 @@ export async function handleModelGateway(req: IncomingMessage, res: ServerRespon
       if (res.headersSent) res.destroy(); else sendError(res, 502, "The model's reply was too large to pass on (over 64 MiB).", "upstream_error");
       return true;
     }
+    // The provider's connection failed, or the engine closed its request: that request alone fails, and the turn may ask again.
+    if (isUpstreamTransportFailure(error) || controller.signal.aborted && (error as { name?: unknown } | null)?.name === "AbortError") {
+      controller.abort();
+      if (res.headersSent) res.destroy(); else sendError(res, 502, UPSTREAM_UNREACHABLE, "upstream_error");
+      return true;
+    }
     // Seal before cancelling or writing terminal control; never translate a fence failure
     // into a vendor error, partial JSON success or a successful SSE terminator.
     try { refuseConsumingTurn(binding); } catch { /* terminal control below */ }
@@ -254,6 +263,18 @@ async function handleGatewayRequest(req: IncomingMessage, res: ServerResponse, p
       if (res.writableNeedDrain) await once(res, "drain", { signal: controller.signal });
     });
   res.once("close", () => { if (!res.writableFinished) controller.abort(); });
+  const row = requestedModel ? deps.catalog(id).models.find(model => model.id === requestedModel) : undefined;
+  if (turnModelVision(row, requestedModel) === false) {
+    const responses = provider === "chatgpt" || route === "responses";
+    const items = responses ? upstreamBody.input : upstreamBody.messages;
+    let count = 0;
+    if (Array.isArray(items)) for (const item of items) {
+      if (!record(item)) continue;
+      if (item.role === "user") count = 0; // Filter all history, report only the current turn.
+      count += omitPictures(item, responses ? "responses" : "chat");
+    }
+    if (count) binding.onImagesLeftOut?.(count);
+  }
   const fetcher = deps.fetch ?? fetch;
   const call = async (token: { accessToken: string; accountId?: string }) => {
     const url = upstreamUrl(provider, route);
@@ -263,7 +284,8 @@ async function handleGatewayRequest(req: IncomingMessage, res: ServerResponse, p
       { bytes: Buffer.byteLength(wire), refs: [], write }));
     try {
       preflightConsumingResponse(binding, gatewayDescriptors.request, Buffer.byteLength(serialized));
-      return await fetcher(fluxRouteFor(url).requestUrl, { method: "POST", headers: upstreamHeaders(provider, token, provider === "chatgpt" || wantStream), body: serialized, signal: controller.signal, redirect: "error", dispatcher: transport } as RequestInit);
+      return await fetcher(fluxRouteFor(url).requestUrl, { method: "POST", headers: upstreamHeaders(provider, token, provider === "chatgpt" || wantStream), body: serialized, signal: controller.signal, redirect: "error", dispatcher: transport } as RequestInit)
+        .catch(error => { noteUpstreamTransportFailure(error); throw error; });
     }
     finally { void transport.close().catch(() => {}); }
   };
@@ -293,7 +315,7 @@ async function handleGatewayRequest(req: IncomingMessage, res: ServerResponse, p
       }
     }
   } catch (error) {
-    if ((error as { code?: string })?.code === "MEMORY_CONTEXT_REVOKED") throw error;
+    if ((error as { code?: string })?.code === "MEMORY_CONTEXT_REVOKED" || isUpstreamTransportFailure(error)) throw error;
     refuseConsumingTurn(binding, { state: "checking", reason: "lookup-error" });
   }
   const secrets = [token.accessToken, token.accountId ?? ""];

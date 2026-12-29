@@ -3,15 +3,21 @@
 // turn-taking loop, the voice host, the microphone and its speech model)
 // load on the first call (spec §6), so a phone that never calls never
 // downloads them.
+import { leaveSettingsPage } from "@/lib/settings-leave";
 import { LazyOverlay } from "@/components/LazyOverlay";
 import { t } from "@/lib/i18n";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Phone, PhoneOff } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Clock, Loader2, Phone, PhoneOff, Users, X } from "lucide-react";
 
 import { useStore, viewedTaskBot, type Bot, type Group } from "@/state/store";
 import { useCallBudgetEnded, dismissCallBudgetEnded, endCall, startCall, takeCallRequest, useCallRequest, useOnCall } from "@/lib/call";
-import { useCallBarState } from "@/lib/call-bar";
-import { NOTICE_CORNER, useClearOfComposer, useNoticeTurn } from "@/lib/notice-lane";
+import { BotAvatar } from "./Avatar";
+import { useCallBarState, type CallBarState } from "@/lib/call-bar";
+import { useCallSlot } from "@/lib/call-slot";
+import { createPortal } from "react-dom";
+import { Button, IconButton } from "./ui/Button";
+import { Notice } from "./ui/Notice";
+import { useClearOfComposer, useNoticeTurn } from "@/lib/notice-lane";
 import { CallBarContent } from "./CallBarContent";
 import { cn } from "@/lib/cn";
 import { callSupport, helpPanelLeft, showsGroupCallButton } from "@/lib/call-support";
@@ -23,6 +29,55 @@ const CallChunk = retryableLazy(() => import("./CallView").then((module) => ({ d
 const GroupCallChunk = retryableLazy(() => import("./GroupCallView").then((module) => ({ default: module.GroupCall })));
 const Call = CallChunk.Component;
 const GroupCall = GroupCallChunk.Component;
+
+/** Both call screens stay mounted when collapsed. This column only draws their current state. */
+export function CallColumn({ name, status, waiting, faces, activity, caption, note, retry, connecting, error, controls, onHangUp, hint }: {
+  name: string;
+  status: string;
+  waiting: boolean;
+  faces: ReactNode;
+  activity?: string;
+  caption?: ReactNode;
+  note: string | null;
+  retry?: () => void;
+  connecting?: boolean;
+  error?: string;
+  controls: ReactNode;
+  onHangUp: () => void;
+  hint: string | false;
+}) {
+  const split = note?.indexOf(". ") ?? -1;
+  return (
+    <div style={{ top: "var(--inset-top)", bottom: "var(--inset-bottom)" }}
+      className="absolute inset-x-0 flex flex-col items-center justify-center-safe gap-5 overflow-y-auto p-6 text-center text-ink [overflow-wrap:anywhere] max-[520px]:gap-3 max-[520px]:p-4 [&>*]:shrink-0 max-[520px]:[&_button]:min-h-11">
+      {faces}
+      <div className="max-w-full">
+        <h2 className="text-[22px]/7 font-semibold max-[520px]:text-[16px]/[22px]">{name}</h2>
+        <div role="status" className="mt-1 flex items-center justify-center gap-2 text-[14px]/5 text-ink-secondary">
+          {waiting && <Loader2 aria-hidden="true" size={14} className="shrink-0 animate-spin" />}
+          {status}
+        </div>
+      </div>
+      {activity && <p className="lk-meta max-w-full truncate" title={activity}>{activity}</p>}
+      {caption}
+      {note && (
+        <div className="w-full max-w-[520px] text-left max-[520px]:[&_.lk-notice]:flex-wrap max-[520px]:[&_.lk-notice-main]:basis-3/4">
+          <Notice tone={connecting ? undefined : "warn"} icon={connecting ? Clock : undefined}
+            title={split < 0 ? note : note.slice(0, split + 1)} text={split < 0 ? undefined : note.slice(split + 2)}
+            action={retry && <Button className="min-[520px]:h-8 max-[520px]:ml-8" onClick={retry}>
+              {connecting ? t("gatewayBusy.tryAgain") : t("ux.face-g6b.call.retryMic")}
+            </Button>} />
+        </div>
+      )}
+      {error && <div className="w-full max-w-[520px] text-left"><Notice tone="bad" title={error} /></div>}
+      <div role="group" aria-label={t("ux.face-g6b.call.controls")} className="flex flex-wrap items-center justify-center gap-2">
+        {controls}
+        <Button kind="danger" icon={PhoneOff} aria-label={t("ux.face-g6b.call.hang")} onClick={onHangUp}>{t("ux.face-g6b.call.hang")}</Button>
+      </div>
+      {hint && <div className="lk-meta max-w-[46ch] max-[520px]:hidden" data-call-keyboard-hints>{hint}</div>}
+    </div>
+  );
+}
 
 export function CallButton({ bot }: { bot: Bot }) {
   return (
@@ -81,7 +136,9 @@ export function CallTargetButton({
   // open the panel from whichever edge keeps it on screen
   useLayoutEffect(() => {
     if (!helpOpen || !buttonRef.current) return;
-    setPanelLeft(helpPanelLeft(buttonRef.current.getBoundingClientRect(), window.innerWidth));
+    const button = buttonRef.current.getBoundingClientRect();
+    const column = buttonRef.current.closest("main")?.getBoundingClientRect();
+    setPanelLeft(Math.max(helpPanelLeft(button, window.innerWidth), (column?.left ?? 0) - button.left));
   }, [helpOpen]);
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -110,11 +167,11 @@ export function CallTargetButton({
         ? "The speech service is unavailable in this app build. Restart or update Murage."
         : "Calls on this computer understand you through Flux, or your own OpenAI or Groq key. Add one in Settings.")
       : !configured
-          ? "Add a Flux key, an ElevenLabs key, or switch to the built-in Mac voices so the bot can speak during calls."
+          ? t("ux.face-g6b.call.noVoice")
           : !voiceReady
             ? voices.length > 1
-              ? "Give every channel member a voice before starting a channel call."
-              : "Choose a voice before starting a call."
+              ? t("ux.face-g6b.call.pickAll")
+              : t("ux.face-g6b.call.pickVoice")
             : "";
 
   useEffect(() => {
@@ -159,7 +216,7 @@ export function CallTargetButton({
         aria-label={label}
         title={label}
         className={cn(
-          "relative flex size-9 items-center justify-center rounded-full transition-colors",
+          "relative flex size-9 items-center justify-center rounded-full transition-colors max-[520px]:size-11",
           active
             ? "bg-danger text-white hover:brightness-110"
             : unavailable
@@ -177,27 +234,22 @@ export function CallTargetButton({
         <div
           id={helpId}
           role="group"
-          aria-label="Call unavailable"
-          className={cn(
-            "animate-pop-in absolute z-30 mt-1.5 w-[280px] max-w-[calc(100vw-1.5rem)] rounded-xl border border-hairline bg-panel p-3 text-left shadow-2xl",
-          )}
+          aria-label={t("ux.face-g6b.call.help")}
+          className="animate-pop-in absolute z-30 mt-1.5 w-[280px] max-w-[calc(100vw-1.5rem)] text-left shadow-2xl"
           style={{ left: panelLeft }}
         >
-          <div className="text-[13px] font-medium text-ink">Call unavailable</div>
-          <div className="mt-1 text-[12px] leading-[1.45] text-ink-secondary">{reason}</div>
-          {voiceSetupRequired && (
-            <button
-              type="button"
-              onClick={() => {
-                setHelpOpen(false);
-                if (setupBotId && setupBotId !== targetId) dispatch({ type: "select", id: setupBotId });
-                dispatch({ type: "toggleSettings", open: true });
-              }}
-              className="mt-2.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-white hover:brightness-110"
-            >
-              Open agent settings
-            </button>
-          )}
+          <Notice title={t("ux.face-g6b.call.help")} text={reason}>
+            {voiceSetupRequired && (
+              <Button className="mt-2 h-auto min-h-9 max-w-full whitespace-normal py-1 [overflow-wrap:anywhere] max-[520px]:min-h-11"
+                onClick={() => {
+                  setHelpOpen(false);
+                  if (setupBotId && setupBotId !== targetId) dispatch({ type: "select", id: setupBotId });
+                  dispatch({ type: "toggleSettings", open: true });
+                }}>
+                {t("ux.face-g6b.call.settings", { bot: state.bots?.find(b => b.id === setupBotId)?.name ?? targetName })}
+              </Button>
+            )}
+          </Notice>
         </div>
       )}
     </div>
@@ -317,20 +369,22 @@ export function CallOverlaySlot({
   const bar = useCallBarState();
   const returnToCall = () => {
     if (!activeCallId) return;
-    // Close whatever workspace was covering the call, or re-selecting the
-    // same bot/room (already selected) would leave callIsSelected false
-    // and the bar right back where it started (N4).
-    uncoverCallTarget?.(activeCallId);
-    dispatch({ type: "select", id: activeCallId });
-    // Bring the call's own (frozen) thread back into view too — a push may
-    // have moved what this bot/room currently shows, and selecting alone
-    // leaves it on that thread, collapsed, with a second tap (on the
-    // strip) needed to actually reach the call (callbar-rereview2.md G2;
-    // the same restore CallBarStrip's own tap already does, below).
-    if (bar && bar.targetId === activeCallId) {
-      if (bar.kind === "bot") dispatch({ type: "switchTask", botId: bar.targetId, threadId: bar.threadId });
-      else dispatch({ type: "switchGroupTask", groupId: bar.targetId, threadId: bar.threadId });
-    }
+    leaveSettingsPage(() => {
+      // Close whatever workspace was covering the call, or re-selecting the
+      // same bot/room (already selected) would leave callIsSelected false
+      // and the bar right back where it started (N4).
+      uncoverCallTarget?.(activeCallId);
+      dispatch({ type: "select", id: activeCallId });
+      // Bring the call's own (frozen) thread back into view too — a push may
+      // have moved what this bot/room currently shows, and selecting alone
+      // leaves it on that thread, collapsed, with a second tap (on the
+      // strip) needed to actually reach the call (callbar-rereview2.md G2;
+      // the same restore CallBarStrip's own tap already does, below).
+      if (bar && bar.targetId === activeCallId) {
+        if (bar.kind === "bot") dispatch({ type: "switchTask", botId: bar.targetId, threadId: bar.threadId });
+        else dispatch({ type: "switchGroupTask", groupId: bar.targetId, threadId: bar.threadId });
+      }
+    });
   };
   return (
     <>
@@ -356,15 +410,21 @@ export function CallOverlaySlot({
 export function CallBudgetNotice({ wants }: { wants: boolean }) {
   const turn = useNoticeTurn("call-budget", wants);
   const frame = useRef<HTMLDivElement>(null);
-  const clear = useClearOfComposer(frame, wants && turn);
+  const slot = useCallSlot();
+  const clear = useClearOfComposer(frame, !slot && wants && turn);
   if (!wants || !turn) return null;
-  return (
-    <div ref={frame} role="status" data-testid="call-budget-notice" style={clear} className={cn(NOTICE_CORNER, "flex items-center gap-3 rounded-xl border border-hairline/50 bg-card px-3.5 py-2.5 text-[13px] text-ink shadow-xl")}>
-      <span className="min-w-0 flex-1">{t("call.budgetStop")}</span>
-      <button type="button" onClick={dismissCallBudgetEnded} className="shrink-0 rounded-md px-1.5 py-0.5 font-medium text-accent hover:bg-raised">{t("composer.dismissNotice")}</button>
+  const notice = (
+    <div ref={frame} data-testid="call-budget-notice" style={clear}
+      className={cn("pointer-events-auto inset-x-4 z-[60] mx-auto max-w-[520px]", slot ? "absolute top-4" : "fixed bottom-4")}>
+      <Notice title={t("ux.face-g6b.call.endedTitle")} text={t("ux.face-g6b.call.ended")}
+        action={<IconButton icon={X} name={t("projects.dialog.close")} onClick={dismissCallBudgetEnded} className="max-[520px]:size-11" />} />
     </div>
   );
+  return slot ? createPortal(notice, slot) : notice;
 }
+
+/** The live label is the call's own phase, never guessed from microphone or playback activity. */
+export type CallStripState = CallBarState & { label?: string };
 
 /** The call's status strip: rendered by ChatView/GroupView at the top of
  * their own column, under the header, in normal document flow — never by
@@ -373,27 +433,35 @@ export function CallBudgetNotice({ wants }: { wants: boolean }) {
  * Hidden on the call's own conversation: the full screen already covers
  * that (or, briefly, nothing does, while it portals in). */
 export function CallBarStrip({ ownId, ownThreadId }: { ownId: string; ownThreadId?: string }) {
-  const { dispatch } = useStore();
-  const bar = useCallBarState();
+  const { state, dispatch } = useStore();
+  const bar: CallStripState | null = useCallBarState();
   // Hide only on the call's OWN thread, not on any thread of that bot
   // (callbar-rereview.md N3): a push for a different task of the same bot
   // changes what thread is on screen without changing which bot it is.
   if (!bar || (bar.targetId === ownId && bar.threadId === ownThreadId)) return null;
+  const returnToCall = () => leaveSettingsPage(() => {
+    dispatch({ type: "select", id: bar.targetId });
+    if (bar.kind === "bot") dispatch({ type: "switchTask", botId: bar.targetId, threadId: bar.threadId });
+    else dispatch({ type: "switchGroupTask", groupId: bar.targetId, threadId: bar.threadId });
+  });
+  const hangUp = () => endCall(bar.targetId);
+  const bot = bar.kind === "bot" ? state.bots?.find(b => b.id === bar.targetId) : undefined;
+  const label = bar.status === "live" ? bar.label ?? t("ux.face-g6b.call.live")
+    : bar.status === "connecting" ? t("calls.status.connecting") : t("calls.status.paused");
   return (
-    <div data-testid="call-bar" className="flex items-center gap-2.5 border-b border-hairline/40 bg-panel px-3 py-2">
-      <CallBarContent
-        name={bar.name}
-        status={bar.status}
-        onReturn={() => {
-          // Select the call's target, then bring its own (frozen) thread
-          // back into view — a push may have moved what this bot/room
-          // currently shows (callbar-rereview.md N3, N4).
-          dispatch({ type: "select", id: bar.targetId });
-          if (bar.kind === "bot") dispatch({ type: "switchTask", botId: bar.targetId, threadId: bar.threadId });
-          else dispatch({ type: "switchGroupTask", groupId: bar.targetId, threadId: bar.threadId });
-        }}
-        onHangUp={() => endCall(bar.targetId)}
-      />
+    <div data-testid="call-bar" className="flex min-h-9 flex-wrap items-center gap-2 border-b border-hairline/40 bg-panel px-3 max-[520px]:py-1 max-[520px]:[&_button]:min-h-11">
+      {bar.kind === "bot" && !bot ? (
+        <CallBarContent name={bar.name} status={bar.status} onReturn={returnToCall} onHangUp={hangUp} />
+      ) : (
+        <>
+          <button type="button" className="flex min-h-8 min-w-0 flex-auto items-center gap-2 text-left text-[13px]/[18px]" onClick={returnToCall}>
+            {bot ? <BotAvatar bot={bot} label="" size={20} /> : <Users size={20} aria-hidden="true" />}
+            <span className="truncate">{bar.name} · {label}</span>
+          </button>
+          <Button className="min-[520px]:h-8" onClick={returnToCall}>{t("ux.face-g6b.call.back")}</Button>
+          <Button className="min-[520px]:h-8" kind="danger" onClick={hangUp}>{t("ux.face-g6b.call.hang")}</Button>
+        </>
+      )}
     </div>
   );
 }

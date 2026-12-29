@@ -22,7 +22,9 @@ ALWAYS_ASK_NO_LIMITS, with empty optional L1 prefixes and the real reader at L2.
 Additional paths discover homes, volumes and lexical/real aliases. Protected rows
 come from owner-mode protectedClass. POSIX refusal paths preserve case. Ambiguous
 Windows aliases return unexpressible, while ordinary absolute drive paths are
-normalized. Grammar-specific escaping belongs to each emitter.
+normalized. On Windows the compiler and backstop also walk drive paths for
+physical aliases, including missing leaves. Unresolved walks fail closed.
+Grammar-specific escaping belongs to each emitter.
 
 Before launch, reserve a private transport directory, use
 `nativeDenySocketPath(privateDir)`, and include that directory, the token file,

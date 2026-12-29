@@ -5,6 +5,7 @@
 // The memory lane owns the reclaim transaction in memory/root-set-reclaim.ts.
 // The reclaim hands back memory_session_roots (it has since 1.0.2), and the table's two proof triggers go with it. The next start must still open
 // the file: before this fix the boot check wanted those two triggers and the server exited with MEMORY_SCHEMA_UNSUPPORTED.
+import { selfKillExit } from "./testing/self-kill.ts";
 import { createHmac, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -25,7 +26,7 @@ const children: ChildProcess[] = [];
 const homes: string[] = [];
 
 function fixture() {
-  const home = mkdtempSync(join(tmpdir(), "murage-proof-reclaim-"));
+  const home = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "murage-proof-reclaim-"));
   homes.push(home);
   const data = join(home, "data");
   mkdirSync(data);
@@ -196,20 +197,25 @@ for (const cut of ["before-commit", "after-commit"] as const) it(`root DROP and 
     db.exec("PRAGMA synchronous=FULL");
     const step = nextReclaimStep(db);
     if (step.kind !== "drop-table" || step.name !== "memory_session_roots") throw new Error("wrong crash boundary");
+    function crash() {
+      process.getBuiltinModule("fs").writeSync(1, cut);
+      process.kill(process.pid, "SIGKILL");
+    }
     const exec = db.exec.bind(db); let dropped = false;
     db.exec = sql => {
       exec(sql);
       if (sql === "DROP TABLE IF EXISTS memory_session_roots") {
         dropped = true;
-        if (cut === "before-commit") process.kill(process.pid, "SIGKILL");
+        if (cut === "before-commit") crash();
       }
-      if (sql === "COMMIT" && dropped && cut === "after-commit") process.kill(process.pid, "SIGKILL");
+      if (sql === "COMMIT" && dropped && cut === "after-commit") crash();
     };
     runReclaimStep(db);
     throw new Error("crash boundary was not reached");
   `;
   const crashed = spawnSync(process.execPath, ["--input-type=module", "-e", source, file, cut], { cwd: root, encoding: "utf8", windowsHide: true });
-  expect(crashed.signal, crashed.stderr).toBe("SIGKILL");
+  expect(crashed.stdout, crashed.stderr).toBe(cut);
+  expect({ code: crashed.status, signal: crashed.signal }).toEqual(selfKillExit);
   const reopened = await launch(home, data);
   expect(reopened.output()).not.toContain("MEMORY_SCHEMA_UNSUPPORTED");
   expect(reopened.ready, reopened.output()).toBe(true);

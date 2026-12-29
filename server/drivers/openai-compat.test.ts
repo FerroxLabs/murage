@@ -26,6 +26,22 @@ describe("OpenAICompatDriver", () => {
     vi.restoreAllMocks();
   });
 
+  it.each([false, true])("keyless catalog keeps only local choices with Ollama %s", async running => {
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (!running || !String(url).includes(":11434")) throw new TypeError("refused");
+      return Response.json({ data: [{ id: "fixture" }] });
+    });
+    const instance = await OpenAICompatDriver.create({ instanceId: "keyless", displayName: "Compatible", enabled: true,
+      config: OpenAICompatDriver.defaultConfig(), environment: { MURAGE_PROBE_LOCAL_INJECT: "1" } });
+    try {
+      await instance.refreshModels?.();
+      expect.soft((await instance.snapshot()).authenticated).not.toBe(true);
+      expect(instance.models.options.map(row => row.id)).toEqual(running ? ["ollama::fixture"] : []);
+      expect(instance.models.default).toBe(running ? "ollama::fixture" : "");
+      expect((await instance.snapshot()).state).toBe(running ? "available" : "unavailable");
+    } finally { await instance.dispose(); }
+  });
+
   it("registers with the openai-compat kind and a display name", () => {
     expect(OpenAICompatDriver.driverKind).toBe("openai-compat");
     expect(OpenAICompatDriver.metadata.displayName).toMatch(/OpenRouter|Groq/);
