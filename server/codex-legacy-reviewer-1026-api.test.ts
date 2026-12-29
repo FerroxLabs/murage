@@ -107,3 +107,53 @@ it("legacy Codex moved from Automatic to Ask during a turn asks the owner before
   expect(calls() - before).toBe(0);
   expect(readFileSync(file("codex-owner/config.toml"), "utf8")).toBe(reviewer);
 }, 90_000);
+
+it("Codex 401 overrides local login status in Health, setup and instances until a turn succeeds", async () => {
+  const server = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+    const {join} = await import('node:path');
+    const configPath = join(process.env.MURAGE_DATA_DIR, 'config.json');
+    const fs = await import('node:fs');
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    config.instances.sample = {driver:'codex', config:{cli:${JSON.stringify(cli)}}, environment:{
+      FAKE_CODEX_MODE:'unauthorized', FAKE_CODEX_MODE_FILE:join(process.env.MURAGE_DATA_DIR, 'answer')
+    }};
+    fs.writeFileSync(configPath, JSON.stringify(config));
+  ` });
+  try {
+    const { secret } = await (await fetch(server.info.url + "/api/desktop-secret")).json() as { secret: string };
+    async function request(path: string, body?: unknown) {
+      const r = await fetch(server.info.url + "/api/" + path, { method: body ? "POST" : "GET",
+        headers: { "content-type": "application/json", "x-murage-surface": "desktop", "x-murage-surface-secret": secret },
+        body: JSON.stringify(body) });
+      expect(r.ok, path).toBe(true);
+      return await r.json() as any;
+    }
+    const { bot } = await request("bots", { name: "Tester", modelSelection: { instanceId: "sample", model: "fake-model" } });
+    const picker = async () => (await request("instances?fresh=1")).instances.find((e: any) => e.instanceId === "sample").snapshot;
+    const read = async () => ({
+      health: (await request("engine-health")).engines.find((e: any) => e.id === "sample")?.state,
+      setup: (await request("setup?peek=1")).agents.some((e: any) => e.id === "sample"),
+      login: (await request("instances")).instances.find((e: any) => e.instanceId === "sample").snapshot.authenticated,
+    });
+    const ready = { health: "ready", setup: true, login: true };
+    expect(await read()).toEqual(ready);
+    const send = async (text: string) => {
+      await request(`bots/${bot.id}/messages`, { text, threadId: bot.threadId });
+      await expect.poll(async () => (await request("bots?messages=0")).bots.find((b: any) => b.id === bot.id).busy, { timeout: 30_000 }).toBe(false);
+      return (await request(`threads/${bot.threadId}/messages?limit=100`)).messages;
+    };
+    const first = await send("First message");
+    expect(JSON.stringify(first)).toMatch(/401|sign.in|auth_required/i);
+    const failure = first.find((row: any) => row.tool?.authRequired);
+    expect(failure).toMatchObject({ turnId: expect.any(String), engine: { instanceId: "sample", driverKind: "codex" } });
+    expect(await read()).toEqual({ health: "signed-out", setup: false, login: false });
+    expect.soft((await picker()).billing).toBeUndefined();
+    writeFileSync(join(server.info.dataDir, "answer"), "happy");
+    expect(JSON.stringify(await send("Second message"))).toContain("done from fake codex");
+    expect(await read()).toEqual(ready);
+    expect(await picker()).toMatchObject({ authenticated: true, billing: "subscription" });
+    writeFileSync(join(server.info.dataDir, "answer"), "logged-out");
+    expect(await picker()).toMatchObject({ authenticated: false });
+    expect((await request("engine-health")).engines.find((e: any) => e.id === "sample")).toMatchObject({ state: "signed-out", usedBy: 1 });
+  } finally { await server.close(); }
+}, 120_000);

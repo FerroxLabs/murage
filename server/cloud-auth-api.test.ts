@@ -82,6 +82,8 @@ beforeAll(async () => {
     seedFiles: { "setup.json": JSON.stringify(state) },
     instrumentationSource: `
       const path = await import("node:path"), url = await import("node:url");
+      const { updateServerCredentials } = await import(${JSON.stringify(new URL("./cloud-home/server-secrets.ts", import.meta.url).href)});
+      updateServerCredentials({ modelProviderConnections: JSON.stringify([{id:"fixture-account", preset:"mistral", label:"Private studio", enabled:false, key:"fixture-only", revision:"first"}]) });
       const control = await import(url.pathToFileURL(path.join(process.cwd(), "server/cloud-home/control-state-verification.fixture.mjs")).href);
       control.installVerificationControl(${JSON.stringify(origin)}, ${JSON.stringify(cpKeyPem)});
       const composio = await import(${JSON.stringify(new URL("./composio.ts", import.meta.url).href)});
@@ -159,6 +161,8 @@ it("Cloud profile reaches signed browsers and paired devices only on config and 
       streams.push(stream);
       return stream.until(changed);
     }));
+    const names = (row: any) => row.modelConnections.find((entry: any) => entry.id === "fixture-account")?.label;
+    expect([config[3]!.body, config[1]!.body, live[1], replay[1]].map(names)).toStrictEqual(["Private studio", "Mistral", "Mistral", "Mistral"]);
     const operation = "/api/cloud/devices/list";
     const list = { operation, timestamp: Date.now() / 1000, nonce: randomUUID() };
     const control = await api("POST", operation, list, undefined, {

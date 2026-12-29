@@ -3,11 +3,11 @@ const failures={
   // The owner chose a browser and the choice waits. Both sentences take the bot's name (`name` below).
   "switch_paused": {
     "messageKey": "browser.server.browser-mode-transition.4",
-    "actionKey": "browser.BrowserChoice.7"
+    "actionKey": "browser.chat.act.switch"
   },
   "switch_running": {
     "messageKey": "browser.queued",
-    "actionKey": "browser.BrowserChoice.7"
+    "actionKey": "browser.chat.act.switch"
   },
   "browser_release_failed": {
     "messageKey": "browser.cause.browser_release_failed.message",
@@ -99,7 +99,7 @@ export function canOfferOwnBrowser(code:string,browserCalls:number){return brows
 export function switchWaits(code:string|undefined){return code==='switch_paused'||code==='switch_running';}
 export function browserFailure(code:string,name='This bot'){
  const copy=failures[code as keyof typeof failures]??failures.builtin_check_failed;
- return {code,...copy,message:browserCopy(copy.messageKey,{name,value0:name}),action:browserCopy(copy.actionKey)};
+ return {code,...copy,message:browserCopy(copy.messageKey,{name,value0:name}),action:browserCopy(copy.actionKey,{name})};
 }
 
 /** Only admission failures use zero calls. Failure rows during tool execution

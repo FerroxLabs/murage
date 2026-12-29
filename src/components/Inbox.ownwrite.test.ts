@@ -63,8 +63,10 @@ describe.each([["Inbox list", false], ["Needs you door", true]] as const)("H58 w
     await mount(door);
     if (door && !card()) {
       // The door opens a row in place: its expand shows the card body.
-      const toggle = [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.getAttribute("aria-expanded") === "false");
-      if (toggle) { await act(async () => toggle.click()); await settle(); }
+      const toggle = host.querySelector<HTMLButtonElement>(`button[data-needs-open="${item().id}"]`);
+      expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+      await act(async () => toggle!.click());
+      await settle();
     }
     // The row's own headline (the door's row line, the list card's first heading), not the writer card's heading inside it.
     const headline = door ? document.getElementById("needs-row-line-inbox-own-1") : document.querySelector("[data-inbox-id] h3");

@@ -91,7 +91,7 @@ it("SP12 editor opened before the owner-zone answer: a time set to 15:30 London 
   setInput(view.container.querySelector<HTMLInputElement>("input[aria-label='Start time']")!, "15:30", react.act);
   await react.act(async () => { answerZone("America/New_York"); });
   await flush();
-  react.act(() => { saveButton(view.container, "Save").click(); });
+  react.act(() => { saveButton(view.container, "Save routine").click(); });
   await flush();
   expect(sentBody("/api/routines/standup", "PATCH")?.schedule?.time).toBe("10:30");
   harness.cleanup();
@@ -101,12 +101,12 @@ it("SP12 editor opened before the owner-zone answer: Save left untouched keeps t
   const { react, harness, page, flush } = await fresh();
   const view = harness.mount(react.createElement(page.RoutineEditor, { routine, bots: [bot], lockedBotId: bot.id, onClose: () => {} }));
   await flush();
-  react.act(() => { saveButton(view.container, "Save").click(); }); // before the answer: nothing is sent on the computer's clock
+  react.act(() => { saveButton(view.container, "Save routine").click(); }); // before the answer: nothing is sent on the computer's clock
   await flush();
   expect(sentBody("/api/routines/standup", "PATCH")).toBeNull();
   await react.act(async () => { answerZone("America/New_York"); });
   await flush();
-  react.act(() => { saveButton(view.container, "Save").click(); });
+  react.act(() => { saveButton(view.container, "Save routine").click(); });
   await flush();
   expect(sentBody("/api/routines/standup", "PATCH")?.schedule?.time).toBe("09:00");
   harness.cleanup();
@@ -193,7 +193,7 @@ function dragTo(element: HTMLElement, hour: number, act: (fn: () => void) => voi
     act(() => { target.dispatchEvent(event); });
   };
   fire(element, "dragstart");
-  fire(element.closest("[role=gridcell]")!, "drop", hour * 64);
+  fire(element.closest("[role=gridcell]")!, "drop", hour * 52);
 }
 
 it("SP12 page: a drag before the owner-zone answer saves nothing; after it, 15:30 London saves 10:30", async () => {
@@ -220,7 +220,7 @@ it("SP12 editor opened before the owner-zone answer keeps a weekly routine's wee
   await flush();
   await react.act(async () => { answerZone("Asia/Tokyo"); });
   await flush();
-  react.act(() => { saveButton(view.container, "Save").click(); });
+  react.act(() => { saveButton(view.container, "Save routine").click(); });
   await flush();
   expect(sentBody("/api/routines/standup", "PATCH")?.schedule).toEqual({ type: "daily", time: "21:00", weekdays: [3] });
   harness.cleanup();

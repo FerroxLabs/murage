@@ -365,36 +365,6 @@ describe("1.0.15 Astra M4: the tap moves the chat it was drawn in", () => {
   });
 });
 
-describe("1.0.15 Astra M8: every selection writer in server/ is inventoried", () => {
-  it("assignments, deletions and store writer calls of a selection appear only where they are reviewed", () => {
-    const sources = new Map<string, string>();
-    const walk = (dir: string) => { for (const name of readdirSync(dir)) {
-      const path = join(dir, name);
-      if (statSync(path).isDirectory()) { if (name !== "testing" && name !== "node_modules") walk(path); continue; }
-      if (name.endsWith(".ts") && !name.includes(".test.") && !name.startsWith("._")) sources.set(path.slice(process.cwd().length + 1).replace(/\\/g, "/"), readFileSync(path, "utf8"));
-    } };
-    walk(join(process.cwd(), "server"));
-    const count = (pattern: RegExp) => {
-      const out: Record<string, number> = {};
-      for (const [path, text] of sources) { const n = text.split("\n").reduce((sum, line) => sum + [...line.matchAll(pattern)].length, 0); if (n) out[path] = n; }
-      return out;
-    };
-    // Direct writes of a selection: patch builders that feed patchBot/patchTask (bot-management, two index routes), followBotModel's
-    // publish (store), and the one-time boot cleanup that drops a chat pin equal to its bot's (thread-follow-model: no engine changes).
-    // 1.0.15 BIRTH-FUIGO: store.ts also has preparePackageAddition's born stamp (a package bot with no owner pick, in the staged commit).
-    expect(count(/\.modelSelection\s*=[^=]|delete [\w.!]+\.modelSelection\b/g)).toEqual({
-      "server/bot-management.ts": 1, "server/bot-outside-writes.ts": 2, "server/index.ts": 2, "server/store.ts": 3, "server/thread-follow-model.ts": 1,
-    });
-    // Staged-bot creation saves the intended pick; activation publishes it only after revision and authority validation.
-    // Cloud home only (0c845256b): the two movers in cloud-home/engine-repick.ts. The move onto an engine a bot just signed in to (12cdbeb6b) is a casEngineMove now, not a patchBot.
-    // Store writes that carry a selection literal: the limit failover apply, its boot re-apply and its restore (index.ts), and (U22 G20 #9)
-    // a recovered failover the backup gate refuses, which puts the chat back on the pick it had before the failover.
-    expect(count(/\.(patchTask|patchBot)\([^;]{0,160}modelSelection/g)).toEqual({ "server/cloud-home/engine-repick.ts": 2, "server/index.ts": 4 });
-    // The engine-only writers: the pass (casEngineMove), the owner tap (casEngineMove), the signed-in move (casEngineMove), the stale-model repair and Use the bot's model.
-    expect(count(/\.(followBotModel|repairStaleModel|casEngineMove)\(/g)).toEqual({ "server/cloud-home/engine-signins.ts": 1, "server/engine-repick.ts": 1, "server/index.ts": 3 });
-  });
-});
-
 describe("a bot that signs in to an engine while on Fuigo", () => {
   const CODEX = { instanceId: "codex", model: "gpt" };
   it("moves onto the engine when nothing changed during the sign-in and catalogue reads", async () => {

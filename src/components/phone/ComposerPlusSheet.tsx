@@ -30,7 +30,7 @@ export interface ComposerPlusSheetRow {
   onPress: () => void;
 }
 
-const ROW = "flex min-h-14 w-full items-center gap-3 rounded-lg px-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus";
+const ROW = "flex min-h-12 w-full items-center gap-3 rounded-lg px-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus";
 
 export function composerSourceRows(sources: ComposerPlusSources, disabled: boolean | undefined): ComposerPlusSheetRow[] {
   return [
@@ -53,12 +53,12 @@ export function ComposerPlusSheet({ rows, onClose }: { rows: readonly ComposerPl
             disabled={row.disabled}
             aria-pressed={row.pressed}
             onClick={() => { onClose(); row.onPress(); }}
-            className={cn(ROW, row.disabled ? "cursor-not-allowed opacity-60" : "hover:bg-raised-hover")}
+            className={cn(ROW, row.disabled ? "cursor-not-allowed opacity-45" : "hover:bg-raised-hover")}
           >
             <span className="flex size-6 shrink-0 items-center justify-center text-ink-secondary" aria-hidden="true">{row.icon}</span>
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="text-[15px] text-ink">{row.label}</span>
-              {row.description && <span className="text-[13px] text-ink-secondary">{row.description}</span>}
+              <span className="text-[14px] font-medium leading-5 text-ink">{row.label}</span>
+              {row.description && <span className="text-[12.5px] leading-[18px] text-ink-secondary">{row.description}</span>}
             </span>
             {row.pressed && <Check size={16} className="shrink-0 text-accent" aria-hidden="true" />}
           </button>

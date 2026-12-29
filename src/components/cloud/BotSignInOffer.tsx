@@ -2,6 +2,8 @@
 // Two faces of one offer: a step right after a bot is made (Skip leaves it on Fuigo), and a banner on the bot's own surface that
 // stays until the bot is signed in or the owner says "Not now" (kept on the home). The sign-in itself runs in the local window
 // (it holds the pairing), through the same per-bot vendor sign-in the Connect panel uses. No token is ever copied.
+import { t } from "@/lib/i18n";
+import { Notice } from "../ui/Notice";
 import { Suspense, lazy, useCallback, useEffect, useState, type ReactNode } from "react";
 
 import { BROWSER_SIGNIN_ENGINES, CREATE_STEP_SKIP, FUIGO_SLOW_AFTER_MS, fuigoReadyLines, ownSignInNeeded, signInOfferHere, type HomeBot, OFFER_DISMISS, botOfferButton, createStepBody, createStepButton, createStepTitle, type CreateStep } from "@/lib/cloud-signin-status";
@@ -53,7 +55,7 @@ export function BrowserSignInDialog({ target, onClose }: { target: BrowserSignIn
   );
 }
 
-const button = "rounded-md bg-control px-3 py-1.5 text-[13px] font-medium text-ink hover:bg-inset disabled:opacity-50";
+const button = "lk-btn max-w-full h-auto min-h-[var(--lk-h)] whitespace-normal";
 
 export interface BotSignInOfferViewProps {
   bot: { id: string; name: string };
@@ -74,13 +76,15 @@ export function BotSignInOfferView({ bot, step, variant, busy, error, onSignIn, 
   const isStep = variant === "step", isGate = variant === "gate";
   return (
     <section aria-label={createStepTitle(bot.name, step)} className="flex flex-col gap-2 text-[13px] text-ink">
-      {isStep || isGate ? <h2 className="text-[15px] font-semibold">{createStepTitle(bot.name, step)}</h2> : null}
-      <p className="text-ink-secondary">{isGate ? `${bot.name} needs its own ${step.label} sign-in before you can chat.` : isStep ? createStepBody(bot.name, step) : `${step.label} is signed in on another bot. ${bot.name} needs its own ${step.label} sign-in.`}</p>
+      <Notice tone="warn"
+        title={isGate ? t("ux.face-g6c.cloud.signedOut", { engine: step.label, bot: bot.name }) : createStepTitle(bot.name, step)}
+        text={isGate ? `${bot.name} needs its own ${step.label} sign-in before you can chat.` : isStep ? createStepBody(bot.name, step) : t("ux.face-g6c.cloud.offer", { bot: bot.name, engine: step.label })}>
       {error ? <p role="alert" className="text-danger">{error}</p> : null}
       <div className="flex flex-wrap gap-2">
         <button type="button" className={button} disabled={busy} onClick={onSignIn}>{isStep || isGate ? createStepButton(bot.name, step) : botOfferButton({ id: bot.id, name: bot.name }, step.label)}</button>
-        {isGate ? choices.map((choice) => <button key={choice.engine} type="button" className={button} disabled={busy} onClick={() => onChoose?.(choice)}>{createStepButton(bot.name, choice)}</button>) : <button type="button" className={button} onClick={onDismiss}>{isStep ? CREATE_STEP_SKIP : OFFER_DISMISS}</button>}
+        {isGate ? choices.map((choice) => <button key={choice.engine} data-kind="quiet" type="button" className={button} disabled={busy} onClick={() => onChoose?.(choice)}>{createStepButton(bot.name, choice)}</button>) : <button type="button" className={button} data-kind="quiet" onClick={onDismiss}>{isStep ? CREATE_STEP_SKIP : OFFER_DISMISS}</button>}
       </div>
+      </Notice>
     </section>
   );
 }
@@ -215,8 +219,8 @@ export function useChatSignIn(bot: { id: string; modelSelection?: { instanceId?:
 }
 
 /** What ChatView puts in the composer slot: the gate for the engine the chat runs on, fed by `useChatSignIn`. */
-export function ChatComposerGate({ bot, signIn, children, fuigoPending }: { bot: { id: string; name: string; modelSelection?: { instanceId?: string } }; signIn: ChatSignIn; children: ReactNode; /** CLOUD-NOKEY-FALLBACK (fuigoPendingHere). */ fuigoPending?: boolean }) {
-  return <BotChatSignInGate bot={bot} lines={signIn.lines} inUseEngine={signIn.inUseEngine} onSignInEnd={signIn.refetch} fuigoPending={fuigoPending}>{children}</BotChatSignInGate>;
+export function ChatComposerGate({ bot, signIn, stop, children, fuigoPending }: { /** The running turn's Stop, under the card while it stands in for the composer. */ stop?: ReactNode; bot: { id: string; name: string; modelSelection?: { instanceId?: string } }; signIn: ChatSignIn; children: ReactNode; /** CLOUD-NOKEY-FALLBACK (fuigoPendingHere). */ fuigoPending?: boolean }) {
+  return <BotChatSignInGate bot={bot} stop={stop} lines={signIn.lines} inUseEngine={signIn.inUseEngine} onSignInEnd={signIn.refetch} fuigoPending={fuigoPending}>{children}</BotChatSignInGate>;
 }
 
 /** When each bot's "Getting Fuigo ready" card first showed this session, so a re-mount does not restart the 10 minute clock. */
@@ -259,9 +263,17 @@ export async function switchBotEngine(botId: string, engine: string, call: (path
   return true;
 }
 
+/** The sign-in that takes the composer's place in a chat, or null while the composer is there: what ChatSignInGate draws, and what
+ * ChatView asks to know whether an approval has its box. */
+export function composerSignIn({ bot, lines, inUseEngine, fuigoPending = false }: { bot: { id: string; modelSelection?: { instanceId?: string } }; lines: readonly HomeBot[] | undefined; inUseEngine?: string; fuigoPending?: boolean }): CreateStep | null {
+  const needed = lines && !fuigoPending ? ownSignInNeeded(lines, bot.id, bot.modelSelection?.instanceId, inUseEngine) : null;
+  // A browser on a home has no route for this engine: nothing blocks the chat, and the turn check says where to sign in.
+  return needed && offerShownHere(needed.engine) ? needed : null;
+}
+
 /** Stands in for the composer while the bot's OWN sign-in for its engine is missing: the same sign-in prompt, and nothing to send with.
  * Claude counts as signed in when the home's Claude sign-in is valid (or the bot's own account); every other engine is strictly per bot. */
-export function ChatSignInGate({ bot, lines, children, onSignIn, busy, error, inUseEngine, fuigoPending = false }: { bot: { id: string; name: string; modelSelection?: { instanceId?: string } }; lines: readonly HomeBot[] | undefined; /** The driver kind of the engine the shown chat runs on. */ inUseEngine?: string; children: ReactNode; onSignIn(step: CreateStep): void; busy?: boolean; error?: string; /** CLOUD-NOKEY-FALLBACK: a Cloud home whose Flux credit is not ready, on a chat not on Fuigo (fuigoPendingHere). */ fuigoPending?: boolean }) {
+export function ChatSignInGate({ bot, lines, stop, children, onSignIn, busy, error, inUseEngine, fuigoPending = false }: { bot: { id: string; name: string; modelSelection?: { instanceId?: string } }; lines: readonly HomeBot[] | undefined; stop?: ReactNode; /** The driver kind of the engine the shown chat runs on. */ inUseEngine?: string; children: ReactNode; onSignIn(step: CreateStep): void; busy?: boolean; error?: string; /** CLOUD-NOKEY-FALLBACK: a Cloud home whose Flux credit is not ready, on a chat not on Fuigo (fuigoPendingHere). */ fuigoPending?: boolean }) {
   // Every engine the owner can sign in to from here is a button, so they choose; the bot's own engine is the first.
   const needed = lines ? ownSignInNeeded(lines, bot.id, bot.modelSelection?.instanceId, inUseEngine) : null;
   // CLOUD-NOKEY-FALLBACK: while Flux is on its way a bot not yet on Fuigo (a sign-in it lacks, or no engine yet) waits for Fuigo; no
@@ -269,18 +281,18 @@ export function ChatSignInGate({ bot, lines, children, onSignIn, busy, error, in
   if (fuigoPending && (needed || !bot.modelSelection?.instanceId)) {
     return <><div className="px-4 py-3" data-testid="chat-fuigo-pending"><FuigoReadyCard botId={bot.id} /></div>{children}</>;
   }
-  // A browser on a home has no route for this engine: nothing blocks the chat, and the turn check says where to sign in.
-  const step = needed && offerShownHere(needed.engine) ? needed : null;
+  const step = composerSignIn({ bot, lines, inUseEngine, fuigoPending });
   if (!step) return <>{children}</>;
   return (
     <div className="px-4 py-3" data-testid="chat-signin-gate">
       <BotSignInOfferView bot={bot} step={step} variant="gate" busy={busy} error={error} onSignIn={() => onSignIn(step)} onDismiss={() => {}} choices={gateChoices(step.engine)} onChoose={onSignIn} />
+      {stop}
     </div>
   );
 }
 
 /** The live gate for a bot's chat. `onSignInEnd` asks the home again when the sign-in dialog closes or a sign-in request returns. */
-export function BotChatSignInGate({ bot, lines, children, inUseEngine, onSignInEnd, fuigoPending }: { bot: { id: string; name: string; modelSelection?: { instanceId?: string } }; lines: readonly HomeBot[] | undefined; inUseEngine?: string; children: ReactNode; onSignInEnd?(): void; fuigoPending?: boolean }) {
+export function BotChatSignInGate({ bot, lines, stop, children, inUseEngine, onSignInEnd, fuigoPending }: { bot: { id: string; name: string; modelSelection?: { instanceId?: string } }; lines: readonly HomeBot[] | undefined; stop?: ReactNode; inUseEngine?: string; children: ReactNode; onSignInEnd?(): void; fuigoPending?: boolean }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [browser, setBrowser] = useState<BrowserSignInTarget | null>(null);
@@ -301,5 +313,5 @@ export function BotChatSignInGate({ bot, lines, children, inUseEngine, onSignInE
     await runOfferSignIn(bot.id, step.engine, { setBusy, setError, openBrowser: () => setBrowser({ bot, engine: step.engine, label: step.label }) });
     onSignInEnd?.();
   };
-  return <><ChatSignInGate bot={bot} lines={lines} inUseEngine={inUseEngine} busy={busy} error={error} fuigoPending={fuigoPending} onSignIn={(step) => void signIn(step)}>{children}</ChatSignInGate>{browser ? <BrowserSignInDialog target={browser} onClose={() => { setBrowser(null); onSignInEnd?.(); }} /> : null}</>;
+  return <><ChatSignInGate bot={bot} lines={lines} stop={stop} inUseEngine={inUseEngine} busy={busy} error={error} fuigoPending={fuigoPending} onSignIn={(step) => void signIn(step)}>{children}</ChatSignInGate>{browser ? <BrowserSignInDialog target={browser} onClose={() => { setBrowser(null); onSignInEnd?.(); }} /> : null}</>;
 }

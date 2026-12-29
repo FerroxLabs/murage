@@ -467,3 +467,13 @@ describe("companionPairingAddressText", () => {
     expect(companionPairingAddressText(null)).toBeNull();
   });
 });
+
+it("CA10 the browser QR rejects a loopback door", () => {
+  expect(companionBrowserLink({ scheme: "http", host: "127.1", port: 8813 }, TOKEN)).toBeNull();
+});
+
+it("CA10 native pairing omits loopback routes and fallback hosts", () => {
+  expect(companionPairingRoute({ lan: "::1", port: 8810 }, "local")).toBeNull();
+  const link = companionPairingLink({ address: "192.0.2.10", port: 8810, code: "482916", token: TOKEN, hosts: ["localhost", "192.0.2.10"] });
+  expect(new URL(link!).searchParams.get("hosts")).toBe("192.0.2.10");
+});

@@ -49,6 +49,6 @@ describe("right-to-left text finds its own direction", () => {
     expect(chat).toContain('dir="auto"\n                  className={cn(collapsible');
     expect(source("GroupView.tsx")).toContain('<div dir="auto">{attachments?.display ?? m.text}</div>');
     expect(source("SearchResults.tsx")).toContain('<span dir="auto" className={cn("mt-0.5 line-clamp-2');
-    expect(source("Sidebar.tsx")).toContain('<span dir="auto" className="truncate">{rowPreview}</span>');
+    expect(source("Sidebar.tsx")).toContain('<span dir="auto" className="sb-row__line">{rowPreview}</span>');
   });
 });

@@ -324,7 +324,10 @@ export class InternalCapabilities {
   revokeAll(): void {
     // G2: only the generations this registry held are candidates, each retired only if no registry still holds it.
     const held = new Set([...this.#tokens.values()].map(claim => claim.generation).concat([...this.#generations.values()].map(owner => owner.id)));
-    for (const claim of this.#tokens.values()) this.#releaseMemoryViews(claim);
+    for (const [token, claim] of this.#tokens) {
+      this.#releaseMemoryViews(claim);
+      this.#retire(token, claim);
+    }
     forgetAllVenueReadTurns();
     forgetAllVenuePostTurns();
     forgetAllEmailTurns();

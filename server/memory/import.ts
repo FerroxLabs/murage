@@ -18,7 +18,8 @@ import { scopeRow } from "./scope-id.ts";
 import { revokeAllDisclosures, revokeRecordDisclosures } from "./revocation.ts";
 import { inheritEdge } from "./revoke-commit.ts";
 import { insertMemoryRecord, safeMemoryRecordText } from "./record-write.ts";
-import { forgottenLineKey, forgottenLineKeys, phraseLineKey } from "./line-keys.ts";
+import { forgottenLineKeys } from "./line-keys.ts";
+import { recordLines } from "./word-sequence.ts";
 
 export type ImportSelection = {kind:"bot";botId:string;topic?:string}|{kind:"section";section:string}|{kind:"partition";botId:string;partition:Partition;topic?:string};
 // `hash` is over the text as stored (redacted and masked), so the hash kept beside a masked payload says nothing about the digits it
@@ -34,9 +35,9 @@ const hash=(text:string)=>createHash("sha256").update(text).digest("hex");
 export { forgottenLineKeys };
 /** `text` without its keyed lines: the keys given, or every owner-forgotten line key (any scope). */
 export function withoutForgottenLines(db:ReturnType<typeof database>,text:string,given?:ReadonlySet<string>):string{
-  const keys=given??new Set(db.prepare("SELECT content_hash AS h FROM memory_tombstones WHERE target_type='import' AND ((content_hash>='line:' AND content_hash<'line;') OR (content_hash>='pline:' AND content_hash<'pline;'))").all().map(row=>String(row.h)));
+  const keys=given??new Set(db.prepare("SELECT content_hash AS h FROM memory_tombstones WHERE target_type='import' AND (reason='notebook-pending' OR (content_hash>='line:' AND content_hash<'line;') OR (content_hash>='pline:' AND content_hash<'pline;'))").all().map(row=>String(row.h)));
   if(!keys.size)return text;
-  return text.split("\n").filter(line=>{const key=forgottenLineKey(line);return (!key||!keys.has(key))&&!keys.has(phraseLineKey(line));}).join("\n");
+  return recordLines(keys).cut(text);
 }
 
 /** The part of an import path that survives a move of the data dir ("workspaces/bot/MEMORY.md", "section-contexts.json#Team"). */

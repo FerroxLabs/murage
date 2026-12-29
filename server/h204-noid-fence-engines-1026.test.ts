@@ -431,7 +431,8 @@ for (const engine of ["claude", "muse"] as const) for (const route of ["room", "
     const chat = await conversation(engine, route);
     const before = await chat.messages();
     const stop = await api("POST", chat.routePath + "/interrupt", { threadId: chat.thread });
-    expect(stop).toEqual({ status: 200, body: { ok: true } });
+    // 3fe4634ca73: a room with nothing running says that nothing was stopped
+    expect(stop).toEqual({ status: 200, body: route === "room" ? { ok: true, stopped: false } : { ok: true } });
     expect(await chat.messages()).toEqual(before);
     if (route === "direct") expect(chat.history().filter(e => e.kind === "stopped")).toEqual([{ kind: "stopped", exact: false }]);
   }, 20_000);

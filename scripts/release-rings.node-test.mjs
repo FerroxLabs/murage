@@ -58,7 +58,7 @@ const T0 = Date.parse("2026-11-28T10:00:00Z");
 const FEEDS = ["latest.yml", "latest-mac.yml", "latest-linux.yml"];
 
 /** Recorded GitHub: releases by tag, releases/latest, and the rings branch (files + commit count). */
-function github({ releases = {}, latest = "1.0.24", manifest = null, failRefUpdate = 0, beforeFlip = null, failFlip = false } = {}) {
+function github({ releases = {}, latest = "1.0.24", manifest = null, failRefUpdate = 0, beforeFlip = null, failFlip = false, failDemote = 0 } = {}) {
   const state = { releases: {}, latest, files: {}, commits: 0, writes: [], patches: [], failRefUpdate, pending: {} };
   let id = 100;
   for (const [v, r] of Object.entries(releases)) state.releases[v] = { id: id++, tag_name: `v${v}`, draft: false, prerelease: false, assets: FEEDS.map((name) => ({ name, state: "uploaded", digest: `sha256:${"a".repeat(64)}` })), ...r };
@@ -84,6 +84,7 @@ function github({ releases = {}, latest = "1.0.24", manifest = null, failRefUpda
       const release = byId(Number(endpoint.split("/").at(-1)));
       if (beforeFlip && f.some(([k, v]) => k === "make_latest" && v === "true")) { const hook = beforeFlip; beforeFlip = null; hook(); }
       if (failFlip && f.some(([k, v]) => k === "make_latest" && v === "true")) return { status: 1, stderr: "HTTP 502", stdout: "" };
+      if (failDemote > 0 && f.some(([k, v]) => k === "prerelease" && v === "true")) { failDemote -= 1; return { status: 1, stderr: "HTTP 502", stdout: "" }; }
       state.patches.push([release.tag_name, Object.fromEntries(f)]);
       for (const [k, v] of f) {
         if (k === "prerelease") release.prerelease = v === "true";
@@ -351,4 +352,85 @@ test("B7(w) halt refuses a previous that is not a promoted release before anythi
     assert.equal(signatures, 0, `${label}: nothing signed`);
     assert.equal(gh.read().rings.all.version, "1.0.25", `${label}: all keeps its signed target`);
   }
+});
+
+// Repeating a rollback after a newer release went out. Halt and pin-latest are repeated by hand, so an old one can
+// run (again) when 1.0.26 is already in a ring or latest. A ring or a latest that holds a newer version is never moved back.
+const fixedForward = (over = {}) => github({ releases: { "1.0.26": {}, "1.0.25": { prerelease: true }, "1.0.24": {} }, latest: "1.0.26",
+  manifest: manifest({ internal: "1.0.26", beta: "1.0.26", all: "1.0.26" }), ...over });
+
+test("B7(x) a repeated halt of an older version is refused once every ring holds a newer one; nothing changes", () => {
+  const gh = fixedForward();
+  const before = gh.read();
+  for (const ring of ["internal", "beta", "all"]) {
+    assert.throws(() => runRingOp("halt", { ring, version: "1.0.25", previous: "1.0.24" }, gh.deps(T0 + 30 * HOUR)), /newer than 1\.0\.25/, ring);
+  }
+  assert.deepEqual(gh.read().rings, before.rings);
+  assert.equal(offered(gh.read(), {}), "1.0.26");
+  assert.equal(gh.state.latest, "1.0.26");
+  assert.deepEqual([gh.state.writes, gh.state.patches], [[], []]);
+});
+
+test("B7(y) a halt changes only the rings that do not hold a newer version", () => {
+  // Day 0 of the fix 1.0.26 while beta and all still hold 1.0.25.
+  const gh = github({ releases: { "1.0.26": { prerelease: true }, "1.0.25": {}, "1.0.24": {} }, latest: "1.0.25",
+    manifest: manifest({ internal: "1.0.26", beta: "1.0.25", all: "1.0.25" }) });
+  runRingOp("halt", { ring: "internal", version: "1.0.25", previous: "1.0.24" }, gh.deps(T0 + 30 * HOUR));
+  const { rings } = gh.read();
+  assert.deepEqual([rings.internal.version, rings.internal.halted], ["1.0.26", false]);
+  assert.deepEqual([rings.beta.version, rings.beta.halted, rings.all.version, rings.all.halted], ["1.0.24", true, "1.0.24", true]);
+  assert.equal(offered(gh.read(), { internal: true }), "1.0.26");
+  assert.equal(offered(gh.read(), {}), "1.0.24");
+  assert.equal(gh.state.latest, "1.0.24");
+});
+
+test("B7(z) a repeated pin-latest of an older version never replaces a newer latest", () => {
+  const gh = fixedForward();
+  assert.throws(() => guard.pinLatest("1.0.25", "1.0.24", gh.run), /releases\/latest is v1\.0\.26, newer than v1\.0\.25/);
+  assert.equal(gh.state.latest, "1.0.26");
+  assert.deepEqual(gh.state.patches, []);
+});
+
+test("B7(za) a halt while latest is already newer pins the rings and leaves latest alone", () => {
+  // promote-all of 1.0.26 flipped latest, then its manifest write failed: the rings still name 1.0.25.
+  const gh = github({ releases: { "1.0.26": {}, "1.0.25": {}, "1.0.24": {} }, latest: "1.0.26",
+    manifest: manifest({ internal: "1.0.26", beta: "1.0.26", all: "1.0.25" }) });
+  runRingOp("halt", { ring: "all", version: "1.0.25", previous: "1.0.24" }, gh.deps(T0 + 30 * HOUR));
+  assert.deepEqual([gh.read().rings.beta.version, gh.read().rings.all.version], ["1.0.26", "1.0.24"]);
+  assert.equal(gh.state.latest, "1.0.26");
+  assert.deepEqual(gh.state.patches, []);
+});
+
+// Repeating a rollback that stopped half way: latest is already back on 1.0.24, but 1.0.25 was not yet a prerelease again.
+test("B7(zb) a halt that failed between its two GitHub writes is finished by repeating it, then has nothing left to do", () => {
+  const gh = github({ releases: { "1.0.25": {}, "1.0.24": {} }, latest: "1.0.25", failDemote: 1, manifest: manifest({ beta: "1.0.25", all: "1.0.25" }) });
+  const halt = (hours) => runRingOp("halt", { ring: "all", version: "1.0.25", previous: "1.0.24" }, gh.deps(T0 + hours * HOUR));
+  assert.throws(() => halt(2), /failed/);
+  assert.equal(gh.state.latest, "1.0.24");
+  assert.equal(gh.state.releases["1.0.25"].prerelease, false, "the first try stopped before its second write");
+  halt(3);
+  assert.equal(gh.state.releases["1.0.25"].prerelease, true);
+  assert.equal(gh.state.latest, "1.0.24");
+  const patches = gh.state.patches.length;
+  assert.equal(halt(4), null);
+  assert.equal(gh.state.patches.length, patches, "a finished halt writes nothing when repeated");
+  assert.equal(gh.state.writes.length, 1);
+});
+
+test("B7(zc) a pin-latest that failed between its two writes is finished by repeating it", () => {
+  const gh = github({ releases: { "1.0.25": {}, "1.0.24": {} }, latest: "1.0.25", failDemote: 1 });
+  assert.throws(() => guard.pinLatest("1.0.25", "1.0.24", gh.run), /failed/);
+  guard.pinLatest("1.0.25", "1.0.24", gh.run);
+  assert.equal(gh.state.releases["1.0.25"].prerelease, true);
+  assert.equal(gh.state.latest, "1.0.24");
+});
+
+test("B7(zd) a halt repeated with another previous never reports success while the halted version is still a full release", () => {
+  const gh = github({ releases: { "1.0.25": {}, "1.0.24": {}, "1.0.23": {} }, latest: "1.0.25", failDemote: 1, manifest: manifest({ beta: "1.0.25", all: "1.0.25" }) });
+  const halt = (previous) => runRingOp("halt", { ring: "all", version: "1.0.25", previous }, gh.deps(T0 + 2 * HOUR));
+  assert.throws(() => halt("1.0.23"), /failed/);
+  assert.throws(() => halt("1.0.24"), /releases\/latest is v1\.0\.23/);
+  halt("1.0.23");
+  assert.equal(gh.state.releases["1.0.25"].prerelease, true);
+  assert.equal(gh.state.latest, "1.0.23");
 });

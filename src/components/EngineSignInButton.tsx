@@ -38,8 +38,10 @@ export function CommandLine({ command, name }: { command: string; name: string }
   );
 }
 
-export function EngineSignInButton({ instanceId, name, command, className, onDone, quiet = false, secondary = false, bridge = currentLocalEngineLogin() }: {
+export function EngineSignInButton({ instanceId, name, label, onSignedIn, command, className, onDone, quiet = false, secondary = false, bridge = currentLocalEngineLogin() }: {
   instanceId: string;
+  label?: string;
+  onSignedIn?: () => Promise<string | undefined>;
   /** 1.0.14 F0: on a wall where "Use Fuigo instead" is the primary button, signing in is the secondary one. */
   quiet?: boolean;
   name: string;
@@ -62,8 +64,8 @@ export function EngineSignInButton({ instanceId, name, command, className, onDon
   if (surface === "elsewhere" || !bridge) return <p role="status" className={`text-[12.5px] text-ink-secondary ${className ?? ""}`}>{t("engineSignIn.elsewhere")}</p>;
   return (
     <div className={className}>
-      <button type="button" data-engine-signin-button className={secondary || quiet ? secondaryButton : primary} onClick={() => setOpen(true)}><LogIn size={14} aria-hidden />{t("engineSignIn.button", { name })}</button>
-      {open ? <LazyOverlay name="engine-sign-in-load" kind="dialog" covers="while-loading" onRetry={Dialog.retry} onDismiss={close}>{loadedLayer => (<EngineSignInDialog layerLifecycle={loadedLayer} bridge={bridge} instanceId={instanceId} name={name} command={command} onClose={loadedLayer.dismiss} />)}</LazyOverlay> : null}
+      <button type="button" data-engine-signin-button className={secondary || quiet ? secondaryButton : primary} onClick={() => setOpen(true)}><LogIn size={14} aria-hidden />{label ?? t("engineSignIn.button", { name })}</button>
+      {open ? <LazyOverlay name="engine-sign-in-load" kind="dialog" covers="while-loading" onRetry={Dialog.retry} onDismiss={close}>{loadedLayer => (<EngineSignInDialog layerLifecycle={loadedLayer} onSignedIn={onSignedIn} bridge={bridge} instanceId={instanceId} name={name} command={command} onClose={loadedLayer.dismiss} />)}</LazyOverlay> : null}
     </div>
   );
 }

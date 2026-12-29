@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { MAX_DOCK_BOTS } from "../shared/notify-surfaces.mjs";
+import { dockBotIds } from "../shared/notify-surfaces.mjs";
 import { createCursorDisplay } from "./cursor-display.mjs";
 
 const PRELOAD = fileURLToPath(new URL("./attention-window-preload.cjs", import.meta.url));
@@ -86,11 +86,9 @@ export function createFloatWindows({ BrowserWindow, screen, attentionIpc, loadUr
     } catch { return []; }
   };
   const dockRoster = () => {
-    const p = preferences(), rows = roster();
-    const pick = ids => [...new Set(ids)].map(id => rows.find(row => row.botId === id)).filter(Boolean);
-    // Picks of removed or hidden bots fall back like no pick: the dock never goes empty while it is on.
-    const picked = pick(Array.isArray(p.dockBots) ? p.dockBots : []);
-    return (picked.length ? picked : pick([rows.find(row => row.chief)?.botId, p.pinnedBotId])).slice(0, MAX_DOCK_BOTS)
+    const rows = roster();
+    return dockBotIds(preferences(), rows.map(row => row.botId), rows.find(row => row.chief)?.botId)
+      .map(id => rows.find(row => row.botId === id))
       .map(({ chief, ...row }) => row);
   };
   const shown = kind => kind === "dock" ? dockRoster() : roster().filter(row => row.botId === preferences().pinnedBotId).map(({ chief, ...row }) => row);

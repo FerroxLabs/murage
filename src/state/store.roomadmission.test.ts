@@ -8,9 +8,8 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { allHeldTasks } from "@/lib/task-window";
-import { hiddenPatchFrom } from "@/lib/record-numbers";
 import { ANSWER_TTL_MS, answerClock, asAnswer, fromAnswer, tagAnswer, sentAtOf } from "./answer-tag";
-import { admitRoom, admitRoomRemoval, initialState, reducer, type Action, type AppState, type Group, type GroupTask } from "./store";
+import { admitRoom, admitRoomRemoval, initialState, reducer, roomAnswer, type Action, type AppState, type Group, type GroupTask } from "./store";
 import { httpNow } from "./test-origins";
 import { nextPage, transcriptState } from "./transcript-seq";
 
@@ -46,21 +45,21 @@ describe("the named regressions (Astra r2, r3, r4)", () => {
     expect(held(state)).toMatchObject({ hidden: true, recordSeq: 6 });
     expect(held(state)?.section).toBeUndefined();
     // the delayed rename answer: the team route's row at 5
-    state = reducer(state, answer({ id: ID, name: "Ops Crew", section: "Ops Crew", hidden: undefined, recordSeq: 5, recordEpoch: E1 }));
+    state = reducer(state, roomAnswer(asAnswer(room(5, { name: "Ops Crew", section: "Ops Crew" }))));
     expect(held(state)).toMatchObject({ hidden: true, name: "Operations", recordSeq: 6 });
     expect(held(state)?.section).toBeUndefined();
     // the same row past the held number applies, as every frame does
-    state = reducer(state, answer({ id: ID, name: "Ops Crew", section: "Ops Crew", hidden: undefined, recordSeq: 7, recordEpoch: E1 }));
+    state = reducer(state, roomAnswer(asAnswer(room(7, { name: "Ops Crew", section: "Ops Crew" }))));
     expect(held(state)).toMatchObject({ name: "Ops Crew", section: "Ops Crew", recordSeq: 7 });
     expect(held(state)?.hidden).toBeUndefined();
   });
 
-  it("Astra r3 H1: a restore callback keeps its numbers (hiddenPatchFrom), so a delayed restore at 5 cannot undo the archive at 6", () => {
+  it("Astra r3 H1: a restore keeps the full room and its numbers, so a delayed restore at 5 cannot undo the archive at 6", () => {
     let state = withRoom();
     state = reducer(state, frame(room(6, { hidden: true })));
-    state = reducer(state, answer(hiddenPatchFrom(ID, { id: ID, hidden: false, recordSeq: 5, recordEpoch: E1 })));
+    state = reducer(state, roomAnswer(asAnswer(room(5))));
     expect(held(state)).toMatchObject({ hidden: true, recordSeq: 6 });
-    state = reducer(state, answer(hiddenPatchFrom(ID, { id: ID, hidden: false, recordSeq: 7, recordEpoch: E1 })));
+    state = reducer(state, roomAnswer(asAnswer(room(7))));
     expect(held(state)?.hidden).toBeUndefined();
   });
 
@@ -80,7 +79,7 @@ describe("the named regressions (Astra r2, r3, r4)", () => {
     let state = withRoom();
     state = reducer(state, roster([room(0, {}, E2)], { tasksEpoch: E2, roomClock: 0, sentTick: state.admitTick }));
     expect(held(state)).toMatchObject({ recordEpoch: E2, recordSeq: 0 });
-    state = reducer(state, answer({ id: ID, name: "late from e1", recordSeq: 9, recordEpoch: E1 }));
+    state = reducer(state, answer(room(9, { name: "late from e1" })));
     expect(held(state)).toMatchObject({ name: "Operations", recordEpoch: E2 });
   });
 
@@ -103,7 +102,7 @@ describe("the named regressions (Astra r2, r3, r4)", () => {
 
   it("Astra r4 H2a: an e1 answer outlives e1's retirement by one minute at most, and by then it is expired and dropped", () => {
     answerClock.now = () => 500;
-    const body = asAnswer({ group: { id: ID, name: "late e1 rename", recordSeq: 9, recordEpoch: E1 } });
+    const body = asAnswer({ group: room(9, { name: "late e1 rename" }) });
     answerClock.now = () => 1_000;
     let state = withRoom();
     state = reducer(state, roster([room(0, {}, E2)], { tasksEpoch: E2, roomClock: 0, sentTick: state.admitTick }));
@@ -420,9 +419,9 @@ describe("a restart, and the statement model (r2 R2, ROOM_SERVER_KEYS)", () => {
     state = reducer(state, roster(rooms, { tasksEpoch: E2, roomClock: 0, sentTick: state.admitTick }));
     expect(state.groups.map((g) => g.id)).toEqual(["a", "b", "c", "restored"]);
     expect(state.groups.every((g) => g.recordSeq === 0 && g.recordEpoch === E2)).toBe(true);
-    state = reducer(state, answer({ id: "a", name: "Renamed", recordSeq: 1, recordEpoch: E2 }));
+    state = reducer(state, answer(room(1, { id: "a", threadId: "a-t", name: "Renamed" }, E2)));
     expect(held(state, "a")?.name).toBe("Renamed");
-    state = reducer(state, answer({ id: "b", name: "from e1", recordSeq: 99, recordEpoch: E1 }));
+    state = reducer(state, answer(room(99, { id: "b", threadId: "b-t", name: "from e1" })));
     expect(held(state, "b")?.name).toBe("Operations");
   });
 
@@ -430,8 +429,8 @@ describe("a restart, and the statement model (r2 R2, ROOM_SERVER_KEYS)", () => {
     let state = withRoom(4, { bulletin: "Be kind", cwd: "/work", busyBotId: "x", turnStartedAt: 5, channelProject: { goal: "g", status: "active", startedAt: 1, updatedAt: 1 } });
     state = reducer(state, { type: "groupEdited", group: { id: ID, unread: true, setupPending: false } });
     // a partial row sets what it carries
-    state = reducer(state, answer({ id: ID, section: "Other", recordSeq: 5, recordEpoch: E1 }));
-    expect(held(state)).toMatchObject({ section: "Other", bulletin: "Be kind", cwd: "/work", busyBotId: "x" });
+    state = reducer(state, { type: "patchGroup", groupId: ID, patch: { section: "Other" } });
+    expect(held(state)).toMatchObject({ section: "Other", bulletin: "Be kind", cwd: "/work", busyBotId: "x", recordSeq: 4, recordEpoch: E1 });
     // a whole statement sets every server key, absent meaning cleared
     const { unread: _unread, ...statement } = room(6);
     state = reducer(state, frame({ ...statement, section: undefined, bulletin: "" }));
@@ -551,6 +550,7 @@ describe("answers are tagged and every dispatch names its origin (static)", () =
     let seen = 0;
     for (const file of files) {
       const source = text(file);
+      seen += (source.match(/[dD]ispatch\(roomAnswer\(/g) ?? []).length;
       for (const match of source.matchAll(/type:\s*"(groupPatched|groupDeleted)"([\s\S]{0,40})/g)) {
         seen += 1;
         if (!/^\s*[,;]\s*origin:/.test(match[2]!)) offenders.push(`${file}: ${match[0].slice(0, 80)}`);

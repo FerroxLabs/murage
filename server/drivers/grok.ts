@@ -61,6 +61,7 @@ export const GrokDriver: ProviderDriver<GrokConfig> = {
       includeUsageInCompleted: true,
       apiKey,
       apiUrl: config.url,
+      customEndpoint: config.url !== DEFAULT_URL,
       models: () => MODELS,
       // Usage totals in the stream are sent only on request; never ask on a
       // request that does not stream.

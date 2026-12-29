@@ -1,0 +1,2060 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1029-answercards-copyrev",
+    "account": "claude subagents, fresh read-only copy seats for cl-1029-answercards: the answer card and waiting message lines in eight languages; wrote none of them; proposed the corrections of the first round, then passed the corrected text"
+  },
+  "author": "cl-1029-answercards",
+  "date": "2026-12-26",
+  "base": "c4618ad4b8",
+  "scope": "strings and lint files without a valid review",
+  "strings": {
+    "en:answerCard.later": {
+      "text": "Answer later",
+      "en": "Answer later",
+      "verdict": "pass"
+    },
+    "en:answerCard.close": {
+      "text": "Close",
+      "en": "Close",
+      "verdict": "pass"
+    },
+    "en:answerCard.count": {
+      "text": "{n} of {total}",
+      "en": "{n} of {total}",
+      "verdict": "pass"
+    },
+    "en:answerCard.previous": {
+      "text": "Previous question",
+      "en": "Previous question",
+      "verdict": "pass"
+    },
+    "en:answerCard.next": {
+      "text": "Next question",
+      "en": "Next question",
+      "verdict": "pass"
+    },
+    "en:answerCard.nextOne": {
+      "text": "Next: {first}",
+      "en": "Next: {first}",
+      "verdict": "pass"
+    },
+    "en:answerCard.nextTwo": {
+      "text": "Next: {first}, then {second}",
+      "en": "Next: {first}, then {second}",
+      "verdict": "pass"
+    },
+    "en:answerCard.orType": {
+      "text": "Or type your answer",
+      "en": "Or type your answer",
+      "verdict": "pass"
+    },
+    "en:answerCard.type": {
+      "text": "Type your answer",
+      "en": "Type your answer",
+      "verdict": "pass"
+    },
+    "en:answerCard.answer": {
+      "text": "Answer",
+      "en": "Answer",
+      "verdict": "pass"
+    },
+    "en:answerCard.allowOnce": {
+      "text": "Allow once",
+      "en": "Allow once",
+      "verdict": "pass"
+    },
+    "en:answerCard.dontAllow": {
+      "text": "Don't allow",
+      "en": "Don't allow",
+      "verdict": "pass"
+    },
+    "en:answerCard.says": {
+      "text": "{name} asks: {question}",
+      "en": "{name} asks: {question}",
+      "verdict": "pass"
+    },
+    "en:answerCard.saysChoices": {
+      "text": "{name} asks: {question} Number of choices: {n}.",
+      "en": "{name} asks: {question} Number of choices: {n}.",
+      "verdict": "pass"
+    },
+    "en:answerCard.done": {
+      "text": "Answered: {answer}.",
+      "en": "Answered: {answer}.",
+      "verdict": "pass"
+    },
+    "en:answerCard.doneOnly": {
+      "text": "Answered.",
+      "en": "Answered.",
+      "verdict": "pass"
+    },
+    "en:answerCard.carriesOn": {
+      "text": "{name} carries on. This closes by itself.",
+      "en": "{name} carries on. This closes by itself.",
+      "verdict": "pass"
+    },
+    "en:answerCard.queued": {
+      "text": "{name} gets it after its current work. This closes by itself.",
+      "en": "{name} gets it after its current work. This closes by itself.",
+      "verdict": "pass"
+    },
+    "en:answerCard.elsewhere": {
+      "text": "This was already answered",
+      "en": "This was already answered",
+      "verdict": "pass"
+    },
+    "en:answerCard.elsewhereText": {
+      "text": "{answer}. {name} has carried on. This closes by itself.",
+      "en": "{answer}. {name} has carried on. This closes by itself.",
+      "verdict": "pass"
+    },
+    "en:answerCard.ended": {
+      "text": "This question is no longer waiting",
+      "en": "This question is no longer waiting",
+      "verdict": "pass"
+    },
+    "en:answerCard.closes": {
+      "text": "This closes by itself.",
+      "en": "This closes by itself.",
+      "verdict": "pass"
+    },
+    "en:answerCard.late": {
+      "text": "This was answered before you finished",
+      "en": "This was answered before you finished",
+      "verdict": "pass"
+    },
+    "en:answerCard.lateEnded": {
+      "text": "This question ended before you finished",
+      "en": "This question ended before you finished",
+      "verdict": "pass"
+    },
+    "en:answerCard.lateAnswer": {
+      "text": "The answer was: {answer}.",
+      "en": "The answer was: {answer}.",
+      "verdict": "pass"
+    },
+    "en:answerCard.notSent": {
+      "text": "What you typed here was not sent, and it is not in the chat.",
+      "en": "What you typed here was not sent, and it is not in the chat.",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.waiting": {
+      "text": "Your message is waiting for the earlier run to end.",
+      "en": "Your message is waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.waitingMany": {
+      "text": "Your {n} messages are waiting for the earlier run to end.",
+      "en": "Your {n} messages are waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.waitingText": {
+      "text": "{name} never said that its last run finished. Your message is kept.",
+      "en": "{name} never said that its last run finished. Your message is kept.",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.waitingTextMany": {
+      "text": "{name} never said that its last run finished. Your messages are kept.",
+      "en": "{name} never said that its last run finished. Your messages are kept.",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.check": {
+      "text": "Check and continue",
+      "en": "Check and continue",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.checking": {
+      "text": "Checking the earlier run…",
+      "en": "Checking the earlier run…",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.cancel": {
+      "text": "Cancel message",
+      "en": "Cancel message",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.cancelMany": {
+      "text": "Cancel messages",
+      "en": "Cancel messages",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.worked": {
+      "text": "The earlier run had ended. Your message was sent.",
+      "en": "The earlier run had ended. Your message was sent.",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.stopped": {
+      "text": "The earlier run was stopped. Your message was sent.",
+      "en": "The earlier run was stopped. Your message was sent.",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.still": {
+      "text": "The earlier run is still going.",
+      "en": "The earlier run is still going.",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.stillText": {
+      "text": "{name} is still working on an earlier message. Yours goes next, by itself.",
+      "en": "{name} is still working on an earlier message. Yours goes next, by itself.",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.stillTextMany": {
+      "text": "{name} is still working on an earlier message. Yours go next, by themselves.",
+      "en": "{name} is still working on an earlier message. Yours go next, by themselves.",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.stop": {
+      "text": "Stop the earlier run",
+      "en": "Stop the earlier run",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.stopping": {
+      "text": "Stopping the earlier run…",
+      "en": "Stopping the earlier run…",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.failed": {
+      "text": "Murage couldn't check the earlier run.",
+      "en": "Murage couldn't check the earlier run.",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.failedText": {
+      "text": "Your message is still kept.",
+      "en": "Your message is still kept.",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.failedTextMany": {
+      "text": "Your messages are still kept.",
+      "en": "Your messages are still kept.",
+      "verdict": "pass"
+    },
+    "en:answerCard.lost": {
+      "text": "Your answer didn't arrive",
+      "en": "Your answer didn't arrive",
+      "verdict": "pass"
+    },
+    "en:answerCard.lostText": {
+      "text": "Murage closed before {name} could read it.",
+      "en": "Murage closed before {name} could read it.",
+      "verdict": "pass"
+    },
+    "en:answerCard.sendingAgain": {
+      "text": "Sending your answer…",
+      "en": "Sending your answer…",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.waitingAnswer": {
+      "text": "Your answer is waiting for the earlier run to end.",
+      "en": "Your answer is waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.waitingTextAnswer": {
+      "text": "{name} never said that its last run finished. Your answer is kept.",
+      "en": "{name} never said that its last run finished. Your answer is kept.",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.stillTextAnswer": {
+      "text": "{name} is still working on an earlier message. Your answer goes next, by itself.",
+      "en": "{name} is still working on an earlier message. Your answer goes next, by itself.",
+      "verdict": "pass"
+    },
+    "en:composer.earlier.failedTextAnswer": {
+      "text": "Your answer is still kept.",
+      "en": "Your answer is still kept.",
+      "verdict": "pass"
+    },
+    "de:answerCard.later": {
+      "text": "Später antworten",
+      "en": "Answer later",
+      "verdict": "pass"
+    },
+    "de:answerCard.close": {
+      "text": "Schließen",
+      "en": "Close",
+      "verdict": "pass"
+    },
+    "de:answerCard.count": {
+      "text": "{n} von {total}",
+      "en": "{n} of {total}",
+      "verdict": "pass"
+    },
+    "de:answerCard.previous": {
+      "text": "Vorherige Frage",
+      "en": "Previous question",
+      "verdict": "pass"
+    },
+    "de:answerCard.next": {
+      "text": "Nächste Frage",
+      "en": "Next question",
+      "verdict": "pass"
+    },
+    "de:answerCard.nextOne": {
+      "text": "Als Nächstes: {first}",
+      "en": "Next: {first}",
+      "verdict": "pass"
+    },
+    "de:answerCard.nextTwo": {
+      "text": "Als Nächstes: {first}, dann {second}",
+      "en": "Next: {first}, then {second}",
+      "verdict": "pass"
+    },
+    "de:answerCard.orType": {
+      "text": "Oder schreib deine Antwort",
+      "en": "Or type your answer",
+      "verdict": "pass"
+    },
+    "de:answerCard.type": {
+      "text": "Schreib deine Antwort",
+      "en": "Type your answer",
+      "verdict": "pass"
+    },
+    "de:answerCard.answer": {
+      "text": "Antworten",
+      "en": "Answer",
+      "verdict": "pass"
+    },
+    "de:answerCard.allowOnce": {
+      "text": "Einmal erlauben",
+      "en": "Allow once",
+      "verdict": "pass"
+    },
+    "de:answerCard.dontAllow": {
+      "text": "Nicht erlauben",
+      "en": "Don't allow",
+      "verdict": "pass"
+    },
+    "de:answerCard.says": {
+      "text": "{name} fragt: {question}",
+      "en": "{name} asks: {question}",
+      "verdict": "pass"
+    },
+    "de:answerCard.saysChoices": {
+      "text": "{name} fragt: {question} Anzahl der Optionen: {n}.",
+      "en": "{name} asks: {question} Number of choices: {n}.",
+      "verdict": "pass"
+    },
+    "de:answerCard.done": {
+      "text": "Beantwortet: {answer}.",
+      "en": "Answered: {answer}.",
+      "verdict": "pass"
+    },
+    "de:answerCard.doneOnly": {
+      "text": "Beantwortet.",
+      "en": "Answered.",
+      "verdict": "pass"
+    },
+    "de:answerCard.carriesOn": {
+      "text": "{name} macht weiter. Das hier schließt sich von selbst.",
+      "en": "{name} carries on. This closes by itself.",
+      "verdict": "pass"
+    },
+    "de:answerCard.queued": {
+      "text": "{name} bekommt die Antwort nach der laufenden Arbeit. Das hier schließt sich von selbst.",
+      "en": "{name} gets it after its current work. This closes by itself.",
+      "verdict": "pass"
+    },
+    "de:answerCard.elsewhere": {
+      "text": "Das ist schon beantwortet",
+      "en": "This was already answered",
+      "verdict": "pass"
+    },
+    "de:answerCard.elsewhereText": {
+      "text": "{answer}. {name} hat weitergemacht. Das hier schließt sich von selbst.",
+      "en": "{answer}. {name} has carried on. This closes by itself.",
+      "verdict": "pass"
+    },
+    "de:answerCard.ended": {
+      "text": "Diese Frage wartet nicht mehr",
+      "en": "This question is no longer waiting",
+      "verdict": "pass"
+    },
+    "de:answerCard.closes": {
+      "text": "Das hier schließt sich von selbst.",
+      "en": "This closes by itself.",
+      "verdict": "pass"
+    },
+    "de:answerCard.late": {
+      "text": "Das wurde beantwortet, bevor du fertig warst",
+      "en": "This was answered before you finished",
+      "verdict": "pass"
+    },
+    "de:answerCard.lateEnded": {
+      "text": "Diese Frage war vorbei, bevor du fertig warst",
+      "en": "This question ended before you finished",
+      "verdict": "pass"
+    },
+    "de:answerCard.lateAnswer": {
+      "text": "Die Antwort war: {answer}.",
+      "en": "The answer was: {answer}.",
+      "verdict": "pass"
+    },
+    "de:answerCard.notSent": {
+      "text": "Was du hier geschrieben hast, wurde nicht gesendet und steht nicht im Chat.",
+      "en": "What you typed here was not sent, and it is not in the chat.",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.waiting": {
+      "text": "Deine Nachricht wartet, bis der frühere Lauf zu Ende ist.",
+      "en": "Your message is waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.waitingMany": {
+      "text": "Deine {n} Nachrichten warten, bis der frühere Lauf zu Ende ist.",
+      "en": "Your {n} messages are waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.waitingText": {
+      "text": "{name} hat nie gemeldet, dass der letzte Lauf fertig ist. Deine Nachricht bleibt erhalten.",
+      "en": "{name} never said that its last run finished. Your message is kept.",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.waitingTextMany": {
+      "text": "{name} hat nie gemeldet, dass der letzte Lauf fertig ist. Deine Nachrichten bleiben erhalten.",
+      "en": "{name} never said that its last run finished. Your messages are kept.",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.check": {
+      "text": "Prüfen und weitermachen",
+      "en": "Check and continue",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.checking": {
+      "text": "Der frühere Lauf wird geprüft…",
+      "en": "Checking the earlier run…",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.cancel": {
+      "text": "Nachricht zurücknehmen",
+      "en": "Cancel message",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.cancelMany": {
+      "text": "Nachrichten zurücknehmen",
+      "en": "Cancel messages",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.worked": {
+      "text": "Der frühere Lauf war zu Ende. Deine Nachricht wurde gesendet.",
+      "en": "The earlier run had ended. Your message was sent.",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.stopped": {
+      "text": "Der frühere Lauf wurde gestoppt. Deine Nachricht wurde gesendet.",
+      "en": "The earlier run was stopped. Your message was sent.",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.still": {
+      "text": "Der frühere Lauf ist noch nicht fertig.",
+      "en": "The earlier run is still going.",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.stillText": {
+      "text": "{name} arbeitet noch an einer früheren Nachricht. Deine kommt danach von selbst dran.",
+      "en": "{name} is still working on an earlier message. Yours goes next, by itself.",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.stillTextMany": {
+      "text": "{name} arbeitet noch an einer früheren Nachricht. Deine kommen danach von selbst dran.",
+      "en": "{name} is still working on an earlier message. Yours go next, by themselves.",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.stop": {
+      "text": "Früheren Lauf stoppen",
+      "en": "Stop the earlier run",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.stopping": {
+      "text": "Der frühere Lauf wird gestoppt…",
+      "en": "Stopping the earlier run…",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.failed": {
+      "text": "Murage konnte den früheren Lauf nicht prüfen.",
+      "en": "Murage couldn't check the earlier run.",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.failedText": {
+      "text": "Deine Nachricht bleibt weiter erhalten.",
+      "en": "Your message is still kept.",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.failedTextMany": {
+      "text": "Deine Nachrichten bleiben weiter erhalten.",
+      "en": "Your messages are still kept.",
+      "verdict": "pass"
+    },
+    "de:answerCard.lost": {
+      "text": "Deine Antwort ist nicht angekommen",
+      "en": "Your answer didn't arrive",
+      "verdict": "pass"
+    },
+    "de:answerCard.lostText": {
+      "text": "Murage wurde geschlossen, bevor {name} sie lesen konnte.",
+      "en": "Murage closed before {name} could read it.",
+      "verdict": "pass"
+    },
+    "de:answerCard.sendingAgain": {
+      "text": "Deine Antwort wird gesendet…",
+      "en": "Sending your answer…",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.waitingAnswer": {
+      "text": "Deine Antwort wartet, bis der frühere Lauf zu Ende ist.",
+      "en": "Your answer is waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.waitingTextAnswer": {
+      "text": "{name} hat nie gemeldet, dass der letzte Lauf fertig ist. Deine Antwort bleibt erhalten.",
+      "en": "{name} never said that its last run finished. Your answer is kept.",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.stillTextAnswer": {
+      "text": "{name} arbeitet noch an einer früheren Nachricht. Deine Antwort kommt danach von selbst dran.",
+      "en": "{name} is still working on an earlier message. Your answer goes next, by itself.",
+      "verdict": "pass"
+    },
+    "de:composer.earlier.failedTextAnswer": {
+      "text": "Deine Antwort bleibt weiter erhalten.",
+      "en": "Your answer is still kept.",
+      "verdict": "pass"
+    },
+    "es:answerCard.later": {
+      "text": "Responder más tarde",
+      "en": "Answer later",
+      "verdict": "pass"
+    },
+    "es:answerCard.close": {
+      "text": "Cerrar",
+      "en": "Close",
+      "verdict": "pass"
+    },
+    "es:answerCard.count": {
+      "text": "{n} de {total}",
+      "en": "{n} of {total}",
+      "verdict": "pass"
+    },
+    "es:answerCard.previous": {
+      "text": "Pregunta anterior",
+      "en": "Previous question",
+      "verdict": "pass"
+    },
+    "es:answerCard.next": {
+      "text": "Pregunta siguiente",
+      "en": "Next question",
+      "verdict": "pass"
+    },
+    "es:answerCard.nextOne": {
+      "text": "Después: {first}",
+      "en": "Next: {first}",
+      "verdict": "pass"
+    },
+    "es:answerCard.nextTwo": {
+      "text": "Después: {first} y luego {second}",
+      "en": "Next: {first}, then {second}",
+      "verdict": "pass"
+    },
+    "es:answerCard.orType": {
+      "text": "O escribe tu respuesta",
+      "en": "Or type your answer",
+      "verdict": "pass"
+    },
+    "es:answerCard.type": {
+      "text": "Escribe tu respuesta",
+      "en": "Type your answer",
+      "verdict": "pass"
+    },
+    "es:answerCard.answer": {
+      "text": "Responder",
+      "en": "Answer",
+      "verdict": "pass"
+    },
+    "es:answerCard.allowOnce": {
+      "text": "Permitir una vez",
+      "en": "Allow once",
+      "verdict": "pass"
+    },
+    "es:answerCard.dontAllow": {
+      "text": "No permitir",
+      "en": "Don't allow",
+      "verdict": "pass"
+    },
+    "es:answerCard.says": {
+      "text": "{name} pregunta: {question}",
+      "en": "{name} asks: {question}",
+      "verdict": "pass"
+    },
+    "es:answerCard.saysChoices": {
+      "text": "{name} pregunta: {question} Número de opciones: {n}.",
+      "en": "{name} asks: {question} Number of choices: {n}.",
+      "verdict": "pass"
+    },
+    "es:answerCard.done": {
+      "text": "Respondido: {answer}.",
+      "en": "Answered: {answer}.",
+      "verdict": "pass"
+    },
+    "es:answerCard.doneOnly": {
+      "text": "Respondido.",
+      "en": "Answered.",
+      "verdict": "pass"
+    },
+    "es:answerCard.carriesOn": {
+      "text": "{name} continúa. Esto se cierra solo.",
+      "en": "{name} carries on. This closes by itself.",
+      "verdict": "pass"
+    },
+    "es:answerCard.queued": {
+      "text": "{name} recibirá la respuesta al acabar su tarea actual. Esto se cierra solo.",
+      "en": "{name} gets it after its current work. This closes by itself.",
+      "verdict": "pass"
+    },
+    "es:answerCard.elsewhere": {
+      "text": "Esto ya se respondió",
+      "en": "This was already answered",
+      "verdict": "pass"
+    },
+    "es:answerCard.elsewhereText": {
+      "text": "{answer}. {name} ha continuado. Esto se cierra solo.",
+      "en": "{answer}. {name} has carried on. This closes by itself.",
+      "verdict": "pass"
+    },
+    "es:answerCard.ended": {
+      "text": "Esta pregunta ya no está esperando",
+      "en": "This question is no longer waiting",
+      "verdict": "pass"
+    },
+    "es:answerCard.closes": {
+      "text": "Esto se cierra solo.",
+      "en": "This closes by itself.",
+      "verdict": "pass"
+    },
+    "es:answerCard.late": {
+      "text": "Esto se respondió antes de que terminaras",
+      "en": "This was answered before you finished",
+      "verdict": "pass"
+    },
+    "es:answerCard.lateEnded": {
+      "text": "Esta pregunta se cerró antes de que terminaras",
+      "en": "This question ended before you finished",
+      "verdict": "pass"
+    },
+    "es:answerCard.lateAnswer": {
+      "text": "La respuesta fue: {answer}.",
+      "en": "The answer was: {answer}.",
+      "verdict": "pass"
+    },
+    "es:answerCard.notSent": {
+      "text": "Lo que escribiste aquí no se envió y no está en el chat.",
+      "en": "What you typed here was not sent, and it is not in the chat.",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.waiting": {
+      "text": "Tu mensaje espera a que termine la ejecución anterior.",
+      "en": "Your message is waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.waitingMany": {
+      "text": "Tus {n} mensajes esperan a que termine la ejecución anterior.",
+      "en": "Your {n} messages are waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.waitingText": {
+      "text": "{name} no avisó de que su última ejecución hubiera terminado. Tu mensaje se conserva.",
+      "en": "{name} never said that its last run finished. Your message is kept.",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.waitingTextMany": {
+      "text": "{name} no avisó de que su última ejecución hubiera terminado. Tus mensajes se conservan.",
+      "en": "{name} never said that its last run finished. Your messages are kept.",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.check": {
+      "text": "Comprobar y continuar",
+      "en": "Check and continue",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.checking": {
+      "text": "Comprobando la ejecución anterior…",
+      "en": "Checking the earlier run…",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.cancel": {
+      "text": "Cancelar mensaje",
+      "en": "Cancel message",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.cancelMany": {
+      "text": "Cancelar mensajes",
+      "en": "Cancel messages",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.worked": {
+      "text": "La ejecución anterior había terminado. Tu mensaje se envió.",
+      "en": "The earlier run had ended. Your message was sent.",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.stopped": {
+      "text": "La ejecución anterior se detuvo. Tu mensaje se envió.",
+      "en": "The earlier run was stopped. Your message was sent.",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.still": {
+      "text": "La ejecución anterior sigue en marcha.",
+      "en": "The earlier run is still going.",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.stillText": {
+      "text": "{name} sigue trabajando en un mensaje anterior. El tuyo va después, sin que hagas nada.",
+      "en": "{name} is still working on an earlier message. Yours goes next, by itself.",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.stillTextMany": {
+      "text": "{name} sigue trabajando en un mensaje anterior. Los tuyos van después, sin que hagas nada.",
+      "en": "{name} is still working on an earlier message. Yours go next, by themselves.",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.stop": {
+      "text": "Detener la ejecución anterior",
+      "en": "Stop the earlier run",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.stopping": {
+      "text": "Deteniendo la ejecución anterior…",
+      "en": "Stopping the earlier run…",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.failed": {
+      "text": "Murage no pudo comprobar la ejecución anterior.",
+      "en": "Murage couldn't check the earlier run.",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.failedText": {
+      "text": "Tu mensaje se sigue conservando.",
+      "en": "Your message is still kept.",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.failedTextMany": {
+      "text": "Tus mensajes se siguen conservando.",
+      "en": "Your messages are still kept.",
+      "verdict": "pass"
+    },
+    "es:answerCard.lost": {
+      "text": "Tu respuesta no llegó",
+      "en": "Your answer didn't arrive",
+      "verdict": "pass"
+    },
+    "es:answerCard.lostText": {
+      "text": "Murage se cerró antes de que {name} pudiera leerla.",
+      "en": "Murage closed before {name} could read it.",
+      "verdict": "pass"
+    },
+    "es:answerCard.sendingAgain": {
+      "text": "Enviando tu respuesta…",
+      "en": "Sending your answer…",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.waitingAnswer": {
+      "text": "Tu respuesta espera a que termine la ejecución anterior.",
+      "en": "Your answer is waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.waitingTextAnswer": {
+      "text": "{name} no avisó de que su última ejecución hubiera terminado. Tu respuesta se conserva.",
+      "en": "{name} never said that its last run finished. Your answer is kept.",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.stillTextAnswer": {
+      "text": "{name} sigue trabajando en un mensaje anterior. Tu respuesta va después, sin que hagas nada.",
+      "en": "{name} is still working on an earlier message. Your answer goes next, by itself.",
+      "verdict": "pass"
+    },
+    "es:composer.earlier.failedTextAnswer": {
+      "text": "Tu respuesta se sigue conservando.",
+      "en": "Your answer is still kept.",
+      "verdict": "pass"
+    },
+    "fr:answerCard.later": {
+      "text": "Répondre plus tard",
+      "en": "Answer later",
+      "verdict": "pass"
+    },
+    "fr:answerCard.close": {
+      "text": "Fermer",
+      "en": "Close",
+      "verdict": "pass"
+    },
+    "fr:answerCard.count": {
+      "text": "{n} sur {total}",
+      "en": "{n} of {total}",
+      "verdict": "pass"
+    },
+    "fr:answerCard.previous": {
+      "text": "Question précédente",
+      "en": "Previous question",
+      "verdict": "pass"
+    },
+    "fr:answerCard.next": {
+      "text": "Question suivante",
+      "en": "Next question",
+      "verdict": "pass"
+    },
+    "fr:answerCard.nextOne": {
+      "text": "Ensuite : {first}",
+      "en": "Next: {first}",
+      "verdict": "pass"
+    },
+    "fr:answerCard.nextTwo": {
+      "text": "Ensuite : {first}, puis {second}",
+      "en": "Next: {first}, then {second}",
+      "verdict": "pass"
+    },
+    "fr:answerCard.orType": {
+      "text": "Ou écris ta réponse",
+      "en": "Or type your answer",
+      "verdict": "pass"
+    },
+    "fr:answerCard.type": {
+      "text": "Écris ta réponse",
+      "en": "Type your answer",
+      "verdict": "pass"
+    },
+    "fr:answerCard.answer": {
+      "text": "Répondre",
+      "en": "Answer",
+      "verdict": "pass"
+    },
+    "fr:answerCard.allowOnce": {
+      "text": "Autoriser une fois",
+      "en": "Allow once",
+      "verdict": "pass"
+    },
+    "fr:answerCard.dontAllow": {
+      "text": "Ne pas autoriser",
+      "en": "Don't allow",
+      "verdict": "pass"
+    },
+    "fr:answerCard.says": {
+      "text": "{name} demande : {question}",
+      "en": "{name} asks: {question}",
+      "verdict": "pass"
+    },
+    "fr:answerCard.saysChoices": {
+      "text": "{name} demande : {question} Nombre de choix : {n}.",
+      "en": "{name} asks: {question} Number of choices: {n}.",
+      "verdict": "pass"
+    },
+    "fr:answerCard.done": {
+      "text": "Réponse envoyée : {answer}.",
+      "en": "Answered: {answer}.",
+      "verdict": "pass"
+    },
+    "fr:answerCard.doneOnly": {
+      "text": "Réponse envoyée.",
+      "en": "Answered.",
+      "verdict": "pass"
+    },
+    "fr:answerCard.carriesOn": {
+      "text": "{name} continue. Ceci se ferme tout seul.",
+      "en": "{name} carries on. This closes by itself.",
+      "verdict": "pass"
+    },
+    "fr:answerCard.queued": {
+      "text": "{name} la reçoit après son travail en cours. Ceci se ferme tout seul.",
+      "en": "{name} gets it after its current work. This closes by itself.",
+      "verdict": "pass"
+    },
+    "fr:answerCard.elsewhere": {
+      "text": "Une réponse a déjà été donnée",
+      "en": "This was already answered",
+      "verdict": "pass"
+    },
+    "fr:answerCard.elsewhereText": {
+      "text": "{answer}. {name} a continué. Ceci se ferme tout seul.",
+      "en": "{answer}. {name} has carried on. This closes by itself.",
+      "verdict": "pass"
+    },
+    "fr:answerCard.ended": {
+      "text": "Cette question n'attend plus",
+      "en": "This question is no longer waiting",
+      "verdict": "pass"
+    },
+    "fr:answerCard.closes": {
+      "text": "Ceci se ferme tout seul.",
+      "en": "This closes by itself.",
+      "verdict": "pass"
+    },
+    "fr:answerCard.late": {
+      "text": "Une réponse a été donnée avant que tu aies fini",
+      "en": "This was answered before you finished",
+      "verdict": "pass"
+    },
+    "fr:answerCard.lateEnded": {
+      "text": "Cette question s'est terminée avant que tu aies fini",
+      "en": "This question ended before you finished",
+      "verdict": "pass"
+    },
+    "fr:answerCard.lateAnswer": {
+      "text": "La réponse était : {answer}.",
+      "en": "The answer was: {answer}.",
+      "verdict": "pass"
+    },
+    "fr:answerCard.notSent": {
+      "text": "Ce que tu as écrit ici n'a pas été envoyé et n'est pas dans le chat.",
+      "en": "What you typed here was not sent, and it is not in the chat.",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.waiting": {
+      "text": "Ton message attend la fin de l'exécution précédente.",
+      "en": "Your message is waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.waitingMany": {
+      "text": "Tes {n} messages attendent la fin de l'exécution précédente.",
+      "en": "Your {n} messages are waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.waitingText": {
+      "text": "{name} n'a jamais signalé la fin de sa dernière exécution. Ton message est conservé.",
+      "en": "{name} never said that its last run finished. Your message is kept.",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.waitingTextMany": {
+      "text": "{name} n'a jamais signalé la fin de sa dernière exécution. Tes messages sont conservés.",
+      "en": "{name} never said that its last run finished. Your messages are kept.",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.check": {
+      "text": "Vérifier et continuer",
+      "en": "Check and continue",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.checking": {
+      "text": "Vérification de l'exécution précédente…",
+      "en": "Checking the earlier run…",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.cancel": {
+      "text": "Annuler le message",
+      "en": "Cancel message",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.cancelMany": {
+      "text": "Annuler les messages",
+      "en": "Cancel messages",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.worked": {
+      "text": "L'exécution précédente était terminée. Ton message a été envoyé.",
+      "en": "The earlier run had ended. Your message was sent.",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.stopped": {
+      "text": "L'exécution précédente a été arrêtée. Ton message a été envoyé.",
+      "en": "The earlier run was stopped. Your message was sent.",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.still": {
+      "text": "L'exécution précédente est toujours en cours.",
+      "en": "The earlier run is still going.",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.stillText": {
+      "text": "{name} travaille encore sur un message précédent. Le tien part ensuite, tout seul.",
+      "en": "{name} is still working on an earlier message. Yours goes next, by itself.",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.stillTextMany": {
+      "text": "{name} travaille encore sur un message précédent. Les tiens partent ensuite, tout seuls.",
+      "en": "{name} is still working on an earlier message. Yours go next, by themselves.",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.stop": {
+      "text": "Arrêter l'exécution précédente",
+      "en": "Stop the earlier run",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.stopping": {
+      "text": "Arrêt de l'exécution précédente…",
+      "en": "Stopping the earlier run…",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.failed": {
+      "text": "Murage n'a pas pu vérifier l'exécution précédente.",
+      "en": "Murage couldn't check the earlier run.",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.failedText": {
+      "text": "Ton message est toujours conservé.",
+      "en": "Your message is still kept.",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.failedTextMany": {
+      "text": "Tes messages sont toujours conservés.",
+      "en": "Your messages are still kept.",
+      "verdict": "pass"
+    },
+    "fr:answerCard.lost": {
+      "text": "Ta réponse n'est pas arrivée",
+      "en": "Your answer didn't arrive",
+      "verdict": "pass"
+    },
+    "fr:answerCard.lostText": {
+      "text": "Murage s'est fermé avant que {name} puisse la lire.",
+      "en": "Murage closed before {name} could read it.",
+      "verdict": "pass"
+    },
+    "fr:answerCard.sendingAgain": {
+      "text": "Envoi de ta réponse…",
+      "en": "Sending your answer…",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.waitingAnswer": {
+      "text": "Ta réponse attend la fin de l'exécution précédente.",
+      "en": "Your answer is waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.waitingTextAnswer": {
+      "text": "{name} n'a jamais signalé la fin de sa dernière exécution. Ta réponse est conservée.",
+      "en": "{name} never said that its last run finished. Your answer is kept.",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.stillTextAnswer": {
+      "text": "{name} travaille encore sur un message précédent. Ta réponse part ensuite, toute seule.",
+      "en": "{name} is still working on an earlier message. Your answer goes next, by itself.",
+      "verdict": "pass"
+    },
+    "fr:composer.earlier.failedTextAnswer": {
+      "text": "Ta réponse est toujours conservée.",
+      "en": "Your answer is still kept.",
+      "verdict": "pass"
+    },
+    "hi:answerCard.later": {
+      "text": "बाद में उत्तर दें",
+      "en": "Answer later",
+      "verdict": "pass"
+    },
+    "hi:answerCard.close": {
+      "text": "बंद करें",
+      "en": "Close",
+      "verdict": "pass"
+    },
+    "hi:answerCard.count": {
+      "text": "{total} में से {n}",
+      "en": "{n} of {total}",
+      "verdict": "pass"
+    },
+    "hi:answerCard.previous": {
+      "text": "पिछला सवाल",
+      "en": "Previous question",
+      "verdict": "pass"
+    },
+    "hi:answerCard.next": {
+      "text": "अगला सवाल",
+      "en": "Next question",
+      "verdict": "pass"
+    },
+    "hi:answerCard.nextOne": {
+      "text": "अगला: {first}",
+      "en": "Next: {first}",
+      "verdict": "pass"
+    },
+    "hi:answerCard.nextTwo": {
+      "text": "अगला: {first}, फिर {second}",
+      "en": "Next: {first}, then {second}",
+      "verdict": "pass"
+    },
+    "hi:answerCard.orType": {
+      "text": "या अपना उत्तर लिखें",
+      "en": "Or type your answer",
+      "verdict": "pass"
+    },
+    "hi:answerCard.type": {
+      "text": "अपना उत्तर लिखें",
+      "en": "Type your answer",
+      "verdict": "pass"
+    },
+    "hi:answerCard.answer": {
+      "text": "उत्तर दें",
+      "en": "Answer",
+      "verdict": "pass"
+    },
+    "hi:answerCard.allowOnce": {
+      "text": "एक बार अनुमति दें",
+      "en": "Allow once",
+      "verdict": "pass"
+    },
+    "hi:answerCard.dontAllow": {
+      "text": "अनुमति न दें",
+      "en": "Don't allow",
+      "verdict": "pass"
+    },
+    "hi:answerCard.says": {
+      "text": "{name} का सवाल: {question}",
+      "en": "{name} asks: {question}",
+      "verdict": "pass"
+    },
+    "hi:answerCard.saysChoices": {
+      "text": "{name} का सवाल: {question} विकल्पों की संख्या: {n}।",
+      "en": "{name} asks: {question} Number of choices: {n}.",
+      "verdict": "pass"
+    },
+    "hi:answerCard.done": {
+      "text": "उत्तर दिया: {answer}।",
+      "en": "Answered: {answer}.",
+      "verdict": "pass"
+    },
+    "hi:answerCard.doneOnly": {
+      "text": "उत्तर दे दिया।",
+      "en": "Answered.",
+      "verdict": "pass"
+    },
+    "hi:answerCard.carriesOn": {
+      "text": "{name} अपना काम जारी रखेगा। यह अपने आप बंद हो जाएगा।",
+      "en": "{name} carries on. This closes by itself.",
+      "verdict": "pass"
+    },
+    "hi:answerCard.queued": {
+      "text": "{name} को यह अपना मौजूदा काम पूरा करने के बाद मिलेगा। यह अपने आप बंद हो जाएगा।",
+      "en": "{name} gets it after its current work. This closes by itself.",
+      "verdict": "pass"
+    },
+    "hi:answerCard.elsewhere": {
+      "text": "इसका उत्तर पहले ही दिया जा चुका है",
+      "en": "This was already answered",
+      "verdict": "pass"
+    },
+    "hi:answerCard.elsewhereText": {
+      "text": "{answer}। {name} ने काम जारी रखा है। यह अपने आप बंद हो जाएगा।",
+      "en": "{answer}. {name} has carried on. This closes by itself.",
+      "verdict": "pass"
+    },
+    "hi:answerCard.ended": {
+      "text": "यह सवाल अब इंतज़ार में नहीं है",
+      "en": "This question is no longer waiting",
+      "verdict": "pass"
+    },
+    "hi:answerCard.closes": {
+      "text": "यह अपने आप बंद हो जाएगा।",
+      "en": "This closes by itself.",
+      "verdict": "pass"
+    },
+    "hi:answerCard.late": {
+      "text": "आपके पूरा करने से पहले इसका उत्तर दे दिया गया",
+      "en": "This was answered before you finished",
+      "verdict": "pass"
+    },
+    "hi:answerCard.lateEnded": {
+      "text": "आपके पूरा करने से पहले यह सवाल बंद हो गया",
+      "en": "This question ended before you finished",
+      "verdict": "pass"
+    },
+    "hi:answerCard.lateAnswer": {
+      "text": "उत्तर था: {answer}।",
+      "en": "The answer was: {answer}.",
+      "verdict": "pass"
+    },
+    "hi:answerCard.notSent": {
+      "text": "आपने यहाँ जो लिखा, वह भेजा नहीं गया और चैट में नहीं है।",
+      "en": "What you typed here was not sent, and it is not in the chat.",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.waiting": {
+      "text": "आपका संदेश पिछले रन के खत्म होने का इंतज़ार कर रहा है।",
+      "en": "Your message is waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.waitingMany": {
+      "text": "आपके {n} संदेश पिछले रन के खत्म होने का इंतज़ार कर रहे हैं।",
+      "en": "Your {n} messages are waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.waitingText": {
+      "text": "{name} ने अपने पिछले रन के पूरा होने की सूचना नहीं दी। आपका संदेश रखा गया है।",
+      "en": "{name} never said that its last run finished. Your message is kept.",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.waitingTextMany": {
+      "text": "{name} ने अपने पिछले रन के पूरा होने की सूचना नहीं दी। आपके संदेश रखे गए हैं।",
+      "en": "{name} never said that its last run finished. Your messages are kept.",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.check": {
+      "text": "जाँचें और जारी रखें",
+      "en": "Check and continue",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.checking": {
+      "text": "पिछले रन की जाँच हो रही है…",
+      "en": "Checking the earlier run…",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.cancel": {
+      "text": "संदेश रद्द करें",
+      "en": "Cancel message",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.cancelMany": {
+      "text": "संदेश रद्द करें",
+      "en": "Cancel messages",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.worked": {
+      "text": "पिछला रन खत्म हो चुका था। आपका संदेश भेज दिया गया।",
+      "en": "The earlier run had ended. Your message was sent.",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.stopped": {
+      "text": "पिछला रन रोक दिया गया। आपका संदेश भेज दिया गया।",
+      "en": "The earlier run was stopped. Your message was sent.",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.still": {
+      "text": "पिछला रन अभी चल रहा है।",
+      "en": "The earlier run is still going.",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.stillText": {
+      "text": "{name} अब भी एक पिछले संदेश पर काम कर रहा है। उसके बाद आपका संदेश अपने आप जाएगा।",
+      "en": "{name} is still working on an earlier message. Yours goes next, by itself.",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.stillTextMany": {
+      "text": "{name} अब भी एक पिछले संदेश पर काम कर रहा है। उसके बाद आपके संदेश अपने आप जाएँगे।",
+      "en": "{name} is still working on an earlier message. Yours go next, by themselves.",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.stop": {
+      "text": "पिछला रन रोकें",
+      "en": "Stop the earlier run",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.stopping": {
+      "text": "पिछला रन रोका जा रहा है…",
+      "en": "Stopping the earlier run…",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.failed": {
+      "text": "Murage पिछले रन की जाँच नहीं कर सका।",
+      "en": "Murage couldn't check the earlier run.",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.failedText": {
+      "text": "आपका संदेश अब भी रखा हुआ है।",
+      "en": "Your message is still kept.",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.failedTextMany": {
+      "text": "आपके संदेश अब भी रखे हुए हैं।",
+      "en": "Your messages are still kept.",
+      "verdict": "pass"
+    },
+    "hi:answerCard.lost": {
+      "text": "आपका उत्तर नहीं पहुँचा",
+      "en": "Your answer didn't arrive",
+      "verdict": "pass"
+    },
+    "hi:answerCard.lostText": {
+      "text": "{name} के पढ़ने से पहले Murage बंद हो गया।",
+      "en": "Murage closed before {name} could read it.",
+      "verdict": "pass"
+    },
+    "hi:answerCard.sendingAgain": {
+      "text": "आपका उत्तर भेजा जा रहा है…",
+      "en": "Sending your answer…",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.waitingAnswer": {
+      "text": "आपका उत्तर पिछले रन के खत्म होने का इंतज़ार कर रहा है।",
+      "en": "Your answer is waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.waitingTextAnswer": {
+      "text": "{name} ने अपने पिछले रन के पूरा होने की सूचना नहीं दी। आपका उत्तर रखा गया है।",
+      "en": "{name} never said that its last run finished. Your answer is kept.",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.stillTextAnswer": {
+      "text": "{name} अब भी एक पिछले संदेश पर काम कर रहा है। उसके बाद आपका उत्तर अपने आप जाएगा।",
+      "en": "{name} is still working on an earlier message. Your answer goes next, by itself.",
+      "verdict": "pass"
+    },
+    "hi:composer.earlier.failedTextAnswer": {
+      "text": "आपका उत्तर अब भी रखा हुआ है।",
+      "en": "Your answer is still kept.",
+      "verdict": "pass"
+    },
+    "ja:answerCard.later": {
+      "text": "後で答える",
+      "en": "Answer later",
+      "verdict": "pass"
+    },
+    "ja:answerCard.close": {
+      "text": "閉じる",
+      "en": "Close",
+      "verdict": "pass"
+    },
+    "ja:answerCard.count": {
+      "text": "{total} 件中 {n} 件目",
+      "en": "{n} of {total}",
+      "verdict": "pass"
+    },
+    "ja:answerCard.previous": {
+      "text": "前の質問",
+      "en": "Previous question",
+      "verdict": "pass"
+    },
+    "ja:answerCard.next": {
+      "text": "次の質問",
+      "en": "Next question",
+      "verdict": "pass"
+    },
+    "ja:answerCard.nextOne": {
+      "text": "次: {first}",
+      "en": "Next: {first}",
+      "verdict": "pass"
+    },
+    "ja:answerCard.nextTwo": {
+      "text": "次: {first}、その後 {second}",
+      "en": "Next: {first}, then {second}",
+      "verdict": "pass"
+    },
+    "ja:answerCard.orType": {
+      "text": "または回答を入力",
+      "en": "Or type your answer",
+      "verdict": "pass"
+    },
+    "ja:answerCard.type": {
+      "text": "回答を入力",
+      "en": "Type your answer",
+      "verdict": "pass"
+    },
+    "ja:answerCard.answer": {
+      "text": "回答する",
+      "en": "Answer",
+      "verdict": "pass"
+    },
+    "ja:answerCard.allowOnce": {
+      "text": "1 回だけ許可",
+      "en": "Allow once",
+      "verdict": "pass"
+    },
+    "ja:answerCard.dontAllow": {
+      "text": "許可しない",
+      "en": "Don't allow",
+      "verdict": "pass"
+    },
+    "ja:answerCard.says": {
+      "text": "{name} からの質問: {question}",
+      "en": "{name} asks: {question}",
+      "verdict": "pass"
+    },
+    "ja:answerCard.saysChoices": {
+      "text": "{name} からの質問: {question} 選択肢の数: {n}。",
+      "en": "{name} asks: {question} Number of choices: {n}.",
+      "verdict": "pass"
+    },
+    "ja:answerCard.done": {
+      "text": "回答済み: {answer}。",
+      "en": "Answered: {answer}.",
+      "verdict": "pass"
+    },
+    "ja:answerCard.doneOnly": {
+      "text": "回答済み。",
+      "en": "Answered.",
+      "verdict": "pass"
+    },
+    "ja:answerCard.carriesOn": {
+      "text": "{name} は作業を続けます。この表示は自動で閉じます。",
+      "en": "{name} carries on. This closes by itself.",
+      "verdict": "pass"
+    },
+    "ja:answerCard.queued": {
+      "text": "{name} は今の作業が終わったら受け取ります。この表示は自動で閉じます。",
+      "en": "{name} gets it after its current work. This closes by itself.",
+      "verdict": "pass"
+    },
+    "ja:answerCard.elsewhere": {
+      "text": "これはすでに回答済みです",
+      "en": "This was already answered",
+      "verdict": "pass"
+    },
+    "ja:answerCard.elsewhereText": {
+      "text": "{answer}。{name} は作業を続けています。この表示は自動で閉じます。",
+      "en": "{answer}. {name} has carried on. This closes by itself.",
+      "verdict": "pass"
+    },
+    "ja:answerCard.ended": {
+      "text": "この質問はもう回答を待っていません",
+      "en": "This question is no longer waiting",
+      "verdict": "pass"
+    },
+    "ja:answerCard.closes": {
+      "text": "この表示は自動で閉じます。",
+      "en": "This closes by itself.",
+      "verdict": "pass"
+    },
+    "ja:answerCard.late": {
+      "text": "入力が終わる前に回答されました",
+      "en": "This was answered before you finished",
+      "verdict": "pass"
+    },
+    "ja:answerCard.lateEnded": {
+      "text": "入力が終わる前にこの質問は終了しました",
+      "en": "This question ended before you finished",
+      "verdict": "pass"
+    },
+    "ja:answerCard.lateAnswer": {
+      "text": "回答: {answer}。",
+      "en": "The answer was: {answer}.",
+      "verdict": "pass"
+    },
+    "ja:answerCard.notSent": {
+      "text": "ここに入力した内容は送信されておらず、チャットにもありません。",
+      "en": "What you typed here was not sent, and it is not in the chat.",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.waiting": {
+      "text": "メッセージは前の実行が終わるのを待っています。",
+      "en": "Your message is waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.waitingMany": {
+      "text": "{n} 件のメッセージは、前の実行が終わるのを待っています。",
+      "en": "Your {n} messages are waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.waitingText": {
+      "text": "{name} から前の実行が終わったという知らせがありません。メッセージは保存されています。",
+      "en": "{name} never said that its last run finished. Your message is kept.",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.waitingTextMany": {
+      "text": "{name} から前の実行が終わったという知らせがありません。メッセージはすべて保存されています。",
+      "en": "{name} never said that its last run finished. Your messages are kept.",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.check": {
+      "text": "確認して続ける",
+      "en": "Check and continue",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.checking": {
+      "text": "前の実行を確認しています…",
+      "en": "Checking the earlier run…",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.cancel": {
+      "text": "メッセージを取り消す",
+      "en": "Cancel message",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.cancelMany": {
+      "text": "メッセージをすべて取り消す",
+      "en": "Cancel messages",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.worked": {
+      "text": "前の実行は終わっていました。メッセージを送信しました。",
+      "en": "The earlier run had ended. Your message was sent.",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.stopped": {
+      "text": "前の実行を停止しました。メッセージを送信しました。",
+      "en": "The earlier run was stopped. Your message was sent.",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.still": {
+      "text": "前の実行はまだ続いています。",
+      "en": "The earlier run is still going.",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.stillText": {
+      "text": "{name} はまだ前のメッセージに取り組んでいます。その後、あなたのメッセージが自動で送られます。",
+      "en": "{name} is still working on an earlier message. Yours goes next, by itself.",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.stillTextMany": {
+      "text": "{name} はまだ前のメッセージに取り組んでいます。その後、あなたのメッセージが自動で送られます。",
+      "en": "{name} is still working on an earlier message. Yours go next, by themselves.",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.stop": {
+      "text": "前の実行を停止",
+      "en": "Stop the earlier run",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.stopping": {
+      "text": "前の実行を停止しています…",
+      "en": "Stopping the earlier run…",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.failed": {
+      "text": "Murage は前の実行を確認できませんでした。",
+      "en": "Murage couldn't check the earlier run.",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.failedText": {
+      "text": "メッセージは引き続き保存されています。",
+      "en": "Your message is still kept.",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.failedTextMany": {
+      "text": "メッセージはすべて引き続き保存されています。",
+      "en": "Your messages are still kept.",
+      "verdict": "pass"
+    },
+    "ja:answerCard.lost": {
+      "text": "回答が届いていません",
+      "en": "Your answer didn't arrive",
+      "verdict": "pass"
+    },
+    "ja:answerCard.lostText": {
+      "text": "{name} が読む前に Murage が終了しました。",
+      "en": "Murage closed before {name} could read it.",
+      "verdict": "pass"
+    },
+    "ja:answerCard.sendingAgain": {
+      "text": "回答を送信しています…",
+      "en": "Sending your answer…",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.waitingAnswer": {
+      "text": "回答は前の実行が終わるのを待っています。",
+      "en": "Your answer is waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.waitingTextAnswer": {
+      "text": "{name} から前の実行が終わったという知らせがありません。回答は保存されています。",
+      "en": "{name} never said that its last run finished. Your answer is kept.",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.stillTextAnswer": {
+      "text": "{name} はまだ前のメッセージに取り組んでいます。その後、あなたの回答が自動で送られます。",
+      "en": "{name} is still working on an earlier message. Your answer goes next, by itself.",
+      "verdict": "pass"
+    },
+    "ja:composer.earlier.failedTextAnswer": {
+      "text": "回答は引き続き保存されています。",
+      "en": "Your answer is still kept.",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.later": {
+      "text": "Responder depois",
+      "en": "Answer later",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.close": {
+      "text": "Fechar",
+      "en": "Close",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.count": {
+      "text": "{n} de {total}",
+      "en": "{n} of {total}",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.previous": {
+      "text": "Pergunta anterior",
+      "en": "Previous question",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.next": {
+      "text": "Próxima pergunta",
+      "en": "Next question",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.nextOne": {
+      "text": "Depois: {first}",
+      "en": "Next: {first}",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.nextTwo": {
+      "text": "Depois: {first}, em seguida {second}",
+      "en": "Next: {first}, then {second}",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.orType": {
+      "text": "Ou digite sua resposta",
+      "en": "Or type your answer",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.type": {
+      "text": "Digite sua resposta",
+      "en": "Type your answer",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.answer": {
+      "text": "Responder",
+      "en": "Answer",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.allowOnce": {
+      "text": "Permitir uma vez",
+      "en": "Allow once",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.dontAllow": {
+      "text": "Não permitir",
+      "en": "Don't allow",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.says": {
+      "text": "{name} pergunta: {question}",
+      "en": "{name} asks: {question}",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.saysChoices": {
+      "text": "{name} pergunta: {question} Número de opções: {n}.",
+      "en": "{name} asks: {question} Number of choices: {n}.",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.done": {
+      "text": "Respondido: {answer}.",
+      "en": "Answered: {answer}.",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.doneOnly": {
+      "text": "Respondido.",
+      "en": "Answered.",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.carriesOn": {
+      "text": "{name} continua. Isto fecha sozinho.",
+      "en": "{name} carries on. This closes by itself.",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.queued": {
+      "text": "{name} recebe a resposta depois do trabalho atual. Isto fecha sozinho.",
+      "en": "{name} gets it after its current work. This closes by itself.",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.elsewhere": {
+      "text": "Isto já foi respondido",
+      "en": "This was already answered",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.elsewhereText": {
+      "text": "{answer}. {name} já continuou. Isto fecha sozinho.",
+      "en": "{answer}. {name} has carried on. This closes by itself.",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.ended": {
+      "text": "Esta pergunta não está mais esperando",
+      "en": "This question is no longer waiting",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.closes": {
+      "text": "Isto fecha sozinho.",
+      "en": "This closes by itself.",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.late": {
+      "text": "Isto foi respondido antes de você terminar",
+      "en": "This was answered before you finished",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.lateEnded": {
+      "text": "Esta pergunta acabou antes de você terminar",
+      "en": "This question ended before you finished",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.lateAnswer": {
+      "text": "A resposta foi: {answer}.",
+      "en": "The answer was: {answer}.",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.notSent": {
+      "text": "O que você digitou aqui não foi enviado e não está no chat.",
+      "en": "What you typed here was not sent, and it is not in the chat.",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.waiting": {
+      "text": "Sua mensagem está esperando a execução anterior terminar.",
+      "en": "Your message is waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.waitingMany": {
+      "text": "Suas {n} mensagens estão esperando a execução anterior terminar.",
+      "en": "Your {n} messages are waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.waitingText": {
+      "text": "{name} não avisou que a última execução terminou. Sua mensagem está guardada.",
+      "en": "{name} never said that its last run finished. Your message is kept.",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.waitingTextMany": {
+      "text": "{name} não avisou que a última execução terminou. Suas mensagens estão guardadas.",
+      "en": "{name} never said that its last run finished. Your messages are kept.",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.check": {
+      "text": "Verificar e continuar",
+      "en": "Check and continue",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.checking": {
+      "text": "Verificando a execução anterior…",
+      "en": "Checking the earlier run…",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.cancel": {
+      "text": "Cancelar mensagem",
+      "en": "Cancel message",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.cancelMany": {
+      "text": "Cancelar mensagens",
+      "en": "Cancel messages",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.worked": {
+      "text": "A execução anterior tinha terminado. Sua mensagem foi enviada.",
+      "en": "The earlier run had ended. Your message was sent.",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.stopped": {
+      "text": "A execução anterior foi interrompida. Sua mensagem foi enviada.",
+      "en": "The earlier run was stopped. Your message was sent.",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.still": {
+      "text": "A execução anterior ainda está em andamento.",
+      "en": "The earlier run is still going.",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.stillText": {
+      "text": "{name} ainda está trabalhando em uma mensagem anterior. A sua vai em seguida, automaticamente.",
+      "en": "{name} is still working on an earlier message. Yours goes next, by itself.",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.stillTextMany": {
+      "text": "{name} ainda está trabalhando em uma mensagem anterior. As suas vão em seguida, automaticamente.",
+      "en": "{name} is still working on an earlier message. Yours go next, by themselves.",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.stop": {
+      "text": "Parar a execução anterior",
+      "en": "Stop the earlier run",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.stopping": {
+      "text": "Parando a execução anterior…",
+      "en": "Stopping the earlier run…",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.failed": {
+      "text": "O Murage não conseguiu verificar a execução anterior.",
+      "en": "Murage couldn't check the earlier run.",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.failedText": {
+      "text": "Sua mensagem continua guardada.",
+      "en": "Your message is still kept.",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.failedTextMany": {
+      "text": "Suas mensagens continuam guardadas.",
+      "en": "Your messages are still kept.",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.lost": {
+      "text": "Sua resposta não chegou",
+      "en": "Your answer didn't arrive",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.lostText": {
+      "text": "O Murage foi fechado antes que {name} pudesse ler.",
+      "en": "Murage closed before {name} could read it.",
+      "verdict": "pass"
+    },
+    "pt-br:answerCard.sendingAgain": {
+      "text": "Enviando sua resposta…",
+      "en": "Sending your answer…",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.waitingAnswer": {
+      "text": "Sua resposta está esperando a execução anterior terminar.",
+      "en": "Your answer is waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.waitingTextAnswer": {
+      "text": "{name} não avisou que a última execução terminou. Sua resposta está guardada.",
+      "en": "{name} never said that its last run finished. Your answer is kept.",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.stillTextAnswer": {
+      "text": "{name} ainda está trabalhando em uma mensagem anterior. Sua resposta vai em seguida, automaticamente.",
+      "en": "{name} is still working on an earlier message. Your answer goes next, by itself.",
+      "verdict": "pass"
+    },
+    "pt-br:composer.earlier.failedTextAnswer": {
+      "text": "Sua resposta continua guardada.",
+      "en": "Your answer is still kept.",
+      "verdict": "pass"
+    },
+    "zh:answerCard.later": {
+      "text": "稍后回答",
+      "en": "Answer later",
+      "verdict": "pass"
+    },
+    "zh:answerCard.close": {
+      "text": "关闭",
+      "en": "Close",
+      "verdict": "pass"
+    },
+    "zh:answerCard.count": {
+      "text": "第 {n} 个，共 {total} 个",
+      "en": "{n} of {total}",
+      "verdict": "pass"
+    },
+    "zh:answerCard.previous": {
+      "text": "上一个问题",
+      "en": "Previous question",
+      "verdict": "pass"
+    },
+    "zh:answerCard.next": {
+      "text": "下一个问题",
+      "en": "Next question",
+      "verdict": "pass"
+    },
+    "zh:answerCard.nextOne": {
+      "text": "接下来：{first}",
+      "en": "Next: {first}",
+      "verdict": "pass"
+    },
+    "zh:answerCard.nextTwo": {
+      "text": "接下来：{first}，然后是 {second}",
+      "en": "Next: {first}, then {second}",
+      "verdict": "pass"
+    },
+    "zh:answerCard.orType": {
+      "text": "或输入你的回答",
+      "en": "Or type your answer",
+      "verdict": "pass"
+    },
+    "zh:answerCard.type": {
+      "text": "输入你的回答",
+      "en": "Type your answer",
+      "verdict": "pass"
+    },
+    "zh:answerCard.answer": {
+      "text": "回答",
+      "en": "Answer",
+      "verdict": "pass"
+    },
+    "zh:answerCard.allowOnce": {
+      "text": "允许一次",
+      "en": "Allow once",
+      "verdict": "pass"
+    },
+    "zh:answerCard.dontAllow": {
+      "text": "不允许",
+      "en": "Don't allow",
+      "verdict": "pass"
+    },
+    "zh:answerCard.says": {
+      "text": "{name} 的问题：{question}",
+      "en": "{name} asks: {question}",
+      "verdict": "pass"
+    },
+    "zh:answerCard.saysChoices": {
+      "text": "{name} 的问题：{question} 选项数量：{n}。",
+      "en": "{name} asks: {question} Number of choices: {n}.",
+      "verdict": "pass"
+    },
+    "zh:answerCard.done": {
+      "text": "已回答：{answer}。",
+      "en": "Answered: {answer}.",
+      "verdict": "pass"
+    },
+    "zh:answerCard.doneOnly": {
+      "text": "已回答。",
+      "en": "Answered.",
+      "verdict": "pass"
+    },
+    "zh:answerCard.carriesOn": {
+      "text": "{name} 会继续工作。此卡片会自动关闭。",
+      "en": "{name} carries on. This closes by itself.",
+      "verdict": "pass"
+    },
+    "zh:answerCard.queued": {
+      "text": "{name} 完成当前工作后就会收到。此卡片会自动关闭。",
+      "en": "{name} gets it after its current work. This closes by itself.",
+      "verdict": "pass"
+    },
+    "zh:answerCard.elsewhere": {
+      "text": "这个问题已经回答过了",
+      "en": "This was already answered",
+      "verdict": "pass"
+    },
+    "zh:answerCard.elsewhereText": {
+      "text": "{answer}。{name} 已继续工作。此卡片会自动关闭。",
+      "en": "{answer}. {name} has carried on. This closes by itself.",
+      "verdict": "pass"
+    },
+    "zh:answerCard.ended": {
+      "text": "这个问题不再等待回答",
+      "en": "This question is no longer waiting",
+      "verdict": "pass"
+    },
+    "zh:answerCard.closes": {
+      "text": "此卡片会自动关闭。",
+      "en": "This closes by itself.",
+      "verdict": "pass"
+    },
+    "zh:answerCard.late": {
+      "text": "在你写完之前，这个问题已经有人回答了",
+      "en": "This was answered before you finished",
+      "verdict": "pass"
+    },
+    "zh:answerCard.lateEnded": {
+      "text": "在你写完之前，这个问题已经结束了",
+      "en": "This question ended before you finished",
+      "verdict": "pass"
+    },
+    "zh:answerCard.lateAnswer": {
+      "text": "给出的回答是：{answer}。",
+      "en": "The answer was: {answer}.",
+      "verdict": "pass"
+    },
+    "zh:answerCard.notSent": {
+      "text": "你在这里输入的内容没有发送，也不在聊天中。",
+      "en": "What you typed here was not sent, and it is not in the chat.",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.waiting": {
+      "text": "你的消息正在等待上一次运行结束。",
+      "en": "Your message is waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.waitingMany": {
+      "text": "你的 {n} 条消息正在等待上一次运行结束。",
+      "en": "Your {n} messages are waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.waitingText": {
+      "text": "{name} 没有报告上一次运行已结束。你的消息已保留。",
+      "en": "{name} never said that its last run finished. Your message is kept.",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.waitingTextMany": {
+      "text": "{name} 没有报告上一次运行已结束。你的消息都已保留。",
+      "en": "{name} never said that its last run finished. Your messages are kept.",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.check": {
+      "text": "检查并继续",
+      "en": "Check and continue",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.checking": {
+      "text": "正在检查上一次运行…",
+      "en": "Checking the earlier run…",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.cancel": {
+      "text": "取消消息",
+      "en": "Cancel message",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.cancelMany": {
+      "text": "取消这些消息",
+      "en": "Cancel messages",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.worked": {
+      "text": "上一次运行已经结束。你的消息已发送。",
+      "en": "The earlier run had ended. Your message was sent.",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.stopped": {
+      "text": "上一次运行已停止。你的消息已发送。",
+      "en": "The earlier run was stopped. Your message was sent.",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.still": {
+      "text": "上一次运行仍在进行。",
+      "en": "The earlier run is still going.",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.stillText": {
+      "text": "{name} 仍在处理之前的一条消息。接下来会自动轮到你的消息。",
+      "en": "{name} is still working on an earlier message. Yours goes next, by itself.",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.stillTextMany": {
+      "text": "{name} 仍在处理之前的一条消息。接下来会自动轮到你的消息。",
+      "en": "{name} is still working on an earlier message. Yours go next, by themselves.",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.stop": {
+      "text": "停止上一次运行",
+      "en": "Stop the earlier run",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.stopping": {
+      "text": "正在停止上一次运行…",
+      "en": "Stopping the earlier run…",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.failed": {
+      "text": "Murage 无法检查上一次运行。",
+      "en": "Murage couldn't check the earlier run.",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.failedText": {
+      "text": "你的消息仍然保留着。",
+      "en": "Your message is still kept.",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.failedTextMany": {
+      "text": "你的消息都仍然保留着。",
+      "en": "Your messages are still kept.",
+      "verdict": "pass"
+    },
+    "zh:answerCard.lost": {
+      "text": "你的回答没有送达",
+      "en": "Your answer didn't arrive",
+      "verdict": "pass"
+    },
+    "zh:answerCard.lostText": {
+      "text": "在 {name} 读到之前，Murage 就关闭了。",
+      "en": "Murage closed before {name} could read it.",
+      "verdict": "pass"
+    },
+    "zh:answerCard.sendingAgain": {
+      "text": "正在发送你的回答…",
+      "en": "Sending your answer…",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.waitingAnswer": {
+      "text": "你的回答正在等待上一次运行结束。",
+      "en": "Your answer is waiting for the earlier run to end.",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.waitingTextAnswer": {
+      "text": "{name} 没有报告上一次运行已结束。你的回答已保留。",
+      "en": "{name} never said that its last run finished. Your answer is kept.",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.stillTextAnswer": {
+      "text": "{name} 仍在处理之前的一条消息。接下来会自动轮到你的回答。",
+      "en": "{name} is still working on an earlier message. Your answer goes next, by itself.",
+      "verdict": "pass"
+    },
+    "zh:composer.earlier.failedTextAnswer": {
+      "text": "你的回答仍然保留着。",
+      "en": "Your answer is still kept.",
+      "verdict": "pass"
+    }
+  },
+  "files": {
+    "reviewers.json": {
+      "text": "{\n  \"version\": 1,\n  \"reviewers\": [\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol\",\n      \"account\": \"gpt-6.1-sol read-only, codex acct2 and acct6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"claude-copyrev\",\n      \"account\": \"claude sonnet 5.5, copy-review seat for MurageMain\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragemain-copyrev\",\n      \"account\": \"claude opus 5.5, MurageMain copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-sc-issues-r3\",\n      \"account\": \"sc-issues-r3 independent review of inherited sc-issues copy\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-copyrev-m5-followup\",\n      \"account\": \"Independent Sol review session for the copyrev-m5 replacement titles\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"g9-ux-fable\",\n      \"account\": \"Fable copy seat g9-ux-fable, read-only G9 Settings copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"ctxstop-lease-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.20 A-2 refusal line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"polish-1021-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.21 Settings polish strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 held rows 21 (Fuigo Trust) and 29 (Sentinel Health)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022b2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 N5 command send notices\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1022n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 integrator merge of the reviewers list (wave233)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth1022r2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth r2 merge of the reviewers list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"mcpconnect-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 MCP Connect strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"botpages-copyrev\",\n      \"account\": \"claude subagent, independent read-only copy review of the bot pages Archive or delete strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"recallperf-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 recallperf Memory page capacity line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"rel1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of the reviewers list and the phone removal outcome strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cr1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 CHROME-RESUME-FROM-APP strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of dev/1022 into dev/1023 (union of the reviewers list)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"grantux1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 T6 grant fold lines\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n5-copyrev\",\n      \"account\": \"claude sonnet 5.5, integrator seat int-1023-n5: mechanical union of the dev/1023 and dev/1022 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cifix1024-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.24 cifix strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"memforget2-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-memforget2 paused Settings line (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"starask-1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-starask star ask strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-remotedm-copyrev\",\n      \"account\": \"claude opus 5.5, independent copy review subagent for q1025-remotedm r4 (did not write the strings)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 delsimple Health deletion strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-union\",\n      \"account\": \"claude opus 5.5, builder seat q1024-delsimple-r8: mechanical union of the q1025-int and delsimple reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025gh17-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-gh17 route strings (did not write them, except that the shipped fr noApiKey text is its own correction, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"smallux1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-smallux OwnWriteCard effect sentence (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-lateseal-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent read-only copy review of the 1.0.25 q1025-lateseal sendNotice.savedForRestart strings in 8 languages (not their author; the shipped ja text is the first reviewer's correction, checked by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025cloudcopy-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-cloudcopy Cloud home disk line in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025relprep-union\",\n      \"account\": \"builder seat q1025-relprep-r81: mechanical union of the v6b (q1025-lateseal) and q1025-cloudcopy reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025starmodal-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-starmodal Settings star note in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026basemerge-union\",\n      \"account\": \"builder seat q1026-basemerge: mechanical union of the dev/1026 (q1026-smallux) and v1.0.25 F5 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-unstick1 SR22 Settings > Memory forget card in 8 languages (did not write them, except that the 10 shipped de, hi, ja and zh corrections are its own, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second independent read-only copy review of the 10 de, hi, ja and zh SR22 forget card corrections the unstick1-1026-copyrev seat wrote (wrote none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fe5-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-errors5 strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int3-r5-union\",\n      \"account\": \"builder seat q1026-int3 r5: mechanical union of the group F (q1026-fix-errors5) and dev/1026-next b466b06094 (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026errors4-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors4 SE22 update-not-applied recovery sentence in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026errors6-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors6 channel reply place names in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int2-union\",\n      \"account\": \"builder seat q1026-int2: mechanical union of the int2/wave-7e (q1026-fix-errors4) and dev/1026-next 1f4156077e (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int-r81-union\",\n      \"account\": \"builder seat q1026-int r81: mechanical union of the group D (q1026-fix-errors6) and dev/1026-next 1f4156077e (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int3-r6-union\",\n      \"account\": \"builder seat q1026-int3 r6: mechanical union of the group F (q1026-int3 r5) and dev/1026-next 8e6fe9a6a1 (q1026-int2 wave-7f) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragesite-copyrev\",\n      \"account\": \"claude opus 5.5, MurageSite copy owner\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int-union\",\n      \"account\": \"claude opus 5.5, integrator seat q1026-int r57: mechanical port of the q1026-copyfix muragesite-copyrev entry onto the 1.0.26 train reviewers list, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"copygreen1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 inherited pending strings and the q1026-copyfix fr informal fix (ledger H81; not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026lostfolds-union\",\n      \"account\": \"builder seat q1026-lostfolds: mechanical union of the dev/1026-next 8e6fe9a6a1 and q1026-copyreword 11586718a1 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int2-groupj-union\",\n      \"account\": \"builder seat q1026-int2 r19: mechanical union of the dev/1026-next bde6c169a6 (q1026-int3 group F) and q1026-lostfolds a66da45eae reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"testcleanup1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-testcleanup Hidden bots card label in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldn-groupn-union\",\n      \"account\": \"builder seat q1026-foldn r2: mechanical union of the dev/1026-next cbee17e8a5 (q1026-int2 group J) and q1026-testcleanup 2701052688 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fixerrors3-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 SE13 moved data folder card text in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fixerrors3-union\",\n      \"account\": \"builder seat q1026-fix-errors3 r10: mechanical union of the dev/1026-next cd8d87f540 and fix/q1026-fix-errors3 59b0faeec1 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldp-union\",\n      \"account\": \"builder seat q1026-foldp r2: mechanical union of the dev/1026-next bb4ad25731 group P candidate and q1026-fix-errors3 454e1cd959 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026train2-union\",\n      \"account\": \"builder seat q1026-foldp r3 (train 2): mechanical union of the fix/1026-train1 b619e2cbd5 and group P 71f2186785 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026train2r4-union\",\n      \"account\": \"builder seat q1026-foldp r4 (train 2): mechanical union of the fix/1026-train1 d1c0bba09f, group P (without projmemreview), modellabel2 024b611e50 and fix-errors3 873c50ff9a reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent copy review (they made no repo writes) of the q1026-copypass H106 debt: the English and 7 translations of 75 main keys (the translations drafted by this lane), the 5 fr informal and 1 hi fixes, and the strings shipped on dev/1026-next d2a57ac68f with no review entry (not their author; the shipped es and pt-br cloudConnect.notConnected texts are corrections the first reviewer proposed, applied by the lane and passed by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-r5-copyrev\",\n      \"account\": \"Independent copy review, q1026-copypass round 5\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-r6-copyrev\",\n      \"account\": \"Independent copy review, q1026-copypass round 6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026browserext-copyrev\",\n      \"account\": \"Independent review of the Chrome profile hint in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026avatarprops-copyrev\",\n      \"account\": \"Independent copy review of the avatar prop picker in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"train9-union\",\n      \"account\": \"Mechanical check of the two reviewer lists against their parents\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-memhold-copyrev\",\n      \"account\": \"Independent read-only review of the approved SR07c handoff in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026portui-copyrev\",\n      \"account\": \"Independent review of the two Connect Chrome step lines in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026portui-copyrev2\",\n      \"account\": \"Independent re-review of the reworded Connect Chrome step lines in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026portui-copyrev3\",\n      \"account\": \"Independent review of the Connect Chrome paste line as its own step above the switch step in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldertrust-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-foldertrust access-level chip in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldertrust-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second independent read-only copy review of the hi, ja and zh access-level chip corrections the q1026foldertrust-copyrev seat wrote, and of this reviewers list entry pair (wrote none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-copyfix\",\n      \"account\": \"Independent review of file display settings and preview messages in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-copyreview2-rev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy review of the strings the q1026-copyreview2 copy lint lists as open, and of this reviewers list (wrote and reviewed none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-copyreview2-rev3\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy review of the 11 rescue and file display strings MAIN approved in q1026-copyreview2 r3, and of this reviewers list (wrote, proposed and reviewed none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sr11c-copyrev\",\n      \"account\": \"Independent Opus read-only SR11c copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-fpfixA-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for the q1026-fpfixA r4 copy bundles (the Drop pair in seven languages and the 66 inherited fold strings) and this reviewers list; wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-fpfixA-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-fpfixA r4: the de and hi Drop words the first seat (q1026-fpfixA-copyrev) proposed, and this reviewers list; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-copyrev\",\n      \"account\": \"fresh read-only copy seat that q1026-gg4 seated with continue.sh (MAIN-RULING :35287 item 5) for the three trigger link texts in eight languages and this reviewers list; wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-copyrev2\",\n      \"account\": \"second fresh read-only copy seat that q1026-gg4 seated with continue.sh (MAIN-RULING :35287 item 5) for the six No limits summaries the first seat (q1026-gg4-copyrev) failed and reworded, and this reviewers list; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-copyrev3\",\n      \"account\": \"third fresh read-only copy seat that q1026-gg4 seated with continue.sh (MAIN-RULING :35287 item 5) for the de and hi No limits summaries the second seat (q1026-gg4-copyrev2) failed and reworded, and this reviewers list; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-t1fixB-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-t1fixB: gatewayBusy.retrying and memoryReview.forgetNote in all eight packs (left without a review by q1026-ownresend and q1026-forgetnote), the emptied pending list and this reviewers list; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"fencecopy1-opus-copyrev\",\n      \"account\": \"claude opus 5.5, cl-rv-fencecopy1 read-only Forget-fence copy review (sendNotice.forgotten, the will-not-be-sent table); wrote none of the strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-landforget-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-landforget r4: memoryNotes.rescueFolder in English as Sean approved it (SEAN-YES H130w) and its seven translations against it, and this reviewers list; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-projfix-core-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-projfix-core r8: projects.settings.threadsAtOnce and threadsAtOnceHelp (English from the Projects prototype, MAIN-RULING :33263 (2)) in eight languages, and this reviewers list; wrote none of them and proposed none of the first texts (the six shipped de, es, hi, ja, pt-br and zh texts are corrections it proposed, which the lane applied and it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-projfix-core-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-projfix-core r8: the six de, es, hi, ja, pt-br and zh threadsAtOnce corrections the q1026-projfix-core-copyrev seat proposed, the other ten strings, and this reviewers list; wrote, proposed and reviewed none of them before, except that the shipped fr threadsAtOnceHelp text is its own correction, which the lane applied and the q1026-projfix-core-copyrev seat then reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-fix-unstick2-h204p-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-fix-unstick2 H204p: reviewed memoryRecall.murageRestartToSend in en/de/es/fr/hi/ja/pt-br/zh against each pack's murageNotStarted, engine-hook-repair-failed and restoreBlocked wording and MURAGE_RESTART_TO_SEND_LINE; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-projfix-core-mergerev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-projfix-core r10: this reviewers list after the merge of fix/1026-final 7bb723a765 into fix/1026-p01b-default-on (union of both sides' reviewer rows); wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-mergerev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-gg4 r6: this reviewers list after the merge of fix/1026-final af5396584f into fix/1026-gg4 (union of both sides' reviewer rows); wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-final-r34-mergerev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-final r34: this reviewers list after the merge of fix/1026-gg4 95ef2598fa into fix/1026-final (union of both sides' reviewer rows); wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-droidwin-copy-review\",\n      \"account\": \"Independent read-only review of the Droid for Windows card across eight locale catalogs\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-h48copyrev\",\n      \"account\": \"claude opus 5.5, fresh read-only copy seat for q1026-h48copyrev: memoryReview.statePast (H48 Past) in eight languages, with a blind second Opus read; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-p09copyrev\",\n      \"account\": \"claude opus 5.5, fresh read-only copy seat for q1026-p09copyrev: the 16 P09 step-up labels (projectDuplicate, projectExport) in eight languages and hi memoryReview.statePast; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-mergetrain4-union\",\n      \"account\": \"builder seat q1026-mergetrain4: mechanical union of the train 3 (wip/1026-train3-1219 2960731deb, q1026-droidwin) and fix/1026-red10 ae057375e2 (q1026-h48copyrev, q1026-p09copyrev) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-mergetrain4\",\n      \"account\": \"Train 5 copy review for the eight incoming payment hint strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-nightlyreds-copyreview\",\n      \"account\": \"Independent read-only review of the project settings strings in eight supported locales\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-cloudempty-copyrev\",\n      \"account\": \"r171 read-only copy review of the not-connected Murage Cloud screen (five strings, eight languages); proposed the applied alwaysOn rewording and es/hi whileOff wording, then re-reviewed them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-cloudempty-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-cloudempty r171: the eight alwaysOn and the es and hi whileOff texts the q1026-cloudempty-copyrev seat proposed, and this reviewers list entry pair; wrote, proposed and reviewed none of them before, except that the shipped ja alwaysOn text is its own correction, which it then re-reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-train8b-r2-mergerev\",\n      \"account\": \"fresh read-only merge seat for the Train 8b side integration: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifypill-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-notifypill (Notify me v2 item 6): the four pill state strings in eight languages; wrote none of them, proposed the fr needsYouMore and ja needsYouMore/finishedBy corrections, then re-reviewed them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifypill-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-notifypill: the fr needsYouMore and ja needsYouMore/finishedBy texts the q1026-notifypill-copyrev seat proposed, and this reviewers list entry pair; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifycount-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-notifycount (MAIN r196 item 5): the six new Dock menu and Chief at the notch texts in eight languages; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifycount-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-notifycount: this reviewers list entry pair and the five texts corrected after the first seat's fails; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifypill-mergerev\",\n      \"account\": \"fresh read-only merge seat for q1026-notifypillrace: the reviewers list after the union of the notifypill and Train 8 rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifyfix-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-notifyfix r195 (Notify me defect fixes): the five new or changed Notify me strings in eight languages and this reviewers list entry; wrote none of them, except that the shipped ja pill.finishedJob text is its own correction, which it then re-reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifyfix-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the q1026-notifyfix merge of Train 8: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-train8-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the Train 8 intake of the notch pill and Notify me fix lanes: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-deadretry-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only copy seat for q1026-deadretry (MAIN r246 item 1): the shortened restart line of a stopped project step in eight languages; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-deadretry-copyrev2\",\n      \"account\": \"claude opus 5.6 subagent, second fresh read-only copy seat for q1026-deadretry: this reviewers list entry pair and the es, hi and pt-br texts the first seat proposed; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-healthfix-copyrev\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1027-healthfix: the fourteen new Health and Done today strings in eight languages, four of them reworded after a first seat's fails, and this reviewers list entry; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-healthfix-copyrev2\",\n      \"account\": \"claude opus subagent, third fresh read-only copy seat for cl-1027-healthfix: the hi ux.l2a.health.notChecked text the cl-1027-healthfix-copyrev seat proposed, and this reviewers list entry pair; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-cutnotice-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, second fresh read-only copy seat for cl-1027-cutnotice: the two lines for a step that was not carried out, in eight languages, seven of them as the first seat proposed, and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-cutnotice-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the cl-1027-cutnotice merge of dev/1027-next: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-looksmall-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1027-looksmall: the quick panel failure title in eight languages and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-looktoday-copyrev\",\n      \"account\": \"claude opus subagent, fresh copy seat for cl-1027-looktoday: the ten new Today strings in eight languages; wrote none of them, and proposed the thirteen replacement texts that the cl-1027-looktoday-copyrev2 seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-looktoday-copyrev2\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1027-looktoday: the thirteen texts the first seat proposed; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-looktoday-listrev\",\n      \"account\": \"claude opus subagent, third fresh read-only seat for cl-1027-looktoday: the three cl-1027-looktoday entries of this reviewers list and no other text; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-lookhealth-copyrev\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1027-lookhealth: the new and shortened Health strings in eight languages, and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-lookhealth-copyrev2\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1027-lookhealth: the nine strings the cl-1027-lookhealth-copyrev seat reworded, and this reviewers list entry pair; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1027-int3-mergerev\",\n      \"account\": \"claude opus subagent, fresh read-only merge seat for the third train of 1.0.27: the reviewers list after the union of the cutnotice, looksmall, looktoday and lookhealth rows, and this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"noanswer1027-copyrev\",\n      \"account\": \"claude subagent, independent read-only copy review of the 1.0.27 no-answer sentence in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-lookneeds-copyrev\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1027-lookneeds: the two new Needs you lines in eight languages and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1027-int4-mergerev\",\n      \"account\": \"claude opus subagent, fresh read-only merge seat for the fourth train of 1.0.27: the reviewers list after the union of the noanswer1027 and lookneeds rows, and this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-fuigoaccounts-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1027-fuigoaccounts: the four model source lines and the two sign-in error lines in eight languages, and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-signinwords-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1027-signinwords: the two Fuigo sign-in refusal lines in eight languages; wrote none of them; proposed the no Flux Router fix in the two pt-br lines, then passed the corrected text\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1029-answercards-copyrev\",\n      \"account\": \"claude subagents, fresh read-only copy seats for cl-1029-answercards: the answer card and waiting message lines in eight languages; wrote none of them; proposed the corrections of the first round, then passed the corrected text\"\n    }\n  ]\n}\n",
+      "verdict": "pass"
+    }
+  }
+}

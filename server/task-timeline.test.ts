@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { notRunSentence } from "../shared/message-visibility.ts";
 import { timelineEvents } from "../src/lib/taskTimeline.ts";
 
 describe("execution timeline", () => {
@@ -25,6 +27,15 @@ describe("execution timeline", () => {
     expect(timelineEvents([{ ...start, tool: { name: "browser.search", ok: true } }])).toMatchObject([
       { label: "browser.search", state: "complete" },
     ]);
+  });
+
+  it("a step the engine never ran is observed in the chat's own words, never failed or complete", () => {
+    const cut = (tool: object) => timelineEvents([{ id: "cut", role: "bot", kind: "activity", at: 2, tool: { name: "write", ok: false, notRun: true, ...tool } }]);
+    expect(cut({ notRunFile: "report.md" })).toMatchObject([{ state: "observed", kind: "tool", label: "This step was cut off and not carried out: report.md. It changed nothing." }]);
+    expect(cut({})).toMatchObject([{ state: "observed", label: "A step was cut off and not carried out. It changed nothing." }]);
+    // The timeline's copy is the chat's own sentence (toolChip.notRun / notRunFile).
+    const words = readFileSync(new URL("../src/locales/en.json", import.meta.url), "utf8");
+    for (const sentence of [notRunSentence("{file}"), notRunSentence()]) expect(words).toContain(JSON.stringify(sentence));
   });
 
   it("1.0.18 U6 E15: a step the server marked unrecorded reads No result, never running; an unmarked open step keeps running", () => {

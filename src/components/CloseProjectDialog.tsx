@@ -11,9 +11,12 @@ export default function CloseProjectDialog({ layerLifecycle,groupId,goalState,on
   const blocked=["working","planning","awaiting_plan_ok"].includes(goalState ?? "");
   const stopGoal=["paused","awaiting_signoff"].includes(goalState ?? "");
   async function close(){ if(busy||blocked)return;setBusy(true);const result=await projectClient.close(groupId,stopGoal);if(result.ok){await refreshProject(groupId);onClose();}else setError(result.reason);setBusy(false); }
-  return <ProjectBoardDialog layerLifecycle={layerLifecycle} title={t("projects.close.title")} onClose={onClose} returnFocusRef={returnFocusRef}>
-    <p>{blocked ? t("projects.close.blocked") : stopGoal ? t("projects.close.signOff") : t("projects.close.ready")}</p>
-    <p>{t("projects.close.effects")}</p>
-    {error && <p role="alert">{error}</p>}<button className={BOARD_BUTTON} disabled={busy||blocked} onClick={close}>{stopGoal ? t("projects.close.stopAndClose") : t("projects.close.title")}</button>
+  return <ProjectBoardDialog size={440} layerLifecycle={layerLifecycle} title={t("ux.face-g3.close")} onClose={onClose} returnFocusRef={returnFocusRef}
+    actions={<>
+      <button type="button" className={BOARD_BUTTON} data-kind="quiet" onClick={onClose}>{t("ux.face-g3.keep")}</button>
+      <button type="button" className={BOARD_BUTTON} data-kind="primary" disabled={busy||blocked} onClick={close}>{stopGoal ? t("ux.face-g3.stopClose") : t("projects.close.title")}</button>
+    </>}>
+    <p>{blocked ? t("projects.close.blocked") : stopGoal ? t("projects.close.signOff") : t("projects.close.ready")}{" "}{t("projects.close.effects")}</p>
+    {error && <p role="alert">{error}</p>}
   </ProjectBoardDialog>;
 }

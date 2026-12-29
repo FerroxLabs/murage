@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { BackupCoordinator } from "./backup-coordinator.ts";
+import { skippedSummary } from "./backup-skipped-summary.ts";
 import { captureFailureSentence } from "../shared/backup-capture-failure.mjs";
 import { captureFailureDiagnostic } from "../electron/backup-schedule-host.mjs";
 import { InstallationSnapshotError } from "./installation-database-snapshot.ts";
@@ -58,6 +59,10 @@ it("what a verified backup left out is kept for that backup only", () => {
     expect(JSON.parse(readFileSync(join(directory, "backup-last-skipped.json"), "utf8")), "the Backups page reads the recovered rows' line from here").toEqual({ jobId: job, ...recovered });
     coordinator.recordSkipped(job, undefined);
     expect(() => readFileSync(join(directory, "backup-last-skipped.json"))).toThrow();
+    // The worker said that nothing was left out: that answer is kept, so it can be told from no answer.
+    coordinator.recordSkipped(job, { count: 0, items: [], bots: {} });
+    expect(JSON.parse(readFileSync(join(directory, "backup-last-skipped.json"), "utf8"))).toEqual({ jobId: job, count: 0, items: [], bots: {} });
+    expect(skippedSummary({ omitted: [] } as never)).toEqual({ skipped: { count: 0, items: [], bots: {} } });
     // A malformed list is not kept.
     coordinator.recordSkipped(job, { count: 1, items: [{ path: "workspaces/mira/x", reason: "because" }], bots: {} });
     expect(() => readFileSync(join(directory, "backup-last-skipped.json"))).toThrow();

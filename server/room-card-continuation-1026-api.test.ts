@@ -94,7 +94,7 @@ describe.skipIf(process.platform === "win32")("M306 queued room card continuatio
           '    if (roomTimingFs.existsSync(' + replay + ' + ".fail")) throw new Error("fixture setup failed after Stop");\n' +
           '  }\n';
         source = source.replace(resume, '  if (heldId) ' + pauseReplay + resume).replace(request, pauseReplay + request);
-        const stopAwait = '  for (const ask of runningAsks) {\n    await interruptDirectThread';
+        const stopAwait = '  for (const ask of runningAsks) {\n    count(await stopDirect(';
         if (!source.includes(stopAwait)) throw new Error('Project Stop timing anchor changed');
         const stopGate = JSON.stringify(at('project-stop-gate'));
         source = source.replace(stopAwait, '  if (roomTimingFs.existsSync(' + stopGate + ')) {\n' +
@@ -445,8 +445,9 @@ describe.skipIf(process.platform === "win32")("M306 queued room card continuatio
       const before = dumps().length;
       const stop = await api("POST", `/api/groups/${room.id}/project/control/stop`, {});
       expect(stop.status).toBe(200);
-      expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBe(200);
-      await waitIdle(bot.id);
+      // the member's own turn ends by itself: a Stop there would end its waiting resume too (stop-ends-card-resume-1028-api.test.ts)
+      finish(direct);
+      await expect.poll(() => dumps().slice(before).length, { timeout: 20_000 }).toBeGreaterThan(0);
       const marker = remote ? `Murage connection update: the owner signed in to ${new URL(remote.mcpUrl).hostname} again for ${name}.` : "Murage credential update: the user declined";
       const resumedThreads = () => dumps().slice(before)
         .filter(dump => JSON.stringify(dump.prompt).includes(marker))

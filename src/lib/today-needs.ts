@@ -9,7 +9,7 @@
 // Exported:
 //   needsLines(input: NeedsLinesInput): NeedsLines
 //   withoutAnswered(rows, count, answered): the rows and count once a row answered from Today has left
-//   TODAY_QUIET_MS (30 min), SPEND_JUMP_RATIO (3), SPEND_JUMP_FLOOR_USD (0.5), NEEDS_LINE_CAP (3)
+//   STILL_WORKING_MS (10 min), SPEND_JUMP_RATIO (3), SPEND_JUMP_FLOOR_USD (0.5), NEEDS_LINE_CAP (3)
 //   types NeedsLinesInput, NeedsLines, NeedsLine, NeedsLineKind, NeedsTarget, ReconnectAppRow, BusyHandoffRow
 //
 // Order: Decide (approvals and questions, oldest first), then Worth a look: reconnect, failed routine, quiet bot,
@@ -24,14 +24,16 @@ import { formatClock } from "@/lib/clock-format";
 import { formatUsd } from "@/lib/usage";
 import type { Routine, RoutineRun } from "@/lib/routines";
 import { routineErrorText } from "@/lib/routine-error";
-import { workingNow } from "@/lib/working-now";
-import type { Bot } from "@/state/store";
+import { STILL_WORKING_MS, workingNow } from "@/lib/working-now";
+import type { Bot, Group } from "@/state/store";
+import { allHeldTasks, findTask } from "./task-window";
+import { hostStoppedReason, isStoppedMidDesktopAction } from "../../shared/host-stop";
+import { failureRowText } from "../../shared/murage-start-failure";
+import "./face-last2-words";
 import type { NeedsSummaryRow } from "@/components/shell/shell-contract";
 import type { ConnectionToRestore } from "../../shared/inbox";
 import type { TodayText } from "./today-model";
 
-/** A working bot quiet this long gets a Worth a look row. Never "stuck": the server's stall stop is 60 min. */
-export const TODAY_QUIET_MS = 30 * 60_000;
 export const SPEND_JUMP_RATIO = 3;
 export const SPEND_JUMP_FLOOR_USD = 0.5;
 export const NEEDS_LINE_CAP = 3;
@@ -44,7 +46,7 @@ export interface ReconnectAppRow { slug: string; label: string }
 /** One row of GET /api/team-map?phase=busy `queued`. */
 export interface BusyHandoffRow { sourceBotId: string; targetBotId: string; sourceThreadId?: string; reason?: string }
 
-export type NeedsLineKind = "approval" | "question" | "connection" | "restore" | "reconnect" | "failed" | "quiet" | "handoff" | "spendJump";
+export type NeedsLineKind = "approval" | "question" | "connection" | "restore" | "reconnect" | "failed" | "quiet" | "interrupted" | "handoff" | "spendJump";
 
 /** What pressing the row does. */
 export type NeedsTarget =
@@ -56,6 +58,7 @@ export type NeedsTarget =
   | { type: "link"; threadId: string; messageId: string }
   /** a bot's conversation */
   | { type: "chat"; botId: string; threadId?: string }
+  | { type: "room"; groupId: string; threadId: string }
   /** the routine run's result */
   | { type: "run"; botId: string; routineId: string; runId: string; threadId?: string }
   /** the Usage page */
@@ -78,7 +81,7 @@ export interface NeedsLine {
 }
 
 /** Where a Decide row's card lives, and the bot asking (the fresh-auth prompt names it). */
-export interface NeedsRequest { threadId: string; messageId: string; version: string; botName?: string }
+export interface NeedsRequest { threadId: string; messageId: string; version: string; botName?: string; review?: boolean }
 
 /** A row answered from Today leaves at once, and the count drops with it. The count comes from ONE snapshot
  *  (APPROVALS-SIMPLE-1018, needs-inline Astra r2 Medium): `rowsCount` is the owed total of the same read as `rows`, so
@@ -107,7 +110,8 @@ export interface NeedsLinesInput {
   handoffs: readonly BusyHandoffRow[];
   routines: readonly Pick<Routine, "id">[];
   runs: readonly RoutineRun[];
-  bots: readonly Pick<Bot, "id" | "name" | "threadId" | "busy" | "activity" | "turnStartedAt" | "tasks">[];
+  bots: readonly Pick<Bot, "id" | "name" | "threadId" | "busy" | "activity" | "turnStartedAt" | "tasks" | "sidebarLine">[];
+  groups?: readonly Group[];
   botNames: Readonly<Record<string, string>>;
   /** lines shown before "and {n} more"; default NEEDS_LINE_CAP. Detailed passes Infinity. */
   cap?: number;
@@ -172,7 +176,7 @@ export function needsLines(input: NeedsLinesInput): NeedsLines {
       // Rows arrive oldest first; an owed row with no segment is still owed and still nameable.
       const botName = row.botId ? input.botNames[row.botId] : undefined;
       const request = row.request ? { request: { ...row.request, ...(botName ? { botName } : {}) } } : {};
-      decide.push({ id: row.id, level: "decide", kind: row.segment === "question" ? "question" : "approval", text: { raw: row.line }, meta: row.meta ? { raw: row.meta } : null, detail: null, act: { key: "ux.l2a.today.act.open" }, target, ...request });
+      decide.push({ id: row.id, level: "decide", kind: row.segment === "question" ? "question" : "approval", text: { raw: row.line }, meta: row.meta ? { raw: row.meta } : null, detail: null, act: { key: row.request?.review ? "ux.l2a.today.act.review" : "ux.l2a.today.act.open" }, target, ...request });
     }
   }
 
@@ -233,19 +237,16 @@ export function needsLines(input: NeedsLinesInput): NeedsLines {
       };
     });
 
-  // Quiet bot: working, and nothing new for TODAY_QUIET_MS since the later of the turn's start and the last row.
+  // Quiet bot: working, and nothing new for STILL_WORKING_MS since the later of the turn's start and the last row.
   const quietest = new Map<string, { quiet: number; threadId: string; botName: string }>();
   for (const item of workingNow(input.bots)) {
     const bot = input.bots.find((entry) => entry.id === item.botId);
     const task = bot?.tasks?.find((entry) => entry.threadId === item.threadId);
-    // Explicit `activity === "working"` only: workingNow also counts a bare `busy` with no activity, which is not
-    // enough to call a bot quiet.
-    if (!(task?.activity === "working" || (item.threadId === bot?.threadId && bot?.activity === "working"))) continue;
     const last = task?.lastActivityAt;
     const stamps = [item.since, finite(last) && last > 0 ? last : null].filter((value): value is number => value !== null);
     if (!stamps.length) continue;
     const quiet = now - Math.max(...stamps);
-    if (quiet < TODAY_QUIET_MS) continue;
+    if (quiet < STILL_WORKING_MS) continue;
     const held = quietest.get(item.botId);
     if (!held || quiet > held.quiet) quietest.set(item.botId, { quiet, threadId: item.threadId, botName: item.botName });
   }
@@ -254,6 +255,36 @@ export function needsLines(input: NeedsLinesInput): NeedsLines {
     text: { key: "ux.l2a.today.look.quiet", params: { bot: entry.botName || name(botId), n: Math.floor(entry.quiet / 60_000) } },
     meta: null, detail: null, act: { key: "ux.l2a.today.act.watch" }, target: { type: "chat" as const, botId, threadId: entry.threadId },
   }));
+
+  // The sidebar head is available even before a transcript is opened. Never copy error details into Today.
+  const interrupted: NeedsLine[] = [];
+  const stopped = (line: Bot["sidebarLine"]) => line?.kind === "activity" && line.role === "bot" &&
+    (hostStoppedReason(line.tool?.name) || isStoppedMidDesktopAction(line.tool?.name) || failureRowText(line.tool) !== undefined);
+  const add = (name: string, title: string, target: Extract<NeedsTarget, { type: "chat" | "room" }>) => {
+    interrupted.push({
+      id: `interrupted:${target.threadId}`, level: "look", kind: "interrupted", target,
+      text: { key: "ux.face-last2.interrupted", params: { chat: title ? `${name} · ${title}` : name } },
+      meta: null, detail: null, act: { key: "ux.l2a.today.act.open" },
+    });
+  };
+  for (const bot of input.bots) {
+    if (!stopped(bot.sidebarLine)) continue;
+    const task = findTask(bot, bot.threadId);
+    const activity = task?.activity ?? bot.activity;
+    if ((task?.busy ?? bot.busy) || activity === "working" || activity === "waiting-on-you") continue;
+    add(bot.name, task?.title ?? "", { type: "chat", botId: bot.id, threadId: bot.threadId });
+  }
+  for (const group of input.groups ?? []) {
+    if (group.hidden) continue;
+    for (const task of allHeldTasks(group)) {
+      const current = group.threadId === task.threadId;
+      if (group.workingThreads?.[task.threadId] || (current && (group.busyBotId || (!group.workingThreads && group.working)))) continue;
+      if (task.projectStatus && task.projectStatus !== "idle") continue;
+      if (task.projectUnfinished || (current && stopped(group.sidebarLine))) {
+        add(group.name, task.title, { type: "room", groupId: group.id, threadId: task.threadId });
+      }
+    }
+  }
 
   // Waiting hand-off: the read is already busy only; one row per source, teammate and conversation.
   const handoffSeen = new Set<string>();
@@ -299,7 +330,7 @@ export function needsLines(input: NeedsLinesInput): NeedsLines {
     detail: null, act: { key: "ux.l2a.today.look.spendAct" }, target: { type: "usage" as const },
   }));
 
-  const look = [...reconnect, ...failed, ...quiet, ...handoff, ...spend];
+  const look = [...reconnect, ...failed, ...quiet, ...interrupted, ...handoff, ...spend];
   const all = [...decide, ...look];
   const cap = input.cap === undefined ? NEEDS_LINE_CAP : Math.max(0, input.cap);
   const lines = Number.isFinite(cap) ? all.slice(0, Math.floor(cap)) : all;

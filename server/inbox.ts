@@ -1,4 +1,5 @@
-import { INBOX_RAW_COLUMNS_V4 } from "./inbox-projection-v4.ts";
+import { TURN_INTERRUPTED_NOTE } from "./turn-outcome.ts";
+import { INBOX_RAW_COLUMNS_V4, INBOX_RAW_VALID_V4 } from "./inbox-projection-v4.ts";
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
 import { Worker } from "node:worker_threads";
 import { inboxDeferredDrain, INBOX_FILL_MAX_HOLD_MS, type InboxDeferredSql } from "./inbox-fill-worker.ts";
@@ -8,7 +9,7 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { InboxItem, InboxPage, InboxQuery, InboxStateUpdate } from "../shared/inbox.ts";
 import { INBOX_DECISION_STATUSES, INBOX_RUN_ON_CARD_STATUSES, INBOX_TO_READ_STATUSES } from "../shared/inbox.ts";
-import { sanitizeBotDisplayMessage, sanitizeDisplayTextUnit, senderWithheld, storedRowReadMetadata } from "./transcript-page.ts";
+import { sanitizeBotDisplayMessage, sanitizeDisplayTextUnit, storedRowReadMetadata } from "./transcript-page.ts";
 import { redactOwnerHistory, redactSecretsInText } from "./redact.ts";
 import { replyHiddenFromBots } from "./memory/revoke-commit.ts";
 import { type RoutineRollup, type RoutineRunFact, connectionsToRestore, rollUpRoutineRuns, routineConnectionEligible } from "./inbox-rollup.ts";
@@ -57,8 +58,6 @@ export interface InboxAccess {
   routinePreparing?: boolean;
   owner: boolean;
   threads: readonly InboxThread[];
-  /** The reader's sender context (index.ts transcriptViewer): a command search never matches a row withheld from it (transcript-page.ts senderWithheld). */
-  viewer?: string;
   routineRuns?: readonly InboxRoutineRun[];
   /** An audience-specific aggregate maintained by source deltas. It already
    * includes card/record de-duplication, the two source caps and these thread
@@ -122,6 +121,7 @@ const PREVIEW_CHARS = 2048;
 // Match the decision registry's question discriminator, including folder trust.
 const QUESTION_CARD = `(COALESCE(json_extract(m.json,'$.card.folderTrust'),0) IN (0,'')
   AND (json_type(m.json,'$.card.question')='text' OR json_type(m.json,'$.card.questions')='array'))`;
+const interrupted = `(json_extract(m.json,'$.murageLine')=1 AND json_extract(m.json,'$.tool.name')='${TURN_INTERRUPTED_NOTE.replaceAll("'", "''")}')`;
 const RAW_COLUMNS = `m.rowid AS source_row, m.thread_id, m.id AS message_id, m.at, m.kind,
     COALESCE(json_extract(m.json,'$.card.expired'),0) AS expired,
     json_extract(m.json,'$.routineRun.runId') AS run_id, json_extract(m.json,'$.routineRun.routineId') AS routine_id,
@@ -181,6 +181,7 @@ const RAW_COLUMNS = `m.rowid AS source_row, m.thread_id, m.id AS message_id, m.a
         WHEN json_extract(m.json,'$.actorKind')='murage' AND json_extract(m.json,'$.murage.kind')='status' AND json_type(m.json,'$.murage.digestDay')='text' THEN 'Daily digest'
         WHEN json_extract(m.json,'$.tool.authRequired')=1 THEN 'Sign in needed'
         WHEN json_extract(m.json,'$.tool.setup')=1 THEN 'Setup needed'
+        WHEN ${interrupted} THEN 'Run interrupted'
         ELSE 'Provider needs attention' END
       ELSE 'Provider needs attention' END, 1, ${PREVIEW_CHARS}) AS title,
     -- WHICH OF THE FIVE LISTS THIS BELONGS IN.
@@ -213,7 +214,7 @@ const RAW_VALID = `CASE WHEN json_valid(m.json) THEN CASE m.kind
       WHEN 'mcpSignIn' THEN json_type(m.json,'$.mcpSignIn')='object'
       WHEN 'routine.run' THEN json_extract(m.json,'$.routineRun.status') NOT IN ('queued','running')
       WHEN 'goal.run' THEN json_extract(m.json,'$.goalRun.status')!='working'
-      WHEN 'activity' THEN (json_extract(m.json,'$.actorKind')='murage' AND json_extract(m.json,'$.murage.kind')='status' AND json_type(m.json,'$.murage.digestDay')='text') OR (json_extract(m.json,'$.tool.ok')=0 AND (json_extract(m.json,'$.tool.setup')=1 OR json_extract(m.json,'$.tool.authRequired')=1 OR json_type(m.json,'$.tool.providerError')='object'))
+      WHEN 'activity' THEN (json_extract(m.json,'$.actorKind')='murage' AND json_extract(m.json,'$.murage.kind')='status' AND json_type(m.json,'$.murage.digestDay')='text') OR (json_extract(m.json,'$.tool.ok')=0 AND (${interrupted} OR json_extract(m.json,'$.tool.setup')=1 OR json_extract(m.json,'$.tool.authRequired')=1 OR json_type(m.json,'$.tool.providerError')='object'))
       WHEN 'text' THEN json_type(m.json,'$.artifactIds[0]')='text' AND length(json_extract(m.json,'$.artifactIds[0]'))=36
     END ELSE 0 END`;
 const PROJECTED_KINDS = "'options','secret','connector','mcpSignIn','routine.run','goal.run','activity','text'";
@@ -498,10 +499,11 @@ export function downgradeInboxProjectionToV4(db: DatabaseSync): void {
   beginWrite(db, "inbox_projection_downgrade");
   try {
     dropInboxProjection(db);
-    const ddl = PROJECTION_DDL.replaceAll(RAW_COLUMNS, INBOX_RAW_COLUMNS_V4)
+    const v4 = (sql: string) => sql.replaceAll(RAW_COLUMNS, INBOX_RAW_COLUMNS_V4).replaceAll(RAW_VALID, INBOX_RAW_VALID_V4);
+    const ddl = v4(PROJECTION_DDL)
       .replace(/(CREATE INDEX IF NOT EXISTS \w+)_5\b/g, "$1_4");
     db.exec(ddl);
-    db.exec(`${RAW_INSERT} ${projectedRows("1").replace(RAW_COLUMNS, INBOX_RAW_COLUMNS_V4)};
+    db.exec(`${RAW_INSERT} ${v4(projectedRows("1"))};
       ${MARK_INSERT} ${markRows("1")};
       INSERT INTO inbox_projection_state(name,done,cursor) VALUES('layout',1,4);
       INSERT INTO inbox_projection_state(name,done,cursor) SELECT 'inbox',1,COALESCE(max(rowid),0) FROM messages;`);
@@ -551,6 +553,10 @@ function createInboxProjection(db: DatabaseSync): void {
       : undefined;
     const fresh = layout !== PROJECTION_VERSION;
     if (fresh) retireInboxProjection(db, layout);
+    // Refresh the two writers on an existing layout without retiring the owner's filled inbox.
+    else if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name IN ('inbox_project_insert','inbox_project_update') AND instr(sql,?)=0").get(TURN_INTERRUPTED_NOTE)) {
+      db.exec("DROP TRIGGER IF EXISTS inbox_project_insert; DROP TRIGGER IF EXISTS inbox_project_update");
+    }
     db.exec(PROJECTION_DDL);
     if (fresh) db.prepare("INSERT OR REPLACE INTO inbox_projection_state(name,done,cursor) VALUES('layout',1,?)").run(PROJECTION_VERSION);
     const marker = db.prepare("SELECT 1 FROM inbox_projection_state WHERE name='inbox'").get() !== undefined;
@@ -940,13 +946,11 @@ const approvalSearchReady = new WeakSet<DatabaseSync>();
 
 function registerApprovalSearch(db: DatabaseSync) {
   if (approvalSearchReady.has(db)) return;
-  db.function("inbox_approval_matches", { directOnly: true }, (json, threadId, messageId, needle, viewer) => {
-    if (typeof json !== "string" || typeof threadId !== "string" || typeof messageId !== "string" || typeof needle !== "string" || (viewer !== null && typeof viewer !== "string")) return 0;
+  db.function("inbox_approval_matches", { directOnly: true }, (json, threadId, messageId, needle) => {
+    if (typeof json !== "string" || typeof threadId !== "string" || typeof messageId !== "string" || typeof needle !== "string") return 0;
     try {
       const row = rowToMessage({ json });
       if (row.role !== "bot" || row.kind !== "options" || !row.card?.requestId || !row.card.subtitle || row.card.cardClass?.reason === "question") return 0;
-      // A command sent from another sender context than the reader's is not theirs to find.
-      if (senderWithheld(row, viewer ?? undefined)) return 0;
       const shown = sanitizeBotDisplayMessage(row, storedRowReadMetadata(row, false, undefined, threadId)) as { card?: { subtitle?: unknown } };
       const subtitle = shown.card?.subtitle;
       // Apply the owner-history credential rules too, which also mask very short labelled values.
@@ -1107,9 +1111,10 @@ function item(row: Row, access: InboxAccess): InboxItem {
   const segment = nativeQuestion ? "question" as const : onCard ? "routine" as const : (["approval", "question", "connection", "routine", "result"] as const)
     .find(value => value === row.segment) ?? "result";
   const [title, summary, sourceLabel] = sanitizeDisplayTextUnit([nativeQuestion ? message.card.expired ? "Question expired" : "Question needs an answer" : row.title, row.summary, source.label]);
+  const botId = source.botId ?? (kind === "request" && typeof message.from?.botId === "string" ? message.from.botId : undefined);
   return { id: Buffer.from(row.source_key).toString("base64url"), version: revision, kind, segment, status: row.status,
     decision, toRead: row.to_read === 1, title: text(title, 120), summary: text(summary, row.status === "digest" ? 1000 : 280),
-    sourceLabel: text(sourceLabel, 100), ...(source.botId ? { botId: source.botId } : {}), at: row.at,
+    sourceLabel: text(sourceLabel, 100), ...(botId ? { botId } : {}), at: row.at,
     read: row.read_version === revision, snoozedUntil: row.snoozed_until, duplicates: row.copies,
     ...(row.kind === "connector" && row.status === "pending" && source.botId ? { dismissible: true as const } : {}),
     // A sign-in card is set aside through its own route, which names the bot
@@ -1323,9 +1328,9 @@ function inboxPage(db: DatabaseSync, query: InboxQuery, access: InboxAccess, now
       THEN CASE WHEN expired=1 THEN 'Question expired' ELSE 'Question needs an answer' END ELSE title END`;
     if (search) registerApprovalSearch(db);
     const filter = `${view === "questions" ? "1" : listed}${view === "approvals" ? " AND source_key NOT IN (SELECT value FROM json_each(?))" : ""}${corrected ? ` AND NOT ${RUN_ON_CARD()}` : ""} AND ${SCOPE}${includeSnoozed ? "" : ` AND ${NOT_SNOOZED}`}${search ? ` AND (instr(lower(${searchTitle} || ' ' || summary || ' ' || status),?)>0
-        OR CASE WHEN segment='approval' AND decision=1 AND expired=0 THEN inbox_approval_matches(${ITEM_JSON},thread_id,message_id,?,?) ELSE 0 END
+        OR CASE WHEN segment='approval' AND decision=1 AND expired=0 THEN inbox_approval_matches(${ITEM_JSON},thread_id,message_id,?) ELSE 0 END
         OR thread_id IN (SELECT json_extract(value,'$.threadId') FROM json_each(?) WHERE instr(lower(json_extract(value,'$.label')),?)>0))` : ""}`;
-    const filterParams = [...(view === "questions" || view === "approvals" ? [nativeKeys] : []), allowed, ...(includeSnoozed ? [] : [now]), ...(search ? [search, search, access.viewer ?? null, labels, search] : [])];
+    const filterParams = [...(view === "questions" || view === "approvals" ? [nativeKeys] : []), allowed, ...(includeSnoozed ? [] : [now]), ...(search ? [search, search, labels, search] : [])];
     const badges = BADGES();
     const kept = db.prepare(`SELECT SUM(${includeSnoozed ? "v" : "l"}_${ident(view)}) AS total, SUM(o_approvals) AS approvals, SUM(o_questions) AS questions,
       SUM(o_connections) AS connections, SUM(o_decisions) AS decisions, SUM(o_unread) AS to_read FROM inbox_counts WHERE ${SCOPE}`).get(allowed) as Record<string, number | null>;

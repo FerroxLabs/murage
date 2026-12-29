@@ -26,7 +26,7 @@ describe("optional browser resolver and installation", () => {
     writeFileSync(join(bundle, "chrome/chrome-headless-shell-mac-arm64/chrome-headless-shell"), "signed Chrome", { mode: 0o700 });
     const options = { platform: "darwin" as const, arch: "arm64", env: { MURAGE_RESOURCES_PATH: resources, PATH: bundle } };
     macAdmission.mockReturnValue(true);
-    expect(browserEngineStatus(options)).toMatchObject({ kind: "ready", version: `${AGENT_BROWSER_VERSION}-omb.1`, runtimeVerified: false });
+    expect(browserEngineStatus(options)).toMatchObject({ kind: "ready", version: `${AGENT_BROWSER_VERSION}-omb.3`, runtimeVerified: false });
     expect(macAdmission).toHaveBeenCalledWith(resources, expect.any(String), true);
     macAdmission.mockReturnValue(false);
     expect(resolveAgentBrowserBinary(options)).toBeNull();
@@ -334,24 +334,24 @@ describe("optional browser resolver and installation", () => {
       const asset = resolveAgentBrowserReleaseAsset(platform, arch, musl)!;
       expect(asset.sha256).toMatch(/^[a-f0-9]{64}$/u);
       expect(asset.bytes).toBeGreaterThan(12_000_000);
-      const revision = "0.45.0-omb.1"; // one revision for every target (Windows adds the no-console patch; linux-x64 is the glibc-floor build)
+      const revision = "0.45.1-omb.3"; // one revision for every target (Windows adds the no-console patch; linux-x64 is the glibc-floor build)
       expect(asset.version).toBe(revision);
       expect(agentBrowserReleaseUrl(asset)).toBe(`https://github.com/FerroxLabs/murage/releases/download/browser-engine-v${revision}/${asset.asset}`);
       expect(asset.asset).toBe(`agent-browser-${asset.target}-${revision}${platform === "win32" ? ".exe" : ""}`);
     }
   });
-  it("every target resolves from the one 0.45.0-omb.1 release (own tag and asset per target)", () => {
-    const expected = { "darwin-arm64": "omb.1", "darwin-x64": "omb.1", "linux-arm64": "omb.1", "linux-musl-arm64": "omb.1", "linux-musl-x64": "omb.1", "linux-x64": "omb.1", "win32-x64": "omb.1" } as const;
+  it("every target resolves from the one 0.45.1-omb.3 release (own tag and asset per target)", () => {
+    const expected = { "darwin-arm64": "omb.3", "darwin-x64": "omb.3", "linux-arm64": "omb.3", "linux-musl-arm64": "omb.3", "linux-musl-x64": "omb.3", "linux-x64": "omb.3", "win32-x64": "omb.3" } as const;
     const lookups = [["darwin", "arm64", false], ["darwin", "x64", false], ["linux", "arm64", false], ["linux", "arm64", true], ["linux", "x64", true], ["linux", "x64", false], ["win32", "x64", false]] as const;
     for (const [platform, arch, musl] of lookups) {
       const asset = resolveAgentBrowserReleaseAsset(platform, arch, musl)!;
       const rev = expected[asset.target as keyof typeof expected];
-      expect(asset.version).toBe(`0.45.0-${rev}`);
-      expect(asset.url).toBe(`https://github.com/FerroxLabs/murage/releases/download/browser-engine-v0.45.0-${rev}/${asset.asset}`);
+      expect(asset.version).toBe(`0.45.1-${rev}`);
+      expect(asset.url).toBe(`https://github.com/FerroxLabs/murage/releases/download/browser-engine-v0.45.1-${rev}/${asset.asset}`);
     }
     const linux = resolveAgentBrowserReleaseAsset("linux", "x64", false)!;
-    expect(linux.asset).toBe("agent-browser-linux-x64-0.45.0-omb.1");
-    expect(linux.url).toBe("https://github.com/FerroxLabs/murage/releases/download/browser-engine-v0.45.0-omb.1/agent-browser-linux-x64-0.45.0-omb.1");
+    expect(linux.asset).toBe("agent-browser-linux-x64-0.45.1-omb.3");
+    expect(linux.url).toBe("https://github.com/FerroxLabs/murage/releases/download/browser-engine-v0.45.1-omb.3/agent-browser-linux-x64-0.45.1-omb.3");
   });
   it("promotes only exact size/digest downloads, preserving an existing binary on rejection", async () => {
     const dataDir = temporary();
@@ -528,7 +528,7 @@ describe("owned engine process commands", () => {
     await closeAgentBrowserSession({ command: binary, args: [], env: { RECEIPT: receipt, AGENT_BROWSER_SESSION: "owned-session" } });
     expect(readFileSync(receipt, "utf8")).toBe("--session\nowned-session\nclose\n");
     writeFileSync(binary, "#!/bin/sh\necho agent-browser 0.1.0\n", { mode: 0o700 });
-    await expect(verifyAgentBrowserBinary(binary, { PATH: "/bin" })).rejects.toThrow(/0.45.0/u);
+    await expect(verifyAgentBrowserBinary(binary, { PATH: "/bin" })).rejects.toThrow(/0.45.1/u);
   });
 });
 
@@ -577,7 +577,7 @@ for (const arch of ["x64", "arm64"] as const) {
       const good = join(dataDir, "cloud-engine");
       const old = join(dataDir, "old-engine");
       writeFileSync(good, "#!/bin/sh\necho 'agent-browser 0.45.0'\n", { mode: 0o700 });
-      writeFileSync(old, "#!/bin/sh\necho 'agent-browser 0.38.1'\n", { mode: 0o700 });
+      writeFileSync(old, "#!/bin/sh\necho 'agent-browser 0.45.1'\n", { mode: 0o700 });
       await expect(verifyAgentBrowserBinary(good, { PATH: "/bin" })).resolves.toBeUndefined();
       await expect(verifyAgentBrowserBinary(old, { PATH: "/bin" })).rejects.toThrow(/required/);
     } finally {

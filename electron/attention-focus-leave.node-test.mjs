@@ -138,8 +138,7 @@ for (const [origin, platform] of [["upgrade", "darwin"], ["upgrade", "win32"], [
     r.shows[0].emit("click");
     assert.deepEqual(r.opened.map(({ threadId, messageId }) => [threadId, messageId]), [["t1", "m1"]]);
     await r.tick(ONE_H_44);
-    // R5 half 2 (GH#33): a new install reminds after its default 5 minutes, once; upgrades default to Never.
-    assert.equal(r.shows.length, r.state.nudgeMinutes > 0 ? 2 : 1);
+    assert.equal(r.shows.length, 2, "one reminder by default, including upgrades without saved choices");
   });
 }
 
@@ -167,6 +166,7 @@ test("R0 control: changing Murage windows is not leaving", async () => {
 
 test("R0 sensitivity: an unfocused live card posts now and does not repeat on a later leave", async () => {
   const r = rig({ focused: false });
+  r.state.nudgeMinutes = 0; // A saved Never isolates leave and retry timers from reminders.
   r.insert();
   assert.equal((await r.offer()).decision, "notify");
   await r.present();
@@ -413,6 +413,7 @@ test("R6: a failed exact read never serves as liveness and focusing cancels its 
 
 test("R6: an expected missing transport retries, and a closed Cloud home does not", async () => {
   const r = rig({ focused: false });
+  r.state.nudgeMinutes = 0; // A saved Never isolates leave and retry timers from reminders.
   await r.tick(1500);
   r.insert();
   r.controls.localReady = false;

@@ -11,7 +11,7 @@
 // the preload's MURAGE_TEST_DELIVERY_REFUSED file exists the asking turn's adapter stays live but does not take the owner's
 // Allow and its stop resolves stop-failed (index.ts decisionTargetAdapter, test-only seam), so the decision layer keeps the
 // ask retryable (deliveryRetry "offered"). The file is then removed, and a retry reaches the real adapter and the waiting CLI.
-// The page wire shows a card by its handle and drops its request id and deliveryRetry, so the test reads both from the card's
+// The page wire shows a card by its handle and drops its request id, so the test reads that and the retry state from the card's
 // durable row in messages.db (read-only, as testing/display-fixture.ts does), the same row the retry route resolves.
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";

@@ -39,7 +39,7 @@ export async function startFakeVapi(options: FakeVapiOptions = {}) {
     }
     if (req.destroyed) return;
     let body: Record<string, unknown> | undefined;
-    if (entry.method === "POST") {
+    if (entry.method === "POST" || entry.method === "PATCH") {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk);
       const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString());
@@ -57,6 +57,7 @@ export async function startFakeVapi(options: FakeVapiOptions = {}) {
     }
     const assistant = entry.path.match(/^\/assistant\/([\w-]+)$/);
     if (assistant && entry.method === "GET" && assistants.has(assistant[1]!)) return reply(200, { ...assistants.get(assistant[1]!), id: assistant[1] });
+    if (assistant && entry.method === "PATCH" && assistants.has(assistant[1]!)) { assistants.set(assistant[1]!, { ...assistants.get(assistant[1]!), ...body }); return reply(200, { id: assistant[1] }); }
     if (assistant && entry.method === "DELETE") return reply(assistants.delete(assistant[1]!) ? 200 : 404, {});
     if (entry.path === "/call" && entry.method === "POST" && body) {
       const id = `fixture-call-${++creates}`;

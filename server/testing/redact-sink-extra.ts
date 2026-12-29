@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { fixtureBotFolder } from './bot-folder-fixture.ts';
+import { recordEvents } from './events.ts';
+import { admittedFixtureInstance } from './mcp-admission-fixture.ts';
 import { mindMapZip } from './xmind-fixture.ts';
 import { stripVTControlCharacters } from 'node:util';
 import * as transcript from '../transcript-page.ts';
@@ -295,6 +298,12 @@ export const extraSinkWitnesses: Record<string, () => unknown> = {
         expect(result).toEqual({ ok: true });
         output(doneWhenBriefLine(result.ok ? result.value : undefined));
     },
+    'server/step-facts.ts': async () => {
+        const { cleanStep, commandKind, stepKind } = await import('../step-facts.ts');
+        const kept = [stepKind({ name: 'Grep', input: { pattern: key, path: '/fixture/' + key } }), commandKind([{ type: 'read', command: 'cat ' + key, path: key }]), cleanStep({ file: key + '.md', folder: 'Fixture ' + key, ended: 'done' })];
+        expect(kept).toEqual(['search', 'read', { ended: 'done' }]);
+        output(kept);
+    },
     'server/feedback-relay.ts': async () => {
         const { relayFeedback } = await import('../feedback-relay.ts');
         const bodies: unknown[] = [];
@@ -326,6 +335,29 @@ export const extraSinkWitnesses: Record<string, () => unknown> = {
         expect(rows).toHaveLength(1);
         expect(rows[0]).toMatchObject({ msg: { event: 'events_omitted' } });
         output(rows);
+    },
+    'server/drivers/codex.ts': async () => {
+        const { CodexDriver } = await import('../drivers/codex.ts');
+        const prefix = 'x'.repeat(384) + ' ';
+        const instance = await admittedFixtureInstance(CodexDriver.create({
+            instanceId: 'sink', displayName: 'Codex', enabled: true,
+            config: { cli: join(process.cwd(), 'server/testing/fake-codex-app-server.ts'), fullAuto: false },
+            environment: { FAKE_CODEX_MODE: 'terminal-error-duplicate', FAKE_CODEX_LIMIT_TEXT: prefix + key },
+        }));
+        const recorder = recordEvents(instance.adapter);
+        try {
+            await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: 'sink', text: 'hi' });
+            await recorder.until(e => e.type === 'turn.completed');
+            const errors = recorder.events.filter(e => e.type === 'runtime.error');
+            expect(errors).toHaveLength(1);
+            expect(errors[0]!.message.startsWith(prefix)).toBe(true);
+            expect(errors[0]!.message.length).toBeLessThanOrEqual(400);
+            expect(errors[0]!.message).not.toContain(key.slice(0, 12));
+            output(errors);
+        } finally {
+            recorder.stop();
+            await instance.dispose();
+        }
     },
     'server/drivers/codex-unsupported-calls.ts': async () => {
         const { rolloutMark, reportUnsupportedCalls } = await import('../drivers/codex-unsupported-calls.ts');
@@ -513,11 +545,14 @@ export const extraSinkWitnesses: Record<string, () => unknown> = {
         output(result);
         const {channelReplyText} = await import('../draft-only.ts');
         const { redactConfiguredValues } = await import('../../shared/configured-value-redaction.cjs');
+        const { RUN_OUTPUT_MAX } = await import('../routines.ts');
+        const whole = nodes(file, node => ts.isFunctionDeclaration(node) && node.name?.text === 'withWholeAnswer');
+        expect(whole).toHaveLength(1);
         const channels = nodes(file, node => ts.isReturnStatement(node) && Boolean(node.expression?.getText(file).startsWith('run ? { status: run.status, output: channelReplyText')));
         expect(channels).toHaveLength(5);
         for(const node of channels){
             const run = {status:'completed',botId:'fixture',output:poison,error:poison};
-            const bytes = execute('return '+(node as ts.ReturnStatement).expression!.getText(file)+';', {...redact,...transcript,run,store:{bot:()=>({id:'fixture',name:'Fixture'})},channelReplyText,redactConfiguredValues,channelLimitNotice:()=>undefined,appToken:'fixture',botToken:'fixture'});
+            const bytes = execute(whole[0].getText(file)+'\nreturn '+(node as ts.ReturnStatement).expression!.getText(file)+';', {...redact,...transcript,RUN_OUTPUT_MAX,run,store:{bot:()=>({id:'fixture',name:'Fixture'})},channelReplyText,redactConfiguredValues,channelLimitNotice:()=>undefined,appToken:'fixture',botToken:'fixture'});
             expect(bytes.status).toBe('completed');output(bytes);expect(run.output).toBe(poison);
         }
         for(const marker of ['turn.retrying thread=','runtime.error thread=','[output-publication]',"[routines] a run's result",'could not get ready in','back after a failed setup','[setup-brief]']){

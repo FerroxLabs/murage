@@ -4,9 +4,10 @@ import {it,expect,beforeAll,afterAll} from "vitest";
 import {execFileSync} from "node:child_process";
 import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
-import {dirname,join,resolve} from "node:path";
+import {join} from "node:path";
+import {stageNativeMeter} from "../memory/testing/native-meter-build.ts";
 let root:string;
-beforeAll(()=>{root=mkdtempSync(join(tmpdir(),"sentinel-native-"));execFileSync("cc",["-std=c11","-D_GNU_SOURCE","-O2","-Wall","-Werror","-fPIC","-shared","-DNAPI_VERSION=9","-I",resolve(dirname(process.execPath),"../include/node"),"native/engine-exclusion/exclusion.c","native/engine-exclusion/meter.c","-o",join(root,"engine-exclusion.node")]);});
+beforeAll(()=>{root=mkdtempSync(join(tmpdir(),"sentinel-native-"));stageNativeMeter(root);});
 afterAll(()=>{if(root)rmSync(root,{recursive:true,force:true});});
 function run(kind:string):any{
  const code=`const {fileScenario}=await import('./server/testing/sentinel-file-fixture.ts');console.log(JSON.stringify(await fileScenario(${JSON.stringify(kind)})));`;

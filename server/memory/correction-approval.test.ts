@@ -399,3 +399,22 @@ describe("Round 12 unavailable correction originals",()=>{
 });
 
 useOutsideStoreFixture();
+
+it("Put back restores the exact activation, leaves its source archived and allows another Undo", async () => {
+  const f = fixture(), db = database();
+  const id = "reply-note";
+  db.prepare("INSERT INTO memory_records SELECT ?,1,scope_id,'fact','Tuesday',assertion,'active',0,valid_from,NULL,NULL,created_at FROM memory_records WHERE id=?").run(id,f.target);
+  const { recordLearningEvent } = await import("./learning-ledger.ts");
+  const { chipItemsForThread } = await import("./lessons.ts");
+  const eventId = recordLearningEvent(db, { kind:"activated", scopeId:String(db.prepare("SELECT scope_id FROM memory_records WHERE id=?").get(id)!.scope_id),
+    botId:"bot", recordId:id, recordVersion:1, sourceId:f.evidence[0]!.sourceId, sourceRevision:1,
+    detail:{ chip:1, template:1, threadId:"thread", replyMessageId:"reply" } });
+  const chips = () => chipItemsForThread(db, { botId:"bot", threadId:"thread" });
+  expect(chips().map(item => item.eventId)).toEqual([eventId]);
+  await f.act({ action:"learning-undo", eventId });
+  expect([f.row(id).state, f.row(f.target).state, chips()]).toEqual(["archived","archived",[]]);
+  await f.act({ action:"restore-archive", id, version:1 });
+  expect([f.row(id).state, f.row(f.target).state, chips().map(item => item.eventId)]).toEqual(["active","archived",[eventId]]);
+  await f.act({ action:"learning-undo", eventId });
+  expect(f.row(id).state).toBe("archived");
+});

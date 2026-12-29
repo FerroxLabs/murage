@@ -5,6 +5,8 @@ import { expect, it, vi } from 'vitest';
 import { wiring } from './decision-wiring/fixture.ts';
 import { OwnerLimitContinuations, LimitApplications, type OwnerLimitSnapshot } from './owner-limit-continuation.ts';
 import { LimitFailoverStore } from './limit-failovers.ts';
+import type { ProviderSnapshot } from './contracts.ts';
+import { limitSwitchesByItself, signInBilling } from './limit-backup.ts';
 import { TurnSubmissionBoundary } from './turn-dispatch-guard.ts';
 import { readsSettledView } from './memory/lineage-types.ts';
 import ts from 'typescript';
@@ -43,7 +45,7 @@ it('H3 both automatic routes spend the same durable allowance, in either order',
     expect(apps.claimBusy(snapshot.threadId, 'rollback', snapshot.epoch)).toBe(true);
   } finally { db.close(); }
 });
-it.each(['current','hidden','removed','at-limit','downgrade','Stop','replacement','principal-revision','audience'])(
+it.each(['current','paid','metered-by-now','Stop-while-read','hidden','removed','at-limit','downgrade','Stop','replacement','principal-revision','audience'])(
   'listing await rechecks owner authority and live engines: %s', async mode => {
     const db = new DatabaseSync(':memory:'), applications = new LimitApplications(() => db);
     let current = true, usable = true;
@@ -52,22 +54,36 @@ it.each(['current','hidden','removed','at-limit','downgrade','Stop','replacement
     let release!: (value: unknown[]) => void;
     const listing = new Promise<unknown[]>(resolve => { release = resolve; });
     const dispatch = vi.fn(), offer = vi.fn();
-    const { continueOwnerLimitTurn } = wiring(['continueOwnerLimitTurn', 'continueSelectedOwnerLimitTurn'], {
+    const { continueOwnerLimitTurn } = wiring(['continueOwnerLimitTurn', 'continueSelectedOwnerLimitTurn', 'limitSwitchChoice'], {
+      limitBillingNow: async () => { if (mode === 'Stop-while-read') { current = false; registry.cancel('thread'); applications.cancel('thread'); } return mode === 'metered-by-now' || mode === 'paid' ? 'own-key' : 'own-subscription'; },
       ownerLimitContinuations: registry, limitApplications: applications, ownerLimitSnapshotCurrent: () => current,
-      limitChoicesFor: () => listing, limitChatOf: () => ({ noLimits: true }), backupUsable: () => usable,
+      limitChoicesFor: () => listing, limitChatOf: () => ({ noLimits: true }), backupUsable: () => usable, limitSwitchesByItself,
       limitFailovers: { bySendId: () => undefined }, failOverThread: dispatch, postLimitOffer: offer,
       randomUUID: () => 'fixture',
     });
     const pending = continueOwnerLimitTurn({ botId:'bot',threadId:'thread',selection:{instanceId:'primary',model:'fixture'},sendIds:['send'],ownerContinuation:ticket }, {until:100,resetsAt:null});
     if (['hidden','removed','at-limit'].includes(mode)) usable = false;
-    else if (mode !== 'current') current = false;
+    else if (!['current','paid','metered-by-now','Stop-while-read'].includes(mode)) current = false;
     if (mode === 'Stop') { registry.cancel('thread'); applications.cancel('thread'); }
-    release([{ label:'Backup',selection:{instanceId:'backup',model:'fixture'},billing:'own-key' }]);
+    release([{ label:'Backup',selection:{instanceId:'backup',model:'fixture'},billing:mode === 'paid' ? 'own-key' : 'own-subscription' }]);
     await pending;
     expect(dispatch).toHaveBeenCalledTimes(mode === 'current' ? 1 : 0);
+    // a paid engine never takes over by itself: the owner gets the card
+    if (mode === 'paid' || mode === 'metered-by-now') expect(offer).toHaveBeenCalledOnce();
+    if (mode === 'Stop-while-read') expect(offer).not.toHaveBeenCalled();
     if (mode === 'current') expect(dispatch.mock.calls[0][0].application).toMatchObject({ sourceKey:'thread:source',kind:'automatic' });
     db.close();
   });
+it.each([
+  ['a plan it is signed in to', {}, 'main', 'own-subscription'], ['an API key', { billing: 'metered' }, 'main', 'own-key'], ['a billing it does not name', { billing: undefined }, 'main', 'unknown'],
+  ['a sign-in that was not read', { authenticated: undefined, authUnverified: true }, 'main', 'unknown'], ['a sign-in its service refused', { authenticated: false }, 'main', 'unknown'],
+  ['an engine that is not there', { state: 'unavailable' }, 'main', 'unknown'], ['a model the owner added', {}, 'added', 'unknown'], ['a model not on its list', {}, 'gone', 'unknown'],
+] as const)('an engine counts as a plan only by its own sign-in: %s', (_, answer, model, billing) => {
+  const snapshot = { state: 'available', authenticated: true, billing: 'subscription', ...answer } as ProviderSnapshot;
+  const models = { default: 'main', options: [{ id: 'main', label: 'Main' }, { id: 'added', label: 'Added', custom: true }] };
+  expect(signInBilling('own-subscription', { snapshot, models }, model)).toBe(billing);
+  expect(signInBilling('flux', { snapshot, models }, model)).toBe('flux');
+});
 it('the physical beforeSubmit hook refuses a cancellation after spend authorized adapter invocation', () => {
   const db = new DatabaseSync(':memory:'), applications = new LimitApplications(() => db);
   const tickets = new OwnerLimitContinuations(() => true), ticket = tickets.authorizeRaisedCard(snapshot,true)!;
@@ -79,13 +95,13 @@ it('the physical beforeSubmit hook refuses a cancellation after spend authorized
     limitFailovers:{get:()=>({rowId:application.rowId,resendSendId:application.sendId,botId:'bot',threadId:'thread',sourceMessageId:'source',hop:1,state:'applied',to:application.to,from:{instanceId:'primary',model:'fixture'}})},
     store:{taskByThread:()=>({limitFailover:application.rowId,modelSelection:application.to})},assertBackupStillUsable(){},
   };
-  const { validateOwnerLimitDispatch } = wiring(['validateOwnerLimitDispatch'],globals);
+  const { validateOwnerLimitDispatch, requestEndedBeforeSubmission } = wiring(['validateOwnerLimitDispatch', 'requestEndedBeforeSubmission'], { ...globals, turnRequestByGeneration: new Map() });
   const source=readFileSync(new URL('./index.ts',import.meta.url),'utf8'), ast=ts.createSourceFile('index.ts',source,ts.ScriptTarget.Latest,true);
   let initializer: ts.Expression | undefined;
   const visit=(node:ts.Node)=>{if(ts.isVariableDeclaration(node)&&node.name.getText(ast)==='validateDirectSubmission')initializer=node.initializer;ts.forEachChild(node,visit);};visit(ast);
   expect(initializer).toBeDefined();
   const accepted=vi.fn();
-  const context=vm.createContext({validateOwnerLimitDispatch,dispatchClaimId:'successor',threadId:'thread',limitTurns:{assertCanSubmit(){}},
+  const context=vm.createContext({validateOwnerLimitDispatch,requestEndedBeforeSubmission,dispatchClaimId:'successor',threadId:'thread',limitTurns:{assertCanSubmit(){}},
     assertCursorNotSealed(){},store:{taskByThread(){}},bot:{id:'bot'},instanceId:'backup',resumeCursor:undefined,packGuard:{assertCurrent(){}},providerRouteIsCurrent:()=>true,
     providerRoute:undefined,assertBackupStillUsable(){},turnSelection:{},opts:undefined,trace:{mark(){}},memoryReceipt:{accepted},
     memoryState:()=>({mode:'off'}),directStoredMemoryMode:'off',submissionBoundary:new TurnSubmissionBoundary(),

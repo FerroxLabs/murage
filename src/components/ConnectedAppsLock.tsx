@@ -17,6 +17,7 @@
 //     carries (`flux.configured`, `composio.configured`), so the moment a
 //     key is saved the config frame flips the panel to the normal one
 //     without a reopen.
+import FluxWordmark from "./FluxWordmark";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 
@@ -194,12 +195,7 @@ export function ConnectedAppsLock({ onAddFluxKey, retired = false }: { onAddFlux
             "w-full max-w-[440px] rounded-2xl border border-hairline/60 bg-panel/95 px-6 py-6 text-center shadow-2xl shadow-black/30 backdrop-blur-md sm:px-8 sm:py-7",
           )}
         >
-          <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-2xl bg-accent/12 text-accent" aria-hidden="true">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="4" y="10" width="16" height="11" rx="2.5" />
-              <path d="M8 10V7a4 4 0 0 1 8 0v3" />
-            </svg>
-          </div>
+          <div className="mb-4"><FluxWordmark height={26} /></div>
           <h3 id="connected-apps-lock-title" className="text-[19px] font-semibold tracking-[-0.01em] text-ink">
             {t(retired ? "connectedApps.lock.retiredTitle" : "connectedApps.lock.title")}
           </h3>

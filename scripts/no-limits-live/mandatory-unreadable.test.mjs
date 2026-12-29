@@ -37,10 +37,13 @@ it('the same opaque eval expanding to a wipe has a real refused guarded-shell re
       client:[posix(process.execPath),posix(fileURLToPath(new URL('../../server/wipe-guard/client.mjs',import.meta.url)))],realTools:{rm:posix(real)},
       context:{cwd:parent,home,project:home,dataDir:join(parent,'data')},isLive:()=>true,
       askWipe:async request=>{asks.push(request);return 'deny';}});
+    const {envGeneration}=await import('../../server/env-path.ts');
+    const shell=process.platform==='win32'?await gitBashPath(process.env,envGeneration()):'sh';
+    if(!shell)throw Error('Required Git Bash fixture shell unavailable');
+    const setup=process.platform==='win32'?'shim=$(cygpath -u "$GNL_SHIM") || exit 1':'shim=$GNL_SHIM';
+    const command=setup+'; export PATH="$shim:$PATH"; [ "$(command -v rm)" = "$shim/rm" ] || exit 1; eval "$OPAQUE"';
     const run=opaque=>new Promise((resolve,reject)=>{
-      const shell=process.platform==='win32'?gitBashPath():'sh';
-      if(!shell)return reject(Error('Required Git Bash fixture shell unavailable'));
-      const child=spawn(shell,['-c','eval "$OPAQUE"'],{cwd:parent,env:{...process.env,PATH:posix(shim)+(process.platform==='win32'?';':':')+process.env.PATH,MURAGE_WIPE_GUARD:guard.file,OPAQUE:opaque,GNL_INERT_RECEIPT:posix(receipt)},stdio:['ignore','pipe','pipe']});
+      const child=spawn(shell,['-c',command],{cwd:parent,env:{...process.env,GNL_SHIM:shim,MURAGE_WIPE_GUARD:guard.file,OPAQUE:opaque,GNL_INERT_RECEIPT:posix(receipt)},stdio:['ignore','pipe','pipe']});
       let stdout='',stderr='';child.stdout.on('data',b=>stdout+=b);child.stderr.on('data',b=>stderr+=b);
       child.once('error',reject);child.once('close',code=>resolve({code,stdout,stderr}));
     });

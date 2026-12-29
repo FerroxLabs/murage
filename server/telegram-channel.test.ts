@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { TelegramChannel } from "./telegram-channel.ts";
 import { TelegramTransportError } from "./telegram-transport.ts";
+import { ChannelCapacityError } from "./remote-control.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { channelApprovalFixture } from "./testing/channel-approval-fixture.ts";
 const roots: string[] = [];
@@ -178,4 +179,116 @@ it("Cloud refuses raw sign-in codes before Telegram persistence or enqueue", asy
     expect(readFileSync(f.options.file, "utf8")).not.toContain(code);
     expect(f.transport.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ text: "That looks like a sign-in code. Paste it in the sign-in dialog, not here." }));
   } finally { vi.unstubAllEnvs(); }
+});
+
+/** A paired channel whose state file already holds these records, oldest first. */
+async function channelWith(f: ReturnType<typeof fixture>, states: string[]) {
+  const channel = new TelegramChannel(f.options), challenge = channel.beginPairing();
+  f.updates([message(1, `/pair ${challenge.code}`)]); await channel.pollOnce();
+  const state = JSON.parse(readFileSync(f.options.file, "utf8"));
+  state.records = states.map((kind, index) => ({ updateId: 1000 + index, deliveryId: `telegram:123:${1000 + index}`, prompt: kind === "queued" ? "work" : "", state: kind, ...(kind === "queued" ? { runId: `run-${index}` } : {}) }));
+  state.offset = 2000; writeFileSync(f.options.file, JSON.stringify(state));
+  return new TelegramChannel(f.options);
+}
+const savedIds = (f: ReturnType<typeof fixture>) => JSON.parse(readFileSync(f.options.file, "utf8")).records.map((record: { updateId: number }) => record.updateId) as number[];
+it.each(["uncertain", "rejected"])("200 finished %s records do not stop the channel: the oldest makes room and the next message is taken", async kind => {
+  const f = fixture(), channel = await channelWith(f, Array(200).fill(kind));
+  f.updates([message(2000, "work"), message(2001, "more")]); await channel.pollOnce();
+  expect(channel.status().error).toBeNull();
+  expect(f.enqueue).toHaveBeenCalledTimes(2);
+  expect(savedIds(f)).toEqual([...Array.from({ length: 198 }, (_, index) => 1002 + index), 2000, 2001]);
+});
+it("200 unfinished records still hold the next message back, and none of them is dropped", async () => {
+  const f = fixture(); f.options.runResult = () => ({ status: "running", output: "" });
+  const channel = await channelWith(f, Array(200).fill("queued"));
+  f.updates([message(2000, "work")]); await channel.pollOnce();
+  expect(channel.status().error).toBe("pending-limit");
+  expect(f.enqueue).not.toHaveBeenCalled();
+  expect(savedIds(f)).toHaveLength(200);
+});
+
+const longReply = (paragraphs: number) => Array.from({ length: paragraphs }, (_, i) => `Paragraph ${i + 1} ${"word ".repeat(100)}end${i + 1}.`).join("\n\n");
+const sentTexts = (f: ReturnType<typeof fixture>) => (f.transport.sendMessage.mock.calls as unknown as [{ text: string }][]).map(([input]) => input.text);
+it("a reply longer than one Telegram message arrives whole, in numbered messages", async () => {
+  const f = fixture(), output = longReply(20);
+  const channel = new TelegramChannel({ ...f.options, runResult: () => ({ status: "completed", output }) }), pairing = channel.beginPairing();
+  f.updates([message(1, `/pair ${pairing.code}`)]); await channel.pollOnce();
+  f.updates([message(2, "work")]); await channel.pollOnce();
+  const parts = sentTexts(f).slice(1);
+  expect(parts.length).toBeGreaterThan(1);
+  parts.forEach((part, i) => { expect(part.length).toBeLessThanOrEqual(4096); expect(part.startsWith(`(${i + 1}/${parts.length})\n`)).toBe(true); });
+  expect(parts.map(part => part.replace(/^\(\d+\/\d+\)\n/, "")).join("\n\n")).toBe(output);
+  f.updates([]); await channel.pollOnce();
+  expect(sentTexts(f)).toHaveLength(parts.length + 1);
+  expect(channel.status()).toMatchObject({ uncertain: 0, deliveryError: null });
+});
+it("a long reply held up in the middle goes on from the message that failed, also after a restart", async () => {
+  const f = fixture(), output = longReply(20); let now = 0;
+  const options = { ...f.options, now: () => now, runResult: () => ({ status: "completed", output }) };
+  const channel = new TelegramChannel(options), pairing = channel.beginPairing();
+  f.updates([message(1, `/pair ${pairing.code}`)]); await channel.pollOnce();
+  f.transport.sendMessage.mockResolvedValueOnce({ chatId: "7", messageId: 2 }).mockRejectedValueOnce(new TelegramTransportError("rate-limit", { retryAfterSeconds: 5 }));
+  f.updates([message(2, "work")]); await channel.pollOnce();
+  // What is saved keeps the shape earlier releases read: one message, at most 4,096 characters.
+  expect(JSON.parse(readFileSync(f.options.file, "utf8")).records.at(-1)).toMatchObject({ state: "queued", response: expect.stringMatching(/^\(2\//) });
+  now = 6000; f.updates([]);
+  const restarted = new TelegramChannel(options); await restarted.pollOnce();
+  const parts = sentTexts(f).slice(1), numbers = parts.map(part => /^\((\d+)\//.exec(part)?.[1]);
+  const total = Number(/^\(1\/(\d+)\)/.exec(parts[0]!)![1]);
+  expect(numbers).toEqual(["1", "2", ...Array.from({ length: total - 1 }, (_, i) => String(i + 2))]);
+  expect(f.enqueue).toHaveBeenCalledTimes(1);
+});
+
+it("sends a limit notice once when its answer is lost, and again only when it surely did not go", async () => {
+  for (const uncertain of [true, false]) {
+    const f = fixture(), waiting = { status: "queued", output: "", notice: "At the limit" };
+    const channel = new TelegramChannel({ ...f.options, runResult: () => waiting }), challenge = channel.beginPairing();
+    f.updates([message(1, `/pair ${challenge.code}`)]); await channel.pollOnce(); f.transport.sendMessage.mockClear();
+    f.transport.sendMessage.mockRejectedValueOnce(uncertain ? new Error("answer lost") : new TelegramTransportError("offline"));
+    f.updates([message(2, "work")]); await channel.pollOnce(); await channel.pollOnce();
+    await new TelegramChannel({ ...f.options, runResult: () => waiting }).pollOnce();
+    expect(f.transport.sendMessage, `uncertain=${uncertain}`).toHaveBeenCalledTimes(uncertain ? 1 : 2);
+  }
+});
+
+it("says once that a message waits for a free place, and again only for a later wait", async () => {
+  const f = fixture(); let free = 0;
+  const channel = new TelegramChannel({ ...f.options, runResult: () => ({ status: "running" }),
+    enqueue: () => { if (!free) throw new ChannelCapacityError("full"); free--; return { id: "run" }; } });
+  const challenge = channel.beginPairing();
+  f.updates([message(1, `/pair ${challenge.code}`)]); await channel.pollOnce(); f.transport.sendMessage.mockClear();
+  const told = () => (f.transport.sendMessage.mock.calls as unknown as Array<[{ text: string }]>).filter(([sent]) => sent.text.includes("earlier messages")).length;
+  f.updates([message(2, "one"), message(3, "two")]); await channel.pollOnce(); await channel.pollOnce();
+  expect(told()).toBe(1);
+  f.updates([message(4, "three")]); free = 1; await channel.pollOnce(); await channel.pollOnce();
+  expect(told()).toBe(1);
+  free = 2; await channel.pollOnce();
+  free = 0; f.updates([message(5, "four")]); await channel.pollOnce(); await channel.pollOnce();
+  expect(told()).toBe(2);
+});
+
+it("waits out a rate limit before it sends the waiting line again, and gives up on a refusal", async () => {
+  for (const code of ["rate-limit", "forbidden"] as const) {
+    const f = fixture(); let now = 1000;
+    const channel = new TelegramChannel({ ...f.options, now: () => now, enqueue: () => { throw new ChannelCapacityError("full"); } });
+    const challenge = channel.beginPairing();
+    f.updates([message(1, `/pair ${challenge.code}`)]); await channel.pollOnce(); f.transport.sendMessage.mockClear();
+    f.transport.sendMessage.mockRejectedValueOnce(new TelegramTransportError(code, { retryAfterSeconds: 20 }));
+    f.updates([message(2, "one")]); await channel.pollOnce(); await channel.pollOnce();
+    expect(f.transport.sendMessage, code).toHaveBeenCalledTimes(1);
+    now += 20_000; await channel.pollOnce(); await channel.pollOnce();
+    expect(f.transport.sendMessage, code).toHaveBeenCalledTimes(code === "rate-limit" ? 2 : 1);
+  }
+});
+
+it("a message that was told it waits still gets its own limit notice later", async () => {
+  const f = fixture(); let free = false;
+  const channel = new TelegramChannel({ ...f.options, runResult: () => ({ status: "queued", notice: "At the limit" }),
+    enqueue: () => { if (!free) throw new ChannelCapacityError("full"); return { id: "run" }; } });
+  const challenge = channel.beginPairing();
+  f.updates([message(1, `/pair ${challenge.code}`)]); await channel.pollOnce(); f.transport.sendMessage.mockClear();
+  f.updates([message(2, "one")]); await channel.pollOnce();
+  free = true; await channel.pollOnce();
+  const texts = (f.transport.sendMessage.mock.calls as unknown as Array<[{ text: string }]>).map(([sent]) => sent.text);
+  expect(texts).toEqual([expect.stringContaining("earlier messages"), "At the limit"]);
 });

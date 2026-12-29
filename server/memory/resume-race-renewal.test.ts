@@ -11,7 +11,7 @@ import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
 //
 // 1.0.3 resume race after a restart (RESUME-RACE-DESIGN.md Part A).
 //
-// The first resumed turn after a restart judges its session cold. A slow recall can spend the turn's whole lineage time (TURN_LINEAGE_MS)
+// The original timed policy (now only in tests) judges a session cold after restart. A slow recall can spend the turn's whole lineage time (TURN_LINEAGE_MS)
 // in its timed reads; the after-recall check then cannot finish ("lineage-warming") and the session resets, which is right (fail closed).
 // The rebuild that follows (the replay re-filter and the memory block) ran on the SAME spent allowance, so it withheld every line it could
 // not pay for and hydrated no evidence: the bot forgot the conversation. The turn now renews its allowance ONCE at the reset decision.
@@ -21,7 +21,7 @@ import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
 // lineage-cold-turn.test.ts uses. The sequence below is index.ts's after-recall path, step for step.
 import { mkdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { afterEach as thawAfterEach, beforeEach as thawBeforeEach } from "vitest";
 import { forgetKeptLineageForTest, thawRootSetWritesForTest } from "./replay-lineage.ts";
 import { DATA_DIR } from "../config.ts";
@@ -129,8 +129,13 @@ async function firstTurnAfterRestart(checkMs = 50) {
   setLineageTimeBudgetForTest(50);
   const allowance = LineageAllowance.turn();
   const turn = access();
+  // Charge the held read, not unrelated scheduling delays, to the fixture's 50 ms budget.
+  const start = performance.now();
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => start + slow.held * 100);
+  onTestFinished(() => { clock.mockRestore(); });
   slow.armed = true;
   await buildMemoryBundle("what did we agree on", turn, empty, { allowance, excludeMessageIds: ["u2"] });
+  expect(allowance.overTime(), "recall spent the first budget").toBe(true);
   const why: { reason?: string } = {};
   // the stamp moved since the dispatch check (the turn's own capture does), so the check runs whole
   setLineageTimeBudgetForTest(checkMs);

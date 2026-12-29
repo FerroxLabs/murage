@@ -132,6 +132,8 @@ describe("a backup that stopped is announced in the Inbox (W-D7)", () => {
       expect(inbox.backupFailed.sentence).not.toMatch(/recovery key|BACKUP_|\u2014/);
     }
     // BACKUP-SILENT-STOP: the row says the schedule stopped, and what to do once it runs again.
+    const automatic = await request("POST", "/api/backup-failure-notice", { action: "report", stage: "unknown", code: "RECOVERY_OPERATION_FAILED", notify: true, next: "automatic" });
+    expect(automatic.body.sentence).toMatch(/Murage will try again by itself\.$/);
     const paused = await request("POST", "/api/backup-failure-notice", { action: "report", stage: "unknown", code: "RECOVERY_OPERATION_FAILED", notify: true, next: "paused" });
     expect(paused.body.sentence).toMatch(/Daily backups are paused\. Open Settings, then Backups, to clear it and back up again\.$/);
     const retry = await request("POST", "/api/backup-failure-notice", { action: "report", stage: "unknown", code: "RECOVERY_OPERATION_FAILED", notify: false, next: "retry" });

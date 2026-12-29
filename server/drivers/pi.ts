@@ -47,7 +47,7 @@ import { PI_TOOL_SURFACE, renderMurageTurn } from "../murage-tool-surface.ts";
 // `custom` because pi is a custom-only (BYOK) engine — the model picker's
 // Local pane only lists `custom` options for custom-only engines.
 import { writeFileSync } from "../counted-fs.ts";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -89,7 +89,7 @@ import { registerIntake } from "../harness/intake.ts";
 import { fromPi, toPiValue, type QuestionAnswer, type QuestionSpec } from "../question-normalize.ts";
 import { QUESTION_TIMEOUT_MS } from "../../shared/questions.ts";
 import { localContextWindow, type LocalHost } from "./local-inject.ts";
-import { isPlainObject, readNativeJsonConfig } from "./native-config-file.ts";
+import { isPlainObject, readNativeConfigText, readNativeJsonConfig, writeNativeConfigPrivate } from "./native-config-file.ts";
 import { primeLocalContext } from "../local-server-probe.ts";
 import { approvalSummary } from "../../shared/approval-summary.ts";
 import type { PhoneAskTurn } from "../phone-calls/contracts.ts";
@@ -108,6 +108,7 @@ import { redactSecretsInText, redactToolErrorText } from "../redact.ts";
 import { toolFailureText } from "../../shared/tool-activity.ts";
 import { buildMcpServers, piMountRecords } from "./mcp-mounts.ts";
 import { wakeAwareTimeout } from "../sleep-clock.ts";
+import { stepCalled, stepReturned } from "../step-detail.ts";
 import { sendRefusedNotClosedSentence } from "../direct-late-close.ts";
 
 /** E24: the turn waits for pi's session answer however long it takes, and says so in the chat after this long. */
@@ -395,9 +396,11 @@ export function ensurePiInjectModel(
   mkdirSync(dir, { recursive: true });
   const path = join(dir, "models.json");
   let root: Record<string, unknown> = { providers: {} };
-  if (existsSync(path)) {
+  const home = env.HOME || env.USERPROFILE || homedir();
+  const text = readNativeConfigText(path, home);
+  if (text !== null) {
     try {
-      const parsed = registerBusyloopPayloadSite("read", JSON.parse(readFileSync(path, "utf8"))) as unknown;
+      const parsed = registerBusyloopPayloadSite("read", JSON.parse(text)) as unknown;
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         root = parsed as Record<string, unknown>;
       } else {
@@ -474,12 +477,7 @@ export function ensurePiInjectModel(
   existing.models = models;
   providers[inject.host] = existing;
   root.providers = providers;
-  writeFileSync(path, `${JSON.stringify(root, null, 2)}\n`, { mode: 0o600 });
-  try {
-    chmodSync(path, 0o600);
-  } catch {
-    // Windows ignores POSIX modes; keep the inject even if chmod is unsupported.
-  }
+  writeNativeConfigPrivate(path, `${JSON.stringify(root, null, 2)}\n`, home);
   return split;
 }
 
@@ -495,7 +493,7 @@ export function removePiLocalHost(
   if (!isPlainObject(providers) || !Object.hasOwn(providers, host.id)) return "absent";
   const next = { ...providers };
   delete next[host.id];
-  writeFileSync(path, `${JSON.stringify({ ...existing.value, providers: next }, null, 2)}\n`, { mode: 0o600 });
+  writeNativeConfigPrivate(path, `${JSON.stringify({ ...existing.value, providers: next }, null, 2)}\n`, env.HOME || env.USERPROFILE || homedir());
   return "removed";
 }
 
@@ -656,6 +654,8 @@ interface PiEvent {
   title?: string;
   placeholder?: string;
   prefill?: string;
+  statusKey?: string;
+  statusText?: string;
 }
 
 /** Settles one pi extension_ui_request. A question's `answer` carries the
@@ -689,6 +689,8 @@ export interface PiGateAsk {
    * shows is not the whole call. The ask is then unproven: no standing grant
    * is offered and no mode answers it (server/auto-approve.ts unread-call). */
   truncated?: true;
+  /** The step this ask is about (Pi's toolCallId). */
+  itemId?: string;
   /** F5: a field the contract needs was absent on the wire. */
   toolInputMissing?: string;
   /** 1.0.4 09-1: the gate held this call as a key file (it resolves links
@@ -720,9 +722,9 @@ export const PI_UNPROVEN_IDENTITY = { namespace: "", name: "" } as const;
 export function piGateAsk(message: string, mounts: readonly McpMountRecord[] = [], phoneTurn?: PhoneAskTurn): PiGateAsk {
   const ask = piGateCall(message, mounts, phoneTurn);
   // 1.0.4 09-1: the gate's own key-file verdict (it follows links); it can only add a hold
-  let hold: unknown;
-  try { hold = (registerBusyloopPayloadSite("read", JSON.parse(message)) as { sensitive?: unknown } | null)?.sensitive; } catch { hold = undefined; }
-  return typeof hold === "string" && hold ? { ...ask, localHold: hold.slice(0, 80) } : ask;
+  let hold: unknown, call: unknown;
+  try { ({ sensitive: hold, call } = (registerBusyloopPayloadSite("read", JSON.parse(message)) ?? {}) as { sensitive?: unknown; call?: unknown }); } catch { hold = undefined; }
+  return { ...ask, ...(typeof hold === "string" && hold ? { localHold: hold.slice(0, 80) } : {}), ...(typeof call === "string" && call ? { itemId: call.slice(0, 200) } : {}) };
 }
 
 function piGateCall(message: string, mounts: readonly McpMountRecord[], phoneTurn?: PhoneAskTurn): PiGateAsk {
@@ -737,7 +739,7 @@ function piGateCall(message: string, mounts: readonly McpMountRecord[], phoneTur
   const tool = typeof parsed.tool === "string" ? parsed.tool.trim() : "";
   const input = parsed.input && typeof parsed.input === "object" && !Array.isArray(parsed.input) ? (parsed.input as Record<string, unknown>) : undefined;
   const cut = !readable || !tool || parsed.truncated === true;
-  const shown = tool ? `pi wants to use ${tool.slice(0, 80)}` : "pi wants to run a tool";
+  const shown = tool ? `pi wants to use ${tool}` : "pi wants to run a tool";
   const note = typeof parsed.note === "string" && parsed.note ? ` (${parsed.note.slice(0, 200)})` : "";
   // Rule 14b: a mounted MCP tool. The mount is resolved against F4 by exact
   // engineName; one that matches no record, or more than one, is unproven.
@@ -752,7 +754,7 @@ function piGateCall(message: string, mounts: readonly McpMountRecord[], phoneTur
     const identity = { namespace: "mcp", name: `${mount}__${mcpTool}` };
     if (cut) return { tool: name, summary: `${mcpTool.slice(0, 300)} (the call was cut)${note}`, truncated: true, toolIdentity: identity };
     if (!input) return { tool: name, summary: `${mcpTool.slice(0, 300)} (the call was cut)${note}`, truncated: true, toolInputMissing: "input", toolIdentity: identity };
-    return { tool: name, summary: phoneAskLine(name, input, phoneTurn) ?? `${mcpTool.slice(0, 300)}${note}`, ...(boundedToolInput(input) ? { toolInput: boundedToolInput(input) } : {}), toolCall: { name, input }, toolIdentity: identity, gateInput: input };
+    return { tool: name, summary: phoneAskLine(name, input, phoneTurn) ?? `${mcpTool}${note}`, ...(boundedToolInput(input) ? { toolInput: boundedToolInput(input) } : {}), toolCall: { name, input }, toolIdentity: identity, gateInput: input };
   }
   const display = tool === "bash" ? "Bash" : tool === "powershell" ? "PowerShell" : tool === "edit" ? "Edit" : tool === "write" ? "Write" : tool || "pi";
   if (cut) return { tool: display, summary: `${shown} (the call was cut)${note}`, truncated: true };
@@ -766,7 +768,7 @@ function piGateCall(message: string, mounts: readonly McpMountRecord[], phoneTur
   }
   if (tool === "edit" || tool === "write") {
     if (typeof input.path !== "string") return { tool: display, summary: `${shown} (the file was cut)`, truncated: true, toolInputMissing: "path" };
-    return { tool: display, summary: `${display} ${input.path}`.slice(0, 2_000), ...base, filePaths: [input.path] };
+    return { tool: display, summary: `${display} ${input.path}`, ...base, filePaths: [input.path] };
   }
   // Any other gated tool (read, grep, find, ls) is filed under pi's own name
   // for it, with its input. The engine's name ("pi") never stands in for a tool.
@@ -987,6 +989,10 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       };
       const pending = new Map<string, PiAskAnswer>();
       const scopedRequests = new Set<string>();
+      /** Calls the gate got a "no" for, by Pi's own id, until their result arrives. */
+      const refusedCalls = new Set<string>();
+      /** Calls the gate says it stopped (pi-permission-gate.ts, by the turn's secret), until their result arrives. */
+      const stoppedCalls = new Set<string>();
       let settled = false;
       /** row 4: the compaction serial the written prompt carried (closeTurn clears the mark on a done end only) */
       let recoveryCarried: string | undefined;
@@ -1516,6 +1522,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           }
           case "tool_execution_start": {
             flushAssistantText();
+            stepCalled({ threadId, turnId, itemId: evt.toolCallId }, { tool: evt.toolName, input: evt.args });
             emit({
               ...base(threadId, turnId),
               type: "item.started",
@@ -1529,6 +1536,8 @@ export const PiDriver: ProviderDriver<PiConfig> = {
             return;
           }
           case "tool_execution_end": {
+            stepReturned({ threadId, turnId, itemId: evt.toolCallId }, evt.result);
+            const stopped = evt.toolCallId !== undefined && stoppedCalls.delete(evt.toolCallId), saidNo = evt.toolCallId !== undefined && refusedCalls.delete(evt.toolCallId);
             emit({
               ...base(threadId, turnId),
               type: "item.completed",
@@ -1537,10 +1546,13 @@ export const PiDriver: ProviderDriver<PiConfig> = {
               ok: !evt.isError,
               result: evt.result,
               detail: evt.isError ? piToolErrorDetail(evt) : undefined,
+              ...(evt.isError && stopped ? { refused: "murage" as const } : {}),
+              ...(evt.isError && (stopped || saidNo) ? { denied: true as const } : {}),
             });
             return;
           }
           case "extension_ui_request": {
+            if (gateSecret && evt.method === "setStatus" && evt.statusKey === `${PI_GATE_TITLE_PREFIX}${gateSecret}` && evt.statusText) { stoppedCalls.add(evt.statusText); return; }
             // pi floods setWidget/setStatus for TUI bookkeeping; only
             // select/confirm/input/editor are dialogs that wait for an answer.
             // Verified against pi-mono docs/rpc.md: select answers {value:
@@ -1644,6 +1656,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
                   pending.delete(reqId); const wasScoped=scopedRequests.delete(reqId);
                   timer?.clear(); if(timer) askTimers.delete(timer);
                   answerTransport.confirm(threadId,reqId,Promise.resolve(accepted));
+                  if (accepted && decision.behavior === 'deny' && gate?.itemId) refusedCalls.add(gate.itemId);
                   emit({...base(threadId,turnId),requestId:reqId,type:'request.resolved',behavior:accepted?decision.behavior:'deny',source:accepted?source:'unavailable',...(wasScoped?{approvalScope:'local-computer' as const}:{})});
                 },()=>decision.behavior!=='allow'||(turn.permissionNow?.()??turn).noLimits!==true||answerTransport.guardRelease(threadId,reqId,()=>guardEngineRelease({threadId,turnId,requestId:reqId,providerInstanceId:instanceId},decision.updatedInput)),undefined,refusedAsk);
               });
@@ -1667,6 +1680,8 @@ export const PiDriver: ProviderDriver<PiConfig> = {
                   ...(gate?.toolInputMissing ? { toolInputMissing: gate.toolInputMissing } : {}),
                   // 1.0.4 09-1: the gate's own key-file verdict, kept so no mode answers it
                   ...(gate?.localHold ? { localHold: gate.localHold } : {}),
+                  // the step this ask is about, as its row carries it
+                  ...(gate?.itemId ? { itemId: gate.itemId } : {}),
                   // Rule 54: the servers in the mcp.json this turn wrote, no external records
                   // Rule 13: a permission that did not come from this turn's gate
                   // (any other extension's confirm) is unproven: no grant, stop,
@@ -1728,7 +1743,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
         // told once BEFORE it, so a fitted terminal frame still carries the mark. A mark, never a stop.
         onFit: (line) => {
           let msg: any;
-          try { msg = JSON.parse(line); } catch { msg = null; }
+          try { msg = registerBusyloopPayloadSite("read", JSON.parse(line)); } catch { msg = null; }
           if (msg && typeof msg === "object" && !Array.isArray(msg) && msg.type === "extension_ui_request") {
             if (msg.id === undefined || msg.id === null) return;
             try { NotModelRequest("Pi session setup, model/effort selection, abort or extension UI reply; no prompt is submitted", send({ type: "extension_ui_response", id: msg.id, cancelled: true })); }
@@ -1760,7 +1775,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
         if (sessionReady) return engineClosedLine(ENGINE, code, signal, lastWords);
         return `${ENGINE} could not start a session: it closed before it was ready${lastWords ? ` (${lastWords})` : ""}. Send your message again. If this keeps happening, check that ${ENGINE} is installed and runs, or choose another engine for this bot.`;
       };
-      child.stdout.on("data", (chunk: Buffer) => stdoutLines.push(chunk));
+      child.stdout.on("data", (chunk: Buffer) => { stderrTail.answered(); stdoutLines.push(chunk); });
       // stdout ends before exit on every recorded death, so ending here would lose the exit line; waiting on close alone could
       // hang on a close Node never reports. This timer can only lead to a failure.
       let stdoutEndTimer: NodeJS.Timeout | undefined;

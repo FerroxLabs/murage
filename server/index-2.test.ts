@@ -1638,6 +1638,10 @@ describe("harness HTTP API", () => {
       expect(stream.frames.filter((frame) => frame.kind === "bot" && frame.bot?.id === bot.id && frame.bot?.name !== "Read barrier")).toEqual([]);
       expect((await desktopApi("POST", `/api/bots/${bot.id}/read`, { threadId: other })).body.bot.unread).toBe(false);
       await stream.until((frame) => frame.kind === "bot" && frame.bot?.id === bot.id && frame.bot?.unread === false, 5_000);
+      // Said once: the next real change follows directly.
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { name: "Read once" })).status).toBe(200);
+      await stream.until((frame) => frame.kind === "bot" && frame.bot?.name === "Read once", 5_000);
+      expect(stream.frames.filter((frame) => frame.kind === "bot" && frame.bot?.id === bot.id && frame.bot?.unread === false && frame.bot?.name === "Read barrier")).toHaveLength(1);
     } finally {
       stream?.close();
       await desktopApi("DELETE", `/api/bots/${bot.id}`);

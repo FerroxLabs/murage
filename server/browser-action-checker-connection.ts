@@ -6,7 +6,7 @@ import type { ProviderInstance } from "./contracts.ts";
 import { fluxKey } from "./flux-config.ts";
 import { FLUX_OPENAI_BASE } from "./flux-routing.ts";
 import { fluxCallHeaders } from "./flux-memory-headers.ts";
-import { fluxKeyMayCall, noteFluxModelRefused } from "./flux-key-models.ts";
+import { fluxKeyMayCall, fluxPinLeftOut, noteFluxModelRefused } from "./flux-key-models.ts";
 import type { CheckerTransport } from "./browser-action-checker.ts";
 import { learningGate, sampleLearningFence } from "./memory/learning-send.ts";
 import { authorizeFluxDispatch } from "./flux-start-gate.ts";
@@ -80,12 +80,14 @@ function modelRefusal(text: string): "CHECKER_MODEL_NOT_ALLOWED" | "CHECKER_MODE
 }
 
 /** One text-only Flux request. Sends the no-retain header and refuses any reply that does not confirm it. */
-async function fluxCall(input: { apiKey: string; req: Parameters<CheckerTransport>[0]; record?: CheckerConnectionInput["record"]; requireEcho: boolean; botId?: string }): Promise<string> {
+async function fluxCall(input: { apiKey: string; readKey: () => string | null; req: Parameters<CheckerTransport>[0]; record?: CheckerConnectionInput["record"]; requireEcho: boolean; botId?: string }): Promise<string> {
   const { apiKey, req } = input;
   if (!isPinnedFluxModel(req.model)) throw new Error("CHECKER_UNPINNED_MODEL");
   const url = new URL(`${FLUX_OPENAI_BASE.replace(/\/+$/, "")}/chat/completions`);
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("CHECKER_UNAVAILABLE");
   await authorizeFluxDispatch(apiKey); // spend gate: a Flux call outside an admitted turn is a start
+  // The gate may wait: a key the owner removed or replaced meanwhile sends nothing.
+  if (input.readKey() !== apiKey) throw new Error("CHECKER_UNAVAILABLE");
   const response = await fetch(fluxRouteFor(url).requestUrl, {
     method: "POST", redirect: "error", signal: AbortSignal.any([req.signal, AbortSignal.timeout(60000)]),
     headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}`, [NO_RETAIN_HEADER]: "1", ...fluxCallHeaders("browser-checker", { usage: { botId: input.botId } }) },
@@ -149,7 +151,9 @@ export function resolveCheckerConnection(input: CheckerConnectionInput): Checker
   // leaves a checker model out, or Flux refused it lately, or the catalog is missing or unreadable (Flux has not said the key may
   // call the pin), the bot's own engine checks instead of a pinned id Flux may refuse.
   // With no engine that can check, the Flux path stays, so the owner is asked with the plan's own reason (checker_model_not_allowed).
-  if (fluxKeyMayCall(liveKey, models.stage1) !== "yes" || fluxKeyMayCall(liveKey, models.stage2) !== "yes") {
+  // A pin missing from a list that holds other pins may be one Flux has ended: Flux itself is asked, and nobody else (below).
+  const toEngine = (key: string, model: string) => fluxKeyMayCall(key, model) !== "yes" && !fluxPinLeftOut(key, model);
+  if (toEngine(liveKey, models.stage1) || toEngine(liveKey, models.stage2)) {
     const engine = botConnection(true);
     if (engine) return engine;
   }
@@ -158,20 +162,24 @@ export function resolveCheckerConnection(input: CheckerConnectionInput): Checker
     const apiKey = readKey();
     // Asked again at dispatch: a key replaced by a free one, a model Flux refused since this connection was made, or a catalog that
     // is now missing or unreadable goes to the bot's own engine when one can check (its transport counts the call).
-    if (apiKey && fluxKeyMayCall(apiKey, req.model) !== "yes") {
+    if (apiKey && toEngine(apiKey, req.model)) {
       const engine = botConnection(true);
       if (engine) return engine.transport(req);
     }
     count++;
     if (!apiKey) throw new Error("CHECKER_UNAVAILABLE");
     try {
-      const out = await fluxCall({ apiKey, req, record: input.record, requireEcho: input.requireNoRetainEcho ?? fluxLive, botId: input.botId });
+      const out = await fluxCall({ apiKey, readKey, req, record: input.record, requireEcho: input.requireNoRetainEcho ?? fluxLive, botId: input.botId });
       input.record?.({ kind: "call", model: req.model, ok: true });
       return out;
     } catch (error) {
+      // A refusal ends in asking the owner; the words go to no other engine or model from here. A pin that is missing from the key's list,
+      // or that Flux has ended (410 model_retired), is not noted as refused: that would send the next check to the bot's engine, which
+      // nobody named to the owner. The next check asks Flux again, and the owner may choose the bot's own engine in Settings.
       const code = (error as { code?: unknown }).code;
-      if (code === "CHECKER_MODEL_NOT_ALLOWED" || code === "CHECKER_MODEL_NOT_PERMITTED") noteFluxModelRefused(apiKey, req.model);
-      input.record?.({ kind: "call", model: req.model, ok: false }); throw error;
+      if ((code === "CHECKER_MODEL_NOT_ALLOWED" || code === "CHECKER_MODEL_NOT_PERMITTED") && !fluxPinLeftOut(apiKey, req.model)) noteFluxModelRefused(apiKey, req.model);
+      input.record?.({ kind: "call", model: req.model, ok: false });
+      throw error;
     }
   };
   return { source: "flux", transport, calls: () => count, models };

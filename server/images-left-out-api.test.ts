@@ -22,7 +22,7 @@ import { freePortBlock } from "./testing/ports.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_ACP = join(SERVER_DIR, "testing", "fake-acp-cli.ts");
-const FUIGO_INIT = join(SERVER_DIR, "drivers", "acp", "__fixtures__", "fuigo-init", "initialize-1.0.53.json");
+const FUIGO_INIT = join(SERVER_DIR, "drivers", "acp", "__fixtures__", "fuigo-init", "initialize-1.0.54.json");
 const CUSTOM_HOST = pathToFileURL(join(SERVER_DIR, "drivers", "acp", "custom.ts")).href;
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=", "base64");
 const posixOnly = describe.skipIf(process.platform === "win32");
@@ -63,8 +63,15 @@ async function bootServer(homeDir: string, port: number): Promise<{ child: Child
   writeFileSync(
     join(homeDir, ".murage", "config.json"),
     JSON.stringify({
-      engineDiscovery: "explicit",
+      engineDiscovery: "explicit", features: { browser: true },
+      flux: { apiKey: ["sk", "flux", randomUUID()].join("-") },
       instances: {
+        camera: {
+          driver: "fuigoAgent", config: { cli: FAKE_ACP, fullAuto: false },
+          environment: { FAKE_ACP_MCP_CONNECT: "1", FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_AFTER_LIST: "1",
+            FAKE_ACP_PROMPT_SCOPE: "1", FAKE_ACP_PSCOPE_MCP_CALL: "browser:agent_browser_screenshot",
+            FAKE_ACP_TOOL_LOG: join(homeDir, "captures"), FAKE_ACP_FULL_RESULT: "1", FAKE_ACP_PROMPT_DUMP: promptDump },
+        },
         fuigo: {
           driver: "fuigoAgent",
           environment: { FAKE_ACP_MCP_READY: "1", FAKE_ACP_PROMPT_DUMP: promptDump, FAKE_ACP_RPC_DUMP: rpcDump },
@@ -85,8 +92,38 @@ async function bootServer(homeDir: string, port: number): Promise<{ child: Child
       },
     }),
   );
+  const browser = `
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (url, init) => String(url).startsWith("https://api.anthropic.com/v1/models")
+      ? Promise.resolve(Response.json({ data: [{ id: "claude-fixture" }, { id: "claude-text", capabilities: { vision: false } },
+          { id: "claude-inputs", input_modalities: ["text"] }, { id: "deepseek-v4-pro", vision: true, output_modalities: ["text"] }], has_more: false }))
+      : String(url).startsWith("https://api.fluxrouter.ai/v1/models")
+      ? Promise.resolve(Response.json({ data: [{ id: "flux-pinned-deepseek-v4-pro", capability: "chat", architecture: { output_modalities: ["text"] } }] }))
+      : originalFetch(url, init);
+    process.env.MURAGE_AGENT_BROWSER_PATH = process.execPath;
+    const { registerHooks } = await import('node:module');
+    registerHooks({ load(url, context, next) {
+      if (url.endsWith('/browser-native-relay.ts')) return { format: 'module', shortCircuit: true, source: \`
+        export function createNativeBrowser() { return {
+          request: async (method) => method === 'tools/list'
+            ? { tools: [{ name: 'agent_browser_screenshot', inputSchema: { type: 'object', properties: {} } }] }
+            : { content: [{ type: 'text', text: 'saved screen.png' }, { type: 'image', data: '${PNG.toString("base64")}', mimeType: 'image/png' }] },
+          protected: async () => false, resetStream() {}, input() {}, command: async () => '', connect: async () => 'fixture-stream', close: async () => {},
+        }; }
+      \` };
+      if (url.endsWith('/browser-engine.ts')) {
+        // Only construct the spec. The in-memory relay never launches a browser.
+        const source = process.getBuiltinModule('fs').readFileSync(new URL(url), 'utf8')
+          .replace('if (browserHostRequiresSandboxBypass({', 'if (false && browserHostRequiresSandboxBypass({')
+          .replace(/export async function verifyAgentBrowserBinary[^{}]+{/, '$& return;');
+        if (!source.includes('Promise<void> { return;')) throw new Error('fixture anchor changed');
+        return { format: 'module-typescript', shortCircuit: true, source };
+      }
+      return next(url, context);
+    } });
+  `;
   // Carry the fake-engine test override into this child process (the native cage has its own suite). The custom engine reaches no Flux here.
-  const proc = spawn(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent("process.env.NODE_ENV='test';globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;" + `const { customAcpSupport } = await import(${JSON.stringify(CUSTOM_HOST)}); customAcpSupport.fluxReach = () => "elsewhere";`), join(SERVER_DIR, "index.ts")], {
+  const proc = spawn(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent(browser + "process.env.NODE_ENV='test';globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;" + `const { customAcpSupport } = await import(${JSON.stringify(CUSTOM_HOST)}); customAcpSupport.fluxReach = () => "elsewhere";`), join(SERVER_DIR, "index.ts")], {
     windowsHide: true,
     cwd: join(SERVER_DIR, ".."),
     env: {
@@ -96,7 +133,7 @@ async function bootServer(homeDir: string, port: number): Promise<{ child: Child
       MURAGE_PORT: String(port),
       MURAGE_WEBHOOK_PORT: String(port + 1),
       MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1",
-      MURAGE_MODEL_PROVIDER_CONNECTIONS: "",
+      MURAGE_MODEL_PROVIDER_CONNECTIONS: JSON.stringify([{ id: "camera", preset: "anthropic", label: "Camera", enabled: true, key: randomUUID(), revision: "r1" }]),
       MURAGE_MODEL_PROVIDER_COMMIT_TOKEN: "",
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -128,6 +165,7 @@ posixOnly("a model that cannot see gets a note, not the picture (fake ACP CLI th
     noImagesInit = join(home, "no-images-init.json");
     writeFileSync(noImagesInit, JSON.stringify({ result: { agentCapabilities: { promptCapabilities: { image: false } } } }));
     ({ child, desktop: desktopHeaders } = await bootServer(home, port));
+    expect((await request("POST", "/api/provider-connections/camera/refresh", {})).status).toBe(200);
   }, 40_000);
 
   afterAll(async () => {
@@ -138,14 +176,54 @@ posixOnly("a model that cannot see gets a note, not the picture (fake ACP CLI th
   const imageParts = () => (JSON.parse(readFileSync(promptDump, "utf8")) as Array<{ type: string }>).filter((block) => block.type === "image").length;
   const notes = async (threadId: string) => (await messages(threadId)).filter((m) => m.kind === "activity" && String(m.tool?.name ?? "").startsWith("images left out:"));
 
-  const make = async (name: string, model: string, instanceId = "fuigo") => {
-    const created = await request("POST", "/api/bots", { name, modelSelection: { instanceId, model } });
+  const make = async (name: string, model: string, instanceId = "fuigo", connectionId?: string) => {
+    const created = await request("POST", "/api/bots", { name, modelSelection: { instanceId, model, connectionId } });
     expect(created.status, JSON.stringify(created.body)).toBe(201);
     const bot = created.body.bot as { id: string; threadId: string };
     expect((await request("PATCH", `/api/bots/${bot.id}`, { autoApprove: true, autoReview: "off", computer: "off", browser: false, composio: false })).status).toBe(200);
     return bot;
   };
-  it("sends a sighted model the picture, and leaves it out with a note for deepseek-v4-pro", async () => {
+  it.each<[string, boolean, boolean?]>([["deepseek-v4-pro", false], ["flux-pinned-deepseek-v4-pro", false], ["gpt-5.5", true], ["fixture-model", true],
+    ["claude-fixture", true, true], ["claude-text", false, true], ["claude-inputs", false, true], ["beam", true],
+    ["deepseek-v4-pro", true, true], ["other/deepseek-v4-pro", true]])(
+    "IMAGECHAT browser screenshot on %s vision=%s own=%s", async (model, vision, routed = false) => {
+      const bot = await make("Capture", model, "camera", routed ? "camera" : undefined);
+      expect((await request("PATCH", `/api/bots/${bot.id}`, { browser: true })).status).toBe(200);
+      const path = await upload(bot.threadId);
+      const log = join(home, "captures");
+      const capture = async (text: string) => {
+        const before = existsSync(log) ? readFileSync(log, "utf8").length : 0;
+        expect((await request("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text })).status).toBe(202);
+        await settled(bot.id);
+        const row = JSON.parse(readFileSync(log, "utf8").slice(before).trim());
+        expect(row).toMatchObject({ held: true, ok: true });
+        expect(row.text).toContain("saved screen.png");
+        return JSON.parse(row.text);
+      };
+      const saved = { type: "text", text: "saved screen.png" };
+      const expected = [saved, vision ? { type: "image", data: PNG.toString("base64"), mimeType: "image/png" }
+        : { type: "text", text: "This model cannot see pictures." }];
+      expect(await capture("Take a picture")).toEqual(expected);
+      expect(await notes(bot.threadId)).toHaveLength(vision ? 0 : 1);
+      const question = `Take another picture\n\n<attached-image path="${path}" />`;
+      expect(await capture(question)).toEqual(expected);
+      expect(imageParts()).toBe(vision ? 1 : 0);
+      expect(await notes(bot.threadId)).toHaveLength(vision ? 0 : 2);
+      expect((await messages(bot.threadId)).some(m => m.text === question)).toBe(true);
+      expect(readFileSync(path)).toEqual(PNG);
+    }, 60_000);
+
+  it.each<[string, string?]>([
+    ["deepseek-v4-pro"],
+    ["deepseek-official/deepseek-v4-pro"],
+    ["flux-pinned-deepseek-v4-pro", "legacy-flux"],
+  ])("sends a sighted model the picture, and leaves it out with a note for %s", async (model, connectionId) => {
+    if (connectionId) {
+      const catalog = await request("POST", `/api/provider-connections/${connectionId}/refresh`, {});
+      expect(catalog.status).toBe(200);
+      expect(catalog.body.models).toMatchObject([{ id: model, capabilities: { chat: true } }]);
+      expect(catalog.body.models[0].capabilities.vision).toBeUndefined();
+    }
     const sighted = await make("Sighted", "claude-opus-5");
     const path = await upload(sighted.threadId);
     expect((await request("POST", `/api/bots/${sighted.id}/messages`, { threadId: sighted.threadId, text: `And this?\n\n<attached-image path="${path}" />` })).status).toBe(202);
@@ -153,7 +231,7 @@ posixOnly("a model that cannot see gets a note, not the picture (fake ACP CLI th
     expect(imageParts()).toBe(1);
     expect(await notes(sighted.threadId)).toEqual([]);
 
-    const dax = await make("Dax", "deepseek-v4-pro");
+    const dax = await make("Dax", model, "fuigo", connectionId);
     rmSync(promptDump, { force: true });
     const second = await upload(dax.threadId);
     expect((await request("POST", `/api/bots/${dax.id}/messages`, { threadId: dax.threadId, text: `What is this?\n\n<attached-image path="${second}" />` })).status).toBe(202);

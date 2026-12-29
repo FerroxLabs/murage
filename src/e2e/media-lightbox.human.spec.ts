@@ -140,7 +140,10 @@ const callerBot=${JSON.stringify(callerBot)};
 if(location.search.includes('callers'))globalThis.__callerStore={state:{...initialState,bots:[callerBot],hydrated:true},dispatch:()=>{},flushBotPatches:async()=>{},refreshInstances:async()=>{}};
 function CallerProof(){const [phase,setPhase]=React.useState(0);const message={id:'stored',role:'bot',kind:'text',text:'![Stored chat](outputs/plot.png)',at:1};
 const messages=phase===0?[message]:phase===1?[message,{id:'human',role:'user',kind:'text',text:'Next picture',at:2}]:[message,{id:'human',role:'user',kind:'text',text:'Next picture',at:2},{...message,id:'popping',text:'![Popping chat](outputs/plot.png)',at:3}];
-return h('section',{'data-testid':'caller-chat',style:{height:800}},h('button',{onClick:()=>setPhase(1)},'Start fixture turn'),h('button',{onClick:()=>setPhase(2)},'Finish fixture turn'),h(ChatView,{bot:{...callerBot,messages,busy:phase===1,activity:phase===1?'thinking':'idle',activeLeafId:null}}));}
+const busy=phase===1,activity=busy?'thinking':'idle';
+// The chat reads the turn from its own thread, as the server sends it.
+const tasks=(callerBot.tasks??[]).map(task=>task.threadId===callerBot.threadId?{...task,busy,activity}:task);
+return h('section',{'data-testid':'caller-chat',style:{height:800}},h('button',{onClick:()=>setPhase(1)},'Start fixture turn'),h('button',{onClick:()=>setPhase(2)},'Finish fixture turn'),h(ChatView,{bot:{...callerBot,messages,busy,activity,tasks,activeLeafId:null}}));}
 
 function FilesModal(){const ref=React.useRef(null);const [open,setOpen]=React.useState(false);
   React.useEffect(()=>{if(open&&!ref.current?.open)ref.current?.showModal();},[open]);

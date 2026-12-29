@@ -115,10 +115,10 @@ it("desktop and phone: every deletion of an older folder with memory set aside i
 }, 240_000);
 
 /** The page of the memory meta table is no page any more (a torn write), or its one row is gone: the folder no longer says its format. */
-const damageMeta = (how: "torn" | "row gone") => {
+const damageMeta = (how: "torn" | "row gone", table = "memory_meta") => {
   const [root, size] = withDb(db => {
     if (how === "row gone") db.exec("DELETE FROM memory_meta");
-    const at = [Number(db.prepare("SELECT rootpage FROM sqlite_schema WHERE name='memory_meta'").get()!.rootpage), Number(db.prepare("PRAGMA page_size").get()!.page_size)];
+    const at = [Number(db.prepare("SELECT rootpage FROM sqlite_schema WHERE name=?").get(table)!.rootpage), Number(db.prepare("PRAGMA page_size").get()!.page_size)];
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); return at as [number, number];
   });
   if (how !== "torn") return;
@@ -151,6 +151,22 @@ it.each(["torn", "row gone"] as const)("a folder of this version whose memory ca
   await fixture.stop(); damageMeta(how); await fixture.restart(); await prove();
   expect(await memoryHold(desktop)).toBe("MEMORY_UNREADABLE_AT_OPEN");
   for (const path of paths(made)) { const answer = await desktop("DELETE", path); expect.soft({ path, status: answer.status, error: answer.body?.error }).toEqual({ path, status: 200, error: undefined }); }
+}, 240_000);
+
+it.each(["sqlite_autoindex_memory_derivations_1", "memory_source_origins"])("nothing was ever set aside by the owner: a chat and a bot are deleted although a page only that place's clean-up reads (%s) is torn", async table => {
+  fixture = await launchVerificationServer({});
+  let headers: Headers = {};
+  const desktop: Ask = (method, path, body) => ask(method, path, body, headers);
+  const prove = async () => { const { secret } = await (await fetch(`${fixture!.info.url}/api/desktop-secret`)).json() as { secret: string }; headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": secret }; };
+  await prove();
+  const made = await fill(desktop, false);
+  await fixture.stop(); damageMeta("row gone"); damageMeta("torn", table); await fixture.restart(); await prove();
+  expect(await memoryHold(desktop)).toBe("MEMORY_UNREADABLE_AT_OPEN");
+  for (const path of [`/api/bots/${made.bot.id}/tasks/${made.plain}`, `/api/bots/${made.bot.id}`]) {
+    const answer = await desktop("DELETE", path);
+    expect.soft({ path, status: answer.status, error: answer.body?.error }).toEqual({ path, status: 200, error: undefined });
+  }
+  expect((await desktop("GET", "/api/bots?messages=0")).body.bots.map((bot: { id: string }) => bot.id)).not.toContain(made.bot.id);
 }, 240_000);
 
 /** 1500 memory sources of the bot's first chat, its second and the room's first conversation, in turns, so that every page of the table holds

@@ -65,7 +65,7 @@ it("E15b saved-not-offered: the saved level stays shown, and one tap returns to 
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
   expect(fixture.dispatch).toHaveBeenCalledOnce();
-  expect(fixture.dispatch.mock.calls[0][0].selection).toEqual(route);
+  expect(fixture.dispatch.mock.calls[0][0]).toEqual({ type: "setEffort", botId: "fixture-bot", threadId: "fixture-thread" });
 });
 
 it("E15c refresh: a catalog refresh that drops every level keeps the saved level shown and writes nothing", async () => {

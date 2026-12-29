@@ -667,12 +667,12 @@ posixOnly("H103: every part of an answer-as-send question is in the owner's line
     // prompts it was sent there (fake-claude-dump.json, the engine's side, written before the Forget)
     const carriedDump = (file: string) => file === "fake-claude-dump.json" && r25DumpBytes !== null && existsSync(r25Dump) && readFileSync(r25Dump).equals(r25DumpBytes);
     const memory = () => ({ tables: tablesWith("Willowmere").filter(name => name !== "messages"), files: filesWith("Willowmere").filter(file => !/^messages\.db(-wal|-shm)?$/.test(file) && !carriedDump(file)) });
-    // right after the Forget, the copy 1.0.25's memory kept (memory_records and its memory-index.db entry) is the live-only place
+    // right after the Forget, the copy 1.0.25's memory kept (memory_records and its memory-index.db entry, which can still be in that file's log) is the live-only place
     // `legacy-copy` (forget-words-places.ts), purged at the next start; while any copy is left the Forget's answer must say so
     const live = memory();
     // and only that place: every other memory place (a kept fact's source payload, memory_source_versions, among them) is clean already
     steps.saidIfLeft = (live.tables.length === 0 && live.files.length === 0)
-      || (live.tables.every(name => name === "memory_records") && live.files.every(file => file === "memory-index.db") && (forgot.body.pending ?? forgot.body.left ?? []).includes("legacy-copy"));
+      || (live.tables.every(name => name === "memory_records") && live.files.every(file => /^memory-index\.db(-wal)?$/.test(file)) && (forgot.body.pending ?? forgot.body.left ?? []).includes("legacy-copy"));
     const searchAfterForget = await search("after-forget");
     await fixture.stop();
     await fixture.restart(); await authorize();

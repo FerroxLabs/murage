@@ -7,6 +7,12 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  EXPECTED_CURSOR_THEME_ONLY,
+  EXPECTED_MPL_COMPONENTS,
+  EXPECTED_REGISTRY_UNION_COUNT,
+  TRYCUA_COMPONENTS,
+} from "./cua-linux-inventory.mjs";
 
 const [
   driverReportPath,
@@ -27,13 +33,13 @@ if (
   );
 }
 
-const SOURCE_COMMIT = "fb3fb6b9a05ac64c9a3775e226814aab2718a0c9";
-const SOURCE_ROOT = `https://github.com/trycua/cua/tree/${SOURCE_COMMIT}/libs/cua-driver/rust`;
-const RELEASE_VERSION = "0.73.7";
+const SOURCE_COMMIT = "7146d0d8ae3869bc5ddff8738603231f3a50bcbc";
+const SOURCE_ROOT = `https://github.com/trycua/cua/tree/${SOURCE_COMMIT}`;
+const RELEASE_VERSION = "0.84.1";
 const ARCHIVE_SHA256 =
-  "dd1fe766084961b7b13117b87321d7fc501ace870eb2d50330ef94921ba1081e";
+  "264a2e629ecb3d3b5217d361f604f043cba6883fafc439c0deb0a02d48b40a3a";
 const CARGO_LOCK_SHA256 =
-  "c50545542c3af2bc87c2205c46fdf2f2b2384068842613bcd216641ab5d5cd73";
+  "b2c7f98379d6589b6fff29687674d0aed458b8198fc8ed5ae457f0cbab57db6a";
 const INTER_LICENSE_SHA256 =
   "ecfea75d8a36217d19528567070745a516072ffe907c9fffecbab92eb3b6fc59";
 const INTER_FONT_SHA256 =
@@ -43,47 +49,17 @@ const INTER_COMMIT = "66647c0bbbe41a850d79d9c76fb13add3378940f";
 const REGISTRY_SOURCE_PREFIX =
   "registry+https://github.com/rust-lang/crates.io-index";
 
-const EXPECTED_DRIVER_REGISTRY_COUNT = 382;
-const EXPECTED_CURSOR_THEME_REGISTRY_COUNT = 239;
-const EXPECTED_REGISTRY_UNION_COUNT = 387;
+const EXPECTED_DRIVER_REGISTRY_COUNT = 357;
+const EXPECTED_CURSOR_THEME_REGISTRY_COUNT = 215;
 const EXPECTED_DRIVER_LOCAL = Object.freeze([
-  "cua-agent-setup@0.31.18",
-  "cua-driver@0.73.7",
-  "cua-home@0.31.18",
-  "cua-telemetry@0.31.18",
-  "cursor-overlay@0.73.7",
-  "platform-linux@0.73.7",
+  "cua-agent-setup@0.33.5",
+  "cua-driver@0.84.1",
+  "cua-home@0.33.5",
+  "cua-telemetry@0.33.5",
+  "cursor-overlay@0.84.1",
+  "platform-linux@0.84.1",
 ]);
-const EXPECTED_CURSOR_THEME_LOCAL = Object.freeze(["cursor-overlay@0.73.7"]);
-const EXPECTED_CURSOR_THEME_ONLY = Object.freeze([
-  "bumpalo@3.20.2",
-  "typed-path@0.12.3",
-  "zip@8.6.0",
-  "zlib-rs@0.6.6",
-  "zopfli@0.8.3",
-]);
-const EXPECTED_MPL_COMPONENTS = Object.freeze([
-  "option-ext@0.2.0",
-  "uniffi@0.31.0",
-  "uniffi_core@0.31.0",
-  "uniffi_internal_macros@0.31.0",
-  "uniffi_macros@0.31.0",
-  "uniffi_meta@0.31.0",
-  "uniffi_pipeline@0.31.0",
-]);
-const TRYCUA_COMPONENTS = Object.freeze([
-  "cua-agent-setup",
-  "cua-cursor-motion",
-  "cua-driver",
-  "cua-driver-contract",
-  "cua-driver-core",
-  "cua-driver-sdk",
-  "cua-home",
-  "cua-telemetry",
-  "cursor-overlay",
-  "cursor-theme-cli",
-  "platform-linux",
-]);
+const EXPECTED_CURSOR_THEME_LOCAL = Object.freeze(["cursor-overlay@0.84.1"]);
 
 function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
@@ -255,16 +231,16 @@ function registryComponent(pkg, cargoLockPackages) {
   };
 }
 
-function trycuaComponent(name) {
+function trycuaComponent({ name, version, source }) {
   return {
     type: "library",
-    "bom-ref": cargoReference(name, RELEASE_VERSION),
+    "bom-ref": cargoReference(name, version),
     group: "trycua",
     name,
-    version: RELEASE_VERSION,
-    purl: cargoReference(name, RELEASE_VERSION),
+    version,
+    purl: cargoReference(name, version),
     licenses: [{ license: { id: "MIT" } }],
-    externalReferences: [{ type: "vcs", url: `${SOURCE_ROOT}/crates/${name}` }],
+    externalReferences: [{ type: "vcs", url: `${SOURCE_ROOT}/${source}/${name}` }],
   };
 }
 
@@ -287,7 +263,7 @@ function interComponent() {
       },
       {
         type: "distribution",
-        url: `${SOURCE_ROOT}/crates/cursor-overlay/assets/Inter.ttf`,
+        url: `${SOURCE_ROOT}/libs/cua-driver/rust/crates/cursor-overlay/assets/Inter.ttf`,
       },
     ],
     properties: [
@@ -534,7 +510,13 @@ assertExactSet(
   "cursor-theme-only registry package set",
 );
 
-const cargoLockPackages = parseCargoLock(cargoLockBytes.toString("utf8"));
+const lockText = cargoLockBytes.toString("utf8");
+for (const { name, version } of TRYCUA_COMPONENTS) {
+  if (!lockText.includes(`[[package]]\nname = "${name}"\nversion = "${version}"\n`)) {
+    throw new Error(`Cargo.lock does not contain the Cua package ${name}@${version}`);
+  }
+}
+const cargoLockPackages = parseCargoLock(lockText);
 const registryComponents = [...registryPackages.values()].map((pkg) =>
   registryComponent(pkg, cargoLockPackages),
 );
@@ -608,12 +590,12 @@ const bom = {
         {
           name: "murage:file:cua-driver:sha256",
           value:
-            "e27a60e854946d242adb176f249929ba142d81dfbfeb434aee0248927b50cd25",
+            "a2c1c2de1b92851b8a90d68b5a36c6731638a1ce0b6b6557e81b4b77a7112e23",
         },
         {
           name: "murage:file:cua-cursor-theme:sha256",
           value:
-            "6f4e6ca429c83a14c4ca8354566eb3a0bd8562339167779ef552977b895da574",
+            "833c6c4f51995e54a232c71776222f938da0681ad952c32dd3f83cc7ddb81b29",
         },
       ],
     },
@@ -631,7 +613,7 @@ const registryRows = [...registryPackages.values()]
     return `| ${pkg.name.replaceAll("|", "\\|")} | ${pkg.version} | ${normalizeLicense(pkg.license ?? pkg.resolvedLicense, packageKey(pkg)).replaceAll("|", "\\|")} | \`${checksum}\` |`;
   });
 const trycuaRows = TRYCUA_COMPONENTS.map(
-  (name) => `| ${name} | ${RELEASE_VERSION} | MIT |`,
+  ({ name, version }) => `| ${name} | ${version} | MIT |`,
 );
 const mplSourceRows = EXPECTED_MPL_COMPONENTS.map((component) => {
   const separator = component.lastIndexOf("@");

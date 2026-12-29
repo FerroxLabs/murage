@@ -86,8 +86,7 @@ export function Pill() {
   }
   const names = [...faces.keys()];
   const receipt = data?.receipts.at(-1);
-  // The pill is black in both skins (the notch's hardware colour), so its tokens are the dark skin's.
-  return <main className="attention-panel pill" data-skin="dark" data-state={state ?? "loading"} aria-label={t("pill.title")}><div className="pill-body" ref={body}>
+  return <main className="attention-panel pill" data-state={state ?? "loading"} aria-label={t("pill.title")}><div className="pill-body" ref={body}>
     {data?.pill && state !== "finished" && state !== "home" && state !== "problem" && <button type="button" className="pill-capsule" aria-expanded={expanded}
       disabled={refreshing} onClick={() => void toggle()}>
       {names.length > 0 && <span className="pill-faces">{names.slice(0, 3).map(name => <Face key={name} name={name} photo={faces.get(name)} />)}</span>}
@@ -123,7 +122,7 @@ export function Pill() {
     </div>}
     {expanded && <ol className="pill-stack" onClickCapture={guard} aria-label={t("pill.requests")}>
       {data?.items.map(item => <li key={item.cardId}>
-        <AttentionCard item={item} refreshing={refreshing || stalled} onAnswered={() => void refresh()} openLabel={t("pill.open")}
+        <AttentionCard item={item} singleRequest={data.items.length === 1} refreshing={refreshing || stalled} onAnswered={() => void refresh()} openLabel={t("pill.open")}
           draft={drafts[item.cardId]} onDraft={next => next ? setDraft(item.cardId, next) : clearDraft(item.cardId)}
           replyTyping={Boolean(item.replyFocusToken)} requestReplyFocus={async () => {
             if (!item.replyFocusToken || !window.attentionWindow) return false;

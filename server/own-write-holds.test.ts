@@ -1,8 +1,8 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
-import { OwnWriteHolds, OwnWriteRefusal, OWN_WRITE_TTL_MS, ownWriteCard, sanitizeOwnWriteHoldsForRestore, type OwnWriteHost } from "./own-write-holds.ts";
+import { OwnWriteHolds, OwnWriteRefusal, OWN_WRITE_APPLY_MS, OWN_WRITE_TTL_MS, ownWriteCard, sanitizeOwnWriteHoldsForRestore, type OwnWriteHost } from "./own-write-holds.ts";
 const dbs: DatabaseSync[] = [];
 afterEach(() => { for (const db of dbs.splice(0)) db.close(); });
 function rig() {
@@ -188,5 +188,37 @@ describe("1.0.22 idle: the 30 s recovery tick rewrites nothing that has not chan
     r.advance(OWN_WRITE_TTL_MS); await r.service.tick();
     expect(r.service.get(waiting.id)?.state).toBe("expired");
     expect(r.events.at(-1)).toBe("project:expired");
+  });
+});
+
+// PHONESHARED-1028: a phone request ends itself (phones/jobs.ts: 120 s for an answer, then the time to report back). The limit for a change
+// Murage makes by itself must not end it first; every other change keeps that limit.
+describe("a change that keeps its own time", () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const waiting = async (ownTime: boolean) => {
+    vi.useFakeTimers();
+    const r = rig(), row = r.create(); let finish!: () => void, cancelled = 0;
+    r.host.prepare = () => ({ ...(ownTime ? { ownTime } : {}), cancel: () => { cancelled++; }, run: async before => { before(); await new Promise<void>(resolve => { finish = resolve; }); return { status: 200, body: { done: true } }; } });
+    const answered = approve(r, row.id);
+    await vi.advanceTimersByTimeAsync(OWN_WRITE_APPLY_MS + 1000);
+    return { r, row, answered, finish: () => finish(), cancelled: () => cancelled };
+  };
+  it("is still running after the limit, is not cancelled, and its result counts", async () => {
+    const w = await waiting(true);
+    expect([w.cancelled(), w.r.service.get(w.row.id)?.state]).toEqual([0, "applying"]);
+    w.finish(); await w.answered;
+    expect(w.r.service.get(w.row.id)?.state).toBe("applied");
+  });
+  it("an owner Stop still ends it", async () => {
+    const w = await waiting(true);
+    w.r.service.stop("thread", "generation");
+    expect([w.cancelled(), w.r.service.get(w.row.id)?.state]).toEqual([1, "unknown"]);
+    w.finish(); await w.answered;
+    expect(w.r.service.get(w.row.id)?.state).toBe("unknown");
+  });
+  it("any other change is still cancelled at the limit", async () => {
+    const w = await waiting(false);
+    await w.answered;
+    expect([w.cancelled(), w.r.service.get(w.row.id)?.state]).toEqual([1, "unknown"]);
   });
 });

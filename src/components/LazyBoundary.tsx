@@ -1,3 +1,6 @@
+import { ErrorCard } from "./ui/ErrorCard";
+import { t } from "@/lib/i18n";
+import { RotateCcw } from "lucide-react";
 // A lazy panel whose chunk failed to load, caught where it happened.
 //
 // Settings, BotSettings, ComputerPanel, the call screens and the document
@@ -25,7 +28,7 @@
 // throws came straight back after the reload. Such an error now stays in the
 // panel with its own words, "Try again" re-renders only the panel, and
 // nothing reloads.
-import { Component, lazy, useRef, type ComponentProps, type ComponentType, type ReactNode } from "react";
+import { Component, Suspense, lazy, useEffect, useRef, useState, type ComponentProps, type ComponentType, type ReactNode } from "react";
 import { readOnline } from "@/lib/first-run";
 import { useLayerContainer } from "./LayerSlot";
 import { LayerSurface } from "./LayerSurface";
@@ -33,11 +36,19 @@ import { LayerSurface } from "./LayerSurface";
 export interface RetryableLazy<P extends object> {
   Component: (props: P) => ReactNode;
   retry: () => void;
+  /** Fetch it now, so that the first opening draws at once: a lazy that has to wait, even for a file already here, is held
+   *  back by React for up to 300 ms. Settles either way: a failure shows on opening, not here. */
+  preload: () => Promise<void>;
+  /** Its file is here: it draws at once. */
+  ready: () => boolean;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the same bound React.lazy uses
 export function retryableLazy<T extends ComponentType<any>>(load: () => Promise<{ default: T }>): RetryableLazy<ComponentProps<T>> {
-  let current = lazy(load);
+  let ready: { default: T } | undefined;
+  // React reads a lazy at once when its answer is there at once.
+  const get = () => (ready ? { then: (use: (module: { default: T }) => void) => use(ready!) } as unknown as Promise<{ default: T }> : load());
+  let current = lazy(get);
   const Component = (props: ComponentProps<T>) => {
     const Current = current as ComponentType<ComponentProps<T>>;
     return <Current {...props} />;
@@ -45,8 +56,10 @@ export function retryableLazy<T extends ComponentType<any>>(load: () => Promise<
   return {
     Component,
     retry: () => {
-      current = lazy(load);
+      current = lazy(get);
     },
+    preload: async () => { if (!ready) await load().then((module) => { ready = module; }, () => undefined); },
+    ready: () => ready !== undefined,
   };
 }
 
@@ -54,6 +67,7 @@ export const LAZY_RETRY_TEXT = "Couldn't open this. Tap to retry.";
 export const LAZY_CLOSE_TEXT = "Close";
 export const PANEL_ERROR_TEXT = "Something went wrong while showing this, so it couldn't be opened.";
 export const PANEL_ERROR_RETRY = "Try again";
+export const LOAD_FAILURE = { errorLabel: "Couldn't open this.", retryLabel: PANEL_ERROR_RETRY };
 
 /** Whether an error is a lazy chunk that could not be fetched, as each engine
  * words it, or Vite's own preload failure. Nothing else is. */
@@ -161,73 +175,36 @@ export class LazyBoundary extends Component<
   };
 
   render() {
-    if (this.state.broken) return this.renderBroken();
-    if (!this.state.failed) return this.props.children;
-    const { onDismiss, retryLabel, errorLabel, closeLabel } = this.props;
-    const button = (
-      <button
-        type="button"
-        disabled={!readOnline()}
-        onClick={this.retry}
-        className="min-h-11 rounded-xl border border-hairline/50 bg-card px-4 text-[13px] text-ink shadow-xl hover:bg-raised disabled:opacity-50"
-      >
-        {retryLabel ?? LAZY_RETRY_TEXT}
-      </button>
-    );
-    const content = errorLabel === undefined ? button : (
-      <div className="flex flex-col items-start gap-2">
-        <p className="text-[13px] text-ink">{errorLabel}</p>
-        {button}
-      </div>
-    );
-    if (this.props.inline) {
-      // The same rule the render-error branch follows: Close only where an owner can close it. Focus and Escape stay the owner's.
-      return this.inlineAlert(onDismiss ? (
-        <div className="flex flex-wrap items-center gap-2">
-          {content}
-          <button type="button" onClick={onDismiss} className="min-h-11 rounded-xl px-4 text-[13px] text-ink-secondary hover:text-ink">{closeLabel ?? LAZY_CLOSE_TEXT}</button>
-        </div>
-      ) : content);
+    const { broken, failed } = this.state;
+    if (!broken && !failed) return this.props.children;
+    const { onDismiss, retryLabel, errorLabel, closeLabel, inline, frame } = this.props;
+    const body = <ErrorCard standalone icon={RotateCcw}
+      title={errorLabel && errorLabel !== LOAD_FAILURE.errorLabel ? errorLabel : t(inline ? "ux.face-g6c.err.panel.title" : "ux.face-g6c.err.page.title")}
+      text={t("ux.face-g6c.err.page.text")}
+      action={<button type="button" className="lk-btn" disabled={!broken && !readOnline()} onClick={broken ? this.renderAgain : this.retry}>
+        {retryLabel ?? t("gatewayBusy.tryAgain")}
+      </button>}
+      second={onDismiss && <button type="button" className="lk-btn" data-kind="quiet" onClick={onDismiss}>{closeLabel ?? LAZY_CLOSE_TEXT}</button>} />;
+    if (inline) {
+      const alert = <div role="alert">{body}</div>;
+      return frame ? frame(alert) : alert;
     }
-    return (
-      <OverlayShell onDismiss={onDismiss} className="overlay-inset fixed inset-0 flex flex-col items-center justify-center gap-2 bg-black/20">
-        {content}
-        {onDismiss && (
-          <button type="button" onClick={onDismiss} className={OVERLAY_CLOSE}>
-            {closeLabel ?? LAZY_CLOSE_TEXT}
-          </button>
-        )}
-      </OverlayShell>
-    );
+    return <OverlayShell onDismiss={onDismiss} className="overlay-inset fixed inset-0 flex items-center justify-center overflow-y-auto bg-black/20 p-4">
+      {body}
+    </OverlayShell>;
   }
+}
 
-  inlineAlert(content: ReactNode) {
-    const alert = <div role="alert">{content}</div>;
-    return this.props.frame ? this.props.frame(alert) : alert;
-  }
-
-  renderBroken() {
-    const { onDismiss, inline, retryLabel, errorLabel, closeLabel } = this.props;
-    const body = (
-      <div className="flex max-w-sm flex-col items-center gap-3 rounded-xl border border-hairline/50 bg-card p-4 text-center shadow-xl">
-        <p className="text-[13px] text-ink">{errorLabel ?? PANEL_ERROR_TEXT}</p>
-        <div className="flex gap-2">
-          <button type="button" onClick={this.renderAgain} className="min-h-11 rounded-xl border border-hairline/50 bg-card px-4 text-[13px] text-ink hover:bg-raised">
-            {retryLabel ?? PANEL_ERROR_RETRY}
-          </button>
-          {onDismiss && (
-            <button type="button" onClick={onDismiss} className="min-h-11 rounded-xl px-4 text-[13px] text-ink-secondary hover:text-ink">
-              {closeLabel ?? LAZY_CLOSE_TEXT}
-            </button>
-          )}
-        </div>
-      </div>
-    );
-    if (inline) return this.inlineAlert(body);
-    return (
-      <OverlayShell onDismiss={onDismiss} className="overlay-inset fixed inset-0 flex items-center justify-center bg-black/20">
-        {body}
-      </OverlayShell>
-    );
-  }
+/** A part that loads when it opens. When it cannot, a line in its place says so and offers another try. It is drawn once
+ *  its file has come, not before: a lazy drawn too early is held back by React for 300 ms, whenever the file comes. */
+export function Loaded({ part, close, children }: { part: Pick<RetryableLazy<never>, "retry" | "preload" | "ready">; close?: () => void; children: ReactNode }) {
+  const [here, setHere] = useState(part.ready);
+  useEffect(() => {
+    if (here) return;
+    let live = true;
+    void part.preload().then(() => { if (live) setHere(true); });
+    return () => { live = false; };
+  }, [here, part]);
+  if (!here) return null;
+  return <LazyBoundary inline onRetry={part.retry} onDismiss={close}><Suspense fallback={null}>{children}</Suspense></LazyBoundary>;
 }

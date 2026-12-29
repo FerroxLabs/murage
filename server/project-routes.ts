@@ -4,7 +4,7 @@ import { beginRead, beginWrite, endWrite, undoWrite } from "./write-tx.ts";
 import { afterCommit } from "./tx-scope.ts";
 import { scopedTx } from "./tx-scope.ts";
 import { cardRequestIsReview } from "./project-card-executor.ts";
-import { roomRequest } from "./room-requests.ts";
+import { roomRequest, type CompletionHooks } from "./room-requests.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { audienceFingerprint, turnAudienceIsOwner } from "./owner-audience.ts";
@@ -15,20 +15,20 @@ import * as records from "./project-records.ts";
 import { patchProjectBrief } from "./project-briefs.ts";
 import { endProjectRows, markProjectViewed, patchProjectSettings } from "./project-settings.ts";
 import { projectCloseHeld } from "./project-restore-hold.ts";
-import { projectBudgetsForGroup, projectsGoalsEnabled, projectsLeadEnabled, type ProjectFeatureFlags } from "./project-defaults.ts";
+import { liveProjectBudgetsForGroup, projectBudgetsForGroup, projectsGoalsEnabled, projectsLeadEnabled, type ProjectFeatureFlags } from "./project-defaults.ts";
 
 import { DATA_DIR } from "./config.ts";
 import { canonicalProjectRoots, isRemovedWorkRoot, removedWorkRootPath } from "./project-work-profile.ts";
-import { createProjectBudgetGate, patchProjectBudget, type ProjectBudgetGate } from "./project-budgets.ts";
+import { budgetPeriodStart, budgetRatio, createProjectBudgetGate, patchProjectBudget, type ProjectBudgetGate } from "./project-budgets.ts";
 import { createDefaultPeriodBudget } from "./project-defaults.ts";
 import { projectUsage } from "./usage-ledger.ts";
-import { recordProjectKeepAsking } from "./project-updates.ts";
-import { projectMainThreadId, type GroupRecord } from "./store.ts";
+import { projectUpdateLineId, recordProjectKeepAsking } from "./project-updates.ts";
+import { projectMainThreadId, type GroupRecord, type Store } from "./store.ts";
 const zone = z.string().refine(value => { try { new Intl.DateTimeFormat("en", { timeZone: value }); return true; } catch { return false; } });
 const budgetFields = { maxWorkMinutes: z.number().int().min(1).max(100000).optional(), maxTokens: z.number().int().positive().optional(), warnAt: z.number().gt(0).lt(1).optional(), tz: zone.optional() };
-const budgetPatch = z.object({ budgetId: z.string(), expectedRevision: z.number().int().nonnegative(), ...budgetFields }).strict();
+const budgetPatch = z.object({ budgetId: z.string(), periodStart: z.number().int(), expectedRevision: z.number().int().nonnegative(), ...budgetFields }).strict();
 const budgetCreate = z.object({ ...budgetFields, period: z.enum(["day","week","month"]), tz: zone, maxWorkMinutes: z.number().int().min(1).max(100000) }).strict();
-const rootsSchema = z.object({ expectedRevision: z.number().int().nonnegative(), roots: z.array(z.object({ path: z.string().min(1), label: z.string().max(60).optional() }).strict()).max(8) }).strict();
+const rootsSchema = z.object({ repicked: z.string().min(1).optional(), expectedRevision: z.number().int().nonnegative(), roots: z.array(z.object({ path: z.string().min(1), label: z.string().max(60).optional() }).strict()).max(8) }).strict();
 const profileSchema = z.object({ expectedRevision: z.number().int().nonnegative(), workProfile: z.enum(["ask","auto-in-roots"]) }).strict();
 const id = z.string().regex(/^[\w-]+$/);
 const revision = z.number().int().nonnegative();
@@ -51,12 +51,22 @@ export interface ProjectRouteInput {
   body: unknown;
   group: { id: string; memberIds: string[]; threadId: string; dm?: boolean; tasks?: GroupRecord["tasks"] } | undefined;
   now: number;
+  /** End project: an unsent message of the owner's goes back to them (never called for the rolled-back preview). */
+  ownerWords?: CompletionHooks["ownerWords"];
   flags?: ProjectFeatureFlags;
   budgetGate?: ProjectBudgetGate;
+  store?: Store;
   openApprovals?: goals.GroupedDecisions["approvals"];
   effectiveProfiles?: Record<string, "ask" | "engine" | "auto-in-roots">;
 }
 export interface ProjectRouteResult { status: number; body: Record<string, unknown> }
+// A stale edit commits just the calendar rollover through both transaction frames.
+class BudgetChanged {
+  readonly status = 409;
+  readonly body: ProjectRouteResult["body"];
+  constructor(budget: unknown) { this.body = { error: "changed", budget }; }
+}
+const rollback = (result: { status: number } | null) => !!result && result.status >= 400 && !(result instanceof BudgetChanged);
 const error = (status: number, message: string): ProjectRouteResult => ({ status, body: { error: message } });
 const ok = (body: Record<string, unknown>): ProjectRouteResult => ({ status: 200, body });
 const refused = (reason: string): ProjectRouteResult => ({ status: 409, body: { error: "not_allowed", reason } });
@@ -112,7 +122,19 @@ export function handleProjectRoute(db: DatabaseSync, input: ProjectRouteInput): 
       const goal = savedGoal && savedGoal.createdAt > forgetCut ? savedGoal : null;
       const brief = records.currentReadableProjectBrief(db, groupId, forgetCut);
       const decisions = goals.deriveGroupedDecisions(db, { groupId, openApprovals: input.openApprovals ?? [], now });
-      const budgets = projectBudgetsForGroup(db, groupId);
+      const live = new Set(liveProjectBudgetsForGroup(db, groupId).map(b => b.id));
+      const gate = input.budgetGate ?? createProjectBudgetGate(db);
+      const update = live.size && input.origin === "desktop" ? input.store?.messageById(root, projectUpdateLineId(groupId))?.murage : undefined;
+      const budgets = projectBudgetsForGroup(db, groupId).map(b => {
+        if (!live.has(b.id)) return b;
+        // A read can precede the timer. Project the new period without writing or resuming work.
+        const periodStart = b.period === "goal" ? b.periodStart : budgetPeriodStart(b.period, b.tz, now);
+        const used = gate.usage({ ...b, periodStart }, now);
+        const ratio = budgetRatio(b, used);
+        const state = ratio >= 1 ? "paused" : ratio >= b.warnAt ? "warned" : "ok";
+        const removable = update?.kind === "budget" && update.state === "open" && (update.budgetId ? update.budgetId === b.id : b.period !== "goal");
+        return { ...b, periodStart, ...used, state, removable, active: input.flags?.projectsBudgets !== false };
+      });
       const activeGoal=records.activeProjectGoal(db,groupId);
       const period=budgets.find(budget=>budget.period!=="goal");
       const usageRead = projectUsage(db, { groupId, ...(activeGoal ? { goalId: activeGoal.id } : period ? {since:period.periodStart} : {}) });
@@ -159,18 +181,18 @@ export function handleProjectRoute(db: DatabaseSync, input: ProjectRouteInput): 
     if (brief.updatedAt <= projectForgetCut(db)) return refused(records.LEGACY_PROJECT_TEXT_WITHHELD);
     return ok({ lifecycle, brief: records.projectBriefForRead(brief) });
   }
-  return scopedTx(() => {
+  return scopedTx<ProjectRouteResult>(() => {
     beginWrite(db, "project_route");
     try {
       const result = write();
-      if (result.status >= 400) db.exec("ROLLBACK TO project_route");
+      if (rollback(result)) db.exec("ROLLBACK TO project_route");
       endWrite(db, "project_route");
       return result;
     } catch (cause) {
       undoWrite(db, "project_route");
       throw cause;
     }
-  }, (result) => result.status >= 400);
+  }, rollback);
   function write(): ProjectRouteResult {
     if (action === "viewed") {
       const body = parse(z.object({}).strict(), input.body); if (isError(body)) return body;
@@ -186,13 +208,13 @@ export function handleProjectRoute(db: DatabaseSync, input: ProjectRouteInput): 
         const body = parse(budgetCreate,input.body); if (isError(body)) return body;
         if (projectBudgetsForGroup(db,groupId).some(b => b.period !== "goal")) return refused("A period budget already exists. Change it instead.");
         const budget = createDefaultPeriodBudget(db,{groupId,period:body.period,tz:body.tz,now});
-        const result = patchProjectBudget(db,{...body,budgetId:budget.id,expectedRevision:budget.revision,now},gate);
+        const result = patchProjectBudget(db,{...body,budgetId:budget.id,periodStart:budget.periodStart,expectedRevision:budget.revision,now},gate);
         return result.ok ? ok({budget:result.budget}) : refused("The budget changed.");
       }
       const body = parse(budgetPatch,input.body); if (isError(body)) return body;
       if (!projectBudgetsForGroup(db,groupId).some(b => b.id === body.budgetId)) return error(404,"no such budget");
       const result = patchProjectBudget(db,{...body,now},gate);
-      return result.ok ? ok({budget:result.budget}) : {status:409,body:{error:"changed",budget:result.budget}};
+      return result.ok ? ok({budget:result.budget}) : new BudgetChanged(result.budget);
     }
     if (action === "work-roots" || action === "work-profile") {
       const body = action === "work-roots" ? parse(rootsSchema,input.body) : parse(profileSchema,input.body);
@@ -205,7 +227,15 @@ export function handleProjectRoute(db: DatabaseSync, input: ProjectRouteInput): 
           // adds by appending) must never re-aim a slot at whatever now sits at that path (writer-roots.ts fails closed on it).
           const stored = new Map(settings!.workRoots.map(root => [root.path,root]));
           if (body.roots.length > 8) throw new Error("Choose up to eight work folders.");
-          const sent = body.roots.map(root => { const kept = stored.get(root.path); return kept ? {...kept,label:root.label ?? kept.label ?? "Work folder"} : {...canonicalProjectRoots([root],{dataDir:DATA_DIR})[0]!,label:root.label ?? "Work folder",addedAt:now}; });
+          const sent = body.roots.map((root, index) => {
+            const kept = stored.get(root.path);
+            const renew = index === 0 && root.path === settings!.workRoots[0]?.path && root.path === body.repicked;
+            const label = root.label ?? kept?.label ?? "Work folder";
+            if (kept && !renew) return { ...kept, label };
+            const picked = canonicalProjectRoots([root], { dataDir: DATA_DIR })[0]!;
+            if (renew && picked.path !== root.path) throw new Error("Pick the project folder itself.");
+            return { ...picked, label, addedAt: now };
+          });
           // Two slots on one folder (an alias of a kept one) would let a later list hand the old slot the new folder.
           if (new Set(sent.map(root => root.path)).size !== sent.length) throw new Error("That folder is already in the list.");
           // While any card holds a folder index, removing a folder never shifts a slot (design r4 6.4): every stored folder
@@ -382,10 +412,11 @@ export async function handleProjectRouteWithInterrupt(db: DatabaseSync, input: P
   const route = projectRouteMatch(input.method, input.path);
   const end = input.method === "PATCH" && input.path === `/api/groups/${input.group?.id}` &&
     !!input.body && typeof input.body === "object" && "channelProject" in input.body && input.body.channelProject === null;
-  const apply = (): ProjectRouteResult | null => {
+  const apply = (final = false): ProjectRouteResult | null => {
+    if (route?.action === "budget-patch") return handleProjectRoute(db, { ...input, now: Date.now() });
     if (!end) return handleProjectRoute(db, input);
     if (!input.group || input.group.dm) return error(404, "not a project");
-    return outcome(endProjectRows(db, { groupId: input.group.id, now: input.now }));
+    return outcome(endProjectRows(db, { groupId: input.group.id, now: input.now, ...(final ? { ownerWords: input.ownerWords } : {}) }));
   };
   const goalPatch = route?.action === "goal-patch" ? goalPatchSchema.safeParse(input.body) : null;
   const stopping = end || (goalPatch?.success && goalPatch.data.action === "stop");
@@ -406,7 +437,7 @@ export async function handleProjectRouteWithInterrupt(db: DatabaseSync, input: P
   return applyProjectChangeWithInterrupt(db, apply, interrupt, { stopping: !readOnly && (stopping || cardAction), liveCard, roomThreadId: input.group?.threadId, readOnly });
 }
 
-export async function applyProjectChangeWithInterrupt<T extends { status: number } | null>(db: DatabaseSync, apply: () => T,
+export async function applyProjectChangeWithInterrupt<T extends { status: number } | null>(db: DatabaseSync, apply: (final?: boolean) => T,
   interrupt: ProjectInterrupt, options: { stopping: boolean; liveCard?: ProjectInterruptTarget | null; roomThreadId?: string; readOnly?: boolean }): Promise<T> {
   const prepared: PreparedProjectInterrupt[] = [];
   let committed = false;
@@ -453,11 +484,11 @@ export async function applyProjectChangeWithInterrupt<T extends { status: number
         stopped.add(key);
       }
     }
-    return scopedTx(() => {
+    return scopedTx<T>(() => {
       if (options.readOnly) beginRead(db, "project_interrupt_apply"); else beginWrite(db, "project_interrupt_apply");
       try {
-        const result = apply();
-        if (result && result.status >= 400) db.exec("ROLLBACK TO project_interrupt_apply");
+        const result = apply(true);
+        if (rollback(result)) db.exec("ROLLBACK TO project_interrupt_apply");
         endWrite(db, "project_interrupt_apply");
         committed = !!result && result.status < 400;
         return result;
@@ -465,7 +496,7 @@ export async function applyProjectChangeWithInterrupt<T extends { status: number
         undoWrite(db, "project_interrupt_apply");
         throw cause;
       }
-    }, (result) => !!result && result.status >= 400);
+    }, rollback);
   } finally {
     for (const pending of prepared) { if (committed) pending.commit(); else pending.abort(); }
   }

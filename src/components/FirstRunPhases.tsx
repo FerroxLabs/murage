@@ -33,7 +33,7 @@
 //   actually earned, which is the property that made the old checklist
 //   trustworthy and is worth keeping.
 
-import { useEffect, useRef, type CSSProperties } from "react";
+import { lazy, Suspense, useEffect, useRef, type CSSProperties } from "react";
 import { X } from "lucide-react";
 
 import {
@@ -123,6 +123,7 @@ const PILL_TONE: Record<string, string> = {
   todo: "border-hairline/40 text-ink-secondary",
 };
 
+const FluxWordmark = lazy(() => import("./FluxWordmark").catch(() => ({ default: () => <>Flux Router</> })));
 const DESCRIPTION_ID = "first-run-phases-description";
 
 /**
@@ -176,7 +177,12 @@ export function FirstRunPhasesBody({ view, onClose, macInset = false, online = t
                 clock for waiting. Decorative; the state is said in words. */}
             {row.mark === "done" ? <span aria-hidden="true" className="mr-1">{"\u2713"}</span> : null}
             {row.mark === "blocked" ? <span aria-hidden="true" className="mr-1">{"\u23F1"}</span> : null}
-            {row.label}
+            {row.name === "Flux Router" ? <>
+              <span className="sr-only">{row.label}</span>
+              <span aria-hidden="true">{row.number} · <span className="inline-block h-3.5 w-[95px] align-middle">
+                <Suspense fallback={row.name}><FluxWordmark height={14} /></Suspense>
+              </span></span>
+            </> : row.label}
             {row.state ? <span className="sr-only">{`, ${row.state}${row.waiting ? `: ${row.waiting}` : ""}`}</span> : null}
           </li>
         ))}

@@ -188,3 +188,19 @@ for (const [kind, value] of [...fixtures, ["AWS session", `SessionToken=${sessio
     }
   });
 }
+
+describe("Google access tokens", () => {
+  // Invented material in the two shapes Google gives out: a person's sign-in, and a service account's with a short part first.
+  const TOKENS = ["ya" + "29." + "Ab3Cd5Ef7_".repeat(6) + "Gh9Jk-2L", "ya" + "29." + "c." + "Ab3Cd5Ef7_".repeat(6) + "Gh9Jk-2L"];
+  const LOCAL = masks.filter(([sink]) => sink !== "feedback storage" && sink !== "model gateway"); // the first is the control plane's own copy, the second masks configured keys and no ordinary prefix
+  for (const [sink, mask] of LOCAL) it(`are masked bare in ${sink}`, () => {
+    for (const token of TOKENS) for (const [place, wrap] of placements) {
+      const out = mask(wrap(token));
+      expect(out, place).not.toContain(token.slice(-8));
+      expect(out, place).toMatch(/redacted|removed/);
+    }
+  });
+  it("leave ordinary text alone", () => {
+    for (const text of ["ya29. is how it starts", "see ya29.example.com", "maya29.Ab3Cd5Ef7Ab3Cd5Ef7Ab3Cd5"]) for (const [sink, mask] of LOCAL) expect(mask(text), sink).toBe(text);
+  });
+});

@@ -51,11 +51,16 @@ it.skipIf(!rawAgeHost)("a run that succeeds today still succeeds, whatever happe
 it.skipIf(!rawAgeHost)("the worker's command hands notes to the run, with real byte counts", async () => {
   const f = backupFixture(), keys = testAgeKeys();
   try {
+    const encrypted: number[] = [];
     const counts = new Map<string, { done: number; total: number }>();
     const archive = join(f.parent, "command.age");
     const result = await installationRecoveryCommand(["backup-encrypted", "--data-dir", f.data, "--output", archive, "--age-tool", keys.ageExecutable, "--recipient", keys.recipient, "--credential-policy", "preserve-in-encrypted-fidelity", "--max-bytes", String(10 ** 9), "--max-duration-ms", String(60_000)], {
       readIdentity: async () => keys.identity,
-      onProgress: (step, done, total) => { if (done !== undefined && total !== undefined) counts.set(step, { done, total }); },
+      onProgress: (step, done, total) => {
+        if (done === undefined || total === undefined) return;
+        counts.set(step, { done, total });
+        if (step === "encrypt") encrypted.push(done);
+      },
     });
     expect(result).toMatchObject({ ok: true, operation: "backup-encrypted" });
     const size = statSync(archive).size;
@@ -63,6 +68,12 @@ it.skipIf(!rawAgeHost)("the worker's command hands notes to the run, with real b
     expect(counts.get("readback")!.done).toBeGreaterThan(0);
     const encrypt = counts.get("encrypt")!;
     expect(encrypt.done).toBeGreaterThan(0);
+    // Decryption yields the exact ZIP fed to the encryptor, including all entry headers.
+    expect(encrypt.total).toBe(counts.get("readback")!.done);
+    expect(encrypt.done).toBe(encrypt.total);
+    expect(encrypted[0]).toBe(0);
+    expect(encrypted.some(bytes => bytes > 0 && bytes < encrypt.total)).toBe(true);
+    expect(encrypted.slice(0, -1).every(bytes => bytes < encrypt.total)).toBe(true);
     // The archive's own size, before age adds its small framing.
     expect(encrypt.total).toBeLessThanOrEqual(size);
     expect(encrypt.total).toBeGreaterThan(size * 0.9);

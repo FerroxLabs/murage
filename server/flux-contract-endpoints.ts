@@ -58,6 +58,7 @@ export const FLUX_CALLER_FILES: Readonly<Record<string, readonly string[]>> = {
   // A Cloud home asks GET /v1/cloud-home/status with the key Flux issued for that one home (B4). Only that key can ask it, so the
   // daily check, which holds the owner's key, has no probe that could answer it.
   "server/cloud-home/flux-home-gate.ts": [],
+  "server/composio-lifecycle.ts": ["composio.health", "composio.broker"],
   "server/composio.ts": ["composio.health", "composio.broker"],
   "server/decider/flux.ts": ["decide"],
   // Bot email (1.0.9) is dark until Flux serves /v1/email/capabilities with enabled: true; its /v1/email/* routes join the probed list

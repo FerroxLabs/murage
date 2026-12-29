@@ -10,11 +10,11 @@ test("new defaults per OS", () => {
   for (const d of [mac, win, lin]) { assert.equal(d.surfaces.bubble || d.surfaces.dock || d.surfaces.shortcut, false); assert.equal(d.notifyActions, true); assert.equal(d.chooser, "unseen"); assert.equal(d.receiptMinMinutes, 2); }
   assert.deepEqual(Object.keys(mac.surfaces), [...SURFACE_IDS]);
 });
-test("upgrade is exactly yesterday", () => {
+test("A6 upgrade defaults align alerts only", () => {
   const u = notifySurfaceDefaults("upgrade", "darwin");
   assert.deepEqual(Object.entries(u.surfaces).filter(([, on]) => on).map(([id]) => id), ["notify", "receipt", "badge"]);
-  assert.equal(u.notifyActions, false); /* N05 (MAIN 12-20): the 1.0.25 default, banner actions off for upgraders */ assert.equal(u.quietSummary, false); /* MAIN r196: Needs you for every install */ assert.equal(u.badgeCount, "needs-you"); assert.equal(u.chiefHome, false); assert.equal(u.surfaces.badge, true);
-  assert.equal(u.receiptMinMinutes, 0); assert.equal(u.nudgeMinutes, 0); assert.equal(u.hideFullscreen, false); assert.equal(u.respectFocus, false);
+  assert.equal(u.notifyActions, true); assert.equal(u.quietSummary, true); /* MAIN r196: Needs you for every install */ assert.equal(u.badgeCount, "needs-you"); assert.equal(u.chiefHome, false); assert.equal(u.surfaces.badge, true);
+  assert.equal(u.receiptMinMinutes, 2); assert.equal(u.nudgeMinutes, 5); assert.equal(u.hideFullscreen, true); assert.equal(u.respectFocus, true);
   assert.equal(u.chooser, "done"); assert.deepEqual(u.asks, { backgroundApproval: true, longJob: true });
 });
 test("normalize: wrong version or junk is null, never throws", () => {
@@ -23,7 +23,7 @@ test("normalize: wrong version or junk is null, never throws", () => {
 test("normalize: bad fields fall back to the origin default, good fields kept", () => {
   const out = normalizeNotifySurfaces({ v: 1, origin: "upgrade", surfaces: { notify: false, tray: "yes", bogus: true }, nudgeMinutes: 7, receiptMinMinutes: 5, shortcut: "nope", pinnedBotId: 4 }, "win32");
   assert.equal(out.origin, "upgrade"); assert.equal(out.surfaces.notify, false); assert.equal(out.surfaces.tray, false);
-  assert.equal(out.nudgeMinutes, 0); assert.equal(out.receiptMinMinutes, 5); assert.equal(out.shortcut, null); assert.equal(out.pinnedBotId, null);
+  assert.equal(out.nudgeMinutes, 5); assert.equal(out.receiptMinMinutes, 5); assert.equal(out.shortcut, null); assert.equal(out.pinnedBotId, null);
   assert.equal("bogus" in out.surfaces, false);
 });
 test("normalize: pill never on off Mac", () => {

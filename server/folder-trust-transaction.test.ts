@@ -103,9 +103,10 @@ describe('seed barrier', () => {
   it('win32 with the native move reports synced only through that call', () => {
     const root = fixture();
     writeFileSync(join(root, 'a.tmp'), 'x');
-    const native = vi.fn((from: string, to: string) => { atomic.renameAndSyncParent(from, to, { platform: 'linux' }); return 0; });
+    const native = vi.fn((from: string, to: string) => { expect(atomic.renameAndSyncParent(from, to)).toBe('synced'); return 0; });
     expect(atomic.renameAndSyncParent(join(root, 'a.tmp'), join(root, 'a'), { platform: 'win32', renameDurable: native })).toBe('synced');
     expect(native).toHaveBeenCalledOnce();
+    expect(readFileSync(join(root, 'a'), 'utf8')).toBe('x');
   });
 
   it('a failed publish leaves no file and reports failed', () => {

@@ -17,6 +17,7 @@ import { columnCount, evenest, unevenness, WORTH_A_MOVE } from "../components/to
 // every test sets its own window; the phone project of the full human run would only repeat them
 test.beforeEach(({}, info) => { test.skip(info.project.name === "mobile"); });
 test.beforeAll(bringToday);
+test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "wait" }); });
 test.afterAll(leaveToday);
 
 const shots = process.env.TODAY_SHOTS_DIR;
@@ -53,25 +54,37 @@ async function nothingCut(page: Page) {
 
 /** The shared rules of look-rules.ts one by one. Its own name check reads every name that holds ": " as no name ("End of
  *  day: note, journal and mood"), so the names are asked of the browser here. */
-async function look(page: Page) {
+async function look(page: Page, approvals: number) {
   const root = main(page);
   await expect(root).toBeVisible();
   await noSidewaysScroll(page, root);
   await onePrimary(root);
   await noUnderlinedActions(root);
   for (const control of await root.locator("button:visible, a[href]:visible, input:visible, select:visible, textarea:visible").all()) await expect(control, "every control has a spoken name").toHaveAccessibleName(/\S/);
-  if (((await root.boundingBox())?.width ?? Infinity) < 520) await touchTargets(root);
+  if (((await root.boundingBox())?.width ?? Infinity) < 520) {
+    // At phone width the answer stack sits over Today. Put each card aside without answering it.
+    if (approvals) {
+      const sent: string[] = [];
+      page.on("request", request => { if (request.url().endsWith("/respond")) sent.push(request.url()); });
+      const stack = page.locator("[data-answer-card]");
+      for (let i = 0; i < approvals; i++) await stack.getByRole("button", { name: /^(Answer later|Später antworten)$/ }).click();
+      await expect(stack).toHaveCount(0);
+      await expect(root.locator("[data-needs-quick]").first()).toBeVisible();
+      expect(sent).toEqual([]);
+    }
+    await touchTargets(root);
+  }
 }
 
 test.describe("the look", () => {
   for (const day of DAYS) for (const width of LOOK_WIDTHS) test(`${day} at ${width}px`, async ({ page }) => {
-    await openToday(page, { day, width });
-    await look(page);
+    const today = await openToday(page, { day, width });
+    await look(page, today.data.approvals);
     await nothingCut(page);
   });
   for (const day of ["normal", "busy"] as const) for (const width of [320, ...LOOK_WIDTHS]) test(`German, ${day}, Detailed at ${width}px`, async ({ page }) => {
-    await openToday(page, { day, width, view: "detailed", language: "de" });
-    await look(page);
+    const today = await openToday(page, { day, width, view: "detailed", language: "de" });
+    await look(page, today.data.approvals);
     await nothingCut(page);
   });
 });
@@ -167,9 +180,9 @@ test.describe("useful", () => {
     await openToday(page, { day: "quiet", width });
     const pill = page.locator(".t-tell [data-composer-pill]"), field = pill.locator("textarea");
     const free = (await field.boundingBox())!.width;
-    // the stack exactly as ComposerQueuedMessages draws it, in its real place
-    await pill.evaluate((el) => { el.firstElementChild!.innerHTML = '<div data-queued-stack class="mb-2 flex max-h-[25dvh] w-full flex-col gap-1.5 overflow-y-auto overscroll-contain px-1"><div class="self-end px-4 py-2.5">Book the room for Monday at eleven</div></div>'; });
-    const stack = (await pill.locator("[data-queued-stack]").boundingBox())!, box = (await field.boundingBox())!, send = (await pill.locator("[data-tell-send]").boundingBox())!;
+    // the stack exactly as Composer and ComposerQueuedMessages draw it, in its real place: the strip right above the box
+    await page.locator(".t-tell [data-composer-above]").evaluate((el) => { el.insertAdjacentHTML("beforeend", '<div data-composer-queue class="flow-root bg-raised pt-1.5 rounded-t-3xl px-2"><div data-queued-stack class="mb-2 flex w-full flex-col gap-1.5 px-1"><div class="self-end px-4 py-2.5">Book the room for Monday at eleven</div></div></div>'); });
+    const stack = (await page.locator(".t-tell [data-queued-stack]").boundingBox())!, box = (await field.boundingBox())!, send = (await pill.locator("[data-tell-send]").boundingBox())!;
     expect(stack.y + stack.height, "above the text field").toBeLessThanOrEqual(box.y + 0.5);
     expect(Math.abs(box.width - free), "the text field keeps its width").toBeLessThanOrEqual(1);
     expect(send.y, "the button stays beside the text field").toBeLessThan(box.y + box.height);

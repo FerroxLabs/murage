@@ -37,7 +37,7 @@ it('H7 H8 M3 upgrade explains wipe-only No limits and lists legacy lower bots an
  const dialog=document.querySelector('[role="dialog"]');expect(dialog).not.toBeNull();
  expect(dialog!.textContent).toContain('Legacy Full access');expect(dialog!.textContent).toContain('Edited Auto');expect(dialog!.textContent).toContain('Earlier chat');
  for(const word of ['protected files','keys','outside content','Trigger links from other apps','wipe'])expect(dialog!.textContent).toContain(word);
- for(const sentence of ['Only a likely wipe or catastrophe asks first.','Saved permission rules do not block actions.','Features you switched off entirely stay off until you turn them on.',/* MAIN RULING 1115-GUEST-ASK-COPY: unconditional guest Ask sentence */"Other people's chats stay at Ask."])expect(dialog!.textContent).toContain(sentence);
+ for(const sentence of ['Murage asks only if a wipe or catastrophe looks likely. It can miss some.','Saved permission rules do not block actions.','Features you switched off entirely stay off until you turn them on.',/* MAIN RULING 1115-GUEST-ASK-COPY: unconditional guest Ask sentence */"Other people's chats stay at Ask."])expect(dialog!.textContent).toContain(sentence);
  const keep=[...dialog!.querySelectorAll('button')].find(button=>button.textContent==='Keep current levels')!;expect(keep).toBeDefined();
  await act(async()=>keep.click());expect(document.querySelector('[role="dialog"]')).toBeNull();
  await act(async()=>root!.unmount());root=createRoot(host);

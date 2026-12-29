@@ -123,7 +123,7 @@ function startupFixture({ platform, env = {}, available = true, enabled = true, 
   const context = vm.createContext({
     process: { platform, env: devDir ? { ...env, MURAGE_DEV_DATA_DIR: devDir } : env, argv: [] }, fs, createGlobalShortcut, linuxSessionType,
     enableGlobalShortcutPortal, globalShortcutPortalAvailable,
-    app: { isPackaged: false, getPath: name => (name === "home" ? home : nodePath.join(home, "userData")), whenReady: () => readiness, on: (name, cb) => events.set(name, cb),
+    app: { isPackaged: false, getVersion: () => "1.0.0", getPath: name => (name === "home" ? home : nodePath.join(home, "userData")), whenReady: () => readiness, on: (name, cb) => events.set(name, cb),
       commandLine: { getSwitchValue: () => featureValue, appendSwitch: (name, value) => { featureValue = value; } } },
     globalShortcut: {
       register: (key, cb) => { calls.push(["register", key]); registrations.set(key, cb); return true; },

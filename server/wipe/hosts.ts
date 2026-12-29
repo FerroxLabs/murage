@@ -20,6 +20,8 @@ export interface Host{
  numeric?:boolean;
  /** Leading operands before the program (timeout DURATION, chrt PRIORITY, taskset MASK), unless one of these options is given. */
  lead?:number;leadUnless?:string[];
+ /** The leading operand is a number that may be left out (chrt PRIORITY): any other known word is already the program, and `--` may stand between. */
+ leadNumeric?:boolean;
  /** After one of these options the first operand ends option reading (runuser -u). */
  stopAfter?:string[];
  /** An option this row does not list takes the next word (Start-Process), or is a plain flag (man, rg). */
@@ -98,7 +100,7 @@ export const hosts:Host[]=[
  wrapper('nice','','n','','adjustment',{},{numeric:true}),wrapper('ionice','it','cnpPut','','class classdata pid pgid uid'),
  wrapper('timeout','v','ks','foreground preserve-status verbose','kill-after signal',{},{lead:1}),
  wrapper('stdbuf','','ioe','','input output error'),wrapper('taskset','ap','c','all-tasks pid','cpu-list',{},{lead:1,leadUnless:['c','cpu-list']}),
- wrapper('chrt','afmobprRvdi','PTD','all-tasks fifo max other batch pid reset-on-fork rr verbose deadline idle','sched-runtime sched-period sched-deadline',{},{lead:1}),
+ wrapper('chrt','afmobprRvdi','PTD','all-tasks fifo max other batch pid reset-on-fork rr verbose deadline idle','sched-runtime sched-period sched-deadline',{},{lead:1,leadNumeric:true}),
  wrapper('flock','enouxsvF','wEc','exclusive nonblock unlock shared verbose no-fork close','timeout wait conflict-exit-code command',{c:'source',command:'source'},{positional:'lock-then-program'}),
  wrapper('caffeinate','dimsu','tw'),wrapper('setsid','cfw','','ctty fork wait'),wrapper('nohup'),wrapper('time','apv','fo','append portability verbose','format output'),
  wrapper('winpty'),wrapper('fakeroot'),wrapper('eatmydata'),wrapper('command','pvV','','','',{v:'noexec',V:'noexec'}),wrapper('builtin'),wrapper('exec','cl','a'),wrapper('busybox'),wrapper('toybox'),
@@ -394,6 +396,7 @@ export function inspectHost(host:Host,input:Value[],x:HostCtx):{argv:Value[];raw
   while(/^[\w]+=/.test(str(next[0])??'')){const s=str(next[0])!,at=s.indexOf('=');x.setEnv(child,s.slice(0,at),s.slice(at+1));next=next.slice(1);nextRaw=nextRaw.slice(1);}
   return {argv:next,raw:nextRaw};
  }
- const lead=host.lead&&!host.leadUnless?.some(name=>read.flags.has(name))?host.lead:0;
+ let lead=host.lead&&!host.leadUnless?.some(name=>read.flags.has(name))?host.lead:0;
+ if(host.leadNumeric){const first=str(rest[0]);if(first!==undefined&&!/^\d+$/.test(first))lead=0;if(str(rest[lead])==='--')lead++;}
  return {argv:rest.slice(lead),raw:raw.slice(read.restAt+lead)};
 }

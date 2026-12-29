@@ -3,15 +3,19 @@
 //
 // CHIEF-TRANSFER-1023 D3: the one sheet that moves the workspace Chief role. Every line comes from one server preview; the commit carries that
 // preview's fence, so a sheet that went stale is refused and re-read, never half-applied. Cancel writes nothing.
+import { leaveSettingsPage } from "@/lib/settings-leave";
 import { useEffect, useId, useRef, useState } from "react";
 import { api, useStore } from "@/state/store";
 import { useFocusTrap } from "@/lib/focus-trap";
 import { closeChiefTransfer, useChiefTransferRequest, type ChiefTransferRequest } from "@/lib/chief-transfer";
 import { LayerSurface } from "./LayerSurface";
+import { t } from "@/lib/i18n";
+import { Checkbox } from "./ui/Checkbox";
+import { FormRow } from "./ui/FormRow";
 import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "./ui/BoxShell";
 
 const CHANNEL_NAME: Record<string, string> = { telegram: "Telegram", slack: "Slack", discord: "Discord", signal: "Signal", whatsapp: "WhatsApp" };
-const button = "min-h-10 rounded-lg border border-hairline/50 px-3 py-2 text-[13px] text-ink hover:bg-raised focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus";
+const button = "lk-btn";
 
 interface Level { id: string; name: string; level: string; rank: number; standingAllows: number; eligible?: boolean; reason?: string | null }
 interface Pairing { channel: string; connectionId: string; live: boolean; checked: boolean }
@@ -95,16 +99,16 @@ function Sheet({ request, initialOutcome, onFinished }: { request: ChiefTransfer
     <LayerSurface handle={layer}>
       <div className="overlay-inset fixed inset-x-0 top-0 flex h-[var(--vvh,100dvh)] items-center justify-center bg-black/60 p-3" role="presentation">
         <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
-          className={`${BOX_FRAME} max-h-[calc(var(--vvh,100dvh)-1.5rem)] w-full min-w-0 max-w-[520px] rounded-2xl border border-hairline bg-panel text-ink`}>
-          <BoxHead className="px-5 pt-5">
-            <h2 id={titleId} className="min-w-0 break-words text-[17px] font-medium">
-              {outcome ? (outcome.status === "done" ? `${outcome.toName} is now Chief of Staff` : "Nothing changed") : toName ? `${fromName} hands the Chief role to ${toName}.` : `Pick who runs the workspace next.`}
+          className={`${BOX_FRAME} max-h-[calc(var(--vvh,100dvh)-1.5rem)] w-full min-w-0 max-w-[560px] lk-dialog`}>
+          <BoxHead className="lk-dialog-head">
+            <h2 id={titleId} className="lk-dialog-title">
+              {outcome ? (outcome.status === "done" ? `${outcome.toName} is now Chief of Staff` : "Nothing changed") : t("ux.face-g3.chief")}
             </h2>
           </BoxHead>
-          <BoxBody className="space-y-3 px-5 py-3 text-[13px]">
+          <BoxBody className="lk-dialog-body">
             {failure && <p role="alert" className="text-danger">{failure}</p>}
             {outcome ? (
-              <div role="status" aria-live="polite" className="space-y-1.5">
+              <div role="status" aria-live="polite" className="lk-notice block space-y-1.5">
                 {outcome.status === "nothing-changed" ? <p>{`Nothing changed. ${outcome.reason ?? ""}`.trim()}</p> : (
                   <>
                     <p>{outcome.fromName} stays on as part of the team. Each bot kept its approval level.</p>
@@ -117,18 +121,17 @@ function Sheet({ request, initialOutcome, onFinished }: { request: ChiefTransfer
             ) : !preview ? <p role="status" aria-busy="true">Checking what goes with the role…</p> : (
               <>
                 {note && <p role="status">{note}</p>}
-                {!request.to && (
+                <p>{toName ? `${fromName} hands the Chief role to ${toName}.` : "Pick who runs the workspace next."}</p>
                   <label className="block">
-                    <span className="mb-1 block text-ink-secondary">New Chief of Staff</span>
-                    <select aria-label="New Chief of Staff" className="w-full rounded-lg border border-hairline/50 bg-panel px-2 py-2" value={to ?? ""} onChange={(event) => setTo(event.target.value || undefined)}>
+                    <span className="mb-1 block text-ink-secondary">{t("ux.face-g3.choose")}</span>
+                    <select aria-label={t("ux.face-g3.choose")} className="lk-field w-full" disabled={!!request.to || busy} value={to ?? ""} onChange={(event) => setTo(event.target.value || undefined)}>
                       <option value="">Choose a bot</option>
                       {preview.candidates.map((row) => <option key={row.id} value={row.id} disabled={!row.eligible}>{row.eligible ? row.name : `${row.name} (${row.reason})`}</option>)}
                     </select>
                   </label>
-                )}
                 {preview.to && <p>{fromName} stays on as {former}.</p>}
-                <section aria-label="Routines">
-                  <h3 className="font-medium">Routines</h3>
+                <dl>
+                <FormRow readOnly label="Routines"><div className="space-y-1">
                   {preview.routines.length === 0 ? <p className="text-ink-secondary">{fromName} runs no routines.</p> : (
                     <>
                       <p>{fromName} runs {preview.routines.length} {preview.routines.length === 1 ? "routine" : "routines"}. They stay with {fromName}.</p>
@@ -137,47 +140,45 @@ function Sheet({ request, initialOutcome, onFinished }: { request: ChiefTransfer
                       {request.source === "archive" && preview.archiveRoutinesFail && <p className="text-warning">If you archive {fromName}, these routines will fail each time they are due until you restore it.</p>}
                     </>
                   )}
-                </section>
-                <section aria-label="Chat apps">
-                  <h3 className="font-medium">Chat apps</h3>
+                </div></FormRow>
+                <FormRow readOnly label="Chat apps"><div className="space-y-1">
                   {preview.pairings.length === 0 && <p className="text-ink-secondary">No chat apps are connected to {fromName}.</p>}
                   {preview.pairings.map((p) => {
                     const name = CHANNEL_NAME[p.channel] ?? p.channel;
                     return p.live ? (
-                      <label key={p.channel} className="flex items-start gap-2 py-0.5">
-                        <input type="checkbox" checked={checked[p.channel] === true} onChange={(event) => setChecked({ ...checked, [p.channel]: event.target.checked })} />
-                        <span>{checked[p.channel] ? `${name}: move to ${toName || "the new Chief"}` : `${name}: stays paused. You will pair it again in Settings.`}</span>
-                      </label>
+                      <Checkbox key={p.channel} checked={checked[p.channel] === true}
+                        onChange={value => setChecked({ ...checked, [p.channel]: value })}
+                        label={checked[p.channel] ? `${name}: move to ${toName || "the new Chief"}` : `${name}: stays paused. You will pair it again in Settings.`} />
                     ) : <p key={p.channel} className="text-ink-secondary">{name}: not connected, nothing to move.</p>;
                   })}
-                </section>
+                </div></FormRow>
                 {preview.to && (
-                  <section aria-label="Permissions">
-                    <h3 className="font-medium">Permissions</h3>
+                  <FormRow readOnly label="Permissions"><div className="space-y-1">
                     <p>{fromName}: {preview.from.level}. {toName}: {preview.to.level}. Approval levels stay with each bot.</p>
                     {preview.appAccessResets?.map(reset => <p key={reset.id} className="text-warning">{reset.name}'s connected-app access is reset when its role changes{reset.apps.length ? ` (${reset.apps.map(app => CONNECTED_APP_NAME[app] ?? app).join(", ")})` : ""}. You will grant it again.</p>)}
-                    <button type="button" className="mt-1 underline" onClick={() => { const target = preview.to!.id; finish(); dispatch({ type: "select", id: target }); dispatch({ type: "toggleSettings", open: true }); }}>Change {toName}'s permissions</button>
+                    <button type="button" className="mt-1 underline" onClick={() => { const target = preview.to!.id; finish(); leaveSettingsPage(() => { dispatch({ type: "select", id: target }); dispatch({ type: "toggleSettings", open: true }); }); }}>Change {toName}'s permissions</button>
                     {!!warn && warn.length > 0 && <p className="text-warning">Messages from {apps(warn)} will reach {toName}, which works with {preview.to.level}.</p>}
-                  </section>
+                  </div></FormRow>
                 )}
                 {preview.inFlight > 0 && movedApps.length > 0 && (
                   <p>{fromName} is answering {preview.inFlight} {preview.inFlight === 1 ? "message" : "messages"}. {preview.inFlight === 1 ? "It" : "They"} will be stopped; send {preview.inFlight === 1 ? "it" : "them"} again after the move. Your chat account stays linked.</p>
                 )}
+                </dl>
               </>
             )}
           </BoxBody>
-          <BoxFoot className="flex flex-wrap justify-end gap-2 px-5 pb-5">
+          <BoxFoot className="lk-dialog-foot">
             {outcome ? (
               <>
                 {request.source === "archive" && outcome.status === "done" && (
                   <button type="button" className={button} onClick={() => { void api(`/api/bots/${encodeURIComponent(outcome.from)}`, { method: "PATCH", body: JSON.stringify({ hidden: true }) }).finally(finish); }}>Archive {outcome.fromName}</button>
                 )}
-                <button type="button" data-cancel className={button} onClick={finish}>Done</button>
+                <button type="button" data-cancel data-kind="quiet" className={button} onClick={finish}>Done</button>
               </>
             ) : (
               <>
-                <button type="button" data-cancel className={button} onClick={finish}>Cancel</button>
-                <button type="button" data-primary="true" disabled={!ready} className={`${button} bg-accent text-white disabled:opacity-40`} onClick={commit}>Hand over</button>
+                <button type="button" data-cancel data-kind="quiet" className={button} onClick={finish}>Cancel</button>
+                <button type="button" data-primary="true" disabled={!ready} className={button} data-kind="primary" onClick={commit}>Hand over</button>
               </>
             )}
           </BoxFoot>
@@ -194,7 +195,7 @@ export function ChiefTransferSheet() {
   // D4 "one outcome": a hand-over that finished while the app was closed (boot recovery) or in another window is shown once, here
   useEffect(() => {
     let alive = true;
-    void api("/api/chief-transfer/outcome").then((answer: { outcome?: Outcome | null } | null) => { if (alive && answer?.outcome) setLate(answer.outcome); }).catch(() => undefined);
+    void api("/api/chief-transfer/outcome").then((answer: { outcome?: Outcome | null } | null) => { if (alive && answer?.outcome) setLate(answer.outcome); }).catch(() => { /* a background read: the hand-over is already done, and a read that never reached the server is asked again at the next open */ });
     return () => { alive = false; };
   }, []);
   if (request) return <Sheet key={`${request.from}:${request.to ?? ""}`} request={request} />;

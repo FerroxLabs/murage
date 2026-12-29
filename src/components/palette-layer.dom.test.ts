@@ -48,7 +48,7 @@ describe('held chunks and asynchronous selections', () => {
     const failed = gate<import('./CommandPalette').CommandPaletteProps>();
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {}), warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
     mount(h(CommandPaletteHost, { palette: failed })); open(); const id = openLayers()[0].id;
-    await failed.rejectChunk(); expect(openLayers()[0].id).toBe(id); expect(document.activeElement?.textContent).toContain('Tap to retry');
+    await failed.rejectChunk(); expect(openLayers()[0].id).toBe(id); expect(document.activeElement?.textContent).toContain('Try again');
     act(() => press('Escape')); await settle(); expect(activeTrapCount()).toBe(0);
     errors.mockRestore(); warnings.mockRestore();
   });

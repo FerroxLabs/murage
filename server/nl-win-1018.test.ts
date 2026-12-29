@@ -8,6 +8,7 @@ import "./testing/port-integrity.ts";
 //       Bash tool's own text does: server/win-pwsh-1018.test.ts); every other spelling and level cards
 //   D5  walk.ts: `-o <set-option name>` in a shell's -c form is not an output file (restores the shipped 1.0.17 verdict, gc-13)
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { fixtureLink, systemBin, systemEtc } from './testing/platform-fixtures.ts';
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,6 +32,15 @@ function wire(): void {
 describe("NL-WIN-1018 D1: value-free first-mark provenance", () => {
   afterEach(() => { forgetOutsideState(); vi.restoreAllMocks(); });
   const logged = (spy: { mock: { calls: unknown[][] } }): string[] => spy.mock.calls.map((call: unknown[]) => String(call[0])).filter((line: string) => line.startsWith("outside: first-mark"));
+  it.each([["turn-start:memory", "unlabelled"], ["turn-start:memory:own-thread", "memory:own-thread"]])("keeps the existing log and disk site for %s", (site, saved) => {
+    const path = join(mkdtempSync(join(tmpdir(), "nlwin-store-")), "outside-state.jsonl");
+    expect(wireOutsideStore(fileOutsideStore(path))).toBe(true);
+    const spy = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    beginOutsideTurn("t1", "i", "turn", false);
+    markTurnOutside("t1", "memory", undefined, undefined, site);
+    expect.soft(logged(spy)).toEqual([`outside: first-mark thread=t1 source=memory site=${saved}`]);
+    expect(fileOutsideStore(path).load().marks[0]?.site).toBe(saved);
+  });
   it("logs the first mark once, with the fixed site, thread and source only", () => {
     wire();
     const spy = vi.spyOn(console, "info").mockImplementation(() => undefined);
@@ -138,8 +148,8 @@ describe("NL-WIN-1018 D4: Windows pwsh, the owner's own clean No limits turn", (
     }
   });
   it("a script on a deny-ruled path keeps the deny card (a link under the folder to a system folder)", () => {
-    symlinkSync("/etc", join(dir, "etc-link"));
-    symlinkSync("/usr/bin", join(dir, "usrbin-link"));
+    fixtureLink(systemEtc, join(dir, "etc-link"), "dir");
+    fixtureLink(systemBin, join(dir, "usrbin-link"), "dir");
     for (const text of ["bash ./etc-link/x.sh", "bash etc-link/x.sh", "bash ./usrbin-link/x.sh"]) {
       // NOLIM 1.0.19: the owner's No limits turn runs a protected-path row (only the wipe list still cards); Full access still holds it
       expect(verdict(FULL, text).approve, text).toBeNull();

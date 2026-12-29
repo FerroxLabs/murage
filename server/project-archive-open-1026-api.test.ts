@@ -403,10 +403,14 @@ it.each([
     .toEqual({ status: 409, reason: "Boards were replaced by threads in this version", state: initial, revision: card.revision, requests: [] });
 }, 60_000);
 
-// P04d (MAIN 2026-12-16 15:16Z, ruling 17:25Z (3)): "the dispatcher never starts a card run or a review" is the 1.0.27 line. In 1.0.26 a
-// queued card run, review or card wake still starts (the card executor); only a scheduled routine still naming a card is retired.
-it.each(["assign", "review", "wake", "routine"] as const)("W-P04D-DISPATCH: a late queued %s starts (card work) or is retired (routine)", async (verb) => {
+it.each(["assign", "review", "wake", "routine"] as const)("W-P04D-DISPATCH: a late queued %s on a project with its board off", async (verb) => {
   const { ids, groupId, main } = await projectWithTask(`RetireQueue${verb}`);
+  // Chat projects created before 1.0.28 had the board off. Only card runs and their wakes wait for it.
+  const project = `/api/groups/${groupId}/project`;
+  const { settings } = (await api("GET", project)).body;
+  expect(settings.parts.board).toBe(true);
+  expect(await api("PATCH", `${project}/settings`, { expectedRevision: settings.revision, parts: { board: false } }))
+    .toMatchObject({ status: 200, body: { settings: { parts: { board: false } } } });
   const created = await api("POST", `/api/groups/${groupId}/board/cards`, { clientId: "retired-queue-fixture", title: "Queued old work", assigneeBotId: ids[1], writes: false });
   expect(created.status).toBe(200);
   const card = created.body.card;
@@ -425,8 +429,6 @@ it.each(["assign", "review", "wake", "routine"] as const)("W-P04D-DISPATCH: a la
     await new Promise(resolve => setTimeout(resolve, 250));
   }
   if (verb === "routine") expect(request()).toEqual({ state: "cancelled", reason: "project-update-1026", ran: 0, refusal: null });
-  // the review starts; a card run or card wake is not cancelled: it stays queued, held by the ordinary paused-project admission of
-  // this fixture project (no working goal), so it starts once the project works again
   else if (verb === "review") await expect.poll(() => request(), { timeout: 20_000 }).toMatchObject({ ran: 1, reason: null });
   else expect(request()).toEqual({ state: "queued", reason: null, ran: 0, refusal: "project_paused" });
   await expect.poll(async () => {

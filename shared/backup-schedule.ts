@@ -41,15 +41,36 @@ export type BackupReceipt = z.infer<typeof backupReceiptSchema>;
 export const backupHandoffSchema = z.object({ version:z.literal(1),id:z.string().uuid(),bindingRevision:z.string().regex(/^[a-f0-9]{64}$/),installationIdentity:z.string().regex(/^[a-f0-9]{64}$/),expiresAt:z.number().int().nonnegative(),upgrade:backupUpdateCandidateSchema.optional() }).strict();
 export type BackupHandoff = z.infer<typeof backupHandoffSchema>;
 
+function wallClock(timeZone: string) {
+  const format = new Intl.DateTimeFormat("en-CA", { timeZone, year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23" });
+  return (at: number) => Object.fromEntries(format.formatToParts(at).map(part => [part.type, part.value]));
+}
+/** A gap runs at the first minute past the missing time. The day still identifies both sides of a fold. */
+function preferred(wall:ReturnType<typeof wallClock>, at:number, time:string) {
+  const part=wall(at), minute=part.hour+":"+part.minute;
+  if(minute===time)return part;
+  if(minute>time){
+    const before=wall(at-60000);
+    if(before.day!==part.day||before.hour+":"+before.minute<time)return part;
+  }
+  return null;
+}
+export function nextBackupOccurrence(schedule: BackupSchedule, after: number): number | null {
+  if (!schedule.timezone || !schedule.time || !schedule.catchupMs) return null;
+  const wall = wallClock(schedule.timezone), start = (Math.floor(after / 60000) + 1) * 60000, from = wall(after);
+  const had = `${from.hour}:${from.minute}` >= schedule.time;
+  for (let at = start; at < start + 3 * 86400000; at += 60000) { const parts = preferred(wall,at,schedule.time); if (parts && !(had && parts.day === from.day)) return at; }
+  return null;
+}
 /** Latest eligible wall-clock minute; one occurrence ID per local calendar day.
- * A repeated DST hour still names the same day; nonexistent local times skip. */
+ * A repeated DST hour still names the same day. */
 export function latestBackupOccurrence(schedule: BackupSchedule, now: number): { at: number; day: string } | null {
   if (!schedule.enabled || !schedule.timezone || !schedule.time || !schedule.catchupMs || !Number.isSafeInteger(now) || now < 0) return null;
-  const format = new Intl.DateTimeFormat("en-CA", { timeZone: schedule.timezone, year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23" });
+  const wall = wallClock(schedule.timezone);
   const earliest = now - schedule.catchupMs;
   for (let at = Math.floor(now / 60000) * 60000; at >= earliest; at -= 60000) {
-    const parts = Object.fromEntries(format.formatToParts(at).map(part => [part.type, part.value]));
-    if (`${parts.hour}:${parts.minute}` === schedule.time) return { at, day: `${parts.year}-${parts.month}-${parts.day}` };
+    const parts = preferred(wall,at,schedule.time);
+    if (parts) return { at, day: `${parts.year}-${parts.month}-${parts.day}` };
   }
   return null;
 }

@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1028-topbar-r2-copyrev2",
+    "account": "claude opus subagent, second fresh read-only copy seat for cl-1028-topbar-r2: the two usage breakdown strings in eight languages; wrote none of them, and proposed the two Chinese replacement texts and this entry's wording, which the cl-1028-topbar-r2-copyrev seat reviewed"
+  },
+  "author": "cl-1028-topbar-r2",
+  "date": "2026-12-26",
+  "base": "0b4808ca2b0a9bb4ecbda3f42ad37c04f73719ce",
+  "scope": "strings and lint files without a valid review",
+  "strings": {
+    "en:settings.usage.breakdownCached": {
+      "text": "In: {input} tokens, {cached} of them cached. Out: {output} tokens.",
+      "en": "In: {input} tokens, {cached} of them cached. Out: {output} tokens.",
+      "verdict": "pass"
+    },
+    "en:settings.usage.breakdown": {
+      "text": "In: {input} tokens. Out: {output} tokens.",
+      "en": "In: {input} tokens. Out: {output} tokens.",
+      "verdict": "pass"
+    },
+    "de:settings.usage.breakdownCached": {
+      "text": "Eingabe: {input} Tokens, davon {cached} „Cached“. Ausgabe: {output} Tokens.",
+      "en": "In: {input} tokens, {cached} of them cached. Out: {output} tokens.",
+      "verdict": "pass"
+    },
+    "de:settings.usage.breakdown": {
+      "text": "Eingabe: {input} Tokens. Ausgabe: {output} Tokens.",
+      "en": "In: {input} tokens. Out: {output} tokens.",
+      "verdict": "pass"
+    },
+    "es:settings.usage.breakdownCached": {
+      "text": "Entrada: {input} tokens, {cached} de ellos «Cached». Salida: {output} tokens.",
+      "en": "In: {input} tokens, {cached} of them cached. Out: {output} tokens.",
+      "verdict": "pass"
+    },
+    "es:settings.usage.breakdown": {
+      "text": "Entrada: {input} tokens. Salida: {output} tokens.",
+      "en": "In: {input} tokens. Out: {output} tokens.",
+      "verdict": "pass"
+    },
+    "fr:settings.usage.breakdownCached": {
+      "text": "Entrée : {input} tokens, dont {cached} « Cached ». Sortie : {output} tokens.",
+      "en": "In: {input} tokens, {cached} of them cached. Out: {output} tokens.",
+      "verdict": "pass"
+    },
+    "fr:settings.usage.breakdown": {
+      "text": "Entrée : {input} tokens. Sortie : {output} tokens.",
+      "en": "In: {input} tokens. Out: {output} tokens.",
+      "verdict": "pass"
+    },
+    "hi:settings.usage.breakdownCached": {
+      "text": "इनपुट: {input} टोकन, इनमें से {cached} “Cached”। आउटपुट: {output} टोकन।",
+      "en": "In: {input} tokens, {cached} of them cached. Out: {output} tokens.",
+      "verdict": "pass"
+    },
+    "hi:settings.usage.breakdown": {
+      "text": "इनपुट: {input} टोकन। आउटपुट: {output} टोकन।",
+      "en": "In: {input} tokens. Out: {output} tokens.",
+      "verdict": "pass"
+    },
+    "ja:settings.usage.breakdownCached": {
+      "text": "入力: {input} トークン（うち {cached} は「cached」）。出力: {output} トークン。",
+      "en": "In: {input} tokens, {cached} of them cached. Out: {output} tokens.",
+      "verdict": "pass"
+    },
+    "ja:settings.usage.breakdown": {
+      "text": "入力: {input} トークン。出力: {output} トークン。",
+      "en": "In: {input} tokens. Out: {output} tokens.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usage.breakdownCached": {
+      "text": "Entrada: {input} tokens, {cached} deles “Cached”. Saída: {output} tokens.",
+      "en": "In: {input} tokens, {cached} of them cached. Out: {output} tokens.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usage.breakdown": {
+      "text": "Entrada: {input} tokens. Saída: {output} tokens.",
+      "en": "In: {input} tokens. Out: {output} tokens.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

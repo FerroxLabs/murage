@@ -32,7 +32,7 @@ export function reportedNames(report: PhoneReport): string[] {
 
 /**
  * One row per phone. A registration wins (the phone has told the computer what it can do). A paired phone without one is either
- * missing its passcode-backed key (F26) or ready but running an app that does not register yet (F20, D19).
+ * missing its passcode-backed key (F26) or ready with nothing registered: the switch on the phone is off, or the app is too old to have it (F20, D19).
  */
 export function mergePhones(paired: PairedPhone[], registrations: PhoneRegistrationView[]): PhoneDeviceRow[] {
   const rows: PhoneDeviceRow[] = [];

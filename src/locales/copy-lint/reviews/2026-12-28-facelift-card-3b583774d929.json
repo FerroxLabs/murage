@@ -1,0 +1,140 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "facelift-wording-reader",
+    "account": "Independent read-only review of the joined facelift wording corrections and reviewer list"
+  },
+  "author": "facelift-copy-reader",
+  "date": "2026-12-28",
+  "base": "b68a938b8ad80fe383bfc00a58dfbce510016983",
+  "scope": "Release card, Routines and German memory confirmation",
+  "strings": {
+    "en:ux.relwords.body": {
+      "text": "Murage has a new look, from the sidebar to Settings. You can see what needs your attention, find your work and choose how your bot runs.",
+      "en": "Murage has a new look, from the sidebar to Settings. You can see what needs your attention, find your work and choose how your bot runs.",
+      "verdict": "pass"
+    },
+    "en:ux.relwords.alt": {
+      "text": "Five glowing orange spheres connected by thin lines",
+      "en": "Five glowing orange spheres connected by thin lines",
+      "verdict": "pass"
+    },
+    "en:ux.relwords.calendar": {
+      "text": "Routines",
+      "en": "Routines",
+      "verdict": "pass"
+    },
+    "de:memoryPanel.forget.text": {
+      "text": "Ab der nächsten Antwort nutzt {name} diese Erinnerung nicht mehr. Aus dem Notizbuch von {name} verschwindet sie. Deine Chats bleiben unverändert. Das lässt sich nicht zurücknehmen.",
+      "en": "{name} stops using it from the next reply and it leaves {name}'s notebook. Your chats are not changed. This can't be taken back.",
+      "verdict": "pass"
+    },
+    "de:ux.relwords.body": {
+      "text": "Murage hat ein neues Design, von der Seitenleiste bis zu den Einstellungen. Du siehst, was deine Aufmerksamkeit braucht, findest deine Arbeit und wählst, wie dein Bot arbeitet.",
+      "en": "Murage has a new look, from the sidebar to Settings. You can see what needs your attention, find your work and choose how your bot runs.",
+      "verdict": "pass"
+    },
+    "de:ux.relwords.alt": {
+      "text": "Fünf leuchtend orange Kugeln, verbunden durch feine Linien",
+      "en": "Five glowing orange spheres connected by thin lines",
+      "verdict": "pass"
+    },
+    "de:ux.relwords.calendar": {
+      "text": "Routinen",
+      "en": "Routines",
+      "verdict": "pass"
+    },
+    "es:ux.relwords.body": {
+      "text": "Murage cambia de aspecto, desde la barra lateral hasta Ajustes. Puedes ver qué requiere tu atención, encontrar tu trabajo y elegir cómo funciona tu bot.",
+      "en": "Murage has a new look, from the sidebar to Settings. You can see what needs your attention, find your work and choose how your bot runs.",
+      "verdict": "pass"
+    },
+    "es:ux.relwords.alt": {
+      "text": "Cinco esferas naranjas luminosas unidas por líneas finas",
+      "en": "Five glowing orange spheres connected by thin lines",
+      "verdict": "pass"
+    },
+    "es:ux.relwords.calendar": {
+      "text": "Rutinas",
+      "en": "Routines",
+      "verdict": "pass"
+    },
+    "fr:ux.relwords.body": {
+      "text": "Murage change de look, de la barre latérale aux Réglages. Tu peux voir ce qui demande ton attention, retrouver ton travail et choisir comment ton bot fonctionne.",
+      "en": "Murage has a new look, from the sidebar to Settings. You can see what needs your attention, find your work and choose how your bot runs.",
+      "verdict": "pass"
+    },
+    "fr:ux.relwords.alt": {
+      "text": "Cinq sphères orange lumineuses reliées par de fines lignes",
+      "en": "Five glowing orange spheres connected by thin lines",
+      "verdict": "pass"
+    },
+    "fr:ux.relwords.calendar": {
+      "text": "Ouvrir Routines",
+      "en": "Routines",
+      "verdict": "pass"
+    },
+    "hi:ux.relwords.body": {
+      "text": "साइडबार से लेकर सेटिंग तक, Murage का रूप बदल गया है। आप देख सकते हैं कि कहाँ ध्यान देना है, अपना काम ढूँढ सकते हैं और चुन सकते हैं कि आपका बॉट कैसे काम करे।",
+      "en": "Murage has a new look, from the sidebar to Settings. You can see what needs your attention, find your work and choose how your bot runs.",
+      "verdict": "pass"
+    },
+    "hi:ux.relwords.alt": {
+      "text": "पतली रेखाओं से जुड़े पाँच चमकते नारंगी गोले",
+      "en": "Five glowing orange spheres connected by thin lines",
+      "verdict": "pass"
+    },
+    "hi:ux.relwords.calendar": {
+      "text": "रूटीन",
+      "en": "Routines",
+      "verdict": "pass"
+    },
+    "ja:ux.relwords.body": {
+      "text": "サイドバーから設定まで、Murageのデザインが新しくなりました。対応が必要なことを確認し、作業を探して、ボットの動作を選べます。",
+      "en": "Murage has a new look, from the sidebar to Settings. You can see what needs your attention, find your work and choose how your bot runs.",
+      "verdict": "pass"
+    },
+    "ja:ux.relwords.alt": {
+      "text": "細い線でつながる、オレンジ色に光る5つの球体",
+      "en": "Five glowing orange spheres connected by thin lines",
+      "verdict": "pass"
+    },
+    "ja:ux.relwords.calendar": {
+      "text": "ルーティン",
+      "en": "Routines",
+      "verdict": "pass"
+    },
+    "pt-br:ux.relwords.body": {
+      "text": "O Murage está de cara nova, da barra lateral às Configurações. Você pode ver o que precisa da sua atenção, encontrar seu trabalho e escolher como seu bot funciona.",
+      "en": "Murage has a new look, from the sidebar to Settings. You can see what needs your attention, find your work and choose how your bot runs.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.relwords.alt": {
+      "text": "Cinco esferas laranjas brilhantes ligadas por linhas finas",
+      "en": "Five glowing orange spheres connected by thin lines",
+      "verdict": "pass"
+    },
+    "pt-br:ux.relwords.calendar": {
+      "text": "Rotinas",
+      "en": "Routines",
+      "verdict": "pass"
+    },
+    "zh:ux.relwords.body": {
+      "text": "从侧边栏到设置，Murage 焕然一新。你可以查看哪些事需要你处理，找到自己的工作，还能选择机器人的运行方式。",
+      "en": "Murage has a new look, from the sidebar to Settings. You can see what needs your attention, find your work and choose how your bot runs.",
+      "verdict": "pass"
+    },
+    "zh:ux.relwords.alt": {
+      "text": "五个发着橙光的球体，由细线相连",
+      "en": "Five glowing orange spheres connected by thin lines",
+      "verdict": "pass"
+    },
+    "zh:ux.relwords.calendar": {
+      "text": "例行任务",
+      "en": "Routines",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

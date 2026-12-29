@@ -48,6 +48,8 @@ import { closeDatabase, database } from "../database.ts";
 import { inspectInstallationDatabase, MEMORY_LEFT_OUT_ITEM, snapshotInstallationDatabase } from "../installation-database-snapshot.ts";
 import { activateInstallation, reviewInstallation } from "../installation-activation.ts";
 import * as installationRestore from "../installation-restore.ts";
+import { archiveWithShape } from "../testing/restore-twin.ts";
+import legacyTriggers from "../decision/approval-triggers-legacy.json" with { type: "json" };
 import { writeInstallationArchive } from "../installation-archive.ts";
 import { initializeHighLevelThreadMarks, markHighLevelThread } from "../highlevel/thread-marks.ts";
 import { appendMessage } from "../message-db.ts";
@@ -173,6 +175,41 @@ function countWrites(file: string) {
 
 beforeEach(async () => { await closeAll(); cleanTransactions(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); setMemoryMode("capture"); });
 afterEach(async () => { vi.restoreAllMocks(); await closeAll(); cleanTransactions(); });
+
+it.each(["original", "altered", "newer"])("restores older approval triggers with a later Forget (%s)", async kind => {
+  const root = mkdtempSync(join(tmpdir(), "murage-older-restore-"));
+  try {
+    const id = seed();
+    installation();
+    await closeAll();
+    const before = new DatabaseSync(join(DATA_DIR, "messages.db"), { readOnly: true });
+    const triggers = "SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND name LIKE 'approval_card_%' ORDER BY name";
+    const current = before.prepare(triggers).all();
+    before.close();
+    const sql = Object.entries(legacyTriggers).map(([name, text]) => `DROP TRIGGER ${name}; ${text};`).join("\n");
+    const archive = await archiveWithShape(DATA_DIR, root,
+      kind === "altered" ? sql.replace("card-without-approval", "unrecognized") : sql,
+      kind === "newer" ? makeNewer : undefined);
+    const digest = hash(archive);
+    database(); await forget(id); await closeAll();
+    expect(inMemory(DATA_DIR)).toEqual({});
+    const live = hash(join(DATA_DIR, "messages.db"));
+    const outcome = await restoreInstallation(DATA_DIR, archive, digest).then(result => result.status, error => error.code);
+    expect(hash(archive)).toBe(digest);
+    if (kind !== "original") {
+      expect(outcome).toBe(kind === "newer" ? "BACKUP_FROM_NEWER_MURAGE" : "DATABASE_SCHEMA_UNSUPPORTED");
+      if (kind === "newer") expect(sentence(outcome, { action: "restore" })).toMatch(/Update Murage to the latest version first/);
+      expect(hash(join(DATA_DIR, "messages.db"))).toBe(live);
+      expect(transactions()).toEqual([]);
+      return;
+    }
+    expect(outcome).toBe("restored-review-required");
+    expect(inMemory(DATA_DIR), "the Forget still holds").toEqual({});
+    const restored = new DatabaseSync(join(DATA_DIR, "messages.db"), { readOnly: true });
+    try { expect(restored.prepare(triggers).all()).toEqual(current); } finally { restored.close(); }
+    expect(activateInstallation(DATA_DIR, reviewInstallation(DATA_DIR).reviewHash).status).toBe("reviewed-engines-disabled");
+  } finally { removeTempDirSync(root); }
+});
 
 it("NEWER the data on this computer was last opened by a newer Murage: the restore is refused at once, says to update Murage first, and installs nothing", async () => {
   const root = mkdtempSync(join(tmpdir(), "murage-undo-ledgers-"));

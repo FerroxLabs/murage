@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Producer owner: B2 recall-reader-crash. Native replay consumer owner: new3-g5; MAIN integrates.
+import { childExit, selfKillExit } from "./testing/self-kill.ts";
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -16,7 +17,7 @@ it('a killed dispatch captures no assistant output and excludes its input from t
       // A proof commit can coalesce or run in background upkeep. Crash in this send's setup, before submission.
       const dispatch='await acquireDirectTurnSlot(run);';
       return {...result,source:String(result.source).replace(dispatch,
-        'if(text===${JSON.stringify(killed)}) process.kill(process.pid,"SIGKILL");'+dispatch)};
+        'if(text===${JSON.stringify(killed)}) { process.getBuiltinModule("fs").writeFileSync(process.env.MURAGE_DATA_DIR+"/dispatch-cut",String(process.pid)); process.kill(process.pid,"SIGKILL"); }'+dispatch)};
     }});
   `);
   try {
@@ -28,7 +29,8 @@ it('a killed dispatch captures no assistant output and excludes its input from t
     const before = cursor();
     expect(before).toBeGreaterThan(0);
     await w.api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: killed });
-    await expect.poll(() => w.fixture.child.signalCode, { timeout: 15_000 }).toBe('SIGKILL');
+    await expect.poll(() => childExit(w.fixture.child), { timeout: 15_000 }).toEqual(selfKillExit);
+    expect(readFileSync(join(w.fixture.info.dataDir, 'dispatch-cut'), 'utf8')).toBe(String(w.fixture.child.pid));
     const input = w.read(db => db.prepare('SELECT id FROM messages WHERE thread_id=? AND text=?').get(bot.threadId, killed));
     expect(input).toBeTruthy();
     const next = 'Accepted fixture input after the crash.';

@@ -61,6 +61,11 @@ export function createSessionWatch(deps: SessionWatchDeps) {
   let lastAt = Number.NEGATIVE_INFINITY;
   let last: SessionVerdict = "unknown";
   const listeners = new Set<() => void>();
+  const end = () => {
+    if (signedOut) return;
+    signedOut = true;
+    for (const listener of [...listeners]) listener();
+  };
 
   const check = (): Promise<SessionVerdict> => {
     if (signedOut) return Promise.resolve("signed-out");
@@ -75,10 +80,7 @@ export function createSessionWatch(deps: SessionWatchDeps) {
       .then((response) => sessionVerdict(response.status), () => sessionVerdict(null))
       .then((verdict) => {
         last = verdict;
-        if (verdict === "signed-out" && !signedOut) {
-          signedOut = true;
-          for (const listener of [...listeners]) listener();
-        }
+        if (verdict === "signed-out") end();
         return verdict;
       })
       .finally(() => {
@@ -89,6 +91,9 @@ export function createSessionWatch(deps: SessionWatchDeps) {
 
   return {
     check,
+    /** This device signed itself out: the door need not be asked. */
+    end,
+    resetForTest() { signedOut = false; listeners.clear(); last = "unknown"; lastAt = Number.NEGATIVE_INFINITY; },
     isSignedOut: () => signedOut,
     onSignedOut(listener: () => void): () => void {
       listeners.add(listener);
@@ -108,5 +113,8 @@ const watch = createSessionWatch({
 });
 
 export const checkSession = watch.check;
+export const endSession = watch.end;
+/** A new load of the page, for tests that keep their modules. */
+export const resetSessionForTest = watch.resetForTest;
 export const sessionSignedOut = watch.isSignedOut;
 export const onSignedOut = watch.onSignedOut;

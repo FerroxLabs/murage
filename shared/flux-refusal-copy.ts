@@ -3,6 +3,8 @@ import type { Reason } from './flux-busyloop.ts';
 /** H145 (MAIN ruling 2026-12-13): Flux refused a model the plan does not include (402 premium_locked, or Fuigo's set_model -32602).
  *  The same plain line on every path; it is never a bot's sidebar preview (shared/sidebar-line.ts). */
 export const NOT_ON_PLAN_LINE = "That model isn't on your plan";
+/** Said after an error once steps of the turn already ran: sending the whole request again would repeat them. */
+export const STEPS_ALREADY_RAN = "The steps so far already ran, so ask only for what's left.";
 export function isFluxPlanRefusal(tool?: { name?: string; busy?: { reason?: string } }): boolean {
   return tool?.busy?.reason === "planLocked" || tool?.name === `error: ${NOT_ON_PLAN_LINE}` || tool?.name === `error: ${NOT_ON_PLAN_LINE}.`;
 }
@@ -25,6 +27,10 @@ export const FLUX_REFUSAL_LINES: Partial<Record<Reason, string>> = {
   "credit": "Your Flux credit has run out. Top up in Flux billing to keep going. Your message is kept.",
   "creditHold": "Flux has put this account's credit on hold. Contact support@fluxrouter.ai. Your message is kept.",
   "keyRevoked": "Flux says this key has been revoked. Make a new key in Flux and add it in Settings.",
+  // FLUXKEYWORDS: words the app already shows for a refused key (key-rejections.ts KEY_REJECTED_REASON) and a blocked one (en.json tokenBlocked).
+  "keyExpired": "The provider did not accept this key. Change it in Settings or sign in again. Your message is kept.",
+  "keyNotAccepted": "The provider did not accept this key. Change it in Settings or sign in again. Your message is kept.",
+  "keyBlocked": "This Flux Router key is blocked. Contact support@fluxrouter.ai. Your message is kept.",
   "keyNotFound": "Flux couldn't find a record for this key. Contact support@fluxrouter.ai. Your message is kept.",
   "keyAccess": "Flux couldn't link this key to an active plan. Contact support@fluxrouter.ai. Your message is kept.",
   "accessUnknown": "Flux couldn't confirm this key's access just now. Contact support@fluxrouter.ai if it keeps happening. Your message is kept.",
@@ -56,13 +62,21 @@ const STORE_REFUSAL_LINES: Partial<Record<Reason, string>> = {
   "credit": `Your Flux credit has run out. ${KEPT} ${OTHER_AI}`,
   "creditHold": `Flux has put this account's credit on hold. ${KEPT} ${OTHER_AI}`,
   "keyRevoked": `Flux says this key has been revoked. ${KEPT} ${OTHER_AI}`,
+  "keyExpired": `The provider did not accept this key. ${KEPT} ${OTHER_AI}`,
+  "keyNotAccepted": `The provider did not accept this key. ${KEPT} ${OTHER_AI}`,
+  "keyBlocked": `This Flux Router key is blocked. ${KEPT} ${OTHER_AI}`,
   "keyNotFound": `Flux couldn't find a record for this key. ${KEPT} ${OTHER_AI}`,
   "keyAccess": `Flux couldn't link this key to an active plan. ${KEPT} ${OTHER_AI}`,
   "accessUnknown": `Flux couldn't confirm this key's access just now. ${KEPT} ${SOON}`,
   "keyRefused": `Flux turned this request down and didn't say why. ${KEPT} ${SOON}`,
   "fluxStop": `Flux stopped this request and didn't say why. ${KEPT} ${SOON}`,
 };
+export const namesNoKey = (reason: string): boolean => ["keyRefused", "keyExpired", "keyNotAccepted", "keyBlocked"].includes(reason);
+/** The server's own refusal line when it names an ended model's successor and the price note (stale-engine-model.ts endedModelLine). */
+export function namedSuccessorLine(reason: string, line: string | undefined): string | undefined {
+  return reason === "modelRetired" && line && /^Flux no longer offers .+\. Pick .+; the price may differ\./.test(line) ? line : undefined;
+}
 export function fluxRefusalLine(reason: Reason, cloudHome: boolean, store = false): string | undefined {
-  if (cloudHome && reason === "keyRefused") return CLOUD_REFUSED_LINE;
+  if (cloudHome && namesNoKey(reason)) return CLOUD_REFUSED_LINE;
   return (store ? STORE_REFUSAL_LINES[reason] : undefined) ?? FLUX_REFUSAL_LINES[reason];
 }

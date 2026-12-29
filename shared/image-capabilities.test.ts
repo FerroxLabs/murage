@@ -95,7 +95,7 @@ describe("quality and aliases", () => {
     expect(sentModelFor("flux-image-gpt25-sunburst", sunburst, "max", "1024x1024")).toEqual({ ok: false, message: expect.stringContaining("low, medium, high, xhigh") });
   });
   it("sends quality as a parameter on OpenAI models, and only an asked or declared one", () => {
-    expect(sentModelFor("gpt-image-2", builtInImageCapabilities("openai", "gpt-image-2")!, undefined, "1024x1024")).toEqual({ ok: true, model: "gpt-image-2", quality: "medium", sendQuality: true });
+    expect(sentModelFor("gpt-image-2.6-flare", builtInImageCapabilities("openai", "gpt-image-2.6-flare")!, undefined, "1024x1024")).toEqual({ ok: true, model: "gpt-image-2.6-flare", quality: "medium", sendQuality: true });
     expect(sentModelFor("vendor/model", openRouterCapabilities("vendor/model", [], ["low", "high"], 0, "png"), undefined, undefined)).toEqual({ ok: true, model: "vendor/model", sendQuality: false });
     expect(sentModelFor("gemini-3-pro-image", builtInImageCapabilities("google", "gemini-3-pro-image")!, "high", undefined)).toEqual({ ok: false, message: expect.stringContaining("takes no quality setting") });
   });
@@ -114,7 +114,7 @@ describe("quality and aliases", () => {
 describe("built-in tables", () => {
   it("states each direct provider's budget, sizes, references and delivery", () => {
     expect(builtInImageCapabilities("openai", "gpt-image-2")).toMatchObject({ maxPromptChars: 32000, maxReferences: 16, supports: { n: 10, background: false }, delivery: { stream: true }, sizeRule: { kind: "free" } });
-    expect(builtInImageCapabilities("openai", "gpt-image-1")).toMatchObject({ sizeRule: { kind: "list", sizes: ["1024x1024", "1536x1024", "1024x1536"] }, supports: { background: true } });
+    expect(builtInImageCapabilities("openai", "gpt-image-2.6-flare")).toMatchObject({ qualities: ["low", "medium", "high", "xhigh", "max"], supports: { edit: true, background: true } });
     expect(builtInImageCapabilities("openai", "gpt-image-2.6-sunburst")).toMatchObject({ qualities: ["low", "medium", "high", "xhigh", "max"], supports: { edit: true, background: true } });
     expect(builtInImageCapabilities("openai", "gpt-image-2.5-sunburst")).toMatchObject({ qualities: ["low", "medium", "high", "xhigh", "max"], supports: { background: true } });
     expect(builtInImageCapabilities("google", "gemini-3.1-flash-image")).toMatchObject({ maxReferences: 14, supports: { seed: true, n: 1 }, sizeRule: { kind: "ratioTier", tiers: ["512", "1K", "2K", "4K"] } });
@@ -122,7 +122,7 @@ describe("built-in tables", () => {
     expect(builtInImageCapabilities("google", "gemini-3.1-flash-lite-image")).toMatchObject({ sizeRule: { tiers: ["1K"] } });
     expect(builtInImageCapabilities("xai", "grok-imagine-image-2.0")).toMatchObject({ maxPromptChars: 4000, promptBudgetNote: "Limit not published, Murage uses 4,000.", maxReferences: 4 });
     expect(builtInImageCapabilities("flux", "flux-image")).toMatchObject({ maxPromptChars: 32000, maxReferences: 4, delivery: { stream: true, streamEdits: false }, editTimeoutSeconds: 100 });
-    expect(openRouterCapabilities("openai/gpt-image-2", ["1024x1024"], ["low"], 4, "png")).toMatchObject({ maxPromptChars: 32000 });
+    expect(openRouterCapabilities("openai/gpt-image-2.6-flare", ["1024x1024"], ["low"], 4, "png")).toMatchObject({ maxPromptChars: 32000 });
     expect(openRouterCapabilities("vendor/model", [], [], 0, "png")).toMatchObject({ maxPromptChars: 4000, promptBudgetSource: "default" });
   });
 });

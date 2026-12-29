@@ -138,25 +138,22 @@ const TOP_FADE = /linear-gradient\((to bottom, )?(rgba\(0, 0, 0, 0\)|transparent
 const maskOf = (page: Page) => page.evaluate(() => { const s = getComputedStyle(document.querySelector("[data-testid=chat-scroll]")!); return s.maskImage || s.webkitMaskImage || "none"; });
 const scrollChat = (page: Page, top: number) => page.evaluate((y) => { document.querySelector("[data-testid=chat-scroll]")!.scrollTop = y; }, top);
 
-/** The waiting approval panel, the waiting strip, the settled card and a bubble: all must exist; edges must agree. */
+/** The waiting approval panel (the one box while a card waits, 1.0.28), the settled card and a bubble: all must exist; edges must agree. */
 async function expectApprovalAligned(page: Page) {
   await expect.poll(waitingCard, { timeout: 60_000, intervals: [250], message: "the fake engine's approval opens a waiting card carrying its projected permission handle" }).toBeTruthy();
   await expect(page.locator("[data-approval-queue]")).toBeVisible({ timeout: 30_000 });
-  await expect(page.locator("[data-approval-waiting]")).toBeVisible();
-  const settled = page.locator("[data-testid=chat-scroll] .max-w-\\[840px\\]:not([data-approval-waiting])").first();
+  await expect(page.locator("[data-approval-waiting]"), "no second box in the chat").toHaveCount(0);
+  const settled = page.locator("[data-testid=chat-scroll] .max-w-\\[840px\\]").first();
   await expect(settled, "the settled approval card").toBeVisible();
   await expect(page.getByTestId("msg-bubble").first(), "a message bubble").toBeVisible();
   const edges = await page.evaluate(() => {
     const box = (el: Element) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right }; };
     return { vw: innerWidth,
-      waiting: box(document.querySelector("[data-approval-waiting]")!),
-      settled: box(document.querySelector("[data-testid=chat-scroll] .max-w-\\[840px\\]:not([data-approval-waiting])")!),
+      settled: box(document.querySelector("[data-testid=chat-scroll] .max-w-\\[840px\\]")!),
       queue: box(document.querySelector("[data-approval-queue]")!),
       bubble: box(document.querySelector("[data-testid=msg-bubble]")!) };
   });
-  expect(Math.abs(edges.waiting.left - (edges.vw - edges.waiting.right)), "equal side gaps").toBeLessThanOrEqual(2);
-  expect(Math.abs(edges.queue.left - edges.waiting.left)).toBeLessThanOrEqual(2);
-  expect(Math.abs(edges.queue.right - edges.waiting.right)).toBeLessThanOrEqual(2);
+  expect(Math.abs(edges.queue.left - (edges.vw - edges.queue.right)), "equal side gaps").toBeLessThanOrEqual(2);
   expect(Math.abs(edges.queue.left - edges.settled.left)).toBeLessThanOrEqual(2);
   expect(Math.abs(edges.queue.right - edges.settled.right)).toBeLessThanOrEqual(2);
   expect(Math.abs(edges.bubble.left - edges.settled.left), "the bubble's left edge meets the cards'").toBeLessThanOrEqual(2);
@@ -253,7 +250,7 @@ for (const [width, height] of [[412, 915], [393, 852]] as const) {
     test("Help opened from the You menu by keyboard returns focus to something visible", async ({ page }, info) => {
       test.skip(info.project.name === "mobile", "sets its own phone viewport");
       await open(page);
-      await openChat(page, BUSY);
+      await openChat(page, QUIET); // Help gives way to a request that is on screen (HelpAsk.test.tsx), and the busy chat has one
       const sidebar = await openSidebar(page);
       await accountMenuTrigger(sidebar).focus();
       await page.keyboard.press("Enter");

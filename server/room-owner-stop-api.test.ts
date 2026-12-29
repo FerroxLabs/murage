@@ -1,7 +1,8 @@
+import { stopEverywhereFromPhone } from "./testing/paired-phone-door.ts";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 
@@ -15,7 +16,7 @@ const observations = () => {
   const file = join(fixture.info.dataDir, "owner-stop.jsonl");
   return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
 };
-beforeAll(async () => {
+beforeEach(async () => {
   fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
     const fs=await import('node:fs');const path=await import('node:path');
     const {PiDriver}=await import(${JSON.stringify(pathToFileURL(join(serverDir, "drivers/pi.ts")).href)});
@@ -26,7 +27,9 @@ beforeAll(async () => {
       const log=row=>fs.appendFileSync(path.join(process.env.MURAGE_DATA_DIR,'owner-stop.jsonl'),JSON.stringify(row)+'\\n');
       const send=adapter.sendTurn.bind(adapter);
       adapter.sendTurn=async input=>{const result=await send(input);log({send:true,threadId:input.threadId,turnId:result.turnId});return result};
-      adapter.interruptTurn=async(threadId,turnId)=>{log({stop:true,threadId,turnId});return {closeConfirmed:false,reason:'timeout'}};
+      adapter.interruptTurn=async(threadId,turnId)=>{log({stop:true,threadId,turnId});
+        if(fs.existsSync(path.join(process.env.MURAGE_DATA_DIR,'owner-retry')))return stop(threadId,turnId);
+        return {closeConfirmed:false,reason:'timeout'}};
       let closing;
       adapter.awaitTurnTeardown=async(threadId,turnId)=>{
         log({observe:true,threadId,turnId});
@@ -42,9 +45,9 @@ beforeAll(async () => {
   const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
 }, 30000);
-afterAll(async () => { await fixture?.close(); });
+afterEach(async () => { await fixture?.close(); });
 
-it("owner Stop settles a room operation after its exact child closes, while holding the next send", async () => {
+async function heldRoom() {
   const made = await api("POST", "/api/bots", { name: "Stopped member", modelSelection: { instanceId: "ownerHold", model: "ollama-cloud/glm-5.2" } });
   expect(made.status).toBe(201);
   const bot = made.body.bot;
@@ -56,6 +59,11 @@ it("owner Stop settles a room operation after its exact child closes, while hold
   writeFileSync(join(fixture.info.dataDir, "owner-stop.jsonl"), "");
   expect((await api("POST", `/api/groups/${group.id}/messages`, { text: "Wait for an owner stop" })).status).toBe(202);
   await expect.poll(() => observations().filter(row => row.send).length, { timeout: 15000 }).toBe(1);
+  return { bot, group, state };
+}
+
+it("owner Stop settles a room operation after its exact child closes, while holding the next send", async () => {
+  const { bot, group, state } = await heldRoom();
   expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { all: true })).status).toBe(200);
   expect((await state()).busyBotId).toBe(bot.id);
   const queued = await api("POST", `/api/groups/${group.id}/messages`, { text: "Wait for the first child to close" });
@@ -71,4 +79,32 @@ it("owner Stop settles a room operation after its exact child closes, while hold
   expect(closed).toHaveLength(1);
   expect(closed[0]).toMatchObject({ threadId: group.threadId, turnId: stops[0].turnId });
   expect(observations().filter(row => row.send)).toHaveLength(1);
+});
+
+it.each(["does not claim an unconfirmed close", "retries the retained speaker"])("paired Stop everywhere %s", async how => {
+  const { bot, group, state } = await heldRoom();
+  const press = () => stopEverywhereFromPhone(fixture.info.url, bot.id);
+  try {
+    const first = await press();
+    const speaker = (await state()).busyBotId;
+    const stops = () => observations().filter(row => row.stop).map(row => [row.threadId, row.turnId]);
+    const child = observations().find(row => row.send);
+    if (how === "does not claim an unconfirmed close") {
+      const rows = (await api("GET", `/api/threads/${group.threadId}/messages?limit=200`)).body.messages;
+      expect(rows.some((row: any) => row.text === "Wait for an owner stop")).toBe(true);
+      expect({ first, speaker, stops: stops(), claimed: rows.some((row: any) => row.tool?.name === "Stopped by you") }).toEqual({
+        first: { status: 200, body: { ok: true, stopped: 0, unconfirmed: 1 } }, speaker: bot.id, stops: [[group.threadId, child.turnId]], claimed: false,
+      });
+    } else {
+      writeFileSync(join(fixture.info.dataDir, "owner-retry"), "");
+      const second = await press();
+      expect({ first, speaker, second, stops: stops(), remaining: (await state()).busyBotId }).toEqual({
+        first: { status: 200, body: { ok: true, stopped: 0, unconfirmed: 1 } }, speaker: bot.id,
+        second: { status: 200, body: { ok: true, stopped: 1, unconfirmed: 0 } },
+        stops: [[group.threadId, child.turnId], [group.threadId, child.turnId]], remaining: null,
+      });
+    }
+  } finally {
+    writeFileSync(join(fixture.info.dataDir, "owner-close"), "close allowed");
+  }
 });

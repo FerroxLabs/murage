@@ -11,6 +11,7 @@ import {
   HERMES_OPENMAUS_SCREENSHOT_COMPAT_MODEL,
   bindHermesScreenshotCompat,
   hermesAcpModelId,
+  hermesAcpSupport,
   hermesConfiguredModel,
 } from "./hermes.ts";
 
@@ -196,6 +197,26 @@ describe("hermesConfiguredModel", () => {
   });
 });
 
+describe("the models Hermes lists", () => {
+  it("says which names cannot be used, and leaves the others as Hermes words them", async () => {
+    const root = mkdtempSync(join(tmpdir(), "murage-hermes-list-"));
+    try {
+      mkdirSync(join(root, ".hermes"));
+      writeFileSync(join(root, ".hermes", ".env"), "OPENROUTER_API_KEY=sk-or-v1-test\n");
+      const cli = join(root, "hermes.mjs");
+      writeFileSync(cli, `import{createInterface}from'node:readline';for await(const line of createInterface({input:process.stdin})){const m=JSON.parse(line);
+        console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result:m.method==='initialize'?{protocolVersion:1}:{sessionId:'s',models:{availableModels:[
+          {modelId:'openrouter:~vendor/model+fast',name:'OpenRouter · Fast'},{modelId:'custom:my model',name:'My model'},{modelId:'plain'}]}}}));}`);
+      const catalog = await hermesAcpSupport.resolveModels!({ ...process.env, HERMES_HOME: join(root, ".hermes") }, { cli: `${JSON.stringify(process.execPath)} ${JSON.stringify(cli)}` } as never);
+      const label = (id: string) => catalog.options.find((o) => o.id === id)?.label;
+      expect(label("openrouter:~vendor/model+fast")).toBe("OpenRouter · Fast");
+      expect(label("custom:my model")).toBe("My model (cannot be used in Murage)");
+      expect(label("plain")).toBe("plain (cannot be used in Murage)");
+      expect(label(HERMES_CONFIG_MODEL_ID)).toBe("Hermes default (config)");
+    } finally { await removeTempDir(root); }
+  }, 20_000);
+});
+
 describe("hermesAcpModelId", () => {
   it("forwards Hermes' own provider-scoped ids untouched", () => {
     // These are what `session/new` advertises. Returning null for them is what
@@ -204,6 +225,11 @@ describe("hermesAcpModelId", () => {
     expect(hermesAcpModelId("openrouter:deepseek/deepseek-v4-flash")).toBe(
       "openrouter:deepseek/deepseek-v4-flash",
     );
+  });
+
+  it("forwards a model name with any character Hermes lists, instead of answering on Hermes' own default", () => {
+    for (const id of ["openrouter:~vendor/model-latest", "vertex:model@20260101", "custom:model[1m]", "nous:model+fast"]) expect(hermesAcpModelId(id)).toBe(id);
+    expect(hermesAcpModelId("openrouter: spaced name")).toBeNull();
   });
 
   it("still maps local inject ids to Hermes' custom:<host>:<model> form", () => {

@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
+import { APPROVE_ALL_THREAD } from "../shared/approval-digest.ts";
+import { wiring } from "./decision-wiring/fixture.ts";
 import { HeldDuringQuiet, cleanReply, closedOutsideMap, judgeOutsideCard, outsideDisplay, outsideOk, outsideOkMap, parseOutsideBody } from "./desktop-attention.ts";
 
 const card = (over: Record<string, unknown> = {}) => ({ requestId: "r1", tool: "Bash", title: "Run a command", subtitle: "ls -la", summary: "ls -la", ...over }) as never;
@@ -7,6 +9,13 @@ const D = "a".repeat(64);
 const body = (over: Record<string, unknown> = {}) => ({ requestId: "r1", behavior: "allow", approvalId: "ap-1", requestRef: "ref-1", actionHash: "h".repeat(64), outside: { digest: D, surface: "pill" }, ...over });
 
 describe("outsideDisplay and outsideOk", () => {
+  it("shows the phone wait without any notification or tray answer", () => {
+    const held = "You'll get a request on your phone; open Murage there to allow it.";
+    const phone = card({ held, tool: "calendar.change" });
+    expect.soft(outsideDisplay(phone, "Sable")?.willRun).toBe(held);
+    expect.soft(outsideOkMap(phone, { botName: "Sable" })).toEqual(closedOutsideMap());
+    expect(judgeOutsideCard({ card: phone, botName: "Sable", surface: "flyout", special: false, stopHit: false, digestNow: D, digestAsked: D }).ok).toBe(false);
+  });
   it("shows the card's FULL detail, not the summary", () => {
     expect(outsideDisplay(card({ subtitle: "rm a\nrm b", summary: "rm ..." }), "Sable")).toEqual({ botName: "Sable", title: "Run a command", willRun: "rm a\nrm b" });
   });
@@ -100,12 +109,15 @@ describe("answerOutside (static guard on server/index.ts)", () => {
     expect(body).not.toMatch(/allowForTask|batch:/);
     expect(body).toContain("desktop: true");
   });
-  it("respondToCard hands off to it before any await", () => {
-    const respond = source.slice(source.indexOf("async function respondToCard("));
-    const hook = respond.indexOf("answerOutside(io, threadId, body)");
-    expect(hook).toBeGreaterThan(0);
-    expect(respond.slice(0, hook)).not.toMatch(/\bawait\b/);
-  });
+});
+
+it.each(["allow", "deny"])("respondToCard hands off %s to answerOutside before any await", async behavior => {
+  const answerOutside = vi.fn();
+  const { respondToCard } = wiring(["respondToCard"], { APPROVE_ALL_THREAD, answerOutside });
+  const io = {}, reply = body({ behavior });
+  const result = respondToCard(io, "t", reply);
+  expect(answerOutside).toHaveBeenCalledExactlyOnceWith(io, "t", reply);
+  await result;
 });
 
 describe("HeldDuringQuiet", () => {

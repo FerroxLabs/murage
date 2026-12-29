@@ -9,15 +9,11 @@
 //
 // Kept as plain literal strings so Tailwind's scanner sees every class.
 
-/** Round bubble, icon only — Stop. */
-export const COMPACT_BUBBLE =
-  "chip-trim:size-[30px] chip-trim:justify-center chip-trim:gap-0 chip-trim:p-0";
-
 /** Round bubble, icon only — the task chip, which keeps its title one step
  * longer than the other chips. */
 export const COMPACT_BUBBLE_LAST =
-  "chip-fold:size-[30px] chip-fold:justify-center chip-fold:gap-0 chip-fold:p-0";
+  "chip-fold:size-[32px] chip-fold:rounded-full chip-fold:justify-center chip-fold:gap-0 chip-fold:p-0";
 
-/** Rounded square, icon only — working folder, model. */
+/** Rounded square, icon only: the model. */
 export const COMPACT_SQUARE =
   "chip-trim:size-[30px] chip-trim:justify-center chip-trim:gap-0 chip-trim:rounded-md chip-trim:p-0";

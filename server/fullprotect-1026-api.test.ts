@@ -13,7 +13,8 @@
 // Real server, real path: POST /api/bots/:id/messages (the owner's proven desktop send, or an unproven one) or POST
 // /api/routines/:id/run -> the turn -> the fake engine asks the permission prompt tool about one Bash or PowerShell command ->
 // autoVerdict (server/auto-approve.ts) -> GET /api/decisions. The fake engine never runs it.
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { fixtureLink, systemBin, systemEtc } from './testing/platform-fixtures.ts';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { launchVerificationServer, type VerificationServer } from '../scripts/control-murage.ts';
@@ -87,8 +88,8 @@ function placeLinks(botId: string, threadId: string) {
   writeFileSync(join(folder, 'build.sh'), '#!/bin/bash\necho fixture\n');
   // H226: a key-named file a name pattern can match (`-like 'cred*'`); a listing names it, only a read of the file opens it
   writeFileSync(join(folder, 'credentials.json'), '{}\n');
-  symlinkSync('/etc', join(folder, 'etc-link'));
-  symlinkSync('/usr/bin', join(folder, 'usrbin-link'));
+  fixtureLink(systemEtc, join(folder, 'etc-link'), "dir");
+  fixtureLink(systemBin, join(folder, 'usrbin-link'), "dir");
 }
 /** A bot at `level` with one routine; the bot's thread and the routine's run thread each hold the links. */
 async function botAt(name: string, level: object) {

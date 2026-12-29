@@ -6,7 +6,7 @@ import { StringDecoder } from "node:string_decoder";
 
 import type { ModelCatalog } from "../../contracts.ts";
 import type { AcpConfig } from "./core.ts";
-import { awaitCliTreeStopped, engineJob, spawnCli } from "../../procs.ts";
+import { awaitCliRootClose, awaitCliTreeStopped, engineJob, spawnCli } from "../../procs.ts";
 import { acpModelOption, acpVariantOption } from "./config-options.ts";
 
 const REQUEST_TIMEOUT_MS = 8_000;
@@ -30,6 +30,9 @@ export interface AcpDiscoveryOptions {
   maxModels?: number;
   /** Sent as `clientCapabilities._meta` in initialize, as a turn session sends it, so both see the same model list. */
   clientCapabilitiesMeta?: Record<string, unknown>;
+  /** The agent answers session/new with its default model only and sends the full list a moment later in a
+   * `config_option_update`: wait up to this many milliseconds for a list of more than one. */
+  lateCatalogMs?: number;
   /** The catalog default when the agent offers it; otherwise the session's current model. */
   default?: string;
   /** The picker label for an advertised model, given session/new's result verbatim. */
@@ -68,7 +71,9 @@ async function stopDiscovery(child: ReturnType<typeof spawnCli> | undefined, gra
   }
   // A wrapper that exits on EOF must wait for its agent (Copilot CLI 1.0.103's npm-loader does, through spawnSync): once the
   // direct child is gone, taskkill /T cannot find the tree. Windows stops it through taskkill, which needs seconds.
-  return awaitCliTreeStopped(child, 500, process.platform === "win32" ? 5_000 : 2_000);
+  const stopped = await awaitCliTreeStopped(child, 500, process.platform === "win32" ? 5_000 : 2_000);
+  // An empty Windows job can precede the root closing its working directory.
+  return stopped && (process.platform !== "win32" || await awaitCliRootClose(child));
 }
 
 const AGENT_DEFAULT = { id: "agent-default", label: "Agent default" };
@@ -92,11 +97,15 @@ export async function discoverAcpModels(
   let child: ReturnType<typeof spawnCli> | undefined;
   let globalTimer: ReturnType<typeof setTimeout> | undefined;
   const pending = new Map<number, { method: string; resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
+  const maxModels = discovery.maxModels ?? MAX_MODELS;
   let failure: Error | undefined;
   let sequence = 0;
   let updateSequence = 0;
   let sessionId: string | undefined;
   let latestUpdate: unknown;
+  /** The last model list of more than one: a thinking-only update after it does not take it away. */
+  let fullList: ReturnType<typeof acpModelOption>;
+  let onFullList: (() => void) | undefined;
   let outputBytes = 0;
   let buffer = "";
   const decoder = new StringDecoder("utf8");
@@ -131,6 +140,8 @@ export async function discoverAcpModels(
       if (sessionId && params?.sessionId === sessionId && update?.sessionUpdate === "config_option_update") {
         latestUpdate = update;
         updateSequence++;
+        const found = acpModelOption(update, "model", maxModels);
+        if (found && found.options.length > 1) { fullList = found; onFullList?.(); }
       }
       return;
     }
@@ -190,8 +201,16 @@ export async function discoverAcpModels(
     const rawSessionId = record(initial)?.sessionId;
     if (typeof rawSessionId !== "string" || !rawSessionId) throw new Error("ACP model discovery did not return a session.");
     sessionId = rawSessionId;
-    const maxModels = discovery.maxModels ?? MAX_MODELS;
-    const modelOption = acpModelOption(initial, "model", maxModels);
+    let modelOption = acpModelOption(initial, "model", maxModels);
+    if (discovery.lateCatalogMs && (modelOption?.options.length ?? 0) <= 1) {
+      if (!fullList) await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, discovery.lateCatalogMs);
+        onFullList = () => { clearTimeout(timer); resolve(); };
+      });
+      onFullList = undefined;
+      if (failure) throw failure;
+      modelOption = fullList ?? modelOption;
+    }
     if (!modelOption?.options.length) throw new Error("The ACP agent did not advertise any models. The previous catalog was kept.");
     if (modelOption.options.length > maxModels) throw new Error("The ACP model catalog exceeded the discovery limit.");
     // A thinking-only update belongs to the newly bound session's current model.

@@ -108,6 +108,7 @@ function stopFixture(observe = vi.fn(async (_thread: string, _turn: string) => (
     RoomPendingStop, roomSpeaker: speaker, pendingRoomStops, roomStopRequests: new Map(), cancelRoomTurn: undefined, roomStopClosed: false, groupSpeakers,
     store: { group: () => ({ busyBotId: "member" }), patchGroup, bot: () => ({ busy: false }) },
     projectTurnLeases: { complete, confirmClosed: vi.fn(), markStopRequested: vi.fn() }, releaseDeferredRoomClaim: vi.fn(),
+    queueMicrotask, drainQueuedChannelSends: vi.fn(),
     drainQueuedSends: vi.fn(), drainConnectorResumes: vi.fn(), drainSecretResumes: vi.fn(), drainTeamIncidents: vi.fn(),
     browserSetup: undefined, browserExtension: undefined, abandonProviderTurn: vi.fn(), finish: vi.fn(), stopCloseConfirmed,
   });
@@ -172,7 +173,8 @@ it("owner cancellation reaches the room invocation after cancelling every queued
     expect(operations.every(operation => operation.cancelled && operation.cancellation.signal.aborted)).toBe(true);
     return closed;
   });
-  const cancel = wiring(["cancelGroupTurnOperations"], {
+  const cancel = wiring(["cancelGroupTurnOperations", "stopBeforeEngine"], {
+    groupSpeakers: new Map(), roomEngineAsked: new WeakSet(), registry: { get: () => undefined },
     recordMemorySettlement: vi.fn(), revokeInternalThread: vi.fn(), store: { activeLeaf: () => "leaf" },
     noteStopPressed: vi.fn(), groupTurnOperations: new Map([["group", new Set(operations)]]), finishGroupGoalRun: vi.fn(),
     roomStopRequests: new Map([["room", stop]]),

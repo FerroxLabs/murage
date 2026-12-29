@@ -7,7 +7,7 @@ import { connect, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import { createPermissionBroker } from './claude.ts';
+import { createPermissionBroker, permissionSocketPath } from './claude.ts';
 import { consumingFixture } from '../testing/consuming-fixture.ts';
 import { removeTempDir } from '../testing/cleanup.ts';
 import { watchEscapes } from '../testing/nativecrash-harness.ts';
@@ -21,7 +21,7 @@ async function rig() {
   const watch = watchEscapes(); cleanups.push(() => watch.stop());
   const f = consumingFixture(undefined, { threadId: 'nc-claude' }); cleanups.push(() => f.close());
   const asks: any[] = []; const resolved: any[] = [];
-  const broker = await createPermissionBroker({ releaseBinding: f.binding, socketPaths: [join(dir, 'b.sock')], onAsk: a => asks.push(a), onResolve: r => resolved.push(r), isActive: () => true });
+  const broker = await createPermissionBroker({ releaseBinding: f.binding, socketPaths: [process.platform === "win32" ? permissionSocketPath(dir) : join(dir, 'b.sock')], onAsk: a => asks.push(a), onResolve: r => resolved.push(r), isActive: () => true });
   cleanups.push(() => broker.close());
   const sock: Socket = connect(broker.socketPath); sock.on('error', () => {});
   cleanups.push(() => sock.destroy());

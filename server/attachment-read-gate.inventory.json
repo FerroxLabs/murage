@@ -169,6 +169,13 @@
  },
  {
   "file": "server/backup-coordinator.ts",
+  "function": "readAttempt",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/backup-coordinator.ts",
   "function": "readRaw",
   "callee": "readFileSync",
   "root": "data-dir",
@@ -618,6 +625,13 @@
  {
   "file": "server/browser-extension-engine.ts",
   "function": "call",
+  "callee": "readFileSync",
+  "root": "browser",
+  "count": 1
+ },
+ {
+  "file": "server/browser-extension-integration.ts",
+  "function": "ownerStoppedAt",
   "callee": "readFileSync",
   "root": "browser",
   "count": 1
@@ -1492,17 +1506,10 @@
  },
  {
   "file": "server/connected-app-journal.ts",
-  "function": "open",
+  "function": "createWhenAbsent",
   "callee": "openSync",
   "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/connected-app-journal.ts",
-  "function": "run",
-  "callee": "openSync",
-  "root": "data-dir",
-  "count": 1
+  "count": 2
  },
  {
   "file": "server/connected-inventory.ts",
@@ -1716,13 +1723,6 @@
  },
  {
   "file": "server/drivers/acp/droid.ts",
-  "function": "ensureDroidInjectModel",
-  "callee": "readFileSync",
-  "root": "engine-home",
-  "count": 1
- },
- {
-  "file": "server/drivers/acp/droid.ts",
   "function": "readSettings",
   "callee": "readFileSync",
   "root": "engine-home",
@@ -1786,13 +1786,6 @@
  },
  {
   "file": "server/drivers/acp/grok.ts",
-  "function": "ensureGrokInjectSlug",
-  "callee": "readFileSync",
-  "root": "engine-home",
-  "count": 1
- },
- {
-  "file": "server/drivers/acp/grok.ts",
   "function": "readGrokModelCatalog",
   "callee": "readFileSync",
   "root": "engine-home",
@@ -1821,13 +1814,6 @@
  },
  {
   "file": "server/drivers/acp/hermes.ts",
-  "function": "ensureHermesInjectProvider",
-  "callee": "readFileSync",
-  "root": "engine-home",
-  "count": 1
- },
- {
-  "file": "server/drivers/acp/hermes.ts",
   "function": "hermesConfiguredModel",
   "callee": "readFileSync",
   "root": "engine-home",
@@ -1836,20 +1822,6 @@
  {
   "file": "server/drivers/acp/hermes.ts",
   "function": "overlayBase",
-  "callee": "readFileSync",
-  "root": "engine-home",
-  "count": 1
- },
- {
-  "file": "server/drivers/acp/hermes.ts",
-  "function": "removeHermesLocalHost",
-  "callee": "readFileSync",
-  "root": "engine-home",
-  "count": 1
- },
- {
-  "file": "server/drivers/acp/kimi.ts",
-  "function": "ensureKimiInjectAlias",
   "callee": "readFileSync",
   "root": "engine-home",
   "count": 1
@@ -1871,13 +1843,6 @@
  {
   "file": "server/drivers/acp/kimi.ts",
   "function": "readKimiModelCatalog",
-  "callee": "readFileSync",
-  "root": "engine-home",
-  "count": 1
- },
- {
-  "file": "server/drivers/acp/kimi.ts",
-  "function": "readTomlConfigForEdit",
   "callee": "readFileSync",
   "root": "engine-home",
   "count": 1
@@ -2297,7 +2262,7 @@
  },
  {
   "file": "server/drivers/native-config-file.ts",
-  "function": "readNativeJsonConfig",
+  "function": "readNativeConfigText",
   "callee": "readFileSync",
   "root": "engine-home",
   "count": 1
@@ -2341,13 +2306,6 @@
   "file": "server/drivers/pi-permission-gate.ts",
   "function": "readBounded",
   "callee": "readSync",
-  "root": "engine-home",
-  "count": 1
- },
- {
-  "file": "server/drivers/pi.ts",
-  "function": "ensurePiInjectModel",
-  "callee": "readFileSync",
   "root": "engine-home",
   "count": 1
  },
@@ -3642,6 +3600,27 @@
  },
  {
   "file": "server/io-written.ts",
+  "function": "copySource",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/io-written.ts",
+  "function": "copySource",
+  "callee": "readSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/io-written.ts",
+  "function": "fileHead",
+  "callee": "openSync",
+  "root": "workspace",
+  "count": 1
+ },
+ {
+  "file": "server/io-written.ts",
   "function": "header",
   "callee": "readSync",
   "root": "data-dir",
@@ -3649,10 +3628,17 @@
  },
  {
   "file": "server/io-written.ts",
+  "function": "openKept",
+  "callee": "openSync",
+  "root": "workspace",
+  "count": 1
+ },
+ {
+  "file": "server/io-written.ts",
   "function": "read",
   "callee": "readSync",
   "root": "memory",
-  "count": 1
+  "count": 2
  },
  {
   "file": "server/io-written.ts",
@@ -4018,7 +4004,7 @@
   "function": "copyOne",
   "callee": "openSync",
   "root": "memory",
-  "count": 2
+  "count": 1
  },
  {
   "file": "server/memory/open-set-aside.ts",
@@ -4437,20 +4423,6 @@
   "count": 1
  },
  {
-  "file": "server/memory/worker-controller.ts",
-  "function": "startHoldsReader",
-  "callee": "openSync",
-  "root": "memory",
-  "count": 1
- },
- {
-  "file": "server/memory/worker-controller.ts",
-  "function": "startHoldsReader",
-  "callee": "readSync",
-  "root": "memory",
-  "count": 1
- },
- {
   "file": "server/message-db.ts",
   "function": "importLegacy",
   "callee": "readFileSync",
@@ -4598,20 +4570,6 @@
   "count": 1
  },
  {
-  "file": "server/outside-wire.ts",
-  "function": "probe",
-  "callee": "openSync",
-  "root": "workspace",
-  "count": 1
- },
- {
-  "file": "server/outside-wire.ts",
-  "function": "probe",
-  "callee": "readSync",
-  "root": "workspace",
-  "count": 1
- },
- {
   "file": "server/owed-reboot.ts",
   "function": "prepareRebootRelease",
   "callee": "readFileSync",
@@ -4752,6 +4710,13 @@
   "count": 1
  },
  {
+  "file": "server/project-drops.ts",
+  "function": "put",
+  "callee": "openSync",
+  "root": "workspace",
+  "count": 2
+ },
+ {
   "file": "server/project-export-folder.ts",
   "function": "removeInterrupted",
   "callee": "readFileSync",
@@ -4833,13 +4798,6 @@
   "function": "readText",
   "callee": "readFileSync",
   "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/project-sources.ts",
-  "function": "writeProjectFile",
-  "callee": "openSync",
-  "root": "workspace",
   "count": 1
  },
  {
@@ -5491,6 +5449,13 @@
  },
  {
   "file": "server/skills.ts",
+  "function": "reviewedSkillText",
+  "callee": "readFileSync",
+  "root": "skills",
+  "count": 1
+ },
+ {
+  "file": "server/skills.ts",
   "function": "rollbackScopedSkillRevision",
   "callee": "readFileSync",
   "root": "skills",
@@ -5506,13 +5471,6 @@
  {
   "file": "server/skills.ts",
   "function": "scopedSkillRevisionHistory",
-  "callee": "readFileSync",
-  "root": "skills",
-  "count": 1
- },
- {
-  "file": "server/skills.ts",
-  "function": "skillContentMatches",
   "callee": "readFileSync",
   "root": "skills",
   "count": 1
@@ -5888,6 +5846,20 @@
   "function": "readScriptBody",
   "callee": "readSync",
   "root": "app-bundle",
+  "count": 1
+ },
+ {
+  "file": "server/workspace-files-add.ts",
+  "function": "addWorkspaceFile",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/workspace-files-download.ts",
+  "function": "downloadWorkspaceFile",
+  "callee": "openSync",
+  "root": "workspace",
   "count": 1
  },
  {

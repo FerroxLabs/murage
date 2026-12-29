@@ -1,12 +1,19 @@
+import { createPortal } from "react-dom";
+import { windowTools } from "./SidebarWindow";
 import { imeComposing } from "@/lib/composer-enter";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent as ReactFormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { ArrowRight, Clock, Funnel, Inbox as InboxIcon, RefreshCw, Search } from "lucide-react";
+import { isPlainChatGpt, payerOf, pickerModels } from "@/lib/provider-model-picker";
+import { findTask } from "@/lib/task-window";
 import { api, useStoreIfAny } from "@/state/store";
 import { LearningPausedCard } from "./LearningPausedCard";
 import { BOX_FRAME, BoxBody, BoxHead } from "./ui/BoxShell";
 import { Badge, Count } from "./ui/Badge";
 import { Button, IconButton } from "./ui/Button";
 import { Card } from "./ui/Card";
+import "./needs/needs-page.css";
+import { Segmented } from "./ui/Segmented";
+import { useReminderLine } from "./needs/NeedsExtras";
 import { Chip } from "./ui/Chip";
 import { EmptyState } from "./ui/EmptyState";
 import { Field, Select } from "./ui/Field";
@@ -20,8 +27,8 @@ import { firstRunOwnsMainView } from "@/lib/first-run";
 import { useEngineReading } from "@/components/today/use-engine-health";
 import { opensPurchasePages } from "@/lib/native-shell";
 import type { Message, OptionCardData } from "@/state/store";
-import type { InboxItem, InboxLink, InboxPage, InboxStateUpdate, InboxView, RoutineRollup } from "../../shared/inbox";
-import { InboxQuickAnswer, WRAPS, InboxRequestAnswer, inlineAnswerKind, isOwnWriteCard, readRequestCard, requestHeadline, requestSummary } from "./InboxRequest";
+import { waitingCount, requestKey, type InboxItem, type InboxLink, type InboxPage, type InboxStateUpdate, type InboxView, type RoutineRollup } from "../../shared/inbox";
+import { requestRisk, InboxQuickAnswer, WRAPS, InboxRequestAnswer, inlineAnswerKind, isOwnWriteCard, readRequestCard, requestHeadline, requestSummary } from "./InboxRequest";
 import { useSetupView } from "./FirstRunChrome";
 import { inboxTabCounts, signedOutCopy, signedOutEngineIds, signedOutEngineRows, type SignedOutEngineRow } from "@/lib/signed-out-engines";
 import { usePageVisible } from "@/lib/page-visible";
@@ -37,13 +44,13 @@ import { ReconnectAppsNeedsYou } from "./ReconnectAppsBanner";
 import { GoneNeedsRow, NeedsRow } from "./needs/NeedsRow";
 import { offerSnoozeUndo } from "./needs/snooze-undo";
 import { BotAvatar } from "./Avatar";
-import { botChips, createSnoozeReturns, groupNeeds, needsKeyAction, nextAfterAnswer, cameBack, doorOrder, isHeldActivation, snoozeTarget, waitingSinceTime } from "@/lib/needs-keys";
+import { NEEDS_GROUP_AFTER, botChips, createSnoozeReturns, groupNeeds, needsKeyAction, nextAfterAnswer, cameBack, doorOrder, isHeldActivation, snoozeTarget, waitingSinceTime } from "@/lib/needs-keys";
 import { isEditableTarget, undoHost } from "@/lib/undo";
 import { showSnoozeReturn } from "@/lib/notify";
 import { ApproveAllButton } from "./ApproveAll";
 import { approveAllHint } from "@/lib/approve-all";
 import { approveAllCounts } from "../../shared/approve-all-counts";
-import { bulkReadyRows, rowKey, rowKind, rowLine, rowMeta } from "@/lib/approval-row";
+import { bulkReadyRows, needsOneLook, rowKey, rowKind, rowLine, rowMeta } from "@/lib/approval-row";
 import { InboxEngineSignIn } from "./cloud/InboxEngineSignIn";
 import { isCloudHome } from "@/lib/cloud-workspace";
 import { isQuestionCard } from "../../shared/questions";
@@ -81,6 +88,27 @@ const INLINE_CARD_LIMIT = 10;
 /** The Needs you door reads every waiting request on its page (25 at most): each row says WHAT it asks, and a plain
  *  one answers from the row (NEEDSYOU-INLINE-APPROVE), so no row is left a blind "Approval requested". */
 const DOOR_CARD_LIMIT = 25;
+
+const ORDER_KEY = "murage-needs-order";
+type Order = "urgency" | "bot";
+function savedOrder(): Order | undefined {
+  try {
+    const value = localStorage.getItem(ORDER_KEY);
+    if (value === "bot" || value === "urgency") return value;
+  } catch { /* Device storage may be unavailable. */ }
+}
+
+const viewLabel = (view: InboxView) => {
+  switch (view) {
+    case "decisions": return t("ux.l2a.door.needsYou");
+    case "approvals": return t("settings.search.approveAll.path");
+    case "questions": return t("ux.l2b.list.questions");
+    case "connections": return t("settings.group.reach");
+    case "routines": return t("nav.routines");
+    case "results": return t("learningScreen.results.heading");
+    default: return t("ux.l2b.list.all");
+  }
+};
 
 /** Opening navigates to the exact persisted source; a waiting request can
  * also be read and answered here, through the conversation's own routes. */
@@ -264,7 +292,7 @@ function InboxSection({ label, aside, children }: { label: string; aside?: React
 /** q1022-cards (#48): how long Approve all from a bot waits on one card's answer before going on to the next. */
 export const APPROVE_ALL_STEP_MS = 30_000;
 /** q1022-cards (#46): the door's rows as they stood when the pointer came over the list (HeldDoor), kept in place. */
-export interface HeldDoor { groups: { bot: string; ids: string[]; bulkBot: string }[]; items: ReadonlyMap<string, InboxItem>; chips: string[]; approveAllShown: boolean; approveAllHeight: number; /** what stands above the rows, as it was laid out; gone once the window changes its width */ above?: { head: number; bar: number }; botButtons: string[]; /** the grey bulk line on approval rows, as it was */ bulkNote: boolean; /** the cards the held rows had, by message id, and each arrival's once its record says it had one (a card read
+export interface HeldDoor { groups: { bot: string; ids: string[]; bulkBot: string }[]; items: ReadonlyMap<string, InboxItem>; chips: string[]; approveAllShown: boolean; approveAllHeight: number; /** what stands above the rows, as it was laid out; gone once the window changes its width */ above?: { head: number; bar: number; groupHeads: number[] }; /** the grey bulk line on approval rows, as it was */ bulkNote: boolean; /** the cards the held rows had, by message id, and each arrival's once its record says it had one (a card read
  *  landing later adds no buttons to a held row, and one that drops it, or brings it back, takes none away) */ cards: Readonly<Record<string, OptionCardData>>; /** rows that arrived while held, in the order they were first seen; `card` is whether its live card was there once a
  *  later arrival was seen (unset while it is the last row, where a card read landing moves nothing below it) */ arrived: { bot: string; id: string; card?: boolean }[] }
 export interface DoorGroup { bot: string; entries: { item: InboxItem; live: boolean }[] }
@@ -309,16 +337,68 @@ export function withArrivals(held: HeldDoor | null, groups: readonly { bot: stri
   const kept = { ...held.cards };
   const recorded = arrived.map((entry, at) => {
     if (at === arrived.length - 1 || entry.card !== undefined) return entry;
-    const messageId = items.get(entry.id)!.link.messageId;
-    if (cards[messageId]) kept[messageId] = cards[messageId];
-    return { ...entry, card: Boolean(cards[messageId]) };
+    const key = requestKey(items.get(entry.id)!.link);
+    if (cards[key]) kept[key] = cards[key];
+    return { ...entry, card: Boolean(cards[key]) };
   });
   return { ...held, items, cards: kept, arrived: recorded };
 }
 
 // ONE LOOK (1.0.27, N1): the page (`door`) is drawn with the shared parts; the dialog keeps the classes above. Both are the
 // same lists, reads and answers, so only the drawing branches on `door`.
-export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSettingsPage, refreshKey = 0, initialView = "decisions", door = false, onViewChange, headStart, headEnd }: { onOpen: (link: InboxLink) => void; door?: boolean; /** the page's own controls in the head: before the title, and before Refresh */ headStart?: ReactNode; headEnd?: ReactNode; /** a tab picked here (the page keeps it, and may ask for another through `initialView`) */ onViewChange?: (view: InboxView) => void; onClose?: () => void; onOpenBackups?: () => void; onOpenLearning?: (botId: string) => void; onOpenSettingsPage?: (section: "backups" | "storage" | "memory" | "engines" | "models", anchor?: string) => void; refreshKey?: number; initialView?: InboxView }) {
+/** A resolved request may have been dismissed. Only its original card can confirm an answer. */
+function NeedsHistory({ choose, onOpen, page }: { choose(view: InboxView): void; onOpen(link: InboxLink): void; page: InboxPage }) {
+  const store = useStoreIfAny();
+  const [history, setHistory] = useState<{ recent: InboxItem[]; results: InboxItem[] }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const read = (view: string, pageSize: number) => api(`/api/inbox?view=${view}&pageSize=${pageSize}`, { signal }) as Promise<InboxPage>;
+    void Promise.all([read("all", 25), read("results", 3)]).then(async ([all, results]) => {
+      if (signal.aborted) return;
+      if (all.preparing || results.preparing) return setHistory(undefined);
+      const requests = all.items.filter(item => item.kind === "request" && item.status === "resolved").slice(0, 3);
+      const cards = await Promise.all(requests.map(item => readRequestCard(item.link, signal)));
+      const recent = requests.flatMap((item, i) => {
+        const card = cards[i];
+        if (!card?.answered) return [];
+        return [{ ...item, answeredAt: card.answeredAt, title: card.wants || card.title || item.title }];
+      }).sort((a, b) => (b.answeredAt ?? 0) - (a.answeredAt ?? 0));
+      if (!signal.aborted) setHistory({ recent, results: results.items });
+    }).catch(() => { if (!signal.aborted) setHistory(undefined); });
+    return () => controller.abort();
+  }, [page]);
+  const now = Date.now();
+  const next = (store?.state.routines ?? []).filter(r => r.enabled && r.nextRunAt && r.nextRunAt > now)
+    .sort((a, b) => a.nextRunAt! - b.nextRunAt!).slice(0, 3);
+  const recent = history?.recent ?? [];
+  const results = history?.results ?? [];
+  const row = (item: InboxItem & { answeredAt?: number }) => (
+    <button key={item.id} className="lk-row w-full text-start" onClick={() => onOpen(item.link)}>
+      <span className="lk-row-main break-words">{item.title}<small className="lk-meta block">{item.sourceLabel}{typeof item.answeredAt === "number" && ` · ${waitingSinceTime(item.answeredAt, now)}`}</small></span>
+    </button>
+  );
+  if (!recent.length && !results.length && !next.length) return history && !page.decisions && <p className="lk-meta">{t("ux.face-shell.example")}</p>;
+  return <div className="lk-cols">
+    {recent.length > 0 && <Card title={t("ux.face-shell.recent")} aside={<Button kind="quiet" onClick={() => choose("all")}>{t("ux.face-shell.show")}</Button>}>
+      {recent.map(row)}
+    </Card>}
+    <div className="lk-stack">
+      {next.length > 0 && <Card title={t("ux.face-shell.next")} aside={<Button kind="quiet" onClick={() => choose("routines")}>{t("ux.face-shell.routines")}</Button>}>
+        {next.map(r => <div key={r.id} className="lk-row flex-wrap">
+          <time className="lk-meta">{new Date(r.nextRunAt!).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}</time>
+          <span className="lk-row-main break-words">{r.name}</span>
+          <span className="lk-meta">{store?.state.bots.find(bot => bot.id === r.botId)?.name}</span>
+        </div>)}
+      </Card>}
+      {results.length > 0 && <Card title={t("ux.face-shell.results")}>
+        {results.map(row)}
+      </Card>}
+    </div>
+  </div>;
+}
+
+export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSettingsPage, refreshKey = 0, initialView = "decisions", initialItem, door = false, onViewChange, headStart, headEnd, notices, foot }: { onOpen: (link: InboxLink) => void; door?: boolean; /** the page's own controls in the head: before the title, and before Refresh */ headStart?: ReactNode; headEnd?: ReactNode; notices?: ReactNode; foot?: ReactNode; /** a tab picked here (the page keeps it, and may ask for another through `initialView`) */ onViewChange?: (view: InboxView) => void; onClose?: () => void; onOpenBackups?: () => void; onOpenLearning?: (botId: string) => void; onOpenSettingsPage?: (section: "backups" | "storage" | "memory" | "engines" | "models" | "images", anchor?: string) => void; refreshKey?: number; initialView?: InboxView; /** the door opens on this item (Today's Review), wherever it stands in the list */ initialItem?: string }) {
   const button = door ? `lk-btn ${WRAPS}` : classicButton;
   const alertBox = (tone: "warning" | "danger") => door ? `rounded-xl p-4 text-[13px] ${tone === "danger" ? "bg-danger-soft" : "bg-warning-soft"}`
     : `rounded-xl border p-4 text-[13px] ${tone === "danger" ? "border-danger/30 bg-danger/[0.06]" : "border-warning/30 bg-warning/[0.06]"}`;
@@ -366,9 +446,12 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   // THE NEEDS YOU DOOR (UX L2B). On the owed tabs each row is one line with Open; the card opens in place and every
   // verb is on the open card. `openId` is the open card, `botFilter` the chip picked ("" = All).
   const [openId, setOpenId] = useState<string | null>(null);
+  const [order, setOrder] = useState(savedOrder);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [focused, setFocused] = useState("");
   const [botFilter, setBotFilter] = useState("");
   const heads = useRef(new Map<string, HTMLButtonElement>());
-  const focusAfter = useRef<{ id: string; into: boolean } | null>(null);
+  const focusAfter = useRef<{ id: string; into: boolean; waiting?: boolean } | null>(null);
   // Snoozes already written, by id, with the first list revision that reads them back from the server.
   const snoozeWritten = useRef(new Map<string, number>());
   const revisionNow = useRef(revision);
@@ -384,6 +467,8 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
       if (controller.signal.aborted) return;
       setReadError(null);
       if ((value as InboxPage).preparing) { setPreparing(true); return; }
+      // The last row of a later page was answered: show the page before it, never an empty page with no way back.
+      if (page > 0 && !(value as InboxPage).items?.length) { setPage(page - 1); return; }
       setPreparing(false); setResult(value as InboxPage);
       if (staleAsked.current && staleAsked.current.at <= startedAt) { setStaleLine(staleAsked.current.line); staleAsked.current = null; }
       // A written snooze was held out of the list only until a read made after the write; from here the server's answer decides (hidden, or shown with its time).
@@ -443,12 +528,19 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
     act(change.cleared ? [item.id] : [], () => saveState(item, change), "Inbox state could not be saved.");
   // A new list: what was on screen belongs to the old one, so it goes rather
   // than sitting there under the new tab's name until the read lands.
-  const reset = () => { setHeadHeight(approveAllSlot.current?.getBoundingClientRect().height ?? 0); setResult(null); setPage(0); setCursors([]); };
-  const chooseView = (next: InboxView) => { if (next !== view) { setView(next); reset(); setOpenId(null); setBotFilter(""); setHeld(null); onViewChange?.(next); } };
+  const reset = () => { setResult(null); setPage(0); setCursors([]); };
+  const chooseView = (next: InboxView) => { if (next !== view) { setView(next); setWanted(undefined); reset(); setOpenId(null); setBotFilter(""); setHeld(null); onViewChange?.(next); } };
   // THE TAB IS THE PAGE'S, NOT ONLY OURS (FUNCTION-SWEEP-1018). A tab picked here never reached the page, so the page
   // still thought it was on Needs you, and the rail's Needs you door (which asks for that tab) changed nothing while
   // Approvals was open. Picked tabs are reported up; a tab the page asks for is taken here.
   useEffect(() => { chooseView(initialView); }, [initialView]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Today's Review asks for ONE request, by its id. It opens when the list that holds it is here, once; focus goes into it
+  // as it does for a row the person opened. A request inside a project's fold opens there (ProjectInboxRows).
+  const [wanted, setWanted] = useState<string | undefined>(undefined);
+  useEffect(() => { setWanted(initialItem); if (initialItem) { setBotFilter(""); setHeld(null); } }, [initialItem]);
+  const [named, setNamed] = useState<InboxItem | undefined>(undefined);
+  const nextPage = (from: InboxPage) => { setResult(null); setCursors(current => { const kept = [...current]; kept[page + 1] = from.next; return kept; }); setPage(page + 1); };
+  const wantedLink = wanted ? result?.items.find(item => item.id === wanted)?.link : undefined;
   // Setting aside a request to connect an app: the same call as the card's
   // own "Not now" in the chat, one card or every one on this page.
   const dismiss = (items: InboxItem[]) => act(items.map(item => item.id), async () => {
@@ -474,8 +566,8 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
     refreshSetup();
   }, "That engine could not be turned off.");
   const projectRows=result?.projects??[];
-  const groupedMessages=new Set(projectRows.flatMap(row=>row.approvals.map(item=>item.messageId)));
-  const list = inboxCardItems(view, result?.items ?? []).filter(item => !gone.has(item.id) && !groupedMessages.has(item.link.messageId));
+  const groupedMessages=new Set(projectRows.flatMap(row=>row.approvals.map(requestKey)));
+  const list = inboxCardItems(view, result?.items ?? []).filter(item => !gone.has(item.id) && !groupedMessages.has(requestKey(item.link)));
   const routineRows = result?.routines ?? [];
   // No client-side hide for this row: its id is fixed, so a newer failing run after Got it must show it again (the server decides).
   const restoreRows = result?.restore ?? [];
@@ -507,13 +599,20 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
       <button className={`${button} border-warning/50`} disabled={saving} onClick={() => void turnOff(engine.id)}>Turn it off</button>
     </div>
   );
+  const affectedName = (user: SignedOutEngineRow["usedBy"][number]) => {
+    if (!user.threadId) return user.name;
+    const bot = store?.state.bots.find(bot => bot.id === user.id);
+    return `${user.name} · ${findTask(bot, user.threadId)?.title || user.threadId}`;
+  };
   const moveToFuigo = (engine: SignedOutEngineRow) => act([`engine:${engine.id}`], async () => {
     if (!fuigo) return;
     const selection = { instanceId: fuigo.instanceId, model: fuigo.models.default };
-    await Promise.all(engine.usedBy.map(user => user.threadId
+    const outcomes = await Promise.allSettled(engine.usedBy.map(user => user.threadId
       ? api(`/api/bots/${encodeURIComponent(user.id)}/tasks/${encodeURIComponent(user.threadId)}`, { method: "PATCH", body: JSON.stringify({ modelSelection: selection }) })
       : api(`/api/bots/${encodeURIComponent(user.id)}`, { method: "PATCH", body: JSON.stringify({ modelSelection: selection, settingsScope: "defaults" }) })));
     refreshSetup();
+    const missed = engine.usedBy.filter((_, i) => outcomes[i]?.status === "rejected");
+    if (missed.length) throw new Error(`Switched ${outcomes.length - missed.length} of ${outcomes.length} to Fuigo. Could not confirm: ${missed.map(affectedName).join(", ")}.`);
   }, "Those bots could not be moved to Fuigo.");
   const signedOut = (view === "connections" || view === "decisions" ? signedOutEngineRows(setupView) : [])
     .filter(engine => !gone.has(`engine:${engine.id}`));
@@ -523,7 +622,25 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   // them (inboxTabCounts), so the numbers stay put when the tab changes.
   const reading = useEngineReading();
   const engineRow = engineNeed({ engine: reading.health, flux: reading.flux }, signedOutEngineIds(setupView), Boolean(setupView && firstRunOwnsMainView(setupView)));
-  const shown = inboxTabCounts(result, setupView, gone, engineRow ? [{ id: engineRow.key }] : []);
+  const shown = inboxTabCounts(result && { ...result, decisions: waitingCount(result) }, setupView, gone, engineRow ? [{ id: engineRow.key }] : []);
+  const price = !query && view === "decisions" ? result?.imagePrice : undefined;
+  const [shownPrice, setShownPrice] = useState<InboxPage["imagePrice"]>();
+  const imagePrice = price?.line ? price : price && price.model === shownPrice?.model ? shownPrice : undefined;
+  const priceRow = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (!price) { setShownPrice(undefined); return; }
+    const row = priceRow.current;
+    if (!row || !pageVisible || !price.line || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(entries => {
+      if (document.hidden || !entries.some(entry => entry.isIntersecting && entry.intersectionRatio >= 0.99)) return;
+      observer.disconnect();
+      setShownPrice(price);
+      void api("/api/images/settings", { method: "POST", body: JSON.stringify({ imagePriceSeen: price.model }) })
+        .catch(() => { /* An unsaved notice stays eligible. */ });
+    }, { threshold: 0.99 });
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [pageVisible, price?.model, price?.line]);
   // A daily backup held up by a waiting card (0.1.60 Linux D6). Shown where
   // decisions are, beside the card it waits for; never counted.
   const backupWaiting = view === "decisions" || view === "approvals" || view === "questions" ? result?.backupWaiting ?? null : null;
@@ -552,36 +669,44 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   // Lessons a bot suggested, waiting for the owner's yes: the only learning the Inbox shows.
   const suggestionRows = view === "decisions" || view === "all" ? result?.learningSuggestions ?? [] : [];
   // Memories the bots would like to keep: one card per bot, counted per item in `decisions` (server/inbox-memory-waiting.ts).
-  const memoryRows = view === "decisions" || view === "all" ? result?.memoryWaiting ?? [] : [];
+  const [memoryReceipt, setMemoryReceipt] = useState(false);
+  const showMemory = view === "decisions" || view === "all";
+  const memoryRows = showMemory ? result?.memoryWaiting ?? [] : [];
   // Learning stopped at this month's limit: derived by the server on every read, counted once in `decisions` (server/inbox-learning-paused.ts).
   const learningPaused = view === "decisions" || view === "all" ? result?.learningPaused ?? null : null;
-  const ownRows = [...hookNeeds,...projectRows,...restoreRows, ...signedOut, ...healthNeeds, ...(engineProblem ? [engineProblem] : []), ...(backupWaiting ? [backupWaiting] : []), ...(backupFailed ? [backupFailed] : []), ...(learningPaused ? [learningPaused] : []), ...suggestionRows, ...memoryRows];
+  const ownRows = [...hookNeeds,...projectRows,...restoreRows, ...signedOut, ...healthNeeds, ...(engineProblem ? [engineProblem] : []), ...(imagePrice ? [imagePrice] : []), ...(backupWaiting ? [backupWaiting] : []), ...(backupFailed ? [backupFailed] : []), ...(learningPaused ? [learningPaused] : []), ...suggestionRows, ...memoryRows];
   const dismissible = list.filter(item => item.dismissible);
   const clearable = list.filter(item => item.clearable);
   // The live card for each waiting request on this page, keyed by message id.
   // A thread this surface cannot read simply yields nothing, and the row
   // keeps its "Open request" button.
+  /** By chat and message (`requestKey`), as `HeldDoor.cards` is. */
+  // Review opens its named request immediately. Otherwise the first read has no stable targets to hold yet.
+  const [rowsReady, setRowsReady] = useState(false);
+  const hasRows = list.length > 0;
   const [cards, setCards] = useState<Record<string, OptionCardData>>({});
   const pendingRequests = (door ? doorOrder(list, Date.now()) : list).filter(item => item.kind === "request" && item.status === "pending");
   // The door reads the live card of the open row too, wherever it sits, so an open card always has its verbs.
   const cardLimit = door ? DOOR_CARD_LIMIT : INLINE_CARD_LIMIT;
   const openBeyond = door && openId ? pendingRequests.slice(cardLimit).find(item => item.id === openId) : undefined;
   const waiting = [...pendingRequests.slice(0, cardLimit), ...(openBeyond ? [openBeyond] : [])];
-  const waitingKey = waiting.map(item => `${item.link.threadId}:${item.link.messageId}:${item.version}`).join("|");
+  const waitingKey = waiting.map(item => `${requestKey(item.link)}:${item.version}`).join("|");
   useEffect(() => {
-    if (!waiting.length) { setCards(current => (Object.keys(current).length ? {} : current)); return; }
+    // A connection-only list already has targets, even though it has no transcript to read.
+    if (!waiting.length) { setRowsReady(hasRows); setCards(current => (Object.keys(current).length ? {} : current)); return; }
     const controller = new AbortController();
     void Promise.all(waiting.map(async item => {
       const card = await readRequestCard(item.link, controller.signal);
-      return card ? ([item.link.messageId, card] as const) : null;
+      return card ? ([requestKey(item.link), card] as const) : null;
     })).then(found => {
       if (controller.signal.aborted) return;
+      setRowsReady(true);
       setCards(Object.fromEntries(found.filter(entry => entry !== null)));
     });
     return () => controller.abort();
     // `waitingKey` is the identity of everything `waiting` holds; depending on
     // the array itself would re-fetch on every render.
-  }, [waitingKey]);
+  }, [waitingKey, hasRows]);
   const owed = INBOX_OWED_VIEWS.includes(view);
   // THE DOOR'S LIST: oldest first so nothing waits twice, a chip per bot, and past 20 rows a group per bot.
   const doorRows = door && owed;
@@ -597,9 +722,17 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   const ordered = doorRows ? doorOrder(list, Date.now()) : list;
   const chips = doorRows ? botChips(ordered, botOf) : [];
   const picked = doorRows && botFilter && chips.some(chip => chip.bot === botFilter) ? botFilter : "";
-  const groups = doorRows ? groupNeeds(picked ? ordered.filter(item => botOf(item) === picked) : ordered, botOf) : [];
-  const doorIds = groups.flatMap(group => group.rows.map(item => item.id));
-  const shownOpen = openId && doorIds.includes(openId) ? openId : null;
+  const mode = order ?? (ordered.length > NEEDS_GROUP_AFTER ? "bot" : "urgency");
+  const filtered = picked ? ordered.filter(item => botOf(item) === picked) : ordered;
+  const connections = filtered.filter(item => item.segment === "connection");
+  const rest = filtered.filter(item => item.segment !== "connection");
+  const groups = !doorRows ? [] : [
+    ...(connections.length ? [{ bot: "", rows: connections }] : []),
+    ...(mode === "bot" ? groupNeeds(rest, botOf, true) : [
+      { bot: "", rows: rest.filter(item => item.segment === "approval") },
+      { bot: "", rows: rest.filter(item => item.segment !== "approval") },
+    ].filter(group => group.rows.length)),
+  ];
   // q1022-cards (#46): NOTHING MOVES UNDER THE POINTER. While the pointer is over the door's list the rows keep the
   // slots they had when it came in: a row answered (here, by Approve all, elsewhere) stays in its slot as a grey
   // "Answered" line with no buttons, a new row is added at the end, and the chips and Approve all keep their place.
@@ -617,14 +750,13 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
     return at > 0 ? `${name} (${at + 1})` : name;
   };
   const approveAllSlot = useRef<HTMLDivElement>(null);
-  // The page's head holds the button; the panel it opens stays in the list's own column.
+  // The list heading keeps the button visible while scrolling.
   const [approveAllHead, setApproveAllHead] = useState<HTMLDivElement | null>(null);
   const approveAllPlace = useCallback((slot: HTMLDivElement | null) => { approveAllSlot.current = slot; setApproveAllHead(slot); }, []);
   // The lists, the bots and the search: they wrap, so a number that goes can make them one line shorter.
   const doorBarBox = useRef<HTMLDivElement>(null);
-  // While another list loads, the page's head keeps its counts and the height it had, so nothing below it jumps.
-  const [headHeight, setHeadHeight] = useState(0);
-  const lastCounts = useRef<{ shown: InboxPage; snoozed: number } | null>(null);
+  // Keep the tab totals visible during a reload.
+  const lastCounts = useRef<InboxPage | null>(null);
   // Held on every pointer move over the door, not only on entering it: a chip or a tab picked inside it lets go (the
   // owner asked for the new list), and the next move onto a row holds that list (Opus self-review High).
   // The list can go while held (its last card answered, a tab change): no mouseleave fires then, so let go here.
@@ -635,13 +767,19 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   // leaving while focus is still inside (or focus leaving while the pointer is still over a row) keeps it.
   const doorOver = useRef(false);
   const doorFocus = useRef(false);
+  // A tap ends with a mouse "leave" of its own once the answered row's button is gone: only a real mouse leaves by moving.
+  const doorFinger = useRef(false);
+  const doorPointer = (event: { pointerType: string }) => { doorFinger.current = event.pointerType === "touch" || event.pointerType === "pen"; };
   // Focus counts only after a key was pressed (anywhere, so Tab in from outside counts): the list moves focus itself after an answer, and that is not the keyboard's hold.
   const doorKeys = useRef(false);
   const releaseDoor = () => { if (!doorOver.current && !doorFocus.current) setHeld(null); };
+  // Approve all's result lies over the held rows (data-over-rows): a finger or a pointer on it is still on the list.
+  const onDoor = (at: EventTarget | null) => at instanceof Element && (doorBox.current?.contains(at) || at.closest("[data-over-rows]") !== null);
+  const leaveDoor = (event: { relatedTarget: EventTarget | null }) => { if (doorFinger.current || onDoor(event.relatedTarget)) return; doorOver.current = false; releaseDoor(); };
   useEffect(() => {
     if (!doorShown) { doorOver.current = false; doorFocus.current = false; doorKeys.current = false; return; }
     const outside = (event: Event) => {
-      if (doorBox.current?.contains(event.target as Node)) return;
+      if (onDoor(event.target)) return;
       if (event.type === "pointerdown") doorOver.current = false;
       doorFocus.current = false;
       releaseDoor();
@@ -654,21 +792,44 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
     return () => { document.removeEventListener("keydown", keyed, true); document.removeEventListener("pointerdown", outside, true); document.removeEventListener("focusin", outside, true); };
   }, [doorShown]);
   // Rows answered here, so a held slot says "Answered" only for those (a snooze or a row that left says it is no longer waiting).
-  const answeredHere = useRef(new Set<string>());
+  const answeredHere = useRef(new Map<string, string>());
+  const [receipt, setReceipt] = useState("");
+  useEffect(() => {
+    if (!receipt) return;
+    const timer = setTimeout(() => setReceipt(""), 5000);
+    return () => clearTimeout(timer);
+  }, [receipt]);
+  const recordAnswer = (item: InboxItem, outcome?: string) => {
+    const status = [t("questions.answered"), outcome].filter(Boolean).join(" · ");
+    answeredHere.current.set(item.id, status);
+    setReceipt(heldNow.current ? "" : status);
+  };
   // The page's Approve all counts as there only if it took room when the hold began (Fable r3 LATE H1: the hint is
   // never null where the button can show, so one that was not on screen could appear above the held rows).
   const holdDoor = () => setHeld(current => { if (current) return current; const approveAllHeight = approveAllSlot.current?.getBoundingClientRect().height ?? 0; return {
-    groups: groups.map(group => ({ bot: group.bot, ids: group.rows.map(item => item.id), bulkBot: botBulk(group.bot, group.rows).bot })),
+    groups: groups.map(group => {
+      const { bot, ids } = botBulk(group.bot, group.rows);
+      return { bot: group.bot, ids: group.rows.map(item => item.id), bulkBot: ids.length > 1 ? bot : "" };
+    }),
     items: new Map(groups.flatMap(group => group.rows.map(item => [item.id, item] as const))),
     chips: chips.map(chip => chip.bot),
     approveAllShown: approveAllHeight > 0,
     approveAllHeight,
-    above: { head: approveAllSlot.current?.parentElement?.getBoundingClientRect().height ?? 0, bar: doorBarBox.current?.getBoundingClientRect().height ?? 0 },
+    above: {
+      head: approveAllSlot.current?.parentElement?.getBoundingClientRect().height ?? 0,
+      bar: doorBarBox.current?.getBoundingClientRect().height ?? 0,
+      groupHeads: groups.map((_, at) => doorBox.current?.querySelector(`[data-needs-group-head="${at}"]`)?.getBoundingClientRect().height ?? 0),
+    },
     bulkNote,
     cards,
-    botButtons: groups.flatMap(group => { const bulk = botBulk(group.bot, group.rows); return bulk.ids.length > 1 ? [bulk.bot] : []; }),
     arrived: [],
   }; });
+  // In a narrow window the door's own button lies where the list comes up, so the pointer is on the list before anybody
+  // moved it there, and before any card is read. Nothing was aimed at yet: a hold then would keep every row without its
+  // words and its answers for as long as the pointer rests. The first real move, or a press, holds as always.
+  const restsOnUnread = (event: MouseEvent) => !rowsReady && !openId && waiting.length > 0 && !event.movementX && !event.movementY;
+  // That first move can stay within the row the pointer rests on, where no mouseover tells of it.
+  const doorResting = useRef(false);
   // A window of another width lays everything out anew: the sizes taken before it say nothing any more.
   useEffect(() => {
     let width = window.innerWidth;
@@ -678,6 +839,14 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   }, []);
   // Every row that arrives while held is recorded once, in the order it is first seen (Astra H1a).
   useEffect(() => { setHeld(current => withArrivals(current, groups, cards)); }, [held, groups, cards]);
+  // Today's Review leaves the pointer where the list comes up, so the hold can begin before the named request's card is
+  // read. That one card joins the hold when it lands, once: without it the open row would show neither command nor answer.
+  useEffect(() => {
+    const id = named && requestKey(named.link), card = id === undefined ? undefined : cards[id];
+    if (id === undefined || !card) return;
+    setNamed(undefined);
+    setHeld(current => current && !Object.hasOwn(current.cards, id) ? { ...current, cards: { ...current.cards, [id]: card } } : current);
+  }, [named, cards]);
   // Held: each row's height as last laid out, so a row that leaves keeps its slot at that height, wrapped or open
   // (Astra H1b: a fixed-height placeholder let every row below move up under the pointer).
   const doorBox = useRef<HTMLDivElement>(null);
@@ -699,6 +868,11 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   // This render's arrivals, as the effect above records them (so an arrival's first frame already follows the rule below).
   const seen = withArrivals(held, groups, cards);
   const doorLayout = heldLayout(seen, groups);
+  const doorIds = doorLayout.flatMap(group => group.entries.filter(entry => entry.live).map(entry => entry.item.id));
+  const shownOpen = openId && doorIds.includes(openId) ? openId : null;
+  const openNow = useRef(shownOpen);
+  openNow.current = shownOpen;
+  const currentId = shownOpen ?? (doorIds.includes(focused) ? focused : doorIds[0]);
   const heldIds = seen ? new Set(seen.groups.flatMap(group => group.ids)) : new Set<string>();
   const arrivedCard = new Map((seen?.arrived ?? []).map(entry => [entry.id, entry.card] as const));
   // Held: a row that had no live card when the hold began gets none until it ends, closed or open (Astra r3 High, r4
@@ -706,13 +880,13 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   // down under the pointer). An arrival follows the same rule from the moment a later arrival is seen below it; until
   // then it is the last row and its card read moves nothing.
   const cardOf = (item: InboxItem) => {
-    if (!seen) return cards[item.link.messageId];
-    const messageId = item.link.messageId;
-    const had = heldIds.has(item.id) ? Object.hasOwn(seen.cards, messageId) : arrivedCard.get(item.id);
-    if (had === undefined) return cards[messageId];
+    if (!seen) return cards[requestKey(item.link)];
+    const key = requestKey(item.link);
+    const had = heldIds.has(item.id) ? Object.hasOwn(seen.cards, key) : arrivedCard.get(item.id);
+    if (had === undefined) return cards[key];
     // A card a later read lost (an older request took its place among the cards read, a read that failed) stays as
     // it was, so the row neither shrinks nor grows back under the pointer (Astra q1023 precheck High).
-    return had ? cards[messageId] ?? seen.cards[messageId] : undefined;
+    return had ? cards[key] ?? seen.cards[key] : undefined;
   };
   // Held: the chips that were there, and no chip row that was not (a row of chips appearing would push the list down).
   const chipBots = held ? held.chips : chips.map(chip => chip.bot);
@@ -771,31 +945,45 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
     if (!next) return;
     focusAfter.current = null;
     const head = heads.current.get(next.id);
-    if (!next.into) { head?.focus(); return; }
+    // Under a finger or a pointer the list stays where it is; for the keyboard alone the focus must be seen.
+    if (!next.into) { head?.focus({ preventScroll: heldNow.current !== null && doorOver.current }); return; }
     const body = document.getElementById(`needs-row-body-${next.id}`);
+    // Waiting for its card, and the person has gone elsewhere (the search, a tab): focus stays with them.
+    const at = document.activeElement;
+    if (next.waiting && at && at !== document.body && !body?.contains(at)) return;
     // Never onto a verb: a held Enter that opened the row must not land on Allow. A question's first group takes 1 to 9.
     const group = body?.querySelector<HTMLElement>('[role="radiogroup"][tabindex="0"], [role="group"][tabindex="0"]');
     const item = list.find(entry => entry.id === next.id);
-    const loading = item?.kind === "request" && item.status === "pending" && !cards[item.link.messageId];
+    const loading = item?.kind === "request" && item.status === "pending" && !cards[requestKey(item.link)];
     if (group) group.focus();
     else if (body) { if (!body.hasAttribute("tabindex")) body.setAttribute("tabindex", "-1"); body.focus(); }
     else head?.focus();
     // The live card has not arrived yet: try again when it does.
-    if (!group && loading) focusAfter.current = next;
+    if (!group && loading) focusAfter.current = { ...next, waiting: true };
   });
   const openRow = (id: string | null, into = true) => { setOpenId(id); if (id) focusAfter.current = { id, into }; };
+  const wantedRow = wanted !== undefined && doorIds.includes(wanted);
+  useEffect(() => { if (wantedRow) { openRow(wanted!); setNamed(list.find(item => item.id === wanted)); setWanted(undefined); } }, [wantedRow]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Not on this page: newer requests pushed it on, so the next page is read. On none: answered or gone, the list starts
+  // again at the top and nothing is opened later in its place.
+  useEffect(() => {
+    if (wanted === undefined || !result || result.items.some(item => item.id === wanted)) return;
+    if ((page + 1) * result.pageSize < result.total) nextPage(result); else { setWanted(undefined); if (page) setPage(0); }
+  }, [wanted, result]); // eslint-disable-line react-hooks/exhaustive-deps
   /** The open card was answered or snoozed: the next one opens (the sweep). Held, it is not opened under the pointer
    *  (it would grow and push every row below it down; Fable H1b): focus goes to its Open, and it opens on a press. */
-  const openAfter = (id: string) => {
+  const openAfter = (id: string, preview = false) => {
+    // A preview can answer without being selected, and the selection can change while the reply is out.
+    if (openNow.current && openNow.current !== id) return;
     const next = nextAfterAnswer(doorIds, id);
-    if (heldNow.current) { setOpenId(null); if (next) focusAfter.current = { id: next, into: false }; } else openRow(next);
+    if (heldNow.current || preview || !openNow.current) { setOpenId(null); if (next) focusAfter.current = { id: next, into: false }; } else openRow(next);
   };
   /** A one-click answer from a collapsed row (NEEDSYOU-INLINE-APPROVE) was accepted: the row leaves now, and focus
    *  goes to the next row's Open, never onto another answer, so a second Enter opens a card rather than approving. */
-  const settledInline = (item: InboxItem) => {
+  const settledInline = (item: InboxItem, outcome?: string) => {
     snoozeReturns.cancel(item.id);
     const next = nextAfterAnswer(doorIds, item.id);
-    answeredHere.current.add(item.id);
+    recordAnswer(item, outcome);
     setGone(current => new Set([...current, item.id]));
     if (next && next !== item.id) focusAfter.current = { id: next, into: false };
     // the last row answered: the page's heading, so focus is never dropped (Astra full review Medium)
@@ -861,11 +1049,14 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
     else if (action.type === "focus") heads.current.get(action.id)?.focus();
     else if (action.type === "snooze") { const item = ordered.find(entry => entry.id === action.id); if (item) snooze(item); }
   };
+  const reminder = useReminderLine(view, door ? snoozedOwed : 0, revision);
   const tally = result ? inboxTally(result.total - result.items.filter(item => gone.has(item.id)).length, result.unread) : "";
-  const sections = (diskLow ? 1 : 0) + hookNeeds.length + signedOut.length + restoreRows.length + healthNeeds.length + (engineProblem ? 1 : 0) + (backupWaiting ? 1 : 0) + (backupFailed ? 1 : 0) + (learningPaused ? 1 : 0) + suggestionRows.length + memoryRows.length + (view === "routines" ? routineRows.length : 0) > 0;
+  const sections = (diskLow || imagePrice ? 1 : 0) + hookNeeds.length + signedOut.length + restoreRows.length + healthNeeds.length + (engineProblem ? 1 : 0) + (backupWaiting ? 1 : 0) + (backupFailed ? 1 : 0) + (learningPaused ? 1 : 0) + suggestionRows.length + memoryRows.length + (view === "routines" ? routineRows.length : 0) > 0;
   /** One item's card: the classic Inbox row, and the inside of an open Needs you row (the same card, so the verbs match). */
   const remindLabel = () => { const target = snoozeTarget(Date.now()); return t(target.tomorrow ? "ux.l2b.snooze.tomorrow" : "ux.l2b.snooze.at", { time: target.time }); };
-  const cardBody = (item: InboxItem) => {
+  const riskFor = (item: InboxItem, card: OptionCardData | undefined) =>
+    card && inlineAnswerKind(card) === "approval" ? requestRisk(card, needsOneLook(item) ? item.bulk : undefined) : undefined;
+  const cardBody = (item: InboxItem, renderRow: (body: ReactNode) => ReactNode = body => body) => {
             // The bot's own words head the card whenever the live request can be
             // read; `item.title` is the kind of thing it is, and stays as the
             // line above it rather than as the headline.
@@ -876,21 +1067,21 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
             const ownWrite = isOwnWriteCard(card) ? card : undefined;
             const headline = requestHeadline(card) || (card && (ownWrite || inlineAnswerKind(card) === "approval") ? rowLine(card, botNameFromSource(item.sourceLabel), requestSummary) : "");
             const answerable = Boolean(card) && inlineAnswerKind(card) !== null;
-            // The sweep: an accepted answer takes the row away now and opens the next one.
-            const answeredHereNow = () => {
+            const risk = door ? riskFor(item, card) : undefined;
+            const answeredHereNow = (outcome?: string) => {
               snoozeReturns.cancel(item.id);
               if (doorRows) {
-                answeredHere.current.add(item.id);
+                recordAnswer(item, outcome);
                 setGone(current => new Set([...current, item.id]));
-                openAfter(item.id);
+                openAfter(item.id, Boolean(risk));
               }
               settle();
             };
             const snoozed = item.snoozedUntil !== null && item.snoozedUntil > Date.now();
             // The door shows snoozed rows only when asked to, and says when each comes back.
             const snoozeShown = view !== "decisions" || door;
-            return <>
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-ink-secondary">
+            const body = (answer: ReactNode) => renderRow(<>
+              {!doorRows && <><div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-ink-secondary">
                 {!item.read && <span className="size-2 shrink-0 rounded-full bg-accent" aria-hidden />}
                 {!item.read && <span className="sr-only">Unread.</span>}
                 <span className="font-medium text-ink/80">{item.sourceLabel}</span>
@@ -901,6 +1092,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
               <h3 className={`mt-1.5 break-words ${door ? "[font:var(--lk-t-lead)] !font-medium" : "text-[15px] font-medium leading-snug"}`}>{headline || item.title}</h3>
               {owed && <p className={`mt-1 ${door ? "lk-meta" : "text-[12.5px] text-ink-secondary"}`}>{owedWaitingLine(item, Date.now())}</p>}
               {item.summary && <p className="mt-2 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-ink-secondary">{item.summary}</p>}
+              </>}
               {/* Only what adds something. "Pending" on a card in a list
                   called Needs you, and "Read" on every card, said nothing. */}
               {(item.status !== "pending" || item.duplicates > 1 || (snoozeShown && snoozed)) && <div className="mt-2 flex flex-wrap gap-2 text-[12px]">
@@ -911,7 +1103,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
                 {item.duplicates > 1 && <span className="py-0.5 text-ink-secondary">{item.kind === "error" ? `${item.duplicates} times` : `${item.duplicates} matching receipts`}</span>}
                 {snoozeShown && snoozed && <span className="py-0.5 text-ink-secondary">{door ? t("ux.l2b.snooze.until", { time: shortWhen(item.snoozedUntil!) }) : `Snoozed until ${shortWhen(item.snoozedUntil!)}`}</span>}
               </div>}
-              {answerable && <InboxRequestAnswer threadId={item.link.threadId} card={card!} botName={botNameFromSource(item.sourceLabel)} details={door} onAnswering={answeringFor(item.id)} onSettled={answeredHereNow} />}
+              {answer}
               {ownWrite && <div className="mt-3"><OwnWriteCard threadId={item.link.threadId} message={{ id: item.link.messageId, card: ownWrite } as Message} onSettled={answeredHereNow} /></div>}
               <div className="mt-3 flex flex-wrap gap-2">
                 <button className={button} onClick={() => onOpen(item.link)}>Open {item.kind === "artifact" ? "file" : item.kind === "routine" || item.kind === "goal" ? "report" : "request"}</button>
@@ -925,7 +1117,12 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
                   ? <button className={button} disabled={saving} onClick={() => void update(item, { snoozedUntil: null })}>Return to Inbox</button>
                   : <button className={button} disabled={saving} onClick={() => void update(item, { snoozedUntil: Date.now() + 60 * 60 * 1000 })}>Snooze 1 hour</button>)}
               </div>
-            </>;
+            </>);
+            if (!answerable) return body(null);
+            const props = { threadId: item.link.threadId, card: card!, botName: botNameFromSource(item.sourceLabel), details: door, risk,
+              primary: !doorRows || item.id === currentId, onAnswering: answeringFor(item.id), onSettled: answeredHereNow };
+            // A preview's answer must outlive hiding its details or moving them into the phone sheet.
+            return risk ? <InboxRequestAnswer key={item.id} {...props}>{body}</InboxRequestAnswer> : body(<InboxRequestAnswer {...props} />);
   };
   // Approve all counts and binds to the rows ON SCREEN (APPROVALS-SIMPLE-1018 section 3): the door's rows under the
   // bot picked, else the list. `listed` is every request row shown, the generation token of 3b.
@@ -939,59 +1136,78 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   const approveAllScreen = { view, query, page, pageSize: 25, includeSnoozed, ...(approveAllAfter ? { after: approveAllAfter } : {}) };
   // The grey line explains the rows left out whenever two approvals put the control on screen (NOLIM-1019 N3).
   const bulkNote = approveAllEligible !== null && approveAllDisplayed.visible;
-  const refreshAll = () => { setRevision(current => current + 1); setRefreshes(current => current + 1); refreshSetup(); };
+  const refreshAll = () => { setRevision(current => current + 1); setRefreshes(current => current + 1); refreshSetup(); refreshInboxCounts(); };
   const submitSearch = (event: ReactFormEvent) => { event.preventDefault(); const next = draft.trim(); if (next !== query) { setQuery(next); reset(); } else setRevision(current => current + 1); };
-  // Snoozed rows still count on the umbrella (hiding is not answering), as on the rail's badge. Unknown is not zero.
-  if (result && shown) lastCounts.current = { shown, snoozed: result.snoozedOwed ?? 0 };
+  if (shown) lastCounts.current = shown;
   const counted = lastCounts.current;
-  const countOf = (value: InboxView, count?: (page: InboxPage) => number) => counted && count ? count(counted.shown) + (value === "decisions" ? counted.snoozed : 0) : undefined;
-  const owedCount = countOf("decisions", page => page.decisions);
+  const owedCount = counted?.decisions;
   // Held: the head and the bar keep the very height they had, so whatever wraps in them, no row moves under a finger.
   // Their lines stay at the top as they are without the hold, so nothing in them slides away from a pointer that comes to it.
   const heldTall = (height: number | undefined) => height ? { height, alignContent: "flex-start" } : undefined;
+  const tools = windowTools.use();
+  const search = (
+    <form data-expanded={searchOpen || !!query || undefined} role="search" className="needs-search relative min-w-0 grow basis-[180px] max-w-[280px]" onKeyDown={event => { if (event.key === "Enter" && imeComposing(event.nativeEvent)) event.preventDefault(); }} onSubmit={submitSearch}>
+      <Field autoFocus={!!tools && searchOpen} id="inbox-search" type="search" enterKeyHint="search" label={t("ux.l2b.list.search")} icon={Search} maxLength={200} value={draft} onChange={event => setDraft(event.target.value)} className={draft || query ? "pe-11" : ""} placeholder={t("ux.l2b.list.hint")} />
+      {/* Enter searches; the button is there while there are words to search for, to read again, or to clear. */}
+      {(draft || query) && <span className="absolute inset-y-0 end-0.5 flex items-center"><IconButton type="submit" icon={ArrowRight} name={t("settings.search")} /></span>}
+    </form>
+  );
+  const actions = (
+    <div className="lk-page-acts min-h-9">
+      <IconButton className={tools ? undefined : "needs-find"} aria-expanded={searchOpen} icon={Search} name={t("ux.l2b.list.search")} onClick={() => {
+        setSearchOpen(!searchOpen);
+        if (!searchOpen) requestAnimationFrame(() => document.getElementById("inbox-search")?.focus());
+      }} />
+      {headEnd}
+      {/* Refresh re-reads everything on the page: the list and its counts, the signed-out engine rows (FUNCTION-SWEEP-1018:
+          they waited for their own poll), and it closes anything Approve all had open (APPROVALS-SIMPLE-1018 3b). */}
+      <IconButton icon={RefreshCw} name={t("workspacePane.refresh")} disabled={saving} onClick={refreshAll} className={loading ? "[&_svg]:animate-spin motion-reduce:[&_svg]:animate-none" : ""} />
+    </div>
+  );
   const doorHead = door && <>
-    <BoxHead className="block"><PageArea head narrow>
-      <div className="lk-page-head" style={heldTall(held?.above?.head)}>
+    <BoxHead className="relative z-20 block [&>.lk-page]:max-h-[60vh] [&>.lk-page]:overflow-y-auto"><PageArea head narrow>
+      {notices}
+      <div className="lk-page-head needs-head">
         {headStart}
-        <div className="flex min-w-0 grow items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <h1 id="inbox-title" tabIndex={-1} className="lk-page-title !flex-initial focus:outline-none">{t("ux.l2a.door.needsYou")}</h1>
           {Boolean(owedCount) && <Count value={owedCount!} loud />}
         </div>
-        <div className="lk-page-acts min-h-9">
-          {headEnd}
-          {/* Refresh re-reads everything on the page: the list and its counts, the signed-out engine rows (FUNCTION-SWEEP-1018:
-              they waited for their own poll), and it closes anything Approve all had open (APPROVALS-SIMPLE-1018 3b). */}
-          <IconButton icon={RefreshCw} name="Refresh" disabled={saving} onClick={refreshAll} className={loading ? "[&_svg]:animate-spin motion-reduce:[&_svg]:animate-none" : ""} />
-        </div>
-        {/* q1022-cards (#46): while the pointer is over the list the button's place keeps the height it had (and the
-            head its own, heldTall), and one that was not there takes no room, so a head that wraps never moves the list. */}
-        <div ref={approveAllPlace} data-approve-all-slot className="empty:hidden empty:-ms-3"
-          style={!held ? (!result && headHeight ? { display: "block", minHeight: headHeight } : undefined) : held.approveAllShown ? { display: "block", minHeight: held.approveAllHeight } : { position: "absolute", height: 0, overflow: "hidden" }} />
+        {!tools && search}
+        {tools ? createPortal(actions, tools) : actions}
       </div>
+      {tools && searchOpen && search}
     </PageArea></BoxHead>
   </>;
+  const clear = door && result && !query && !picked && !readError && view === "decisions" && inboxShowsEmpty(view, list, routineRows, ownRows);
   const doorBar = door && <>
-    <p className="text-ink-secondary [font:var(--lk-t-lead)]">{view === "decisions" ? t("ux.l2b.door.intro") : INBOX_VIEW_COPY[view] ?? INBOX_VIEW_COPY.all}</p>
+    <div className="text-ink-secondary [font:var(--lk-t-lead)]">{clear
+      ? <><h2 className="inline font-semibold text-ink">{t("ux.face-shell.empty")}</h2> {t("ux.l2b.door.emptyMore")}</>
+      : view === "decisions" ? t("ux.l2b.door.intro") : INBOX_VIEW_COPY[view] ?? INBOX_VIEW_COPY.all}</div>
     <div ref={doorBarBox} className="flex flex-wrap items-center gap-x-4 gap-y-2" style={heldTall(held?.above?.bar)}>
       {/* Which lists carry a number: INBOX_VIEWS. A list with nothing in it shows none, and an unread count shows none either. */}
-      <nav aria-label="Inbox views" className="lk-chips min-w-0">
-        {INBOX_VIEWS.map(({ value, label, count }) => { const n = countOf(value, count); return (
+      <nav aria-label="Inbox views" className="lk-chips min-w-0 !flex-wrap !overflow-visible">
+        {INBOX_VIEWS.map(({ value, count }) => { const label = viewLabel(value), n = counted && count?.(counted); return (
           <Chip key={value} on={view === value} aria-label={n ? `${label} (${n})` : label} count={n || undefined} onClick={() => chooseView(value)}>{label}</Chip>
         ); })}
       </nav>
       <div className="flex min-w-0 max-w-full grow flex-wrap items-center justify-end gap-2">
+        {chipBots.length > 1 && <Segmented<Order> label={t("ux.l2b.list.order")} value={mode}
+          options={[{ value: "urgency", label: t("ux.l2b.list.urgency") }, { value: "bot", label: t("projects.board.byBot") }]}
+          onPick={value => {
+            setHeld(null); setOrder(value);
+            try { localStorage.setItem(ORDER_KEY, value); } catch { /* Keep this choice for the open page. */ }
+          }} />}
         {chipBots.length > 1 && <Select data-needs-chips icon={Funnel} label={t("ux.l2b.door.chipsLabel")} className="max-w-[220px]" value={picked} onChange={event => { setHeld(null); setBotFilter(event.target.value); }}>
           <option value="">{t("memoryPage.history.allBots")}</option>
           {chipBots.map(bot => <option key={bot} value={bot}>{t("ux.l2b.door.chip", { bot: labelOf(bot), n: chips.find(chip => chip.bot === bot)?.count ?? 0 })}</option>)}
         </Select>}
-        <form role="search" className="relative min-w-0 grow basis-[150px] sm:max-w-[280px]" onKeyDown={event => { if (event.key === "Enter" && imeComposing(event.nativeEvent)) event.preventDefault(); }} onSubmit={submitSearch}>
-          <Field id="inbox-search" type="search" enterKeyHint="search" label="Search Inbox" icon={Search} maxLength={200} value={draft} onChange={event => setDraft(event.target.value)} className={draft || query ? "pe-11" : ""} placeholder="Search results or bots" />
-          {/* Enter searches; the button is there while there are words to search for, to read again, or to clear. */}
-          {(draft || query) && <span className="absolute inset-y-0 end-0.5 flex items-center"><IconButton type="submit" icon={ArrowRight} name="Search" /></span>}
-        </form>
+
       </div>
     </div>
-    {approveAllEligible !== null && <ApproveAllButton ready={approveAllReady} listed={approveAllListed} counts={approveAllDisplayed} screen={approveAllScreen} refreshes={refreshes} onApplied={() => settle()} onChanged={() => settle()} head={approveAllHead} calm={shownOpen !== null} />}
+    {query && <div className="flex items-center gap-2"><span className="min-w-0 break-words">{query}</span>
+      <Button kind="quiet" onClick={() => { setDraft(""); setQuery(""); reset(); }}>{t("ux.l2b.list.clear")}</Button></div>}
+    {approveAllEligible !== null && <ApproveAllButton ready={approveAllReady} listed={approveAllListed} counts={approveAllDisplayed} screen={approveAllScreen} refreshes={refreshes} onApplied={() => settle()} onChanged={() => settle()} head={approveAllHead} calm still={held !== null} onLeaveLine={leaveDoor} />}
   </>;
   const classicHead = !door && <BoxHead className="border-b border-hairline/40 px-4 py-3 sm:px-6"><h1 id="inbox-title" tabIndex={-1} className="text-[22px] font-semibold focus:outline-none">Inbox</h1>
       <div className="flex gap-2">
@@ -1028,16 +1244,14 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
     </form>
   </>;
   // What the list is, in the words of what it holds: only approvals wait on a yes.
-  const listTitle = !owed ? INBOX_VIEWS.find(entry => entry.value === view)?.label ?? "Items"
-    : shownRows.length > 0 && shownRows.every(item => item.segment === "approval") ? t("ux.l2b.door.yourYes") : t("pill.waiting");
+  const sectionHeads = (held?.groups.length ?? groups.length) > 1 && (held?.groups.reduce((n, group) => n + group.ids.length, 0) ?? filtered.length) > 5;
+  const listTitle = view === "decisions" ? t("pill.waiting") : viewLabel(view);
   // The number beside the title is the rows drawn here, so the line says the whole tally only when there are more pages.
   const listNote = result && result.total > result.pageSize ? tally : result?.unread ? `${result.unread} unread` : "";
   const content = <>
-    {door && snoozedOwed > 0 && <QuietLine icon={Clock} action={<Button kind="quiet" aria-pressed={includeSnoozed} onClick={() => { setIncludeSnoozed(!includeSnoozed); reset(); }}>{includeSnoozed ? t("ux.l2b.snooze.hide") : t("ux.l2b.snooze.show")}</Button>}>
-      {snoozedOwed === 1 ? t("ux.l2b.snooze.hiddenOne") : t("ux.l2b.snooze.hiddenMany", { n: snoozedOwed })}
-    </QuietLine>}
     {!owed && <label className={`flex items-center gap-2 text-[13px] text-ink-secondary ${door ? "min-h-11" : "mt-3 min-h-10"}`}><input type="checkbox" checked={includeSnoozed} onChange={event => { setIncludeSnoozed(event.target.checked); reset(); }} />Show snoozed items</label>}
     <div className={door ? "" : "mt-5 flex-1"}>
+    {receipt && <p role="status" className="lk-meta pointer-events-none absolute z-10 rounded-lg bg-card p-2">{receipt}</p>}
     {actionError && (door ? <div role="alert" className="mb-3"><Notice tone="bad" title={actionError} /></div>
       : <p role="alert" className="mb-3 rounded-lg border border-danger/40 p-3 text-[13px] text-danger">{actionError}</p>)}
     {readError && (door ? <div role="alert" className="mb-3"><Notice tone="bad" title={`${readError} What is shown may be out of date. Use Refresh to try again.`} /></div>
@@ -1047,8 +1261,8 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
     {/* Routines draws its own list, so its emptiness is the rollup's, not
         the card list's. Reading `list` here would print "your routines have
         not run yet" underneath four routines that plainly had. */}
-    {door && result && inboxShowsEmpty(view, list, routineRows, ownRows) && <EmptyState icon={query ? Search : InboxIcon}
-      title={query ? "No matching Inbox items." : (INBOX_VIEW_EMPTY[view] ?? "No items in this view yet.")} text={!query && view === "decisions" ? t("ux.l2b.door.emptyMore") : undefined} />}
+    {!clear && door && result && inboxShowsEmpty(view, list, routineRows, query ? [] : ownRows) && <EmptyState icon={query ? Search : InboxIcon}
+      title={query ? t("ux.l2b.list.none") : view === "decisions" ? t("ux.l2b.list.empty") : (INBOX_VIEW_EMPTY[view] ?? "No items in this view yet.")} text={!query && view === "decisions" ? t("ux.l2b.door.emptyMore") : undefined} />}
     {!door && result && inboxShowsEmpty(view, list, routineRows, ownRows) && <p className="rounded-xl border border-dashed border-hairline/60 p-8 text-center text-[13px] text-ink-secondary">{query ? "No matching Inbox items." : (INBOX_VIEW_EMPTY[view] ?? "No items in this view yet.")}</p>}
     {/* A BACKUP THAT WAITS ON A CARD.
         Every backup closes and reopens Murage, and a run waiting on the
@@ -1062,68 +1276,18 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
           {/* The store apps name no adding more allowance (H116): the existing wait-or-pick-another line, chosen by key for every language. */}
           <p className="mt-1 text-ink-secondary">{t(opensPurchasePages() ? "ux.l2b.flux.detail" : "ux.l2b.health.doc.engineLimit.step")}</p>
           <div className="mt-3 flex flex-wrap gap-2">
+            {instances.filter(engine => engine.snapshot.authenticated === true && !engine.snapshot.signInAnswerIsLocalHint && !engine.snapshot.renewSignIn &&
+              pickerModels(engine, []).some(row => payerOf(row.selection, instances, []) === "subscription")).map(engine =>
+              <button key={engine.instanceId} type="button" className={button} onClick={() => openSettingsAt("models-heading")}>
+                {t("modelPicker.chip.subscription", { name: isPlainChatGpt(engine, "subscription") ? "ChatGPT" : engine.displayName })} · {t("providerError.settings")}
+              </button>)}
             <button type="button" className={button} onClick={() => openSettingsAt("flux-router-heading")}>{t("ux.l2b.flux.open")}</button>
             <button type="button" className={button} onClick={() => openSettingsAt("models-heading")}>{t("ux.l2b.flux.ownKey")}</button>
           </div>
         </div>
       </InboxSection>
     )}
-    {(healthNeeds.length > 0 || healthEngine) && (
-      <InboxSection label={t("ux.l2a.health.title")}>
-        <div className="space-y-2">
-          {healthEngine && <EngineNeedCard title={healthEngine.title} detail={healthEngine.detail} label={healthEngine.label} onOpen={onOpenSettingsPage && healthEngine.label ? () => onOpenSettingsPage(healthEngine.section) : undefined} />}
-          {healthNeeds.map(need => <HealthNeedCard key={need.titleKey} need={need} now={Date.now()} onOpen={onOpenSettingsPage} />)}
-        </div>
-      </InboxSection>
-    )}
-    {diskLow && <DiskLowCard diskLow={diskLow} />}
-    {hookNeeds.map(need => <InboxSection key={`hook:${need.engine}`} label={need.engine}>
-      <div role="status" className={alertBox("danger")}>
-        <p>{t("runtimeError.local.engine-hook-repair-failed.message", { engine: need.engine })}</p>
-        <button type="button" className={button} onClick={() => {
-          const restart = window.muragebox?.restartForFluxKey;
-          if (!restart) { setHookRestartError("Quit and open Murage again, then send again."); return; }
-          void restart().catch(() => setHookRestartError("Quit and open Murage again, then send again."));
-        }}>{t("runtimeError.local.engine-hook-repair-failed.resolution")}</button>
-        {hookRestartError && <p role="alert">{hookRestartError}</p>}
-      </div>
-    </InboxSection>)}
-    {backupFailed && (
-      <InboxSection label="Backups">
-        <div role="status" className={alertBox("danger")}>
-          <p className="font-medium text-ink">The last backup didn't finish</p>
-          <p className="mt-1 text-ink-secondary">{backupNoticeSentence(backupFailed, t)}</p>
-          {onOpenBackups && <div className="mt-3 flex flex-wrap gap-2"><button className={button} onClick={onOpenBackups}>Open Backups</button></div>}
-        </div>
-      </InboxSection>
-    )}
-    {learningPaused && (
-      <InboxSection label={t("settings.l6.paused.section")}>
-        <LearningPausedCard row={learningPaused} onSettled={() => settle()} />
-      </InboxSection>
-    )}
-    {memoryRows.length > 0 && (
-      <InboxSection label="Memories">
-        <LazyBoundary inline onRetry={MemoryWaitingCards.retry}><Suspense fallback={null}><MemoryWaitingCards.Component rows={memoryRows} onSettled={() => settle()} /></Suspense></LazyBoundary>
-      </InboxSection>
-    )}
-    {suggestionRows.length > 0 && (
-      <InboxSection label={t("inboxLearning.section")}>
-        <LazyBoundary inline onRetry={LearningSuggestions.retry}><Suspense fallback={null}><LearningSuggestions.Component rows={suggestionRows} onSettled={() => settle()} onOpenLearning={onOpenLearning} /></Suspense></LazyBoundary>
-      </InboxSection>
-    )}
-    {backupWaiting && (
-      <InboxSection label="Backups">
-        <div className={alertBox("warning")}>
-          <p className="font-medium text-ink">{backupWaitingSentence(backupWaiting.bots, "daily")}</p>
-          <div className="mt-3 flex flex-wrap gap-2">
-            {backupWaiting.bots.filter((bot, index) => backupWaiting.bots.findIndex(other => other.threadId === bot.threadId) === index).map(bot => (
-              <button key={bot.threadId} className={button} onClick={() => onOpen({ threadId: bot.threadId, messageId: bot.messageId ?? "" })}>Answer {bot.name}</button>
-            ))}
-          </div>
-        </div>
-      </InboxSection>
-    )}
+    {healthEngine && <EngineNeedCard title={healthEngine.title} detail={healthEngine.detail} label={healthEngine.label} onOpen={onOpenSettingsPage && healthEngine.label ? () => onOpenSettingsPage(healthEngine.section) : undefined} />}
     {/* AN ENGINE THAT IS HERE AND SIGNED OUT OF.
         The driver was asked and said nobody is signed in. It is a live
         reading re-read on a poll, so it empties itself the moment they sign
@@ -1133,7 +1297,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
       <InboxSection label="Bots that can't answer">
         <ul className="space-y-2" aria-label="Bots that can't answer">
           {signedOut.map(engine => (
-            isCloudHome() ? (
+            isCloudHome() && !store ? (
             <li key={engine.id} className={alertBox("warning")}>
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
@@ -1149,6 +1313,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
             <InboxEngineSignInRow
               key={engine.id}
               engine={engine}
+              affected={engine.usedBy.map(affectedName)}
               fuigoReady={fuigoReady}
               busy={saving}
               onUseFuigo={() => void moveToFuigo(engine)}
@@ -1226,7 +1391,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
       </InboxSection>
     )}
     {staleLine&&<p role="status">{staleLine}</p>}
-    {projectRows.length>0&&<Suspense fallback={<p>Loading project decisions</p>}><ProjectRows onOpen={onOpen} rows={projectRows} onSettled={()=>settle()} onStale={reloadStale}/></Suspense>}
+    {projectRows.length>0&&<Suspense fallback={<p>Loading project decisions</p>}><ProjectRows onOpen={onOpen} rows={projectRows} openRequestKey={wantedLink&&requestKey(wantedLink)} onOpened={()=>setWanted(undefined)} onSettled={()=>settle()} onStale={reloadStale}/></Suspense>}
     {!door && list.length > 0 && (
       <InboxSection
         label={sections ? "From your bots" : "Items"}
@@ -1243,10 +1408,11 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
         </ul>
       </InboxSection>
     )}
+    {door && !list.length && <div ref={approveAllPlace} className="relative empty:hidden" />}
     {door && list.length > 0 && <section aria-labelledby="needs-list" className="lk-card mt-4 first:mt-0">
-      <div className="lk-card-head flex-wrap">
+      <div data-over-rows={held ? "" : undefined} onMouseLeave={leaveDoor} className="lk-card-head sticky top-0 z-10 flex-wrap bg-card pb-2" style={heldTall(held?.above?.head)}>
         <h2 id="needs-list" className="lk-card-title">{listTitle}</h2>
-        <Count value={shownRows.length} />
+        <Count loud value={shownRows.filter(item => !owed || !item.snoozedUntil || item.snoozedUntil <= Date.now()).length} />
         <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
           {listNote && <span className="lk-meta">{listNote}</span>}
           {/* Beside the requests it acts on, and named for them. Under the
@@ -1254,31 +1420,37 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
           {dismissible.length > 1 && <button className={button} disabled={saving} aria-label={`Dismiss all ${dismissible.length} connection requests`} onClick={() => void dismiss(dismissible)}>Dismiss all {dismissible.length}</button>}
           {clearable.length > 1 && <button className={button} disabled={saving} aria-label={`Clear all ${clearable.length} that need nothing from you`} onClick={() => void clearAll(clearable)}>Clear all {clearable.length}</button>}
         </div>
+        {/* q1022-cards (#46): while the pointer is over the list the button's place keeps the height it had (and the
+            head its own, heldTall), and one that was not there takes no room, so a head that wraps never moves the list. */}
+        <div ref={approveAllPlace} data-approve-all-slot className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-2 empty:hidden"
+          style={!held ? undefined : held.approveAllShown ? { minHeight: held.approveAllHeight } : { position: "absolute", height: 0, overflow: "hidden" }} />
       </div>
-      {doorRows ? <div data-needs-door ref={doorBox} onMouseOver={() => { doorOver.current = true; doorKeys.current = false; holdDoor(); }} onPointerDown={() => { doorKeys.current = false; holdDoor(); }} onKeyDown={() => { doorKeys.current = true; doorFocus.current = true; }} onFocus={() => { if (!doorKeys.current) return; doorFocus.current = true; holdDoor(); }} onMouseLeave={() => { doorOver.current = false; releaseDoor(); }}>
+      {doorRows ? <div data-needs-door ref={doorBox} onMouseOver={event => { doorOver.current = true; doorKeys.current = false; doorResting.current = restsOnUnread(event.nativeEvent); if (!doorResting.current) holdDoor(); }} onMouseMove={event => { if (!doorResting.current || !(event.movementX || event.movementY)) return; doorResting.current = false; holdDoor(); }} onPointerOver={doorPointer} onPointerDown={event => { doorPointer(event); doorOver.current = true; doorKeys.current = false; holdDoor(); }} onKeyDown={() => { doorKeys.current = true; doorFocus.current = true; }} onFocus={event => { setFocused(event.target.closest<HTMLElement>("[data-needs-row]")?.dataset.needsRow ?? ""); if (!doorKeys.current) return; doorFocus.current = true; holdDoor(); }} onMouseLeave={leaveDoor}>
           <p className="sr-only">{t("ux.l2b.door.keys")}</p>
           <div onKeyDownCapture={onDoorKeyCapture} onKeyDown={onDoorKey}>
             {doorLayout.map((group, at) => {
               const liveRows = group.entries.flatMap(entry => (entry.live ? [entry.item] : []));
-              // Held: the bot and the button this group had when the pointer came in, kept even once fewer than two are
-              // left, and none added (#46: nothing closes up or opens up mid-click).
-              const heldGroup = held?.groups[at];
-              const bulkBot = held ? heldGroup?.bulkBot ?? group.bot : botBulk(group.bot, liveRows).bot;
+              // Urgency can split one bot across groups. Keep each header's own space even if its button goes.
+              const headerHeight = held?.above?.groupHeads[at];
+              const section = group.entries[0]?.item.segment;
+              const heading = !group.bot && (sectionHeads || section === "connection") ?
+                viewLabel(section === "connection" ? "connections" : section === "approval" ? "approvals" : "questions") : "";
+              const bulkBot = held ? held.groups[at]?.bulkBot ?? "" : botBulk(group.bot, liveRows).bot;
               const bulkIds = botOkIds(bulkBot, liveRows);
-              const bulkButton = bulkBot && (held ? held.botButtons.includes(bulkBot) && (heldGroup !== undefined || !group.bot) : bulkIds.length > 1 || botApproving === bulkBot)
-                ? <button type="button" data-needs-bot-approve-all={labelOf(bulkBot)} className={button} disabled={botApproving !== null || bulkIds.length === 0} onClick={() => void approveAllFromBot(bulkBot, bulkIds)}>
-                  {botApproving === bulkBot ? `Approving ${labelOf(bulkBot)}'s cards…` : `Approve all ${bulkIds.length} from ${labelOf(bulkBot)}`}
+              const bulkButton = bulkIds.length > 1
+                ? <button type="button" data-needs-bot-approve-all={labelOf(bulkBot)} className={button} disabled={botApproving !== null} onClick={() => void approveAllFromBot(bulkBot, bulkIds)}>
+                  {botApproving === bulkBot ? t("ux.l2b.list.approving", { bot: labelOf(bulkBot) }) : t("ux.l2b.list.from", { n: bulkIds.length, bot: labelOf(bulkBot) })}
                 </button> : null;
               return <div key={`${at}:${group.bot || "all"}`} className="border-t border-hairline/30 first:border-t-0">
-              {(group.bot || bulkButton) && <div className="flex min-h-11 flex-wrap items-center justify-between gap-2 px-4 py-1">
-                {group.bot ? <h3 className="lk-sub !p-0">{t("ux.l2b.door.group", { bot: labelOf(group.bot), n: liveRows.length })}</h3> : <span />}
+              {(group.bot || heading || bulkButton || Boolean(headerHeight)) && <div data-needs-group-head={at} style={heldTall(headerHeight)} className="flex min-h-11 flex-wrap items-center justify-between gap-2 px-4 py-1">
+                {group.bot ? <h3 className="lk-sub !p-0">{t("ux.l2b.door.group", { bot: labelOf(group.bot), n: liveRows.length })}</h3> : heading ? <h3 className="lk-sub !p-0">{heading} · {liveRows.length}</h3> : <span />}
                 {bulkButton}
               </div>}
               <ul role="list" className="lk-rows px-2 pb-2" aria-label={group.bot ? t("ux.l2b.door.group", { bot: labelOf(group.bot), n: liveRows.length }) : t("ux.l2a.door.needsYou")}>
                 {group.entries.map(({ item, live }) => {
                   if (!live) return <GoneNeedsRow key={item.id} id={item.id} height={rowHeights.current.get(item.id)}
                     line={rowLine(cardOf(item), botNameFromSource(item.sourceLabel), requestSummary) || item.title}
-                    status={answeredHere.current.has(item.id) ? "Answered" : "No longer waiting"} />;
+                    status={answeredHere.current.get(item.id) ?? t("ux.l2b.list.held")} />;
                   const card = cardOf(item);
                   const bot = botNameFromSource(item.sourceLabel), label = labelOf(botOf(item));
                   const since = waitingSinceTime(item.at, Date.now());
@@ -1287,7 +1459,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
                   const approval = item.kind === "request" && !isQuestionCard(card) && (item.toolKind !== undefined || Boolean(card?.tool));
                   // UX L7: Next in the phone sheet goes on down the list, never back round to the top.
                   const nextId = doorIds[doorIds.indexOf(item.id) + 1];
-                  return <NeedsRow
+                  return cardBody(item, body => <NeedsRow
                     key={item.id}
                     id={item.id}
                     line={rowLine(card, bot, requestSummary) || item.title}
@@ -1296,13 +1468,16 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
                     details={item.kind === "request"}
                     avatar={botRecord ? <BotAvatar bot={botRecord} size={28} /> : undefined}
                     open={shownOpen === item.id}
+                    current={currentId === item.id}
+                    preview={Boolean(riskFor(item, card))}
                     cameBack={cameBack(item, Date.now())}
                     onToggle={() => openRow(shownOpen === item.id ? null : item.id)}
                     headRef={(element) => { if (element) heads.current.set(item.id, element); else heads.current.delete(item.id); }}
-                    actions={card ? <InboxQuickAnswer kit threadId={item.link.threadId} card={card} botName={bot} labelledBy={`needs-row-line-${item.id}`} onSettled={() => settledInline(item)} onApprover={approverFor(item.id)} onAnswering={answeringFor(item.id)} /> : undefined}
+                    // What Today opens with Review is read here first too: the row offers Show details, and the answer stands under them.
+                    actions={card && !needsOneLook(item) && !riskFor(item, card) ? <InboxQuickAnswer kit primary={currentId === item.id} onOpen={() => openRow(item.id)} threadId={item.link.threadId} card={card} botName={bot} labelledBy={`needs-row-line-${item.id}`} onSettled={outcome => settledInline(item, outcome)} onApprover={approverFor(item.id)} onAnswering={answeringFor(item.id)} /> : undefined}
                     onNotNow={item.snoozedUntil !== null && item.snoozedUntil > Date.now() ? undefined : () => snooze(item)}
                     onNext={nextId ? () => openRow(nextId) : undefined}
-                  >{cardBody(item)}</NeedsRow>;
+                  >{body}</NeedsRow>);
                 })}
               </ul>
             </div>;
@@ -1312,18 +1487,91 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
         {list.map(item => <li key={item.id} className="lk-item px-2 py-3" data-inbox-id={item.id}>{cardBody(item)}</li>)}
       </ul>}
     </section>}
+    {door && snoozedOwed > 0 && <QuietLine icon={Clock} action={<Button kind="quiet" aria-pressed={includeSnoozed} onClick={() => { setIncludeSnoozed(!includeSnoozed); reset(); }}>{includeSnoozed ? t("ux.l2b.snooze.hide") : t("ux.l2b.snooze.show")}</Button>}>
+      {reminder}
+    </QuietLine>}
+    {!query && (diskLow || imagePrice || healthNeeds.length > 0 || hookNeeds.length > 0 || backupFailed || backupWaiting || learningPaused || (showMemory && (memoryRows.length > 0 || memoryReceipt)) || suggestionRows.length > 0) &&
+      <section className={door ? "lk-card mt-4 p-4" : "mt-4"}>
+        {door && <h2 className="lk-card-title">{t("ux.l2a.today.needs.look")}</h2>}
+    {healthNeeds.length > 0 && (
+      <InboxSection label={t("ux.l2a.health.title")}>
+        <div className="space-y-2">
+          {healthNeeds.map(need => <HealthNeedCard key={need.titleKey} need={need} now={Date.now()} onOpen={onOpenSettingsPage} />)}
+        </div>
+      </InboxSection>
+    )}
+    {diskLow && <DiskLowCard diskLow={diskLow} />}
+    {hookNeeds.map(need => <InboxSection key={`hook:${need.engine}`} label={need.engine}>
+      <div role="status" className={alertBox("danger")}>
+        <p>{t("runtimeError.local.engine-hook-repair-failed.message", { engine: need.engine })}</p>
+        <button type="button" className={button} onClick={() => {
+          const restart = window.muragebox?.restartForFluxKey;
+          if (!restart) { setHookRestartError("Quit and open Murage again, then send again."); return; }
+          void restart().catch(() => setHookRestartError("Quit and open Murage again, then send again."));
+        }}>{t("runtimeError.local.engine-hook-repair-failed.resolution")}</button>
+        {hookRestartError && <p role="alert">{hookRestartError}</p>}
+      </div>
+    </InboxSection>)}
+    {imagePrice && (
+      <InboxSection label={t("settings.section.images")}>
+        <p ref={priceRow} role="status" className="text-[13px] leading-relaxed text-ink">{imagePrice.line}</p>
+        <button type="button" className={`${button} mt-2`} onClick={() => onOpenSettingsPage?.("images")}>{t("settings.images.chooseInSettings")}</button>
+      </InboxSection>
+    )}
+    {backupFailed && (
+      <InboxSection label={t("settings.page.backups")}>
+        <div role="status" className={alertBox("danger")}>
+          <p className="font-medium text-ink">The last backup didn't finish</p>
+          <p className="mt-1 text-ink-secondary">{backupNoticeSentence(backupFailed, t)}</p>
+          {onOpenBackups && <div className="mt-3 flex flex-wrap gap-2"><button className={button} onClick={onOpenBackups}>{t("ux.l2b.health.go.backups")}</button></div>}
+        </div>
+      </InboxSection>
+    )}
+    {learningPaused && (
+      <InboxSection label={t("settings.l6.paused.section")}>
+        <LearningPausedCard row={learningPaused} onSettled={() => settle()} />
+      </InboxSection>
+    )}
+    {showMemory && (memoryRows.length > 0 || memoryReceipt) && (
+      <InboxSection label="Memories">
+        <LazyBoundary inline onRetry={MemoryWaitingCards.retry}><Suspense fallback={null}><MemoryWaitingCards.Component rows={memoryRows} onReceipt={setMemoryReceipt} onSettled={() => settle()} /></Suspense></LazyBoundary>
+      </InboxSection>
+    )}
+    {suggestionRows.length > 0 && (
+      <InboxSection label={t("inboxLearning.section")}>
+        <LazyBoundary inline onRetry={LearningSuggestions.retry}><Suspense fallback={null}><LearningSuggestions.Component rows={suggestionRows} onSettled={() => settle()} onOpenLearning={onOpenLearning} /></Suspense></LazyBoundary>
+      </InboxSection>
+    )}
+    {backupWaiting && (
+      <InboxSection label={t("settings.page.backups")}>
+        <div className={alertBox("warning")}>
+          <p className="font-medium text-ink">{backupWaitingSentence(backupWaiting.bots, "daily")}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {backupWaiting.bots.filter((bot, index) => backupWaiting.bots.findIndex(other => other.threadId === bot.threadId) === index).map(bot => (
+              <button key={bot.threadId} className={button} onClick={() => onOpen({ threadId: bot.threadId, messageId: bot.messageId ?? "" })}>Answer {bot.name}</button>
+            ))}
+          </div>
+        </div>
+      </InboxSection>
+    )}
+      </section>}
+    {door && view === "decisions" && result && !query && !picked && !readError && (clear || (!page && (owedCount ?? 0) <= 3)) &&
+      <section className="mt-4">
+        <h2 className="lk-sub">{t("ux.l2b.list.back")}</h2>
+        <NeedsHistory choose={chooseView} onOpen={onOpen} page={result} />
+      </section>}
     </div>
     {/* Only when there is somewhere to go. "Page 1 of 1" between two
         disabled buttons was a footer for nothing. */}
-    {result && result.total > result.pageSize && <footer className={`flex items-center justify-between gap-3 ${door ? "" : "mt-4 border-t border-hairline/40 pt-4"}`}>
+    {result && (result.total > result.pageSize || page > 0) && <footer className={`flex items-center justify-between gap-3 ${door ? "" : "mt-4 border-t border-hairline/40 pt-4"}`}>
       <button className={button} disabled={page === 0} onClick={() => setPage(current => current - 1)}>Previous</button>
-      <span className="text-[12px] text-ink-secondary">Page {page + 1} of {Math.ceil(result.total / result.pageSize)}</span>
+      <span className="text-[12px] text-ink-secondary">Page {page + 1} of {Math.max(page + 1, Math.ceil(result.total / result.pageSize))}</span>
       <button className={button} disabled={(page + 1) * result.pageSize >= result.total} onClick={() => { const next = result.next; setCursors(current => { const kept = [...current]; kept[page + 1] = next; return kept; }); setPage(current => current + 1); }}>Next</button>
     </footer>}
   </>;
   return <section aria-labelledby="inbox-title" aria-busy={loading} className={door ? `${BOX_FRAME} w-full flex-1 bg-app text-ink` : `${BOX_FRAME} mx-auto h-full w-full max-w-4xl bg-panel text-ink`}>
     {doorHead}{classicHead}
-    {door ? <BoxBody className="[&>.lk-page>.lk-wrap]:pt-0"><PageArea narrow>{doorBar}{content}</PageArea></BoxBody>
+    {door ? <BoxBody><PageArea narrow>{doorBar}{content}{foot}</PageArea></BoxBody>
       : <BoxBody className="flex flex-col p-4 sm:p-6">{classicBar}{content}</BoxBody>}
   </section>;
 }

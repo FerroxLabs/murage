@@ -12,7 +12,7 @@ const api = async (method:string,path:string,body?:unknown) => {
 };
 const rows=()=>existsSync(dump)?readFileSync(dump,"utf8").trim().split("\n").filter(Boolean).map(line=>JSON.parse(line)):[];
 const uncertainty = "Context changed; previous attempt may have started. Review its output before trying again.";
-describe.skipIf(process.platform==="win32")("memory refusal after an unknown submission",()=>{
+describe("memory refusal after an unknown submission",()=>{
   beforeAll(async()=>{
     fixture=await launchVerificationServer(process.env,undefined,{instrumentationSource:`
       const fs=await import('node:fs'); const path=await import('node:path');

@@ -19,16 +19,19 @@ const draw = (binding, extra = {}) => {
 };
 const roles = (root) => all(root, n => n.getAttribute('data-role')).map(n => n.getAttribute('data-role'));
 
-test('stopped binding shows no Resume, and no Pause either', () => {
+test('stopped binding shows no Resume, no Pause and no other button in its card', () => {
   const { root } = draw({ state: 'stopped' });
   assert.equal(byRole(root, 'resume').length, 0);
   assert.equal(byRole(root, 'pause').length, 0);
-  assert.equal(byRole(root, 'endtask').length, 1);
+  assert.equal(byRole(root, 'endtask').length, 0);
+  assert.equal(all(one(root, 'state'), n => n.tagName === 'BUTTON').length, 0);
 });
 test('paused binding shows Resume and Stop; working shows Pause and Stop', () => {
   assert.deepEqual(['resume', 'stop'].map(r => byRole(draw({ state: 'paused' }).root, r).length), [1, 1]);
   const w = draw({}).root;
   assert.deepEqual(['pause', 'stop', 'resume'].map(r => byRole(w, r).length), [1, 1, 0]);
+  // A running or paused task never has a start button, listed by the runtime or not.
+  for (const state of ['active', 'paused']) for (const supports of [undefined, ['newtask', 'endtask']]) assert.equal(byRole(draw({ state }, supports ? { supports } : {}).root, 'newtask').length, 0);
 });
 test('Full permissive shows the marker, the hazard stripe and Turn off, which sends the turn-off request', () => {
   const { root, calls } = draw({ mode: 'full' });
@@ -38,41 +41,28 @@ test('Full permissive shows the marker, the hazard stripe and Turn off, which se
   off.onclick(); assert.deepEqual(calls.at(-1), ['turnoff', {}]);
   for (const m of ['step', 'task']) { const r = draw({ mode: m }).root; assert.equal(byRole(r, 'full-chip').length, 0); assert.equal(byRole(r, 'hazard').length, 0); assert.equal(byRole(r, 'turnoff').length, 0); }
 });
-test('approval mode is a 3-way segmented control (radiogroup) with the current mode checked', () => {
-  for (const [m, key] of [['step', 'spModeStep'], ['task', 'spModeTask'], ['full', 'spModeFull']]) {
-    const { root } = draw({ mode: m }, { supports: ['setMode'] });
-    const g = one(root, 'mode'); assert.equal(g.getAttribute('role'), 'radiogroup');
-    const opts = byRole(root, 'mode-option'); assert.equal(opts.length, 3);
-    assert.deepEqual(opts.map(o => o.getAttribute('aria-checked')), ['step', 'task', 'full'].map(x => String(x === m)));
-    assert.match(one(root, 'mode-selected').textContent, new RegExp(key));
-    assert.equal(opts.every(o => o.getAttribute('role') === 'radio'), true);
+test('approval mode: the current one is a sentence, for each of the three; Full permissive keeps its tag in the state card', () => {
+  for (const [mode, key] of [['step', 'spNowStep'], ['task', 'spNowTask'], ['full', 'spHintFull']]) {
+    const { root } = draw({ mode });
+    assert.equal(one(root, 'mode-now').textContent, `«${key}|Ember»`);
+    assert.equal(byRole(root, 'full-chip').length, mode === 'full' ? 1 : 0);
   }
 });
-test('segmented control is read-only until the runtime lists setMode; then a click sends setMode', () => {
-  const ro = draw({ mode: 'task' }, { supports: ['stop', 'pause'] });
-  for (const o of byRole(ro.root, 'mode-option')) { assert.equal(o.disabled, true); assert.equal(o.getAttribute('aria-disabled'), 'true'); assert.equal(o.onclick, null); }
-  const rw = draw({ mode: 'task' }, { supports: ['setMode'] });
-  const opts = byRole(rw.root, 'mode-option'); assert.equal(Boolean(opts[0].disabled || opts[1].disabled), false);
-  opts[1].onclick(); assert.deepEqual(rw.calls.at(-1), ['setMode', { mode: 'task' }]);
-  // Opus Batch 2 review: Full permissive is owner-only in the desktop app with the typed name; the panel never turns it on.
-  assert.equal(opts[2].disabled, true); assert.equal(opts[2].onclick, null);
-  assert.equal(rw.calls.some(c => c[0] === 'setMode' && c[1]?.mode === 'full'), false);
+test('approval mode offers nothing until the runtime lists setMode; then a click sends it', () => {
+  assert.equal(byRole(draw({ mode: 'task' }, { supports: [] }).root, 'mode-option').length, 0);
+  const live = draw({ mode: 'task' }, { supports: ['setMode'] }); byRole(live.root, 'mode-option')[0].onclick();
+  assert.deepEqual(live.calls.at(-1), ['setMode', { mode: 'step' }]);
 });
-test('state card carries the T30A corner brackets, not an accent border', () => {
-  const { root } = draw({});
-  assert.equal(byRole(root, 'bracket').length, 4);
-  const css = readFileSync(new URL('panel.css', here), 'utf8');
-  assert.match(css, /\[data-role=bracket\]/); assert.match(css, /border-width:4px 0 0 4px/);
-  assert.doesNotMatch(css, /\.state\.active,\.state\.wait\{border-color:var\(--accent\)/);
-  assert.equal(byRole(draw({ state: 'stopped' }).root, 'bracket').length, 0);
+test('state card: no corner brackets in any state (picture 5)', () => {
+  for (const state of ['active', 'paused', 'stopped']) assert.equal(byRole(draw({ state }).root, 'bracket').length, 0);
+  assert.doesNotMatch(readFileSync(new URL('panel.css', here), 'utf8'), /bracket/);
 });
-test('header has the Murage mark, the brand and the lighter for-Chrome suffix', () => {
+test('header: the brand and the lighter for-Chrome suffix, no drawing (picture 5)', () => {
   const { root } = draw({});
-  const mark = one(root, 'mark'); assert.equal(mark.tagName, 'SVG'); assert.equal(mark.getAttribute('aria-hidden'), 'true');
   assert.equal(one(root, 'brand').textContent, '«spHeaderBrand»');
   assert.equal(one(root, 'brand-suffix').textContent, '«spHeaderSuffix»');
-  assert.match(readFileSync(new URL('panel.css', here), 'utf8'), /\[data-role=brand-suffix\]\{[^}]*color:var\(--secondary\)/);
-  assert.equal(byRole(draw(null, { connected: false }).root, 'mark').length, 1);
+  const css = readFileSync(new URL('panel.css', here), 'utf8'); assert.match(css, /header\{[^}]*color:var\(--ink2\)/); assert.match(css, /\[data-role=brand\]\{color:var\(--ink\);font-weight:600\}/);
+  assert.equal(all(root, n => n.tagName === 'SVG').length, 0);
 });
 test('CHROME-PANEL-AVATAR: the bot card shows the bot picture the app sent, and the letter when there is none or it is not a plain image', () => {
   const pic = 'data:image/webp;base64,UklGRgAAAABXRUJQ';
@@ -143,8 +133,9 @@ test('avatar colour: the bot colour when the binding carries one, else determini
 });
 const lum = h => { const n = parseInt(h.slice(1), 16); const l = c => { const s = c / 255; return s <= .03928 ? s / 12.92 : ((s + .055) / 1.055) ** 2.4; }; return .2126 * l(n >> 16) + .7152 * l((n >> 8) & 255) + .0722 * l(n & 255); };
 const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + .05) / (y + .05); };
-test('the task section is titled Task access in every language', () => {
-  assert.match(one(draw({}).root, 'task-title').textContent, /spTaskAccess/);
+test('the task section is titled Task access in every language, and is not there without a site', () => {
+  assert.equal(byRole(draw({}).root, 'task-title').length, 0);
+  assert.match(one(draw({ grants: [{ origin: 'https://a.example' }] }).root, 'task-title').textContent, /spTaskAccess/);
   assert.equal(en.spTaskAccess.message, 'Task access');
 });
 test('header, bot line and connection status', () => {
@@ -156,7 +147,7 @@ test('header, bot line and connection status', () => {
 });
 test('state card: aria-live, working title carries the bot, your turn shows the handoff line and Continue only when the runtime allows it', () => {
   const live = one(draw({}).root, 'state'); assert.equal(live.getAttribute('aria-live'), 'polite');
-  assert.equal(one(draw({}).root, 'state-title').textContent, '«overlayWorking|Ember»');
+  assert.equal(one(draw({ working: true }).root, 'state-title').textContent, '«overlayWorking|Ember»');
   const hand = draw({ handoff: 'Sign in to shop.example.com', canContinue: false }).root;
   assert.match(one(hand, 'state-title').textContent, /spStateYourTurn/);
   assert.match(one(hand, 'state-body').textContent, /Sign in to shop.example.com/);
@@ -169,16 +160,17 @@ test('state card: aria-live, working title carries the bot, your turn shows the 
 test('current task: grants with Revoke send the origin', () => {
   const { root, calls } = draw({ grants: [{ origin: 'https://shop.example.com', label: 'Read and click' }] });
   assert.match(one(root, 'task-title').textContent, /spTaskAccess/);
-  const rev = one(root, 'revoke'); assert.equal(rev.getAttribute('aria-label'), '«spRevokeAria|https://shop.example.com»');
+  const rev = one(root, 'revoke'); assert.equal(rev.getAttribute('aria-label'), '«spRevokeAria|shop.example.com»');
   rev.onclick(); assert.deepEqual(calls.at(-1), ['revoke', { origin: 'https://shop.example.com' }]);
 });
-test('share this tab and shared tabs with Unshare', () => {
+test('share this tab and shared tabs with Remove', () => {
   const { root, calls } = draw({ tabs: [{ tabId: 7, origin: 'https://a.example' }, { tabId: 8, origin: 'null' }] });
   assert.match(one(root, 'share').textContent, /btnShare/);
   const un = byRole(root, 'unshare'); assert.equal(un.length, 2);
   un[0].onclick(); assert.deepEqual(calls.at(-1), ['unshare', { tabId: 7 }]);
   assert.match(un[1].getAttribute('aria-label'), /spNewTab/);
-  assert.equal(one(draw({ state: 'paused' }).root, 'share').disabled, true);
+  const paused = draw({ state: 'paused' }).root;
+  assert.equal(byRole(paused, 'share').length, 0); assert.equal(one(paused, 'share-hint').textContent, '«spShareWhen|Ember»');
 });
 test('activity: heading names the bot, items render page-derived text as text, never markup', () => {
   const evil = '<img src=x onerror=alert(1)>Opened <b>shop</b>';
@@ -186,11 +178,11 @@ test('activity: heading names the bot, items render page-derived text as text, n
   assert.equal(one(root, 'activity-title').textContent, '«spActivityTitle|<b>Ember</b>»');
   const item = one(root, 'activity-item'); assert.ok(item.textContent.includes(evil));
   assert.equal(all(root, n => ['IMG', 'B', 'I', 'U', 'S'].includes(n.tagName)).length, 0);
-  assert.match(one(draw({}).root, 'activity-empty').textContent, /spActivityEmpty/);
+  for (const role of ['activity-empty', 'activity-title']) assert.equal(byRole(draw({}).root, role).length, 0, 'nothing done, nothing said');
 });
 test('sites with Revoke, and the debugging bar explanation', () => {
   const { root, calls } = draw({ sites: [{ origin: 'https://a.example', category: 'always' }, { origin: 'https://bank.example', category: 'asks' }, { origin: 'https://x.example', category: 'never' }], tabs: [{ tabId: 1, origin: 'https://a.example' }] });
-  assert.equal(byRole(root, 'site').length, 3);
+  assert.equal(byRole(root, 'site').length, 3); assert.equal(byRole(root, 'sites-title').length, 0);
   const rev = byRole(root, 'site-revoke'); assert.equal(rev.length, 1);
   rev[0].onclick(); assert.deepEqual(calls.at(-1), ['revoke-site', { origin: 'https://a.example' }]);
   assert.equal(one(root, 'debug-note').textContent, '«spDebugNote|Ember»');
@@ -206,24 +198,24 @@ test('not connected shows the setup card; feedback is a role=alert region', () =
   const r = draw(null, { connected: false }).root; assert.equal(byRole(r, 'setup').length, 1);
   const f = one(draw({}, { feedback: 'spErrHostOffline' }).root, 'feedback'); assert.equal(f.getAttribute('role'), 'alert'); assert.match(f.textContent, /spErrHostOffline/);
 });
-test('Stop, Pause, Resume buttons send their actions; targets are 44px via the css class', () => {
+test('Stop, Pause, Resume buttons send their actions; targets are the picture\'s 34px, above the 24px WCAG 2.2 AA asks for', () => {
   const w = draw({}); one(w.root, 'pause').onclick(); one(w.root, 'stop').onclick();
   assert.deepEqual(w.calls.map(c => c[0]), ['pause', 'stop']);
   const css = readFileSync(new URL('panel.css', here), 'utf8');
-  assert.match(css, /min-height:\s*44px/); assert.match(css, /:focus-visible/);
+  assert.match(css, /button\{[^}]*min-height:34px/); for (const [, px] of css.matchAll(/min-height:(\d+)px/g)) assert.ok(px >= 32, px); assert.match(css, /:focus-visible/);
 });
 test('every visible string resolves through i18n; only page-derived nodes are exempt', () => {
   const states = [{}, { state: 'paused' }, { state: 'stopped' }, { mode: 'full', handoff: 'x', canContinue: true, grants: [{ origin: 'o', label: 'l' }], activity: [{ time: '1', text: 'a' }], tabs: [{ tabId: 1, origin: 'o' }, { tabId: 2, origin: 'null' }], sites: [{ origin: 'o', category: 'always' }, { origin: 'p', category: 'asks' }, { origin: 'q', category: 'never' }], updateWaiting: true, versionNote: 'oldApp' }, { state: 'done' }, { ready: false }];
   for (const s of states) {
     const { root } = draw(s, { shortcut: 'K', feedback: 'spErrGeneric' });
     for (const { text, owner } of visibleTexts(root)) {
-      if (owner.getAttribute('data-user') === 'true') continue;
+      if (owner.getAttribute('data-user') === 'true' || text === ' ') continue; // the space between Murage and for Chrome
       assert.match(text, /«/, `unlocalised visible text ${JSON.stringify(text)} in <${owner.tagName}> ${owner.getAttribute('data-role') ?? ''}`);
     }
     for (const { text, owner } of visibleLabels(root)) assert.match(text, /«/, `unlocalised aria-label ${JSON.stringify(text)}`);
   }
   const offline = draw(null, { connected: false }).root;
-  for (const { text, owner } of visibleTexts(offline)) if (owner.getAttribute('data-user') !== 'true') assert.match(text, /«/, text);
+  for (const { text, owner } of visibleTexts(offline)) if (owner.getAttribute('data-user') !== 'true' && text !== ' ') assert.match(text, /«/, text);
 });
 test('every key the panel uses exists in all 8 locales, with matching placeholders', () => {
   const keys = panelKeys(); assert.ok(keys.length > 30);
@@ -240,15 +232,12 @@ test('copy rules in every locale value the panel uses, and no innerHTML in panel
   for (const f of ['view.mjs', 'panel.js']) assert.doesNotMatch(readFileSync(new URL(f, here), 'utf8'), /innerHTML|outerHTML|insertAdjacentHTML/, f);
   assert.doesNotMatch(readFileSync(new URL('index.html', here), 'utf8'), /<(p|h1|h2|button|span|label|title)[^>]*>\s*[A-Za-z]/);
 });
-test('gate e: the panel may only tighten the mode, so a looser option is disabled and sends nothing', () => {
-  const step = draw({ mode: 'step' }, { supports: ['setMode'] });
-  const s = byRole(step.root, 'mode-option');
-  assert.equal(s[0].disabled || false, false);
-  for (const o of [s[1], s[2]]) { assert.equal(o.disabled, true); assert.equal(o.getAttribute('aria-disabled'), 'true'); assert.equal(o.onclick, null); }
-  const task = draw({ mode: 'task' }, { supports: ['setMode'] });
-  const t2 = byRole(task.root, 'mode-option');
-  assert.equal(t2[0].disabled || false, false); t2[0].onclick(); assert.deepEqual(task.calls.at(-1), ['setMode', { mode: 'step' }]);
-  assert.equal(t2[2].disabled, true);
+test('gate e: the panel may only tighten the mode, so a looser option is not drawn', () => {
+  const options = (mode, supports = ['setMode']) => { const d = draw({ mode }, { supports }); return byRole(d.root, 'mode-option').map(o => { assert.ok(!o.disabled); o.onclick(); return d.calls.at(-1); }); };
+  assert.deepEqual(options('step'), []);
+  assert.deepEqual(options('task'), [['setMode', { mode: 'step' }]]);
+  assert.deepEqual(options('full'), [['setMode', { mode: 'step' }], ['setMode', { mode: 'task' }]]);
+  assert.deepEqual(options('full', []), [], 'not listed by the runtime, not offered');
 });
 test('gate g: Connected shows a green dot, Not connected shows none', () => {
   const on = one(draw({}).root, 'connection');
@@ -257,7 +246,7 @@ test('gate g: Connected shows a green dot, Not connected shows none', () => {
   assert.equal(dot[0].getAttribute('aria-hidden'), 'true');
   assert.equal(all(one(draw({}, { connected: false }).root, 'connection'), n => n.getAttribute('data-role') === 'connection-dot').length, 0);
   const css = readFileSync(new URL('panel.css', here), 'utf8');
-  assert.match(css, /\[data-role=connection-dot\]\{[^}]*background:\s*(#[0-9a-f]{3,6}|var\(--success\))/i);
+  assert.match(css, /\[data-role=connection-dot\]\{[^}]*background:\s*(#[0-9a-f]{3,6}|var\(--ok\))/i);
 });
 
 // ---- PNL stage 1: keyed patching, push, offline state, binding selection, handoff ----
@@ -446,12 +435,12 @@ test('stage 2: truthful phase text from what the runtime reports, never a percen
   for (const dir of readdirSync(new URL('../_locales/', here))) { const m = JSON.parse(readFileSync(new URL(`../_locales/${dir}/messages.json`, here), 'utf8')); for (const k of Object.values(phases)) assert.doesNotMatch(m[k].message, /%/, `${dir}.${k}`); }
   assert.deepEqual(Object.values(phases).map(k => en[k].message), ['Starting your bot', 'Connecting browser tools', 'Reading this page', 'Waiting for you']);
 });
-test('stage 2: Start a new task appears on a stopped bot only when the runtime lists it, and sends newtask', () => {
-  assert.equal(byRole(draw({ state: 'stopped' }, { supports: ['endtask'] }).root, 'newtask').length, 0);
-  const d = draw({ state: 'stopped' }, { supports: ['newtask', 'endtask'] });
-  one(d.root, 'newtask').onclick(); assert.deepEqual(d.calls.at(-1), ['newtask', {}]);
-  assert.equal(byRole(draw({}, { supports: ['newtask'] }).root, 'newtask').length, 0, 'never on a running bot');
-  assert.match(one(d.root, 'state-body').textContent, /spBodyStopped/, 'the one sentence stays');
+test('stage 2: a stopped task has one sentence that names the bot and leads to Murage, and never a start button', () => {
+  for (const supports of [['endtask'], ['newtask', 'endtask'], undefined]) {
+    const d = draw({ state: 'stopped' }, supports ? { supports } : {});
+    assert.equal(byRole(d.root, 'newtask').length, 0);
+    assert.equal(one(d.root, 'state-body').textContent, '«spBodyStopped|Ember»');
+  }
 });
 test('stage 2: a stopped bot with no newtask still has a next step (the sentence), and every state has a button or a sentence', () => {
   for (const s of [{}, { state: 'paused' }, { state: 'stopped' }, { handoff: 'x', canContinue: false }, { handoff: 'x', canContinue: true }, { ready: false }]) {
@@ -485,7 +474,7 @@ test('stage 2: runtime recovery states show one sentence and a next step; the up
   assert.equal(byRole(draw({}).root, 'recovery-note').length, 0);
 });
 test('stage 2: the new panel keys exist in all eight locales in plain words, with informal de and fr', () => {
-  const keys = ['spPending', 'spPhaseStarting', 'spPhaseConnecting', 'spPhaseReading', 'spPhaseWaiting', 'btnNewTask', 'spRecoveryReshare', ...Object.values(NEW_ERRORS)];
+  const keys = ['spPending', 'spPhaseStarting', 'spPhaseConnecting', 'spPhaseReading', 'spPhaseWaiting', 'spRecoveryReshare', ...Object.values(NEW_ERRORS)];
   for (const k of keys) assert.ok(panelKeys().includes(k), k);
   const de = JSON.parse(readFileSync(new URL('../_locales/de/messages.json', here), 'utf8')), fr = JSON.parse(readFileSync(new URL('../_locales/fr/messages.json', here), 'utf8'));
   for (const k of keys) { assert.doesNotMatch(de[k].message, /\bSie\b|\bIhre?[nms]?\b/, `de.${k} formal`); assert.doesNotMatch(fr[k].message, /\bvous\b|\bvotre\b|\bvos\b/i, `fr.${k} formal`); }
@@ -509,4 +498,165 @@ test('per-bot OK: shown as reported, Turn off only when on and listed, and it se
   for (const r of [on.root, denied.root]) assert.equal(byRole(r, 'granton').length, 0);
   // The app has not said: nothing is drawn.
   assert.equal(byRole(draw({}, { supports: ['grantoff'] }).root, 'grant-state').length, 0);
+});
+
+// ---- Murage for Chrome 1.0.3, step 1 of the browser connection: words, what is drawn, and where Share goes ----
+const word = (key, subs = []) => { const m = en[key]; assert.ok(m, `no words for ${key}`); let out = m.message; for (const [name, p] of Object.entries(m.placeholders ?? {})) out = out.replaceAll(`$${name.toUpperCase()}$`, String([].concat(subs)[Number(p.content.slice(1)) - 1])); return out; };
+const sable = { ...base, botName: 'Sable', conversation: 'Main chat', tabs: [{ tabId: 1, origin: 'https://shop.example' }] };
+const read = (bindings, extra = {}) => { const doc = makeDocument(), root = doc.createElement('div'); renderPanel(doc, root, { connected: true, profileId: 'p', feedback: '', selected: bindings[0]?.bindingId, bindings, ...extra }, { t: word, act: () => {}, select: () => {} }); return root; };
+const says = (root, role) => one(root, role)?.textContent;
+const NOW = 1_000_000;
+test('R6 words: working only during a step, just finished for 30 seconds, then ready', () => {
+  const at = (b, now = NOW) => { const root = read([{ ...sable, ...b }], { now }); return [says(root, 'state-title'), says(root, 'state-body')]; };
+  const READY = ['Sable is ready', 'Nothing is running. Ask Sable in Murage.'];
+  assert.deepEqual(at({}), READY);
+  assert.deepEqual(at({ working: true }), ['Sable is working', 'Working in the tabs you shared.']);
+  assert.deepEqual(at({ working: true, finishedAt: NOW - 1 }), ['Sable is working', 'Working in the tabs you shared.']);
+  assert.deepEqual(at({ working: false, finishedAt: NOW }), ['Sable just finished', 'Nothing is running now.']);
+  assert.deepEqual(at({ working: false, finishedAt: NOW }, NOW + 29_999), ['Sable just finished', 'Nothing is running now.']);
+  assert.deepEqual(at({ working: false, finishedAt: NOW }, NOW + 31_000), READY);
+  assert.deepEqual(at({ finishedAt: NOW + 60_000 }), READY, 'a clock set back does not hold the words');
+  assert.deepEqual([at({ state: 'paused', finishedAt: NOW })[0], at({ state: 'stopped', finishedAt: NOW })[0]], ['Paused', 'Stopped']);
+});
+test('R6 words: a bot that waits for the owner or is still connecting is neither working nor ready', () => {
+  for (const [b, title, body] of [[{ phase: 'waiting' }, 'Waiting for you', 'Waiting for you in Murage'], [{ phase: 'waiting', finishedAt: NOW }, 'Waiting for you', 'Waiting for you in Murage'],
+    [{ ready: false, phase: 'starting' }, 'Starting your bot', 'Waiting for Murage to reconnect this bot.'], [{ ready: false }, 'Connecting browser tools', 'Waiting for Murage to reconnect this bot.']]) {
+    const root = read([{ ...sable, ...b }], { now: NOW }); assert.deepEqual([says(root, 'state-title'), says(root, 'state-body')], [title, body]);
+  }
+});
+test('R6 clock: the panel turns just finished into ready by itself, with no word from the runtime', async () => {
+  let clock = NOW; const titles = []; const doc = makeDocument(), root = doc.createElement('div');
+  const c = createController({ send: async () => ({ result: {} }), extensionId: 'me', now: () => clock, onChange: v => { renderPanel(doc, root, v, { t: word, act: () => {} }); titles.push(says(root, 'state-title')); } });
+  c.push({ type: PUSH_TYPE, status: { version: 1, connected: true, bindings: [{ ...sable, finishedAt: NOW }] } }, { id: 'me' });
+  assert.equal(titles.at(-1), 'Sable just finished'); clock += 29_000; await c.tick(); assert.equal(titles.at(-1), 'Sable just finished');
+  clock = NOW + 31_000 - 1500; c.push({ type: PUSH_TYPE, status: { version: 1, connected: true, bindings: [{ ...sable, finishedAt: NOW }] } }, { id: 'me' }); clock = NOW + 31_000;
+  await c.tick(); assert.equal(titles.at(-1), 'Sable is ready');
+});
+test('X1 words: stopped, connected without a task, not connected', () => {
+  const stopped = read([{ ...sable, state: 'stopped' }]);
+  assert.deepEqual([says(stopped, 'state-title'), says(stopped, 'state-body'), says(stopped, 'share-hint')], ['Stopped', "This task is stopped. Open Murage and press Start again in Sable's chat.", "Share a tab while Sable's task is running."]);
+  for (const role of ['share', 'unshare', 'tab', 'mode-title', 'switcher']) assert.equal(byRole(stopped, role).length, 0, role);
+  const idle = read([]); assert.equal(says(idle, 'idle'), 'No bot is using this Chrome right now. Ask a bot in Murage; it shows up here.');
+  assert.equal(all(idle, n => n.tagName === 'BUTTON').length, 0); assert.equal(byRole(idle, 'setup').length, 0);
+  const off = read([], { connected: false });
+  assert.match(says(off, 'setup'), /^Connect to MurageOpen Murage on this computer\. In a bot's Browser tab choose My Chrome \+ extension, then press Authorize connection\.Check connection$/);
+  assert.doesNotMatch(Object.values(en).map(m => m.message).join('\n'), /in a new conversation|Set up my browser/i);
+});
+test('X1: of several stopped tasks the panel shows one without a choice: the one in front, else the newest', () => {
+  const s = (id, tabs = []) => bnd(id, tabs, 'stopped');
+  assert.equal(pickBinding([s('old'), s('new')], undefined, undefined), 'new');
+  assert.equal(pickBinding([s('old', [7]), s('new')], 7, undefined), 'old');
+  assert.equal(pickBinding([s('old', [7]), bnd('live', [9])], 7, undefined), 'live');
+});
+test('X3: the chooser names bot and chat; a chat without a name shows the bot alone; stopped tasks stay out', () => {
+  const chats = [sable, { ...sable, bindingId: 'b2', conversation: 'Trip to Lyon' }, { ...sable, bindingId: 'b3', conversation: undefined, botName: 'Ben' }, { ...sable, bindingId: 'b4', conversation: 'Old', state: 'stopped' }];
+  const root = read(chats), options = byRole(root, 'switch-option');
+  assert.deepEqual(options.map(o => o.textContent), ['Sable · Main chat', 'Sable · Trip to Lyon', 'Ben']);
+  assert.ok(options.every(o => o.getAttribute('data-user') === 'true')); assert.equal(says(root, 'botline'), 'Sable in Main chat');
+});
+test('X4 words: the approval mode is a sentence with the choices that can be pressed', () => {
+  const show = (b, supports) => { const root = read([{ ...sable, finishedAt: NOW, ...b }], { supports, now: NOW }); return [says(root, 'mode-title') ?? 'Approval mode', says(root, 'mode-now'), byRole(root, 'mode-option').map(o => o.textContent), byRole(root, 'turnoff').length]; };
+  assert.deepEqual(show({ mode: 'step' }, ['setMode']), ['Approval mode', 'Sable asks each step.', [], 0]);
+  assert.deepEqual(show({ mode: 'task' }, ['setMode']), ['Approval mode', 'Sable asks once per task.', ['Ask each step instead'], 0]);
+  assert.deepEqual(show({ mode: 'full' }, ['setMode', 'turnoff']), ['Approval mode', 'No cards for ordinary actions. Anything only you can do still comes back to you.', ['Ask each step instead', 'Ask once per task instead'], 1]);
+});
+test('X4 No limits: one line instead of the block, and nothing of the stored choice that has no effect there', () => {
+  const root = read([{ ...sable, mode: 'full', noLimits: true }], { supports: ['setMode', 'turnoff'] });
+  assert.equal(says(root, 'no-limits'), 'Sable is at No limits here. It acts without asking, except before deleting accounts or a lot of data.');
+  for (const role of ['mode-title', 'mode-now', 'mode-option', 'turnoff', 'full-chip', 'hazard']) assert.equal(byRole(root, role).length, 0, role);
+});
+// What the 1.0.2 runtime sends (recorded): the fields 1.0.3 added are missing. The panel must draw every state from it.
+const RECORDED = { connected: true, version: 1, profileId: 'p', persistenceFailed: false };
+const recorded = (state, more = {}) => ({ tabId: 1, navigationEpoch: 2, origin: 'https://shop.example', url: 'https://shop.example/', bindingId: 'b1', generation: 1, botName: 'Sable', state, ready: state === 'active', selectedTabId: 1, tabs: [{ tabId: 1, navigationEpoch: 2, origin: 'https://shop.example', url: 'https://shop.example/' }],
+  approvedOrigins: ['https://shop.example'], avatarId: '', conversation: 'Main chat', mode: 'step', grants: [], activity: [], sites: [], updateWaiting: false, panelActions: state === 'stopped' ? ['newtask'] : ['revoke', 'endtask'], ...more });
+const STATES = { ready: recorded('active'), reading: recorded('active', { phase: 'reading' }), waiting: recorded('active', { phase: 'waiting' }), starting: recorded('active', { ready: false, phase: 'starting' }), task: recorded('active', { mode: 'task', panelActions: ['revoke', 'endtask', 'setMode'] }), full: recorded('active', { mode: 'full', panelActions: ['revoke', 'endtask', 'setMode', 'turnoff'] }),
+  paused: recorded('paused'), handoff: recorded('paused', { pausedReason: 'handoff', handoff: 'Sign in', canContinue: true, panelActions: ['continue', 'revoke', 'endtask'] }), handoffOffline: recorded('paused', { pausedReason: 'handoff', canContinue: false }), stopped: recorded('stopped'), off: recorded('stopped', { grant: 'off' }) };
+const NEW = { working: recorded('active', { working: true }), finished: recorded('active', { working: false, finishedAt: Date.now() }), noLimits: recorded('active', { noLimits: true, mode: 'full', panelActions: ['revoke', 'endtask', 'setMode', 'turnoff'] }) };
+for (const [name, b] of Object.entries({ ...STATES, ...NEW, none: undefined })) test(`R5 and R10, ${name}: no control is drawn that cannot be pressed, and a stopped task has no start`, () => {
+  const c = createController({ send: async () => ({ result: {} }), extensionId: 'me' }); c.push({ type: PUSH_TYPE, status: { ...RECORDED, bindings: b ? [b] : [] } }, { id: 'me' });
+  const doc = makeDocument(), root = doc.createElement('div'); renderPanel(doc, root, c.view(), { t: word, act: () => {}, share: () => {} });
+  const buttons = all(root, n => n.tagName === 'BUTTON'); for (const x of buttons) { assert.ok(!x.disabled, x.textContent); assert.equal(typeof x.onclick, 'function', x.textContent); }
+  if (b?.state === 'stopped') assert.equal(buttons.length, 0); assert.doesNotMatch(root.textContent, /undefined|\$[A-Z]/);
+  if (name === 'reading') assert.equal(says(root, 'state-title'), 'Sable is working'); if (['ready', 'task', 'full'].includes(name)) assert.equal(says(root, 'state-title'), 'Sable is ready');
+});
+test('an error stays readable while the bot goes on: a push does not wipe it, the next press or another tab does', async () => {
+  let clock = NOW; const c = createController({ send: async m => (m.action === 'status' ? { result: okStatus } : { error: 'share_changed' }), extensionId: 'me', now: () => clock });
+  const push = () => c.push({ type: PUSH_TYPE, status: okStatus }, { id: 'me' }); push(); await c.act('endtask');
+  assert.equal(word(c.view().feedback), 'That tab was not shared. Press Share again.'); push(); clock += 5000; await c.refresh(); assert.equal(c.view().feedback, 'spErrShareChanged');
+  c.setTab(99); assert.equal(c.view().feedback, ''); await c.act('endtask'); clock += 31_000; push(); assert.equal(c.view().feedback, '', 'and not for ever');
+});
+// The packaged panel.js itself, with Chrome's calls answered late: what the press showed is what is sent.
+test('R8: Share sends the bot, chat, tab and task version the panel showed at the press, whatever changes after it', async () => {
+  const saved = { chrome: globalThis.chrome, document: globalThis.document, setInterval: globalThis.setInterval };
+  const doc = makeDocument(), root = doc.createElement('div'), sent = [], push = {}; let tab = { id: 7 }, late;
+  const status = { version: 1, connected: true, profileId: 'p', bindings: [{ ...sable, bindingId: 'b1', generation: 4, tabs: [{ tabId: 7, origin: 'https://a.example' }] }, { ...sable, bindingId: 'b2', conversation: 'Trip to Lyon', generation: 9, tabs: [{ tabId: 8, origin: 'https://b.example' }] }] };
+  let activated; const event = { addListener: f => { activated = f; } };
+  globalThis.document = Object.assign(doc, { getElementById: () => root }); globalThis.setInterval = () => 0;
+  globalThis.chrome = { i18n: { getMessage: word }, tabs: { query: async () => { await late; return [tab]; }, onActivated: event },
+    runtime: { id: 'me', onMessage: { addListener: f => { push.now = f; } }, sendMessage: async m => { sent.push(m); return { result: m.action === 'status' ? status : {} }; } } };
+  try {
+    await import('./panel.js'); for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r));
+    assert.equal(says(root, 'botline'), 'Sable in Main chat');
+    let release; late = new Promise(r => { release = r; });
+    one(root, 'share').onclick(); tab = { id: 8 }; activated(); release(); for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r));
+    assert.deepEqual(sent.filter(m => m.action === 'share'), [{ action: 'share', bindingId: 'b1', conversation: 'Main chat', tabId: 7, generation: 4 }]);
+  } finally { Object.assign(globalThis, saved); }
+});
+test('1.0.3: the version, and no permission more than 1.0.2 had', () => {
+  const m = JSON.parse(readFileSync(new URL('../manifest.json', here), 'utf8')); assert.equal(m.version, '1.0.3');
+  assert.deepEqual(m.permissions, ['alarms', 'debugger', 'downloads', 'idle', 'tabs', 'tabGroups', 'nativeMessaging', 'storage', 'sidePanel', 'webNavigation']);
+  for (const k of ['host_permissions', 'optional_permissions', 'optional_host_permissions', 'content_scripts', 'externally_connectable']) assert.equal(m[k], undefined, k);
+});
+
+// ---- Round 2: the panel looks like picture 5 of designs/browser-1028 ----
+const css = readFileSync(new URL('panel.css', here), 'utf8');
+const inMore = (root, node) => all(one(root, 'more'), n => n === node).length === 1;
+const inView = (root, role) => byRole(root, role).filter(n => !byRole(root, 'more').length || !inMore(root, n));
+test('looks: the picture\'s text sizes in the system font, normal letters, no old panel left', () => {
+  // Chrome gives the body of every extension page a font size of 75%; without a size of our own the text is too small.
+  assert.match(css, /body\{[^}]*font:400 \.8125rem\/1\.25rem -apple-system,BlinkMacSystemFont,"Segoe UI"/); assert.match(css, /\.ti\{font-weight:600;font-size:\.9375rem/); assert.match(css, /\.hint\{color:var\(--ink2\);font-size:\.75rem/);
+  assert.doesNotMatch(css, /uppercase|letter-spacing|Inter|small-caps/);
+  for (const role of ['setup', 'idle']) assert.equal(one(read([], { connected: role === 'idle' }), role).className, 'state');
+});
+test('looks: Pause and Stop are the same quiet button at its own width; no Stop is red', () => {
+  for (const b of [{}, { state: 'paused' }, { phase: 'waiting' }]) { const root = read([{ ...sable, ...b }]), row = all(one(root, 'state'), n => n.tagName === 'BUTTON'); assert.equal(row.length, 2); assert.deepEqual(row.map(x => x.className), ['', '']); }
+  assert.doesNotMatch(css, /button\.stop|\.btns button\{|\[data-role=share\]\{/); assert.match(css, /\.btns\{display:flex;flex-wrap:wrap;gap:8px\}/);
+});
+test('looks: a shared tab is "page title · site" with Remove, and the button\'s name says which', () => {
+  const row = tab => { const root = read([{ ...sable, tabs: [{ tabId: 1, ...tab }] }]), li = one(root, 'tab'), x = one(root, 'unshare'); return [one(root, 'tab-name').textContent, x.textContent, x.getAttribute('aria-label'), x.className, li.className]; };
+  assert.deepEqual(row({ origin: 'https://shop.example', site: 'shop.example', title: 'Orders' }), ['Orders · shop.example', 'Remove', 'Remove Orders · shop.example', 'quiet', '']);
+  assert.equal(row({ origin: 'https://shop.example', site: 'shop.example' })[0], 'shop.example');
+  assert.equal(row({ origin: 'https://shop.example' })[0], 'shop.example', 'a runtime that names no site yet');
+  assert.equal(row({ origin: '', site: 'other.example' })[0], 'other.example', 'a paused task shows the page that is there');
+  for (const blank of [{ origin: 'null', site: '' }, { origin: '' }]) assert.equal(row(blank)[0], 'New tab');
+  assert.equal(says(read([sable]), 'shared-title'), 'Shared tabs'); assert.match(css, /\.rows li\{[^}]*border-top:1px solid var\(--line-soft\)/);
+  assert.match(css, /\.name>span\{overflow:hidden;text-overflow:ellipsis/);
+});
+test('looks: in view are the state, the tabs, Share and one sentence; the rest is behind one line, More, and none of it is lost', () => {
+  const full = { ...sable, mode: 'task', grant: 'on', grants: [{ origin: 'https://shop.example' }], sites: [{ origin: 'https://shop.example', category: 'always' }, { origin: 'https://bank.example', category: 'never' }], activity: [{ time: '12:06', text: 'Opened Orders' }] };
+  const root = read([full], { supports: ['setMode', 'revoke', 'grantoff'], shortcut: 'Alt+P' });
+  assert.deepEqual(all(root, n => n.tagName === 'BUTTON').filter(n => !inMore(root, n)).map(n => n.textContent), ['Pause', 'Stop', 'Remove', 'Share this tab']);
+  assert.deepEqual(all(one(root, 'more'), n => n.tagName === 'BUTTON').map(n => n.textContent), ['Ask each step instead', 'Turn off', 'Revoke']);
+  assert.equal(byRole(root, 'more').length, 1); assert.equal(one(root, 'more').tagName, 'DETAILS'); assert.equal(one(root, 'more').getAttribute('open'), null); assert.equal(one(root, 'more').children[0].tagName, 'SUMMARY'); assert.equal(says(root, 'more-line'), 'More');
+  for (const role of ['mode-title', 'grant-state', 'task-title', 'site', 'activity-title', 'activity-item', 'debug-note', 'share-note', 'shortcut']) { assert.equal(inView(root, role).length, 0, role); assert.ok(byRole(root, role).length, role); }
+  assert.equal(says(root, 'mode-now'), 'Sable asks once per task.'); assert.equal(inView(root, 'mode-now').length, 1);
+  // One list: the site that was allowed and decided on stands there once.
+  assert.deepEqual([...byRole(root, 'grant-origin'), ...byRole(root, 'site-origin')].map(n => n.textContent), ['shop.example', 'bank.example']); assert.equal(says(root, 'site-cat'), 'Always');
+  // The profile number is of no use to the owner: it is nowhere, and More is left out where nothing else is in it.
+  for (const r of [root, read([]), read([], { connected: false }), read([{ ...sable, state: 'stopped' }])]) { assert.equal(byRole(r, 'profile').length, 0); assert.doesNotMatch(r.textContent, /profile/i); } assert.equal(byRole(read([]), 'more').length, 0);
+});
+test('looks: the approval block with its button stands in view right after a step, and only then', () => {
+  const at = b => { const root = read([{ ...sable, ...b }], { supports: ['setMode'], now: NOW }); return [inView(root, 'mode-title').length, inView(root, 'mode-option').length, byRole(root, 'mode-option').length]; };
+  assert.deepEqual(at({ finishedAt: NOW }), [1, 1, 1]);
+  for (const b of [{}, { working: true }, { state: 'paused' }, { phase: 'waiting' }]) assert.deepEqual(at(b), [0, 0, 1], JSON.stringify(b));
+});
+test('More stays as the owner left it while statuses keep coming', () => {
+  const doc = makeDocument(), root = doc.createElement('div'); mount(doc, root, [base]); const box = one(root, 'more'); box.setAttribute('open', '');
+  mount(doc, root, [{ ...base, working: true, activity: [{ text: 'x' }] }]); assert.equal(one(root, 'more'), box); assert.equal(box.getAttribute('open'), '');
+  box.removeAttribute('open'); mount(doc, root, [base]); assert.equal(box.getAttribute('open'), null);
+});
+test('Portuguese has one word for a tab: guia', () => {
+  const pt = JSON.parse(readFileSync(new URL('../_locales/pt_BR/messages.json', here), 'utf8'));
+  // "aba Navegador" is a tab of the Murage app, not one of Chrome's.
+  assert.deepEqual(Object.entries(pt).filter(([k, m]) => k !== 'spSetupBody' && /\babas?\b/i.test(m.message)).map(([k]) => k), []);
 });

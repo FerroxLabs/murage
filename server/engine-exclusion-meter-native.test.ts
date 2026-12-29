@@ -74,7 +74,7 @@ function loadWorker(loaded: { path: string; id: IoMeterFileId }): string {
     } });
     worker.once("message", async message => { console.log(message.type); await worker.terminate(); });
     worker.once("error", error => console.log(error.message));`;
-  return execFileSync(process.execPath, ["-e", script], { encoding: "utf8", windowsHide: true }).trim();
+  return execFileSync(process.execPath, ["--input-type=commonjs", "-"], { input: script, encoding: "utf8", windowsHide: true }).trim();
 }
 
 it("W-same-file-native: parent require, SQLite loadExtension and the real worker load the same private copy", async () => {

@@ -294,6 +294,7 @@ describe("every registered owner-only surface", () => {
     spendKeyForSelection: () => null, SpendGateRefusal: class extends Error {}, activeGroupTurnForBot: () => false, isOwnerOrigin: () => true,
     directRunInputs: new Map<string, readonly string[]>(), directTurnReadmitted,
     ownerSurfacesByThread: new Map(), unattendedMarkAction: () => "keep",
+    outsideWorkMarks: new Set<string>(), // no outside event's work runs in this fixture
     isAutomationThread: () => false, automationAncestry, phoneAncestry, recordAutomationAncestry,
     admittedRoutineCeilings: new Map(), routinePeerSources: new Map(), conversationCeilings: new Map(),
     routineConversationMode: () => null, routinePeerSource: () => undefined, draftOnlySenderInChain: () => false,

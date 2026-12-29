@@ -24,3 +24,9 @@ export function autoHostFacts(dataDir: string, botId: string, threadId?: string)
   return readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as AutoHostFacts)
     .findLast((facts) => facts.botId === botId && (threadId === undefined || facts.threadId === threadId));
 }
+
+// Confirm the destination without answering the separate one-time consent card.
+export function computerFixtureFields(patch: Record<string, unknown>) {
+  if ((patch.computer !== null && patch.computer !== "local") || patch.autoApprove === false || patch.acknowledgeLocalAuto !== undefined) return patch;
+  return { acknowledgeLocalAuto: true, hostComputerConsent: "ask", ...patch };
+}

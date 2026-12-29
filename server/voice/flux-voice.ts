@@ -263,7 +263,8 @@ export async function transcribe(recording: Recording, options: TranscribeOption
   // shape would drop both and we would be guessing at the cost we report.
   // OpenAI's gpt-4o transcription models accept only `json` or `text`.
   form.append("response_format", own?.via === "openai" ? "json" : "verbose_json");
-  if (options.language) form.append("language", options.language);
+  // gpt-transcribe takes a list of languages and refuses the single field.
+  if (options.language) form.append(own?.model === "gpt-transcribe" ? "languages[]" : "language", options.language);
   if (options.prompt?.trim()) form.append("prompt", options.prompt.trim().slice(0, PROMPT_MAX_CHARS));
 
   const call = options.fetchImpl ?? fetch;
@@ -297,7 +298,7 @@ export async function transcribe(recording: Recording, options: TranscribeOption
   const text = typeof body?.text === "string" ? body.text.trim() : "";
   return {
     text,
-    language: typeof body?.language === "string" ? body.language : undefined,
+    language: typeof body?.language === "string" ? body.language : typeof body?.languages?.[0]?.code === "string" ? body.languages[0].code : undefined,
     duration: Number.isFinite(body?.duration) ? Number(body.duration) : undefined,
     model: res.headers.get("x-flux-routed-model") ?? undefined,
     billedSeconds: numberOrUndefined(res.headers.get("x-flux-billed-seconds")),

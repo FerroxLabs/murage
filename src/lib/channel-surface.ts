@@ -6,7 +6,7 @@
 // happier consequence is that the two screens cannot drift apart on what
 // they call things, because there is one copy of each word.
 import type { ChannelProject, ChannelProjectStatus } from "../../shared/project";
-import { localeCode, t } from "./i18n";
+import { localeCode, t } from "./project-words-pack";
 
 export const CHANNEL_DETAILS_SECTIONS = ["about", "members", "files", "memory"] as const;
 export type ChannelDetailsSection = (typeof CHANNEL_DETAILS_SECTIONS)[number];

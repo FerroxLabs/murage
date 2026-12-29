@@ -7,12 +7,13 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { capabilityFacts } from "./capability-facts";
 import { CAPABILITY_ENTRIES } from "./capability-db";
 import { HELP_INDEX } from "./help-index";
 import { helpResultForBot, searchHelpForBot } from "./help-search";
 
 const RULED =
-  "You choose who a bot can email without asking. The choice is under Advanced. Your bot's level decides first. At Ask, email waits for you, except a new one you ask for yourself. At Automatic, this choice applies. " +
+  "You choose who a bot can email without asking. The choice is under Advanced. Your bot's level decides first. At Ask, email waits for you, except a new one you ask for yourself. At Full access, this choice applies. " +
   'With "Nobody. I approve every email", the bot writes each email and waits until you tap Send. An email you ask for yourself in chat can still go.';
 // MAIN-RULING r254 (1): "every email waits" was false for the owner's own ask (server/email/send-policy.ts ownerSend), so the ruled words say the exception.
 const OLD = "nothing goes out until you tap Send";
@@ -38,4 +39,16 @@ describe("H34 help article: bot email level words", () => {
     const index = HELP_INDEX.filter((entry) => entry.text.includes(OLD)).map((entry) => entry.id);
     expect({ sourceRuled: source.includes(RULED), sourceOld: source.includes(OLD), indexOld: index }).toEqual({ sourceRuled: true, sourceOld: false, indexOld: [] });
   });
+});
+
+it("checks account availability and sends address setup to the bot’s Email page", () => {
+  const question = "Give yourself an email address";
+  const answers = searchHelpForBot(question);
+  const guidance = "A bot can have its own email address once bot email is available on your Flux Router account. Open your bot's settings → Email to check availability and set up the address.";
+  for (const id of ["features/bot-tools#bot-email", "cap:apps.bot-email"]) {
+    const answer = helpResultForBot(answers.find(hit => hit.id === id)!);
+    expect.soft(answer.text).toContain(guidance);
+    expect.soft(answer.where).toBe("your bot's settings → Email");
+  }
+  expect(capabilityFacts(question)).toContain(guidance);
 });

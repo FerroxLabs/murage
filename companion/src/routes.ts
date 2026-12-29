@@ -152,6 +152,13 @@ export const OWNER_VOICE_ROUTES = [
   { method: "POST", path: /^\/api\/groups\/[\w-]+\/messages$/ },
 ] as const;
 
+// Like bot Stop, these use conversation proof. Keep demo pairings out.
+const PAIRED_CHAT_ROUTES = [
+  { method: "POST", path: /^\/api\/groups\/[\w-]+\/interrupt$/ },
+  { method: "GET", path: /^\/api\/bots\/[\w-]+\/earlier-run$/ },
+  { method: "POST", path: /^\/api\/bots\/[\w-]+\/earlier-run$/ },
+] as const;
+
 /** SWEEP-1210 SC01/SC02: owner routes the harness classes "companion" (server/route-policy.ts) that the app reaches from a paired
  * phone or browser: the share card and its Share / Don't share, the composer's share ask, a card choice, narrowing Can talk to,
  * and browser Off. Each needs the launch proof, so they sit in OWNER_DECISION_ROUTES as well as on both doors' lists; the harness
@@ -159,8 +166,11 @@ export const OWNER_VOICE_ROUTES = [
 const SUGGESTED_NEXT_ROUTE = { method: "GET", path: /^\/api\/threads\/[\w-]+\/suggested-next$/ } as const;
 const PHONE_OWNER_ROUTES = [
   SUGGESTED_NEXT_ROUTE,
+  // What one step was asked and answered: the harness answers only the owner, in his own conversation (index.ts ownerOnlyTranscript).
+  { method: "GET", path: /^\/api\/threads\/[\w-]+\/steps\/[\w-]+\/detail$/ },
   { method: "GET", path: /^\/api\/room-shares\/[\w-]+$/ },
   { method: "POST", path: /^\/api\/room-shares\/[\w-]+\/(?:share|decline)$/ },
+  { method: "GET", path: /^\/api\/groups\/[\w-]+\/room-shares$/ },
   { method: "POST", path: /^\/api\/groups\/[\w-]+\/room-shares$/ },
   { method: "PATCH", path: /^\/api\/bots\/[\w-]+\/cards\/[\w-]+$/ },
   { method: "PATCH", path: /^\/api\/bots\/[\w-]+\/message-allow$/ },
@@ -308,6 +318,8 @@ const DEVICE_PRIVATE_READS = [
 export const DEVICE_OWNER_READS = [
   { method: "GET", path: /^\/api\/bots$/ },
   { method: "GET", path: /^\/api\/events$/ },
+  // a conversation read again after a reload shows the owner the words the event stream showed live
+  { method: "GET", path: /^\/api\/threads\/[\w-]+\/messages$/ },
   // All chats and its message search answer only the owner (the device door's own allowlist above still bounds the search)
   { method: "GET", path: /^\/api\/chats$/ },
   { method: "GET", path: /^\/api\/search$/ },
@@ -453,6 +465,7 @@ const DEVICE_ALLOWED: ReadonlyArray<{ method: string; path: RegExp }> = [
   // open the owner's work thread for a team a bot is shared with (SPEC-X 12.1)
   { method: "POST", path: /^\/api\/bots\/[\w-]+\/work-threads$/ },
   { method: "POST", path: /^\/api\/bots\/[\w-]+\/interrupt$/ },
+  ...PAIRED_CHAT_ROUTES,
   { method: "POST", path: /^\/api\/bots\/[\w-]+\/read$/ },
   // The composer's "/" menu: names and descriptions of the bot's own engine
   // commands, a read the harness scopes to bots this surface can see. The
@@ -720,6 +733,7 @@ const BROWSER_ALLOWED: ReadonlyArray<{ method: string; path: RegExp }> = [
   // open the owner's work thread for a team a bot is shared with (SPEC-X 12.1)
   { method: "POST", path: /^\/api\/bots\/[\w-]+\/work-threads$/ },
   { method: "POST", path: /^\/api\/bots\/[\w-]+\/interrupt$/ },
+  ...PAIRED_CHAT_ROUTES,
   { method: "POST", path: /^\/api\/bots\/[\w-]+\/read$/ },
   // The composer's "/" menu: names and descriptions of the bot's own engine
   // commands, a read the harness scopes to bots this surface can see. The
@@ -918,7 +932,7 @@ export function denyReason({ path, method, authenticated, surface, search, chats
       : { status: 401, error: "pair this device from Phone settings in Murage on your computer" };
   }
 
-  if (demo && method === SUGGESTED_NEXT_ROUTE.method && SUGGESTED_NEXT_ROUTE.path.test(path)) {
+  if (demo && [SUGGESTED_NEXT_ROUTE, ...PAIRED_CHAT_ROUTES].some(route => route.method === method && route.path.test(path))) {
     return { status: 404, error: `no route: ${method} ${path}` };
   }
 

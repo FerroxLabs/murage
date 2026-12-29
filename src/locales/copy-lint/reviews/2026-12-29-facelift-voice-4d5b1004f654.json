@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "facelift-wording-reader",
+    "account": "Independent read-only review of the joined facelift wording corrections and reviewer list"
+  },
+  "author": "facelift-copy-reader",
+  "date": "2026-12-29",
+  "base": "30139f3f3501d260171b9fe6c7b7cac194ef65d8",
+  "scope": "Voice wording in eight languages",
+  "strings": {
+    "en:voice.microphoneReady": {
+      "text": "The microphone is ready. Hold to talk.",
+      "en": "The microphone is ready. Hold to talk.",
+      "verdict": "pass"
+    },
+    "de:voice.microphoneReady": {
+      "text": "Das Mikrofon ist bereit. Zum Sprechen gedrückt halten.",
+      "en": "The microphone is ready. Hold to talk.",
+      "verdict": "pass"
+    },
+    "es:voice.microphoneReady": {
+      "text": "El micrófono está listo. Mantén pulsado para hablar.",
+      "en": "The microphone is ready. Hold to talk.",
+      "verdict": "pass"
+    },
+    "fr:voice.microphoneReady": {
+      "text": "Le micro est prêt. Maintiens le bouton appuyé pour parler.",
+      "en": "The microphone is ready. Hold to talk.",
+      "verdict": "pass"
+    },
+    "hi:voice.microphoneReady": {
+      "text": "माइक्रोफ़ोन तैयार है। बोलने के लिए दबाए रखें।",
+      "en": "The microphone is ready. Hold to talk.",
+      "verdict": "pass"
+    },
+    "ja:voice.microphoneReady": {
+      "text": "マイクの準備ができました。ボタンを押したまま話してください。",
+      "en": "The microphone is ready. Hold to talk.",
+      "verdict": "pass"
+    },
+    "pt-br:voice.microphoneReady": {
+      "text": "O microfone está pronto. Mantenha pressionado para falar.",
+      "en": "The microphone is ready. Hold to talk.",
+      "verdict": "pass"
+    },
+    "zh:voice.microphoneReady": {
+      "text": "麦克风已就绪。按住说话。",
+      "en": "The microphone is ready. Hold to talk.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

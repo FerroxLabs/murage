@@ -10,7 +10,8 @@ import type { Message } from "@/state/store";
 import { scheduleAt } from "@/lib/routine-calendar";
 import { pendingApprovals } from "./PendingApproval";
 import { PermissionModeMenu } from "./PermissionModeMenu";
-import { isLimitOfferCard, LimitOfferCard, limitChoiceSettled, limitWaitLabel, ownModelChats, ownModelLine } from "./ThreadFollowControls";
+import { isLimitOfferCard, LimitOfferCard, limitChoiceSettled, limitWaitLabel } from "./ThreadFollowControls";
+import { ownModelChats, ownModelLine } from "./BotModelRows";
 
 const limitCard = (answered?: string): Message => ({
   id: "m1", role: "bot", kind: "options", text: "", ts: 0,

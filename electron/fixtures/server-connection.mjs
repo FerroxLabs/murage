@@ -1,5 +1,6 @@
 import { app, BrowserWindow, session } from "electron";
 import assert from "node:assert/strict";
+import { mock } from "node:test";
 import { createServer, request } from "node:http";
 import { join } from "node:path";
 import { writeFileSync } from "node:fs";
@@ -12,7 +13,7 @@ app.setPath("userData", join(evidence, "electron"));
 async function run() {
 console.log("SERVER_CONNECTION_NATIVE_READY");
 const { createBrowserHandler } = await import("../../companion/src/browser.ts");
-const { DeviceRegistry } = await import("../../companion/src/devices.ts");
+const { DeviceRegistry, SESSION_RENEWAL_DUE_MS } = await import("../../companion/src/devices.ts");
 const forwarded = [];
 const engine = new URL(process.env.MURAGE_FIXTURE_HARNESS);
 const recordingHarness = createServer((req, res) => {
@@ -25,7 +26,7 @@ const recordingHarness = createServer((req, res) => {
 });
 await new Promise(resolve => recordingHarness.listen(0, "127.0.0.1", resolve));
 const devices = new DeviceRegistry();
-const door = createServer(createBrowserHandler({ harnessPort: recordingHarness.address().port, devices, identity: () => ({ scheme: "http", hosts: new Set(["127.0.0.1"]) }) }));
+const door = createServer(createBrowserHandler({ harnessPort: recordingHarness.address().port, companionToken: process.env.MURAGE_COMPANION_TOKEN, devices, identity: () => ({ scheme: "http", hosts: new Set(["127.0.0.1"]) }) }));
 await new Promise(resolve => door.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${door.address().port}`;
 const errors = [];
@@ -58,6 +59,7 @@ try {
   let prompt = openServerPrompt({ BrowserWindow, session, connections, parent: local, onError });
   await until(() => prompt.webContents.executeJavaScript("!!document.querySelector('#address')"), "Prompt did not load");
   await screenshot(prompt, "prompt");
+  assert.equal(await prompt.webContents.executeJavaScript("getComputedStyle(document.querySelector('main')).display"), "flex");
   assert.equal(await prompt.webContents.executeJavaScript("document.activeElement.id"), "address");
   await prompt.webContents.executeJavaScript("document.querySelector('[name=cancel]').click()");
   await until(() => prompt.isDestroyed(), "Cancel did not close prompt");
@@ -99,6 +101,7 @@ try {
   const denied = await api("/api/config", "POST", {});
   assert.equal(denied.status, 403);
   const beforeRenewal = await remote.webContents.session.cookies.get({ url: origin });
+  mock.timers.enable({ apis: ["Date"], now: Date.now() + SESSION_RENEWAL_DUE_MS });
   const renewal = await api("/session/renew", "POST");
   assert.equal(renewal.status, 200);
   assert.notDeepEqual(await remote.webContents.session.cookies.get({ url: origin }), beforeRenewal);

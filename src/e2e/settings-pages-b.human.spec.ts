@@ -392,7 +392,9 @@ if (only.includes("connections")) {
     await expect(page.getByRole("dialog")).toHaveCount(1);
     await expect(page.getByRole("button", { name: "Close connected apps" })).toHaveCount(0);
     await expect(apps.getByText("Work", { exact: true })).toBeVisible();
-    await apps.getByRole("tab", { name: "Marketplace", exact: true }).focus();
+    const views = apps.getByRole("group", { name: "Connected apps view", exact: true });
+    await expect(views.getByRole("button", { name: "Refresh connections" })).toBeVisible();
+    await views.getByRole("tab", { name: "Marketplace", exact: true }).focus();
     await page.keyboard.press("ArrowRight");
     const connected = apps.getByRole("tab", { name: /^Connected/ });
     await expect(connected).toBeFocused();
@@ -412,9 +414,11 @@ if (only.includes("connections")) {
     await apps.getByRole("tab", { name: "Marketplace", exact: true }).click();
     await expect(apps.getByText("Work", { exact: true })).toHaveCount(0);
     await expect(apps.getByText("Personal", { exact: true })).toBeVisible();
-    await tools.getByRole("button", { name: "Test", exact: true }).click();
+    await tools.getByRole("button", { name: "Actions for fixture-tool" }).click();
+    await tools.getByRole("menuitem", { name: "Test", exact: true }).click();
     await expect(tools).toContainText("Fixture tool test failed");
-    await tools.getByRole("button", { name: "Test", exact: true }).click();
+    await tools.getByRole("button", { name: "Actions for fixture-tool" }).click();
+    await tools.getByRole("menuitem", { name: "Test", exact: true }).click();
     await expect(tools).toContainText("fixture_read");
     await expect(tools.getByText("Off", { exact: true })).toBeVisible();
     expect(toolTests).toBe(2);
@@ -971,7 +975,7 @@ const backupStub = async (page: Page, fixture: BackupFixture) => {
     const clone = () => structuredClone(w.fixtureState);
     w.muragebox = {
       platform: "darwin",
-      backup: { status: async () => ({ supported: true, pending: false }), restart: async () => ({ restarting: false }), saveRecoveryKeyCopy: async () => ({ cancelled: true }) },
+      backup: { status: async () => ({ supported: true, pending: false }), restart: async (...args: unknown[]) => { w.calls.push(args); return { restarting: false }; }, saveRecoveryKeyCopy: async () => ({ cancelled: true }) },
       backupSchedule: {
         status: async () => clone(), setUp: async () => ({ cancelled: true }), selectReferences: async () => ({ cancelled: true }), runNow: async () => clone(),
         clearReview: async (revision: number) => { const { reviewReason: _gone, ...rest } = w.fixtureState; w.fixtureState = { ...rest, phase: "idle", pending: false, revision: revision + 1 }; return clone(); },
@@ -983,7 +987,7 @@ const backupStub = async (page: Page, fixture: BackupFixture) => {
 const BACKUP_CONTROLS: Record<string, { enabled: (string | RegExp)[]; disabled: (string | RegExp)[]; also: string[]; alsoDisabled: string[] }> = {
   B1: { enabled: [], disabled: [], also: ["How this works"], alsoDisabled: ["Restore from an existing backup"] },
   B2: { enabled: ["Turn on backups", "Use a key I already have"], disabled: [], also: ["How this works"], alsoDisabled: [] },
-  B3: { enabled: ["Choose a different folder", /Set limits|Review limits/], disabled: ["Turn on daily backups"], also: ["Time each day", "Time zone", "Let Murage close and reopen itself"], alsoDisabled: ["Also back up when Murage is closed"] },
+  B3: { enabled: ["Choose a different folder", /Set limits|Review limits/, "Turn on daily backups"], disabled: [], also: ["Time each day", "Time zone"], alsoDisabled: ["Also back up when Murage is closed"] },
   B4: { enabled: ["Clear and try again"], disabled: ["Back up now"], also: ["Restore from an existing backup"], alsoDisabled: [] },
   B5: { enabled: ["Back up now"], disabled: [], also: ["Backups on"], alsoDisabled: [] },
 };
@@ -1005,6 +1009,8 @@ if (only.includes("backups")) {
       const wanted = BACKUP_CONTROLS[name];
       for (const label of wanted.enabled) await expect(body.getByRole("button", { name: label }).first()).toBeEnabled();
       for (const label of wanted.disabled) await expect(body.getByRole("button", { name: label }).first()).toBeDisabled();
+      if (name === "B3") await expect(body.getByText("When idle, Murage will close and reopen its own window to take the backup.", { exact: true })).toBeVisible();
+      await expect(body.getByRole("button", { name: "Restore from an existing backup", exact: true })).toHaveCount(1);
       await expectControls(body, wanted.also, wanted.alsoDisabled);
       await shot(page, `backups-simple-${name}`);
     });
@@ -1044,6 +1050,12 @@ if (only.includes("backups")) {
     await mount(page, "simple");
     await openSection(page, "backups");
     await expect(dialog(page).getByText("Restore closes this window and opens Backup mode.").first()).toBeVisible();
+    const restartCalls = () => page.evaluate(() => (window as unknown as { calls: unknown[] }).calls);
+    const restore = dialog(page).getByRole("button", { name: "Restore from an existing backup", exact: true });
+    await expect(restore).toBeEnabled();
+    expect(await restartCalls()).toEqual([]);
+    await restore.click();
+    expect(await restartCalls()).toEqual([[]]);
   });
 }
 

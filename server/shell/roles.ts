@@ -70,8 +70,11 @@ export function commandRoles(words: ReadonlyArray<string | undefined>, dialect: 
     if (name === 'env') {
       while (operands[0]?.value !== undefined && /^[A-Za-z_]\w*=/.test(operands[0].value)) { const item = operands[0]; put(start + item.arg, item.value, 'value'); operands = operands.slice(1); }
     }
-    const positional = name === 'timeout' || name === 'chrt' || name === 'flock' || name === 'taskset' && !parsed.items.some(i => i.key === '-c' || i.key === '--cpu-list');
+    // chrt's priority is a number that may be left out: any other word is already the program
+    const priority = name === 'chrt' && (operands[0]?.value === undefined || /^\d+$/.test(operands[0].value));
+    const positional = name === 'timeout' || priority || name === 'flock' || name === 'taskset' && !parsed.items.some(i => i.key === '-c' || i.key === '--cpu-list');
     if (positional && operands[0]) { const item = operands[0]; put(start + item.arg, item.value, name === 'flock' ? 'write' : 'value'); operands = operands.slice(1); }
+    if (name === 'chrt' && operands[0]?.value === '--') operands = operands.slice(1);
     if (!operands[0]) { result.program = name; result.known = true; return result; }
     base = start + operands[0].arg;
   }

@@ -24,6 +24,7 @@
 // anybody remembering. This file joins those words to behaviour and holds
 // nothing readable of its own.
 
+import { SETUP_FLUX_UNPROVED_ANSWER } from "../../shared/first-run-chief.ts";
 import { FIRST_RUN_COPY } from "./first-run-copy.ts";
 import { SETUP_JOB_APPS, type SetupJobApp, type SetupView } from "../../shared/setup.ts";
 
@@ -99,26 +100,13 @@ export interface FirstRunJobTag {
  */
 export interface FirstRunJobWorld {
   fluxReady: boolean;
+  /** The saved key was never tried: Flux Router could not be reached when it went in, and the Chief has just said so. */
+  fluxUntried?: boolean;
   /** There is NOTHING ON THIS COMPUTER AT ALL, not even a signed-out engine,
    *  so detection was skipped and the Flux screen carries its framing. The
    *  framing predicate, not the readiness one: see `nothingCanAnswer`. */
   nothingToThinkWith: boolean;
-  /**
-   * NOT ONE ENGINE ON THIS COMPUTER IS READY TO ANSWER RIGHT NOW.
-   *
-   * WHY IT IS NOT `nothingToThinkWith`. That predicate is
-   * `agents.length === 0 && signedOutAgents.length === 0`, so a machine with
-   * Codex installed and nobody signed in to it answers FALSE: it is not
-   * blank, it has something worth telling the person about, and it is the
-   * exact audience the `signed-out` variant was built for. The Chief then
-   * read that as "local" and opened with "Running on what is already on this
-   * computer", about an engine that answers nothing.
-   *
-   * Computed server-side over `runnable()` and carried on `SetupView`, never
-   * re-derived here. TWO AGENTS FOUND THIS SEPARATELY TONIGHT AND NAMED IT
-   * TWICE, which in a file whose whole defect was one predicate answering two
-   * questions would have been a fine joke at our expense. One name.
-   */
+  /** A signed-out installation is not blank, but cannot answer either. */
   nothingCanAnswer: boolean;
   /** Which of the two first-run apps are connected. */
   connected: readonly SetupJobApp[];
@@ -146,12 +134,14 @@ export interface FirstRunJobWorld {
 export type FirstRunCloudRows = Readonly<Record<FirstRunJobId, { title: string; sub: string }>>;
 
 export function firstRunJobWorld(
-  view: Pick<SetupView, "fluxReady" | "nothingToThinkWith" | "nothingCanAnswer" | "connectedJobApps">,
+  view: Pick<SetupView, "fluxReady" | "nothingToThinkWith" | "nothingCanAnswer" | "connectedJobApps">
+    & { steps?: readonly { id: string; note?: string }[] },
   search: FirstRunSearchRouting,
   cloudRows?: FirstRunCloudRows,
 ): FirstRunJobWorld {
   return {
     fluxReady: view.fluxReady,
+    ...(view.steps?.some((step) => step.id === "flux" && step.note === SETUP_FLUX_UNPROVED_ANSWER) ? { fluxUntried: true } : {}),
     nothingToThinkWith: view.nothingToThinkWith,
     nothingCanAnswer: view.nothingCanAnswer,
     connected: view.connectedJobApps ?? [],
@@ -412,39 +402,22 @@ export function afterConnect(job: FirstRunJobShape, world: FirstRunJobWorld): "c
 
 // ── the status line the Chief opens with ───────────────────────────────
 
-export type FirstRunChiefState = "connected" | "no-brain" | "signed-out" | "local";
+export type FirstRunChiefState = "connected" | "no-brain" | "signed-out" | "ready";
 
-/**
- * Four openings, and only one of them is allowed to say something is running.
- *
- * It is never "you are all set". The jobs are still shown, because seeing
- * what this thing would do for you is the reason to connect anything at all,
- * but every one of them says what it needs first.
- *
- * THE DEFECT `signed-out` EXISTS FOR. There were three states and the test
- * between the last two was `nothingToThinkWith`, which is false on a machine
- * with a signed-out engine on it. So somebody with Codex installed and never
- * signed in fell to `local` and was told "Running on what is already on this
- * computer" while nothing at all was running: `view.agents` is empty, so
- * even the engine's name came out blank. That is precisely the audience the
- * `signed-out` detection variant was built for.
- */
 export function chiefState(world: FirstRunJobWorld): FirstRunChiefState {
   if (world.fluxReady) return "connected";
   if (world.nothingToThinkWith) return "no-brain";
-  return world.nothingCanAnswer ? "signed-out" : "local";
+  return world.nothingCanAnswer ? "signed-out" : "ready";
 }
 
-export function chiefStatusLine(world: FirstRunJobWorld, engineName: string): string {
-  // The status lines talk about this computer and a connection; a Cloud home has neither to report.
+export function chiefStatusLine(world: FirstRunJobWorld, engine = "", model = ""): string {
   if (world.cloud) return "";
   const lines = FIRST_RUN_COPY.chat.jobs.status;
   const state = chiefState(world);
-  if (state === "connected") return lines.connected;
   if (state === "no-brain") return lines.noBrain;
   if (state === "signed-out") return lines.signedOut;
-  const named = engineName.trim();
-  return named ? `${lines.localPrefix} ${named} ${lines.localTail}` : lines.localUnnamed;
+  if (state === "connected" && world.fluxUntried) return "";
+  return engine.trim() && model.trim() ? `${lines.uses} ${engine.trim()} · ${model.trim()}.` : lines.ready;
 }
 
 /**

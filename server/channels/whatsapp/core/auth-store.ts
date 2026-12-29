@@ -23,7 +23,7 @@ export const RECORD_EXT = ".bin";
 export type AuthStoreErrorCode = "bad-key" | "undecryptable" | "unsafe-path" | "bad-record-name" | "persist-failed";
 
 /**
- * Every Baileys signal-key class (`SignalDataTypeMap`, rc14). Logout, relink and wipe cover all of
+ * Every Baileys signal-key class this store keeps (`SignalDataTypeMap`, 7.3.0, less UNSTORED_RECORD_TYPES). Logout, relink and wipe cover all of
  * them plus `creds` and its backup; OpenClaw fe6fa891ea4 fixed a regex that missed device-list,
  * lid-mapping, tctoken, sender-key-memory, identity-key and app-state-sync-version.
  */
@@ -31,6 +31,13 @@ export const CREDENTIAL_RECORD_TYPES = [
   "app-state-sync-key", "app-state-sync-version", "device-list", "identity-key", "lid-mapping",
   "pre-key", "sender-key", "sender-key-memory", "session", "tctoken",
 ] as const;
+
+/**
+ * Classes Baileys offers and this store does not keep. `message-secret` (since 7.2.0) is one record per message, named by
+ * chat and sender and never expired; it only decrypts poll votes and similar add-ons, which Murage does not read. Baileys
+ * keeps the recent ones in memory and treats a missing record as unknown.
+ */
+export const UNSTORED_RECORD_TYPES: ReadonlySet<string> = new Set(["message-secret"]);
 
 /** True for a file name this store writes: creds, its backup, a `<class>-<id>` record, or a leftover temp file. */
 export function isAuthFileName(name: string): boolean {
@@ -303,6 +310,7 @@ export async function useEncryptedAuthState(dir: string, keyBytes: Uint8Array, o
     async get(type: string, ids: readonly string[]): Promise<Record<string, unknown>> {
       await tail;
       const out: Record<string, unknown> = {};
+      if (UNSTORED_RECORD_TYPES.has(type)) return out;
       for (const id of ids) {
         const name = recordName(type, id);
         const raw = await readRecordFile(fileOf(name));
@@ -325,6 +333,7 @@ export async function useEncryptedAuthState(dir: string, keyBytes: Uint8Array, o
       return enqueue(async () => {
         try {
           for (const [type, entries] of Object.entries(data)) {
+            if (UNSTORED_RECORD_TYPES.has(type)) continue;
             for (const [id, value] of Object.entries(entries ?? {})) {
               const name = recordName(type, id);
               if (value === null || value === undefined) await rm(fileOf(name), { force: true });

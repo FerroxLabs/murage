@@ -466,3 +466,61 @@ it('W2 resume: the next owner turn on a fresh engine child answers session/load 
     await world.fixture.close();
   }
 }, 240_000);
+
+it.each([false, true])('sidebar Stop in a different routine thread, close withheld=%s', async held => {
+  const world = await proofWorld('fuigo', 'none', captureSource('file', { FAKE_ACP_MODE: 'cancel-ignore', FAKE_ACP_TERM: 'ignore', MURAGE_PROVIDER_CLOSE_MS: '300' }) + HOLDCLOSE);
+  try {
+    const bot = await world.bot();
+    const { routine } = await world.api('POST', '/api/routines', {
+      name: 'Report', prompt: 'Prepare a short report', botId: bot.id, permissionMode: 'auto',
+      schedule: { type: 'once', at: Date.now() - 1000 }, runNow: true,
+    });
+    await expect.poll(() => world.rpc().some(r => r.method === 'session/prompt'), { timeout: 60_000 }).toBe(true);
+    const run = async () => (await world.api('GET', '/api/routines')).runs.find((r: any) => r.routineId === routine.id);
+    const { threadId } = await run();
+    expect(threadId).toBeTruthy();
+    expect(threadId).not.toBe(bot.threadId);
+    if (held) writeFileSync(join(world.fixture.info.dataDir, 'hold-close'), '');
+    const { secret } = await (await fetch(world.fixture.info.url + '/api/desktop-secret')).json() as { secret: string };
+    const stop = await fetch(world.fixture.info.url + '/api/bots/' + bot.id + '/interrupt', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-murage-surface': 'desktop', 'x-murage-surface-secret': secret },
+      body: JSON.stringify({ threadId }),
+    });
+    expect(world.rpc().some(r => r.method === 'session/cancel')).toBe(true);
+    expect((await run()).status).toBe('cancelled');
+    expect({ status: stop.status, code: (await stop.json() as any).code }).toEqual(held
+      ? { status: 409, code: 'provider_stop_unconfirmed' } : { status: 200 });
+    const presses = readFileSync(world.fixture.info.logPath, 'utf8').split('\n').filter(line => line.includes('[stop]'));
+    expect(presses).toEqual([`[stop] actor=desktop bot=${bot.id} thread=${threadId} result=${held ? 'unconfirmed' : 'ok'}`]);
+  } finally { await world.fixture.close(); }
+}, 120_000);
+
+it('room Stop names the speaker turn and reports a withheld engine close', async () => {
+  const world = await proofWorld('fuigo', 'none', captureSource('file', { FAKE_ACP_MODE: 'cancel-ignore', FAKE_ACP_TERM: 'ignore', MURAGE_PROVIDER_CLOSE_MS: '300' }) + HOLDCLOSE);
+  try {
+    const bot = await world.bot();
+    const { group } = await world.api('POST', '/api/groups', { name: 'Report', memberIds: [bot.id], setup: { bulletin: '', defaultResponder: { kind: 'member', botId: bot.id } } });
+    await world.api('POST', '/api/groups/' + group.id + '/messages', { text: 'Write a report' });
+    await expect.poll(() => world.rpc().some(r => r.method === 'session/prompt'), { timeout: 60_000 }).toBe(true);
+    const { threadId } = group;
+    const room = (await world.api('GET', '/api/bots?messages=0')).groups.find((g: any) => g.id === group.id);
+    const lane = room.workingThreads[threadId];
+    expect(lane.botId).toBe(bot.id);
+    expect(lane.startedAt).toBeGreaterThan(1);
+    const { secret } = await (await fetch(world.fixture.info.url + '/api/desktop-secret')).json() as { secret: string };
+    const stop = async (turnStartedAt: number) => {
+      const r = await fetch(world.fixture.info.url + '/api/groups/' + group.id + '/interrupt', {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-murage-surface': 'desktop', 'x-murage-surface-secret': secret },
+        body: JSON.stringify({ threadId, turnStartedAt }),
+      });
+      return { status: r.status, body: await r.json() };
+    };
+    writeFileSync(join(world.fixture.info.dataDir, 'hold-close'), '');
+    expect.soft(await stop(1)).toMatchObject({ status: 200, body: { stopped: false } });
+    expect.soft(world.rpc().some(r => r.method === 'session/cancel')).toBe(false);
+    expect(await stop(lane.startedAt)).toMatchObject({ status: 409, body: { code: 'provider_stop_unconfirmed' } });
+    expect(world.rpc().some(r => r.method === 'session/cancel')).toBe(true);
+    const presses = readFileSync(world.fixture.info.logPath, 'utf8').split('\n').filter(line => line.includes('[stop]'));
+    expect(presses).toEqual(['stale', 'unconfirmed'].map(result => `[stop] actor=desktop group=${group.id} thread=${threadId} result=${result}`));
+  } finally { await world.fixture.close(); }
+}, 120_000);

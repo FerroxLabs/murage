@@ -1,3 +1,4 @@
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { t } from "@/lib/i18n";
 import { SEND_KEYS, chooseSendKey, currentSendKey, isMacPlatform, sendKeyName, subscribeSendKey } from "@/lib/send-key";
 import { useEffect, useRef, useState, useSyncExternalStore, } from "react";
@@ -11,6 +12,7 @@ import { knownComputer } from "@/lib/surface";
 import {
   chooseAutoRail,
   chooseSidebarDensity,
+  namesAndMessageDensity,
   sidebarDensityState,
   subscribeSidebarDensity,
   type SidebarDensity,
@@ -38,6 +40,7 @@ export function ProfileFields() {
   // Nothing is saved before the profile has been read: both fields start empty, and a blur then would write two empty
   // values over the real ones. After the read, only a field that differs from what was read is a change.
   const loaded = state.config !== null;
+  useFrameDraft(loaded && (name !== (state.config?.profile?.name ?? "") || email !== (state.config?.profile?.email ?? "")));
   const save = async () => {
     if (desktop !== true || !loaded || saving.current) return;
     const profile = { name: name.trim(), email: email.trim().toLowerCase() };
@@ -176,21 +179,22 @@ export function FontRow() {
 }
 
 const DENSITY_OPTIONS: readonly { id: SidebarDensity; label: () => string }[] = [
-  { id: "compact", label: () => t("settings.sidebar.standard") },
-  { id: "comfortable", label: () => t("settings.sidebar.roomy") },
-  { id: "icons", label: () => t("settings.sidebar.rail") },
+  { id: "names", label: () => t("nav.view.names") },
+  { id: "compact", label: () => t("nav.view.two") },
+  { id: "icons", label: () => t("nav.view.pictures") },
 ];
 
 /** Sidebar density, beside the skin (it used to be a menu in the sidebar's
  *  header, next to a Collapse button that did the same thing). */
 export function SidebarDensityRow() {
   const prefs = useSyncExternalStore(subscribeSidebarDensity, sidebarDensityState, sidebarDensityState);
+  const choose = (id: SidebarDensity) => chooseSidebarDensity(id === "compact" ? namesAndMessageDensity() : id);
   return (
     <div className="max-md:hidden">
       <div id="settings-sidebar-density" className="text-[14px] font-medium text-ink">{t("settings.sidebar.label")}</div>
       <div role="radiogroup" aria-labelledby="settings-sidebar-density" className="mt-2 grid grid-cols-3 overflow-hidden rounded-lg border border-hairline">
         {DENSITY_OPTIONS.map(({ id, label }, index) => {
-          const selected = prefs.density === id;
+          const selected = (prefs.density === "comfortable" ? "compact" : prefs.density) === id;
           return (
             <button
               key={id}
@@ -203,13 +207,13 @@ export function SidebarDensityRow() {
                 if (!step) return;
                 event.preventDefault();
                 const at = (index + step + DENSITY_OPTIONS.length) % DENSITY_OPTIONS.length;
-                chooseSidebarDensity(DENSITY_OPTIONS[at].id);
+                choose(DENSITY_OPTIONS[at].id);
                 event.currentTarget.parentElement?.querySelectorAll("button")[at]?.focus();
               }}
               data-setting-control={index === 0 ? "sidebar-density-heading" : undefined}
-              onClick={() => chooseSidebarDensity(id)}
+              onClick={() => { if (!selected) choose(id); }}
               className={cn(
-                "flex h-9 items-center justify-center px-3 text-[13px] transition-colors",
+                "flex min-h-9 items-center justify-center px-2 py-1 text-center text-[13px] leading-tight transition-colors",
                 index > 0 && "border-l border-hairline",
                 selected
                   ? "bg-control font-medium text-accent-text shadow-[inset_0_0_0_1px_var(--color-accent-border)]"

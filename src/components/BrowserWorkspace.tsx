@@ -1,11 +1,13 @@
 // The Browser tab, expanded: the same native view the panel shows, given the
 // whole main column. Opened by clicking the small preview in the computer
-// panel; closing hands the tab back to the panel. Control (Take control /
+// panel; closing hands the tab back to the panel. Control (Take over /
 // Hand back) is the same lease the panel uses, so a hold survives the swap.
 import { useCallback, useEffect, useState } from "react";
 import { Globe, X } from "lucide-react";
 import { z } from "zod";
 import { api, useStore, type Bot } from "@/state/store";
+import { t } from "@/lib/i18n";
+import { browserModeOf } from "../../shared/browser-chat-state";
 import { BrowserPanel } from "./BrowserPanel";
 import { OpenBotListButton } from "./OpenBotListButton";
 
@@ -17,6 +19,7 @@ const controlSnapshotSchema = z.looseObject({
 export function BrowserWorkspace({ bot, onClose }: { bot: Bot; onClose: () => void }) {
   const { state, dispatch } = useStore();
   const control = state.computerControl[bot.id] ?? { held: false, helpReason: null };
+  const [headSlot, setHeadSlot] = useState<HTMLElement | null>(null);
   const [controlPending, setControlPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -74,11 +77,13 @@ export function BrowserWorkspace({ bot, onClose }: { bot: Bot; onClose: () => vo
           <Globe size={18} />
         </div>
         <div className="min-w-0 flex-1">
-          <h1 className="truncate text-[14px] font-semibold text-ink">{bot.name}'s browser</h1>
+          <h1 className="truncate text-[14px] font-semibold text-ink">{browserModeOf(bot) === "chrome-direct" ? t("browser.yourChrome") : `${bot.name}'s browser`}</h1>
           <p className="truncate text-[11.5px] text-ink-secondary">
             Live page · click into it to take over · the bot pauses while you drive
           </p>
         </div>
+        {/* Take over / Hand back, as in the panel's head: below a full-width page it lay under the window's edge. */}
+        <div ref={setHeadSlot} className="flex min-w-0 items-center" />
         <button
           type="button"
           onClick={onClose}
@@ -97,6 +102,7 @@ export function BrowserWorkspace({ bot, onClose }: { bot: Bot; onClose: () => vo
           controlPending={controlPending}
           onControl={controlAction}
           size="expanded"
+          controlSlot={headSlot}
           onCollapse={onClose}
         />
       </div>

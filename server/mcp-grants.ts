@@ -110,9 +110,10 @@ export class McpGrants {
 
   /** Revoke everything that points at a bot that no longer exists. */
   revokeBot(botId: string): void {
-    const before = this.grants.length;
-    this.grants = this.grants.filter(g => g.botId !== botId);
-    if (this.grants.length !== before) this.save();
+    const held = this.grants;
+    this.grants = held.filter(g => g.botId !== botId);
+    // not on disk yet: kept here too, so the next try writes it again
+    if (this.grants.length !== held.length) try { this.save(); } catch (error) { this.grants = held; throw error; }
   }
 
   /** The live grant a request's `Authorization: Bearer mcpg_…` names, or null. */

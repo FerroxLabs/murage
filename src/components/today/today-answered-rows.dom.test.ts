@@ -7,8 +7,8 @@ import { cleanup, installDOMHarness, mount, settle } from '../../testing/dom-har
 import type { NeedsSummaryRow } from '../shell/shell-contract';
 import { initialState } from '../../state/store';
 
-const fixture = vi.hoisted(() => ({ state: {} as Record<string, unknown>, api: vi.fn(async (_route?: string) => ({})), openChat: vi.fn() }));
-vi.mock('../../state/store', async original => ({ ...await original<typeof import('../../state/store')>(), useStore: () => ({ state: fixture.state, dispatch: vi.fn() }), api: fixture.api }));
+const fixture = vi.hoisted(() => ({ dispatch: vi.fn(), state: {} as Record<string, unknown>, api: vi.fn(async (_route?: string) => ({})), openChat: vi.fn() }));
+vi.mock('../../state/store', async original => ({ ...await original<typeof import('../../state/store')>(), useStore: () => ({ state: fixture.state, dispatch: fixture.dispatch }), api: fixture.api }));
 vi.mock('../shell/shell-nav', () => ({ useShellNav: () => new Proxy({ openChat: fixture.openChat }, { get: (nav, key) => Reflect.get(nav, key) ?? vi.fn() }) }));
 vi.mock("@/lib/use-surface", async original => ({ ...await original<typeof import("@/lib/use-surface")>(), useDesktopSurface: () => true }));
 vi.mock("./StarHeroCard", () => ({ StarHeroCard: () => null }));
@@ -139,4 +139,53 @@ it("keeps the rows when the pointer leaves and is back before the page has drawn
   });
   await act(async () => { app.rerender(page(rows.slice(1))); });
   expect(app.container.querySelector('[data-today-row="first"]')?.textContent).toContain("No longer waiting");
+});
+
+it("V56 Today shows a running backup, opens Backups and clears on completion", async () => {
+  const status = vi.fn().mockResolvedValue({ supported: true, enabled: true, pending: true, phase: "running" });
+  vi.stubGlobal("muragebox", { backupSchedule: { status } });
+  fixture.dispatch.mockClear();
+  try {
+    const app = mount(h(TodayView, {
+      needs: { count: 0, rowsCount: 0, stale: false, top: [], rows: [] },
+      health: { level: "ok", line: "" }, firstRun: false, chiefBotId: null, remote: false,
+    }));
+    await settle();
+    expect(app.container.textContent).toContain("Backing up");
+    const open = [...app.container.querySelectorAll("button")].find(button => button.textContent === "Open Backups");
+    expect(open).toBeDefined();
+    await act(async () => { open!.click(); });
+    expect(fixture.dispatch).toHaveBeenCalledWith({ type: "toggleAppSettings", open: true, section: "backups" });
+    status.mockResolvedValue({ supported: true, enabled: true, pending: false, phase: "idle", lastAttempt: "none" });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(app.container.textContent).not.toContain("Backing up");
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it.each([true, false])("V56 holds backup progress over an approval until the pointer leaves (pending %s)", async pending => {
+  const reading = (running: boolean) => ({ supported: true, enabled: true, pending: running, phase: running ? "running" : "idle", lastAttempt: "none" });
+  const status = vi.fn().mockResolvedValue(reading(!pending));
+  vi.stubGlobal("muragebox", { backupSchedule: { status } });
+  try {
+    fixture.api.mockResolvedValue({ messages: [{ id: "first", card: { title: "Approval needed", options: ["Allow", "Deny"],
+      requestId: "first", tool: "Bash", lowRisk: true, subtitle: "ls first" } }] });
+    const app = mount(h(TodayView, {
+      needs: { count: 1, rowsCount: 1, stale: false, top: [], rows: rows.slice(0, 1) },
+      health: { level: "ok", line: "" }, firstRun: false, chiefBotId: null, remote: false,
+    }));
+    await settle();
+    const approve = await vi.waitFor(() => {
+      const button = [...app.container.querySelectorAll("button[data-needs-quick]")].find(node => node.textContent === "Approve");
+      expect(button).toBeDefined();
+      return button!;
+    });
+    const backingUp = () => app.container.textContent?.includes("Backing up");
+    expect(backingUp()).toBe(!pending);
+    await act(async () => { approve.dispatchEvent(pointerEvent("pointerover", "mouse")); });
+    status.mockResolvedValue(reading(pending));
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(backingUp()).toBe(!pending);
+    await act(async () => { approve.dispatchEvent(pointerEvent("pointerout", "mouse", document.body)); });
+    expect(backingUp()).toBe(pending);
+  } finally { vi.unstubAllGlobals(); }
 });

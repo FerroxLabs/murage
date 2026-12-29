@@ -14,6 +14,7 @@ import { Check, Clock, CornerDownLeft, X } from "lucide-react";
 
 import { cn } from "@/lib/cn";
 import { imeComposing } from "@/lib/composer-enter";
+import { sentCardAnswer } from "@/lib/card-answer-line";
 import { t } from "@/lib/i18n";
 import { formatTime, useStore, type Message, type OptionCardData, type DisplayAction } from "@/state/store";
 import {
@@ -24,6 +25,8 @@ import {
   type QuestionAnswer,
   type QuestionSpec,
 } from "../../shared/questions";
+import { useSendAnswerAgain } from "@/lib/lost-answer";
+import { ActionLine, Button } from "./ui/Button";
 import { ChoiceIndicator, OTHER_MAX_LENGTH, OtherRow } from "./ChoiceWithOther";
 
 type CardQuestion = Omit<QuestionSpec, "options"> & { handle?: string; preserveOther?: true; options: Array<QuestionSpec["options"][number] & { handle?: string }> };
@@ -129,6 +132,20 @@ export function draftsComplete(questions: readonly CardQuestion[], drafts: Draft
   return questions.every((question, index) => answerComplete(question, answers[index]));
 }
 
+/** What an answered card shows: the answer that won, never what this copy of the card still had in its fields (another device may have
+ * answered). The picks are the card's; typed words are only in the answer's line, so a single question without a pick was typed, and an
+ * answer the picks do not say in full is also shown as it was sent. Null while the card itself says nothing yet. */
+export function settledDrafts(questions: readonly CardQuestion[], card: OptionCardData, state: QuestionCardState, answerText?: string): { drafts: Drafts; words?: string } | null {
+  if (state !== "answered" || (!card.answers?.length && !answerText)) return null;
+  const drafts = initialDrafts(questions, card.answers);
+  if (!answerText) return { drafts };
+  if (questions.length === 1 && !card.answers?.length && questions[0]!.allowOther) {
+    return { drafts: { [questionKey(questions[0]!)]: { selected: [], other: answerText } } };
+  }
+  const picked = questions.map((question) => ({ id: question.id, selected: question.options.filter((option) => drafts[questionKey(question)]?.selected.includes(optionKey(option))).map((option) => option.label) }));
+  return answersAsMessage(questions, picked) === answerText ? { drafts } : { drafts, words: answerText };
+}
+
 export type QuestionKeyAction = { type: "toggle"; index: number } | { type: "submit" } | { type: "skip" } | null;
 
 /** What a key means inside one question. Digits pick options (never while
@@ -156,6 +173,8 @@ export interface QuestionCardViewProps {
   /** when the answer was confirmed, for the "Answered · 6:33 PM" footer;
    * the persisted card carries no clock, so a reloaded card shows none */
   settledAt?: number | null;
+  /** an answered card: the whole answer in words (its line in the chat), which also has what was typed */
+  answerText?: string;
   onSubmit: (answers: QuestionAnswer[]) => void;
   onSkip: () => void;
   onSendAsMessage: (answers: QuestionAnswer[], text: string) => void;
@@ -178,13 +197,16 @@ export function QuestionCardView({
   busy = false,
   error,
   settledAt,
+  answerText,
   onSubmit,
   onSkip,
   onSendAsMessage,
 }: QuestionCardViewProps) {
   const questions = cardQuestions(card);
   const state = questionCardState(card);
-  const [drafts, setDrafts] = useState<Drafts>(() => initialDrafts(questions, card.answers));
+  const [draft, setDrafts] = useState<Drafts>(() => initialDrafts(questions, card.answers));
+  const settled = settledDrafts(questions, card, state, answerText);
+  const drafts = settled?.drafts ?? draft;
   const [confirmingSkip, setConfirmingSkip] = useState(false);
   const baseId = useId();
   // A folder-trust card (FUIGOTRUST1) is a decision, not conversation: an
@@ -369,6 +391,7 @@ export function QuestionCardView({
         })}
       </div>
 
+      {settled?.words && <p data-testid="question-answer-words" className="mt-3 whitespace-pre-wrap break-words rounded-xl border border-accent-border bg-accent/10 px-3 py-2 text-[13.5px] text-ink">{settled.words}</p>}
       {state === "expired" && (
         <p className="mt-3 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[12.5px] leading-snug text-warning">
           {trust
@@ -458,8 +481,14 @@ export function QuestionCard({
   botId,
   groupId,
   botName,
+  answerText,
+  lost = false,
 }: {
   message: Message;
+  /** the words of the answer given on this card (lib/card-answer-line.ts) */
+  answerText?: string;
+  /** no bot read that answer before Murage closed */
+  lost?: boolean;
   threadId: string;
   /** 1:1 chats: the bot whose composer route carries a late answer */
   botId?: string;
@@ -489,13 +518,14 @@ export function QuestionCard({
     setBusy(false);
     setError(text);
   };
-  return (
+  const view = (
     <QuestionCardView
       card={card}
       botName={botName}
       busy={busy}
       error={error}
       settledAt={settledAt}
+      answerText={answerText ?? sentCardAnswer(message.id)}
       onSubmit={(answers) => {
         setBusy(true);
         setError(null);
@@ -512,5 +542,18 @@ export function QuestionCard({
         dispatch({ type: "sendQuestionAsMessage", botId, groupId, threadId, requestId, displayAction: questionDisplayAction(card, message.id, answers, true), text, answers, onError: failed });
       }}
     />
+  );
+  return lost ? <div className="flex w-full max-w-[840px] flex-col gap-2">{view}<LostAnswerLine threadId={threadId} cardId={message.id} name={botName ?? t("questions.yourBot")} /></div> : view;
+}
+
+/** Under the answered card: the answer did not arrive, and the one press that sends it. */
+function LostAnswerLine({ threadId, cardId, name }: { threadId: string; cardId: string; name: string }) {
+  const again = useSendAnswerAgain(threadId, cardId);
+  return (
+    <div data-testid="answer-lost" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-warning/40 bg-card px-4 py-3 text-[13px]">
+      <p role="status" className="min-w-0 flex-1 text-ink-secondary"><strong className="font-semibold text-ink">{t("answerCard.lost")}.</strong> {t("answerCard.lostText", { name })}</p>
+      <Button action={again}>{t("sendNotice.sendAgain")}</Button>
+      <ActionLine action={again} />
+    </div>
   );
 }

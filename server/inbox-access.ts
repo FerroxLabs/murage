@@ -20,12 +20,11 @@
 // proof gets what it always got here: nothing.
 import type { IncomingHttpHeaders } from "node:http";
 
-import { senderWithheld } from "./transcript-page.ts";
 import { companionAuthorized } from "./companion-authority.ts";
 import type { InboxAccess, InboxThread } from "./inbox.ts";
 import { requestSurface, visibleToCompanion, type VisibilityStore } from "./sse-visibility.ts";
 
-interface TitledThread { threadId: string; title?: string; titleSenderSubject?: string }
+interface TitledThread { threadId: string; title?: string }
 
 /** The slice of `Store` the roster needs. Structural, like `VisibilityStore`,
  *  so the tests can state the world without a data directory. */
@@ -55,12 +54,10 @@ export function companionInboxRoute(method: string, path: string): boolean {
   return (method === "GET" && path === "/api/inbox") || (method === "POST" && path === "/api/inbox/state");
 }
 
-/** Generic Inbox labels; a title withheld from this viewer is left out. */
-export function inboxThreads(store: InboxRosterStore, viewer?: string): InboxThread[] {
-  const label = (name: string, tasks: readonly TitledThread[] | undefined, threadId: string) => {
-    const task = tasks?.find(task => task.threadId === threadId);
-    return [name, senderWithheld({ senderSubject: task?.titleSenderSubject }, viewer) ? undefined : task?.title].filter(Boolean).join(" · ");
-  };
+/** Generic Inbox labels. */
+export function inboxThreads(store: InboxRosterStore): InboxThread[] {
+  const label = (name: string, tasks: readonly TitledThread[] | undefined, threadId: string) =>
+    [name, tasks?.find(task => task.threadId === threadId)?.title].filter(Boolean).join(" · ");
   const threadIds = (record: { threadId: string; tasks?: readonly TitledThread[] }) =>
     [...new Set([record.threadId, ...(record.tasks ?? []).map(task => task.threadId)])];
   return [
@@ -69,10 +66,10 @@ export function inboxThreads(store: InboxRosterStore, viewer?: string): InboxThr
   ];
 }
 
+/** The owner lists every card, on each device in that device's scope. `viewer` "" is another person (index.ts transcriptViewer: a door
+ *  request without the owner's proof): they list none, whatever door they came through. */
 export function inboxAccessFor(store: InboxRosterStore, door: InboxDoor, viewer?: string): InboxAccess {
-  if (door === "unproven") return { owner: false, threads: [] };
-  const threads = inboxThreads(store, viewer);
-  const reader = viewer === undefined ? {} : { viewer };
-  if (door === "desktop") return { owner: true, threads, ...reader };
-  return { owner: true, threads: threads.filter(thread => visibleToCompanion(store, { scope: "thread", threadId: thread.threadId })), ...reader };
+  if (door === "unproven" || viewer === "") return { owner: false, threads: [] };
+  const threads = inboxThreads(store);
+  return { owner: true, threads: door === "desktop" ? threads : threads.filter(thread => visibleToCompanion(store, { scope: "thread", threadId: thread.threadId })) };
 }

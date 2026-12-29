@@ -81,10 +81,10 @@ it('Try again replays the kept message through ChatView without changing the sel
 });
 it('Use another AI opens the existing model picker without changing selection or retrying', async () => {
   const app = await openChat();
-  expect(document.querySelector('[role="dialog"][aria-label="Choose model"]')).toBeNull();
+  expect(document.querySelector('[role="dialog"][data-model-picker-content]')).toBeNull();
   await click(app, '[data-gateway-choose-ai]');
   await act(async () => { await vi.dynamicImportSettled(); });
-  expect(document.querySelector('[role="dialog"][aria-label="Choose model"]')).not.toBeNull();
+  expect(document.querySelector('[role="dialog"][data-model-picker-content]')).not.toBeNull();
   expect(fixture.dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'editMessage' }));
   expect(fixture.dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'updateBot' }));
   expect(fixture.dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'setModel' }));
@@ -132,4 +132,91 @@ it.each([false, true])('H145 H1: lapsed Standard shows one plain line (completio
   expect(app.container.querySelector('[data-gateway-busy], [data-gateway-send-again], [role="alert"]')).toBeNull();
   expect(app.container.textContent).toContain('Keep these exact words');
   expect(fixture.dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'editMessage' }));
+});
+
+it('a refused key after a step has run still says, on its card, to ask only for what is left', async () => {
+  const row = (name: string) => ({ id: 'refusal', at: 2, role: 'bot', kind: 'activity', tool: { name, ok: false, busy: { engine: 'Flux', reason: 'keyBlocked' } } }) as Bot['messages'][number];
+  const line = 'error: This Flux Router key is blocked. Contact support@fluxrouter.ai. Your message is kept.';
+  for (const [name, said] of [[`${line} The steps so far already ran, so ask only for what's left.`, 1], [line, 0]] as const) {
+    bot.messages = [bot.messages[0]!, row(name)];
+    const app = mount(h(ChatView, { bot }));
+    await settle();
+    expect(app.container.querySelector('[data-gateway-busy="keyBlocked"]')).not.toBeNull();
+    expect((app.container.textContent ?? '').split("so ask only for what's left").length - 1).toBe(said);
+    cleanup();
+  }
+});
+
+it.each([
+  ['no_first_response', 'Fuigo did not start answering within 2 minutes. Flux Router may be out of reach. Try again in a moment.'],
+  ['rpc_error', 'The engine could not finish this request.'],
+])('Retry after %s queues the saved routine once and shows progress immediately', async (_reason, message) => {
+  Object.assign(bot.messages[0]!, {
+    routineRunPrompt: { routineName: 'Report', trigger: 'schedule' },
+    automation: { kind: 'schedule', routineId: 'report' },
+  });
+  bot.messages[1]!.tool = { name: 'error: ' + message, ok: false };
+  const app = mount(h(ChatView, { bot }));
+  await settle();
+  const retry = [...app.container.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Retry');
+  expect(retry).toBeDefined();
+  await act(async () => { retry!.click(); });
+  const actions = fixture.dispatch.mock.calls.map(([action]) => action).filter(action => ['editMessage', 'runRoutine'].includes(action.type));
+  expect(actions).toEqual([expect.objectContaining({ type: 'runRoutine', routineId: 'report' })]);
+  expect(app.container.textContent).toContain('Starting routine');
+  expect(app.container.textContent).not.toContain('Routine started');
+  expect(retry!.isConnected && !retry!.disabled).toBe(false);
+  await act(async () => { actions[0].settled.resolve(); });
+  expect(app.container.textContent).toContain('Routine started');
+});
+
+it('a reopened Retry shows the existing queued run', async () => {
+  Object.assign(bot.messages[0]!, {
+    routineRunPrompt: { routineName: 'Report', trigger: 'manual', runId: 'original' },
+    automation: { kind: 'manual', routineId: 'report' },
+  });
+  bot.messages[1]!.tool = { name: 'error: The engine could not finish this request.', ok: false };
+  for (let i = 0; i < 2; i++) {
+    const app = mount(h(ChatView, { bot }));
+    await settle();
+    const retry = [...app.container.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Retry');
+    await act(async () => { retry!.click(); });
+    const action = fixture.dispatch.mock.calls.map(([a]) => a).filter(a => a.type === 'runRoutine').at(-1);
+    expect(action.retryOf).toBe('original');
+    await act(async () => { action.settled.resolve({ id: 'existing', routineName: 'Report', status: 'queued' }); });
+    expect(app.container.textContent).toContain('Report is queued');
+    expect(app.container.textContent).not.toContain('Routine started');
+    cleanup();
+  }
+});
+
+it.each(['chat', 'missing id', 'busy', 'older'] as const)('Retry cannot start the wrong routine for %s', async kind => {
+  if (kind !== 'chat') Object.assign(bot.messages[0]!, {
+    routineRunPrompt: { routineName: 'Report', trigger: 'manual' },
+    automation: { kind: 'manual', routineId: kind === 'missing id' ? undefined : 'report' },
+  });
+  bot.messages[1]!.tool = { name: 'error: The engine could not finish this request.', ok: false };
+  if (kind === 'busy') bot.busy = true;
+  if (kind === 'older') bot.messages.push({ id: 'later', at: 3, role: 'user', kind: 'text', text: 'New turn' });
+  const app = mount(h(ChatView, { bot }));
+  await settle();
+  const retry = [...app.container.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Retry');
+  if (kind === 'chat') {
+    expect(retry).toBeDefined();
+    await act(async () => { retry!.click(); });
+    expect(fixture.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'editMessage', messageId: 'kept-message' }));
+  } else expect(retry).toBeUndefined();
+  expect(fixture.dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'runRoutine' }));
+});
+
+it.each([false, true])('draws the missing messaging notice with Tool calls %s', async showToolCalls => {
+  fixture.state.config = { features: { showToolCalls, skillRecorder: false } } as AppState["config"];
+  const name = "Murage couldn't use the messaging other bots for this reply.";
+  bot.messages[1]!.tool = { name: "Read a file", ok: true };
+  bot.messages.push({ id: "answer", at: 3, role: "bot", kind: "text", text: "Report ready" },
+    { id: "missing", at: 4, role: "bot", kind: "activity", tool: { name, ok: false, notice: true } });
+  const app = mount(h(ChatView, { bot }));
+  await settle();
+  expect(app.container.textContent).toContain("Murage couldn't message other bots for this reply.");
+  if (!showToolCalls) expect(app.container.textContent).not.toContain("Read a file");
 });
