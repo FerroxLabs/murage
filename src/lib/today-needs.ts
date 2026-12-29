@@ -9,7 +9,7 @@
 // Exported:
 //   needsLines(input: NeedsLinesInput): NeedsLines
 //   withoutAnswered(rows, count, answered): the rows and count once a row answered from Today has left
-//   TODAY_QUIET_MS (30 min), SPEND_JUMP_RATIO (3), SPEND_JUMP_FLOOR_USD (0.5), NEEDS_LINE_CAP (3)
+//   STILL_WORKING_MS (10 min), SPEND_JUMP_RATIO (3), SPEND_JUMP_FLOOR_USD (0.5), NEEDS_LINE_CAP (3)
 //   types NeedsLinesInput, NeedsLines, NeedsLine, NeedsLineKind, NeedsTarget, ReconnectAppRow, BusyHandoffRow
 //
 // Order: Decide (approvals and questions, oldest first), then Worth a look: reconnect, failed routine, quiet bot,
@@ -24,14 +24,12 @@ import { formatClock } from "@/lib/clock-format";
 import { formatUsd } from "@/lib/usage";
 import type { Routine, RoutineRun } from "@/lib/routines";
 import { routineErrorText } from "@/lib/routine-error";
-import { workingNow } from "@/lib/working-now";
+import { STILL_WORKING_MS, workingNow } from "@/lib/working-now";
 import type { Bot } from "@/state/store";
 import type { NeedsSummaryRow } from "@/components/shell/shell-contract";
 import type { ConnectionToRestore } from "../../shared/inbox";
 import type { TodayText } from "./today-model";
 
-/** A working bot quiet this long gets a Worth a look row. Never "stuck": the server's stall stop is 60 min. */
-export const TODAY_QUIET_MS = 30 * 60_000;
 export const SPEND_JUMP_RATIO = 3;
 export const SPEND_JUMP_FLOOR_USD = 0.5;
 export const NEEDS_LINE_CAP = 3;
@@ -78,7 +76,7 @@ export interface NeedsLine {
 }
 
 /** Where a Decide row's card lives, and the bot asking (the fresh-auth prompt names it). */
-export interface NeedsRequest { threadId: string; messageId: string; version: string; botName?: string }
+export interface NeedsRequest { threadId: string; messageId: string; version: string; botName?: string; review?: boolean }
 
 /** A row answered from Today leaves at once, and the count drops with it. The count comes from ONE snapshot
  *  (APPROVALS-SIMPLE-1018, needs-inline Astra r2 Medium): `rowsCount` is the owed total of the same read as `rows`, so
@@ -172,7 +170,7 @@ export function needsLines(input: NeedsLinesInput): NeedsLines {
       // Rows arrive oldest first; an owed row with no segment is still owed and still nameable.
       const botName = row.botId ? input.botNames[row.botId] : undefined;
       const request = row.request ? { request: { ...row.request, ...(botName ? { botName } : {}) } } : {};
-      decide.push({ id: row.id, level: "decide", kind: row.segment === "question" ? "question" : "approval", text: { raw: row.line }, meta: row.meta ? { raw: row.meta } : null, detail: null, act: { key: "ux.l2a.today.act.open" }, target, ...request });
+      decide.push({ id: row.id, level: "decide", kind: row.segment === "question" ? "question" : "approval", text: { raw: row.line }, meta: row.meta ? { raw: row.meta } : null, detail: null, act: { key: row.request?.review ? "ux.l2a.today.act.review" : "ux.l2a.today.act.open" }, target, ...request });
     }
   }
 
@@ -233,19 +231,16 @@ export function needsLines(input: NeedsLinesInput): NeedsLines {
       };
     });
 
-  // Quiet bot: working, and nothing new for TODAY_QUIET_MS since the later of the turn's start and the last row.
+  // Quiet bot: working, and nothing new for STILL_WORKING_MS since the later of the turn's start and the last row.
   const quietest = new Map<string, { quiet: number; threadId: string; botName: string }>();
   for (const item of workingNow(input.bots)) {
     const bot = input.bots.find((entry) => entry.id === item.botId);
     const task = bot?.tasks?.find((entry) => entry.threadId === item.threadId);
-    // Explicit `activity === "working"` only: workingNow also counts a bare `busy` with no activity, which is not
-    // enough to call a bot quiet.
-    if (!(task?.activity === "working" || (item.threadId === bot?.threadId && bot?.activity === "working"))) continue;
     const last = task?.lastActivityAt;
     const stamps = [item.since, finite(last) && last > 0 ? last : null].filter((value): value is number => value !== null);
     if (!stamps.length) continue;
     const quiet = now - Math.max(...stamps);
-    if (quiet < TODAY_QUIET_MS) continue;
+    if (quiet < STILL_WORKING_MS) continue;
     const held = quietest.get(item.botId);
     if (!held || quiet > held.quiet) quietest.set(item.botId, { quiet, threadId: item.threadId, botName: item.botName });
   }

@@ -1115,3 +1115,12 @@ it("T2 desktop credential writer preserves W1 and unrelated additions without re
   expect(() => applyComposioCustodyDelta(state.read().composioPendingRevocations, [], [{ previous: replacement }])).not.toThrow();
   expect(() => applyComposioCustodyDelta(state.read().composioPendingRevocations, [], [{ previous: { ...replacement, attempts: 1 } }])).toThrow("credential_custody_changed");
 });
+
+it("Reconnect here takes back a previous sign-in after the desktop reopens", async () => {
+  const f = fixture({ credentials: { fluxComposioTokenError: "token_taken_over" } });
+  const old = f.credentials().fluxComposioBrokerToken;
+  const result = await f.request(reconnect);
+  expect([!!old, result.reconnected, f.credentials().fluxComposioBrokerToken !== old,
+    f.credentials().fluxComposioTokenError, f.hits.filter(hit => hit.path === "/v1/tokens").length])
+    .toEqual([true, true, true, undefined, 1]);
+});

@@ -58,11 +58,11 @@ async function noLimitsBot(name: string) {
 }
 const idle = (botId: string) => expect.poll(async () => (await ok('GET', '/api/bots?messages=0')).bots.find((b: any) => b.id === botId)?.busy === true, { timeout: 30000 }).toBe(false);
 /** The newest dumped turn whose prompt carries `text`, once its MCP servers are written. */
-async function dumpOf(text: string): Promise<any> {
+async function dumpOf(text: string, at = -1): Promise<any> {
   let dump: any;
   await expect.poll(() => {
     try {
-      const line = readFileSync(fixture.fixtureDumpLogPath, 'utf8').trim().split('\n').filter((l) => l.includes(text)).at(-1);
+      const line = readFileSync(fixture.fixtureDumpLogPath, 'utf8').trim().split('\n').filter((l) => l.includes(text)).at(at);
       dump = line ? withTurnSecrets(JSON.parse(line)) : undefined;
       return Boolean(dump?.mcpConfig?.mcpServers?.agents);
     } catch { return false; }
@@ -94,9 +94,14 @@ async function handoffMounts(a: any, b: any, label: string, route: 'delegate' | 
   return Object.keys(target.mcpConfig.mcpServers).sort();
 }
 
-it('P0 control: the owner\'s attended hand-off into an unmarked No limits teammate\'s main chat mounts the owner\'s phone jobs', async () => {
+// PHONESHARED-1028 (the owner's answer 2, "stop it"): a hand-off is never the owner's own line, so no phone tools; the lead's own turn has them.
+it('P0 the owner\'s attended hand-off into an unmarked No limits teammate\'s main chat: the lead\'s turn has the owner\'s phone jobs, the teammate\'s has none', async () => {
   const [a, b] = [await noLimitsBot('Q26 P0 lead'), await noLimitsBot('Q26 P0 mate')];
-  expect(await handoffMounts(a, b, 'q26 p0')).toContain('phoneJobs');
+  const mounts = await handoffMounts(a, b, 'q26 p0');
+  expect(mounts).toContain('agents');
+  expect(mounts).not.toContain('phoneJobs');
+  // the lead's own turn, not the later one that brings the teammate's answer
+  expect(Object.keys((await dumpOf('q26 p0 source', 0)).mcpConfig.mcpServers)).toContain('phoneJobs');
 }, 120000);
 
 it('P1 the same hand-off into a main chat an earlier unproven send marked ends the mark but not its ancestry: no phone jobs', async () => {

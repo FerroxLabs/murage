@@ -1,5 +1,14 @@
+import "@/lib/face-g6a-words";
 import { useEffect, useRef, useState } from "react";
 import { api, useStore, type Bot } from "@/state/store";
+import { ArrowUp, FileText, Folder, X } from "lucide-react";
+import { t } from "@/lib/i18n";
+import { Button, IconButton } from "./ui/Button";
+import { Card } from "./ui/Card";
+import { Field, Select } from "./ui/Field";
+import { PickRow } from "./ui/PickRow";
+import { Lead, Row, Rows } from "./ui/Row";
+import "./ui/look-more.css";
 import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "./ui/BoxShell";
 
 import { LayerSurface } from "./LayerSurface";
@@ -26,7 +35,7 @@ export function RoutineWatchPicker({ bots, onClose, lifecycle }: { bots: Bot[]; 
   const layer = useCalendarLayer(dialog, "routine-watch", onClose, lifecycle, "select");
   useEffect(() => {
     let active = true;
-    setChoices([]); setSelected(""); setError(""); setLoading(true);
+    setChoices([]); setSelected(""); setTruncated(false); setError(""); setLoading(true);
     if (!botId) { setLoading(false); return; }
     api(`/api/bots/${encodeURIComponent(botId)}/watch-files?directory=${encodeURIComponent(directory)}`)
       .then(value => { if (active) { setChoices(value.entries); setTruncated(value.truncated); } })
@@ -48,38 +57,64 @@ export function RoutineWatchPicker({ bots, onClose, lifecycle }: { bots: Bot[]; 
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not prepare this watch."); }
     finally { submitGate.current = false; setWorking(false); }
   };
-  const field = "min-h-11 w-full rounded-lg border border-hairline/50 bg-inset px-3 py-2 text-[13px] text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
-  return <LayerSurface handle={layer}><div className="overlay-inset fixed inset-0 flex items-center justify-center bg-black/60 p-3" style={{ bottom: "auto", height: "var(--vvh-inset)" }}><div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="watch-picker-title"
-    className={`${BOX_FRAME} max-h-[calc(var(--vvh,100dvh)-24px)] w-[min(540px,calc(100vw-24px))] rounded-2xl border border-hairline bg-panel text-ink shadow-2xl`}>
-    <BoxHead className="border-b border-hairline/40 px-5 py-4"><h2 id="watch-picker-title" className="text-[18px] font-semibold">Watch a file</h2></BoxHead>
-    <BoxBody className="p-5">
-    <p className="text-[13px] text-ink-secondary">Choose a file in a bot’s working folder. Review and confirm the watch in chat before checks begin.</p>
-    <form id="routine-watch-form" className="mt-4 space-y-4" onSubmit={event => { event.preventDefault(); void propose(); }}>
-      <label className="block text-[13px]">Working folder for
-        <select className={`${field} mt-1`} value={botId} disabled={working} onChange={event => { setBotId(event.target.value); setDirectory(""); }}>
-          {bots.map(bot => <option key={bot.id} value={bot.id}>{bot.name}</option>)}
-        </select>
-      </label>
-      <fieldset className="rounded-lg border border-hairline/50 p-3" disabled={working}>
-        <legend className="px-1 text-[13px]">Choose an existing file</legend>
-        <div className="mb-2 break-all text-[12px] text-ink-secondary">{directory || "Working folder"}</div>
-        {directory && <button type="button" className="mb-2 min-h-11 rounded-lg border border-hairline/50 px-3 text-[13px]" onClick={() => setDirectory(directory.split("/").slice(0, -1).join("/"))}>Up one folder</button>}
-        <div className="space-y-1">
-          {choices.map(choice => choice.directory ? <button key={choice.relativePath} type="button" className="block min-h-11 w-full break-all rounded-lg px-2 py-2 text-left text-[13px] hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent" onClick={() => setDirectory(choice.relativePath)}>{choice.name}/</button>
-            : <label key={choice.relativePath} className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-[13px] hover:bg-raised"><input type="radio" name="watch-file" value={choice.relativePath} checked={selected === choice.relativePath} onChange={() => setSelected(choice.relativePath)} /><span className="min-w-0 break-all">{choice.name}</span></label>)}
-          {loading && <p role="status" className="text-[13px] text-ink-secondary">Loading files…</p>}
-          {!loading && !choices.length && !error && <p className="text-[13px] text-ink-secondary">No supported files here. Choose a regular file up to 1 MB; private setup files are excluded.</p>}
-        </div>
-        {truncated && <p className="mt-2 text-[12px] text-ink-secondary">This folder has more entries than can be shown. Choose a smaller subfolder.</p>}
-      </fieldset>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <label className="text-[13px]">Every (minutes)<input className={`${field} mt-1`} type="number" min={5} max={1440} value={everyMinutes} onChange={event => setEveryMinutes(Number(event.target.value))} required /></label>
-        <label className="text-[13px]">Expires after (days)<input className={`${field} mt-1`} type="number" min={1} max={365} value={days} onChange={event => setDays(Number(event.target.value))} required /></label>
-        <label className="text-[13px]">Maximum checks<input className={`${field} mt-1`} type="number" min={1} max={10000} value={maxChecks} onChange={event => setMaxChecks(Number(event.target.value))} required /></label>
+  const bot = bots.find(candidate => candidate.id === botId);
+  const help = error === "Choose an existing working folder for this bot before creating a file watch" && bot
+    ? t("ux.face-g6a.watch.noFolder", { bot: bot.name })
+    : error || (!selected && !loading ? t("ux.face-g6a.watch.choose") : "");
+  const limits = [
+    { label: t("ux.face-g6a.watch.minutes"), value: everyMinutes, set: setEveryMinutes, min: 5, max: 1440 },
+    { label: t("ux.face-g6a.watch.days"), value: days, set: setDays, min: 1, max: 365 },
+    { label: t("ux.face-g6a.watch.max"), value: maxChecks, set: setMaxChecks, min: 1, max: 10000 },
+  ];
+  return <LayerSurface handle={layer}>
+    <div className="overlay-inset fixed inset-x-0 top-0 flex h-[var(--vvh-inset)] items-center justify-center bg-black/50 min-[520px]:p-6">
+      <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="watch-picker-title"
+        className={`${BOX_FRAME} lk-dialog max-h-full w-full max-w-[560px] max-[520px]:h-full`}>
+        <BoxHead className="lk-dialog-head">
+          <h2 id="watch-picker-title" className="lk-dialog-title">{t("ux.face-g6a.watch.title")}</h2>
+          <IconButton icon={X} name={t("projects.dialog.close")} onClick={onClose} />
+        </BoxHead>
+        <BoxBody className="lk-dialog-body">
+          <p className="text-ink-secondary">{t("ux.face-g6a.watch.intro")}</p>
+          <form id="routine-watch-form" className="space-y-4" onSubmit={event => { event.preventDefault(); void propose(); }}>
+            <div className="space-y-1">
+              <label htmlFor="watch-bot" className="lk-meta">{t("ux.face-g6a.watch.bot")}</label>
+              <Select id="watch-bot" label={t("ux.face-g6a.watch.bot")} value={botId} disabled={working} onChange={event => { setBotId(event.target.value); setDirectory(""); }}>
+                {bots.map(bot => <option key={bot.id} value={bot.id}>{bot.name}</option>)}
+              </Select>
+            </div>
+            {(!error || directory || choices.length > 0) && <div className="space-y-1">
+              <p id="watch-file" className="lk-meta break-all">{t("ux.face-g6a.watch.file")}{directory && ` · ${directory}`}</p>
+              <Card className="p-1">
+                <fieldset disabled={working} aria-labelledby="watch-file" className="min-w-0">
+                  {directory && <Rows><Row lead={<Lead icon={ArrowUp} />} title={t("ux.face-g6a.watch.up")} onOpen={() => setDirectory(directory.split("/").slice(0, -1).join("/"))} /></Rows>}
+                  {choices.map(choice => choice.directory
+                    ? <Rows key={choice.relativePath}><Row lead={<Lead icon={Folder} />} title={choice.name + "/"} onOpen={() => setDirectory(choice.relativePath)} /></Rows>
+                    : <PickRow key={choice.relativePath} lead={<Lead icon={FileText} />} title={choice.name} type="radio" name="watch-file"
+                        value={choice.relativePath} checked={selected === choice.relativePath} onChange={() => setSelected(choice.relativePath)} />)}
+                  {loading && <p role="status" className="lk-meta p-2">{t("ux.face-g6a.watch.loading")}</p>}
+                  {!loading && !choices.length && !error && <p className="lk-meta p-2">{t("ux.face-g6a.watch.empty")}</p>}
+                  {truncated && <p className="lk-meta p-2">{t("ux.face-g6a.watch.truncated")}</p>}
+                </fieldset>
+              </Card>
+            </div>}
+            <div className="grid gap-3 min-[520px]:grid-cols-3">
+              {limits.map(({ label, value, set, min, max }) => <div key={label} className="flex min-w-0 flex-col justify-end gap-1">
+                <label className="lk-meta" htmlFor={`watch-${max}`}>{label}</label>
+                <Field id={`watch-${max}`} label={label} type="number" min={min} max={max} value={value} onChange={event => set(Number(event.target.value))} required />
+              </div>)}
+            </div>
+            <p className="lk-meta">{t("ux.face-g6a.watch.readOnly")}</p>
+            {help && <p id="watch-reason" role={error ? "alert" : "status"} className="lk-meta">{help}</p>}
+          </form>
+        </BoxBody>
+        <BoxFoot className="lk-dialog-foot">
+          <Button kind="quiet" onClick={onClose}>{t("projects.common.cancel")}</Button>
+          <Button kind="primary" type="submit" form="routine-watch-form" aria-describedby={help ? "watch-reason" : undefined} disabled={!selected || loading || working}>
+            {working ? t("ux.face-g6a.watch.preparing") : t("ux.face-g6a.watch.review")}
+          </Button>
+        </BoxFoot>
       </div>
-      <p className="text-[12px] text-ink-secondary">Read-only. No bot runs. Only changes appear in Inbox; quiet hours follow notification settings.</p>
-    </form>
-    </BoxBody>
-    <BoxFoot className="flex-wrap border-t border-hairline/40 px-5 py-4">{error && <p role="alert" className="w-full text-[13px] text-danger">{error}</p>}<button type="button" onClick={onClose} className="min-h-11 rounded-lg border border-hairline/50 px-4 text-[13px]">Cancel</button><button type="submit" form="routine-watch-form" disabled={!selected || loading || working} className="min-h-11 rounded-lg bg-accent px-4 text-[13px] font-medium text-white disabled:opacity-50">{working ? "Preparing…" : "Review in chat"}</button></BoxFoot>
-  </div></div></LayerSurface>;
+    </div>
+  </LayerSurface>;
 }

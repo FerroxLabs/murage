@@ -147,3 +147,21 @@ export function useKeyboardInset(): number {
   }, []);
   return inset;
 }
+
+/** Whether a software keyboard is up, as React state: whatever the pan, like `data-keyboard`. */
+export function useKeyboardOpen(): boolean {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const apply = () => setOpen(isKeyboardOpen({ innerHeight: window.innerHeight, height: vv.height }));
+    vv.addEventListener("resize", apply);
+    window.addEventListener("resize", apply);
+    apply();
+    return () => {
+      vv.removeEventListener("resize", apply);
+      window.removeEventListener("resize", apply);
+    };
+  }, []);
+  return open;
+}

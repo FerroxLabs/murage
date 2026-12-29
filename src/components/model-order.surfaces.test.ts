@@ -14,11 +14,11 @@ import { ModelCatalogRows } from "./ModelsSettings";
 import { ServerCard } from "./LocalModelsSettings";
 import { ImageSettingsView, type ImageModel } from "./ImageSettings";
 import { EngineSetup } from "./EngineSetup";
-import { LimitBackupRow } from "./ThreadFollowControls";
+import { LimitBackupRow } from "./BotModelRows";
 import type { Bot, InstanceInfo } from "../state/store";
 
 const fixture = vi.hoisted(() => ({ state: { bots: [], instances: [] as unknown[], engineNote: "", localOnlyEngines: [] }, dispatch: vi.fn() }));
-vi.mock("@/state/store", () => ({ useStore: () => fixture, api: vi.fn(async () => ({ engines: [], connections: [] })) }));
+vi.mock("@/state/store", async original => ({ ...await original<typeof import("../state/store")>(), useStore: () => fixture, api: vi.fn(async () => ({ engines: [], connections: [] })) }));
 beforeAll(async () => {
   Object.defineProperty(window, "muragebox", { configurable: true, value: { platform: "linux" } });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -35,64 +35,82 @@ const options = [
 const doc = (markup: string) => { const container = document.createElement("div"); container.innerHTML = markup; return container; };
 const engine = { instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", snapshot: { state: "available", authenticated: true }, models: { default: "claude-opus-5", options } } as PickerEngine;
 
-function pickerProps(contained: boolean): ModelPickerDialogProps {
-  const rows = pickerModels(engine, []);
-  return { bot: { id: "fixture", modelSelection: { instanceId: "claude", model: "claude-opus-5" } }, engine, active: engine,
-      root: { current: null }, contained, rows, query: "", limit: 100, connections: [], error: "", fleetError: "", refreshing: false,
-      prefs: { favorites: [], recent: [] }, selectedKey: pickerKey({ instanceId: "claude", model: "claude-opus-5" }), selectedLabel: "Claude Opus 5",
-      setQuery: vi.fn(), setLimit: vi.fn(), setEngineId: vi.fn(), refresh: vi.fn(), save: vi.fn(), pick: vi.fn(), manage: vi.fn(), manageLocal: vi.fn(), openOwnAccount: vi.fn(),
+function pickerProps(contained: boolean, options = engine.models.options): ModelPickerDialogProps {
+  const claude = { ...engine, models: { ...engine.models, options } };
+  return { bot: { id: "fixture", name: "Fixture", modelSelection: { instanceId: "claude", model: "claude-opus-5" } }, instances: [claude],
+      root: { current: null }, shape: contained ? "column" : "columns", query: "", connections: [], loaded: true, error: "", fleetError: "", refreshing: false, locked: false,
+      prefs: { favorites: [], recent: [] }, selectedLabel: "Opus 5",
+      setQuery: vi.fn(), refresh: vi.fn(), save: vi.fn(), pick: vi.fn(), settings: vi.fn(), close: vi.fn(),
     } as unknown as ModelPickerDialogProps;
-
+}
+/** The shared order, as the picker draws it: the current models, then the older ones once "Older models" is open. The model in use is never folded. */
+const drawn = (options: PickerEngine["models"]["options"]) => {
+  const rows = orderModels(pickerModels({ ...engine, models: { ...engine.models, options } }, []).map(row => ({ ...row, id: row.selection.model })));
+  const inUse = (row: { id: string }) => row.id === "claude-opus-5";
+  const name = (row: { label: string }) => row.label.replace(/^Claude /, "");
+  return { lead: rows.filter(row => !row.older || inUse(row)).map(name), older: rows.filter(row => row.older && !inUse(row)).map(name) };
+};
+const names = (root: ParentNode) => [...root.querySelectorAll("[data-model-choice] .mp-words > b")].map(node => node.textContent);
+async function open(props: ModelPickerDialogProps) {
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container);
+  await act(async () => { root.render(h(ModelPickerDialog, props)); });
+  return { container, close: async () => { await act(async () => { root.unmount(); }); container.remove(); } };
 }
 
 describe("real model surfaces use the shared order", () => {
   it("keeps every ordering label in one English inventory", () => {
     const inventory = readFileSync("server/testing/pinned/verification/model-order.md", "utf8");
-    expect(inventory).toContain("| Older versions | ModelPickerDialog, ModelsSettings, OrderedModelOptions |");
-    expect(inventory).toContain("| Current model: {model} | ThreadFollowControls |");
+    expect(inventory).toContain("| Older versions | ModelsSettings, OrderedModelOptions |");
+    expect(inventory).toContain("| Older models | ModelPickerDialog |");
+    expect(inventory).toContain("| Current model: {model} | BotModelRows |");
     expect(inventory).toContain("| base · {model} |");
     expect(inventory).toContain("| direct · {model} |");
   });
-  it.each([false, true])("desktop/web and phone picker (contained=%s), including the older divider and selected row", contained => {
-    const props = pickerProps(contained);
-    const expected = orderModels(props.rows.map(row => ({ ...row, id: row.selection.model })));
-    const document = doc(render(h(ModelPickerDialog, props)));
-    expect([...document.querySelectorAll("[data-model-choice] span.truncate")].map(node => node.textContent)).toEqual(expected.map(row => row.label));
-    expect(document.querySelector("[data-model-older-divider]")?.textContent).toBe("Older versions");
-    expect(document.querySelector('[data-model-choice][aria-pressed="true"]')?.textContent).toContain("Claude Opus 5");
+  it.each([false, true])("desktop/web and phone picker (contained=%s), including the older fold and selected row", async contained => {
+    const expected = drawn(options), { container, close } = await open(pickerProps(contained));
+    try {
+      expect(names(container)).toEqual(expected.lead);
+      expect(container.querySelector('[data-model-choice][aria-checked="true"]')?.textContent).toContain("Opus 5");
+      const fold = container.querySelector<HTMLButtonElement>("[data-older-models]")!;
+      expect(fold.textContent).toBe(`Older models${expected.older.length}`);
+      await act(async () => { fold.click(); });
+      expect(names(container)).toEqual([...expected.lead, ...expected.older]);
+    } finally { await close(); }
   });
-  it("renders the complete Claude screenshot with exactly one quiet older divider", () => {
+  it("renders the complete Claude screenshot with exactly one quiet older fold", async () => {
     const screenshot = [
       ["claude-fable-5", "Claude Fable 5", 50], ["claude-fable-5-1", "Claude Fable 5.1", 50], ["claude-fable-5-2", "Claude Fable 5.2", 50],
       ["claude-opus-5", "Claude Opus 5", 25], ["claude-opus-5-5", "Claude Opus 5.5", 25],
       ["claude-sonnet-5", "Claude Sonnet 5", 15], ["claude-sonnet-5-5", "Claude Sonnet 5.5", 15],
       ["claude-haiku-4-5", "Claude Haiku 4.5 (latest)", 5], ["claude-haiku-5-5", "Claude Haiku 5.5", 0.5],
     ].map(([id, label, price]) => ({ id: String(id), label: String(label), pricing: { outputPerMillion: Number(price), source: "fixture", updatedAt: 1 } }));
-    const props = pickerProps(true);
-    props.rows = pickerModels({ ...engine, models: { ...engine.models, options: screenshot } }, []);
-    const expected = orderModels(props.rows.map(row => ({ ...row, id: row.selection.model })));
-    const document = doc(render(h(ModelPickerDialog, props)));
-    expect([...document.querySelectorAll("[data-model-choice] span.truncate")].map(node => node.textContent)).toEqual(expected.map(row => row.label));
-    expect(document.querySelectorAll("[data-model-older-divider]")).toHaveLength(1);
-    expect(document.querySelector("[data-model-older-divider]")!.nextElementSibling!.textContent).toContain("Claude Fable 5.1");
-    expect(document.textContent).not.toContain("(latest)");
+    const expected = drawn(screenshot), { container, close } = await open(pickerProps(true, screenshot));
+    try {
+      expect(container.querySelectorAll("[data-older-models]")).toHaveLength(1);
+      expect(expected.older[0]).toBe("Fable 5.1");
+      await act(async () => { container.querySelector<HTMLButtonElement>("[data-older-models]")!.click(); });
+      expect(names(container)).toEqual([...expected.lead, ...expected.older]);
+      expect(container.querySelector("[data-older-models]")!.nextElementSibling!.textContent).toContain("Fable 5.1");
+      expect(container.textContent).not.toContain("(latest)");
+    } finally { await close(); }
   });
   it.each([false, true])("arrow keys follow all visible choices at contained=%s", async contained => {
-    const container = document.createElement("div"); document.body.append(container);
-    const root = createRoot(container), props = pickerProps(contained);
+    const { container, close } = await open(pickerProps(contained));
     try {
-      await act(async () => { root.render(h(ModelPickerDialog, props)); });
-      const buttons = [...container.querySelectorAll<HTMLButtonElement>("[data-model-choice]")];
+      await act(async () => { container.querySelector<HTMLButtonElement>("[data-older-models]")!.click(); });
+      // One column: the accounts stand in the same line. Two columns: the models are a column of their own.
+      const buttons = [...container.querySelectorAll<HTMLButtonElement>(contained ? ".mp-acct, button.mp-section, [data-older-models], [data-model-choice]" : "[data-model-choice]")];
       expect(buttons.length).toBeGreaterThan(3);
       buttons[0]!.focus();
       for (const button of buttons.slice(1)) {
-        await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+        await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })); });
         expect(document.activeElement).toBe(button);
       }
-      await act(async () => { buttons.at(-1)!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+      await act(async () => { buttons.at(-1)!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })); });
       expect(document.activeElement).toBe(buttons[0]);
-      expect(container.querySelector("[data-model-older-divider]")?.closest("button")).toBeNull();
-    } finally { await act(async () => { root.unmount(); }); container.remove(); }
+      expect(container.querySelector("[data-older-models]")?.hasAttribute("data-model-choice")).toBe(false);
+    } finally { await close(); }
   });
   it("native engine price metadata reaches the real picker without being replaced by a snapshot", () => {
     const rows = pickerModels(engine, []);
@@ -125,24 +143,19 @@ describe("real model surfaces use the shared order", () => {
     expect(ordered.find(row => row.selection.model === pinned)!.key).toBe(selectedKey);
   });
   it.each([false, true])("both billing accounts remain selectable in the rendered picker (favorites=%s)", async starred => {
-    const props = pickerProps(true), container = document.createElement("div");
-    props.rows = ["personal", "work"].map(account => {
-      const selection = { instanceId: "claude", connectionId: account, model: "flux-pinned-claude-fable-5-1" };
-      return { key: pickerKey(selection), selection, label: "Claude Fable 5.1", group: account, provider: "flux" };
-    });
-    props.selectedKey = props.rows[0]!.key;
-    props.prefs.favorites = starred ? props.rows.map(row => row.key) : [];
-    const root = createRoot(container);
+    const connections = ["personal", "work"].map(id => ({ id, preset: "flux", label: id, enabled: true, configured: true, protocol: "openai", revision: "1", catalog: { models: [], stale: false } })) as unknown as PublicProviderConnection[];
+    const model = "flux-pinned-claude-fable-5-1", key = (connectionId: string) => pickerKey({ instanceId: "claude", connectionId, model });
+    const props = { ...pickerProps(false), connections, query: "fable 5.1", prefs: { favorites: starred ? ["personal", "work"].map(key) : [], recent: [] } } as ModelPickerDialogProps;
+    const { container, close } = await open(props);
     try {
-      await act(async () => { root.render(h(ModelPickerDialog, props)); });
-      const buttons = [...container.querySelectorAll<HTMLButtonElement>("[data-model-choice][aria-pressed]")];
-      expect(buttons).toHaveLength(2);
-      expect(buttons.map(button => button.querySelector("span.truncate")!.textContent)).toEqual(["personal · Claude Fable 5.1", "work · Claude Fable 5.1"]);
+      const buttons = [...container.querySelectorAll<HTMLButtonElement>("[data-model-choice]")];
+      expect(buttons.map(button => button.dataset.modelKey)).toEqual(["personal", "work"].map(key));
+      expect(buttons.map(button => button.querySelector("small")!.textContent)).toEqual(["Claude · with Flux Router · personal · Flux credit", "Claude · with Flux Router · work · Flux credit"]);
       for (const [index, button] of buttons.entries()) {
         await act(async () => { button.click(); });
-        expect(props.pick).toHaveBeenLastCalledWith(props.rows[index]!.selection);
+        expect(vi.mocked(props.pick).mock.lastCall![0]).toEqual({ instanceId: "claude", connectionId: ["personal", "work"][index], model });
       }
-    } finally { await act(async () => { root.unmount(); }); }
+    } finally { await close(); }
   });
   it("EngineSetup keeps the default recommendation with the shared list's corrected freshness label", () => {
     const instance = { ...engine, snapshot: { state: "unavailable" }, models: { default: "claude-haiku-4-5", options }, install: { native: true, platform: "linux" } } as InstanceInfo;

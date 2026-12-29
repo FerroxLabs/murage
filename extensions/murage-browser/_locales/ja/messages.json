@@ -80,7 +80,7 @@
     "message": "Murage に接続されていません"
   },
   "spBotLine": {
-    "message": "$BOT$ は「$CONVERSATION$」で作業中",
+    "message": "$BOT$ · $CONVERSATION$",
     "placeholders": {
       "bot": {
         "content": "$1"
@@ -105,12 +105,6 @@
   "spStateYourTurn": {
     "message": "あなたの番"
   },
-  "spModeStep": {
-    "message": "毎ステップ確認"
-  },
-  "spModeTask": {
-    "message": "作業ごとに一度確認"
-  },
   "spModeFull": {
     "message": "完全許可"
   },
@@ -133,7 +127,7 @@
     "message": "このタブを共有"
   },
   "btnUnshare": {
-    "message": "共有を解除"
+    "message": "外す"
   },
   "spTaskTitle": {
     "message": "この作業"
@@ -247,22 +241,6 @@
   "spModeTitle": {
     "message": "承認モード"
   },
-  "spHintStep": {
-    "message": "サイトを変更する操作の前に、$BOT$ が毎回確認します。",
-    "placeholders": {
-      "bot": {
-        "content": "$1"
-      }
-    }
-  },
-  "spHintTask": {
-    "message": "サイトごとにカードを1枚確認した後、$BOT$ がタスクを進めます。",
-    "placeholders": {
-      "bot": {
-        "content": "$1"
-      }
-    }
-  },
   "spHintFull": {
     "message": "通常の操作ではカードを表示しません。あなたにしかできないことは、これまでどおりあなたに戻ります。"
   },
@@ -275,7 +253,7 @@
     }
   },
   "spUnshareAria": {
-    "message": "$SITE$ の共有を解除",
+    "message": "$SITE$ を外す",
     "placeholders": {
       "site": {
         "content": "$1"
@@ -301,18 +279,10 @@
     "message": "Murage に接続"
   },
   "spSetupBody": {
-    "message": "接続する前に、Murage がこのブラウザを設定する必要があります。Murage アプリでボットのブラウザパネルを開き、「Use my Chrome」を選んで「Set up my browser」を押してください。そのあと、ここで「接続を確認」を押してください。"
+    "message": "このパソコンで Murage を開いてください。ボットの「ブラウザー」タブで「My Chrome + extension」を選び、「Authorize connection」を押してください。"
   },
   "spCheckConnection": {
     "message": "接続を確認"
-  },
-  "spProfile": {
-    "message": "Chrome プロファイル: $PROFILE$",
-    "placeholders": {
-      "profile": {
-        "content": "$1"
-      }
-    }
   },
   "spBodyWorking": {
     "message": "共有したタブで作業中です。"
@@ -321,7 +291,12 @@
     "message": "再開するまでタブは非公開のままです。"
   },
   "spBodyStopped": {
-    "message": "このタスクは停止されました。新しい会話でもう一度開始するようボットに頼んでください。"
+    "message": "このタスクは停止しています。Murage を開き、$BOT$ のチャットで「再開」を押してください。",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
   },
   "spBodyReconnect": {
     "message": "Murage がこのボットを再接続するのを待っています。"
@@ -339,13 +314,13 @@
     "message": "タブを共有する前に、Murage でこのボットを再開してください。"
   },
   "spErrTabOwned": {
-    "message": "このタブはすでに別のボットが使っています。"
+    "message": "このタブはすでに別のタスクが使っています。"
   },
   "spErrUnknownBinding": {
     "message": "先に Murage でブラウザのタスクを開始してください。"
   },
   "spErrBindingStopped": {
-    "message": "このタスクは停止されました。新しい会話でもう一度開始するようボットに頼んでください。"
+    "message": "このタスクは停止しています。Murage を開き、ボットのチャットで「再開」を押してください。"
   },
   "spErrGeneric": {
     "message": "ブラウザの操作を完了できませんでした。接続を確認して、もう一度お試しください。"
@@ -394,9 +369,6 @@
   "spPhaseWaiting": {
     "message": "あなたの操作を待っています"
   },
-  "btnNewTask": {
-    "message": "新しいタスクを始める"
-  },
   "spRecoveryReshare": {
     "message": "Murage for Chrome は新しく始まりました。続けるには、タブをもう一度共有してください。"
   },
@@ -436,5 +408,79 @@
         "content": "$1"
       }
     }
+  },
+  "spReady": {
+    "message": "$BOT$ は準備できています",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spBodyReady": {
+    "message": "いま動いているものはありません。Murage で $BOT$ に頼んでください。",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spFinished": {
+    "message": "$BOT$ の作業が終わりました",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spBodyFinished": {
+    "message": "いまは何も動いていません。"
+  },
+  "spIdle": {
+    "message": "いまこの Chrome を使っているボットはいません。Murage でボットに頼むと、ここに表示されます。"
+  },
+  "spShareWhen": {
+    "message": "$BOT$ のタスクの実行中にタブを共有できます。",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spNowStep": {
+    "message": "$BOT$ は毎回のステップで確認します。",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spNowTask": {
+    "message": "$BOT$ はタスクごとに1回確認します。",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spPickStep": {
+    "message": "毎ステップ確認にする"
+  },
+  "spPickTask": {
+    "message": "タスクごとに1回の確認にする"
+  },
+  "spNoLimits": {
+    "message": "$BOT$ はここでは「制限なし」です。アカウントや大量のデータを削除する前を除き、確認せずに操作します。",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spErrShareChanged": {
+    "message": "そのタブは共有されませんでした。もう一度「共有」を押してください。"
+  },
+  "spMore": {
+    "message": "その他"
   }
 }

@@ -1,0 +1,11 @@
+{
+  "title": "Freigaben für diesen Chat",
+  "scope": "Nur dieser Chat. Neue Chats mit {bot} starten mit {level}.",
+  "ask": "Fragt vor jeder Aktion, die dein Ja braucht.",
+  "auto": "Fragt eventuell vor Zahlungen, öffentlichen Beiträgen oder Löschungen.",
+  "full": "Kann ohne Rückfrage Schlüssel lesen und Dateien löschen.",
+  "unlimited": "Hält nur bei Anzeichen einer vollständigen Löschung an.",
+  "compare": "Stufen vergleichen",
+  "change": "Freigaben für {bot} ändern?",
+  "payment": "Nach Inhalten von außen werden Zahlungen abgelehnt."
+}

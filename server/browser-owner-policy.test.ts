@@ -30,6 +30,7 @@ describe("the tier answers (DESIGN 3)", () => {
     ["PUT", "/api/config", { profile: { name: "A" } }], ["PUT", "/api/config", { tts: { key: "k" }, language: "fr" }], ["PUT", "/api/config", { xai: { key: "k" } }],
     ["POST", "/api/flux-connection", { key: "k" }], ["DELETE", "/api/flux-connection"], ["POST", "/api/provider-connections/mutate", { preset: "google", key: "k" }],
     ["POST", "/api/starter-profiles", { profileId: "starter-solo-business" }], ["POST", "/api/starter-profiles", { action: "catalog" }],
+    ["PATCH", "/api/groups/g1", { section: null, undo: { section: "Studio", projects: [], back: [] } }],
     ["PATCH", "/api/bots/b1", { name: "x", persona: "y", modelSelection: {}, cwd: "/home/x", section: "s", fullAccess: false, autoApprove: false }],
     ["PATCH", "/api/bots/b1", { useMyChrome: false, browserTransport: null, phoneApps: [], approvePeerComms: false, computer: "cloud" }],
     ["PATCH", "/api/bots/b1/tasks/t1", { title: "x", modelSelection: {}, cwd: "/x" }], ["PATCH", "/api/groups/g1", { name: "r", memberIds: ["a"] }],
@@ -244,6 +245,7 @@ const INVENTORY_NO_RULE = [
   "POST /api/groups/a/project/duplicate",
   "POST /api/groups/a/project/export",
   // the 1.0.26 update line's Keep / Remove limit and Keep asking / OK / Turn on: desktop-only, a remembered browser is refused
+  "POST /api/groups/a/project/files/undo",
   "POST /api/groups/a/project/limit",
   // group P (q1026-foldp): POST project/memory-drop (this row), POST tasks/a/move, PUT project/files and PUT project/sources stay refused to a remembered browser until decided
   "POST /api/groups/a/project/memory-drop",
@@ -424,6 +426,7 @@ describe("the matrix over every ROUTE_POLICY request", () => {
     expect(unruled).toEqual(INVENTORY_NO_RULE);
     // MAIN RULING INT-CONFLICT-DEFAULT: retain the old HighLevel sample refusal alongside the newly discovered sample.
     expect(tier("DELETE", "/api/highlevel/connections/hl_AAAA", {}).tier).toBe("refused");
+    for (const retired of ["/api/groups/a/project/files/place", "/api/project-drops"]) expect(tier("POST", retired, {}).tier).toBe("refused");
     for (const line of unruled) { const [method, sample] = line.split(" ") as [string, string]; expect(tier(method, sample, {}).tier, line).toBe("refused"); }
   });
   it("every write a browser may reach carries a body read when its answer depends on the body", () => {

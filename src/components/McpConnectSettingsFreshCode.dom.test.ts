@@ -76,7 +76,8 @@ describe("Settings row Connect in a plain cloud browser, nothing injected", () =
     status = "ready";
     await tick(2500);
     expect(byText(view.container, "Connect")).toBeUndefined();
-    expect(view.container.querySelector('[role="status"]')).toBeNull();
+    expect(Array.from(view.container.querySelectorAll('[role="status"]'), el => el.textContent))
+      .toEqual(["Only add servers you trust. New servers stay off until you turn them on."]);
     expect(view.container.textContent).not.toMatch(/computer app|desktop/i);
   });
 });

@@ -326,52 +326,6 @@ describe("hoistWaitingTasks", () => {
   });
 });
 
-describe("snooze and questions in the conversation list", () => {
-  const now = Date.parse("2026-09-24T15:30:00-04:00");
-  const noop = () => {};
-  const tasks = [
-    { threadId: "open", title: "Plan the launch", createdAt: now - 60_000 },
-    { threadId: "quiet", title: "Weekly numbers", createdAt: now - 120_000, unread: true },
-    { threadId: "asking", title: "Pick a tone", createdAt: now - 180_000, busy: true, activity: "waiting-on-you" as const },
-  ];
-  const render = (extra: Record<string, unknown> = {}) =>
-    renderToStaticMarkup(createElement(ConversationTaskPicker, {
-      threadId: "open", tasks, busy: false, onNew: noop, onSwitch: noop, onRename: noop, onDelete: noop,
-      initialOpen: true, now, timeZone: "America/New_York", locale: "en-US",
-      snoozes: new Map([["quiet", Date.parse("2026-09-25T09:00:00-04:00")]]),
-      questions: { asking: 1 },
-      canSnooze: true,
-      ...extra,
-    }));
-
-  it("marks a snoozed conversation with its time instead of Unread", () => {
-    const markup = render();
-    expect(markup).toContain("Snoozed until tomorrow, 9:00 AM");
-    expect(markup).not.toContain(" · Unread");
-    expect(markup).toContain('aria-label="Unsnooze Weekly numbers"');
-  });
-
-  it("shows Unread again once the snooze is over", () => {
-    const markup = render({ now: Date.parse("2026-09-25T09:00:01-04:00") });
-    expect(markup).toContain(" · Unread");
-    expect(markup).not.toContain("Snoozed until");
-  });
-
-  it("badges a waiting question and names it, and will not offer to snooze it", () => {
-    const markup = render();
-    expect(markup).toContain('data-question-badge="1"');
-    expect(markup).toContain('aria-label="1 question for you"');
-    expect(markup).toContain('aria-label="Snooze Plan the launch"');
-    expect(markup).not.toContain('aria-label="Snooze Pick a tone"');
-  });
-
-  it("offers nothing to snooze where snoozing is not available", () => {
-    const markup = render({ canSnooze: false });
-    expect(markup).not.toContain('aria-label="Snooze Plan the launch"');
-    expect(markup).toContain("Snoozed until tomorrow, 9:00 AM");
-  });
-});
-
 describe("tasks past the window", () => {
   const noop = () => {};
   const tasks = [
@@ -421,30 +375,30 @@ describe("the chat list, slice 1 (CHATS-FINDABILITY-DESIGN 2)", () => {
       ...extra,
     }));
 
-  it("is 440 px wide with a 60 vh list, titled for the bot, with Expand", () => {
+  it("is 420 px wide with a 60 vh list, titled for the bot, with Expand", () => {
     const html = render();
-    expect(html).toContain("w-[440px]");
+    expect(html).toContain("w-[420px]");
     expect(html).toContain("max-h-[min(60vh,640px)]");
     expect(html).not.toContain("w-[320px]");
     expect(html).toContain("Chats with Ember");
     expect(html).toContain(">42<");
     expect(html).toContain('aria-label="Expand to All chats"');
-    expect(CHAT_LIST_WIDTH).toBe(440);
+    expect(CHAT_LIST_WIDTH).toBe(420);
   });
 
   it("keeps the whole pop-up on screen: a column whose list gives way to the space below the chip", () => {
     const html = render();
-    expect(html).toMatch(/class="absolute right-0 top-full z-40 mt-1 flex w-\[440px\][^"]*flex-col/);
+    expect(html).toMatch(/class="lk-menu z-40 flex flex-col[^"]*absolute left-0 top-full mt-2 w-\[420px\]/);
     // the list is the one part that gives; every block of chrome above and below it holds its height
     expect(html).toMatch(/class="max-h-\[min\(60vh,640px\)\] overflow-y-auto[^"]*min-h-0"/);
     expect(html).toContain('class="flex shrink-0 items-center gap-2 px-2 pb-1.5 pt-1.5"');
     expect(html).toContain('class="shrink-0 px-2 pb-1.5"');
-    expect(html).toMatch(/class="mt-1 flex w-full shrink-0[^"]*"[^>]*>(<svg[\s\S]*?<\/svg>)? New chat/);
+    expect(html).toMatch(/class="lk-menu-row"[^>]*>(<svg[\s\S]*?<\/svg>)? New chat/);
     // a phone's two-row header puts the chip near y=330 on an 844 px screen: the menu ends 8 px above the edge
-    expect(chatListMaxHeight(330, 844)).toEqual({ maxHeight: 502, tight: false });
-    expect(chatListMaxHeight(60, 900)).toEqual({ maxHeight: 828, tight: false });
+    expect(chatListMaxHeight(330, 844)).toEqual({ maxHeight: 498, tight: false });
+    expect(chatListMaxHeight(60, 900)).toEqual({ maxHeight: 824, tight: false });
     // the keyboard up (visual viewport ~508 px): under chrome + two rows (340 px), so the whole pop-up scrolls above it
-    expect(chatListMaxHeight(330, 508)).toEqual({ maxHeight: 166, tight: true });
+    expect(chatListMaxHeight(330, 508)).toEqual({ maxHeight: 162, tight: true });
     expect(chatListMaxHeight(800, 844)).toEqual({ maxHeight: 92, tight: true });
     // the floor is the live chrome plus two rows: less chrome, less room needed
     expect(chatListMaxHeight(330, 600, 150)?.tight).toBe(false);

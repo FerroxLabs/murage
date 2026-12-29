@@ -43,7 +43,7 @@ export function NotifyMeSettings() {
     };
     void Promise.all([bridge.get().then(saved => { if (alive) setSurfaces(saved); }), readCaps()])
       .catch(() => { if (alive) setError(t("notifyMe.errorLoad")); });
-    const refreshMac = () => { if (platform === "darwin") void readCaps().catch(() => {}); };
+    const refreshMac = () => { if (platform === "darwin") void readCaps().catch(() => { /* a background read on focus: the last answer stays, the next focus asks again */ }); };
     window.addEventListener("focus", refreshMac);
     const unsubscribe = window.muragebox?.startup?.onChange(refreshMac);
     return () => { alive = false; window.removeEventListener("focus", refreshMac); unsubscribe?.(); };

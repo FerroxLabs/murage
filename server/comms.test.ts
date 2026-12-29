@@ -9,6 +9,7 @@
 // The fake CLI is a shebang script — POSIX-only until resolveCliSpawn
 // turned it into `node <script>` on Windows too, so the e2e half now runs
 // everywhere alongside the mention-resolution units.
+import { stopEverywhereFromPhone } from "./testing/paired-phone-door.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { request as httpRequest } from "node:http";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -1342,9 +1343,9 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
 
   // Opus gate: Stop pressed in the lead's chat while it is idle and its
   // teammate is still working. The reply still lands; it restarts nothing.
-  it(
-    "does not wake a lead whose chat was stopped while the teammate worked",
-    async () => {
+  it.each(["chat Stop", "paired Stop everywhere"])(
+    "does not wake a lead whose chat was stopped while the teammate worked (%s)",
+    async mode => {
       rmSync(gateFile, { force: true });
       for (const existing of (await api("GET", "/api/bots")).body.bots) {
         await api("PATCH", `/api/bots/${existing.id}`, { hidden: true });
@@ -1366,7 +1367,8 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
         const reply = leadBot.messages.findLast((m: any) => m.kind === "text" && m.role === "bot");
         return Boolean(reply?.text?.includes("converted to a delegation") && !leadBot.busy);
       }, 30_000, "lead never got the timeout-conversion reply");
-      await api("POST", `/api/bots/${lead.id}/interrupt`, {});
+      if (mode === "chat Stop") await api("POST", `/api/bots/${lead.id}/interrupt`, {});
+      else expect(await stopEverywhereFromPhone(BASE, lead.id)).toEqual({ status: 200, body: { ok: true, stopped: 0, unconfirmed: 0 } });
       writeFileSync(gateFile, "go");
       await waitUntil(async () => {
         leadBot = (await api("GET", "/api/bots")).body.bots.find((b: any) => b.id === lead.id);

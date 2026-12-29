@@ -56,11 +56,9 @@ it("reports checking, then verified, for a good bundle, and absent for a bad one
   const good = join(root, "good"), bad = join(root, "bad"); write(good); write(bad, { "config.json": "{\"a\":2}" });
   expect(bundledModelState(manifest, good)).toBe("checking");
   expect(bundledModelState(manifest, null)).toBe("absent");
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  expect(bundledModelState(manifest, good)).toBe("verified");
-  bundledModelState(manifest, bad);
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  expect(bundledModelState(manifest, bad)).toBe("absent");
+  await expect.poll(() => bundledModelState(manifest, good)).toBe("verified");
+  expect(bundledModelState(manifest, bad)).toBe("checking");
+  await expect.poll(() => bundledModelState(manifest, bad)).toBe("absent");
 });
 
 it("runs the verified hook once per verification whichever caller verifies first, and again only after a change", async () => {
@@ -78,7 +76,7 @@ it("attaches one verification when status calls race", async () => {
   const bundled = join(root, "bundled"); write(bundled);
   const hook = vi.fn(); setBundledModelVerifiedHook(hook);
   for (let i = 0; i < 5; i++) bundledModelState(manifest, bundled);
-  await new Promise((resolve) => setTimeout(resolve, 150));
+  await expect.poll(() => bundledModelState(manifest, bundled)).toBe("verified");
   expect(hook).toHaveBeenCalledTimes(1);
 });
 
@@ -95,7 +93,6 @@ it("drops a verified verdict when a file is replaced, falling back and reporting
   expect(readFileSync(target, "utf8")).toBe("weights-WEIGHTS");
   expect(bundledModelState(manifest, bundled)).toBe("checking");
   expect((await resolveMemoryModelDirectory(manifest, { dataDir, bundled })).source).toBe("downloaded");
-  await new Promise((resolve) => setTimeout(resolve, 100));
   expect(bundledModelState(manifest, bundled)).toBe("absent");
 });
 

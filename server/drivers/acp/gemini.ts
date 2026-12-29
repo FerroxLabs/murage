@@ -88,11 +88,10 @@ const support: AcpSupport = {
   // Every id below was read back from Google's own
   // generativelanguage /v1beta/models on 2026-09-04, filtered to rows that
   // support generateContent -- not typed from a changelog. 3.8 Flash is the
-  // newest; 3.7 Flash is the default because it is the newest one that has
-  // been GA long enough to be everywhere. The 2.5 rows stay because Google
+  // newest and the default (Google already serves 3.7 requests with it). The 2.5 rows stay because Google
   // still serves them and a saved bot may still name one.
   models: {
-    default: "gemini-3.7-flash",
+    default: "gemini-3.8-flash",
     options: [
       { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
       { id: "gemini-3.7-flash", label: "Gemini 3.7 Flash" },

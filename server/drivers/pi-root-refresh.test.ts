@@ -82,12 +82,20 @@ it('an unchanged generation uses only bounded reads and never reconstructs roots
 });
 it.each(['loading','classification'] as const)('replacement during %s holds RUN then observes the new generation',async where=>{
  const g=gate();expect(await g.call('echo fixture')).toBe(false);let changed=false;
+ const replace=()=>{if(!changed){publish([a]);changed=true;}};
  if(where==='loading'){
-  publish([b]);const real=fs.readSync;
-  vi.spyOn(fs,'readSync').mockImplementation(((...args:Parameters<typeof fs.readSync>)=>{const value=Reflect.apply(real,fs,args);if(!changed){changed=true;publish([a]);}return value;}) as typeof fs.readSync);
+  publish([b]);
+  if(process.platform==='win32'){
+   // Windows can refuse replacement of an open inventory. Swap between the header and body reads.
+   const close=fs.closeSync;
+   vi.spyOn(fs,'closeSync').mockImplementation(fd=>{close(fd);replace();});
+  }else{
+   const real=fs.readSync;
+   vi.spyOn(fs,'readSync').mockImplementation(((...args:Parameters<typeof fs.readSync>)=>{const value=Reflect.apply(real,fs,args);replace();return value;}) as typeof fs.readSync);
+  }
  }else{
   const real=CarriedRegistry.prototype.contains;
-  vi.spyOn(CarriedRegistry.prototype,'contains').mockImplementation(function(this:CarriedRegistry,path:string){if(!changed){changed=true;publish([a]);}return real.call(this,path);});
+  vi.spyOn(CarriedRegistry.prototype,'contains').mockImplementation(function(this:CarriedRegistry,path:string){replace();return real.call(this,path);});
  }
  expect(await g.call(command(a))).toBe(true);expect(changed).toBe(true);vi.restoreAllMocks();expect(await g.call(command(a))).toBe(true);
 });

@@ -7,7 +7,7 @@
 // account read (/v1/key/limits) is held while the file spend-hold exists, so the start is parked exactly there. The real forgetOne
 // (memory/forget-one.ts, the call memory/routes.ts makes for POST /api/internal/memory/forget {words}) runs to its end inside the hold, the
 // hold is released, and the fake engine's own prompt log (FAKE_CLAUDE_DUMP_LOG) says what the engine received.
-import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
@@ -847,8 +847,8 @@ it("K restart: a sign-in resume held by a Forget during its start stays the held
   await resumeHeld(bot, sendId, "Store [forgotten] by the well", attempts, first);
 }, 180_000);
 
-it("SIGNIN-BEFORE (fenceg2, Astra High 'sign-in and failover recreate an engine-bound copy'): a Forget committed BEFORE the sign-in leaves the stopped line recorded; signing in makes no resume row, no announcement and no turn", async () => {
-  const sendId = "fixture-signin-before-send", said = `Park ${WORDS} by the gate`;
+it.each([["nothing", undefined], ["the folder", "moved"]])("SIGNIN-BEFORE (fenceg2, Astra High 'sign-in and failover recreate an engine-bound copy'): a Forget committed BEFORE the sign-in leaves the stopped line recorded; signing in makes no resume row, no announcement and no turn (changed meanwhile: %s)", async (_what, moved) => {
+  const sendId = `fixture-signin-before-send${moved ?? ""}`, said = `Park ${WORDS} by the gate`;
   const made = await api("POST", "/api/bots", { name: "Sign-in before fixture", modelSelection: { instanceId: "fw-signin", model: "late-1" } });
   expect(made.status, JSON.stringify(made.body)).toBe(201);
   const bot = made.body.bot as { id: string; threadId: string };
@@ -860,6 +860,10 @@ it("SIGNIN-BEFORE (fenceg2, Astra High 'sign-in and failover recreate an engine-
   const attempts = lateTurns(bot.threadId).length;
   const forgot = await forgetWords([WORDS], { botId: bot.id, threadId: bot.threadId });
   expect(forgot.status, JSON.stringify(forgot)).toBe(200);
+  if (moved) {
+    mkdirSync(at(moved), { recursive: true });
+    expect((await api("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { cwd: at(moved) })).status).toBe(200);
+  }
   rmSync(at("signed-out"), { force: true });
   expect((await api("POST", "/api/engine-signin-probe", { instanceId: "fw-signin", signedIn: true })).status).toBe(200);
   await new Promise(resolve => setTimeout(resolve, 3_000));

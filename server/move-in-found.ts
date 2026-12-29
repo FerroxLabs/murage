@@ -7,14 +7,14 @@
 // cache reader adapts Nous Research's MIT agent-importers plugin; see NOTICE.
 // Evidence: _ev/designs/UPSTREAM-SETTINGS-DIFF-1106.md; names-only approval: FIX-LEDGER.md:5848.
 //
-// A throwing finder is a count of 0 and the flow carries on.
+// Only Move my bots reads Downloads. A passive count can join that read or check the app roster.
 //
 // NEVER ON THE MAIN THREAD (1.0.21 row). macOS holds the open of ~/Downloads until the owner answers its folder question,
 // so every folder read here is a promise, a listing is shared while one is in flight, and the polled setup view only
-// ever gets the last count while a fresh one is read in the background (grokCountForSetup).
+// observes the last count.
 // 1.0.23 row (dlscan): the two folder probes that can raise the OS question (is it a real folder, and its listing) run on a
 // worker thread, so a hold takes only that thread: not the main thread, and not one of the shared pool threads every other
-// route's file reads wait on. A probe the OS has held for OFF_MAIN_MAX_MS is given up (count 0) and, while its worker is still
+// route's file reads wait on. A probe the OS has held for OFF_MAIN_MAX_MS is given up and, while its worker is still
 // stuck, no second one is started.
 
 import { constants, promises as fsp } from "node:fs";
@@ -53,7 +53,7 @@ try {
   const { op, path } = workerData;
   parentPort.postMessage({ ok: true, value: op === "list" ? fs.readdirSync(path) : fs.lstatSync(path).isDirectory() });
 } catch (error) {
-  parentPort.postMessage({ ok: false, message: String(error && error.message || error) });
+  parentPort.postMessage({ ok: false, code: error && error.code, message: String(error && error.message || error) });
 }
 `;
 /** Workers that timed out and have not exited: the OS still holds their thread. */
@@ -81,7 +81,7 @@ export function offMain<T>(op: "list" | "realDir", path: string, maxMs = OFF_MAI
       reject(new Error("folder read held too long"));
     }), maxMs);
     timer.unref();
-    worker.once("message", (reply: { ok: boolean; value?: T; message?: string }) => finish(() => (reply.ok ? resolve(reply.value as T) : reject(new Error(reply.message)))));
+    worker.once("message", (reply: { ok: boolean; value?: T; code?: string; message?: string }) => finish(() => (reply.ok ? resolve(reply.value as T) : reject(Object.assign(new Error(reply.message), { code: reply.code })))));
     worker.once("error", (error) => finish(() => reject(error)));
     worker.once("exit", () => finish(() => reject(new Error("folder read worker ended"))));
   });
@@ -123,23 +123,29 @@ export const realMoveInFs: MoveInFs = {
 };
 
 /** The export files found, as text. Only Downloads, only files that look like a Grok export. */
-export async function readGrokExports(fs: MoveInFs = realMoveInFs): Promise<string[]> {
+export async function readGrokExports(fs: MoveInFs = realMoveInFs) {
+  const texts: string[] = [];
+  let failed: string | undefined;
+  const unavailable = "Murage could not look in your Downloads folder. Check folder access or paste the export in Team library.";
   try {
     const dir = join(fs.home(), "Downloads");
     // A Downloads folder that is itself a link may lead anywhere: not read.
-    if (fs.realDir && !(await fs.realDir(dir))) return [];
+    if (fs.realDir && !(await fs.realDir(dir))) return { texts, failed: unavailable };
     const names = (await fs.list(dir)).filter((name) => GROK_FILE.test(name) && !GROK_NOT_AN_EXPORT.test(name)).sort().slice(0, GROK_MAX_FILES);
-    const texts: string[] = [];
     for (const name of names) {
-      const path = join(dir, name);
-      const size = await fs.size(path);
-      if (size === null || size > GROK_MAX_BYTES) continue;
-      texts.push(await fs.read(path));
+      try {
+        const path = join(dir, name);
+        const size = await fs.size(path);
+        if (size === null || size > GROK_MAX_BYTES) continue;
+        texts.push(await fs.read(path));
+      } catch {
+        failed = "Murage could not read a Grok Bot export in Downloads. Check file access or paste the export in Team library.";
+      }
     }
-    return texts;
-  } catch {
-    return [];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") failed = unavailable;
   }
+  return { texts, failed };
 }
 
 const ROSTER_FOLDERS = [["Library", "Application Support", "Grok Bot"], ["AppData", "Roaming", "Grok Bot"], [".config", "Grok Bot"]];
@@ -204,20 +210,33 @@ export async function readGrokRosterNames(fs: MoveInFs = realMoveInFs): Promise<
 }
 
 /** One reading per finder at a time: a listing the OS holds is joined, never queued again behind itself. */
-const reading = new WeakMap<MoveInFs, Promise<GrokImportResult[]>>();
+type GrokScan = { packages: GrokImportResult[]; failed?: string };
+const reading = new WeakMap<MoveInFs, Promise<GrokScan>>();
+let cached: number | null = null;
+let refreshing: Promise<GrokScan> | null = null;
+let refreshingSince = 0;
 
-/** Accepted exports plus names-only roster bots, through the same package import path. */
-export function convertGrokExports(fs: MoveInFs = realMoveInFs): Promise<GrokImportResult[]> {
+/** Only the desktop move action starts an export scan. Polls never refresh it. */
+export function convertGrokExports(fs: MoveInFs = realMoveInFs, now = Date.now()): Promise<GrokScan> {
   const live = reading.get(fs);
   if (live) return live;
-  const next = convertOnce(fs).finally(() => { if (reading.get(fs) === next) reading.delete(fs); });
+  const next = readGrokExports(fs).then(async ({ texts, failed }) => {
+    const packages = await convertOnce(fs, texts);
+    if (refreshing === next) cached = packages.length;
+    return { packages, failed };
+  }).finally(() => {
+    reading.delete(fs);
+    if (refreshing === next) refreshing = null;
+  });
   reading.set(fs, next);
+  refreshing = next;
+  refreshingSince = now;
   return next;
 }
 
-async function convertOnce(fs: MoveInFs): Promise<GrokImportResult[]> {
+async function convertOnce(fs: MoveInFs, texts: string[]): Promise<GrokImportResult[]> {
   const out: GrokImportResult[] = [];
-  for (const text of await readGrokExports(fs)) {
+  for (const text of texts) {
     try {
       out.push(await grokImportFromInput(text));
     } catch {
@@ -251,35 +270,19 @@ export interface MoveInFound { grok: { label: string; count: number } }
 
 export async function findMoveIn(fs: MoveInFs = realMoveInFs): Promise<MoveInFound> {
   try {
-    return { grok: { label: "Grok Bot", count: (await convertGrokExports(fs)).length } };
+    const active = reading.get(fs);
+    const packages = active ? (await active).packages : await convertOnce(fs, []);
+    return { grok: { label: "Grok Bot", count: packages.length } };
   } catch {
     return { grok: { label: "Grok Bot", count: 0 } };
   }
 }
 
-let cached: { at: number; count: number } | null = null;
-let refreshing: Promise<void> | null = null;
-let refreshingSince = 0;
-/** How long setup holds its Flux card for the first reading; past this it goes ahead and the Grok offer still arrives while Flux is open if the reading settles later. */
 export const PENDING_MAX_MS = 10_000;
-let generation = 0;
-const FRESH_MS = 60_000;
-/**
- * The count the setup view carries: the last one read (0 before the first), never waited for. A stale or missing count
- * starts one background reading, at most once a minute (the setup view is polled); while it is held by the OS the view
- * keeps answering with the last count, and no second reading starts. 0 on any failure.
- */
-export function grokCountForSetup(fs: MoveInFs = realMoveInFs, now = Date.now()): number {
-  if ((!cached || now - cached.at >= FRESH_MS) && !refreshing) {
-    const started = generation;
-    const run = findMoveIn(fs)
-      .then((found) => { if (generation === started) cached = { at: now, count: found.grok.count }; })
-      .catch(() => { if (generation === started) cached = { at: now, count: 0 }; })
-      .finally(() => { if (refreshing === run) refreshing = null; });
-    refreshing = run;
-    refreshingSince = now;
-  }
-  return cached?.count ?? 0;
+
+/** null means no lookup requested, so setup can offer the move without a count. */
+export function grokCountForSetup(): number | null {
+  return cached ?? (refreshing ? 0 : null);
 }
 
 /** Setup must distinguish a held initial reading from an empty result, but only for PENDING_MAX_MS: a reading the OS never releases cannot take the Flux connect/skip card with it. */
@@ -287,13 +290,11 @@ export function grokCountPending(now = Date.now()): boolean {
   return cached === null && refreshing !== null && now - refreshingSince < PENDING_MAX_MS;
 }
 
-/** The background reading grokCountForSetup started, if one is running (tests wait on it). */
-export function grokCountReading(): Promise<void> | null {
+export function grokCountReading(): Promise<GrokScan> | null {
   return refreshing;
 }
-/** After a move-in: the next setup view starts a fresh reading, and one already running cannot write its older count. */
+/** A reset also fences off the result of a reading still in flight. */
 export function forgetGrokCount(): void {
-  generation++;
   cached = null;
   refreshing = null;
 }

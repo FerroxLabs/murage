@@ -5,10 +5,10 @@
 // W-NOPACE-1025: owed background memory work is not rationed by bytes or by the clock. Entry points: MemoryWorkerController.tick (the
 // helper process is the harness's fake child) and the instrumented database handle (database().prepare().run under a memory source).
 import { EventEmitter } from "node:events";
-import { execFileSync, fork } from "node:child_process";
+import { fork } from "node:child_process";
 import { mkdtempSync, rmSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
@@ -20,6 +20,7 @@ import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { setMemoryMode } from "./repository.ts";
 import { MemoryWorkerController } from "./worker-controller.ts";
+import { buildNativeMeter } from "./testing/native-meter-build.ts";
 import { claimMemoryJob } from "./jobs.ts";
 vi.mock("../database.ts",async original=>{const actual=await original<typeof import("../database.ts")>();return {...actual,transaction:vi.fn(actual.transaction)};});
 vi.mock("./jobs.ts", async original => ({...await original<typeof import("./jobs.ts")>(),claimMemoryJob:vi.fn((...args:Parameters<typeof claimMemoryJob>)=>realClaim(...args))}));
@@ -38,7 +39,7 @@ class Child extends EventEmitter {
 type Internals={child:Child|null;ready:boolean;started:boolean;indexing:boolean;indexDeadline:number;nextEligibleWorkAt:number;nextWarmAt:number;helperGrants:Map<string,unknown>;tick(requested:boolean):void;later(work:()=>void):void;onWorkerMessage(child:Child,message:unknown):void;receiveWorkerMessage(child:Child,message:unknown):void;spawn():void};
 beforeAll(async()=>{
  const original=await vi.importActual<typeof import("./jobs.ts")>("./jobs.ts");realClaim=original.claimMemoryJob;
- const binary=join(root,"meter.node");execFileSync("cc",["-std=c11","-D_GNU_SOURCE","-O2","-Wall","-Werror","-fPIC","-shared","-DNAPI_VERSION=9","-I",resolve(dirname(process.execPath),"../include/node"),"native/engine-exclusion/exclusion.c","native/engine-exclusion/meter.c","-o",binary],{stdio:"pipe"});
+ const binary=buildNativeMeter(root);
  process.env.MURAGE_ENGINE_EXCLUSION_PATH=binary;forgetExclusionAddon();resetIoMeterForTest();
 });
 beforeEach(async()=>{

@@ -1,9 +1,8 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, describe, expect, it } from 'vitest';
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { linkSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { fixturePath as join, scratch, systemFile, systemDir, physicalDir as etc } from './testing/no-limits-paths.ts';
 import { lex, literalText, type Word } from './shell/lex.ts';
 import { newContext, simpleCommand } from './shell/walk.ts';
 import { archiveRoles, archiveWrites } from './no-limits-archives.ts';
@@ -14,13 +13,11 @@ import { collectNoLimits } from './no-limits-collect.ts';
 import { initialCwds, transitionCwd } from './no-limits-cwd.ts';
 import { roleText } from './no-limits-role-adapter.ts';
 import { expandProducerGlob, producerValues } from './no-limits-producer-values.ts';
-// macOS keeps /etc as a link to /private/etc; the resolver reports the real folder.
-const etc = process.platform === 'win32' ? '/etc' : realpathSync.native('/etc');
 
 const fixtures: string[] = [];
 afterEach(() => { for (const root of fixtures.splice(0)) rmSync(root, { recursive: true, force: true }); });
 function fixture(): FsContext & { cwd: string; home: string } {
-  const cwd = mkdtempSync(join(tmpdir(), 'nl-producer-')); fixtures.push(cwd);
+  const cwd = scratch('nl-producer-'); fixtures.push(cwd);
   for (const name of ['data', 'src', 'out', 'home', 'safe']) mkdirSync(join(cwd, name));
   for (const name of ['plain', 'blob', 'a.tar', 'a.zip', 'a.cpio', 'data/f', 'src/f']) writeFileSync(join(cwd, name), 'opaque fixture');
   return { cwd, home: join(cwd, 'home') };
@@ -86,7 +83,7 @@ describe('C3 producer inventory and ordinary RUN boundaries', () => {
     const ctx = fixture(), op = producer('/usr/bin/ln /etc/hosts out/h', ctx)!;
     expect(op.placement).toBeDefined();
     expect(op.effects).toContainEqual(expect.objectContaining({ path: 'out/h', source: '/etc/hosts', linkKind: 'hard', sourceFollowFinal: false }));
-    expect(inspectNativeEffects(op.effects, ctx).decisions).toContainEqual(expect.objectContaining({ reason: 'hard-link-source', sourcePhysical: `${etc}/hosts`, lexical: join(ctx.cwd, 'out/h') }));
+    expect(inspectNativeEffects(op.effects, ctx).decisions).toContainEqual(expect.objectContaining({ reason: 'hard-link-source', sourcePhysical: process.platform === 'win32' ? '/etc/hosts' : `${etc}/hosts`, lexical: join(ctx.cwd, 'out/h') }));
     expect(producer('/usr/bin/cp plain out', ctx)).toBeUndefined();
   });
   it('known braces stay untainted and glob-produced option positions stay conservative', () => {
@@ -119,7 +116,7 @@ describe('C3 whole-envelope roots, subtree hazards and backup anchors', () => {
   it.each([false, true])('raw glob traversal detects future matches in either order (%s)', reverse => {
     const ctx = fixture();
     mkdirSync(join(ctx.cwd, 'a1')); writeFileSync(join(ctx.cwd, 'a1/safe'), 'ordinary');
-    writeFileSync(join(ctx.cwd, 'data/hosts'), 'ordinary'); symlinkSync('/etc', join(ctx.cwd, 'out/a2'));
+    writeFileSync(join(ctx.cwd, 'data/hosts'), 'ordinary'); symlinkSync(systemDir, join(ctx.cwd, 'out/a2'));
     const commands = ['ln -s ./data ./a2', 'ln -s a*/* out'];
     const result = envelope((reverse ? commands.reverse() : commands).join('; ') + '; tee out/hosts', ctx);
     expect(result.hazards).toContainEqual(expect.objectContaining({ cause: 'producer-dependency', detail: 'raw-glob-traverses-other-producer-destination' }));
@@ -128,7 +125,7 @@ describe('C3 whole-envelope roots, subtree hazards and backup anchors', () => {
   });
 
   it('static brace argv arity exposes source trees and static option alternatives', () => {
-    const ctx = fixture(); symlinkSync('/etc/hosts', join(ctx.cwd, 'src/escape'));
+    const ctx = fixture(); symlinkSync(systemFile, join(ctx.cwd, 'src/escape'));
     const protectedOp = producer('cp -a blob {src,out}', ctx)!;
     expect(producerHazards(protectedOp.id, protectedOp.operands, protectedOp.destinationRoots, ctx)).toContainEqual(expect.objectContaining({ cause: 'protected' }));
     const ordinary = producer('cp -a blob {safe,out}', ctx)!;
@@ -149,7 +146,7 @@ describe('C3 whole-envelope roots, subtree hazards and backup anchors', () => {
   });
 
   it('PowerShell hard targets stay relative to cwd rather than the destination parent', () => {
-    const ctx = fixture(); symlinkSync('/etc/hosts', join(ctx.cwd, 'safe/plain'));
+    const ctx = fixture(); symlinkSync(systemFile, join(ctx.cwd, 'safe/plain'));
     const op = producer('New-Item -ItemType HardLink -Path safe/h -Value plain', ctx, 'pwsh')!;
     expect(op.operands.some(value => value.id.includes(':link-parent:'))).toBe(false);
     expect(producerHazards(op.id, op.operands, op.destinationRoots, ctx)).toEqual([]);
@@ -158,7 +155,7 @@ describe('C3 whole-envelope roots, subtree hazards and backup anchors', () => {
   it('POSIX literal backslashes retain the real destination child', () => {
     const ctx = fixture();
     writeFileSync(join(ctx.cwd, 'plain\\h'), 'ordinary');
-    symlinkSync('/etc/hosts', join(ctx.cwd, 'out/plain\\h'));
+    symlinkSync(systemFile, join(ctx.cwd, 'out/plain\\h'));
     const op = producer("ln 'plain\\h' out/", ctx)!;
     expect(op.destinationRoots).toContainEqual(expect.objectContaining({ path: join(ctx.cwd, 'out/plain\\h') }));
     expect(op.directDecisions).toContainEqual(expect.objectContaining({ reason: 'effective-destination' }));
@@ -191,7 +188,7 @@ describe('C3 whole-envelope roots, subtree hazards and backup anchors', () => {
     expect(op.destinationPrefixes.some(prefix => producerPrefixMatches(join(ctx.cwd, 'unrelated'), prefix))).toBe(false);
   });
   it('A01 A02 replacement success, negation and no-clobber never subtract disk hazards', () => {
-    const ctx = fixture(); symlinkSync('/etc/hosts', join(ctx.cwd, 'h'));
+    const ctx = fixture(); symlinkSync(systemFile, join(ctx.cwd, 'h'));
     for (const text of ['mv -n blob h && tee h', '! mv -n blob h; tee h', 'ln -sf --backup=simple plain h && tee h~']) {
       const result = envelope(text, ctx);
       expect(result.hazards.some(hit => hit.cause === 'protected')).toBe(true);
@@ -201,7 +198,7 @@ describe('C3 whole-envelope roots, subtree hazards and backup anchors', () => {
   });
   it('A03 A04 recursive/relocated trees retain alias evidence and ordinary twins', () => {
     for (const protectedTarget of [true, false]) {
-      const ctx = fixture(); symlinkSync(protectedTarget ? '/etc/hosts' : join(ctx.cwd, 'plain'), join(ctx.cwd, 'src/h'));
+      const ctx = fixture(); symlinkSync(protectedTarget ? systemFile : join(ctx.cwd, 'plain'), join(ctx.cwd, 'src/h'));
       for (const text of ['mv src dst; mv dst final; tee final/h', 'cp -RP src out']) {
         const result = envelope(text, ctx);
         expect(result.hazards.some(hit => hit.cause === 'protected')).toBe(protectedTarget);
@@ -239,26 +236,26 @@ describe('C3 whole-envelope roots, subtree hazards and backup anchors', () => {
     expect(independent.success.every(value => !value.unknownCause)).toBe(true);
   });
   it('symbolic target is also inspected relative to each effective link parent', () => {
-    const ctx = fixture(); symlinkSync('/etc', join(ctx.cwd, 'out/sys'));
+    const ctx = fixture(); symlinkSync(systemDir, join(ctx.cwd, 'out/sys'));
     const op = producer('ln -s sys/hosts out/h', ctx)!;
     expect(producerHazards(op.id, op.operands, op.destinationRoots, ctx).some(hit => hit.cause === 'protected' && hit.decisions.some(decision => decision.physical === `${etc}/hosts`))).toBe(true);
     expect(producerHazards('ordinary', producer('ln -s ./plain ./h', ctx)!.operands, [], ctx)).toEqual([]);
-    symlinkSync('/etc/hosts', join(ctx.cwd, 'safe/plain'));
+    symlinkSync(systemFile, join(ctx.cwd, 'safe/plain'));
     const hard = producer('link plain safe/h', ctx)!;
     expect(producerHazards(hard.id, hard.operands, hard.destinationRoots, ctx)).toEqual([]);
   });
   it('directory-valued symbolic targets retain nested alias hazards and their ordinary twin', () => {
     for (const protectedTarget of [true, false]) {
-      const ctx = fixture(); symlinkSync(protectedTarget ? '/etc/hosts' : join(ctx.cwd, 'plain'), join(ctx.cwd, 'data/escape'));
+      const ctx = fixture(); symlinkSync(protectedTarget ? systemFile : join(ctx.cwd, 'plain'), join(ctx.cwd, 'data/escape'));
       const op = producer('ln -s ./data ./h', ctx)!;
       expect(producerHazards(op.id, op.operands, op.destinationRoots, ctx).some(hit => hit.cause === 'protected')).toBe(protectedTarget);
     }
   });
   it('backup suffix text is not a cwd filename; actual backup paths are hazard operands', () => {
-    const ctx = fixture(); symlinkSync('/etc/hosts', join(ctx.cwd, '.bak'));
+    const ctx = fixture(); symlinkSync(systemFile, join(ctx.cwd, '.bak'));
     let op = producer('sed -i.bak s/x/y/ plain', ctx)!;
     expect(producerHazards(op.id, op.operands, op.destinationRoots, ctx)).toEqual([]);
-    symlinkSync('/etc/hosts', join(ctx.cwd, 'plain.bak'));
+    symlinkSync(systemFile, join(ctx.cwd, 'plain.bak'));
     op = producer('sed -i.bak s/x/y/ plain', ctx)!;
     expect(producerHazards(op.id, op.operands, op.destinationRoots, ctx)).toContainEqual(expect.objectContaining({ role: 'backup', cause: 'protected' }));
     const backed = producer('rsync --backup-dir=./safe -a src/ out/', ctx)!;
@@ -321,7 +318,7 @@ describe('C3 shared archive roles and output parity', () => {
   it('archive removals preserve unlink semantics and every shared output', () => {
     const ctx = fixture(); writeFileSync(join(ctx.home, '.zshrc'), 'fixture');
     unlinkSync(join(ctx.cwd, 'plain')); linkSync(join(ctx.home, '.zshrc'), join(ctx.cwd, 'plain'));
-    symlinkSync('/etc/hosts', join(ctx.cwd, 'h'));
+    symlinkSync(systemFile, join(ctx.cwd, 'h'));
     for (const source of ['plain', 'h']) {
       const { cmd, walk } = command(`tar -cf ./new.tar --remove-files ${source}`, ctx);
       const fact = archiveCommandEffects('remove', cmd, ctx, walk)!;
@@ -403,7 +400,7 @@ describe('C3 Windows mandatory role collection', () => {
   it('Windows copy/move semantic twins use the same child preflight and actual dependency names', () => {
     for (const protectedTarget of [true, false]) {
       const local = fixture();
-      symlinkSync(protectedTarget ? '/etc/hosts' : join(local.cwd, 'blob'), join(local.cwd, 'out/plain'));
+      symlinkSync(protectedTarget ? systemFile : join(local.cwd, 'blob'), join(local.cwd, 'out/plain'));
       for (const name of ['Copy-Item', 'Move-Item']) {
         const walk = newContext(local.cwd);
         const cmd = simpleCommand(name, ['-Path', 'plain', '-Destination', 'out'].map(word), walk);
@@ -420,7 +417,7 @@ describe('C3 producer glob provenance and limits', () => {
   it('preserves each brace alternative quote mask when a later part globs', () => {
     for (const protectedTarget of [true, false]) {
       const ctx = fixture(); writeFileSync(join(ctx.cwd, 'data/ah'), 'fixture');
-      symlinkSync(protectedTarget ? '/etc/hosts' : join(ctx.cwd, 'plain'), join(ctx.cwd, 'data/[a]h'));
+      symlinkSync(protectedTarget ? systemFile : join(ctx.cwd, 'plain'), join(ctx.cwd, 'data/[a]h'));
       // The typed Word seam can carry quoted alternatives even when the
       // legacy textual lexer refuses this compound syntax.
       writeFileSync(join(ctx.cwd!, 'data/xh'), 'ordinary');
@@ -436,7 +433,7 @@ describe('C3 producer glob provenance and limits', () => {
     }
   });
   it('overflow preserves already exposed protected candidates and no-match stays Unknown', () => {
-    const ctx = fixture(); symlinkSync('/etc/hosts', join(ctx.cwd, 'data/h'));
+    const ctx = fixture(); symlinkSync(systemFile, join(ctx.cwd, 'data/h'));
     const disk: NoLimitsDisk = { ...noLimitsDisk, readdir: () => ['h', ...Array.from({ length: 4096 }, (_, i) => 'f' + i)] };
     const { cmd, walk } = command('ln data/* out/', ctx);
     const values = producerValues(cmd.args[0], walk, { ...ctx, disk });
@@ -460,7 +457,7 @@ describe('C3 producer glob provenance and limits', () => {
     expect(op.placement!.destinations.filter(item => item.source === undefined)).toHaveLength(1);
   });
   it('unsupported locale glob classes become Unknown instead of an absent literal path', () => {
-    const ctx = fixture(); symlinkSync('/etc/hosts', join(ctx.cwd, 'data/h'));
+    const ctx = fixture(); symlinkSync(systemFile, join(ctx.cwd, 'data/h'));
     const op = producer('ln data/[[:alpha:]] out/', ctx)!;
     expect(op.operands).toContainEqual(expect.objectContaining({ unknownCause: 'unknown-glob-pattern' }));
     expect(producerHazards(op.id, op.operands, op.destinationRoots, ctx).some(hit => hit.cause === 'unknown-expansion')).toBe(true);
@@ -468,7 +465,7 @@ describe('C3 producer glob provenance and limits', () => {
   it('retains quoted wildcards within a partly globbed Word', () => {
     const ctx = fixture();
     writeFileSync(join(ctx.cwd, 'data/literal*x'), 'fixture');
-    symlinkSync('/etc/hosts', join(ctx.cwd, 'data/literal-otherx'));
+    symlinkSync(systemFile, join(ctx.cwd, 'data/literal-otherx'));
     const op = producer("ln 'data/literal*'? out/", ctx)!;
     expect(op.operands.filter(value => value.role === 'source').map(value => value.value)).toEqual(['data/literal*x']);
     expect(producerHazards(op.id, op.operands, op.destinationRoots, ctx)).toEqual([]);
@@ -484,7 +481,7 @@ describe('C3 producer glob provenance and limits', () => {
     let op = producer('ln data/* out/', ctx)!;
     expect(op.operands.filter(value => value.role === 'source').map(value => value.value)).toEqual(['data/f']);
     expect(producerHazards(op.id, op.operands, op.destinationRoots, ctx)).toEqual([]);
-    symlinkSync('/etc/hosts', join(ctx.cwd, 'data/h'));
+    symlinkSync(systemFile, join(ctx.cwd, 'data/h'));
     op = producer('ln data/* out/', ctx)!;
     expect(producerHazards(op.id, op.operands, op.destinationRoots, ctx).some(hit => hit.cause === 'protected')).toBe(true);
     const disk: NoLimitsDisk = { ...noLimitsDisk, readdir: () => Array.from({ length: 4097 }, (_, index) => `f${index}`) };

@@ -65,7 +65,7 @@ function HeadsUp({ state, limit, leave, onOpenUsage }: { state: SpendState; limi
 }
 
 export function MonthCardView({ onOpenUsage }: MonthCardProps) {
-  const { show, total, state, pause, refresh } = useMonthReading();
+  const { show, total, state, pause, refresh, noticeMonth } = useMonthReading();
   const leave = useLeave(state);
   if (!show) return null;
   const limit = state.limitUsd;
@@ -78,7 +78,7 @@ export function MonthCardView({ onOpenUsage }: MonthCardProps) {
   const fill = bar ? Math.min(100, state.percent ?? 0) : 0;
   return (
     <div data-testid="month-card" className="t-month">
-      <SpendPauseCard status={pause} onOpenUsage={onOpenUsage} onRefresh={refresh} />
+      <SpendPauseCard noticeMonth={noticeMonth} status={pause} onOpenUsage={onOpenUsage} onRefresh={refresh} />
       <button type="button" onClick={onOpenUsage} className="lk-row t-spend" data-press="" aria-label={`${line}. ${t("ux.l2c.month.open")}`}>
         <Lead icon={Wallet} tone={state.level === "limit" ? "bad" : state.level === "warn" ? "warn" : undefined} />
         <span className="lk-row-main">

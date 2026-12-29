@@ -1,9 +1,8 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { fixturePath as join, scratch, systemFile, systemDir } from './testing/no-limits-paths.ts';
 import { lex, literalText, type Word } from './shell/lex.ts';
 import { newContext, simpleCommand } from './shell/walk.ts';
 import { inspectNativeEffects, noLimitsDisk, resolveNoLimitsPath } from './no-limits-fs.ts';
@@ -14,14 +13,14 @@ import { producerHazards, producerPrefixMatches } from './no-limits-producer-haz
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 function fixture() {
-  const cwd = mkdtempSync(join(tmpdir(), 'nl-afix-b-')); roots.push(cwd);
+  const cwd = scratch('nl-afix-b-'); roots.push(cwd);
   for (const dir of ['home', '~', 'src', 'out', 'safe', 'basis', 'backup']) mkdirSync(join(cwd, dir));
   for (const file of ['plain', 'src/hosts', 'safe/hosts', 'home/h']) writeFileSync(join(cwd, file), 'fake data');
   // Protected disk names use fixture stats. Never read or change their contents.
   const disk = { ...noLimitsDisk,
-    lstat: (path: string) => noLimitsDisk.lstat(path === '/etc' ? join(cwd, 'safe') : path === '/etc/hosts' ? join(cwd, 'safe/hosts') : path),
-    stat: (path: string) => noLimitsDisk.stat(path === '/etc/hosts' ? join(cwd, 'safe/hosts') : path),
-    readdir: (path: string) => path === '/etc' ? ['hosts'] : noLimitsDisk.readdir(path),
+    lstat: (path: string) => noLimitsDisk.lstat(path === systemDir ? join(cwd, 'safe') : path === systemFile ? join(cwd, 'safe/hosts') : path),
+    stat: (path: string) => noLimitsDisk.stat(path === systemFile ? join(cwd, 'safe/hosts') : path),
+    readdir: (path: string) => path === systemDir ? ['hosts'] : noLimitsDisk.readdir(path),
   };
   return { cwd, home: join(cwd, 'home'), disk };
 }
@@ -35,14 +34,14 @@ describe('review B literal readlink targets', () => {
   it.each([true, false])('literal tilde target protected=%s, independent of HOME', protectedTarget => {
     const ctx = fixture();
     symlinkSync('~/h', join(ctx.cwd, 'h'));
-    symlinkSync(protectedTarget ? '/etc/hosts' : '../plain', join(ctx.cwd, '~/h'));
-    expect(resolveNoLimitsPath('h', ctx)).toMatchObject({ kind: 'known', physical: protectedTarget ? '/etc/hosts' : join(ctx.cwd, 'plain'), linkValues: expect.arrayContaining(['~/h']) });
+    symlinkSync(protectedTarget ? systemFile : '../plain', join(ctx.cwd, '~/h'));
+    expect(resolveNoLimitsPath('h', ctx)).toMatchObject({ kind: 'known', physical: protectedTarget ? systemFile : join(ctx.cwd, 'plain'), linkValues: expect.arrayContaining(['~/h']) });
     expect(inspectNativeEffects([{ op: 'write', path: 'h', followFinal: true }], ctx).verdict).toBe(protectedTarget ? 'hold' : 'run');
   });
   it('resolves link text from the actual link parent, while shell operand tilde still expands', () => {
     const ctx = fixture(); mkdirSync(join(ctx.cwd, 'out/~'));
-    symlinkSync('~/h', join(ctx.cwd, 'out/h')); symlinkSync('/etc/hosts', join(ctx.cwd, 'out/~/h'));
-    expect(resolveNoLimitsPath('out/h', ctx)).toMatchObject({ kind: 'known', physical: '/etc/hosts' });
+    symlinkSync('~/h', join(ctx.cwd, 'out/h')); symlinkSync(systemFile, join(ctx.cwd, 'out/~/h'));
+    expect(resolveNoLimitsPath('out/h', ctx)).toMatchObject({ kind: 'known', physical: systemFile });
     expect(resolveNoLimitsPath('~/h', ctx)).toMatchObject({ kind: 'known', physical: join(ctx.home, 'h') });
   });
 });
@@ -50,7 +49,7 @@ describe('review B literal readlink targets', () => {
 describe('review B rsync receiver-relative paths', () => {
   it.each(['--link-dest', '--copy-dest', '--backup-dir'])('%s taints only from its receiving-directory path', option => {
     for (const protectedTarget of [true, false]) {
-      const ctx = fixture(); symlinkSync(protectedTarget ? '/etc' : join(ctx.cwd, 'safe'), join(ctx.cwd, 'out/ref'));
+      const ctx = fixture(); symlinkSync(protectedTarget ? systemDir : join(ctx.cwd, 'safe'), join(ctx.cwd, 'out/ref'));
       const { cmd, walk } = command(`rsync -a ${option}=ref src/hosts out/hosts`, ctx);
       const op = collectProducer('rsync', cmd, ctx, walk)!;
       const hazards = producerHazards(op.id, op.operands, op.destinationRoots, ctx);
@@ -71,7 +70,7 @@ describe('review B rsync receiver-relative paths', () => {
     expect(op.operands.find(value => value.id.includes(':link-base:'))?.cwd).toBe(join(ctx.cwd, operands.includes('missing') ? 'missing' : 'out'));
   });
   it('absolute option paths remain absolute and a protected command-cwd decoy does not taint', () => {
-    const ctx = fixture(); symlinkSync('/etc', join(ctx.cwd, 'ref')); mkdirSync(join(ctx.cwd, 'out/ref'));
+    const ctx = fixture(); symlinkSync(systemDir, join(ctx.cwd, 'ref')); mkdirSync(join(ctx.cwd, 'out/ref'));
     for (const option of ['--link-dest', '--copy-dest', '--backup-dir']) {
       const { cmd, walk } = command(`rsync -a ${option}=ref src/hosts out/hosts`, ctx);
       const op = collectProducer('rsync', cmd, ctx, walk)!;
@@ -94,15 +93,15 @@ describe('review B rsync receiver-relative paths', () => {
 
 describe('review B replacement referent preflight', () => {
   it.each(['cp --remove-destination', 'mv -T', 'install', 'ln -sf'])('%s replaces an ordinary name pointing to a protected referent', program => {
-    const ctx = fixture(); symlinkSync('/etc/hosts', join(ctx.cwd, 'h'));
+    const ctx = fixture(); symlinkSync(systemFile, join(ctx.cwd, 'h'));
     const { cmd, walk } = command(`${program} plain h`, ctx);
     const placed = effectiveDestinations(cmd, ctx, walk)!;
     expect(placed.destinations[0]).toMatchObject({ path: 'h', followFinal: false, decisions: [] });
     expect(placed.decisions).toEqual([]);
     const through = command('cp plain h', ctx);
     expect(effectiveDestinations(through.cmd, ctx, through.walk)!.decisions.length).toBeGreaterThan(0);
-    symlinkSync('/etc/hosts', join(ctx.cwd, 'out/plain'));
+    symlinkSync(systemFile, join(ctx.cwd, 'out/plain'));
     const child = command('cp --remove-destination plain out', ctx);
-    expect(effectiveDestinations(child.cmd, ctx, child.walk)!.decisions).toContainEqual(expect.objectContaining({ reason: 'effective-destination', physical: '/etc/hosts' }));
+    expect(effectiveDestinations(child.cmd, ctx, child.walk)!.decisions).toContainEqual(expect.objectContaining({ reason: 'effective-destination', physical: systemFile }));
   });
 });

@@ -2,11 +2,11 @@
 
 ## Fuigo on Flux Router
 
-New Fuigo chats on Flux Auto can send their first message while the Flux model
-list is unavailable, as long as Flux can still answer model requests. If you
-choose a specific model, Fuigo still needs to confirm that model before sending.
-Fuigo also confirms Flux Auto first for later messages, in group chats, and when
-a `FUIGO_CONFIG` or `FUIGO_CONFIG_PATH` overlay sets a model or an endpoint.
+Fuigo chats on Flux Auto, new and existing, can send while the Flux model list
+is unavailable, as long as Flux can still answer model requests. If you choose a
+specific model, Fuigo still needs to confirm that model before sending. Fuigo
+also confirms Flux Auto first when your own Fuigo configuration sets an endpoint
+or changes that model.
 
 With the bundled Fuigo, Murage names chats from the first message without a
 separate model request for the title. A custom file overlay supplied through
@@ -149,8 +149,8 @@ instance at it:
   hint instead of failing at first message.
 - **Sign in first.** The driver has no auth flow of its own; run the CLI once
   in a terminal and log in there; Murage spawns it with your login intact.
-- **Model choice stays inside the agent.** The picker shows a single
-  "Agent default" entry; whatever the CLI is configured to run is what runs.
+- **Model choice stays inside the agent.** Its account in the
+  picker shows a single "Agent default" entry; whatever the CLI is configured to run is what runs.
 - **`environment`** is passed to the CLI child. Foreign provider keys
   (XAI_API_KEY, OPENAI_COMPAT_API_KEY, …) are deliberately stripped so a
   custom CLI can never bill against another engine's login.
@@ -185,7 +185,7 @@ sign-in, not a Mistral API key saved in Murage.
 
    Use the full path when `~/.local/bin` is not on the app's `PATH` (an app
    started from the dock often does not have it).
-4. Pick **Mistral Vibe** for a bot. Its model menu shows **Agent default**,
+4. Pick **Mistral Vibe** for a bot. Its account in the model picker shows **Agent default**,
    which runs the model Vibe itself is set to.
 
 Murage never hands its own `MISTRAL_API_KEY` to the CLI, so turns use the Vibe
@@ -228,6 +228,8 @@ the owner's own account or key.
   as plaintext in that file. Prefer keys scoped to the one engine.
 - Local server keys are kept in the data folder with mode 0600 and are never
   shown again after you save them.
+- A local server's key stays with the host you gave it for. Another port or path
+  keeps it; point the server at another host and Murage asks for the key again.
 - A typo'd `driver` or invalid `config` never breaks the app: the instance
   shows as unavailable with the reason, and the rest of the fleet loads.
 
@@ -245,9 +247,9 @@ The limit store uses atomic writes and directory synchronization where supported
 The engine CI gate runs `node scripts/ci-opencode-pinned.mjs` with `MURAGE_OPENCODE_PINNED_BIN` set to the verified 1.19.6 executable. The gate fails if the variable is missing. Running the test file directly without the variable explicitly skips its real-binary cases. All provider captures use isolated loopback fixtures.
 ## Choose models per bot with a custom ACP engine
 
-Sign in to your own CLI in a terminal first. Open a bot's model picker and
-choose **Refresh models** to read the models advertised by that engine.
-Select a model and, when offered, its **Thinking** choice. Bot defaults and
+Sign in to your own CLI in a terminal first. Open a bot's model picker, look
+at the engine under the accounts on the left, and choose **Refresh** in the search
+box to read the models it advertises. Select a model and, when offered, its **Thinking** choice. Bot defaults and
 individual conversation overrides are saved independently. Changing models
 clears the old thinking choice. **Agent default** leaves the native session's
 model unchanged, including agents that advertise no model catalog.

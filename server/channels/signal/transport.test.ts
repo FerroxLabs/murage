@@ -1,6 +1,7 @@
 import { privateParkTemp, parkProtocolOptions, protectParkFixtureTree, parkFixtureMkdir as mkdirSync, parkFixtureWrite as writeFileSync } from "../../testing/signal-park-fixture.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { ledgerFolderClosed } from "../delivery-ledger-store.ts";
 import { stored } from "../delivery-ledger-test-support.ts";
 import { removeTempDirSync } from "../../testing/cleanup.ts";
 import { EventEmitter } from "node:events";
@@ -28,11 +29,13 @@ const epoch = 1_800_000_000_000;
 const proof = { signalCliVersion: "test-pin", citation: "fixture:1", reviewedBy: "fixture-review" };
 const attempt: DeliveryAttempt = { deliveryId: "delivery", purpose: "reply", attempt: 1 };
 const roots: string[] = [];
+const ledgers: DurableDelivery[] = [];
 const hosts: SignalProcessHost[] = [];
 afterEach(async () => {
   for (const host of hosts.splice(0)) await host.stop();
   vi.restoreAllMocks();
-  for (const root of roots.splice(0)) removeTempDirSync(root);
+  await Promise.all(ledgers.splice(0).map(ledger => ledger.stop()));
+  for (const root of roots.splice(0)) { await ledgerFolderClosed(root); removeTempDirSync(root); }
 });
 function limited(delay: unknown = 17): RpcResponse<"send"> {
   return { jsonrpc: "2.0", id: "test", error: { code: -5, message: "private provider text", data: { response: {
@@ -77,6 +80,7 @@ function fixture(overrides: Partial<SignalTransportOptions> = {}) {
       runs: formatSignalRuns({ enqueue: () => ({ id: "run" }), result: () => ({ status: "completed", output }) }),
       ...transport.ledgerHooks(id => current.isRedacted(id)),
     });
+    ledgers.push(current);
     return { ledger: current, rows: () => stored(file).records };
   };
   return { root, options, host, writes, log, count, send, ledger,
@@ -440,6 +444,7 @@ describe("Signal transport isolated fixtures", () => {
         runs: formatSignalRuns({ enqueue: () => ({ id: "run" }), result: () => done ? { status: "completed", output: "hello" }
           : { status: "running", notice: "hello" } }), ...f.transport.ledgerHooks(id => ledger.isRedacted(id)),
       });
+      ledgers.push(ledger);
       return ledger;
     };
     let ledger = open(); ledger.accept({ deliveryId: "delivery", prompt: "note", occurredAt: epoch }); await ledger.drain();

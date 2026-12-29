@@ -1,3 +1,4 @@
+import "@/lib/face-g6a-words";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { HELD_COPY, heldActions, isHeldReason } from "../../shared/event-results";
 import {
@@ -7,8 +8,6 @@ import {
   Copy,
   ExternalLink,
   Laptop,
-  Loader2,
-  MoreHorizontal,
   Pause,
   Play,
   Plus,
@@ -22,7 +21,17 @@ import {
 import { LayerSurface } from "./LayerSurface";
 import { useCalendarLayer } from "./CalendarLayer";
 import { BotAvatar } from "@/components/Avatar";
-import { cn } from "@/lib/cn";
+import { t } from "@/lib/i18n";
+import { Badge, type Tone } from "./ui/Badge";
+import { Button, IconButton, useButtonAction } from "./ui/Button";
+import { Card } from "./ui/Card";
+import { EmptyState } from "./ui/EmptyState";
+import { Field, TextArea } from "./ui/Field";
+import { FormRow } from "./ui/FormRow";
+import { Notice } from "./ui/Notice";
+import { PageArea } from "./ui/PageArea";
+import { RadioRows } from "./ui/RadioRow";
+import { Lead, Row, Rows } from "./ui/Row";
 import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "./ui/BoxShell";
 import type { RoutineRun, RoutineRunOn } from "@/lib/routines";
 import {
@@ -37,8 +46,7 @@ import { copyTextOrThrow } from "@/lib/copy-text";
 import { webhookEventData } from "@/lib/webhook-message";
 
 // F2 (1.0.4): new Cloud VM webhooks wait for Cloud approvals; a saved one keeps its record and can move to this computer.
-const CLOUD_WEBHOOK_WAIT = "Cloud VM webhooks start when Cloud approvals arrive. Choose This computer for now.";
-const CLOUD_WEBHOOK_SAVED = "Waits for Cloud approvals. Switch to This computer to run it now.";
+const REQUEST = '{"task":"Check the failed build"}';
 
 function relativeTime(at?: number) {
   if (!at) return "Never";
@@ -62,18 +70,17 @@ function suggestedName(prompt: string, bot?: Bot) {
   return first || `${bot?.name ?? "Bot"} webhook`;
 }
 
-function statusFor(webhook: WebhookTrigger) {
-  if (webhook.verificationPending) return { label: "Waiting for test", tone: "text-accent", dot: "bg-accent animate-pulse" };
-  if (webhook.verifiedAt && !webhook.enabled) return { label: "Ready to enable", tone: "text-warning", dot: "bg-warning" };
-  if (webhook.enabled) return { label: "Active", tone: "text-success", dot: "bg-success" };
-  return { label: "Paused", tone: "text-ink-secondary", dot: "bg-ink-secondary/50" };
+function statusFor(webhook: WebhookTrigger): { label: string; tone?: Tone } {
+  if (webhook.verificationPending) return { label: t("ux.face-g6a.hooks.test"), tone: "warn" };
+  if (webhook.verifiedAt && !webhook.enabled) return { label: t("ux.face-g6a.hooks.ready"), tone: "warn" };
+  if (webhook.enabled) return { label: t("ux.face-g6a.hooks.active"), tone: "ok" };
+  return { label: t("ux.face-g6a.hooks.paused") };
 }
 
-function outcomeTone(outcome: WebhookAttempt["outcome"], run?: RoutineRun) {
-  if (outcome === "rejected" || run?.status === "failed" || run?.status === "missed") return "text-danger";
-  if (run && ["queued", "running", "waiting", "needs-you"].includes(run.status)) return "text-accent";
-  if (run?.status === "completed" || outcome === "captured" || outcome === "accepted") return "text-success";
-  return "text-ink-secondary";
+function outcomeTone(outcome: WebhookAttempt["outcome"], run?: RoutineRun): Tone | undefined {
+  if (outcome === "rejected" || run?.status === "failed" || run?.status === "missed") return "bad";
+  if (run && ["queued", "running", "waiting", "needs-you"].includes(run.status)) return "warn";
+  if (run?.status === "completed" || outcome === "captured" || outcome === "accepted") return "ok";
 }
 
 function outcomeLabel(outcome: WebhookAttempt["outcome"], run?: RoutineRun) {
@@ -124,35 +131,70 @@ function WebhookEditor({ webhook, bots, onClose, onCredential }: { webhook?: Web
     }
   };
 
-  return (
-    <LayerSurface handle={layer}><div className="overlay-inset fixed inset-x-0 top-0 flex h-[var(--vvh,100dvh)] items-center justify-center bg-black/70 p-5 backdrop-blur-sm" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div ref={modalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="webhook-editor-title" className={cn(BOX_FRAME, "max-h-[calc(0.9*var(--vvh,100dvh))] w-full max-w-[590px] rounded-2xl border border-hairline/60 bg-panel shadow-2xl")}>
-        <BoxHead className="items-start border-b border-hairline/40 px-5 py-4"><div><div id="webhook-editor-title" className="text-[17px] font-semibold text-ink">{webhook ? "Edit webhook" : "New local webhook"}</div><div className="mt-1 text-[12px] text-ink-secondary">Each request starts a new task in the bot's chat.</div></div><button onClick={onClose} className="rounded-lg p-2 text-ink-secondary hover:bg-raised hover:text-ink"><X size={18} /></button></BoxHead>
-        <BoxBody className="space-y-5 p-5">
-          <div><div className="mb-2 text-[12px] font-medium text-ink-secondary">Who receives the tasks?</div><div className="grid grid-cols-2 gap-2 sm:grid-cols-3">{bots.map((bot) => <button key={bot.id} type="button" onClick={() => setBotId(bot.id)} className={cn("flex min-w-0 items-center gap-2 rounded-xl border px-3 py-2 text-left", botId === bot.id ? "border-accent/70 bg-accent/10" : "border-hairline/50 bg-inset hover:bg-raised/60")}><BotAvatar bot={bot} state={botId === bot.id ? "happy" : "idle"} size={38} animated={false} /><span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{bot.name}</span></button>)}</div></div>
-          <div className="rounded-xl border border-accent/20 bg-accent/5 px-3.5 py-3 text-[11.5px] leading-relaxed text-ink-secondary">Send the task in the request: <code className="text-ink">{`{"task":"Check the failed build"}`}</code>. The bot keeps its model, tools, permissions, and computer setup.</div>
-          <details className="group rounded-xl border border-hairline/45 bg-inset/45 px-4 py-3" open={Boolean(webhook)}>
-            <summary className="cursor-pointer text-[12.5px] font-medium text-ink">Advanced options</summary>
-            <div className="mt-4 space-y-4">
-              <label className="block"><span className="mb-1.5 block text-[11.5px] font-medium text-ink-secondary">Name <span className="font-normal">· optional</span></span><input value={name} onChange={(event) => setName(event.target.value)} placeholder={suggestedName(prompt, bots.find((bot) => bot.id === botId))} className="w-full rounded-xl border border-hairline/60 bg-panel px-3.5 py-2.5 text-[13px] text-ink outline-none placeholder:text-ink-secondary/60 focus:border-accent/70" /></label>
-              <label className="block"><span className="mb-1.5 block text-[11.5px] font-medium text-ink-secondary">Default instructions <span className="font-normal">· optional</span></span><textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} rows={3} placeholder="For every event, summarize what happened and suggest the next step…" className="w-full resize-y rounded-xl border border-hairline/60 bg-panel px-3.5 py-3 text-[13px] leading-relaxed text-ink outline-none placeholder:text-ink-secondary/60 focus:border-accent/70" /><span className="mt-1.5 block text-[10.5px] leading-relaxed text-ink-secondary">Use this only when every event needs the same handling rule. Otherwise the request’s task is used.</span></label>
-              <div><div className="mb-2 text-[11.5px] font-medium text-ink-secondary">Run on</div><div className="grid grid-cols-2 gap-2"><button type="button" onClick={() => setRunOn("ember")} className={cn("rounded-xl border p-3 text-left", runOn === "ember" ? "border-accent/70 bg-accent/10" : "border-hairline/50 bg-panel hover:bg-raised/60")}><div className="flex items-center gap-2 text-[12.5px] font-medium text-ink"><Laptop size={14} />This computer</div></button><button type="button" disabled={runOn !== "cloud"} title={CLOUD_WEBHOOK_WAIT} onClick={() => setRunOn("cloud")} className={cn("rounded-xl border p-3 text-left disabled:cursor-not-allowed disabled:opacity-45", runOn === "cloud" ? "border-accent/70 bg-accent/10" : "border-hairline/50 bg-panel hover:bg-raised/60")}><div className="flex items-center gap-2 text-[12.5px] font-medium text-ink"><Cloud size={14} />Cloud VM</div></button></div><span className="mt-1.5 block text-[10.5px] leading-relaxed text-ink-secondary">{runOn === "cloud" ? CLOUD_WEBHOOK_SAVED : CLOUD_WEBHOOK_WAIT}</span></div>
-              <label className="block"><span className="mb-1.5 block text-[11.5px] font-medium text-ink-secondary">Only accept event types <span className="font-normal">· optional</span></span><input value={eventTypes} onChange={(event) => setEventTypes(event.target.value)} placeholder="push, workflow_run" className="w-full rounded-xl border border-hairline/60 bg-panel px-3.5 py-2.5 text-[13px] text-ink outline-none placeholder:text-ink-secondary/60 focus:border-accent/70" /><span className="mt-1.5 block text-[10.5px] text-ink-secondary">Comma-separated values from the sender’s event-type header.</span></label>
-              <label className="block"><span className="mb-1.5 block text-[11.5px] font-medium text-ink-secondary">Unfinished tasks at once <span className="font-normal">· optional</span></span><input type="number" inputMode="numeric" min={1} max={WEBHOOK_MAX_PENDING_RUNS_LIMIT} step={1} value={maxPendingRuns} onChange={(event) => setMaxPendingRuns(event.target.value)} placeholder={String(WEBHOOK_DEFAULT_MAX_PENDING_RUNS)} className="w-full rounded-xl border border-hairline/60 bg-panel px-3.5 py-2.5 text-[13px] text-ink outline-none placeholder:text-ink-secondary/60 focus:border-accent/70" /><span className="mt-1.5 block text-[10.5px] text-ink-secondary">How many of this webhook’s tasks can be queued or running together. More requests are turned away until one finishes. Leave blank for {WEBHOOK_DEFAULT_MAX_PENDING_RUNS}.</span></label>
+  const copy = useButtonAction(() => copyTextOrThrow(REQUEST), {
+    working: t("ux.face-g6a.hooks.copy"), done: t("ux.face-g6a.hooks.copied"), failed: t("memoryPage.didNotWork"),
+  });
+  const optional = (label: string) => <span className="lk-meta">{label} · {t("ux.face-g6a.hooks.optional")}</span>;
+  return <LayerSurface handle={layer}>
+    <div className="overlay-inset fixed inset-x-0 top-0 flex h-[var(--vvh-inset)] items-center justify-center bg-black/50 min-[520px]:p-6" onMouseDown={event => event.target === event.currentTarget && onClose()}>
+      <div ref={modalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="webhook-editor-title"
+        className={`${BOX_FRAME} lk-dialog max-h-full w-full max-w-[560px] max-[520px]:h-full`}>
+        <BoxHead className="lk-dialog-head">
+          <h2 id="webhook-editor-title" className="lk-dialog-title">{webhook ? t("ux.face-g6a.hooks.edit") : t("ux.face-g6a.hooks.new")}</h2>
+          <IconButton icon={X} name={t("projects.dialog.close")} onClick={onClose} />
+        </BoxHead>
+        <BoxBody className="lk-dialog-body">
+          <div className="space-y-4">
+            <p className="text-ink-secondary">{t("ux.face-g6a.hooks.intro")}</p>
+            <div className="space-y-1">
+              <p className="lk-meta">{t("ux.face-g6a.hooks.who")}</p>
+              <Card><RadioRows label={t("ux.face-g6a.hooks.who")} value={botId} onPick={setBotId} options={bots.map(bot => ({
+                value: bot.id, title: bot.name, lead: <BotAvatar bot={bot} state={botId === bot.id ? "happy" : "idle"} size={28} animated={false} />,
+              }))} /></Card>
             </div>
-          </details>
-          {error && <div className="rounded-xl border border-danger/30 bg-danger/10 px-3.5 py-3 text-[12px] text-danger">{error}</div>}
+            <div className="space-y-1">
+              <label className="lk-meta" htmlFor="hook-request">{t("ux.face-g6a.hooks.request")}</label>
+              <div className="lk-field">
+                <input id="hook-request" readOnly value={REQUEST} onFocus={event => event.target.select()} />
+                <IconButton name={t("ux.face-g6a.hooks.copy")} icon={Copy} action={copy} />
+              </div>
+              <p className="lk-meta">{t("ux.face-g6a.hooks.help")}</p>
+              {copy.error && <p role="alert">{copy.error}</p>}
+            </div>
+            <details className="group border-t border-[var(--lk-line-soft)]" open={Boolean(webhook)}>
+              <summary className="flex min-h-11 cursor-pointer items-center justify-between font-medium">{t("ux.face-g6a.hooks.options")}<ChevronDown className="lk-ico group-open:rotate-180" /></summary>
+              <div className="space-y-3">
+                <div>{optional(t("ux.face-g6a.hooks.name"))}<Field label={t("ux.face-g6a.hooks.name")} value={name} onChange={event => setName(event.target.value)} placeholder={suggestedName(prompt, bots.find(bot => bot.id === botId))} /></div>
+                <div>{optional(t("ux.face-g6a.hooks.instructions"))}<TextArea label={t("ux.face-g6a.hooks.instructions")} value={prompt} onChange={event => setPrompt(event.target.value)} rows={3} placeholder={t("ux.face-g6a.hooks.example")} />
+                  <p className="lk-meta">{t("ux.face-g6a.hooks.instructionHint")}</p></div>
+                <div>
+                  <p className="lk-meta">{t("ux.face-g6a.hooks.runOn")}</p>
+                  <RadioRows<RoutineRunOn> label={t("ux.face-g6a.hooks.runOn")} value={runOn} onPick={setRunOn} options={[
+                    { value: "ember", title: t("ux.face-g6a.hooks.computer"), lead: <Laptop className="lk-ico" /> },
+                    { value: "cloud", title: t("ux.face-g6a.hooks.cloud"), lead: <Cloud className="lk-ico" />, off: runOn !== "cloud" },
+                  ]} />
+                  <p className="lk-meta">{runOn === "cloud" ? t("ux.face-g6a.hooks.saved") : t("ux.face-g6a.hooks.wait")}</p>
+                </div>
+                <div>{optional(t("ux.face-g6a.hooks.types"))}<Field label={t("ux.face-g6a.hooks.types")} value={eventTypes} onChange={event => setEventTypes(event.target.value)} placeholder="push, workflow_run" />
+                  <p className="lk-meta">{t("ux.face-g6a.hooks.typesHelp")}</p></div>
+                <div>{optional(t("ux.face-g6a.hooks.limit"))}<Field label={t("ux.face-g6a.hooks.limit")} type="number" inputMode="numeric" min={1} max={WEBHOOK_MAX_PENDING_RUNS_LIMIT} step={1} value={maxPendingRuns} onChange={event => setMaxPendingRuns(event.target.value)} placeholder={String(WEBHOOK_DEFAULT_MAX_PENDING_RUNS)} />
+                  <p className="lk-meta">{t("ux.face-g6a.hooks.limitHelp", { count: WEBHOOK_DEFAULT_MAX_PENDING_RUNS })}</p></div>
+              </div>
+            </details>
+            {error && <div role="alert"><Notice title={error} tone="bad" /></div>}
+          </div>
         </BoxBody>
-        <BoxFoot className="border-t border-hairline/40 px-5 py-4"><button onClick={onClose} className="rounded-xl px-4 py-2 text-[13px] text-ink-secondary hover:bg-raised hover:text-ink">Cancel</button><button disabled={saving || !botId} onClick={() => void save()} className="flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-[13px] font-medium text-white hover:brightness-110 disabled:opacity-40">{saving && <Loader2 size={14} className="animate-spin" />}{webhook ? "Save changes" : "Create local webhook"}</button></BoxFoot>
+        <BoxFoot className="lk-dialog-foot">
+          <Button kind="quiet" onClick={onClose}>{t("projects.common.cancel")}</Button>
+          <Button kind="primary" disabled={saving || !botId} onClick={() => void save()}>{webhook ? t("ux.face-g6a.hooks.save") : t("ux.face-g6a.hooks.create")}</Button>
+        </BoxFoot>
       </div>
-    </div></LayerSurface>
-  );
+    </div>
+  </LayerSurface>;
 }
 
 interface ActivityItem { id: string; at: number; outcome: WebhookAttempt["outcome"]; eventName: string; preview: string; reason?: string; run?: RoutineRun }
 
-/** A destination-first webhook view: choose a bot endpoint on the left, then
- * either copy its setup command or inspect its deliveries on the right. */
 export function WebhooksPanel({ bots }: { bots: Bot[] }) {
   const { state, dispatch } = useStore();
   const [editor, setEditor] = useState<WebhookTrigger | "new" | null>(null);
@@ -160,6 +202,7 @@ export function WebhooksPanel({ bots }: { bots: Bot[] }) {
     loadWebhookCredentials(webhookCredentialStore()),
   );
   const [selectedId, setSelectedId] = useState<string | null>(state.webhooks[0]?.id ?? null);
+  const [advanced, setAdvanced] = useState(false);
   const [tab, setTab] = useState<"setup" | "activity">("setup");
   const [working, setWorking] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -168,7 +211,7 @@ export function WebhooksPanel({ bots }: { bots: Bot[] }) {
 
   useEffect(() => {
     if (!state.webhooks.length) setSelectedId(null);
-    else if (!selectedId || !state.webhooks.some((webhook) => webhook.id === selectedId)) setSelectedId(state.webhooks[0]!.id);
+    else if (selectedId && !state.webhooks.some((webhook) => webhook.id === selectedId)) setSelectedId(state.webhooks[0]!.id);
   }, [selectedId, state.webhooks]);
 
   const selected = state.webhooks.find((webhook) => webhook.id === selectedId) ?? null;
@@ -266,136 +309,98 @@ export function WebhooksPanel({ bots }: { bots: Bot[] }) {
   const credential = selected ? credentials[selected.id] : undefined;
   const command = credential ? terminalCommand(credential) : "";
 
+  const details = selected && <>
+    {selected.runOn === "cloud" && <Notice title={t("ux.face-g6a.hooks.saved")} />}
+    {isHeldReason(reason) && <Notice tone="warn" title={HELD_COPY[reason]} action={heldActions(reason).map(action =>
+      <Button key={action} disabled={Boolean(working)} onClick={() => void recreate(selected.id)}>{action}</Button>)} />}
+    <dl>
+      <FormRow readOnly label={t("ux.face-g6a.hooks.recipient")}>{selectedBot?.name ?? t("ux.face-g6a.hooks.deleted")}</FormRow>
+      <FormRow readOnly label={t("ux.face-g6a.hooks.location")}>{selected.runOn === "cloud" ? t("ux.face-g6a.hooks.cloud") : t("ux.face-g6a.hooks.computer")}</FormRow>
+    </dl>
+    <div className="flex flex-wrap gap-2">
+      {!selected.verificationPending && <Button disabled={Boolean(working)} icon={selected.enabled ? Pause : Play} onClick={() => void invoke(selected, "toggle")}>
+        {selected.enabled ? t("ux.face-g6a.hooks.pause") : t("ux.face-g6a.hooks.enable")}
+      </Button>}
+      <Button kind="danger" icon={Trash2} disabled={Boolean(working)} onClick={() => void invoke(selected, "delete")}>{t("ux.face-g6a.hooks.delete")}</Button>
+    </div>
+    <Rows>
+      <Row title={t("ux.face-g6a.hooks.settings")} onOpen={() => setEditor(selected)} />
+      <Row title={t("ux.face-g6a.hooks.setup")} expanded={tab === "setup"} onOpen={() => setTab(tab === "setup" ? "activity" : "setup")}>
+        {tab === "setup" && <div className="space-y-2 break-words">
+          <h4 className="font-medium">{t("ux.face-g6a.hooks.send")}</h4>
+          <p className="lk-meta">{t("ux.face-g6a.hooks.command", { bot: selectedBot?.name ?? t("ux.face-g6a.hooks.deleted") })}</p>
+          {credential ? <>
+            <div className="flex flex-wrap items-center gap-2">
+              <span>Terminal</span>
+              <Button icon={copiedId === selected.id ? Check : Copy} onClick={() => void createAndCopyCommand(selected)}>{copiedId === selected.id ? t("ux.face-g6a.hooks.copied") : t("ux.face-g6a.hooks.copyCommand")}</Button>
+              <IconButton icon={RotateCw} name={t("ux.face-g6a.hooks.rotate")} onClick={() => void createAndCopyCommand(selected, true)} />
+            </div>
+            <pre className="select-all whitespace-pre-wrap break-all">{command}</pre>
+          </> : <>
+            <p className="lk-meta">{t("ux.face-g6a.hooks.private")}</p>
+            <Button icon={RotateCw} disabled={Boolean(working) || !ingress?.available} onClick={() => void createAndCopyCommand(selected)}>{t("ux.face-g6a.hooks.generate")}</Button>
+          </>}
+          <p className="lk-meta">{t("ux.face-g6a.hooks.local")}</p>
+          {selected.verificationSample && !selected.enabled && <Notice tone="ok" title={t("ux.face-g6a.hooks.received")} text={selected.verificationSample.preview || t("ux.face-g6a.hooks.blank")}
+            action={<Button disabled={Boolean(working)} onClick={() => void invoke(selected, "toggle")}>{t("mcp.row.turnOn")}</Button>} />}
+          <button type="button" className="flex min-h-11 w-full items-center justify-between" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
+            {t("ux.face-g6a.hooks.advanced")}<ChevronDown className={advanced ? "lk-ico rotate-180" : "lk-ico"} />
+          </button>
+          {advanced && <dl>
+              <FormRow readOnly label={t("ux.face-g6a.hooks.instructions")}>{selected.prompt || t("ux.face-g6a.hooks.default")}</FormRow>
+              <FormRow readOnly label={t("ux.face-g6a.hooks.accepted")}>{selected.eventTypes?.join(", ") || t("ux.face-g6a.hooks.all")}</FormRow>
+              <FormRow readOnly label={t("ux.face-g6a.hooks.limit")}>{selected.maxPendingRuns ?? WEBHOOK_DEFAULT_MAX_PENDING_RUNS}. {t("ux.face-g6a.hooks.more")}</FormRow>
+          </dl>}
+        </div>}
+      </Row>
+      <Row title={t("ux.face-g6a.hooks.deliveries")} trail={activity.length || undefined} expanded={tab === "activity"} onOpen={() => setTab(tab === "activity" ? "setup" : "activity")}>
+        {tab === "activity" && <>
+          <p className="lk-meta">{t("ux.face-g6a.hooks.updates")}</p>
+          {activity.length === 0 ? <p>{t("ux.face-g6a.hooks.none")}</p> : <Rows>{activity.map(item =>
+            <Row key={item.id} wrap title={item.eventName} meta={relativeTime(item.at)}
+              trail={<Badge tone={outcomeTone(item.outcome, item.run)}>{outcomeLabel(item.outcome, item.run)}</Badge>}>
+              <p className="lk-meta break-words">{item.reason || item.preview || t("ux.face-g6a.hooks.blank")}</p>
+              {item.run?.threadId && selectedBot && <Button icon={ExternalLink} onClick={() => {
+                dispatch({ type: "select", id: selectedBot.id });
+                dispatch({ type: "switchTask", botId: selectedBot.id, threadId: item.run!.threadId! });
+              }}>{t("ux.face-g6a.hooks.chat")}</Button>}
+            </Row>)}</Rows>}
+        </>}
+      </Row>
+    </Rows>
+  </>;
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto border-t border-hairline/40 p-4 md:p-6">
-      <div className="mx-auto max-w-[1120px] space-y-4">
-        <header className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-[17px] font-semibold text-ink">Webhooks</h2>
-              <span className="rounded-md bg-accent/10 px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-wider text-accent">Local beta</span>
-            </div>
-            <p className="mt-1 text-[12px] text-ink-secondary">Send a task to a bot when another tool reports an event.</p>
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      <PageArea narrow>
+        <header className="lk-page-head flex-wrap">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2"><h1 className="lk-page-title">{t("ux.face-g6a.hooks.title")}</h1><Badge>{t("ux.face-g6a.hooks.beta")}</Badge></div>
+            <p className="lk-meta">{t("ux.face-g6a.hooks.lead")}</p>
           </div>
-          <div className="flex items-center gap-3">
-            <div className={cn("hidden items-center gap-1.5 text-[10.5px] sm:flex", ingress?.available ? "text-success" : "text-danger")}>
-              <span className={cn("size-1.5 rounded-full", ingress?.available ? "bg-success" : "bg-danger")} />
-              {ingress?.available ? "Receiver running" : ingress?.error ?? "Receiver unavailable"}
-            </div>
-            <button onClick={() => setEditor("new")} disabled={bots.length === 0} className="flex items-center gap-2 rounded-xl bg-accent px-3.5 py-2 text-[12.5px] font-medium text-white hover:brightness-110 disabled:opacity-40">
-              <Plus size={15} />New webhook
-            </button>
+          <div className="flex flex-wrap items-center gap-3">
+            <Badge tone={ingress?.available ? "ok" : "warn"}>{ingress?.available ? t("ux.face-g6a.hooks.running") : t("ux.face-g6a.hooks.stopped")}</Badge>
+            <Button kind="primary" icon={Plus} onClick={() => setEditor("new")} disabled={bots.length === 0}>{t("ux.face-g6a.hooks.new")}</Button>
           </div>
         </header>
-
-        {error && <div className="rounded-xl border border-danger/30 bg-danger/10 px-3.5 py-3 text-[12px] text-danger">{error}</div>}
-
-        {state.webhooks.length === 0 ? (
-          <div className="border-t border-hairline/40 px-6 py-16 text-center">
-            <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-2xl bg-accent/10 text-accent"><Send size={23} /></div>
-            <h3 className="text-[16px] font-semibold text-ink">Create your first webhook</h3>
-            <p className="mx-auto mt-2 max-w-[420px] text-[12.5px] leading-relaxed text-ink-secondary">Choose a bot, copy one command, and every request becomes a new task in its chat.</p>
-            <button onClick={() => setEditor("new")} disabled={bots.length === 0} className="mt-5 inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-[13px] font-medium text-white hover:brightness-110 disabled:opacity-40"><Plus size={15} />Create local webhook</button>
-            {bots.length === 0 && <p className="mt-3 text-[12px] text-warning">Create a bot first, then come back here.</p>}
-          </div>
-        ) : selected && (
-          <div className="min-h-[580px] overflow-hidden rounded-2xl border border-hairline/45 bg-panel/25 md:grid md:grid-cols-[250px_minmax(0,1fr)]">
-            <aside className="border-b border-hairline/40 bg-inset/35 p-2.5 md:border-r md:border-b-0">
-              <div className="flex items-center justify-between px-2 py-2">
-                <span className="text-[10px] font-medium uppercase tracking-[0.12em] text-ink-secondary">Your webhooks</span>
-                <span className="text-[10px] tabular-nums text-ink-secondary">{state.webhooks.length}</span>
-              </div>
-              <nav className="flex gap-1 overflow-x-auto md:block md:space-y-1 md:overflow-visible">
-                {state.webhooks.map((webhook) => {
-                  const bot = bots.find((candidate) => candidate.id === webhook.botId);
-                  const status = statusFor(webhook);
-                  return (
-                    <button key={webhook.id} onClick={() => { setSelectedId(webhook.id); setTab("setup"); setError(""); }} className={cn("flex min-w-[210px] items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-left transition-colors md:w-full md:min-w-0", webhook.id === selected.id ? "bg-raised text-ink shadow-sm" : "text-ink-secondary hover:bg-raised/55 hover:text-ink")}>
-                      {bot ? <BotAvatar bot={bot} state={webhook.enabled ? "idle" : "sleeping"} size={36} animated={false} label={bot.name} /> : <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-raised text-ink-secondary"><Webhook size={16} /></div>}
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[12.5px] font-medium">{webhook.name}</span>
-                        <span className="mt-0.5 flex items-center gap-1.5 text-[10px]"><span className={cn("size-1.5 rounded-full", status.dot)} /><span className={status.tone}>{status.label}</span></span>
-                      </span>
-                    </button>
-                  );
-                })}
-              </nav>
-            </aside>
-
-            <section className="min-w-0">
-              <div className="flex flex-wrap items-start justify-between gap-3 px-5 pt-5 md:px-7 md:pt-6">
-                <div className="flex min-w-0 items-center gap-3">
-                  {selectedBot ? <BotAvatar bot={selectedBot} state={selected.enabled ? "idle" : "sleeping"} size={44} animated={false} label={selectedBot.name} /> : <div className="flex size-11 items-center justify-center rounded-xl bg-raised text-ink-secondary"><Webhook size={18} /></div>}
-                  <div className="min-w-0">
-                    <h3 className="truncate text-[17px] font-semibold text-ink">{selected.name}</h3>
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px] text-ink-secondary"><span>{selectedBot?.name ?? "Deleted bot"}</span><span>·</span><span>{selected.runOn === "cloud" ? "Cloud VM" : "This computer"}</span></div>
-                    {selected.runOn === "cloud" && <div className="mt-1 text-[10.5px] text-warning">{CLOUD_WEBHOOK_SAVED}</div>}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  {!selected.verificationPending && <button disabled={Boolean(working)} onClick={() => void invoke(selected, "toggle")} className={cn("flex items-center gap-1.5 rounded-lg px-3 py-2 text-[11.5px] font-medium", selected.enabled ? "bg-raised text-ink-secondary hover:text-ink" : "bg-accent text-white hover:brightness-110")}>{selected.enabled ? <Pause size={13} /> : <Play size={13} />}{selected.enabled ? "Pause" : "Enable"}</button>}
-                  <details className="relative"><summary className="list-none rounded-lg p-2 text-ink-secondary hover:bg-raised hover:text-ink"><MoreHorizontal size={17} /></summary><div className="absolute right-0 top-full z-20 mt-1 w-[180px] rounded-xl border border-hairline/50 bg-card p-1.5 shadow-2xl"><button onClick={() => setEditor(selected)} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[12px] text-ink hover:bg-raised">Edit settings</button><button onClick={() => void invoke(selected, "delete")} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[12px] text-danger hover:bg-danger/10"><Trash2 size={13} />Delete</button></div></details>
-                </div>
-              </div>
-
-              {isHeldReason(reason) && (
-                <div className="mx-5 mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-hairline/45 px-3.5 py-2.5 text-[12px] text-ink-secondary md:mx-7">
-                  <p role="status">{HELD_COPY[reason]}</p>
-                  {heldActions(reason).map(action => <button key={action} type="button" disabled={Boolean(working)} onClick={() => void recreate(selected.id)} className="rounded-lg bg-raised px-3 py-1.5 font-medium text-ink disabled:opacity-40">{action}</button>)}
-                </div>
-              )}
-
-              <div className="mt-5 flex gap-5 border-b border-hairline/35 px-5 md:px-7">
-                <button onClick={() => setTab("setup")} className={cn("border-b-2 px-0.5 pb-3 text-[12px] font-medium", tab === "setup" ? "border-accent text-ink" : "border-transparent text-ink-secondary hover:text-ink")}>Setup</button>
-                <button onClick={() => setTab("activity")} className={cn("flex items-center gap-1.5 border-b-2 px-0.5 pb-3 text-[12px] font-medium", tab === "activity" ? "border-accent text-ink" : "border-transparent text-ink-secondary hover:text-ink")}>Activity{activity.length > 0 && <span className="rounded-full bg-raised px-1.5 py-0.5 text-[9px] tabular-nums text-ink-secondary">{activity.length}</span>}</button>
-              </div>
-
-              {tab === "setup" ? (
-                <div className="px-5 py-6 md:px-7">
-                  <div className="max-w-[720px]">
-                    <h4 className="text-[14px] font-semibold text-ink">Send a task</h4>
-                    <p className="mt-1 text-[11.5px] leading-relaxed text-ink-secondary">Copy this command into Terminal and press Return. It starts a real task in {selectedBot?.name ?? "this bot"}&apos;s chat; edit the task text for whatever you want done.</p>
-                    {credential ? (
-                      <div className="mt-4 overflow-hidden rounded-xl border border-hairline/45 bg-inset">
-                        <div className="flex items-center justify-between border-b border-hairline/45 px-3.5 py-2"><span className="text-[9.5px] font-medium uppercase tracking-wider text-ink-secondary">Terminal</span><div className="flex items-center gap-1"><button onClick={() => void createAndCopyCommand(selected)} className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[10.5px] font-medium text-ink-secondary hover:bg-raised hover:text-ink">{copiedId === selected.id ? <Check size={12} className="text-success" /> : <Copy size={12} />}{copiedId === selected.id ? "Copied" : "Copy command"}</button><button onClick={() => void createAndCopyCommand(selected, true)} className="rounded-lg p-1.5 text-ink-secondary hover:bg-raised hover:text-ink" title="Rotate private URL"><RotateCw size={12} /></button></div></div>
-                        <pre className="overflow-x-auto p-4 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all text-ink-secondary">{command}</pre>
-                      </div>
-                    ) : (
-                      <div className="mt-4">
-                        <p className="max-w-[560px] text-[10.5px] leading-relaxed text-ink-secondary">The private URL is shown once. Generate a replacement to copy your webhook command; any older command for this webhook will stop working.</p>
-                        <button disabled={Boolean(working) || !ingress?.available} onClick={() => void createAndCopyCommand(selected)} className="mt-3 flex items-center gap-2 rounded-xl bg-accent px-3.5 py-2.5 text-[12px] font-medium text-white hover:brightness-110 disabled:opacity-40">{working === `${selected.id}:command` ? <Loader2 size={14} className="animate-spin" /> : <RotateCw size={14} />}Generate new private URL</button>
-                      </div>
-                    )}
-                    <div className="mt-3 flex items-start gap-2 text-[10.5px] leading-relaxed text-ink-secondary"><Laptop size={12} className="mt-0.5 shrink-0" /><span>Local only for now. Keep Murage open while sending the request.</span></div>
-
-                    {selected.verificationSample && !selected.enabled && <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-y border-success/20 bg-success/5 px-3.5 py-3"><div><div className="flex items-center gap-2 text-[11.5px] font-medium text-success"><Check size={13} />Request received</div><p className="mt-1 max-w-[520px] truncate font-mono text-[10px] text-ink-secondary">{selected.verificationSample.preview || "Empty payload"}</p></div><button disabled={Boolean(working)} onClick={() => void invoke(selected, "toggle")} className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-[11px] font-medium text-white hover:brightness-110"><Play size={12} />Turn on</button></div>}
-
-                    <div className="mt-7 border-t border-hairline/35 pt-5">
-                      <div className="grid gap-4 text-[11.5px] sm:grid-cols-2"><div><div className="text-[10px] uppercase tracking-wider text-ink-secondary">Tasks go to</div><div className="mt-1.5 font-medium text-ink">{selectedBot?.name ?? "Deleted bot"}</div></div><div><div className="text-[10px] uppercase tracking-wider text-ink-secondary">Runs on</div><div className="mt-1.5 font-medium text-ink">{selected.runOn === "cloud" ? "Cloud VM" : "This computer"}</div></div></div>
-                    </div>
-
-                    <details className="group mt-5 border-t border-hairline/35 pt-4"><summary className="flex cursor-pointer list-none items-center justify-between text-[11.5px] font-medium text-ink"><span>Advanced</span><ChevronDown size={14} className="text-ink-secondary transition-transform group-open:rotate-180" /></summary><div className="mt-4 space-y-3 text-[10.5px] leading-relaxed text-ink-secondary">{selected.prompt ? <p><span className="font-medium text-ink">Default instruction:</span> {selected.prompt}</p> : <p>The task or message sent with each request becomes the bot's instruction.</p>}{selected.eventTypes?.length ? <p><span className="font-medium text-ink">Accepted events:</span> {selected.eventTypes.join(", ")}</p> : <p>All event types are accepted.</p>}<p><span className="font-medium text-ink">Unfinished tasks at once:</span> {selected.maxPendingRuns ?? WEBHOOK_DEFAULT_MAX_PENDING_RUNS}. More requests are turned away until one finishes.</p><button onClick={() => setEditor(selected)} className="rounded-lg border border-hairline/50 px-3 py-2 text-[11px] font-medium text-ink hover:bg-raised">Edit settings</button></div></details>
-                  </div>
-                </div>
-              ) : (
-                <div className="px-5 py-5 md:px-7">
-                  <div className="mb-3"><h4 className="text-[13px] font-semibold text-ink">Recent deliveries</h4><p className="mt-1 text-[10.5px] text-ink-secondary">Accepted and rejected requests update automatically.</p></div>
-                  <div className="border-t border-hairline/35">
-                    {activity.length === 0 ? <div className="px-2 py-12 text-center text-[11.5px] text-ink-secondary">No requests yet. Use the command in Setup to send one.</div> : activity.map((item) => (
-                      <div key={item.id} className="flex items-center gap-2.5 border-b border-hairline/25 px-1 py-3.5">
-                        <span className={cn("size-2 shrink-0 rounded-full", item.outcome === "rejected" || item.run?.status === "failed" ? "bg-danger" : item.run && ["queued", "running", "waiting", "needs-you"].includes(item.run.status) ? "animate-pulse bg-accent" : item.outcome === "ignored" || item.outcome === "duplicate" ? "bg-ink-secondary/50" : "bg-success")} />
-                        <div className="min-w-0 flex-1"><div className="flex items-center gap-1.5 text-[11.5px]"><span className="truncate font-medium text-ink">{item.eventName}</span><span className="shrink-0 text-ink-secondary">· {relativeTime(item.at)}</span></div><div className="mt-0.5 truncate font-mono text-[10px] text-ink-secondary/85">{item.reason || item.preview || "Empty payload"}</div></div>
-                        <span className={cn("shrink-0 text-[10px] font-medium", outcomeTone(item.outcome, item.run))}>{outcomeLabel(item.outcome, item.run)}</span>
-                        {item.run?.threadId && selectedBot && <button onClick={() => { dispatch({ type: "select", id: selectedBot.id }); dispatch({ type: "switchTask", botId: selectedBot.id, threadId: item.run!.threadId! }); }} className="flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[10.5px] text-ink-secondary hover:bg-raised hover:text-ink" title="Open this run in the bot's chat"><ExternalLink size={11} />Open chat</button>}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </section>
-          </div>
-        )}
-      </div>
+        {!ingress?.available && ingress?.error && <Notice tone="warn" title={ingress.error} />}
+        {error && <div role="alert"><Notice tone="bad" title={error} /></div>}
+        {!bots.length && <p className="lk-meta">{t("ux.face-g6a.hooks.noBot")}</p>}
+        {state.webhooks.length === 0 ? <Card><EmptyState icon={Send} title={t("ux.face-g6a.hooks.empty")} text={t("ux.face-g6a.hooks.explain")} /></Card> :
+          <Card title={t("ux.face-g6a.hooks.yours")} count={state.webhooks.length}>
+            <Rows>{state.webhooks.map(webhook => {
+              const bot = bots.find(candidate => candidate.id === webhook.botId);
+              const status = statusFor(webhook);
+              const open = webhook.id === selectedId;
+              return <Row key={webhook.id} title={webhook.name} expanded={open}
+                meta={`${bot?.name ?? t("ux.face-g6a.hooks.deleted")} · ${webhook.runOn === "cloud" ? t("ux.face-g6a.hooks.cloud") : t("ux.face-g6a.hooks.computer")}`}
+                lead={bot ? <BotAvatar bot={bot} state={webhook.enabled ? "idle" : "sleeping"} size={28} animated={false} label={bot.name} /> : <Lead icon={Webhook} />}
+                trail={<Badge tone={status.tone}>{status.label}</Badge>}
+                onOpen={() => { setSelectedId(open ? null : webhook.id); setAdvanced(false); setTab("setup"); setError(""); }}>
+                {open && details}
+              </Row>;
+            })}</Rows>
+          </Card>}
+      </PageArea>
       {editor && <WebhookEditor webhook={editor === "new" ? undefined : editor} bots={bots} onClose={() => setEditor(null)} onCredential={(newCredential, webhookId) => { saveWebhookCredential(webhookCredentialStore(), webhookId, newCredential); setCredentials((current) => ({ ...current, [webhookId]: newCredential })); setSelectedId(webhookId); setTab("setup"); }} />}
     </div>
   );

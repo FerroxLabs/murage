@@ -9,7 +9,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { launchVerificationServer, type VerificationServer } from "../../scripts/control-murage.ts";
-import { openSidebar } from "./fixtures.ts";
+import { openProjectMain, openSidebar } from "./fixtures.ts";
 import type { ProjectRead } from "../lib/project-client";
 
 let fixture: VerificationServer, vite: ViteDevServer, origin: string, headers: Record<string,string>;
@@ -79,7 +79,7 @@ async function enter(page:Page,width:number,group?:string){
   await page.route('https://**/*',route=>route.abort());
   await page.goto(origin);
   // The room view loads on first open (1.0.17), so wait for its header the way a person waits to see the room.
-  if(group){const sidebar=await openSidebar(page);await sidebar.getByText(group,{exact:true}).click();await expect(page.getByRole('main').getByRole('button',{name:'Project settings',exact:true})).toBeVisible();}
+  if(group){await openProjectMain(page,group);await expect(settingsButton(page)).toBeVisible();}
 }
 async function openNew(page:Page){
   const bots=await openSidebar(page);
@@ -89,7 +89,7 @@ async function openNew(page:Page){
   await current.press('Enter');
   await expect(page.getByRole('textbox',{name:`Message ${member.name}`,exact:true})).toBeVisible();
   const sidebar=await openSidebar(page);await sidebar.getByRole('button',{name:'New or share',exact:true}).click();
-  await sidebar.getByRole('button',{name:/^New Project/}).click();
+  await sidebar.getByRole('menuitem',{name:/^New project/}).click();
   return page.getByRole('dialog',{name:'New project',exact:true});
 }
 async function inspect(page:Page,dialog:Locator,name:string){
@@ -121,7 +121,7 @@ async function create(page:Page,dialog:Locator,purpose:string,name:string){
   await expect(page.getByRole('main').getByRole('textbox',{name:`Message ${name}`,exact:true})).toBeVisible();
   return group.id;
 }
-const settingsButton=(page:Page)=>page.getByRole('main').getByRole('button',{name:'Project settings',exact:true});
+const settingsButton=(page:Page)=>page.getByRole('main').locator('header[aria-label="Project"]').getByRole('button',{name:'Project settings',exact:true});
 const settingsDialog=(page:Page)=>page.getByRole('dialog',{name:'Project settings',exact:true});
 async function endControl(page:Page){
   await settingsButton(page).click();
@@ -238,11 +238,11 @@ for(const width of widths){
     // (src/lib/return-focus.ts). Either way focus lands on a visible, usable opener, never the page.
     const returned={toBeFocused:async()=>expect.poll(()=>page.evaluate(()=>{const a=document.activeElement as HTMLElement|null;
       if(!a||a===document.body||a.closest('[inert]')||!a.checkVisibility())return 'lost';return a.getAttribute('aria-label')??a.textContent?.trim();})).toMatch(width===390?/^(New or share|Open bot list)$/:/^New or share$/)};
-    await tabTo(page,trigger);await page.keyboard.press('Enter');await tabTo(page,sidebar.getByRole('button',{name:/^New Project/}));await page.keyboard.press('Enter');
+    await tabTo(page,trigger);await page.keyboard.press('Enter');await tabTo(page,sidebar.getByRole('menuitem',{name:/^New project/}));await page.keyboard.press('Enter');
     let dialog=page.getByRole('dialog',{name:'New project',exact:true});await expect(dialog).toBeVisible();
     const purpose=dialog.getByLabel(purposeField,{exact:true});await expect(purpose).toBeVisible();await tabTo(page,purpose);
     await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);await returned.toBeFocused();
-    if(width===390)await openSidebar(page);await trigger.click();await sidebar.getByRole('button',{name:/^New Project/}).click();
+    if(width===390)await openSidebar(page);await trigger.click();await sidebar.getByRole('menuitem',{name:/^New project/}).click();
     dialog=page.getByRole('dialog',{name:'New project',exact:true});await dialog.getByRole('button',{name:'Close New project',exact:true}).click();await expect(dialog).toHaveCount(0);await returned.toBeFocused();
   });
   test(`Archive consent keyboard Tab Enter Escape and focus return at ${width}`,async({page})=>{
@@ -302,7 +302,7 @@ test('a running close from before upgrade keeps its Closing line and blocks Arch
 test('Project settings returns keyboard focus to its opener',async({page})=>{
   const group='lifecycle-390-keyboard';
   await enter(page,390,group);
-  const opener=page.getByRole('main').getByRole('button',{name:'Project settings',exact:true});
+  const opener=settingsButton(page);
   const dialog=page.getByRole('dialog',{name:'Project settings',exact:true});
   await tabTo(page,opener);await page.keyboard.press('Enter');
   await expect(dialog).toBeVisible();

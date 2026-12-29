@@ -3,10 +3,13 @@
 // Image generation phase 2: saved blocks assembled before the budget check,
 // reference packs counted against the model, model checks (paid and free)
 // and the free Flux model list. No real key, no network.
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { builtInImageCapabilities } from "../shared/image-capabilities.ts";
 import { IMAGE_PROBE_PROMPT, ImageGenerationService, imageApprovalSubtitle, imageModelsForBots, type ImageConnection, type ImageOperationDetails, type ImageProvider } from "./image-generation.ts";
 
+// These use flux-image-fast, which Flux ends on 2027-01-04.
+beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-28T12:00:00Z") }); });
+afterEach(() => { vi.useRealTimers(); });
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const json = (value: unknown, init?: ResponseInit) => new Response(JSON.stringify(value), init);
 const ref = { bytes: Buffer.from(PNG, "base64"), mime: "image/png" as const };
@@ -77,7 +80,7 @@ describe("A.6 reference packs", () => {
 describe("A.8 model checks", () => {
   it("renders the smallest legal square at the lowest quality once, keeps nothing and records the cost", async () => {
     const f = fixture();
-    const result = await f.service.probe("openai", "gpt-image-2");
+    const result = await f.service.probe("openai", "gpt-image-2.6-flare");
     expect(result).toMatchObject({ ok: true, free: false, costUsd: 0.02 });
     expect(f.posts()).toHaveLength(1);
     const sent = f.body();
@@ -89,7 +92,7 @@ describe("A.8 model checks", () => {
 
   it("reports a failed check with its reason and never retries it", async () => {
     const f = fixture("openai", { route: (_url, init) => init?.method === "POST" ? json({ error: { code: "model_not_found", message: "No access" } }, { status: 404 }) : undefined });
-    const result = await f.service.probe("openai", "gpt-image-2");
+    const result = await f.service.probe("openai", "gpt-image-2.6-flare");
     expect(result).toMatchObject({ ok: false, errorCode: "provider-error", errorMessage: expect.stringContaining("model_not_found") });
     expect(f.posts()).toHaveLength(1);
   });
@@ -121,7 +124,8 @@ describe("A.8 Flux model list", () => {
     await f.service.getCatalog("flux", { offered: true });
     expect(f.urls().filter(url => url.endsWith("/v1/models"))).toHaveLength(1);
     const view = imageModelsForBots(catalog) as Array<Record<string, unknown>>;
-    expect(view.find(model => model.id === "flux-image-fast")).toMatchObject({ offeredToKey: false });
+    expect(view.find(model => model.id === "flux-image-lite")).toMatchObject({ offeredToKey: false });
+    expect(view.some(model => model.id === "flux-image-fast")).toBe(false); // Flux ends it on 2027-01-04
   });
 
   it("never reads the list for a render", async () => {
@@ -132,7 +136,7 @@ describe("A.8 Flux model list", () => {
 
   it("gives a bot each model's last check", () => {
     const view = imageModelsForBots({ connectionId: "flux", provider: "flux", defaultModel: "a", models: [{ id: "a", label: "A", generate: true, edit: false, availability: "failed", lastGoodAt: 0, lastFailedAt: 86_400_000, lastError: "provider-error: HTTP 500",
-      qualities: [], sizes: [], maxReferences: 0, capabilities: builtInImageCapabilities("openai", "gpt-image-2")! }] }) as Array<Record<string, unknown>>;
+      qualities: [], sizes: [], maxReferences: 0, capabilities: builtInImageCapabilities("openai", "gpt-image-2.6-flare")! }] }) as Array<Record<string, unknown>>;
     expect(view[0]).toMatchObject({ availability: "failed", lastGoodAt: "1970-01-01T00:00:00.000Z", lastFailedAt: "1970-01-02T00:00:00.000Z", lastError: "provider-error: HTTP 500" });
   });
 });

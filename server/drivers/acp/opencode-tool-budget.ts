@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
+import { TOOL_NAMES } from "../../settings/tools-off.ts";
 import { syncParentDirectory, writeFileAtomic } from "../../atomic.ts";
 
 const object = (v: unknown): Record<string, unknown> | undefined => v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
@@ -116,6 +117,14 @@ export class ToolLimitStore {
 
 export const NATIVE_PROTECTED = new Set(["bash", "read", "glob", "grep", "task", "webfetch", "todowrite", "skill", "edit", "write", "apply_patch", "websearch", "codesearch", "question", "invalid", "lsp", "execute", "plan_enter", "plan_exit", "external_directory", "doom_loop", "list", "todoread", "list_resources", "read_resource", "list_resource_templates", "list_mcp_resources", "read_mcp_resource", "list_mcp_resource_templates"]);
 export const REQUIRED_CONTROLS = ["murage_help", "tool_result_read", "allow_for_task", "ask_user", "show_widget", "update_widget", "request_credential", "list_bots", "ask_bot", "delegate_bot", "check_delegation", "wait_delegation", "get_permission_status", "propose_outcome", "get_bot", "project_propose"];
+/** The controls this launch's own list must carry. A tool the owner switched off is not in that list (agents-proxy.ts launchHiddenTools
+ * reads the same MURAGE_TOOLS_HIDDEN, and hides every switched tool when it cannot read it), so its absence is no fault of the list. */
+export function requiredControls(toolsHidden: string | undefined): string[] {
+  let hidden: unknown = [];
+  try { if (toolsHidden !== undefined) hidden = JSON.parse(toolsHidden); } catch { hidden = undefined; }
+  const off = Array.isArray(hidden) && hidden.every(name => typeof name === "string") ? hidden : Object.values(TOOL_NAMES).flat();
+  return REQUIRED_CONTROLS.filter(name => name !== "project_propose" && !off.includes(name));
+}
 export type ToolRole = "agents" | "memory" | "connected" | "browser" | "computer" | "phoneJobs" | "phone" | "custom";
 export interface ToolMount { name: string; role: ToolRole; tools?: readonly string[]; resources: boolean | "unknown"; required?: readonly string[] }
 export type Restriction = readonly [string, "deny" | "ask"];

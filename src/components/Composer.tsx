@@ -1,5 +1,6 @@
+import { settingsCover } from "@/lib/settings-frame";
 import { heldForgetStamp } from "@/lib/forget-stamp";
-import { BotReviewSheet } from './BotReviewSheet';
+import { BotReviewSheet } from "./LazyChatCards";
 import { useSlashSkills } from "@/lib/use-slash-skills";
 import { CallMeWhenDone } from "./CallMeWhenDone";
 import { closedComposerLine } from "@/lib/shared-teams";
@@ -7,8 +8,8 @@ import { FOCUS_COMPOSER_EVENT } from "./useTrayIntents";
 import { takeDictationRequest, useDictationRequest } from "@/lib/composer-focus";
 import { APPEND_COMPOSER_EVENT, appendToDraft } from "../lib/composer-focus";
 import { useDesktopSurface } from "@/lib/use-surface";
-import { Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type SetStateAction } from "react";
-import { ArrowUp, BookOpen, ChevronDown, Clock, ListChecks, Megaphone, Mic, Paperclip, Sparkles, Square, Target, Terminal, Users, X } from "lucide-react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type SetStateAction } from "react";
+import { ArrowUp, BookOpen, ChevronDown, Clock, ListChecks, Megaphone, Mic, Paperclip, Sparkles, Target, Terminal, Users, X } from "lucide-react";
 import { POST_IN_LABEL, postInOffered, postInTooltip, postPickFields, type VenuePickState } from "@/lib/venue-post-pick";
 import { useWarmIntent } from "@/hooks/use-warm-intent";
 import { SuggestedNext, useSuggestedNext } from "./SuggestedNext";
@@ -43,6 +44,7 @@ import {
   keptSendAllowed,
   beginCommandDraft,
   readComposerDraft,
+  persistDraft,
   releaseRecoveredSend,
   subscribeDraftHeld,
   useComposerDraft,
@@ -56,24 +58,32 @@ import { registerComposerReferenceTarget } from "@/lib/image-reference";
 import { BotAvatar } from "./Avatar";
 import { ComposerAttachments, pathForFile } from "./ComposerAttachments";
 import { QueuedComposerMessages } from "./ComposerQueuedMessages";
+import { EarlierRunCard } from "./EarlierRunCard";
+import { asDraft, useEarlierRun } from "@/lib/earlier-run";
+import { cardAnswerOpen } from "@/lib/card-answer-line";
 import { skillRecorderEnabled } from "@/lib/feature-flags";
 import {
   composerSlashTrigger,
   botCommandFromComposer,
+  newChatFromComposer,
   goalTextFromComposer,
   replaceComposerSlashTrigger,
   type ComposerSlashCommand,
   type SlashSkill,
   skillSlashRows,
-  slashSkillMatches,
+  matchingSkillRows,
 } from "@/lib/composer-commands";
+import { parseSkillCommand } from "../../shared/skill-command";
 import { firstStartCardShows, openFirstRun } from "@/lib/first-run";
 import { requestBotCommand } from "@/lib/bot-command-request";
+import { listNewline } from "@/lib/composer-list";
 import { engineCommandPick, engineCommandsNote, matchEngineCommands, selectedCommandSend, commandLabel, type DisplayCommand, type DisplayCommandsView } from "@/lib/engine-commands-menu";
 import { LocalComputerAutoWarning } from "./LocalComputerAutoWarning";
 import { FullAccessWarning } from "./FullAccessWarning";
 import { noLimitsTermsPending } from "./NoLimitsTermsPrompt";
-import { PERMISSION_MODES, PermissionModeIcon, PermissionModeMenu, engineCannotAsk } from "./PermissionModeMenu";
+import { PERMISSION_MODES, PermissionModeIcon, engineCannotAsk } from "./PermissionModes";
+import { chatLevelName } from "@/lib/fold-words";
+import { useGrantOpener, type GrantPress } from "./approval/grant-press";
 import { RefreshPermissionsButton } from "./ThreadFollowControls";
 import { computerHere } from "@/lib/computer-surface";
 import { fullAccessRefusalMessage, needsLevelConfirm, permissionModeOf, routineEffectiveMode, routineOfConversation, type PermissionMode } from "@/lib/permission-mode";
@@ -115,11 +125,10 @@ import { roomThreadWorking } from "@/lib/room-thread-work";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { AutomaticModeNotice } from "./AutomaticModeNotice";
 import { composerNoticeSlot } from "@/lib/slot";
-import { hasNativeUserAgent } from "@/lib/native-shell";
+import { cameraInputOpensCamera } from "@/lib/native-shell";
 import { PushToTalk, browserPushToTalkFacts } from "./PushToTalk";
 import {
   cleanupEnabled,
-  CLEANUP_NOTICE,
   requestCleanupNotice,
   cleanupNoticePending,
   subscribeCleanupNotice,
@@ -141,6 +150,7 @@ import {
 } from "@/lib/dictation-session";
 import { DictationControl } from "./DictationStatusBar";
 import { AudioAttachmentIntake } from "./AudioAttachmentIntake";
+import { StopTurn } from "./StopTurn";
 import { ComposerSendNotice, type ComposerSendNoticeState } from "./ComposerSendNotice";
 import { fluxBridge, readFluxStatus, saveFluxKey } from "@/lib/flux-key-paste";
 import { isMessageSizeRefusal, messageIsTooLarge, messageTextBytes } from "../../shared/message-limits";
@@ -203,6 +213,9 @@ export interface ComposerTeachOffer {
  *  command: it has no confirm, so it stays in the sidebar menu only. */
 const DELETE_COMMAND: ComposerSlashCommand = { id: "delete", label: "/delete", description: "Delete this bot, after you confirm its name" };
 
+/** Bot chats and rooms: the header's New chat, typed. */
+const NEW_COMMAND: ComposerSlashCommand = { id: "new", label: "/new", description: "Start a new chat here" };
+
 // The guided first run, reachable from every composer. It is always offered:
 // on a finished workspace the same list comes back with its ticks already in
 // place and every finished step offering Change, so there is no state in
@@ -213,20 +226,18 @@ const SETUP_COMMAND: ComposerSlashCommand = {
   description: "Walk through setting up your bots, and pick up where you left off",
 };
 
-/** F33: the two names a fresh install's chip uses, the same as the bot settings' two choices (BotPermissionDefault.tsx). */
-const automaticLevelName = (mode: "full" | "ask"): string => mode === "full" ? "Automatic" : "Ask first";
-
-/** Composer chip for the approval level: Ask, Auto, Full access or No
+/** Composer chip for the approval level: Ask first, Auto, Full access or No
  * limits. The same `autoApprove` bit as the profile switch, plus
  * `fullAccess` and `noLimits` above it. The
  * chip only changes its name, not its color. */
 function PermissionModeSelector({ bot, onSetMode, routine }: {
   bot: Bot;
-  onSetMode: (mode: PermissionMode, confirmed?: boolean, oneClick?: boolean) => void;
+  onSetMode: (mode: PermissionMode, press?: GrantPress, oneClick?: boolean) => void;
   /** This is a routine's own conversation: the chip shows, and sets, the
    * level that routine's runs are judged at. */
   routine?: { name: string; mode: PermissionMode };
 }) {
+  const opener = useGrantOpener();
   const [open, setOpen] = useState(false);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const current = routine?.mode ?? permissionModeOf(bot);
@@ -243,14 +254,14 @@ function PermissionModeSelector({ bot, onSetMode, routine }: {
   useEffect(() => {
     if (!open) return;
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape" && !(event.target instanceof Element && event.target.closest("dialog"))) setOpen(false);
     };
     document.addEventListener("keydown", closeOnEscape);
     return () => document.removeEventListener("keydown", closeOnEscape);
   }, [open]);
 
-  // F33 (MAIN RULINGS, Sean 11-27): a conversation at Automatic (Full access) or Ask first shows that name, and one click switches
-  // between the two (a switch up to Automatic shows the confirm card only for a first acknowledgement or a bot on this computer);
+  // F33 (MAIN RULINGS, Sean 11-27): a conversation at Full access or Ask first shows that name, and one click switches
+  // between the two (a switch up to Full access shows the confirm card only for a first acknowledgement or a bot on this computer);
   // the arrow opens every level.
   // A routine's own conversation, Auto and No limits keep the menu chip.
   const toggle = !routine && (current === "full" || current === "ask") ? (current === "full" ? "ask" : "full") : null;
@@ -261,15 +272,16 @@ function PermissionModeSelector({ bot, onSetMode, routine }: {
       {toggle ? <>
         <button
           type="button"
-          aria-label={`${automaticLevelName(current as "full" | "ask")}. Switch to ${automaticLevelName(toggle)}`}
+          aria-label={`${currentEntry.chip}. Switch to ${chatLevelName(toggle)}`}
           data-level-toggle={current}
           data-coach="level-chip"
           disabled={bot.busy}
-          onClick={() => { setOpen(false); onSetMode(toggle, false, true); }}
+          onKeyDown={opener.onKeyDown}
+          onClick={(event) => { setOpen(false); onSetMode(toggle, opener.press(event), true); }}
           className={cn(chipClass, "rounded-r-none border-r-0 pr-2")}
         >
           <PermissionModeIcon mode={current} size={14} className="opacity-70" />
-          {automaticLevelName(current as "full" | "ask")}
+          {currentEntry.chip}
         </button>
         <button
           type="button"
@@ -286,7 +298,7 @@ function PermissionModeSelector({ bot, onSetMode, routine }: {
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={`${current === "ask" ? "Ask for approval" : currentEntry.label}${routine ? ` for the routine ${routine.name}` : ""}`}
+        aria-label={`${currentEntry.chip}${routine ? ` for the routine ${routine.name}` : ""}`}
         title={routine ? `Every run of the routine ${routine.name} works here at this level. Choosing one here sets it for the routine.` : undefined}
         data-routine-level={routine ? "" : undefined}
         data-coach="level-chip"
@@ -302,8 +314,8 @@ function PermissionModeSelector({ bot, onSetMode, routine }: {
         <PermissionLevelMenu
           bot={bot}
           routine={routine}
-          onPick={(mode) => {
-            onSetMode(mode);
+          onPick={(mode, press) => {
+            onSetMode(mode, press);
             setOpen(false);
           }}
           onDone={() => setOpen(false)}
@@ -327,13 +339,14 @@ const PendingApprovalQueue = PendingApprovalQueueChunk.Component;
 // VENUE-POST-1017 section 6: the Post in… list loads only when the owner opens it.
 const VenuePostMenuChunk = retryableLazy(() => import("./VenuePostMenu").then((module) => ({ default: module.VenuePostMenu })));
 const VenuePostMenu = VenuePostMenuChunk.Component;
-// UX L7 part 2: below md the level chip opens the phone's level sheet (Ask and Auto only), loaded on first open.
+// Only the chip loads up front. A paired phone keeps its narrower pick handler.
+const LevelMenuChunk = retryableLazy(() => import("./PermissionModeMenu").then((module) => ({ default: module.PermissionModeMenu })));
 const PhoneLevelSheetChunk = retryableLazy(() => import("@/components/phone/PhoneLevelSheet").then((module) => ({ default: module.PhoneLevelSheet })));
 
 function PermissionLevelMenu({ bot, routine, onPick, onDone }: {
   bot: Bot;
   routine?: { name: string; mode: PermissionMode };
-  onPick: (mode: PermissionMode) => void;
+  onPick: (mode: PermissionMode, press?: GrantPress) => void;
   onDone: () => void;
 }) {
   const current = routine?.mode ?? permissionModeOf(bot);
@@ -352,6 +365,7 @@ function PermissionLevelMenu({ bot, routine, onPick, onDone }: {
             botName={bot.name}
             current={current}
             routine={routine?.name}
+            botDefault={profile ? permissionModeOf(profile) : undefined}
             engineCannotAsk={engineCannotAsk(engine?.driverKind) ? engine!.displayName : undefined}
             engineOwnApprovals={engine?.capabilities?.runsOnOwnTools === true ? engine.displayName : undefined}
             onPick={onPick}
@@ -362,17 +376,22 @@ function PermissionLevelMenu({ bot, routine, onPick, onDone }: {
     );
   }
   return (
-    <PermissionModeMenu
-      botName={bot.name}
-      current={current}
-      desktop={desktop}
-      engineCannotAsk={engineCannotAsk(engine?.driverKind) ? engine!.displayName : undefined}
-      engineOwnApprovals={engine?.capabilities?.runsOnOwnTools === true ? engine.displayName : undefined}
-      scope={routine ? { routine: routine.name } : {}}
-      botDefault={profile ? permissionModeOf(profile) : undefined}
-      footer={!routine && computerHere(desktop) === true ? <RefreshPermissionsButton botId={bot.id} threadId={bot.threadId} onDone={onDone} /> : undefined}
-      onPick={onPick}
-    />
+    <LazyBoundary inline onRetry={LevelMenuChunk.retry} onDismiss={onDone}>
+      <Suspense fallback={null}>
+        <LevelMenuChunk.Component
+          onClose={onDone}
+          botName={bot.name}
+          current={current}
+          desktop={desktop}
+          engineCannotAsk={engineCannotAsk(engine?.driverKind) ? engine!.displayName : undefined}
+          engineOwnApprovals={engine?.capabilities?.runsOnOwnTools === true ? engine.displayName : undefined}
+          scope={routine ? { routine: routine.name } : {}}
+          botDefault={profile ? permissionModeOf(profile) : undefined}
+          footer={!routine && computerHere(desktop) === true ? <RefreshPermissionsButton botId={bot.id} threadId={bot.threadId} onDone={onDone} /> : undefined}
+          onPick={onPick}
+        />
+      </Suspense>
+    </LazyBoundary>
   );
 }
 
@@ -385,6 +404,12 @@ function levelChipNear(from: HTMLElement | null): HTMLElement | null {
   }
   return null;
 }
+
+/** Dictated words storage refused while a send was out, per draft. Outside the component: another chat may be opened meanwhile. */
+const heldDictation = new Map<string, { words: Attachment[]; at: number }[]>();
+const dictationWatchers = new Set<() => void>();
+const onHeldDictation = (watcher: () => void) => { dictationWatchers.add(watcher); return () => { dictationWatchers.delete(watcher); }; };
+const heldDictationChanged = () => { for (const watcher of dictationWatchers) watcher(); };
 
 export function Composer(props: Parameters<typeof AccountComposer>[0]) {
   const subject = useStore().state.config?.profile?.subject;
@@ -474,18 +499,13 @@ function AccountComposer({
     !group && Boolean(bot) && state.instances.find((i) => i.instanceId === bot!.modelSelection.instanceId)?.capabilities?.queueing === true;
   // a pending approval blocks the prompt until it is answered
   const threadId = group?.threadId ?? bot?.threadId ?? "";
-  // 1.0.26 D9: the newest row the server reads its next steps from (the owner's message, or a text reply), and who wrote it.
   const visible = group ? group.messages : bot ? visibleMessages(bot) : [];
-  let newestRow: Message | undefined;
-  for (let i = visible.length - 1; i >= 0; i--) {
-    const row = visible[i]!;
-    if (row.role === "user" || row.kind === "text") { newestRow = row; break; }
-  }
+  const newestRow = visible.findLast(row => row.role === "user" || row.kind === "text");
   const speaker = group ? newestRow?.from : bot;
-  const speakerSetting = state.bots.find(candidate => candidate.id === (group ? newestRow?.from?.botId : bot?.id))?.suggestNextSteps;
   const replyId = !compact && speaker?.name && newestRow?.role === "bot" && newestRow.turnTerminal ? newestRow.id : undefined;
-  const nextSteps = useSuggestedNext(threadId, replyId, busy, draftStatus === "waiting" ? false : speakerSetting);
-  const pickedStep = useRef<string | null>(null);
+  const setting = replyId ? state.bots.find(candidate => candidate.id === (group ? newestRow?.from?.botId : bot?.id))?.suggestNextSteps : undefined;
+  const nextSteps = useSuggestedNext(threadId, replyId, busy, draftStatus === "waiting" ? false : setting);
+  const pickedStep = useRef<{ text: string; draftId: string } | null>(null);
   // AMEND-13 Rule 82d: "Saved for [Routine name]" after the server saved it
   const routineSaved = useRoutineSaved(threadId);
   // the VISIBLE branch only — an approval left on a branch you edited away
@@ -495,6 +515,12 @@ function AccountComposer({
   // Rule 83: every one of them is listed and answerable, not only the oldest.
   // Compact (Today's Tell box): the approval takeover stays in the chat; the Tell box is never blocked by it.
   const approval = compact ? undefined : approvals[0];
+  // Of all that stands in the dock the waiting card is the part that gives: it scrolls (PendingApprovalQueue), the rest keeps its height.
+  // One rule for the whole dock: the row with Stop, the microphone and Send never gives way, and all that can grow above it
+  // shares one area that scrolls. With a card waiting the card scrolls itself, and the area is what lies under the card.
+  // Its words and icons are in px, so its gaps and buttons are as well ([--spacing:4px] below): a larger root size would only
+  // blow up the row with Stop, not its words.
+  const shared = "-mx-1.5 -mt-1.5 max-h-[calc(0.4*var(--vvh,100dvh))] min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain px-1.5 pt-1.5";
   // H209: a setup question (I7) and an engine question (the server answers it with the next message) take the message box's text as their
   // answer, so while one is open /delete is text, never the delete window. Question cards are not in `approvals`: the box stays on screen.
   const questionOpen = Boolean(bot && !group && (openIntakeQuestion(bot) || openQuestions(olderOpenCards(bot, visibleMessages(bot))).length));
@@ -571,10 +597,6 @@ function AccountComposer({
     },
     [draftId, setAttachments],
   );
-  const addAttachments = useCallback(
-    (next: Attachment[]) => editAttachments((prev) => [...prev, ...next]),
-    [editAttachments],
-  );
   // Captured draft identity also handles uploads finishing after navigation.
   const addUploadedAttachments = useCallback((next: Attachment[], at: number) => {
     // While a send is out these join the next draft (the record's `later`); true only once they are stored.
@@ -583,6 +605,22 @@ function AccountComposer({
       if (!stored && currentDraft(profile?.subject, at)) dispatch({ type: "error", message: t("imageReference.notSaved") });
     });
   }, [draftId, dispatch, profile?.subject]);
+  // Dictated while a send is out: storage refusing the write keeps the words here, and they join the draft when it takes edits again (UI-09).
+  const addDictated = useCallback((said: string) => {
+    const at = Date.now(), words = [pasteAttachment(said)], id = draftId;
+    void appendComposerDraftAttachments(id, words, { keepInTab: true, at }).then((stored) => {
+      if (stored || !currentDraft(profile?.subject, at)) return;
+      heldDictation.set(id, [...(heldDictation.get(id) ?? []), { words, at }]);
+      heldDictationChanged();
+    });
+  }, [draftId, profile?.subject]);
+  const heldWords = useSyncExternalStore(onHeldDictation, () => heldDictation.get(draftId), () => undefined);
+  useEffect(() => {
+    if (draftHeld || !heldWords) return;
+    heldDictation.delete(draftId);
+    heldDictationChanged();
+    for (const { words, at } of heldWords) addUploadedAttachments(words, at);
+  }, [draftHeld, heldWords, draftId, addUploadedAttachments]);
   const removeAttachment = useCallback(
     (id: string) => editAttachments((prev) => prev.filter((a) => a.id !== id)),
     [editAttachments],
@@ -687,6 +725,9 @@ function AccountComposer({
   // Announced to screen readers when Escape drops the reply; cleared with the next reply.
   const [replyCancelled, setReplyCancelled] = useState(false);
   const replyToId = replyTo?.id ?? null;
+  // Send was pressed while the quoted message was not read yet: the line that says why, until it is read or taken off.
+  const [replyWaits, setReplyWaits] = useState(false);
+  useEffect(() => { if (!replyTo?.unread) setReplyWaits(false); }, [replyTo?.unread, replyToId]);
   const focusedReplyRef = useRef(replyToId);
   useEffect(() => {
     const previous = focusedReplyRef.current;
@@ -767,6 +808,7 @@ function AccountComposer({
       available.push(LEARN_COMMAND);
     }
     if (teachOffer?.available && !group) available.push(teachCommand(teachOffer.botName));
+    if (group ? !group.dm : bot && !questionOpen) available.push(NEW_COMMAND);
     if (bot && !group && !questionOpen) available.push(DELETE_COMMAND);
     available.push(SETUP_COMMAND);
     // Murage's own rows match on the command name only: a description word must never make Enter pick another command.
@@ -799,12 +841,21 @@ function AccountComposer({
   const engineNote = slashActive ? engineCommandsNote(engineView) : null;
   // A one-to-one chat also lists the bot's enabled skills; a room's members each have their own, so a room keeps to the commands above.
   const botSkills = useSlashSkills(group ? undefined : bot?.id, slashActive);
+  // A skill of this bot named "new" owns its command, as it did before Murage had one. The menu drops its list when it closes, so
+  // this stays for as long as the box holds a command.
+  const [newIsSkill, setNewIsSkill] = useState(false);
+  const holdsCommand = text.trimStart().startsWith("/");
+  const listsNewSkill = botSkills.some((skill) => skill.name === "new");
+  useEffect(() => {
+    if (!holdsCommand) setNewIsSkill(false);
+    else if (listsNewSkill) setNewIsSkill(true);
+  }, [holdsCommand, listsNewSkill]);
   const skillCandidates = useMemo(
-    () => (slash ? skillSlashRows(botSkills, new Set((engineView?.status === "ready" ? engineView.commands : []).map((command) => commandLabel(command)))).filter((skill) => slashSkillMatches(skill, slash.query)) : []),
+    () => (slash ? matchingSkillRows(skillSlashRows(botSkills, new Set((engineView?.status === "ready" ? engineView.commands : []).map((command) => commandLabel(command)))), slash.query) : []),
     [slash, botSkills, engineView],
   );
   const slashEntries: SlashEntry[] = [
-    ...commandCandidates.map((command) => ({ kind: "murage" as const, command })),
+    ...commandCandidates.filter((command) => command.id !== "new" || !listsNewSkill).map((command) => ({ kind: "murage" as const, command })),
     ...skillCandidates.map((skill) => ({ kind: "skill" as const, skill })),
     ...engineCandidates.map((command) => ({ kind: "engine" as const, command })),
   ];
@@ -857,26 +908,49 @@ function AccountComposer({
     const line = parseFloat(cs.lineHeight) || 24;
     const cssMax = parseFloat(cs.maxHeight);
     const cap = Math.min(line * 6 + (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0), Number.isFinite(cssMax) ? cssMax : Infinity);
+    const dock = el.closest<HTMLElement>("[data-composer]"), row = dock?.querySelector("[data-composer-row]"), above = dock?.querySelector("[data-composer-above]");
+    const place = above?.scrollTop ?? 0;
+    if (dock) dock.style.paddingBottom = "";
+    el.style.minHeight = "";
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, cap)}px`;
+    const wanted = Math.min(el.scrollHeight, cap);
+    el.style.height = `${wanted}px`;
+    // The draft scrolls itself, so where the chat is too low for all of it, it is the draft that gives: down to one line, and
+    // the area above keeps two lines. After that the blank space under the buttons gives, and last the draft's own
+    // padding, down to the 36 px of the buttons beside it.
+    if (!dock || !row || !above) return;
+    const under = parseFloat(getComputedStyle(dock).paddingBottom), past = row.getBoundingClientRect().bottom + under - dock.getBoundingClientRect().bottom;
+    const short = Math.max(0, past) + Math.max(0, Math.min(above.scrollHeight, line * 2) - above.clientHeight);
+    if (short > 0.5) {
+      const height = Math.max(line, parseFloat(cs.minHeight) || 0, wanted - short), left = short - (wanted - height);
+      el.style.height = `${height}px`;
+      if (left > 0.5) dock.style.paddingBottom = `${Math.max(0, under - left)}px`;
+      if (left - under > 0.5) el.style.minHeight = el.style.height = `${Math.min(height, Math.max(36, height - left + under))}px`;
+    }
+    // While the field was measured the area above had more room, which moves what it shows.
+    if (above.scrollTop !== place) above.scrollTop = place;
   }, []);
   // also when the phone layout flips (rotation across 768px) or the field's width changes: the same words wrap differently
   useEffect(() => { fitField(); }, [text, phoneComposer, compact, fitField]);
   useEffect(() => {
     const el = inputRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    let width = el.clientWidth;
+    // The chat's height, the area above and the buttons beside the draft: each decides how much room the draft has.
+    const dock = el.closest<HTMLElement>("[data-composer]");
+    const around = [dock?.parentElement?.parentElement, dock?.querySelector("[data-composer-above]")?.firstElementChild, dock?.querySelector("[data-composer-buttons]")].filter((node) => node instanceof HTMLElement);
+    const size = () => [el.clientWidth, ...around.map((node) => node.offsetHeight)].join();
+    let was = size();
     let frame = 0;
     // fitField resizes the observed field itself, so it runs next frame, never inside the observer's own delivery (that raises "ResizeObserver loop")
     const watch = new ResizeObserver(() => {
-      if (el.clientWidth === width) return;
-      width = el.clientWidth;
+      if (size() === was) return;
+      was = size();
       if (frame) cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => { frame = 0; fitField(); });
     });
-    watch.observe(el);
+    for (const node of [el, ...around]) watch.observe(node);
     return () => { watch.disconnect(); if (frame) cancelAnimationFrame(frame); };
-  }, [fitField, phoneComposer, compact]);
+  }, [fitField, phoneComposer, compact, Boolean(bot?.staged)]);
 
   const pickMention = (peer: MentionChoice) => {
     if (!mention) return;
@@ -893,6 +967,11 @@ function AccountComposer({
     });
   };
 
+  const startNewChat = () => {
+    if (group) dispatch({ type: "newGroupTask", groupId: group.id });
+    else if (bot) dispatch({ type: "newTask", botId: bot.id });
+  };
+
   const pickCommand = (command: ComposerSlashCommand) => {
     if (!slash) return;
     // /goal leaves NO text behind: the mode is the chip, and the draft is
@@ -903,6 +982,7 @@ function AccountComposer({
     // /teach is not a message either: the draft clears and the Teach card appears at the end of the chat (D9.3).
     const replacement = command.id === "learn" ? "/learn " : "";
     if (command.id === "delete" && bot) requestBotCommand({ command: "delete", botId: bot.id });
+    if (command.id === "new") startNewChat();
     if (command.id === "setup") openFirstRun();
     if (command.id === "teach") teachOffer?.onOffer(teachTaskFromChat(""), "slash");
     const next = replaceComposerSlashTrigger(text, slash, replacement);
@@ -1006,6 +1086,41 @@ function AccountComposer({
     if (group) dispatch({ type: "cancelGroupQueued", groupId: group.id, threadId, queueId });
     else if (bot) dispatch({ type: "cancelQueued", botId: bot.id, queueId });
   };
+  // A message behind an earlier run whose end nobody reported (SPEC projects-cards-1, section 3). A room has no such check.
+  const answerOpen = useMemo(() => cardAnswerOpen(bot?.threadId === threadId ? bot.messages : []), [bot?.messages, bot?.threadId, threadId]);
+  const earlier = useEarlierRun(group || compact ? undefined : bot?.id, threadId, queuedMessages, answerOpen);
+  const cancelling = useRef(false);
+  const cancelEarlier = async () => {
+    if (!bot || cancelling.current) return;
+    cancelling.current = true;
+    try {
+      for (const item of queuedMessages) {
+        if (isDraftHeld(draftId)) break;
+        const before = readComposerDraft(draftId);
+        const { words, attachments } = asDraft(item.text);
+        const restored = words ? appendToDraft(before.text, words) : before.text;
+        setText(restored);
+        if (attachments.length) setAttachments([...before.att, ...attachments]);
+        // A window can close before any DELETE reply. Only release the row after the draft lock confirms the write.
+        if (!await persistDraft(draftId).catch(() => false)) break;
+        inputRef.current?.focus();
+        const removed = await new Promise<"yes" | "late" | "unknown">(done => dispatch({
+          type: "cancelQueued", botId: bot.id, queueId: item.queueId, onDone: () => done("yes"),
+          onError: error => {
+            const late = (error as { status?: number } | null)?.status === 404;
+            done(late ? "late" : "unknown");
+            return late;
+          },
+        }));
+        if (removed === "unknown") break;
+        const current = readComposerDraft(draftId);
+        if (removed === "late" && current.text === restored && !isDraftHeld(draftId)) {
+          setText(before.text);
+          setAttachments(current.att.filter(file => !attachments.some(added => added.id === file.id)));
+        }
+      }
+    } finally { cancelling.current = false; }
+  };
   // The server can never send this chip again (its answer says `fromBox`): its words go into the message box, once, and the owner sends them
   // from there. The chip stays until it is dismissed.
   const resendFromBox = (words: string) => (error: unknown): boolean => {
@@ -1016,8 +1131,7 @@ function AccountComposer({
     return true;
   };
   const fileInput = useRef<HTMLInputElement>(null);
-  // Android's native chooser ignores the capture attribute.
-  const androidApp = hasNativeUserAgent() && navigator.userAgent.endsWith(" (android)");
+  const cameraOpens = cameraInputOpensCamera();
   const cameraInput = useRef<HTMLInputElement>(null);
   const photosInput = useRef<HTMLInputElement>(null);
   const pickedFrom = (event: ChangeEvent<HTMLInputElement>) => {
@@ -1029,7 +1143,7 @@ function AccountComposer({
   const [autoWarn, setAutoWarn] = useState(false);
   // the one-time Full access warning, and whether it also covers this computer
   const [fullWarn, setFullWarn] = useState<false | { onThisComputer: boolean; level: "full" | "unlimited" }>(false);
-  const [levelConfirm, setLevelConfirm] = useState<{ mode: "full" | "unlimited"; keep: PermissionMode; routine?: string; onThisComputer: boolean } | null>(null);
+  const [levelConfirm, setLevelConfirm] = useState<{ press?: GrantPress; mode: "full" | "unlimited"; keep: PermissionMode; routine?: string; onThisComputer: boolean } | null>(null);
   const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
   const [audioFile, setAudioFile] = useState<File | null>(null);
   const audioFileRef = useRef<File | null>(null);
@@ -1063,9 +1177,9 @@ function AccountComposer({
       onNotice: setAttachmentNotice,
     });
   };
-  /** `oneClick`: the chip's Ask first -> Automatic switch (F33). It skips the confirm card only when that card would warn about
+  /** `oneClick`: the chip's Ask first -> Full access switch (F33). It skips the confirm card only when that card would warn about
    *  nothing new: the bot already acknowledged Full access and does not drive this computer. Otherwise the card shows as before. */
-  const setMode = (mode: PermissionMode, confirmed = false, oneClick = false) => {
+  const setMode = (mode: PermissionMode, press?: GrantPress, oneClick = false, confirmed = false) => {
     if (!autoBot) return;
     const platform = localAutoHostPlatform(capabilities, { harness: state.config?.harness });
     // UX-TRUST-MOMENTS-1012 3.3: a higher pick to Full access or No limits is
@@ -1081,7 +1195,7 @@ function AccountComposer({
     const acknowledged = oneClick && mode === "full" && !conversationRoutine && autoBot.fullAccessAcknowledgedAt !== undefined
       && !autoNeedsLocalComputerWarning({ platform, computer: autoBot.computer, autoApprove: autoBot.autoApprove });
     if (!confirmed && !acknowledged && (mode === "full" || mode === "unlimited") && needsLevelConfirm(current, mode)) {
-      setLevelConfirm({ mode, keep: current, routine: conversationRoutine?.name, onThisComputer: autoMountsThisComputer({ platform, computer: autoBot.computer }) });
+      setLevelConfirm({ press, mode, keep: current, routine: conversationRoutine?.name, onThisComputer: autoMountsThisComputer({ platform, computer: autoBot.computer }) });
       return;
     }
     // In a routine's own conversation the level is the routine's: every run
@@ -1137,7 +1251,8 @@ function AccountComposer({
     }
   };
   const send = () => {
-    if (locked || sendingRef.current || isDraftHeld(draftId) || commandSending || replyTo?.unread) return;
+    if (locked || sendingRef.current || isDraftHeld(draftId) || commandSending) return;
+    if (replyTo?.unread) { setReplyWaits(true); return; }
     setShowCleanupNotice(false);
     // A typed "/delete" is the same request as picking it from the menu, never a message to the bot.
     const botCommand = bot && !group && !compact && !questionOpen ? botCommandFromComposer(text) : null;
@@ -1145,6 +1260,12 @@ function AccountComposer({
       requestBotCommand({ command: botCommand, botId: bot.id });
       editText("");
       setCaret(0);
+      return;
+    }
+    if (!compact && (group ? !group.dm : !questionOpen) && !selectedEngineCommand && newChatFromComposer(text) && !(newIsSkill && parseSkillCommand(text, ["new"]))) {
+      editText("");
+      setCaret(0);
+      startNewChat();
       return;
     }
     if (selectedEngineCommand && selectedCommandSend(selectedEngineCommand.command, text, "")) {
@@ -1398,10 +1519,10 @@ function AccountComposer({
   const sendRef = useRef(send);
   sendRef.current = send;
   useEffect(() => {
-    if (pickedStep.current === null || pickedStep.current !== text) return;
+    const picked = pickedStep.current;
     pickedStep.current = null;
-    sendRef.current();
-  }, [text]);
+    if (picked?.draftId === draftId && picked.text === text) sendRef.current();
+  }, [draftId, text]);
   const draftIdRef = useRef(draftId);
   draftIdRef.current = draftId;
   const targetRef = useRef({ botId: bot?.id, groupId: group?.id });
@@ -1483,8 +1604,8 @@ function AccountComposer({
           <PermissionLevelMenu
             bot={autoBot}
             routine={routineLevel}
-            onPick={(mode) => {
-              setMode(mode);
+            onPick={(mode, press) => {
+              setMode(mode, press);
               done();
             }}
             onDone={done}
@@ -1508,114 +1629,61 @@ function AccountComposer({
     if (!group && !compact && bot && dictationRequest === bot.id && startEligible && takeDictationRequest(bot.id)) toggleMic();
   });
 
+  // The one area shows what is new in it: a notice, which stands at its top, or else a message that comes to wait at its end,
+  // which something attached above it does not push out of sight.
+  const queueRows = earlier.view ? shownQueued.filter(entry => !queuedMessages.includes(entry)) : shownQueued;
+  const waits = shownQueued.length, stood = useRef({ waits: 0, attached: 0, told: [] as unknown[] });
+  useLayoutEffect(() => {
+    const told = [speechError, intakeNotice, sendNotice, attachmentNotice, failedSends.length || null, draftStatus === "dirty" || null];
+    const was = stood.current, news = told.some((notice, at) => notice && notice !== was.told[at]);
+    const grew = waits > 0 && (waits > was.waits || attachments.length > was.attached);
+    stood.current = { waits, attached: attachments.length, told };
+    const above = inputRef.current?.closest("[data-composer]")?.querySelector("[data-composer-above]");
+    if (above && news) above.scrollTop = 0;
+    else if (above && grew) above.scrollTop = above.scrollHeight;
+  });
+  const queue = (
+      <QueuedComposerMessages
+        items={queueRows}
+        phone={phoneComposer}
+        onCancel={cancelQueued}
+        onResend={state.config?.sendActionContract === 1 ? (item) => {
+          const again = state.pendingQueued[threadId]?.find(entry => entry.queueId === item.queueId);
+          const target = again?.refused;
+          // a chip a Forget holds runs nothing (DESIGN-FENCEPOST-1216 C), whichever button or stale render pressed it
+          if (!again?.sendId || !target || target.notice === "forgotten") return;
+          if (!target.attemptId || typeof target.receiptRevision !== "number" || typeof target.bindingEpoch !== "number") {
+            // A chip saved before receipt activation retains its legacy action.
+            const sendId = again.sendId;
+            releaseRecoveredSend(sendId, { includeFrozen: true, account, legacyAccount: profile?.email });
+            const press = { resend: true as const, actionId: crypto.randomUUID(), ...(target.restoreGen ? { restoreGen: target.restoreGen } : {}), ...(target.stopGen ? { stopGen: target.stopGen } : {}) };
+            if (group) dispatch({ type: "sendGroup", groupId: group.id, text: again.text, sendId, ...press, threadId, mode: target.mode ?? "chat", ...(target.replyToId ? { replyToId: target.replyToId } : {}), ...(target.responderId ? { responderId: target.responderId } : {}) });
+            else if (bot) dispatch({ type: "send", botId: bot.id, text: again.text, sendId, ...press, threadId, ...(target.replyToId ? { replyToId: target.replyToId } : {}), onError: resendFromBox(again.text) });
+            return;
+          }
+          dispatch({ type: "resendSend", kind: group ? "group" : "bot", subjectId: group?.id ?? bot!.id, text: again.text, onError: resendFromBox(again.text),
+            action: { contract: 1, actionId: crypto.randomUUID(), replacementSendId: crypto.randomUUID(),
+              threadId, sendId: again.sendId, attemptId: target.attemptId, receiptRevision: target.receiptRevision,
+              bindingEpoch: target.bindingEpoch, kind: "resend", confirmDuplicate: false,
+              ...(target.restoreGen ? { restoreGen: target.restoreGen } : {}), ...(target.stopGen ? { stopGen: target.stopGen } : {}),
+            },
+          });
+        } : undefined}
+      />
+  );
+  const plus = !compact && phoneComposer && !locked && !approval;
   if (bot?.staged) return bot.staged.reason === 'turn-open'
     ? <p className="p-4 text-sm text-ink-secondary">{bot.name} starts when this reply finishes.</p>
     : <BotReviewSheet botIds={[bot.id]} />;
   return (
-    <div data-composer className="pointer-events-none relative px-5 pb-3" data-composer-compact={compact ? "" : undefined}>
-      {bot && <div className="pointer-events-auto mb-2 empty:hidden"><LazyBoundary inline onRetry={SpendPauseChunk.retry}><Suspense fallback={null}><SpendPauseChunk.Component model={bot.modelSelection.model} connectionId={bot.modelSelection.connectionId} onOpenUsage={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })} /></Suspense></LazyBoundary></div>}
-      {/* No fill or hairline on this wrapper — those were the black frame
-          in the pill's top corners. The dock overlays the transcript. */}
-      {speaker && !approval && !postPick && !selectedEngineCommand && channelMode === "chat" && !text.trim() && !attachments.length && (
-        <SuggestedNext botName={speaker.name} steps={nextSteps} disabled={locked || sendPending}
-          onPick={(step) => { pickedStep.current = step; editText(step); }} />
-      )}
-      {showCleanupNotice && (
-        <p ref={cleanupNoticeRef} data-cleanup-notice role="status" className="pointer-events-auto mb-2 text-[12px] text-ink-secondary">
-          {CLEANUP_NOTICE}
-        </p>
-      )}
-      {cleanupUndo && undoOffered(cleanupUndo, text) && (
-        <div className="pointer-events-auto mb-2 flex w-full items-center gap-2 rounded-lg border border-hairline/60 bg-raised px-3 py-2 text-[12px] text-ink-secondary">
-          <span className="min-w-0 flex-1">Dictation cleaned up.</span>
-          <button
-            type="button"
-            onClick={() => {
-              editText(undoCleanup(cleanupUndo));
-              setCleanupUndo(null);
-            }}
-            className="shrink-0 rounded px-2 py-1 font-medium text-ink hover:bg-raised-hover"
-          >
-            Undo clean-up
-          </button>
-        </div>
-      )}
-      {intakeNotice && (
-        <div role="status" data-testid="intake-reply-notice" className="pointer-events-auto mb-2 w-full rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[12px] text-warning">
-          {intakeNotice}
-        </div>
-      )}
-      {speechError && (
-        <div className="pointer-events-auto mb-2 w-full rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[12px] text-warning">
-          {speechError}
-        </div>
-      )}
-      {stopControl === "strip" && (
-        <DictationControl
-          kind={dictationKind}
-          onStop={() => dictationStopRequest(draftId)}
-          onStopAgain={dictationStopAgain}
-          className="pointer-events-auto mb-2 w-full"
-        />
-      )}
-      {/* F33 (MAIN RULINGS, Sean 11-27): a fresh install's one Automatic notice, inline directly above the message box; an
-          upgraded install never has the mark. Today's small Tell box does not carry it. */}
-      {!compact && <AutomaticModeNotice held={firstStartAsking} />}
-      {/* The late update line draws itself here (UpdateStaleNotice.tsx): in the flow, so it never lies over the box or a message. */}
-      {!compact && <div ref={composerNoticeSlot.ref} className="pointer-events-auto empty:hidden" />}
-      <div className="pointer-events-auto relative w-full">
-        {failedSends.map((failed) => (
-          <div
-            key={failed.id}
-            className="mb-2 flex items-center gap-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[12.5px] text-danger"
-          >
-            <span className="min-w-0 flex-1 truncate">
-              Not sent: “{failed.text.trim() || "attachment"}”
-            </span>
-            <button
-              type="button"
-              onClick={() => retryFailedSend(failed)}
-              className="shrink-0 rounded px-2 py-1 font-medium hover:bg-danger/10"
-            >
-              Retry
-            </button>
-            <button
-              type="button"
-              onClick={() => void forgetFailedComposerSend(logicalDraft, failed.id, account, profile?.email)}
-              aria-label="Dismiss failed message"
-              title="Dismiss"
-              className="flex size-5 shrink-0 items-center justify-center rounded hover:bg-danger/10"
-            >
-              <X size={13} strokeWidth={2.5} />
-            </button>
-          </div>
-        ))}
-        {older && (
-          <div className="flex items-start gap-2">
-            <p role="status" className="min-w-0 flex-1 text-[13px] text-ink-secondary">{t(older === "older" ? "composer.olderDrafts" : "composer.olderDraftsError")}</p>
-            {older === "older" && (
-              <button
-                type="button"
-                onClick={() => dismissOlderDrafts(logicalDraft)}
-                aria-label={t("ux.l5a.dismiss")}
-                title={t("ux.l5a.dismiss")}
-                className="flex size-5 shrink-0 items-center justify-center rounded text-ink-secondary hover:bg-control hover:text-ink"
-              >
-                <X size={13} strokeWidth={2.5} />
-              </button>
-            )}
-          </div>
-        )}
-        {draftStatus === "waiting" && <p role="status" className="text-[13px] text-ink-secondary">{t("composer.draftWaiting")}</p>}
-        {draftStatus === "dirty" && <p role="alert" className="text-[13px] text-danger">{t("composer.draftUnsaved")}</p>}
-        <ComposerSendNotice id={sendNoticeId} notice={sendNotice} onDismiss={() => setSendNotice(null)} />
-        <ComposerImagesOverLimit attachments={attachments} />
+    <div data-composer className="pointer-events-none relative flex min-h-0 flex-col px-5 pb-3 [--spacing:4px]" data-composer-compact={compact ? "" : undefined}>
+      <div className="relative flex min-h-0 w-full flex-col">
         {commandPickerOpen && (
           <div
             ref={commandListRef}
             role="listbox"
             aria-label="Composer commands"
-            className="absolute bottom-full left-2 z-20 mb-2 max-h-96 w-80 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl border border-hairline/40 bg-raised shadow-lg"
+            className="pointer-events-auto absolute bottom-full left-2 z-20 mb-2 max-h-96 w-80 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl border border-hairline/40 bg-raised shadow-lg"
           >
             {[
               { name: "Murage", entries: slashEntries.filter((entry) => entry.kind === "murage"), note: null },
@@ -1680,7 +1748,7 @@ function AccountComposer({
             ref={mentionListRef}
             role="listbox"
             aria-label="Tag a bot"
-            className="absolute bottom-full left-2 z-20 mb-2 max-h-72 w-72 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl border border-hairline/40 bg-raised shadow-lg"
+            className="pointer-events-auto absolute bottom-full left-2 z-20 mb-2 max-h-72 w-72 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl border border-hairline/40 bg-raised shadow-lg"
           >
             {candidates.map((peer, i) => (
               <ComposerMenuRow
@@ -1707,6 +1775,104 @@ function AccountComposer({
             ))}
           </div>
         )}
+      <div data-composer-above className={cn("pointer-events-auto", approval ? "flex min-h-0 flex-col" : shared)}>
+      <div className={approval ? "contents" : undefined}>
+      {bot && <div className="pointer-events-auto mb-2 empty:hidden"><LazyBoundary inline onRetry={SpendPauseChunk.retry}><Suspense fallback={null}><SpendPauseChunk.Component model={bot.modelSelection.model} connectionId={bot.modelSelection.connectionId} onOpenUsage={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })} /></Suspense></LazyBoundary></div>}
+      {/* No fill or hairline on this wrapper — those were the black frame
+          in the pill's top corners. The dock overlays the transcript. */}
+      {replyId && !approval && !postPick && !selectedEngineCommand && channelMode === "chat" && !text.trim() && !attachments.length && (
+        <SuggestedNext botName={group ? speaker?.name : undefined} steps={nextSteps} disabled={locked || sendPending}
+          onPick={(step) => { pickedStep.current = { text: step, draftId }; editText(step); }} />
+      )}
+      {showCleanupNotice && (
+        <p ref={cleanupNoticeRef} data-cleanup-notice role="status" className="pointer-events-auto mb-2 text-[12px] text-ink-secondary">
+          {t("voice.cleanupNotice")}
+        </p>
+      )}
+      {cleanupUndo && undoOffered(cleanupUndo, text) && (
+        <div className="pointer-events-auto mb-2 flex w-full items-center gap-2 rounded-lg border border-hairline/60 bg-raised px-3 py-2 text-[12px] text-ink-secondary">
+          <span className="min-w-0 flex-1">Dictation cleaned up.</span>
+          <button
+            type="button"
+            onClick={() => {
+              editText(undoCleanup(cleanupUndo));
+              setCleanupUndo(null);
+            }}
+            className="shrink-0 rounded px-2 py-1 font-medium text-ink hover:bg-raised-hover"
+          >
+            Undo clean-up
+          </button>
+        </div>
+      )}
+      {intakeNotice && (
+        <div role="status" data-testid="intake-reply-notice" className="pointer-events-auto mb-2 w-full rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[12px] text-warning">
+          {intakeNotice}
+        </div>
+      )}
+      {speechError && (
+        <div className="pointer-events-auto mb-2 w-full rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[12px] text-warning">
+          {speechError}
+        </div>
+      )}
+      {stopControl === "strip" && (
+        <DictationControl
+          kind={dictationKind}
+          onStop={() => dictationStopRequest(draftId)}
+          onStopAgain={dictationStopAgain}
+          className="pointer-events-auto mb-2 w-full"
+        />
+      )}
+      {/* F33 (MAIN RULINGS, Sean 11-27): a fresh install's one Automatic notice, inline directly above the message box; an
+          upgraded install never has the mark. Today's small Tell box does not carry it. */}
+      {!compact && <AutomaticModeNotice held={firstStartAsking} />}
+      {/* The late update line draws itself here (UpdateStaleNotice.tsx): in the flow, so it never lies over the box or a message. */}
+      {!compact && <div ref={composerNoticeSlot.ref} className="pointer-events-auto empty:hidden" />}
+        {failedSends.map((failed) => (
+          <div
+            key={failed.id}
+            className="mb-2 flex items-center gap-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[12.5px] text-danger"
+          >
+            <span className="min-w-0 flex-1 truncate">
+              Not sent: “{failed.text.trim() || "attachment"}”
+            </span>
+            <button
+              type="button"
+              onClick={() => retryFailedSend(failed)}
+              className="shrink-0 rounded px-2 py-1 font-medium hover:bg-danger/10"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => void forgetFailedComposerSend(logicalDraft, failed.id, account, profile?.email)}
+              aria-label="Dismiss failed message"
+              title="Dismiss"
+              className="flex size-5 shrink-0 items-center justify-center rounded hover:bg-danger/10"
+            >
+              <X size={13} strokeWidth={2.5} />
+            </button>
+          </div>
+        ))}
+        {older && (
+          <div className="flex items-start gap-2">
+            <p role="status" className="min-w-0 flex-1 text-[13px] text-ink-secondary">{t(older === "older" ? "composer.olderDrafts" : "composer.olderDraftsError")}</p>
+            {older === "older" && (
+              <button
+                type="button"
+                onClick={() => dismissOlderDrafts(logicalDraft)}
+                aria-label={t("ux.l5a.dismiss")}
+                title={t("ux.l5a.dismiss")}
+                className="flex size-5 shrink-0 items-center justify-center rounded text-ink-secondary hover:bg-control hover:text-ink"
+              >
+                <X size={13} strokeWidth={2.5} />
+              </button>
+            )}
+          </div>
+        )}
+        {draftStatus === "waiting" && <p role="status" className="text-[13px] text-ink-secondary">{t("composer.draftWaiting")}</p>}
+        {draftStatus === "dirty" && <p role="alert" className="text-[13px] text-danger">{t("composer.draftUnsaved")}</p>}
+        <ComposerSendNotice id={sendNoticeId} notice={sendNotice} onDismiss={() => setSendNotice(null)} />
+        <ComposerImagesOverLimit attachments={attachments} />
         {routineSaved && (
           <RoutineSavedNotice title={routineSaved.title} items={routineSaved.items} onDismiss={() => clearRoutineSaved(threadId)} />
         )}
@@ -1727,6 +1893,9 @@ function AccountComposer({
             </Suspense>
           </LazyBoundary>
         )}
+        {/* The card has the message box's place, and Stop is not the card's to take: it stands under it. */}
+        {approval && <StopTurn bot={bot} group={group} alone />}
+        <div className={approval ? shared : undefined}>
         {replyTo && (
           <div className="mb-2 px-1">
             <ComposerReplyStrip
@@ -1734,6 +1903,7 @@ function AccountComposer({
               fallbackName={bot?.name}
               onClear={() => { if (!sendPending) onClearReply?.(); }}
             />
+            {replyWaits && replyTo.unread && <p role="alert" data-reply-unread className="mt-1 px-2.5 text-[12.5px] text-ink">{t("composer.replyUnread")}</p>}
           </div>
         )}
         <span role="status" aria-live="polite" className="sr-only">{replyCancelled ? t("composer.replyCancelled") : ""}</span>
@@ -1751,15 +1921,26 @@ function AccountComposer({
           onAudioFile={queueAudioFile}
           frozen={sendPending}
           intake={!compact}
+          covered={settingsCover(state)}
           onFolders={group?.channelProject ? async (folders) => {
             await addProjectFolders(group.id, folders.map((folder) => folder.path));
             return folders.map((folder) => pasteAttachment(`📁 ${folder.name} · added as a source`));
           } : undefined}
         />}
         {audioFile && <AudioAttachmentIntake file={audioFile} configured={Boolean(state.config?.flux?.configured)}
-          onAddTranscript={transcript => addAttachments([pasteAttachment(transcript)])} onRemove={removeAudioFile}
+          onAddTranscript={transcript => addUploadedAttachments([pasteAttachment(transcript)], Date.now())} onRemove={removeAudioFile}
           onSettings={() => dispatch({ type: "toggleAppSettings", open: true, section: "engines" })} />}
-        <div className="relative">
+        {earlier.view && bot && <EarlierRunCard view={earlier.view} name={bot.name} messages={queuedMessages} locked={sendPending}
+          onCheck={() => void earlier.check()} onStop={() => void earlier.stop()} onCancel={() => void cancelEarlier()} />}
+        {/* What waits stands on the message box as its top part, directly above the words it came out of, and not at the far
+            end of a transcript the user has scrolled away from. */}
+        {queueRows.length > 0 && (
+          <div data-composer-queue className={cn("flow-root bg-raised pt-1.5", phoneComposer ? "rounded-t-[26px] px-3" : "rounded-t-3xl px-2", plus && "ml-13", approval && "rounded-b-3xl pb-1.5")}>{queue}</div>
+        )}
+        </div>
+      </div>
+      </div>
+        <div data-composer-row className="pointer-events-auto relative shrink-0">
           {/* App-ground from the pill midline down, full-bleed. Bubbles may
               tuck into the top half of the radius; they must not show below
               center — including the corner pockets around the paperclip. */}
@@ -1775,10 +1956,10 @@ function AccountComposer({
             them removes the dead space at every height and gives both clusters
             one baseline. */}
         <div className={phoneComposer ? "flex items-end gap-2" : "contents"}>
-        {!compact && phoneComposer && !locked && !approval && (
+        {plus && (
           <ComposerPlusMenu
             sources={{
-              camera: engineSupportsImages && !androidApp ? () => cameraInput.current?.click() : undefined,
+              camera: engineSupportsImages && cameraOpens ? () => cameraInput.current?.click() : undefined,
               photos: engineSupportsImages ? () => photosInput.current?.click() : undefined,
               files: () => fileInput.current?.click(),
             }}
@@ -1788,40 +1969,7 @@ function AccountComposer({
             approval={phoneApproval}
           />
         )}
-        <div data-composer-pill className={cn("relative z-[1] flex gap-1.5 bg-raised py-1.5", phoneComposer ? "min-w-0 flex-1 flex-row flex-wrap items-end gap-x-1 rounded-[26px] px-3" : "flex-col rounded-3xl px-2", approval && !shownQueued.length && "hidden")}>
-          {/* First child of the column, so a queued line sits directly above
-              the textarea it came out of and above the controls row — not
-              inside that row, and not at the far end of a transcript the
-              user has scrolled away from. */}
-          <div className={phoneComposer ? "w-full empty:hidden" : "contents"}>
-          <QueuedComposerMessages
-            items={shownQueued}
-            phone={phoneComposer}
-            onCancel={cancelQueued}
-            onResend={state.config?.sendActionContract === 1 ? (item) => {
-              const again = state.pendingQueued[threadId]?.find(entry => entry.queueId === item.queueId);
-              const target = again?.refused;
-              // a chip a Forget holds runs nothing (DESIGN-FENCEPOST-1216 C), whichever button or stale render pressed it
-              if (!again?.sendId || !target || target.notice === "forgotten") return;
-              if (!target.attemptId || typeof target.receiptRevision !== "number" || typeof target.bindingEpoch !== "number") {
-                // A chip saved before receipt activation retains its legacy action.
-                const sendId = again.sendId;
-                releaseRecoveredSend(sendId, { includeFrozen: true, account, legacyAccount: profile?.email });
-                const press = { resend: true as const, actionId: crypto.randomUUID(), ...(target.restoreGen ? { restoreGen: target.restoreGen } : {}), ...(target.stopGen ? { stopGen: target.stopGen } : {}) };
-                if (group) dispatch({ type: "sendGroup", groupId: group.id, text: again.text, sendId, ...press, threadId, mode: target.mode ?? "chat", ...(target.replyToId ? { replyToId: target.replyToId } : {}), ...(target.responderId ? { responderId: target.responderId } : {}) });
-                else if (bot) dispatch({ type: "send", botId: bot.id, text: again.text, sendId, ...press, threadId, ...(target.replyToId ? { replyToId: target.replyToId } : {}), onError: resendFromBox(again.text) });
-                return;
-              }
-              dispatch({ type: "resendSend", kind: group ? "group" : "bot", subjectId: group?.id ?? bot!.id, text: again.text, onError: resendFromBox(again.text),
-                action: { contract: 1, actionId: crypto.randomUUID(), replacementSendId: crypto.randomUUID(),
-                  threadId, sendId: again.sendId, attemptId: target.attemptId, receiptRevision: target.receiptRevision,
-                  bindingEpoch: target.bindingEpoch, kind: "resend", confirmDuplicate: false,
-                  ...(target.restoreGen ? { restoreGen: target.restoreGen } : {}), ...(target.stopGen ? { stopGen: target.stopGen } : {}),
-                },
-              });
-            } : undefined}
-          />
-          </div>
+        <div data-composer-pill className={cn("relative z-[1] flex gap-1.5 bg-raised py-1.5", phoneComposer ? "min-w-0 flex-1 flex-row flex-wrap items-end gap-x-1 rounded-[26px] px-3" : "flex-col rounded-3xl px-2", phoneComposer && group && canInject && "[@container(height<184px)]:pl-0 [@container(height<184px)]:[&>textarea]:ml-3", approval && "hidden", shownQueued.length > 0 && "rounded-t-none")}>
           <input
             ref={fileInput}
             type="file"
@@ -1831,7 +1979,7 @@ function AccountComposer({
           />
           {/* Keep pending picker inputs mounted when the viewport rotates. */}
           {!compact && desktopSurface === false && <>
-            {!androidApp && <input ref={cameraInput} type="file" accept="image/*" capture="environment" className="hidden" data-composer-camera-input onChange={pickedFrom} />}
+            {cameraOpens && <input ref={cameraInput} type="file" accept="image/*" capture="environment" className="hidden" data-composer-camera-input onChange={pickedFrom} />}
             <input ref={photosInput} type="file" accept="image/*" multiple className="hidden" data-composer-photos-input onChange={pickedFrom} />
           </>}
           <textarea dir="auto"
@@ -1850,6 +1998,12 @@ function AccountComposer({
             const at = Date.now();
             // Compact attaches nothing: a paste is the browser's own (text in, an image ignored).
             if (compact) return;
+            const files = e.clipboardData.files;
+            if (files && Array.from(files).some(file => !file.type.startsWith("image/"))) {
+              e.preventDefault();
+              void pickFiles(files);
+              return;
+            }
             // an image from the clipboard becomes an uploaded attachment —
             // but only for engines that can open one; a grok bot politely
             // refuses instead of receiving a path it cannot read
@@ -1950,6 +2104,20 @@ function AccountComposer({
             if (enterSends({ key: e.key, shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, isComposing: e.nativeEvent.isComposing, keyCode: e.keyCode }, coarsePointer, sendKey)) {
               e.preventDefault();
               send();
+            } else if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+              const box = e.currentTarget;
+              const edit = listNewline(box.value, box.selectionStart, box.selectionEnd);
+              if (edit && !sendPending) {
+                e.preventDefault();
+                // As typed text, so Undo still walks back through the draft.
+                box.setSelectionRange(edit.from, edit.to);
+                if (!document.execCommand?.(edit.insert ? "insertText" : "delete", false, edit.insert)) {
+                  const at = edit.from + edit.insert.length;
+                  editText(`${box.value.slice(0, edit.from)}${edit.insert}${box.value.slice(edit.to)}`);
+                  setCaret(at);
+                  requestAnimationFrame(() => inputRef.current?.setSelectionRange(at, at));
+                }
+              }
             }
             if (e.key === "Escape" && dictationListening) dictationStopRequest(draftId);
           }}
@@ -1988,12 +2156,13 @@ function AccountComposer({
             className={cn(compact ? "max-h-24" : "max-h-[9rem]", "min-h-6 w-full resize-none overflow-y-auto bg-transparent px-2 pb-0.5 pt-1 text-[15px] leading-6 text-ink placeholder:text-ink-secondary focus:outline-none", phoneComposer && "w-auto min-w-0 flex-1 basis-[8rem]", approval && "hidden", phoneComposer && !compact && "keep-font-size min-h-11 max-h-[calc(9rem+20px)] self-center py-[10px] text-[16px]", phoneComposer && compact && "min-h-11 self-center py-[10px]")}
           />
           {/* One controls row: chips on the left, send and dictation on the
-              right, sharing a baseline at every composer height. */}
-          <div data-composer-controls className={cn("flex items-center gap-1", phoneComposer && "contents", phoneComposer && !compact && "[&_button:not([role=alert]_button)]:mb-1.5", approval && "hidden", compact && "max-[760px]:[&_button:not([data-tell-send])]:size-11")}>
+              right, sharing a baseline at every composer height; two rows
+              where the chat is too narrow for one. */}
+          <div data-composer-controls className={cn("flex flex-wrap items-center gap-1", phoneComposer && "contents", phoneComposer && !compact && "[&_button:not([role=alert]_button)]:mb-1.5", approval && "hidden", compact && "max-[760px]:[&_button:not([data-tell-send])]:size-11")}>
           {/* Compact (Today's Tell box): no toolbar. */}
           {!compact && <>
           {!locked && !phoneComposer && (
-            <div className="flex items-center gap-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-1">
               {onAddFromPrivateChat ? (
                 <ComposerAttachMenu disabled={sendPending} onFile={() => fileInput.current?.click()} onPrivateChat={onAddFromPrivateChat} />
               ) : (
@@ -2068,21 +2237,12 @@ function AccountComposer({
             </div>
           )}
           </>}
-          <div className="ml-auto flex items-center gap-1">
-          {/* In a direct chat, Stop holds the queue and Inject runs the named sends. */}
+          {/* It wraps, never runs past the box: Stop is on screen at every width. */}
+          <div data-composer-buttons className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
           {canInject && <ComposerInjectNow onInject={injectQueued} />}
           {/* Bot calls 1.0.9: "Call me when this finishes" on a running turn in a direct conversation (turn-end) */}
           {busy && !locked && !canInject && bot && !group && threadId && <CallMeWhenDone threadId={threadId} botName={bot.name} />}
-          {busy && !locked && (!group || !canInject) && (
-          <button
-            onClick={interruptTurn}
-            aria-label="Stop this turn"
-            className="flex size-8 shrink-0 items-center justify-center rounded-full text-ink-secondary hover:bg-raised hover:text-ink"
-            title="Stop"
-          >
-            <Square size={14} className="fill-current" />
-          </button>
-        )}
+          {!approval && <StopTurn bot={bot} group={group} noHeader={Boolean(compact)} />}
         {(stopControl === "mic" || startEligible) && (
           <button
             onClick={toggleMic}
@@ -2120,9 +2280,12 @@ function AccountComposer({
             onCleanupStart={onCleanupStart}
             cleanup={cleanupEnabled() ? { botId: bot?.id, groupId: group?.id } : undefined}
             onTranscript={(said, raw) => {
+              // While a send is out the box takes no edits: the words wait as a pasted chip for the next message.
+              if (isDraftHeld(draftId)) return addDictated(said);
               // trimEnd, not trim: the utterance joins the draft with one
               // space, and nothing the person typed is discarded.
-              const before = text.trimEnd();
+              // The draft as it is now, not as this box last drew it: the words can arrive after the chat was left and typed in again (UI-09).
+              const before = readComposerDraft(draftId).text.trimEnd();
               const next = before ? `${before} ${said}` : said;
               // The server tidied it: remember the spoken words for one-step undo.
               setCleanupUndo(raw ? { raw: before ? `${before} ${raw}` : raw, cleaned: next } : null);
@@ -2146,7 +2309,8 @@ function AccountComposer({
         {!compact && hasContent && !locked && (
           <button
             onClick={send}
-            disabled={sendPending || replyTo?.unread}
+            disabled={sendPending}
+            aria-disabled={replyTo?.unread || undefined}
             aria-label={
               busy && canSteer
                   ? "Send into the running turn"
@@ -2193,11 +2357,12 @@ function AccountComposer({
             <LevelConfirmChunk.Component
               bot={autoBot.name}
               target={levelConfirm.mode}
+              press={levelConfirm.press}
               keep={levelConfirm.keep}
               effect={levelConfirm.routine ? { kind: "routine", routine: levelConfirm.routine } : { kind: "conversation" }}
               onThisComputer={levelConfirm.onThisComputer}
               onKeep={() => setLevelConfirm(null)}
-              onUse={() => { setMode(levelConfirm.mode, true); setLevelConfirm(null); }}
+              onUse={() => { setMode(levelConfirm.mode, undefined, false, true); setLevelConfirm(null); }}
             />
           </Suspense>
         </LazyBoundary>

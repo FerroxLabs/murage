@@ -13,7 +13,9 @@
 // W9 (Astra :19668) Context > Files names the project's work folder, the one New project saves to, when the channel has none.
 // W10 (ledger P02, Astra :19718) no route opens the retired Details modal for a project: neither the header's Details
 //    button nor the ... menu's "Channel details", with roomsQueue off or before setup is done; a plain channel keeps both.
-import { act, createElement as h } from "react";
+import { act, createElement as h, createRef } from "react";
+import { MemoryDrafts } from "../lib/memory-rows";
+import { BotListDrawerProvider } from "./OpenBotListButton";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, installDOMHarness, mount } from "../testing/dom-harness";
 import { initialState, type AppState, type Bot, type Group } from "../state/store";
@@ -38,8 +40,15 @@ const { api: realApi } = await vi.importActual<typeof import("../state/store")>(
 async function fakeApi(path: string, init?: { method?: string; body?: string }) {
   const body = init?.body ? JSON.parse(init.body) as Record<string, unknown> : null;
   fixture.calls.push({ path, body });
+  if (path.endsWith("/move")) {
+    if (body?.confirmPause === "current") return {};
+    throw Object.assign(new Error("Confirm turning off this thread's routines."), {
+      status: 409, body: { code: "confirm_pause_routines", count: 2, confirmPause: "current" },
+    });
+  }
   if (path === "/api/groups/proj1" && init?.method === "PATCH") {
-    const group = asAnswer({ ...fixture.state.groups[0], ...body });
+    const { expectedBulletin: _expected, ...patch } = body ?? {};
+    const group = asAnswer({ ...fixture.state.groups[0], ...patch });
     return asAnswer({ group });
   }
   if (path === "/api/groups/proj1/project") return fixture.project ?? PROJECT;
@@ -48,7 +57,10 @@ async function fakeApi(path: string, init?: { method?: string; body?: string }) 
   if (path === "/api/memory/action" && body?.action === "list") return { records: body.scopeId === "scope-room-proj1" ? fixture.memories.filter((row) => !body.query || String(row.text).toLowerCase().includes(String(body.query).toLowerCase())) : [{ id: "foreign", version: 1, text: "FOREIGN ROOM MEMORY" }] };
   if (path === "/api/projects/new-options") return { members: [{ id: "karl", name: "Karl" }, { id: "sable", name: "Sable" }], chief: { id: "sable", name: "Sable" } };
   if (path === "/api/projects" && init?.method === "POST") { const group = asAnswer({ id: "proj-new", name: "Lisbon book launch", memberIds: ["sable"] }); return asAnswer({ group }); }
-  if (path === "/api/memory/action" && body?.action === "forget") { fixture.memories = fixture.memories.filter((row) => row.id !== body.id); return { ok: true }; }
+  if (path === "/api/memory/action" && body?.action === "forget") {
+    fixture.memories = fixture.memories.filter((row) => row.id !== body.id);
+    return realApi(path, init);
+  }
   return {};
 }
 vi.mock("@/state/store", async (original) => ({
@@ -100,9 +112,13 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); }); };
-const open = async () => { mount(h(GroupView, { group: fixture.state.groups[0] })); await flush(); };
+const open = async () => { mount(h(MemoryDrafts.Provider, { value: new Map() }, h(GroupView, { group: fixture.state.groups[0] }))); await flush(); };
 // text is trimmed: a thread row leads with a face or a dot (q1026-rightbarui), whose markup is whitespace only
 const button = (name: string | RegExp, root: ParentNode = document) => [...root.querySelectorAll<HTMLButtonElement>("button")].find((el) => typeof name === "string" ? el.textContent?.trim() === name || el.getAttribute("aria-label") === name : name.test(el.textContent?.trim() ?? ""));
+const type = async (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!;
+  await act(async () => { setter.call(el, value); el.dispatchEvent(new Event("input", { bubbles: true })); });
+};
 const click = async (el: HTMLElement | undefined) => { expect(el, "control to press").toBeTruthy(); await act(async () => { el!.click(); }); await flush(); };
 const panel = () => document.querySelector<HTMLElement>('aside[aria-label="Side panel"]');
 // Opens Context when the page has one; a page without it fails at the witness's own behavioural expect instead of here.
@@ -189,7 +205,8 @@ describe("W1 the project page: one header row, the chat, Threads | Context", () 
     await click(button("Bible fixes", panel()!) ?? button(/^Bible fixes/, panel()!));
     expect(fixture.dispatch).toHaveBeenCalledWith({ type: "switchGroupTask", groupId: "proj1", threadId: "room-t1" });
     expect(document.querySelector('[aria-label="Details for Lighthouse Books"]'), "the old Details button").toBeNull();
-    expect(document.querySelector('[aria-label="Find in conversation"]'), "find kept in the one header row").not.toBeNull();
+    await click(button("Thread menu"));
+    expect(button(/Find in this thread/)).toBeDefined();
   });
 });
 
@@ -206,19 +223,34 @@ describe("W2 the gear opens one project settings dialog", () => {
     expect(saves()).toEqual([]);
     const was = "A world bible for a story series.\n\nKarl edits.";
     const body = { name: "Lighthouse Library", bulletin: `${was}\n\nMay checks.` };
-    const type = async (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
-      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!;
-      await act(async () => { setter.call(el, value); el.dispatchEvent(new Event("input", { bubbles: true })); });
-    };
     await type(name, body.name);
     await type(dialog()!.querySelector<HTMLTextAreaElement>("#project-settings-instructions")!, body.bulletin);
     await click(button("Save", dialog()!));
     expect(saves()).toEqual([{ path: "/api/groups/proj1", body: { ...body, expectedBulletin: was } }]);
-    expect(fixture.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "groupPatched", group: { id: "proj1", ...body } }));
+    expect(fixture.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "groupPatched", group: { ...project(), ...body } }));
   });
 });
 
 describe("W3 Memory shows the project partition and Forget removes a memory", () => {
+  it("keeps a new project memory through a tab change without a question", async () => {
+    await open();
+    await openSettings();
+    await settingsTab("Memory");
+    const field = dialog()!.querySelector<HTMLInputElement>("#project-memory-add")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "Keep the outline");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    await settingsTab("General");
+    expect(dialog()?.querySelector("#project-settings-name")).toBeTruthy();
+    expect(field.isConnected).toBe(false);
+    await settingsTab("Memory");
+    expect(dialog()?.querySelector<HTMLInputElement>("#project-memory-add")?.value).toBe("Keep the outline");
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
   it("lists only this project's memories with where they came from, and Forget sends the record forget", async () => {
     await open();
     await openSettings();
@@ -228,10 +260,13 @@ describe("W3 Memory shows the project partition and Forget removes a memory", ()
     expect(list()!.textContent).toContain("Karl, in Bible fixes");
     expect(dialog()!.textContent).not.toContain("FOREIGN ROOM MEMORY");
     const row = [...list()!.querySelectorAll("li")].find((li) => li.textContent?.includes("Canon fixes"))!;
+    expect(button("Edit", row)).toBeDefined();
     await click(button("Forget", row));
+    expect(fixture.calls.some(call => call.body?.action === "forget")).toBe(false);
+    await click(button("Forget this?", row));
     expect(fixture.calls.some((call) => call.body?.action === "forget" && call.body.kind === "record" && call.body.id === "m2" && call.body.revision === 2)).toBe(true);
     expect(list()!.textContent).not.toContain("Canon fixes");
-    expect(dialog()!.textContent).toContain("Forgotten. Your bots stop using it at once.");
+    expect(dialog()!.textContent).toContain("Memory forgotten. Recalled information that depends on it has been cleared.");
   });
 });
 
@@ -253,7 +288,7 @@ describe("W5 Make lead changes the project's lead (settings.leadBotId), which ro
     await open();
     await openSettings();
     await settingsTab("Members");
-    const row = [...(dialog()?.querySelectorAll("div") ?? [])].find((el) => el.textContent?.startsWith("Karl (Developmental Editor)") && el.querySelector("button"));
+    const row = [...(dialog()?.querySelectorAll("div") ?? [])].find((el) => el.querySelector(".lk-row-title")?.textContent === "Karl (Developmental Editor)" && el.querySelector("button"));
     await press(row ? button("Make lead", row) : undefined);
     const lead = fixture.calls.find((call) => call.path === "/api/groups/proj1/project/settings");
     expect(lead?.body, "the lead patch").toEqual({ expectedRevision: 3, leadBotId: "karl" });
@@ -265,10 +300,6 @@ describe("W2b General saves what the owner typed", () => {
   it("an edited name and instructions are what the save sends", async () => {
     await open();
     await openSettings();
-    const type = async (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
-      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!;
-      await act(async () => { setter.call(el, value); el.dispatchEvent(new Event("input", { bubbles: true })); });
-    };
     const name = dialog()?.querySelector<HTMLInputElement>("#project-settings-name");
     const instructions = dialog()?.querySelector<HTMLTextAreaElement>("#project-settings-instructions");
     if (name) await type(name, "Lighthouse Series");
@@ -310,8 +341,9 @@ describe("W7 New project is one step: What's it for?, Sources, Starts with, Crea
     const labels = [...form.querySelectorAll("label, legend")].map((el) => el.textContent ?? "");
     expect(labels.some((text) => text.startsWith("What's it for?")), "What's it for? field").toBe(true);
     expect(form.querySelector('input[type="date"], input[type="number"], select, input[type="checkbox"]'), "no deadline, budget, mode, member or goal controls").toBeNull();
-    expect(form.textContent).toContain("Sable answers · add more bots later");
-    await click(button("+ Add folder", form));
+    expect(form.textContent).toContain("Sable answers");
+    expect(form.textContent).toContain("Add more bots later");
+    await click(button("Add folder", form));
     expect(form.textContent).toContain("/fixture/Books/Lisbon");
     expect(form.textContent).toContain("Saves here");
     const what = form.querySelector<HTMLInputElement>("input")!;
@@ -379,8 +411,17 @@ describe("W10 (P02) the Details modal is not reachable for a project from any he
       const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="More actions for Lighthouse Books"]');
       expect(menu, "the ... menu").not.toBeNull();
       expect(button(/^Delete /, menu!), "the menu still deletes").toBeTruthy();
-      const routes = [button("Details for Lighthouse Books"), button("Channel details", menu!)].filter(Boolean);
-      expect(routes.length, "header routes to the Details modal").toBe(row.project ? 0 : 2);
+      const routes = [button("Details for Lighthouse Books"), button("Details", menu!)].filter(Boolean);
+      expect(routes.length, "header routes to the Details panel").toBe(row.project ? 0 : 2);
+      if (row.project) expect(button("Make this a project", menu!)).toBeUndefined();
+      else {
+        expect(routes[0]?.textContent).toBe("Details");
+        for (const name of ["Details", "Make this a project", "Rename", "Archive", "Delete channel"]) {
+          expect(button(name, menu!)?.getAttribute("role")).toBe("menuitem");
+        }
+        await act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+        expect(menu!.isConnected).toBe(false);
+      }
     });
   }
 });
@@ -405,6 +446,7 @@ describe("W11 Search this project", () => {
   });
   afterEach(async () => { const { api } = await import("@/state/store"); vi.mocked(api).mockImplementation(fakeApi as never); });
   const search = async (value: string) => {
+    await click(button("Search this project"));
     const input = document.querySelector<HTMLInputElement>('header input[aria-label="Search this project"]');
     if (input) { const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!; await act(async () => { setter.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); }); await flush(); }
   };
@@ -483,7 +525,7 @@ describe("W12 starters on Main of a new project", () => {
 // goes through the room's own task rename (store renameGroupTask -> PATCH /api/groups/:id/tasks/:threadId); on Main it
 // offers New thread and Project settings.
 describe("W13 the thread menu", () => {
-  const items = () => [...document.querySelectorAll('[role="menu"][aria-label="Thread menu"] [role="menuitem"]')].map((el) => el.textContent);
+  const items = () => [...document.querySelectorAll('[role="menu"][aria-label="Thread menu"] [role="menuitem"]')].map(el => el.querySelector(".lk-menu-label")?.textContent);
   it("on a thread, Rename typed in place renames that thread", async () => {
     fixture.state = { ...fixture.state, groups: [{ ...fixture.state.groups[0], threadId: "room-t1" }] };
     await open();
@@ -499,20 +541,25 @@ describe("W13 the thread menu", () => {
     expect(fixture.dispatch.mock.calls.map(([action]) => action).filter((action) => (action as { type: string }).type === "renameGroupTask"), "the rename").toEqual([
       { type: "renameGroupTask", groupId: "proj1", threadId: "room-t1", title: "Canon fixes" }]);
   });
-  it("on Main, it offers New thread and Project settings, and New thread starts one", async () => {
+  const openFoldedMenu = async () => {
     await open();
-    await press(button("Thread menu"));
-    expect(items(), "Main's menu").toEqual(["＋ New thread", "⚙ Project settings"]);
-    await press(button("＋ New thread", document.querySelector('[role="menu"]')!));
+    // Model the column where Search moves out of the bar. jsdom has no container queries.
+    button("Search this project", document.querySelector("header")!)!.hidden = true;
+    await click(button("Thread menu"));
+    expect(document.activeElement).toBe(button("Search this project", document.querySelector('[role="menu"]')!));
+  };
+  it("on Main, it offers New thread and Project settings, and New thread starts one", async () => {
+    await openFoldedMenu();
+    expect(items(), "Main's menu").toEqual(["Search this project", "New thread", "Project settings", "Find in this thread", "Copy conversation ID"]);
+    await press(button("New thread", document.querySelector('[role="menu"]')!));
     expect(fixture.dispatch).toHaveBeenCalledWith({ type: "newGroupTask", groupId: "proj1" });
   });
   it("W13c a click away closes the menu", async () => {
-    await open();
-    await press(button("Thread menu"));
+    await openFoldedMenu();
     const opened = items().length;
     await act(async () => { document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })); });
     await flush();
-    expect({ opened, after: items().length }, "open, then closed by a click away").toEqual({ opened: 2, after: 0 });
+    expect({ opened, after: items().length }, "open, then closed by a click away").toEqual({ opened: 5, after: 0 });
   });
 });
 
@@ -521,17 +568,17 @@ describe("W13 the thread menu", () => {
 // ← Main goes back to Main through the room's own thread switch (store switchGroupTask -> POST /api/groups/:id/tasks/:threadId).
 describe("W14 the where-you-are line", () => {
   const crumb = () => document.querySelector<HTMLElement>('nav[aria-label="Where you are"]');
-  const words = () => crumb()?.textContent?.replace("⋯", "").trim() ?? "";
+  const words = () => crumb()?.querySelector<HTMLButtonElement>('button[aria-label="Project threads"]')?.title;
   it("W14a on Main it says Main, who coordinates and how many other threads", async () => {
     await open();
-    expect(words(), "the line on Main").toBe("Main · Sable coordinates · 2 other threads");
+    expect(words(), "the line on Main").toBe("Main · Sable coordinates · 2 other threads · Idle");
   });
   it("W14b on a thread it says ← Main / the thread · its status, and ← Main goes back to Main", async () => {
     fixture.state = { ...fixture.state, groups: [{ ...fixture.state.groups[0], threadId: "room-t2" }] };
     await open();
     await press(crumb() ? button("← Main", crumb()!) : undefined);
     expect({ words: words(), back: fixture.dispatch.mock.calls.map(([action]) => action).filter((action) => (action as { type: string }).type === "switchGroupTask") }, "the line on a thread, and ← Main").toEqual({
-      words: "← Main/Short drama outline· Waiting for you", back: [{ type: "switchGroupTask", groupId: "proj1", threadId: "room-main" }] });
+      words: "Short drama outline · Waiting for you", back: [{ type: "switchGroupTask", groupId: "proj1", threadId: "room-main" }] });
   });
   it("W14c the ⋯ menu sits on that line", async () => {
     await open();
@@ -542,12 +589,12 @@ describe("W14 the where-you-are line", () => {
     // the served order is newest first with Main last (server/store.ts:3433), so keep Main and the one before it
     fixture.state = { ...fixture.state, groups: [{ ...group, tasks: group.tasks!.slice(-2) }] };
     await open();
-    expect(words(), "the line with one other thread").toBe("Main · Sable coordinates · 1 other thread");
+    expect(words(), "the line with one other thread").toBe("Main · Sable coordinates · 1 other thread · Idle");
   });
   it("W14e with no lead it names no one", async () => {
     fixture.state = { ...fixture.state, groups: [{ ...fixture.state.groups[0], memberIds: [], defaultResponder: { kind: "none" } } as unknown as Group] };
     await open();
-    expect(words(), "the line on Main with no lead").toBe("Main · 2 other threads");
+    expect(words(), "the line on Main with no lead").toBe("Main · 2 other threads · Idle");
   });
 });
 
@@ -613,4 +660,260 @@ describe("W15 several threads at once for everyone: a busy room holds nothing", 
     await click(fromMenu);
     expect(actions("newGroupTask"), "New sent from the menu").toEqual([{ type: "newGroupTask", groupId: "proj1" }]);
   });
+});
+
+describe("G3 conversation controls", () => {
+  it.each(["channel", "project"])("Open bot list is the first item of the room header's title row in a %s", async kind => {
+    const room = fixture.state.groups[0]!;
+    const group = kind === "project" ? room : { ...room, channelProject: undefined };
+    fixture.state = { ...fixture.state, groups: [group] };
+    const drawer = { expanded: false, open: vi.fn(), buttonRef: createRef<HTMLButtonElement>(), takeFocusReturn: () => false };
+    mount(h(BotListDrawerProvider, { value: drawer, children: h(GroupView, { group }) }));
+    await flush();
+    const header = document.querySelector("header")!;
+    expect(header.querySelector("h1")?.textContent).toBe(group.name);
+    const trigger = button("Open bot list", header);
+    expect(header.firstElementChild).toBe(trigger);
+    expect(drawer.buttonRef.current).toBe(trigger);
+    await click(trigger);
+    expect(drawer.open).toHaveBeenCalledOnce();
+  });
+
+  it("switches threads through the title even with the side panel closed", async () => {
+    await open();
+    await press(button("Close panel", panel()!));
+    expect(panel()).toBeNull();
+    await click(button("Project threads"));
+    const list = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Project threads"]');
+    expect(list).toBeTruthy();
+    await click(button(/Bible fixes/, list!));
+    expect(fixture.dispatch).toHaveBeenCalledWith({ type: "switchGroupTask", groupId: "proj1", threadId: "room-t1" });
+    expect(list!.isConnected).toBe(false);
+  });
+
+  it("offers Find in the thread menu alongside new thread and settings", async () => {
+    await open();
+    await click(button("Thread menu"));
+    expect(button(/Find in this thread/, document.querySelector('[role="menu"]')!)).toBeDefined();
+  });
+
+  it("chooses a channel responder without losing access to its other conversation", async () => {
+    const group = { ...fixture.state.groups[0]!, channelProject: undefined };
+    fixture.state = { ...fixture.state, groups: [group] };
+    await open();
+    expect(button("Chat list")).toBeTruthy();
+    await press(button("Default responder"));
+    const mentions = button("Only when mentioned");
+    expect(mentions).toBeTruthy();
+    await click(mentions);
+    expect(fixture.dispatch).toHaveBeenCalledWith({ type: "patchGroup", groupId: "proj1", patch: { defaultResponder: { kind: "mentions" } } });
+  });
+
+  it("opens project settings and cancels without changing the project", async () => {
+    await open();
+    await openSettings();
+    expect(dialog()).toBeTruthy();
+    await press(button("Cancel", dialog()!));
+    expect(dialog()).toBeNull();
+    expect(fixture.dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "patchGroup" }));
+  });
+});
+
+
+it.each([false, true])("G3 shows the real channel choices and gates automatic routing (%s)", async enabled => {
+  const group = { ...fixture.state.groups[0]!, channelProject: undefined };
+  fixture.state = { ...fixture.state, groups: [group], config: { ...fixture.state.config, decider: { enabled, jobs: { roomRouting: true } } } as AppState["config"] };
+  await open();
+  await click(button("Details for Lighthouse Books"));
+  const details = document.querySelector<HTMLElement>('[aria-label="Lighthouse Books details"]')!;
+  expect(details.textContent).toContain("Working folder");
+  const answers = details.querySelector('[role="radiogroup"][aria-label="Who answers"]')!;
+  expect(answers.textContent).toContain("Lead: Sable");
+  expect(answers.textContent?.includes("Murage picks who answers")).toBe(enabled);
+  const option = [...answers.querySelectorAll("label")].find(node => node.textContent === (enabled ? "Murage picks who answers" : "Only when mentioned"));
+  await click(option);
+  expect(fixture.dispatch).toHaveBeenCalledWith({ type: "patchGroup", groupId: "proj1", patch: { defaultResponder: { kind: enabled ? "auto" : "mentions" } } });
+});
+
+it("G3 channel sheets both close on Escape and return focus to their openers", async () => {
+  const group = { ...fixture.state.groups[0]!, channelProject: undefined };
+  fixture.state = { ...fixture.state, groups: [group] };
+  const oldWidth = window.innerWidth;
+  try {
+    window.innerWidth = 390;
+    await open();
+    for (const selector of ['[aria-label^="Details for"]','[aria-label^="Manage members:"]']) {
+      const opener = document.querySelector<HTMLButtonElement>(selector)!;
+      opener.focus();
+      await click(opener);
+      const sheet = document.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]');
+      expect(sheet).toBeTruthy();
+      await act(async () => { sheet!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+      await flush();
+      expect(sheet!.isConnected).toBe(false);
+      expect(document.activeElement).toBe(opener);
+    }
+  } finally { window.innerWidth = oldWidth; }
+});
+
+describe("G3 channel drafts", () => {
+  const details = () => document.querySelector<HTMLElement>('[aria-label="Lighthouse Books details"]')!;
+  const memory = () => details().querySelector<HTMLElement>('[data-section="memory"]')!;
+  const resize = async (width: number) => {
+    vi.stubGlobal("innerWidth", width);
+    await act(async () => { window.dispatchEvent(new Event("resize")); });
+    await flush();
+  };
+  beforeEach(async () => {
+    vi.stubGlobal("innerWidth", 1440);
+    fixture.state = { ...fixture.state, groups: [{ ...project(), channelProject: undefined }] };
+    await open();
+    await click(button("Details for Lighthouse Books"));
+  });
+
+  it("saves the typed correction after Details becomes a sheet", async () => {
+    await click(button("Memory", memory()));
+    await click(button("Edit", memory()));
+    const correction = "Use cross-references in every chapter.";
+    await type(memory().querySelector("textarea")!, correction);
+    await resize(900);
+    expect(details().getAttribute("role")).toBe("dialog");
+    await press(button("Save", memory()));
+    expect(fixture.calls).toContainEqual({ path: "/api/memory/action", body: { action: "correct", id: "m1", version: 4, text: correction } });
+  });
+
+  it("keeps a rechecked member when saving another change after resizing", async () => {
+    await click(button("Karl (Developmental Editor)", details()));
+    await click(button("Remove", details()));
+    const tick = (name: string) => [...details().querySelectorAll("label")].find(label => label.textContent?.includes(name))?.querySelector("input") ?? undefined;
+    await click(tick("Karl"));
+    await resize(900);
+    await resize(1440);
+    await click(tick("Boris"));
+    await click(button("Save members", details()));
+    expect(fixture.dispatch).toHaveBeenCalledWith({ type: "patchGroup", groupId: "proj1", onSuccess: expect.any(Function), patch: { memberIds: ["sable", "karl", "boris"] } });
+  });
+
+  it.each(["tab", "details"])("Forget from the %s clears the same memory in both channel views", async from => {
+    await click(button("Memory", memory()));
+    await click(button("Memory", document.querySelector('[role="tablist"]')!));
+    const text = String(fixture.memories[0]!.text);
+    const main = document.querySelector("main")!;
+    await vi.waitFor(() => expect(main.textContent).toContain(text));
+    expect(memory().textContent).toContain(text);
+    const target = from === "tab" ? main : memory();
+    await click(button("Forget", target));
+    expect(fixture.calls.some(call => call.body?.action === "forget")).toBe(false);
+    expect(main.textContent).toContain(text);
+    expect(memory().textContent).toContain(text);
+    await click(button("Forget this?", target));
+    expect(fixture.calls.filter(call => call.body?.action === "forget").map(call => call.body)).toEqual([
+      { action: "forget", kind: "record", id: "m1", revision: 4, expectedHead: { state: "record", recordId: "m1", version: 4 } },
+    ]);
+    expect(document.body.textContent).not.toContain(text);
+    expect(main.textContent).toContain("Canon fixes");
+    expect(memory().textContent).toContain("Canon fixes");
+  });
+});
+
+it("G3 wide thread menu focuses Rename and wraps back to it with Home", async () => {
+  fixture.state.groups[0]!.threadId = "room-t2";
+  await open();
+  await click(button("Thread menu"));
+  const rename = button("Rename", document.querySelector('[role="menu"]')!);
+  expect(document.activeElement).toBe(rename);
+  await act(async () => { rename!.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })); });
+  expect(document.activeElement).toBe(rename);
+});
+
+describe("G3 audit", () => {
+  it("keeps Main idle when a different thread waits for you", async () => {
+    await open();
+    expect(document.querySelector("header [data-status]")?.textContent).toBe("Idle");
+    expect(button(/Short drama outline/, panel()!)?.textContent).toContain("Waiting for you");
+  });
+
+  it("asks once before pausing this thread's routines and moving it", async () => {
+    const group = { ...project(), threadId: "room-t1" };
+    fixture.state = { ...fixture.state, groups: [group, { ...project(), id: "next", name: "Printing" }] };
+    await open();
+    await press(button("Thread menu"));
+    await press(button("Move to Printing"));
+    const moves = () => fixture.calls.filter(call => call.path.endsWith("/move"));
+    const path = "/api/groups/proj1/tasks/room-t1/move";
+    expect(moves()).toEqual([{ path, body: { toGroupId: "next" } }]);
+    expect(document.body.textContent).toContain("Pause 2 routines");
+    await click(button("Cancel"));
+    expect(moves()).toHaveLength(1);
+    if (!button("Move to Printing")) await click(button("Thread menu"));
+    await click(button("Move to Printing"));
+    await click(button("Pause and move"));
+    expect(moves().slice(1)).toEqual([{ path, body: { toGroupId: "next" } }, { path, body: { toGroupId: "next", confirmPause: "current" } }]);
+    expect(fixture.dispatch).toHaveBeenCalledWith({ type: "switchGroupTask", groupId: "proj1", threadId: "room-main" });
+  });
+
+  it("copies the open thread's conversation ID", async () => {
+    fixture.state = { ...fixture.state, groups: [{ ...project(), threadId: "room-t1" }] };
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await open();
+    await press(button("Thread menu"));
+    await press(button("Copy conversation ID"));
+    expect(writeText).toHaveBeenCalledWith("room-t1");
+  });
+
+  it("filters project candidates by name and adds the selected bot", async () => {
+    fixture.state = { ...fixture.state, bots: [...fixture.state.bots, bot("other", "Other")] };
+    await open();
+    await openSettings();
+    await settingsTab("Members");
+    const input = dialog()?.querySelector<HTMLInputElement>('input[type="search"]');
+    expect(input).toBeTruthy();
+    await type(input!, "BOR");
+    const select = dialog()!.querySelector("select")!;
+    expect([...select.options].map(option => option.value)).toEqual(["", "boris"]);
+    await act(async () => { select.value = "boris"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await click(button("Add", dialog()!));
+    expect(fixture.calls).toContainEqual({ path: "/api/groups/proj1", body: { memberIds: ["sable", "karl", "boris"] } });
+  });
+
+  it("removes the chosen channel member only on Save members", async () => {
+    fixture.state = { ...fixture.state, groups: [{ ...project(), channelProject: undefined }] };
+    await open();
+    await press(button("Details for Lighthouse Books"));
+    await press(button("Karl (Developmental Editor)"));
+    await press(button("Remove"));
+    expect(fixture.dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "patchGroup" }));
+    await press(button("Save members"));
+    expect(fixture.dispatch).toHaveBeenCalledWith({ type: "patchGroup", groupId: "proj1", onSuccess: expect.any(Function), patch: { memberIds: ["sable"] } });
+  });
+});
+
+it.each([1440, 1000])("keeps the room turn stoppable with Details open after resizing to %i", async width => {
+  vi.stubGlobal("innerWidth", 1920);
+  const rail = mount(h("aside", { "data-native-view-overlay": "" })).container.firstElementChild!;
+  rail.getBoundingClientRect = () => new DOMRect(0, 0, 280, 900);
+  const group = { ...project(), channelProject: undefined, working: true, workingThreads: { "room-main": { botId: "sable", startedAt: 123 } } };
+  fixture.state = { ...fixture.state, groups: [group] };
+  await open();
+  await click(button("Details for Lighthouse Books"));
+  vi.stubGlobal("innerWidth", width);
+  await act(async () => { window.dispatchEvent(new Event("resize")); });
+  expect(button("Close details")?.closest('[role="complementary"]')).toBeTruthy();
+  await click(button("Stop this turn"));
+  expect(fixture.dispatch).toHaveBeenCalledWith({ type: "interruptGroup", groupId: "proj1", threadId: "room-main", turnStartedAt: 123 });
+});
+
+it("G3 stops the same working project turn from the header and the message box", async () => {
+  const group = { ...project(), working: true, workingThreads: { "room-main": { botId: "sable", startedAt: 123 } } };
+  fixture.state = { ...fixture.state, groups: [group] };
+  await open();
+  const header = button("Stop this turn", document.querySelector("header")!);
+  const composer = [...document.querySelectorAll<HTMLButtonElement>('button[aria-label="Stop this turn"]')].find(el => !el.closest("header"));
+  for (const control of [header, composer]) {
+    expect(control).toBeTruthy();
+    fixture.dispatch.mockClear();
+    await click(control);
+    expect(fixture.dispatch).toHaveBeenCalledWith({ type: "interruptGroup", groupId: "proj1", threadId: "room-main", turnStartedAt: 123 });
+  }
 });

@@ -13,7 +13,7 @@ it("requires the packaged handshake and an isolated dry-run supervisor", async (
   let options, stopped = false;
   class Host {
     constructor(value) { options = value; }
-    async start() { options.onMessage({ kind: "ready", baileysVersion: "7.0.0-rc14", jimp: true, platform: "darwin", arch: "arm64", electronVersion: "43.4.0" }); }
+    async start() { options.onMessage({ kind: "ready", baileysVersion: "7.3.0", jimp: true, platform: "darwin", arch: "arm64", electronVersion: "43.4.0" }); }
     async stop() { stopped = true; options.onLifecycle({ kind: "exited", code: 0, signal: null }); }
   }
   const report = await probeWhatsApp({ platform: "darwin", arch: "arm64", electronVersion: "43.4.0", server: "/fixture/server", runtime: "/fixture/Electron", Host });
@@ -21,7 +21,7 @@ it("requires the packaged handshake and an isolated dry-run supervisor", async (
   expect(report).toMatchObject({ socketFree: true, jimp: true, arch: "arm64" }); expect(stopped).toBe(true);
 });
 it("refuses incomplete or timed-out packaged qualification", async () => {
-  class WrongHost { constructor(o) { this.o = o; } async start() { this.o.onMessage({ kind: "ready", baileysVersion: "7.0.0-rc14", jimp: false }); } async stop() {} }
+  class WrongHost { constructor(o) { this.o = o; } async start() { this.o.onMessage({ kind: "ready", baileysVersion: "7.3.0", jimp: false }); } async stop() {} }
   await expect(probeWhatsApp({ platform: "darwin", arch: "arm64", electronVersion: "43.4.0", server: "/fixture", runtime: "/runtime", Host: WrongHost })).rejects.toThrow("runtime mismatch");
   class SilentHost { async start() {} async stop() {} }
   await expect(probeWhatsApp({ platform: "darwin", arch: "arm64", electronVersion: "43.4.0", server: "/fixture", runtime: "/runtime", Host: SilentHost, timeoutMs: 5 })).rejects.toThrow("timed out");
@@ -32,7 +32,7 @@ it.each([
 ])("rejects a runtime outside the expected Electron target: %j", async mismatch => {
   class Host {
     constructor(o) { this.o = o; }
-    async start() { this.o.onMessage({ kind: "ready", baileysVersion: "7.0.0-rc14", jimp: true, platform: "darwin", arch: "arm64", electronVersion: "43.4.0", ...mismatch }); }
+    async start() { this.o.onMessage({ kind: "ready", baileysVersion: "7.3.0", jimp: true, platform: "darwin", arch: "arm64", electronVersion: "43.4.0", ...mismatch }); }
     async stop() { this.o.onLifecycle({ kind: "exited", code: 0, signal: null }); }
   }
   await expect(probeWhatsApp({ server: "/fixture", runtime: "/runtime", platform: "darwin", arch: "arm64", electronVersion: "43.4.0", Host })).rejects.toThrow("runtime mismatch");
@@ -59,7 +59,7 @@ it("rejects an ordinary Node executable through the real supervisor", async () =
       process.send({ kind: "ready", v: 1 });
       process.on("message", m => {
         if (m.kind === "init") {
-          process.send({ kind: "ready", v: 1, baileysVersion: "7.0.0-rc14", jimp: true, platform: process.platform, arch: process.arch, electronVersion: process.versions.electron });
+          process.send({ kind: "ready", v: 1, baileysVersion: "7.3.0", jimp: true, platform: process.platform, arch: process.arch, electronVersion: process.versions.electron });
           process.send({ kind: "initialized" });
         }
         if (m.kind === "stop") process.exit(0);

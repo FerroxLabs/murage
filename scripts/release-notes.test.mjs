@@ -31,6 +31,21 @@ describe("curated release notes for the update card", () => {
     expect(readFileSync(join(root, "build", "release-notes.md"), "utf8")).toBe("- **Settings keep your words.** A search leaves a skill you are writing in place.\n");
   });
 
+  it("shows the 1.0.28 upgrade warning, backup advice, engine limits and approval menu on the update card", () => {
+    const root = tree();
+    mkdirSync(join(root, "release-notes"));
+    copyFileSync(new URL("../release-notes/1.0.28.md", import.meta.url), join(root, curatedNotesPath("1.0.28")));
+    const card = releaseNotesText(readFileSync(stageReleaseNotes("1.0.28", { root, required: true }), "utf8"));
+    expect.soft(card).toMatch(/In Needs you[^.]*Approve all/);
+    expect.soft(card).toMatch(/In New bot[^.]*describe a job/);
+    expect.soft(card).toMatch(/Fuigo[^\n]*Flux Router/);
+    expect.soft(card).toMatch(/WhatsApp messages still waiting before the update.*sets them aside.*doesn.t run them/i);
+    expect.soft(card).toMatch(/backup drive.*make room/i);
+    expect.soft(card).not.toMatch(/removes older automatic|stay until you delete them/i);
+    expect.soft(card).toMatch(/When an engine reports.*out of memory.*disk is full/);
+    expect.soft(card).toMatch(/arrow next to the level.*choose Ask first/);
+  });
+
   it("stages 1.0.26's own changes for the update card", () => {
     const root = tree();
     mkdirSync(join(root, "release-notes"));
@@ -56,12 +71,12 @@ describe("curated release notes for the update card", () => {
     expect(bullets(site)).toEqual(app);
   });
 
-  it("says the same 1.0.27 lines on the update card and the site changelog", () => {
+  it.each(["1.0.27", "1.0.28"])("says the same %s lines on the update card and the site changelog", (version) => {
     const root = tree();
     mkdirSync(join(root, "release-notes"));
-    copyFileSync(new URL("../release-notes/1.0.27.md", import.meta.url), join(root, curatedNotesPath("1.0.27")));
-    const staged = readFileSync(stageReleaseNotes("1.0.27", { root, required: true }), "utf8");
-    const site = readFileSync(new URL("../apps/docs/content/docs/changelog/v1-0-27.mdx", import.meta.url), "utf8");
+    copyFileSync(new URL(`../release-notes/${version}.md`, import.meta.url), join(root, curatedNotesPath(version)));
+    const staged = readFileSync(stageReleaseNotes(version, { root, required: true }), "utf8");
+    const site = readFileSync(new URL(`../apps/docs/content/docs/changelog/v${version.replaceAll(".", "-")}.mdx`, import.meta.url), "utf8");
     const bullets = (value) => value.split("## How to update")[0].split("\n").filter((line) => line.startsWith("- "));
     expect(bullets(staged).length).toBeGreaterThan(0);
     expect(bullets(site)).toEqual(bullets(staged));
@@ -265,8 +280,8 @@ describe("curated release notes for the update card", () => {
     ["features/voice-and-memory.mdx", "still asked each time, unless the bot is at No limits", /still asked each time\./],
     ["features/mcp-servers.mdx", "unless the bot is on Full access or No limits", /unless the bot is on Full access\./],
     ["security/index.mdx", "unless the bot is at No limits", /implicit permission\./],
-    ["computers/local-computer.mdx", "No limits asks only before a wipe Murage can recognize", /except destructive or sensitive actions|every local action asks you first/],
-    ["features/approvals-and-inspector.mdx", "It still asks before a wipe, such as deleting your home folder, and before paying", /asks before deleting a lot at once/],
+    ["computers/local-computer.mdx", "At No limits, Murage normally asks only before a wipe it recognizes, but it can miss some.", /except destructive or sensitive actions|every local action asks you first/],
+    ["features/approvals-and-inspector.mdx", "Murage normally asks before a wipe it recognizes, such as deleting your home folder, but it can miss some. It can also ask before payments and public posts.", /asks before deleting a lot at once/],
     ["features/approvals-and-inspector.mdx", "- using or sending your keys and passwords, except in an email you ask for yourself.", /using or sending your keys and passwords\./],
     ["changelog/v1-0-26.mdx", "Below No limits, attachment, length and address checks still apply.", /\. Attachment, length and address checks still apply/],
   ])("promises no card the code does not show: %s, %s", (page, says, promise) => {
@@ -429,11 +444,22 @@ describe("curated release notes for the update card", () => {
     expect({ status: run.status, out: run.out.trim() }).toEqual({ status: 0, out: "release-notes/1.0.4.md is ready for the update card" });
   });
 
-  it("every line of the 1.0.26 What's new page follows the same copy rules", () => {
-    const page = WHATS_NEW_PAGES["1.0.26"];
-    expect(page, "the 1.0.26 page exists").toBeDefined();
+  it.each([["1.0.26", 20], ["1.0.28", 19]])("every line of the %s What's new page follows the same copy rules", async (version, least) => {
+    const page = WHATS_NEW_PAGES[version];
+    expect(page, `the ${version} page exists`).toBeDefined();
     const lines = [page.hero.title, page.hero.body, page.hero.button, ...page.tiles.flatMap((t) => [t.title, t.body]), ...page.more];
-    expect(lines.length).toBeGreaterThan(20);
+    if (version === "1.0.28") {
+      // The short page has no list. Check the artwork descriptions, headings and navigation it actually shows too.
+      lines.push(page.hero.alt, page.tilesTitle, ...page.tiles.map(tile => tile.alt));
+      const { createElement } = await import("react");
+      const { renderToStaticMarkup } = await import("react-dom/server");
+      const { WhatsNewCard, whatsNewCardCount } = await import("../src/components/WhatsNewDialog.tsx");
+      for (let index = 0; index < whatsNewCardCount(version); index++) {
+        const html = renderToStaticMarkup(createElement(WhatsNewCard, { version, index, releaseNotesUrl: "#" }));
+        for (const [, label] of html.matchAll(/<(?:button|a)\b[^>]*>([^<]+)<\//g)) lines.push(label);
+      }
+    }
+    expect(lines.length).toBeGreaterThan(least);
     expect(lines.map((line) => [line, releaseNotesProblems(line)]).filter(([, problems]) => problems.length)).toEqual([]);
   });
 

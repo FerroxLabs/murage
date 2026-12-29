@@ -1,3 +1,4 @@
+import { EXPIRED_LINE } from "../testing/flux-key-refusals.ts";
 import { withClaudeFixtureCwd } from "../testing/claude-s2-wire-receipt.ts";
 import { confirmFixtureTurnClosed } from "../testing/turn-close-fixture.ts";
 import { TurnSubmissionBoundary } from "../turn-dispatch-guard.ts";
@@ -7,7 +8,7 @@ import { createRequire } from "node:module";
 import { claudeSessionFile, claudeSessionFiles, SESSION_BACKUP_SUFFIX } from "./claude-session-images.ts";
 import * as thumbnails from "../image-thumbnail.ts";
 import type { Shrink } from "../turn-images.ts";
-import { resetClaudeMcpReadinessForTests } from "./claude.ts";
+import { claudeFolderPaidElsewhere, resetClaudeMcpReadinessForTests } from "./claude.ts";
 import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
 import { fixtureBotFolder } from "../testing/bot-folder-fixture.ts";
 import { fixtureCredentialFingerprint } from "../testing/fixture-dump.ts";
@@ -786,6 +787,27 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(instance.adapter.hasSession("t-happy")).toBe(false);
   });
 
+  it("keeps a helper's own message out of the bot's reply, errors and usage, and still shows the helper's tools", async () => {
+    const helper = (frame: Record<string, unknown>) => ["raw", JSON.stringify({ parent_tool_use_id: "tu-task", ...frame })];
+    await create(undefined, { FAKE_CLAUDE_SCRIPT: JSON.stringify([[
+      ["text", "I asked a helper."],
+      helper({ type: "assistant", message: { content: [{ type: "text", text: "HELPER WORDS" }], usage: { input_tokens: 900, output_tokens: 90 } } }),
+      helper({ type: "assistant", is_api_error_message: true, message: { content: [{ type: "text", text: "Please run /login · API Error: 401" }] }, error: "authentication_failed" }),
+      helper({ type: "assistant", message: { content: [{ type: "tool_use", id: "tu-helper", name: "Read", input: { file_path: "a.txt" } }] } }),
+      helper({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu-helper", is_error: false, content: "ok" }] } }),
+      ["text", "The helper is done."],
+    ]]) });
+    await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-helper-frames", text: "hi" });
+    const done = await recorder.until((e) => e.type === "turn.completed");
+    expect(done).toMatchObject({ ok: true });
+    const events = recorder.events as any[];
+    expect(events.filter((e) => e.type === "item.completed" && e.itemType === "assistant_text").map((e) => e.text)).toEqual(["I asked a helper.", "The helper is done."]);
+    expect(JSON.stringify(events.filter((e) => e.type === "content.delta"))).not.toContain("HELPER WORDS");
+    expect(events.filter((e) => e.type === "runtime.error")).toEqual([]);
+    expect(events.filter((e) => e.type === "thread.token-usage.updated").map((e) => e.input)).not.toContain(900);
+    expect(events.filter((e) => e.itemId === "tu-helper").map((e) => e.type)).toEqual(["item.started", "item.completed"]);
+  });
+
   it("streams partial-message text deltas without re-emitting the whole message", async () => {
     await create("stream");
     await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-stream", text: "hi" });
@@ -939,6 +961,26 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     const errors = recorder.events.filter(e => e.type === "runtime.error");
     expect(errors.map(e => (e as { message?: string }).message)).toEqual(["Flux no longer offers this model. Pick a different model for this bot. Your message is kept."]);
     expect(errors[0]).toMatchObject({ fluxDecision: { reason: "modelRetired", action: "STOP", wait: "-" } });
+  });
+
+  // FLUXKEYWORDS: Claude Code drops Flux's sentence. The turn's own answer is all Murage reads: Flux is not asked about the key, so nothing
+  // of the workspace key's saved state changes from here.
+  it("a key Flux refuses ends Claude's turn on the plain line, without a question to Flux about the key", async () => {
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", async (url: unknown) => { asked.push(String(url)); return new Response("no", { status: 401 }); });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const health = await import("../flux-key-health.ts");
+    health.resetFluxKeyHealthForTests();
+    await create("api-retry-401", { FAKE_CLAUDE_RETRY_MS: "700" });
+    await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-claude-key", text: "hi", model: "fixture-model",
+      providerRoute: { connectionId: "fixture", revision: "1", preset: "flux", protocol: "anthropic", baseUrl: "https://api.fluxrouter.ai/v1", apiKey: "fixture-key-check", model: "fixture-model" } });
+    expect(await recorder.until(e => e.type === "turn.completed")).toMatchObject({ ok: false });
+    expect(asked).toEqual([]);
+    expect(health.fluxKeyRefused("fixture-key-check")).toBe(false);
+    const errors = recorder.events.filter(e => e.type === "runtime.error");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ message: EXPIRED_LINE, fluxDecision: { reason: "keyNotAccepted", action: "STOP", wait: "-" } });
+    expect(errors[0]).not.toHaveProperty("authRequired");
   });
 
   // H95 (MAIN-RULING :22563, Fable Medium 3 on 6f35406017): Flux refused a routed turn with a bare 401 and no reason. The
@@ -3649,7 +3691,8 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     await instance.adapter.sendTurn({ draftOnly: true, cwd: fixtureBotFolder(), threadId: "t-cancel-backoff", text: PRE_ACCEPT_PROMPT });
 
     await recorder.until((e) => e.type === "turn.retrying");
-    await instance.adapter.interruptTurn("t-cancel-backoff");
+    // the last try's process is gone and no other starts, so the Stop is confirmed and the chat is free again
+    expect(await instance.adapter.interruptTurn("t-cancel-backoff")).toEqual({ closeConfirmed: true });
     const done = await recorder.until((e) => e.type === "turn.completed");
     // a Stop during the backoff is a user cancellation, not a failed turn (STOP1)
     expect(done).toMatchObject({ ok: true, stopReason: "cancelled" });
@@ -4934,11 +4977,11 @@ describe("ClaudeDriver turns (fake CLI)", () => {
 describe("ClaudeDriver snapshot auth (fake CLI)", () => {
   let instance: ProviderInstance;
 
-  const create = async () => {
+  const create = async (environment: Record<string, string> = {}) => {
     instance = await ClaudeDriver.create({
       instanceId: "claude-auth-test",
       displayName: "Claude Auth Test",
-      environment: {},
+      environment,
       enabled: true,
       config: { cli: FAKE_CLI, permissionMode: "acceptEdits" },
     });
@@ -5013,6 +5056,42 @@ describe("ClaudeDriver snapshot auth (fake CLI)", () => {
       expect((await instance.snapshot()).billing).toBeUndefined();
     } finally {
       delete process.env.FAKE_CLAUDE_AUTH_METHOD;
+    }
+  });
+
+  it("claims no plan when the owner's settings carry a base URL, an auth token or an API key: the CLI still says oauth_token then", async () => {
+    process.env.FAKE_CLAUDE_AUTH = "in";
+    process.env.FAKE_CLAUDE_AUTH_METHOD = "oauth_token";
+    const config = mkdtempSync(join(tmpdir(), "murage-claude-pays-"));
+    try {
+      await create({ CLAUDE_CONFIG_DIR: config });
+      const billingWith = async (env: Record<string, string>) => {
+        writeFileSync(join(config, "settings.json"), JSON.stringify({ env }));
+        const snapshot = await instance.snapshot();
+        expect(snapshot).toMatchObject({ state: "available", authenticated: true });
+        return snapshot.billing;
+      };
+      for (const name of ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]) expect(await billingWith({ [name]: "fixture" }), name).toBeUndefined();
+      // an empty value is no value to the CLI, and any other name says nothing about who is paid
+      expect(await billingWith({ ANTHROPIC_BASE_URL: "", EDITOR: "vi" })).toBe("subscription");
+      // a chat that runs in the home folder of a named account loads the default account's file as its folder's settings
+      mkdirSync(join(config, ".claude"));
+      writeFileSync(join(config, ".claude", "settings.json"), JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: "fixture" } }));
+      vi.stubEnv("HOME", config); vi.stubEnv("USERPROFILE", config);
+      expect(claudeFolderPaidElsewhere(config)).toBe(true);
+      expect(claudeFolderPaidElsewhere(join(config, "elsewhere"))).toBe(false);
+      // a key helper is an API key too
+      writeFileSync(join(config, ".claude", "settings.json"), JSON.stringify({ apiKeyHelper: "print-key" }));
+      expect(claudeFolderPaidElsewhere(config)).toBe(true);
+      // and so is a cloud account, unless it is switched off
+      for (const [value, paid] of [["1", true], ["0", false]] as const) {
+        writeFileSync(join(config, ".claude", "settings.json"), JSON.stringify({ env: { CLAUDE_CODE_USE_BEDROCK: value } }));
+        expect(claudeFolderPaidElsewhere(config), value).toBe(paid);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      delete process.env.FAKE_CLAUDE_AUTH_METHOD;
+      await removeTempDir(config);
     }
   });
 

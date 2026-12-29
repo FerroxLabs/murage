@@ -51,7 +51,7 @@ export const DOOR_FORWARD_HEADER = "x-murage-door-token";
 export const doorAuthorized = createCompanionAuthority(launchToken, DOOR_FORWARD_HEADER);
 export const pairedProfileAuthorized = createCompanionAuthority(launchToken, "x-murage-paired-profile");
 
-/** COMPANION-CHATS-1019: this proof feeds only previews, never owner actions or team rows. */
+/** COMPANION-CHATS-1019: this proof feeds only previews and the wordless Forget stamp, never owner actions or team rows. */
 const readerAuthority = createChatsReaderAuthority(launchToken);
 const chatsReaderProof = (headers: IncomingHttpHeaders): boolean => readerAuthority.verify(headers["x-murage-chats-reader"]);
 

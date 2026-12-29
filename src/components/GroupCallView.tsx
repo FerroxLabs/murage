@@ -4,11 +4,12 @@ import { isSkillSwitchAction } from "../../shared/skill-request";
 // Capture stays half-duplex for the same reason as one-to-one calls: the
 // native recognizer has no acoustic echo cancellation. Bot replies are
 // explicitly queued so a fast second member never cuts off the first.
+import { Button } from "./ui/Button";
+import { CallColumn, type CallStripState } from "./CallControls";
 import { CallEngineLimits } from "./EngineLimitRow";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { keepWordsAtCallSource } from "@/lib/drafts";
 import { createPortal } from "react-dom";
-import { Loader2, PhoneOff, X } from "lucide-react";
 
 import { currentCall, deferCallCleanup, endCall } from "@/lib/call";
 import { publishCallBarState } from "@/lib/call-bar";
@@ -42,15 +43,16 @@ import { ReadAlong } from "./ReadAlong";
 import { botVoice } from "@/lib/audio-level";
 import { auraPhaseFor } from "@/lib/call-aura";
 import { useKeyboardHints } from "@/lib/use-keyboard-hints";
-import { isRoutineApproval, isSkillApproval, callQuestions, pendingApprovals, spokenApprovalPrompt, spokenQueueList, QUEUE_OFFER, QUEUE_ONE_AT_A_TIME, QUEUE_WHICH, type Pending } from "@/lib/pending-approval";
-import { followingRequest, nextSelection, queueCommand, reachesPastOneRequest, requestsWaiting, selectRequest, type QueueSelection } from "@/lib/approval-queue";
+import { isHostConsentApproval, isRoutineApproval, isSkillApproval, callQuestions, namedAloud, pendingApprovals, spokenApprovalPrompt, spokenQueueItem, spokenQueueList, QUEUE_OFFER, QUEUE_WHICH, type Pending } from "@/lib/pending-approval";
+import { ANSWER_NEEDS_BUTTON, answersRequest, approvalAnswer, askAgain, promptSaid, remind, speechStarted, type AskedAloud } from "@/lib/call-answers";
+import { CallAudio, micFor } from "@/lib/call-audio";
+import { createFallbackMic, type CallMic, type MicEnd, type MicLine } from "@/lib/call-mic";
+import { followingRequest, nextSelection, queueCommand, requestsWaiting, selectRequest, type QueueSelection } from "@/lib/approval-queue";
 import { holdForPlainWords, usePlainApprovalSettled } from "@/lib/plain-approval";
+import { useScreenAwake } from "@/lib/screen-awake";
 
 /** Pre-synthesized acknowledgement clips, kept across calls (see call-ack.ts). */
 const cueCache = new CueCache((text, o) => speaker.fetchClip(text, { ...o, call: true }));
-
-const YES = /^(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|allow|approve|approved|fine|please do)\b/i;
-const NO = /^(no|nope|don'?t|do not|stop|deny|denied|cancel|never|skip it)\b/i;
 
 type Phase = "listening" | "sending" | "working" | "speaking";
 
@@ -72,6 +74,7 @@ export function GroupCall({
   collapsed?: boolean;
   onExpand?: () => void;
 }) {
+  useScreenAwake();
   const { state, dispatch } = useStore();
   const liveText = useStreaming().streaming;
   // Fixed for the call's lifetime, never the live group.threadId — the same
@@ -164,16 +167,19 @@ export function GroupCall({
     for (const message of messages) spokenIds.current.add(message.id);
   }
 
-  const askedApproval = useRef<{
+  const askedApproval = useRef<(AskedAloud & {
     requestId: string;
     /** The card as read aloud: the proof is checked against exactly this. */
     card?: OptionCardData;
     member?: Bot;
     routine: boolean;
     skill: boolean;
+    /** Its Allow is remembered for the bot: only the button gives it. */
+    needsButton: boolean;
     submitted: boolean;
-  } | null>(null);
+  }) | null>(null);
   const askedQuestion = useRef<{ requestId: string; member?: Bot } | null>(null);
+  useEffect(() => speaker.onStart((text) => speechStarted(askedApproval.current, text)), []);
   const phaseRef = useRef<Phase>(initialPhase);
   const alive = useRef(true);
   const budgetStopped = useRef(false);
@@ -206,8 +212,12 @@ export function GroupCall({
     if (alive.current) setPhase(next);
   }, []);
 
+  // The page's own capture feeds the recognizer, as on a bot call: it hears
+  // when the owner began to speak, also over a member's last words. Null until
+  // it is open. Nothing is recognised while a member speaks.
+  const micRef = useRef<CallMic | null>(null);
   const hush = useCallback(() => {
-    void window.muragebox?.speechStop();
+    void micRef.current?.stop();
   }, []);
 
   const stopForBudget = useCallback(() => {
@@ -232,13 +242,21 @@ export function GroupCall({
     void speaker.speak(t("call.budgetStop"), { budgetClosing: true }).catch(() => dispatch({ type: "error", message: t("call.budgetStop") }));
   }, [dispatch, group.id, hush, move]);
 
+  const enqueueSpeechRef = useRef<(text: string, member?: Bot, answerAfter?: boolean) => void>(() => {});
   const listen = useCallback(() => {
     if (budgetStopped.current || !alive.current || currentCall() !== group.id) return;
+    // The helper's own microphone never tells when speech began, so no yes can
+    // count there: the owner hears that first, once for a request.
+    const asked = askedApproval.current;
+    if (micRef.current?.duplex === false && asked && !asked.submitted && asked.remindedAt === undefined && !askedQuestion.current) {
+      const reminder = askAgain(asked, false, approvalsRef.current.length === 1);
+      if (reminder) return enqueueSpeechRef.current(reminder, asked.member, true);
+    }
     move("listening");
     setSpeakingMemberId(null);
     setHeard("");
     setNote(null);
-    void window.muragebox?.speechStart({ endpointMs: CALL_ENDPOINT_MS, endpointLongMs: CALL_ENDPOINT_LONG_MS }).catch(() => {
+    void micRef.current?.start({ endpointMs: CALL_ENDPOINT_MS, endpointLongMs: CALL_ENDPOINT_LONG_MS }).catch(() => {
       if (alive.current && currentCall() === group.id) {
         setNote("The microphone couldn't start. Check Microphone and Speech Recognition access.");
       }
@@ -264,8 +282,11 @@ export function GroupCall({
       move("speaking");
       setSpeakingMemberId(member?.id ?? null);
       hush();
-      await speaker.speak(text, { botId: member?.id, voiceId: member?.voice, call: true, onBudget: stopForBudget });
-      return alive.current && currentCall() === group.id && sayGeneration.current === mine;
+      const asked = askedApproval.current;
+      const full = await speaker.speak(text, { botId: member?.id, voiceId: member?.voice, call: true, onBudget: stopForBudget });
+      const stillMine = alive.current && currentCall() === group.id && sayGeneration.current === mine;
+      promptSaid(asked, text, stillMine && full);
+      return stillMine;
     },
     [group.id, hush, move, stopForBudget],
   );
@@ -302,6 +323,7 @@ export function GroupCall({
     (text: string, member?: Bot, answerAfter = false) => enqueueJob(() => say(text, member), answerAfter),
     [enqueueJob, say],
   );
+  enqueueSpeechRef.current = enqueueSpeech;
 
   /** A member's voice for one text block: a speaker stream that opens when
    *  its turn in the queue comes (so the member before is never cut off),
@@ -652,7 +674,7 @@ export function GroupCall({
   useEffect(() => {
     const bridge = window.muragebox;
     if (!bridge) return;
-    const offTranscript = bridge.onSpeechTranscript((line) => {
+    const onLine = (line: MicLine) => {
       if (!alive.current || currentCall() !== group.id || phaseRef.current !== "listening") return;
       if (line.error) {
         setNote("Dictation stopped unexpectedly. Check Microphone and Speech Recognition access.");
@@ -716,25 +738,31 @@ export function GroupCall({
           presentAnother();
           return;
         }
-        const decided = YES.test(said) || NO.test(said);
+        const answer = approvalAnswer(said, openApproval.member?.name);
         // After the list was read, a yes or no does not say which request it is for.
-        if (decided && choosingRequest.current && queue.length > 1) {
+        if (answer && choosingRequest.current && queue.length > 1) {
           setHeard("");
           enqueueSpeech(QUEUE_WHICH, openApproval.member, true);
           return;
         }
-        // No implicit approve-all: "yes to all" would reach the other waiting requests.
-        if (decided && queue.length > 1 && reachesPastOneRequest(said)) {
-          setHeard("");
-          enqueueSpeech(QUEUE_ONE_AT_A_TIME, openApproval.member, true);
-          return;
-        }
-        if (decided) {
-          const allow = YES.test(said);
+        // A plain no to the only thing waiting counts whenever it was said: a wrong no costs nothing.
+        const alone = queue.length === 1 && !askedQuestion.current;
+        const plainNo = answer === "deny" && alone && !openApproval.waiting;
+        if (answer && (plainNo || answersRequest(openApproval, line.beganAt))) {
+          const allow = answer === "allow";
+          // with more than one thing waiting, a yes does not say which it is for
+          if (allow && (openApproval.needsButton || queue.length > 1 || askedQuestion.current)) {
+            setHeard("");
+            const card = queue.find((pending) => pending.requestId === openApproval.requestId)!;
+            const routine = routinesRef.current.find((r) => r.id === card.message.card?.routineId)?.name;
+            const name = openApproval.member?.name ?? card.message.from?.name ?? "A channel member";
+            enqueueSpeech(remind(openApproval, openApproval.needsButton ? ANSWER_NEEDS_BUTTON : `${spokenQueueItem(card, name, routine)}. ${ANSWER_NEEDS_BUTTON}`), openApproval.member, true);
+            return;
+          }
           if (allow && openApproval.skill) {
             setHeard("");
             enqueueSpeech(
-              "Open the channel chat to review the complete skill before enabling it. You can say no now to deny it.",
+              remind(openApproval, "Open the channel chat to review the complete skill before enabling it. You can say no now to deny it."),
               openApproval.member,
               true,
             );
@@ -781,7 +809,10 @@ export function GroupCall({
           });
           return;
         }
-        enqueueSpeech("Sorry, is that a yes or a no?", openApproval.member, true);
+        // Not a decision: the card stays open.
+        const again = askAgain(openApproval, answer !== null, alone && micRef.current?.duplex === false);
+        if (!again) return listen();
+        enqueueSpeech(again, openApproval.member, true);
         return;
       }
 
@@ -806,8 +837,8 @@ export function GroupCall({
       const whole = ownerLine.current!.final(said);
       if (whole === null) return;
       sendSpokenRef.current(whole);
-    });
-    const offEnd = bridge.onSpeechEnd(({ code, reason }) => {
+    };
+    const onEnd = ({ code, reason }: MicEnd) => {
       if (reason === "budget") { stopForBudget(); return; }
       if (budgetStopped.current || !alive.current || currentCall() !== group.id) return;
       if (code === 2) {
@@ -827,13 +858,34 @@ export function GroupCall({
         return;
       }
       if (phaseRef.current === "listening") listen();
+    };
+    const capture = typeof navigator !== "undefined" && Boolean(navigator.mediaDevices?.getUserMedia);
+    const audio = new CallAudio({ kindFor: () => "apple", web: capture ? micFor("apple") : createFallbackMic() });
+    let left = false;
+    let offMic = () => {};
+    const opened = () => {
+      if (left) return;
+      micRef.current = audio.mic;
+      const offLine = audio.mic.onLine(onLine);
+      const offEnd = audio.mic.onEnd(onEnd);
+      offMic = () => { offLine(); offEnd(); };
+      if (phaseRef.current === "listening") listen();
+    };
+    void audio.open().then(opened, () => {
+      if (left) return;
+      // no capture here: the helper opens the microphone itself
+      audio.mic.close();
+      audio.mic = createFallbackMic();
+      opened();
     });
     if (working && !approval && !question) move("working");
     else listen();
     return () => {
-      offTranscript();
-      offEnd();
-      void window.muragebox?.speechStop();
+      left = true;
+      offMic();
+      void micRef.current?.stop();
+      micRef.current = null;
+      audio.close();
     };
     // Live busy/card changes are handled below without restarting native capture.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -905,8 +957,11 @@ export function GroupCall({
         member,
         routine: isRoutineApproval(approval),
         skill: isSkillApproval(approval),
+        needsButton: isHostConsentApproval(approval) || !namedAloud(approval),
         submitted: false,
+        waiting: true,
       };
+      const asked = askedApproval.current;
       spokenIds.current.add(approval.message.id);
       const name = member?.name ?? approval.message.from?.name ?? "A channel member";
       const skillPrompt = isSkillSwitchAction(approval.message.card?.skillRequest?.action)
@@ -921,10 +976,15 @@ export function GroupCall({
         : waiting > 1 ? `${requestsWaiting(waiting)}. ` : "";
       announceCount.current = false;
       choosingRequest.current = false;
-      enqueueSpeech(
-        `${lead}${isSkillApproval(approval) ? skillPrompt : spokenApprovalPrompt(approval, name)}${waiting > 1 ? ` ${QUEUE_OFFER}` : ""}`,
-        member,
+      const prompt = `${lead}${isSkillApproval(approval) ? skillPrompt : spokenApprovalPrompt(approval, name)}${waiting > 1 ? ` ${QUEUE_OFFER}` : ""}`;
+      asked.prompt = prompt;
+      enqueueJob(
+        () => {
+          asked.waiting = false;
+          return say(prompt, member);
+        },
         true,
+        () => { asked.waiting = false; },
       );
     }
 
@@ -962,7 +1022,7 @@ export function GroupCall({
         enqueueSpeech(chip.tool.spoken, member);
       }
     }
-  }, [approval, approvalWordsSettled, enqueueSpeech, group.busyBotId, group.threadId, working, members, messages, question, scheduleListen]);
+  }, [approval, approvalWordsSettled, enqueueJob, enqueueSpeech, say, group.busyBotId, group.threadId, working, members, messages, question, scheduleListen]);
 
   useEffect(() => {
     // From the call's frozen thread, not the room's live one: another task
@@ -1011,27 +1071,21 @@ export function GroupCall({
   const speakingMember = members.find((member) => member.id === speakingMemberId);
   const workingMember = members.find((member) => member.id === group.busyBotId);
   const focusId = speakingMember?.id ?? workingMember?.id;
-  const status =
-    phase === "listening"
-      ? pushToTalk
-        ? "Push to talk"
-        : workingMember
-          ? "Listening · " + workingMember.name + " is working"
-          : "Listening"
-      : phase === "sending"
-        ? "Bringing the channel in"
-        : phase === "speaking"
-          ? (speakingMember?.name ?? "Channel member") + " is speaking"
-          : workingMember
-            ? workingMember.name + " is working"
-            : "Working";
+  const status = phase === "listening"
+    ? pushToTalk ? t("calls.status.pushToTalk") : workingMember
+      ? t("calls.status.listening") + " · " + t("ux.face-g6b.call.working", { name: workingMember.name })
+      : t("calls.status.listening")
+    : phase === "sending" ? t("ux.face-g6b.call.bringing")
+    : phase === "speaking" ? t("ux.face-g6b.call.speaking", { name: speakingMember?.name ?? t("ux.face-g6b.call.member") })
+    : workingMember ? t("ux.face-g6b.call.working", { name: workingMember.name }) : t("calls.status.working");
 
   // GroupCall has no hold/lost concept (no native call audio here): once
   // open it is simply "live" for the strip ChatView/GroupView render
   // (CallControls.tsx's CallBarStrip) whenever it isn't on screen.
   useEffect(() => {
-    publishCallBarState({ targetId: group.id, threadId: threadRef.current, name: group.name, status: "live", kind: "group" });
-  }, [group.id, group.name]);
+    const bar: CallStripState = { label: status, targetId: group.id, threadId: threadRef.current, name: group.name, status: "live", kind: "group" };
+    publishCallBarState(bar);
+  }, [group.id, group.name, status]);
   useEffect(() => () => publishCallBarState(null), []);
 
   // Where the full screen portals to (src/lib/call-slot.ts), so it covers
@@ -1065,118 +1119,48 @@ export function GroupCall({
   // whole call screen would silently stop taking clicks.
   const fullScreen = (
     <div className="pointer-events-auto absolute inset-0 isolate z-30 flex flex-col items-center justify-center gap-6 bg-app/95 px-8 backdrop-blur-sm">
-      <CallEngineLimits messages={messages} room />
       <CallMood phase={auraPhase} color={moodAura.mood} signals={signals} />
-      <button
-        onClick={() => endCall(group.id)}
-        aria-label="Hang up"
-        className="absolute right-5 top-[calc(1.25rem+env(safe-area-inset-top))] rounded-md p-2 text-ink-secondary hover:bg-raised hover:text-ink"
-      >
-        <X size={18} />
-      </button>
-
-      <div className="max-w-full overflow-x-auto px-4 py-3">
-        <div className="flex min-w-max items-end justify-center gap-3">
-          {members.map((member) => {
-            const focused = member.id === focusId;
-            const state =
-              speakingMember?.id === member.id
-                ? "sending"
-                : workingMember?.id === member.id
-                  ? "working"
-                  : phase === "listening"
-                    ? "listening"
-                    : normalizeState(member.mascotExpression) ?? "happy";
-            return (
-              <div
-                key={member.id}
-                className={cn(
-                  "flex w-[124px] flex-col items-center gap-2 rounded-3xl px-2 py-3 transition-all duration-200",
-                  focused ? "scale-105 bg-raised/70 shadow-lg" : "opacity-75",
-                )}
-              >
-                <MemberCallAvatar
-                  member={member}
-                  state={state}
-                  phase={auraPhase}
-                  focused={focused}
-                  working={workingMember?.id === member.id}
-                  signals={signals}
-                />
-                <span className={cn("text-[13px] font-medium", focused ? "text-ink" : "text-ink-secondary")}>
-                  {member.name}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="flex flex-col items-center gap-1.5 text-center">
-        <div className="text-[20px] font-medium text-ink">{group.name}</div>
-        <div className="flex items-center gap-2 text-[13.5px] text-ink-secondary">
-          {(phase === "working" || phase === "sending") && <Loader2 size={13} className="animate-spin" />}
-          {status}
-        </div>
-      </div>
-
-      {/* one fixed height in every phase, as tall as the read-along's
-          maximum, so the row of members never jumps between turns */}
-      <div className="h-[9.5rem] w-full max-w-[620px] overflow-hidden text-center text-[15px] leading-relaxed text-ink">
-        <div className="flex max-h-full flex-col items-center justify-end overflow-hidden">
-          {phase === "listening" ? (
-            heard || (
-              <span className="text-ink-secondary">
-                {pushToTalk
-                  ? "Release Control + Option to send…"
-                  : "Say a name, say “everyone,” or just talk to the channel…"}
-              </span>
-            )
-          ) : phase === "speaking" && speech.caption ? (
-            <ReadAlong spoken={speech.spoken} current={speech.caption} queued={speech.queued} progress={readAlongProgress} />
-          ) : phase === "speaking" ? (
-            speech.caption
-          ) : (
-            <span className="text-ink-secondary">{workingMember ? "You’ll hear each response in turn." : ""}</span>
-          )}
-        </div>
-      </div>
-
-      {note && (
-        <div className="flex max-w-[520px] flex-col items-center gap-2 text-center text-[12.5px] text-warning">
-          <span>{note}</span>
-          <button
-            onClick={listen}
-            className="rounded-full border border-warning/40 px-3 py-1.5 text-[12px] hover:bg-warning/10"
-          >
-            Try microphone again
-          </button>
-        </div>
-      )}
-      {speech.error && <div className="max-w-[460px] text-center text-[12.5px] text-danger">{speech.error}</div>}
-
-      <div className="flex items-center gap-3">
-        {speaker.isSpeaking() && (
-          <button
-            onClick={interruptSpeech}
-            className="rounded-full border border-hairline/50 px-4 py-2 text-[13.5px] text-ink hover:bg-raised"
-          >
-            Interrupt
-          </button>
-        )}
-        <button
-          onClick={() => endCall(group.id)}
-          className="flex items-center gap-2 rounded-full bg-danger px-5 py-2.5 text-[14px] font-medium text-white hover:brightness-110"
-        >
-          <PhoneOff size={16} /> Hang up
-        </button>
-      </div>
-
-      {keyboardHints && (
-        <div className="text-[11.5px] text-ink-secondary/70" data-call-keyboard-hints>
-          Hold Control + Option to talk · Say a member’s name to direct the turn · Space interrupts · Esc hangs up
-        </div>
-      )}
+      <CallColumn name={group.name} status={status} waiting={phase === "working" || phase === "sending"}
+        faces={<>
+          <CallEngineLimits messages={messages} room />
+          <div className="max-w-full overflow-x-auto px-4 py-3">
+            <div className="flex min-w-max items-start justify-center gap-3">
+              {members.map((member) => {
+                const focused = member.id === focusId;
+                const state = speakingMember?.id === member.id ? "sending"
+                  : workingMember?.id === member.id ? "working"
+                  : phase === "listening" ? "listening" : normalizeState(member.mascotExpression) ?? "happy";
+                return (
+                  <div key={member.id} className="flex w-12 flex-col items-center gap-2">
+                    <MemberCallAvatar member={member} state={state} phase={auraPhase} size={48}
+                      focused={focused} working={workingMember?.id === member.id} signals={signals} />
+                    <span className={cn("w-full truncate text-[12.5px]/[18px]", !focused && "text-ink-secondary")} title={member.name}>{member.name}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </>}
+        caption={
+          <div className="h-[9.5rem] w-full max-w-[520px] overflow-y-auto text-[16px]/6 max-[520px]:text-[14px]/5 [&_[data-read-along=queued]]:text-ink-secondary">
+            {phase === "listening" ? (
+              <>
+                <p className="mb-0.5 text-[12px]/4 font-semibold text-ink-secondary">{t("nav.you")}</p>
+                {heard || <span className="text-ink-secondary">{pushToTalk ? t("ux.face-g6b.call.release") : t("ux.face-g6b.call.channel")}</span>}
+              </>
+            ) : phase === "speaking" && speech.caption ? (
+              <>
+                <p className="mb-0.5 text-[12px]/4 font-semibold text-ink-secondary">{speakingMember?.name ?? group.name}</p>
+                <ReadAlong spoken={speech.spoken} current={speech.caption} queued={speech.queued} progress={readAlongProgress} />
+              </>
+            ) : phase !== "speaking" && workingMember && <span className="text-ink-secondary">{t("ux.face-g6b.call.turn")}</span>}
+          </div>
+        }
+        note={note} retry={listen} error={speech.error}
+        controls={speaker.isSpeaking() && <Button onClick={interruptSpeech}>{t("ux.face-g6b.call.interrupt")}</Button>}
+        onHangUp={() => endCall(group.id)}
+        hint={keyboardHints && t("ux.face-g6b.call.groupHint")}
+      />
     </div>
   );
 

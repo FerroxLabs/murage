@@ -123,7 +123,7 @@ async function openPendingApprovals(page: Page) {
   await page.getByRole("button", { name: /^Approvals( \(\d+\))?$/ }).click(); // the Inbox's approvals tab (8e8a3afa)
 }
 async function showChief(page: Page, sidebar: Locator) {
-  await sidebar.locator(`[data-sidebar-bot-row="${chiefId}"]`).click();
+  await sidebar.locator(`[data-sidebar-bot-row="${chiefId}"]`).getByText(CHIEF, { exact: true }).click(); // the name: the middle of the card leads to Needs you
   await expect(page.locator("[data-chat-header-name]").first()).toContainText(CHIEF, { timeout: 15_000 });
 }
 /** Transcript rows whose message bubble is the child's delegated reply. */
@@ -248,7 +248,8 @@ async function delegatedApproval(page: Page, testInfo: TestInfo, behavior: "allo
   await expect(entry).toContainText(CHILD);
   await expect(entry).toContainText("Approval requested");
   await entry.getByRole("button", { name: "Open request", exact: true }).click();
-  await expect(page.locator(`[data-mid="${item.link.messageId}"]`)).toBeVisible({ timeout: 15_000 });
+  // A request that waits is held by the box over the message field, not by a row of the chat: this one, by its own id.
+  await expect(page.locator(`[data-request-actions="${requestHandle}"]`)).toBeVisible({ timeout: 15_000 });
   await expect(page.locator("[data-chat-header-name]").first()).toContainText(CHILD);
   expect((await inbox()).total).toBe(1); // opening is not answering
   await page.screenshot({ path: testInfo.outputPath(`${shot}-opened.png`), fullPage: true });

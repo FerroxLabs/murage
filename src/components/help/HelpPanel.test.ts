@@ -97,7 +97,8 @@ describe("help panel", () => {
 
   it("with no engine, tips and search still work, plus how to get one", () => {
     const html = render({ noEngine: true, chiefName: "Nova", onAskChief: vi.fn() });
-    expect(html).toContain("Connect an engine, then your Chief of Staff can answer questions about this screen.");
+    expect(html).toContain("Connect an engine first");
+    expect(html).toContain("Then your Chief of Staff can answer questions about this screen.");
     expect(html).toContain("Open Engines");
     expect(html).toContain("Search help");
     expect(html).not.toContain("Ask about this screen");
@@ -363,7 +364,8 @@ describe("the panel's chunk, loaded on first use", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     boundary.componentDidCatch(chunk);
     const html = renderToStaticMarkup(boundary.render() as ReactElement);
-    expect(html).toContain("Couldn&#x27;t open this. Tap to retry.");
+    expect(html).toContain("This didn&#x27;t open");
+    expect(html).toContain(">Try again</button>");
     expect(html).toContain('role="alert"');
     expect(html).toContain("data-help-panel");
     expect(html).toContain('aria-label="Close help"');

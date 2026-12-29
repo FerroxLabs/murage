@@ -23,6 +23,12 @@ const question: OptionCardData = {
 const approval: OptionCardData = { title: "Run a shell command", subtitle: "rm -rf build", options: ["Allow", "Deny"], requestId: "tool-1", tool: "Bash" };
 
 describe("what a waiting request says", () => {
+  it("shows only the waiting line for a phone request", () => {
+    const held = "You'll get a request on your phone; open Murage there to allow it.";
+    const card = { ...approval, held, tool: "calendar.change" };
+    expect.soft(requestHeadline(card)).toBe(held);
+    expect(inlineAnswerKind(card)).toBeNull();
+  });
   it("heads the card with the bot's question, not with a category", () => {
     expect(requestHeadline(question)).toBe("Which email account should I use?");
     expect(requestHeadline(undefined)).toBe("");

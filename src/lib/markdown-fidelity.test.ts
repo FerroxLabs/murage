@@ -101,6 +101,13 @@ describe("committed Markdown corpus", () => {
   });
 });
 
+it("opens a file with a list item nothing was typed into yet, and saves it unchanged", () => {
+  for (const body of ["1. ", "- ", "- [ ] ", "Plan\n\n1. first\n2. "]) {
+    expect(analyzeMarkdownFidelity(`${body}\n`), body).toMatchObject({ richEditable: true, reasons: [] });
+    expect(roundTripMarkdownBody(body).markdown).toBe(body);
+  }
+});
+
 describe("opaque parts", () => {
   it("detects newline styles, and a lone CR is mixed", () => {
     expect(detectNewline("")).toBe("none");

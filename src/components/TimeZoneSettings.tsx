@@ -6,11 +6,13 @@
 // computer until the owner picks one, so it works with no setup; a pick stays
 // put when the computer travels. One control: a field that searches the
 // zones as you type.
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { useEffect, useMemo, useState } from "react";
 
 import { t } from "@/lib/i18n";
 import { api } from "@/state/store";
 import { Card } from "./SettingsPrimitives";
+import { enterSaves } from "@/lib/composer-enter";
 
 export interface OwnerTimeZone {
   timeZone: string;
@@ -82,6 +84,7 @@ export function TimeZoneSettings() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  useFrameDraft(edited && draft !== loaded?.timeZone);
 
   useEffect(() => {
     let live = true;
@@ -134,7 +137,7 @@ export function TimeZoneSettings() {
             disabled={busy}
             onChange={(event) => { setDraft(event.target.value); setEdited(true); setError(""); setNotice(""); }}
             onBlur={commit}
-            onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); commit(); } }}
+            onKeyDown={(event) => { if (enterSaves(event)) { event.preventDefault(); commit(); } }}
             className="w-full max-w-[360px] rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[14px] text-ink placeholder:text-ink-secondary focus:border-hairline focus:outline-none"
           />
           <datalist id="owner-time-zones">

@@ -71,7 +71,7 @@ function bootstrapWiring({ menu = [], selectionActive = false } = {}) {
   // about their ordering override the host initializer.
   const inert = () => { throw new Error("backup branch must stay inert in an ordinary launch"); };
   return {
-    backupStartupDispatch, createServerConnections, helpStepBacks, openServerPrompt, dialog: { showErrorBox() {} }, BrowserWindow: null, session: null, Menu, mainWindow: null, desktopSelectionActive: selectionActive,
+    stoppedStep:0, backupStartupDispatch, createServerConnections, helpStepBacks, openServerPrompt, dialog: { showErrorBox() {} }, BrowserWindow: null, session: null, Menu, mainWindow: null, desktopSelectionActive: selectionActive,
     createStartupSplash: () => ({ close() {} }), desktopMark: () => {}, readStartupPicture: () => null, splashMode: () => "tip", startupIpc: { requestWhatsNew() {} }, noteVersionStarted: () => {},  nativeTheme: { shouldUseDarkColors: false }, closedBackupRequested: false, initializeBackupScheduleHost: async () => {}, backupScheduleHost: null,
     // The Sentinel host (sentinel-host.mjs) starts right after ownership; tests that care about its order override it.
     initializeNotifySurfaces:()=>{},initializeAttentionActions:()=>{},initializeSentinelHost: async () => {}, sentinelHost: null,
@@ -84,7 +84,7 @@ function bootstrapWiring({ menu = [], selectionActive = false } = {}) {
     takeLaunchCloudLink: async () => false,
     // The Linux murage:// handler (linux-url-handler.mjs) is registered at ready; it touches no data.
     ensureLinuxUrlHandler: async () => ({ registered: false, reason: "already" }),
-    BACKUP_MODE_ARGUMENT, desktopStartup: Promise.resolve(), ensureDesktopUpdater: inert, resumeBackedUpInstall: inert, showDesktopRecovery: inert, finishClosedBackup: inert, cleanupDesktopForExit: inert,
+    BACKUP_MODE_ARGUMENT, stoppedStep: 0, desktopStartup: Promise.resolve(), ensureDesktopUpdater: inert, resumeBackedUpInstall: inert, showDesktopRecovery: inert, finishClosedBackup: inert, cleanupDesktopForExit: inert,
   };
 }
 function runBootstrap(scope, prelude = "", wiring = {}) {
@@ -239,7 +239,7 @@ function serverLauncher({ proc, poll, track, environment = {}, portAvailable = a
     launchIdOf,
     // c27f55e312: the extracted launcher also inherits the Windows child preload.
     withHideInherit,
-    path, process:{env:environment,resourcesPath:"/fixture/resources"},restoredConnections:null,restoredHarnessEnvironment:env=>env,
+    path, process:{execPath:process.execPath,env:environment,resourcesPath:"/fixture/resources"},restoredConnections:null,restoredHarnessEnvironment:env=>env,
     app:{isPackaged:true,getVersion:()=>"1.0.0",getPath:()=>"/fixture/user-data",getAppPath:()=>"/fixture/resources/app.asar"}, companionToken:"private-companion",
     modelProviderCommitToken:"private-model-provider-commit",
     mcpCommitToken:"private-mcp-commit",
@@ -1000,7 +1000,7 @@ for(const winner of ["old","candidate"])test(`F11 T18 production startup exclude
   const version=winner==="candidate"?'2.0.0':'1.0.0';
   const host={internalStatus:()=>({phase:'install-requested'}),reconcileStartup:()=>({blocked:false}),publishCommitted(){},pendingUpgrade:instrument(operations.pendingUpgrade.name,{phase:'install-requested',candidate:{version:'2.0.0'}}),completeUpgrade:instrument('completeUpgrade')};
   host.settleRequestedInstall=instrument(operations.settleRequestedInstall.name,{kind:'review'});
-  const scope={closedBackupRequested:false,console:{log(){}},app:{requestSingleInstanceLock:()=>won,isPackaged:true,getVersion:()=>version,getLocale:()=> 'en'},process:{exit:()=>{throw exit;},platform:"darwin",argv:[]},backupStartupDispatch,BACKUP_MODE_ARGUMENT,
+  const scope={closedBackupRequested:false,stoppedStep:0,console:{log(){}},app:{requestSingleInstanceLock:()=>won,isPackaged:true,getVersion:()=>version,getLocale:()=> 'en'},process:{exit:()=>{throw exit;},platform:"darwin",argv:[]},backupStartupDispatch,BACKUP_MODE_ARGUMENT,
    acquireDesktopDataOwner:instrument(operations.acquireDesktopDataOwner.name),initializeNotifySurfaces:()=>{},initializeAttentionActions:()=>{},initializeSentinelHost:async()=>{},initializeBackupScheduleHost:async()=>{},desktopMark(){},announceLastBackupFailure(){},announceLastBackupResult(){},backupScheduleHost:host,ensureDesktopUpdater:()=>({}),backupToolCheck:Promise.resolve(),desktopStartup:Promise.resolve(),startupSplash:{set(){}},updateRecoveryWords:()=>({}),startUpdateGate:()=>host.settleRequestedInstall(),pauseForReview(){},
    reconcileCompanionOrphans:instrument('reconcileCompanionOrphans'),safeStorageSeal:()=>({}),safeStorage:{},slog(){}};
   try{await runStartupBoundary(source,scope);}catch(error){assert.equal(error,exit);}

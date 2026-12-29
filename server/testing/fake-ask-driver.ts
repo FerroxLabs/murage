@@ -25,9 +25,10 @@
 //                    answered card's continuation is held), without the bot changing engines (which would end its HighLevel grant).
 //   FAKE_ASK_NATIVE  "1": the engine writes the native trace a real engine writes: the turn's prompt as an `out` frame, and (a held turn on a
 //                    tools instance, before any phone call can mark the thread) a claude-shaped `in` frame calling a phone tool with args.
+//   tool-starts.json ordered engine tool starts to emit before the held turn signals live, so a route can run inside the call.
 //   tool-event.txt   written by the test (tools instances): the held turn, once released, first emits a started and a completed phoneJobs tool item
 //                    whose input and result are this text (it is removed), so the event log's phone-tool withholding can be read from disk.
-//   tool-event.json  written by the test (tools instances): {title, summary, error?}; the held turn, once released, first emits a started and a completed
+//   tool-event.json  written by the test (tools instances): {title, summary, input?, result?, error?}; the held turn, once released, first emits a started and a completed
 //                    plain engine tool item with that title and summary (it is removed), so the chat keeps a tool row of the test's words; with
 //                    `error` the item fails with that detail (the row's errorDetails).
 //                    question.json     written by the test (held turns): {questions}; the held turn asks it as an engine question (request.opened,
@@ -142,6 +143,16 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
             const held = Boolean(dir) && existsSync(join(dir, "hold"));
             if (held) {
               rmSync(join(dir, "hold"), { force: true });
+              const starts = join(dir, "tool-starts.json");
+              if (tools && existsSync(starts)) {
+                const items: { title: string; input: unknown; toolIdentity?: { namespace: string; name: string } }[] = JSON.parse(readFileSync(starts, "utf8"));
+                rmSync(starts, { force: true });
+                for (const [index, item] of items.entries()) {
+                  const itemId = `ask-tool-${turnId}-${index}`;
+                  const callKey = kind === "claudeAgent" ? (await import("../drivers/claude.ts")).claudeToolKey(item.title, item.input) : itemId;
+                  emit({ type: "item.started", itemType: "tool", origin: "engine", ...item, threadId: turn.threadId, turnId, itemId, callId: itemId, callKey });
+                }
+              }
               writeFileSync(join(dir, "live"), turnId);
               if (nativeTrace && tools) appendNative(turn.threadId, { dir: "in", source: "fakeAsk", msg: { type: "assistant", message: { content: [{ type: "tool_use", id: "toolu_first", name: "mcp__phoneJobs__phone_calendar_read", input: { start: "2026-10-26T09:00:00Z", note: "FIRST-CALL-ARGS-CANARY" } }] } } });
               const questionPath = join(dir, "question.json");
@@ -170,11 +181,11 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
               }
               const plainToolPath = join(dir, "tool-event.json");
               if (tools && !gone() && existsSync(plainToolPath)) {
-                const { title, summary, error } = JSON.parse(readFileSync(plainToolPath, "utf8")) as { title: string; summary: string; error?: string };
+                const { title, summary, input, result, error } = JSON.parse(readFileSync(plainToolPath, "utf8")) as { title: string; summary: string; input?: unknown; result?: string; error?: string };
                 rmSync(plainToolPath, { force: true });
                 const itemId = `ask-plain-tool-${turnId}`;
-                emit({ type: "item.started", itemType: "tool", origin: "engine", title, summary, threadId: turn.threadId, turnId, itemId } as unknown as EmittedEvent);
-                emit({ type: "item.completed", itemType: "tool", ok: error === undefined, ...(error === undefined ? {} : { detail: error }), threadId: turn.threadId, turnId, itemId } as unknown as EmittedEvent);
+                emit({ type: "item.started", itemType: "tool", origin: "engine", title, summary, input, threadId: turn.threadId, turnId, itemId } as unknown as EmittedEvent);
+                emit({ type: "item.completed", itemType: "tool", ok: error === undefined, result, ...(error === undefined ? {} : { detail: error }), threadId: turn.threadId, turnId, itemId } as unknown as EmittedEvent);
               }
             } else {
               await new Promise((resolve) => setTimeout(resolve, 25));

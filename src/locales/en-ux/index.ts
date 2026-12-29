@@ -14,6 +14,20 @@
 //
 // Thu 5 Nov (1.0.14 last merge): the copy lane folds every fragment into
 // en.json and deletes this folder, so the frozen build has one catalogue.
+import faceg1a from "./face-g1a.json";
+import faceg1b from "./face-g1b.json";
+import faceg1c from "./face-g1c.json";
+import faceg2 from "./face-g2.json";
+import faceg3 from "./face-g3.json";
+import faceg4 from "./face-g4.json";
+import facelast3 from "./face-last3.json";
+import faceg5 from "./face-g5.json";
+import faceg6a from "./face-g6a.json";
+import faceg6b from "./face-g6b.json";
+import faceg6c from "./face-g6c.json";
+import facelast1 from "./face-last1.json";
+import facepicker from "./face-picker.json";
+import faceshell from "./face-shell.json";
 import d24 from "./d24.json";
 import botpages from "./botpages.json";
 import cloud from "./cloud.json";
@@ -43,7 +57,24 @@ import callscards from "./callscards.json";
 import projsuggest from "./projsuggest.json";
 
 /** Each lane's fragment by lane id (the file name and the key prefix `ux.<lane>.`). */
-export const enUxFragments = { botpages, cloud, d24, l1, l2a, l2b, l2c, l3a, l3b, l4a, l4b, l4c, l5a, l5b, l6a, l6b, l6c, l7, l8, lcopya, lcopyb, lcopyc, lcopyd, lfb, lgate, callscards, projsuggest } as const;
+export const enUxFragments = {
+  "face-g1a": faceg1a,
+  "face-g1b": faceg1b,
+  "face-g1c": faceg1c,
+  "face-g2": faceg2,
+  "face-g3": faceg3,
+  "face-g4": faceg4,
+  "face-last3": facelast3,
+  "face-g5": faceg5,
+  "face-g6a": faceg6a,
+  "face-g6b": faceg6b,
+  "face-g6c": faceg6c,
+  // The five panels load these words together on first use.
+  "face-last1": import.meta.env?.PROD ? {} as typeof facelast1 : facelast1,
+  "face-picker": facepicker,
+  "face-shell": faceshell,
+  botpages, cloud, d24, l1, l2a, l2b, l2c, l3a, l3b, l4a, l4b, l4c, l5a, l5b, l6a, l6b, l6c, l7, l8, lcopya, lcopyb, lcopyc, lcopyd, lfb, lgate, callscards, projsuggest,
+} as const;
 
 type Fragments = typeof enUxFragments;
 type UnionToIntersection<U> = (U extends unknown ? (value: U) => void : never) extends (value: infer I) => void ? I : never;

@@ -6,11 +6,12 @@
 // desktop shell and the task carries on; on a phone or the browser door there
 // is no shell, so it says where to finish instead of offering a button that
 // could not work. The card holds names and a host, never a token.
+import { chatCard, cardIcon, cardActions } from "./ChatCard";
 import { useState } from "react";
-import { Check, KeyRound, Loader2, X } from "lucide-react";
+import { Check, KeyRound, Loader2 } from "lucide-react";
 
 import { api, type Message } from "@/state/store";
-import { t } from "@/lib/i18n";
+import { t } from "@/lib/apps-words-pack";
 import { canUseOwnMcpApp, mcpBridge } from "@/lib/mcp-bridge";
 import { McpOwnAppForm } from "./McpOwnAppForm";
 
@@ -68,14 +69,18 @@ export function McpSignInCard({ botId, threadId, message }: { botId: string; thr
     setLocalError(await dismissSignInCard(api, endpoint, threadId));
   };
 
+  if (signedIn && !error) return <details data-testid="mcp-sign-in-card" className={`${chatCard} p-3`}>
+    <summary className="cursor-pointer">{t("mcp.signin.title", { host: card.host })} · {t("mcp.row.on")}</summary>
+    {t("mcp.signin.signedIn", { bot: card.bot })}
+  </details>;
   return (
     <div className="flex w-full justify-start">
-      <div className="w-full max-w-[520px] overflow-hidden rounded-2xl border border-hairline/50 bg-card shadow-sm" data-testid="mcp-sign-in-card">
+      <div className={`${chatCard} max-w-[520px]`} data-testid="mcp-sign-in-card">
         <div className="flex items-start gap-3 p-4">
-          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-control text-ink"><KeyRound size={19} /></div>
+          <div className={cardIcon}><KeyRound size={19} /></div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <span className="truncate text-[14px] font-semibold text-ink">{t("mcp.signin.title", { host: card.host })}</span>
+              <span className="break-words text-[14.5px] font-semibold text-ink">{t("mcp.signin.title", { host: card.host })}</span>
               {signedIn && <span className="flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-medium text-success"><Check size={11} /> {t("mcp.row.on")}</span>}
             </div>
             <p className="mt-0.5 text-[12.5px] leading-relaxed text-ink-secondary">
@@ -85,24 +90,20 @@ export function McpSignInCard({ botId, threadId, message }: { botId: string; thr
             {busy && <p role="status" className="mt-1 text-[12px] text-ink-secondary">{t("mcp.signin.waiting")}</p>}
             {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
           </div>
-          {!signedIn && (
-            <button onClick={() => void dismiss()} aria-label={t("mcp.signin.dismiss")} title={t("mcp.signin.dismiss")} className="rounded-md p-1 text-ink-secondary hover:bg-control hover:text-ink">
-              <X size={15} />
-            </button>
-          )}
         </div>
         {!signedIn && !busy && ownApp && bridge?.useOwnApp && (
           <div className="px-4 pb-3"><McpOwnAppForm name={card.name} save={bridge.useOwnApp} /></div>
         )}
-        {!signedIn && bridge && (
-          <div className="flex items-center justify-end border-t border-hairline/40 bg-panel/40 px-4 py-2.5">
-            <button
+        {!signedIn && (
+          <div className={cardActions}>
+            <button type="button" className="lk-btn" data-kind="quiet" onClick={() => void dismiss()}>{t("mcp.signin.dismiss")}</button>
+            {bridge && <button
               onClick={() => void signIn()}
               disabled={busy}
-              className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12.5px] font-medium text-white hover:opacity-90 disabled:opacity-50 sm:min-h-0 sm:w-auto"
+              className="lk-btn gap-1.5 min-h-[44px] w-full sm:min-h-0 sm:w-auto" data-kind="primary"
             >
               {busy ? <Loader2 size={13} className="animate-spin" /> : <KeyRound size={13} />} {t("mcp.signin.button")}
-            </button>
+            </button>}
           </div>
         )}
       </div>

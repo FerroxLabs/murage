@@ -2,6 +2,7 @@
 // stop asking about — and what still asks.
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { t } from "@/lib/i18n";
 import { describe, expect, it } from "vitest";
 
 import { FullAccessWarning } from "./FullAccessWarning";
@@ -14,7 +15,7 @@ describe("FullAccessWarning", () => {
   it("names what Full access stops asking about, and what it still stops before", () => {
     const markup = render(false);
     expect(markup).toContain("will not ask before running commands, editing files or contacting other bots");
-    expect(markup).toContain("still asks before deleting anything outside its folder, paying for anything, messaging someone new or posting in public, and reading your keys and passwords");
+    expect(markup).toContain("May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.");
     expect(markup).toContain("Work started by another app&#x27;s trigger link still asks");
     // routines follow a level of their own now (server/routine-permissions.ts)
     expect(markup).not.toContain("routines still ask");
@@ -44,20 +45,20 @@ describe("FullAccessWarning", () => {
   it("has its own wording for No limits", () => {
     const markup = renderToStaticMarkup(createElement(FullAccessWarning, { open: true, botName: "Vega", level: "unlimited", onThisComputer: false, onCancel: () => {}, onConfirm: () => {} }));
     expect(markup).toContain("Give @Vega no limits?");
-    // NOLIMITS v1 copy W and O-win (designs/NOLIMITS-MEANS-IT.md section 11)
-    expect(markup).toContain("No limits runs commands, changes protected files, reads keys and passwords, uses outside content,");
-    expect(markup).toContain("Only a visible wipe or catastrophe can stop it.");
-    expect(markup).toContain("Guests stay at Ask.");
-    expect(markup).toContain("The same No limits rule applies to bash, zsh, PowerShell and cmd: only a visible wipe or catastrophe asks.");
-    expect(markup).not.toContain("This bot runs on OpenClaw");
+    expect(markup).toContain("Your bots run commands and tools without asking, even with outside content or commands Murage cannot read.");
+    expect(markup).toContain("This can change protected files and read or send keys and passwords. Murage asks only if a wipe or catastrophe looks likely. It can miss some.");
+    expect(markup).toContain("Other people&#x27;s chats stay at Ask.");
+    expect(markup).toContain("Chats with no known sender stay at Ask.");
+    expect(markup).toContain("No limits works the same in bash, zsh, PowerShell and cmd. Murage asks only if a wipe or catastrophe looks likely. It can miss some.");
+    expect(markup).not.toContain("OpenClaw runs its own commands.");
     expect(markup).toContain("Turn on no limits");
-    expect(markup).not.toContain("still asks before deleting anything outside its folder");
+    expect(markup).toContain(renderToStaticMarkup(createElement("p", null, t("noLimits.v1.warning"))).slice(3, -4));
     expect(markup).not.toMatch(/\u2014|\bsafe\b/);
   });
 
   it("names the OpenClaw exception (copy O) when the bot runs on OpenClaw", () => {
     const markup = renderToStaticMarkup(createElement(FullAccessWarning, { open: true, botName: "Vega", level: "unlimited", openClaw: true, onThisComputer: false, onCancel: () => {}, onConfirm: () => {} }));
-    expect(markup).toContain("OpenClaw runs commands at No limits. Murage checks the command requests it receives for wipes;");
+    expect(markup).toContain("OpenClaw runs its own commands. Murage can check for a likely wipe or catastrophe only when OpenClaw sends it a request. Your OpenClaw settings still apply.");
   });
 
   it("says whether it covers this conversation, the bot or one routine", () => {

@@ -169,11 +169,13 @@ describe("a double tap on Allow", () => {
     const context = { threadId: "t-join", requestId: "r-join", decision: "allow" as const, card };
     const first = decideWithFreshAuth(post, context, { showError: () => {} });
     const onError = vi.fn();
-    const second = decideWithFreshAuth(post, context, { onError, showError: () => {} }).then(() => { settled = true; });
+    const onSuccess = vi.fn();
+    const second = decideWithFreshAuth(post, context, { onError, onSuccess, showError: () => {} }).then(() => { settled = true; });
     await Promise.resolve();
     expect(settled).toBe(false);
-    release({ ok: true });
+    release({ ok: true, outcome: "unavailable" });
     await Promise.all([first, second]);
+    expect(onSuccess).toHaveBeenCalledWith({ ok: true, outcome: "unavailable" });
     expect(settled).toBe(true);
     expect(post).toHaveBeenCalledTimes(1);
     expect(onError).not.toHaveBeenCalled();
@@ -406,9 +408,9 @@ describe("a spoken yes to a high-risk card (SEC-006 Decision 7)", () => {
     },
   );
 
-  it("a spoken yes for the rest of the call is an allow to the helper, never an allow-task", () => {
-    expect(approvalAnswer("yes for the rest of the call")).toBe("allow-for-call");
-    expect(approvalAnswer("yes for the rest of the call")).not.toBe("allow-task");
+  it("a spoken yes is only ever an allow, and none covers the rest of the call", () => {
+    expect(approvalAnswer("yes")).toBe("allow");
+    expect(approvalAnswer("yes for the rest of the call")).toBeNull();
   });
 
   it("a spoken no is posted once with no phone prompt", async () => {

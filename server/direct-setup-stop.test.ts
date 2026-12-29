@@ -60,7 +60,7 @@ function fixture() {
     generatedImagesByTurn: new Map(), refusedLeases: new Map(), chiefProposals: { ignores: () => false },
     isPipReflectThread: () => false, isMemoryLearningThread: () => false,
     murageLine: (line: unknown) => line, lateMemoryRedispatches: new Map(), turnRefusalNotes: new Map(),
-    endOutsideTurn: noop, turnSucceeded: () => false,
+    endOutsideTurn: noop, turnSucceeded: () => false, turnWorkWhole: () => false,
     // The ledger-lease lookup is its own contract; this fixture pins the run and quarantine routing around it.
     terminalDispatchFor: () => ({ identity: { dispatchGeneration: run.generation } }),
 
@@ -83,7 +83,7 @@ function fixture() {
     ownWriteHolds: { stop: noop }, bus: { captureTurnCancellation: () => noop }, callSpeech: { invalidate: noop }, replyState: { invalidate: noop },
     botForDirectThread: () => bot, randomUUID: () => "fixture-stop", stopEmailForTurn: noop, emailRuntime: {}, emailGeneration: {},
     releaseBrowserCapabilityForThread: async () => {}, registry: new Map([["fixture", instance]]),
-    stopCloseConfirmed, refusedTurnOf: () => undefined, stopInterrupts: new Map(), refusalStopGenerations: new Set(), confirmedStopGenerations: new PendingTurnKeys(),
+    stopCloseConfirmed, refusedTurnOf: () => undefined, stopInterrupts: new Map(), refusalStopGenerations: new Set(), stopCloseDenied: new PendingTurnKeys(), confirmedStopGenerations: new PendingTurnKeys(),
     RecallDispatchPending, RecallHeld, RecallViewNotReady, MemoryPinProjectionPending, RecallPreparationPending, recallPreparationFailure,
     ownerTurnsKeptForNextStart: new Set<string>(), engineCommand: undefined,
     // CHIEF-TRIAGE: a confirmed Stop closes the triage proposals of its generation (index.ts:12775, the real store); this fixture issued none

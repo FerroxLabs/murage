@@ -1478,38 +1478,38 @@ One line per put in render_plan, read from the launcher. These are bind destinat
 
 Source | Render name | Credential content and cover
 --- | --- | ---
-deploy/cloud-home/murage-turn-launch.py:4613 | claude.settings | no credential; empty content or fixed switches, names and permission policy
-deploy/cloud-home/murage-turn-launch.py:4614 | claude.settings.local | no credential; empty content or fixed switches, names and permission policy
-deploy/cloud-home/murage-turn-launch.py:4616 | claude.mcp | MCP env values; murage-render family and owner-engine-config row
-deploy/cloud-home/murage-turn-launch.py:4618 | claude.prompt | ordinary prompt content; no credential issued by this render
-deploy/cloud-home/murage-turn-launch.py:4624 | codex.config | no credential; route Flux Memory headers and MCP env variable names
-deploy/cloud-home/murage-turn-launch.py:4629 | codex.auth | provider key; harness-keys
-deploy/cloud-home/murage-turn-launch.py:4636 | agy.mcp | MCP env values; murage-render family and owner-engine-config row
-deploy/cloud-home/murage-turn-launch.py:4638 | agy.hooks | no credential; empty content or fixed switches, names and permission policy
-deploy/cloud-home/murage-turn-launch.py:4639 | agy.hook-script | no credential; empty content or fixed switches, names and permission policy
-deploy/cloud-home/murage-turn-launch.py:4645 | agy.hooks | no credential; empty content or fixed switches, names and permission policy
-deploy/cloud-home/murage-turn-launch.py:4646 | agy.hook-script | no credential; empty content or fixed switches, names and permission policy
-deploy/cloud-home/murage-turn-launch.py:4647 | agy.hook-env | relay socket and token; owner-engine hooks, read-only launcher bind
-deploy/cloud-home/murage-turn-launch.py:4649 | grok.config | no credential; empty content or fixed switches, names and permission policy
-deploy/cloud-home/murage-turn-launch.py:4660 | kimi.config | no credential; empty content or fixed switches, names and permission policy
-deploy/cloud-home/murage-turn-launch.py:4661 | kimi.tui | no credential; empty content or fixed switches, names and permission policy
-deploy/cloud-home/murage-turn-launch.py:4662 | kimi.mcp | no credential; empty content or fixed switches, names and permission policy
-deploy/cloud-home/murage-turn-launch.py:4665 | kimi.cwd.local | no credential; empty content or fixed switches, names and permission policy
-deploy/cloud-home/murage-turn-launch.py:4666 | kimi.cwd.mcp | no credential; empty content or fixed switches, names and permission policy
-deploy/cloud-home/murage-turn-launch.py:4676 | opencode.config | no credential; endpoint and model metadata only
-deploy/cloud-home/murage-turn-launch.py:4677 | opencode.gitignore | no credential; empty content or fixed switches, names and permission policy
-deploy/cloud-home/murage-turn-launch.py:4679 | opencode.config | no credential; endpoint and model metadata only
-deploy/cloud-home/murage-turn-launch.py:4680 | opencode.gitignore | no credential; empty content or fixed switches, names and permission policy
-deploy/cloud-home/murage-turn-launch.py:4682 | opencode.config | no credential; endpoint and model metadata only
-deploy/cloud-home/murage-turn-launch.py:4683 | opencode.gitignore | no credential; empty content or fixed switches, names and permission policy
-deploy/cloud-home/murage-turn-launch.py:4687 | fuigo.config | no credential; env_key name only
-deploy/cloud-home/murage-turn-launch.py:4688 | fuigo.managed | no credential; empty content or fixed switches, names and permission policy
-deploy/cloud-home/murage-turn-launch.py:4689 | fuigo.requirements | no credential; empty content or fixed switches, names and permission policy
-deploy/cloud-home/murage-turn-launch.py:4690 | fuigo.sandbox | no credential; empty content or fixed switches, names and permission policy
-deploy/cloud-home/murage-turn-launch.py:4691 | fuigo.trusted-plugins | no credential; empty content or fixed switches, names and permission policy
-deploy/cloud-home/murage-turn-launch.py:4692 | fuigo.trusted-hook-projects | no credential; empty content or fixed switches, names and permission policy
-deploy/cloud-home/murage-turn-launch.py:4701 | fuigo.claude-json | no credential; empty content or fixed switches, names and permission policy
-deploy/cloud-home/murage-turn-launch.py:4722 | agy.project-mask | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4622 | claude.settings | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4623 | claude.settings.local | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4625 | claude.mcp | MCP env values; murage-render family and owner-engine-config row
+deploy/cloud-home/murage-turn-launch.py:4627 | claude.prompt | ordinary prompt content; no credential issued by this render
+deploy/cloud-home/murage-turn-launch.py:4633 | codex.config | no credential; route Flux Memory headers and MCP env variable names
+deploy/cloud-home/murage-turn-launch.py:4638 | codex.auth | provider key; harness-keys
+deploy/cloud-home/murage-turn-launch.py:4645 | agy.mcp | MCP env values; murage-render family and owner-engine-config row
+deploy/cloud-home/murage-turn-launch.py:4647 | agy.hooks | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4648 | agy.hook-script | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4654 | agy.hooks | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4655 | agy.hook-script | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4656 | agy.hook-env | relay socket and token; owner-engine hooks, read-only launcher bind
+deploy/cloud-home/murage-turn-launch.py:4658 | grok.config | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4669 | kimi.config | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4670 | kimi.tui | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4671 | kimi.mcp | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4674 | kimi.cwd.local | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4675 | kimi.cwd.mcp | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4685 | opencode.config | no credential; endpoint and model metadata only
+deploy/cloud-home/murage-turn-launch.py:4686 | opencode.gitignore | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4688 | opencode.config | no credential; endpoint and model metadata only
+deploy/cloud-home/murage-turn-launch.py:4689 | opencode.gitignore | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4691 | opencode.config | no credential; endpoint and model metadata only
+deploy/cloud-home/murage-turn-launch.py:4692 | opencode.gitignore | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4696 | fuigo.config | no credential; env_key name only
+deploy/cloud-home/murage-turn-launch.py:4697 | fuigo.managed | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4698 | fuigo.requirements | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4699 | fuigo.sandbox | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4700 | fuigo.trusted-plugins | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4701 | fuigo.trusted-hook-projects | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4710 | fuigo.claude-json | no credential; empty content or fixed switches, names and permission policy
+deploy/cloud-home/murage-turn-launch.py:4731 | agy.project-mask | no credential; empty content or fixed switches, names and permission policy
 
 ## Convergence additions: browser descriptors and native temporary names
 

@@ -94,6 +94,36 @@ afterEach(async () => {
   for (const root of roots.splice(0)) removeTempDirSync(root);
 });
 
+it("removes only direct null card fields in the snapshot even beside unreadable rows", async () => {
+  const f = fixture();
+  const card = { title: "Review", options: ["Allow", "Deny"], answered: "Allowed", dismissed: false, requestId: "ask" };
+  const old = { ...card, held: null, approvalScope: null, allowKey: null, extra: null };
+  const kept = [
+    { kind: "options", card: { ...card, questions: [{ question: "Which?", hint: null }] } },
+    { kind: "options", card: { ...card, held: "Check", approvalScope: "local-computer", publish: { action: "publish", host: "netlify", url: "" } } },
+    { kind: "options", card: { ...card, routineRequest: { version: 1, requestId: "ask", botId: "b", threadId: "t", createdAt: 1,
+      operation: { action: "update", routineId: "r", expectedUpdatedAt: 1, changes: { timeoutMinutes: null } } } } },
+    { kind: "secret", secret: { target: "ttsKey", label: "Speech", description: "", placeholder: "", helpUrl: "", requestKey: "speech", error: undefined } },
+    { kind: "connector", connector: { slug: "app", label: "App", description: "", status: "connected", resumeKey: "app", alias: undefined } },
+    { kind: "mcpSignIn", mcpSignIn: { name: "App", host: "app", bot: "b", reason: "sign-in-ended", status: "required", resumeKey: "app", title: "", body: "", phone: "", error: undefined } },
+    { kind: "activity", tool: { name: "Check", ok: undefined } },
+  ];
+  withLegacyFixtureDb(f.db, db => {
+    const insert = db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,json) VALUES ('t',?,2,'bot',?,?)");
+    const put = (id: string, value: { kind: string; card?: object; tool?: object }) => insert.run(id, value.kind, JSON.stringify({ id, at: 2, role: "bot", ...value }));
+    put("old", { kind: "options", card: old });
+    kept.forEach((value, i) => put(String(i), value));
+    put("invalid", { kind: "activity", tool: { name: "Check", ok: null } });
+  });
+  const result = await snapshotInstallationDatabase(f.data, f.target);
+  const copy = new DatabaseSync(f.target, { readOnly: true }); databases.push(copy);
+  const get = (db: DatabaseSync, id: string) => JSON.parse(String(db.prepare("SELECT json FROM messages WHERE id=?").get(id)?.json ?? "null"));
+  expect(get(f.db, "old").card).toStrictEqual(old);
+  expect(get(copy, "old")?.card).toStrictEqual(card);
+  expect(result).toMatchObject({ setAside: [{ id: "invalid", reason: "INVALID_RESTORE_MESSAGE" }] });
+  kept.forEach((_, i) => expect(get(copy, String(i))).toStrictEqual(get(f.db, String(i))));
+});
+
 it("inspects and snapshots an upgraded memory database with checkpoint and session proof inventories", async () => {
   const f=fixture();
   migrateMemorySchema(f.db,"active");

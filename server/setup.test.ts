@@ -764,6 +764,8 @@ describe("what the checklist reads off the workspace", () => {
     // The attribution the plain-402 case depends on: the Chief's own model
     // is a Flux one, so its bill is Flux's.
     expect(reading.chiefUsesFlux).toBe(true);
+    const machine = live(reading);
+    expect(setupView(checklist().read(machine), machine).chiefUsesFlux).toBe(true);
   });
 
   it("does not claim a Flux route for a Chief on its own subscription", () => {
@@ -772,6 +774,8 @@ describe("what the checklist reads off the workspace", () => {
       "chief",
     );
     expect(reading.chiefUsesFlux).toBe(false);
+    const machine = live(reading);
+    expect(setupView(checklist().read(machine), machine).chiefUsesFlux).toBe(false);
   });
 
   it("drops a refusal the engine has since recovered from, so a step cannot stay blocked for good", () => {

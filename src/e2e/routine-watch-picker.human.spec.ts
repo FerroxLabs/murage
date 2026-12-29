@@ -56,7 +56,7 @@ for (const width of [390, 820, 1440]) test(`file choice and confirmation handoff
 });
 test("missing working folder is explicit and cannot activate a watch", async ({ page }) => {
   const proposals = await routeFiles(page, true); await page.goto(origin + "/__watch");
-  await expect(page.getByRole("alert")).toContainText("Choose an existing working folder");
+  await expect(page.getByRole("alert")).toHaveText("Worker has no working folder yet. Choose another bot.");
   await expect(page.getByRole("button", { name: "Review in chat" })).toBeDisabled(); expect(proposals).toEqual([]);
   await page.keyboard.press("Escape"); await expect(page.getByRole("dialog")).not.toBeVisible();
   await expect.poll(() => page.evaluate(() => (window as unknown as { watchPickerClosed: boolean }).watchPickerClosed)).toBe(true);

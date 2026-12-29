@@ -6,6 +6,7 @@
 // a card for every connection whether or not the loaded list carries it.
 // server/app-catalog.ts holds the catalog itself.
 
+import "@/lib/face-g6a-words";
 import { t } from "./i18n";
 import { catalogIdentity, collapseCatalogCards, type CatalogCardIdentity } from "../../shared/catalog-card-identity.ts";
 import type { LocaleKey } from "../locales";
@@ -52,50 +53,50 @@ export function appsClaimFor(total: number | null | undefined, standing: string)
   return count ? `${count}, including Gmail, Slack, Notion and GitHub` : standing;
 }
 
-const REASON_TEXT: Record<Exclude<CatalogFallbackReason, "loading">, string> = {
-  "no-backend": "No connected-apps service is set up yet, so the full list is not available.",
-  timeout: "The full list took too long to load.",
-  cancelled: "The full list stopped loading before it finished.",
-  network: "The full list could not be reached. Check your internet connection.",
-  http: "The connected-apps service had a problem sending the full list.",
-  auth: "The connected-apps service did not accept this computer's sign-in.",
-  "rate-limited": "The connected-apps service is busy right now.",
-  "bad-response": "The full list came back in a form Murage could not read.",
-  incomplete: "The full list stopped loading part way.",
-  identity: "Your connection changed while the list was loading.",
+const REASON_TEXT: Record<Exclude<CatalogFallbackReason, "loading">, LocaleKey> = {
+  "no-backend": "ux.face-g6a.apps.note.needsKey",
+  timeout: "ux.face-g6a.apps.note.timeout",
+  cancelled: "ux.face-g6a.apps.note.cancelled",
+  network: "ux.face-g6a.apps.note.network",
+  http: "ux.face-g6a.apps.note.http",
+  auth: "ux.face-g6a.apps.note.auth",
+  "rate-limited": "ux.face-g6a.apps.note.busy",
+  "bad-response": "ux.face-g6a.apps.note.badResponse",
+  incomplete: "ux.face-g6a.apps.note.incomplete",
+  identity: "ux.face-g6a.apps.note.identity",
 };
 
 export interface CatalogNotice {
   tone: "warning" | "muted";
-  text: string;
-  /** every fallback offers Retry; only "still loading" does not need one */
+  title: string;
+  text?: string;
   retry: boolean;
 }
 
-/**
- * Why the panel is not showing the whole catalog, in every connection mode.
- * Before 0.1.61 only an own-key install ever heard it; the managed broker
- * path, which nearly everyone uses, fell back to 24 apps in silence.
- */
 export function catalogNotice(input: {
   source: "api" | "cache" | "curated" | undefined;
   reason?: CatalogFallbackReason;
   detail?: { loaded: number; total: number | null };
   savedAt?: number | null;
+  unreachable?: boolean;
 }): CatalogNotice | null {
   const { source, reason } = input;
-  if (source === "api" || source === undefined) return null;
-  if (reason === "loading") return { tone: "muted", text: "Loading the full list of apps.", retry: false };
-  if (source === "cache" && !reason) return null;
-  let because = reason ? REASON_TEXT[reason] : "";
+  if (input.unreachable) return {
+    tone: "warning", retry: true, title: t("ux.face-g6a.apps.note.unreachable"),
+    text: source === "curated" && reason !== "loading" ? t("ux.face-g6a.apps.note.featuredAndTrying")
+      : source === "cache" && reason ? `${t("ux.face-g6a.apps.note.savedList")}. ${t("ux.face-g6a.apps.note.keepsTrying")}`
+      : t("ux.face-g6a.apps.note.keepsTrying"),
+  };
+  if (source === "api" || source === undefined || (source === "cache" && !reason)) return null;
+  if (reason === "loading") return { tone: "muted", title: t("ux.face-g6a.apps.note.loading"), retry: false };
+  let text = reason && Object.hasOwn(REASON_TEXT, reason) ? t(REASON_TEXT[reason]) : undefined;
   if (reason === "incomplete" && input.detail && input.detail.loaded > 0) {
     const loaded = input.detail.loaded.toLocaleString("en-US");
-    because = input.detail.total
-      ? `The full list stopped loading after ${loaded} of ${input.detail.total.toLocaleString("en-US")} apps.`
-      : `The full list stopped loading after ${loaded} apps.`;
+    text = input.detail.total
+      ? t("ux.face-g6a.apps.note.partialTotal", { loaded, total: input.detail.total.toLocaleString("en-US") })
+      : t("ux.face-g6a.apps.note.partial", { loaded });
   }
-  const lead = source === "cache" ? "Showing the app list saved earlier." : "Showing featured apps only.";
-  return { tone: "warning", text: because ? `${lead} ${because}` : lead, retry: true };
+  return { tone: "warning", title: t(source === "cache" ? "ux.face-g6a.apps.note.savedList" : "ux.face-g6a.apps.note.featuredOnly"), text, retry: true };
 }
 
 /** A card for a slug nobody described: the panel's monogram fallback. */

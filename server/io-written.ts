@@ -16,6 +16,8 @@ export function setWrittenMeter(meter: WrittenMeter): void { writtenMeter = mete
 
 /** On non-Windows OSes, resourceUsage().fsWrite is getrusage's block-output count, charged at 512 bytes per block. */
 export const BLOCK_BYTES = 512;
+export const IO_BUDGET_INTERVAL_MS = 60_000;
+export const IO_BUDGET_BYTES_PER_MINUTE = 50 * 1024 * 1024;
 
 /** The process's cumulative disk write blocks: getrusage's count off Windows, 0 on win32 (see the header). */
 export function osWriteBlocks(usage: { fsWrite: number } = process.resourceUsage(), platform: string = process.platform): number {
@@ -144,6 +146,59 @@ function otherInodes(skip: ReadonlySet<number>): Set<string> | null {
   }
   return inodes;
 }
+/** The descriptors of this process on one file, by device and inode, so a link to it is found too; null when they cannot be listed. */
+function descriptorsOn(file: { dev: bigint; ino: bigint }): number[] | null {
+  let names: string[];
+  try { names = readdirSync(process.platform === "linux" ? "/proc/self/fd" : "/dev/fd"); } catch { return null; }
+  return names.map(Number).filter(fd => { try { const got = fstatSync(fd, { bigint: true }); return got.dev === file.dev && got.ino === file.ino; } catch { return false; } });
+}
+/** Descriptors opened here by path that may be on a database this process has open: never closed (see keptShm), one per file. Only where
+ * the list could not be read, or the file was opened by somebody else meanwhile. */
+const keptOpen = new Map<string, number>();
+function openKept(path: string): number {
+  const now = statSync(path, { bigint: true }), held = keptOpen.get(`${now.dev}:${now.ino}`);
+  if (held !== undefined) return held;
+  const fd = openSync(path, "r"), got = fstatSync(fd, { bigint: true });
+  keptOpen.set(`${got.dev}:${got.ino}`, fd);
+  return fd;
+}
+/** Closes a descriptor opened here by path, unless another one of this process is on its file by now (or that cannot be told). */
+function closeOwn(fd: number): void {
+  if (KEEP_SHM) {
+    const got = fstatSync(fd, { bigint: true });
+    if (descriptorsOn(got)?.some(other => other !== fd) !== false) { keptOpen.set(`${got.dev}:${got.ino}`, fd); return; }
+  }
+  closeSync(fd);
+}
+/** Whether this process has the file open (or that cannot be told). Never on Windows, where locks belong to the handle. */
+export function openHere(path: string): boolean { return KEEP_SHM && descriptorsOn(statSync(path, { bigint: true }))?.length !== 0; }
+/** The first `length` bytes of a file that may be an open database. Opening and closing it here would drop every lock SQLite holds on it
+ * (see keptShm), and another program that closes the database next then takes itself for the last one and removes its log. So a file this
+ * process has open is read through that very descriptor, and when that fails the failure is the answer: it is not opened again. `now`: the
+ * file the caller looked at, so that a path that names another one by now is not taken for it. */
+export function fileHead(path: string, length: number, now: { dev: bigint; ino: bigint } = statSync(path, { bigint: true })): Buffer {
+  const head = Buffer.alloc(length), read = (fd: number) => head.subarray(0, readSync(fd, head, 0, length, 0));
+  const ours = KEEP_SHM ? descriptorsOn(now) : [];
+  if (!ours) return read(openKept(path));
+  let failure: unknown;
+  for (const fd of ours) { try { const got = read(fd), at = fstatSync(fd, { bigint: true }); if (at.dev !== now.dev || at.ino !== now.ino) throw Object.assign(new Error("the file was closed under the read"), { code: "EBADF" }); return got; } catch (error) { failure = error; } }
+  if (ours.length) throw failure;
+  const fd = openSync(path, "r");
+  try { return read(fd); } finally { closeOwn(fd); }
+}
+/** A file to copy whole (the rescue copy), by the same rule. `check` after each read: the descriptor is still on that file (another thread's
+ * connection may close its own). A file open here for writing only is no database (SQLite can read every one of its own): opened by path. */
+export function copySource(path: string): { fd: number; check(): void; done(): void } {
+  const now = statSync(path, { bigint: true }), ours = KEEP_SHM ? descriptorsOn(now) : [];
+  if (!ours) return { fd: openKept(path), check() {}, done() {} };
+  for (const fd of ours) {
+    try { readSync(fd, Buffer.alloc(1), 0, 1, 0); } catch (error) { if ((error as NodeJS.ErrnoException).code === "EBADF") continue; throw error; }
+    return { fd, done() {}, check() { const got = fstatSync(fd, { bigint: true }); if (got.dev !== now.dev || got.ino !== now.ino) throw Object.assign(new Error("the file was closed under the copy"), { code: "EBADF" }); } };
+  }
+  const fd = openSync(path, "r");
+  return { fd, check() {}, done() { closeOwn(fd); } };
+}
+
 /** A reader's close (its owner closes it after its own db.close(): memory/index.ts closeAll, index-wal.ts closeForQuarantine, the
  * io-budget unregister), where SQLite's last connection deletes the sidecar. A kept descriptor is closed here only when BOTH hold:
  * its sidecar is no longer the file at its path (deleted or replaced: an open racing this close creates or maps a NEW inode, so no

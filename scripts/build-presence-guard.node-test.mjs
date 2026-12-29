@@ -39,7 +39,7 @@ test("Mac builds and verifies both exact architectures before writing each recei
     const directory = path.join(outputRoot, "darwin-" + arch), output = path.join(directory, "presence-guard.node");
     expected.push({ command: "/usr/bin/xcrun", args: ["clang++", "-std=c++17", "-fobjc-arc", "-fblocks", "-DNAPI_VERSION=9",
       "-mmacosx-version-min=12.0", "-arch", target, "-bundle", "-undefined", "dynamic_lookup", "-I", headerDirectory,
-      "-I", directory, "-framework", "Foundation", "-framework", "AppKit", "-framework", "CoreGraphics",
+      "-I", directory, "-framework", "Foundation", "-framework", "AppKit", "-framework", "CoreGraphics", "-framework", "Network",
       path.join(root, "native/presence-guard/presence-mac.mm"), "-o", output], options: { timeout: 120000, stdio: "inherit" } });
     expected.push({ command: "/usr/bin/lipo", args: [output, "-verify_arch", target], options: { timeout: 5000, stdio: "inherit" } });
     const receiptFile = path.join(directory, "build.json");
@@ -63,7 +63,7 @@ test("Windows makes the Node import library then compiles C++17 with the static 
     { command: "lib.exe", args: ["/nologo", "/def:" + def, "/machine:x64", "/out:" + lib], options: { timeout: 60000, stdio: "inherit" } },
     { command: "cl.exe", args: ["/nologo", "/std:c++17", "/EHsc", "/O2", "/W3", "/MT", "/LD", "/DNAPI_VERSION=9",
       "/I" + headerDirectory, path.join(root, "native/presence-guard/presence-win.cc"), path.join(root, "native/anchored-read/host-hook.c"), "/Fo" + directory.replace(/\\/g, "/") + "/",
-      "/Fe" + path.join(directory, "presence-guard.node"), "/link", "/DELAYLOAD:node.exe", "delayimp.lib", "Shell32.lib", "User32.lib", lib], options: { timeout: 120000, stdio: "inherit" } },
+      "/Fe" + path.join(directory, "presence-guard.node"), "/link", "/DELAYLOAD:node.exe", "delayimp.lib", "Shell32.lib", "User32.lib", "Ole32.lib", lib], options: { timeout: 120000, stdio: "inherit" } },
   ]);
   const imports = f.files.get(def).split("\n").slice(2).filter(Boolean).map(s => s.trim());
   assert.equal(new Set(imports).size, imports.length);

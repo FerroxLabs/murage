@@ -26,6 +26,8 @@ export function registerBotSettingsLocation(botId: string, section: BotSettingsS
     queueMicrotask(() => { if (!botLocation) clearBotSettingsReturn(); });
   };
 }
+/** The bot page on screen and its open section. */
+export function botSettingsLocation(): { botId: string; section: BotSettingsSection } | null { return botLocation; }
 export function hasBotSettingsReturn(): boolean { return returnTo !== null; }
 export function clearBotSettingsReturn(): void { returnTo = null; }
 /** Called only inside the pane's accepted leave guard. Mode is restored before bot/section dispatch. */
@@ -34,10 +36,8 @@ export function restoreBotSettingsReturn(dispatch: (action: Action) => void): bo
   if (!previous) return false;
   returnTo = null;
   setSettingsMode(previous.mode);
-  if (previous.botId) {
-    dispatch({ type: "select", id: previous.botId });
-    dispatch({ type: "toggleSettings", open: true, botId: previous.botId, intent: { section: previous.section } });
-  } else dispatch({ type: "toggleSettings", open: false });
+  if (previous.botId) dispatch({ type: "toggleSettings", open: true, botId: previous.botId, intent: { section: previous.section } });
+  else dispatch({ type: "toggleSettings", open: false });
   return true;
 }
 
@@ -46,7 +46,7 @@ const BOT_SECTION_IDS = new Set<string>(BOT_SETTINGS_SECTIONS.map((section) => s
 export interface AddressContext {
   /** The bots the person can open, by id. */
   botIds: readonly string[];
-  /** The bot in view, if any. */
+  /** The bot in view, if any: the one whose settings are open, else the one in the chat. */
   selectedBotId: string | null;
 }
 
@@ -67,10 +67,8 @@ export function settingsAddressActions(address: SettingsAddress, context: Addres
   if (!BOT_SECTION_IDS.has(address.section)) return null;
   const section = address.section as BotSettingsSection;
   const entry = address.name ? index.find((item) => item.scope === "bot" && item.id === `bot.${section}.${address.name}`) : undefined;
-  const actions: Action[] = [];
-  if (botId !== context.selectedBotId) actions.push({ type: "select", id: botId });
-  actions.push({ type: "toggleSettings", open: true, botId, intent: { section, ...(entry ? { anchor: entry.anchor } : {}) } });
-  return actions;
+  // Opened by id: the chat behind stays the one the person was in, and nothing in the named bot's chat is marked read.
+  return [{ type: "toggleSettings", open: true, botId, intent: { section, ...(entry ? { anchor: entry.anchor } : {}) } }];
 }
 
 /** Opens an address. False when it could not open, so the caller can say so. */

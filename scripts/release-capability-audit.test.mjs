@@ -50,6 +50,7 @@ it.each([
   ['create without draft', source => source.replace('--draft --target', '--target')],
   ['un-draft', source => source.replace('--draft --target', '--draft=false --target')],
   ['publish', source => source + '\n          gh release edit "$tag" --draft=false\n'],
+  ['checkout that stores its token', source => source.replace(/(\n  draft-release:\n[\s\S]*?uses: actions\/checkout@[^\n]+)\n        with:\n          persist-credentials: false/, '$1')],
 ])('vendor assembly classification rejects %s', (_name, mutate) => {
   const source = readFileSync(new URL(`../${BROWSER_ASSEMBLY_WORKFLOW}`, import.meta.url), 'utf8');
   const mutant = mutate(source);

@@ -1,12 +1,16 @@
 // Double-click a title to rename it in place. Settings still exists for
 // the rest of the profile — this is just the fast path for the name.
 import { useEffect, useState } from "react";
-import { Pencil } from "lucide-react";
+import { t } from "@/lib/i18n";
+import { Field } from "./ui/Field";
+import { IconButton } from "./ui/Button";
+import { Pencil, Check, X } from "lucide-react";
 
 import { nextRename } from "@/lib/rename";
 import { possessive } from "@/lib/possessive";
 import { cn } from "@/lib/cn";
 import { BOT_PROFILE_LIMITS } from "../../shared/bot-profile";
+import { enterSaves, escapeCancels } from "@/lib/composer-enter";
 
 export function RenameTitle({
   value,
@@ -17,7 +21,7 @@ export function RenameTitle({
   className,
   inputClassName,
   editButtonClassName,
-  title = "Double-click to rename",
+  title = t("ux.face-g2.rename.title"),
 }: {
   value: string;
   onCommit: (next: string) => void;
@@ -56,29 +60,32 @@ export function RenameTitle({
 
   if (editing) {
     return (
-      <input
+      <span className="flex min-w-0 flex-1 items-center gap-1 rounded-lg bg-[var(--sel)]" onClick={event => event.stopPropagation()}
+        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) finish(true); }}>
+      <Field
         autoFocus
         value={draft}
         maxLength={BOT_PROFILE_LIMITS.name}
-        aria-label="Rename"
+        label={t("ux.face-g2.rename.edit")}
         onFocus={(event) => event.currentTarget.select()}
         onChange={(event) => setDraft(event.target.value)}
-        onBlur={() => finish(true)}
-        onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+          if (enterSaves(event)) {
             event.preventDefault();
             event.stopPropagation();
             finish(true);
           }
-          if (event.key === "Escape") {
+          if (escapeCancels(event)) {
             event.preventDefault();
             event.stopPropagation();
             finish(false);
           }
         }}
-        className={cn("min-w-0 bg-transparent text-ink focus:outline-none", inputClassName)}
+        className={cn("min-w-0 flex-1", inputClassName)}
       />
+      <IconButton icon={Check} name={t("ux.face-g2.save")} onMouseDown={event => event.preventDefault()} onClick={() => finish(true)} />
+      <IconButton icon={X} name={t("ux.face-g2.cancel")} onMouseDown={event => event.preventDefault()} onClick={() => finish(false)} />
+      </span>
     );
   }
 
@@ -96,9 +103,9 @@ export function RenameTitle({
           <button
             type="button"
             onClick={onActivate}
-            aria-label={`Open ${possessive(value)} profile`}
+            aria-label={t("ux.face-g2.rename.profile", { name: possessive(value) })}
             className={cn("min-w-0 truncate text-left", className)}
-            title="Bot settings"
+            title={t("ux.face-g2.rename.settings")}
           >
             {value}
           </button>
@@ -108,8 +115,8 @@ export function RenameTitle({
         <button
           type="button"
           onClick={startRename}
-          aria-label={`Rename ${value}`}
-          title="Rename bot"
+          aria-label={t("ux.face-g2.menu.rename", { name: value })}
+          title={t("ux.face-g2.rename.bot")}
           className={cn(
             "flex size-10 shrink-0 items-center justify-center rounded text-ink-secondary opacity-70 hover:bg-raised hover:text-ink hover:opacity-100",
             editButtonClassName,
@@ -127,7 +134,7 @@ export function RenameTitle({
       title={title}
       tabIndex={0}
       role="button"
-      aria-label={`Rename ${value}`}
+      aria-label={t("ux.face-g2.menu.rename", { name: value })}
       onDoubleClick={startRename}
       onKeyDown={(event) => {
         if (event.key === "Enter" || event.key === " ") {

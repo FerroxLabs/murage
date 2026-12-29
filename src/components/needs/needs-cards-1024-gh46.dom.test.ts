@@ -27,6 +27,10 @@ const server = vi.hoisted(() => ({
   gate: null as Promise<void> | null,
   /** rows whose live card read yields nothing yet (the read lands later) */
   noCard: new Set<string>(),
+  /** what the page's own Approve all is answered with */
+  preview: null as (() => Promise<unknown>) | null,
+  app: "phone",
+  apply: null as (() => Promise<unknown>) | null,
 }));
 vi.mock("@/lib/use-surface", async (original) => ({ ...(await original<Record<string, unknown>>()), useDesktopSurface: () => true }));
 vi.mock("@/state/store", async (original) => {
@@ -57,7 +61,9 @@ vi.mock("@/state/store", async (original) => {
       if (!server.stale.has(id)) server.rows = server.rows.filter(entry => entry.id !== id);
       return { ok: true };
     }
-    if (path === "/api/inbox/approve-all/surface") return { show: server.surface };
+    if (path === "/api/inbox/approve-all/surface") return { show: server.surface, ...(server.preview ? { app: server.app, cautionDismissed: true } : {}) };
+    if (path === "/api/inbox/approve-all/preview" && server.preview) return server.preview();
+    if (path === "/api/inbox/approve-all/apply" && server.apply) return server.apply();
     return {};
   };
   return { ...real, api, useStoreIfAny: () => undefined };
@@ -88,7 +94,7 @@ const rows = (bot: string, ids: string[], from: number, bulk = "ok") => ids.map(
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  server.rows = []; server.answers = []; server.stale = new Set(); server.surface = false; server.gate = null; server.noCard = new Set(); refresh = 0;
+  server.rows = []; server.answers = []; server.stale = new Set(); server.surface = false; server.gate = null; server.noCard = new Set(); server.preview = null; server.app = "phone"; server.apply = null; refresh = 0;
   const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); document.body.replaceChildren(); });
@@ -194,5 +200,92 @@ describe("q1024-gh46 #46: a finger or the keyboard holds the list as the pointer
     await leaveDoor();
     expect(slots()[0]?.hasAttribute("data-needs-resolved"), "a key was pressed with focus inside, so the card answered elsewhere keeps its slot").toBe(true);
     expect(slots().length).toBe(3);
+  });
+
+  // What a browser sends for one tap (probed on a phone page): the mouse "leaves" as soon as the answered row's button is gone.
+  const pointer = async (target: Element, type: string, pointerType: string) => { await act(async () => { target.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { pointerType })); }); };
+  const tapSlot = async (n: number) => {
+    const target = approveIn(slots()[n])!;
+    await pointer(target, "pointerover", "touch"); await pointer(target, "pointerdown", "touch"); await overDoor();
+    await clickSlot(n);
+    await leaveDoor();
+  };
+
+  it("T9 a finger: the row answered by a tap keeps its slot, the next tap answers the next card, a tap outside closes up", async () => {
+    server.rows = rows("Petra", ["a", "b", "c"], 1_000);
+    await render();
+    await tapSlot(0);
+    expect(slots()[0]?.hasAttribute("data-needs-resolved"), "the answered card keeps its slot").toBe(true);
+    await tapSlot(1);
+    expect(answered()).toEqual(["req-a", "req-b"]);
+    await pointer(document.body, "pointerdown", "touch");
+    expect(slots().length).toBe(1);
+  });
+
+  it("T10 a mouse used after a finger closes the list up when it leaves", async () => {
+    server.rows = rows("Petra", ["a", "b", "c"], 1_000);
+    await render();
+    await tapSlot(0);
+    await pointer(slots()[1]!, "pointerover", "mouse"); await overDoor(); await leaveDoor();
+    expect(slots().length).toBe(2);
+  });
+});
+
+describe("the page's Approve all while the list is held", () => {
+  const scrolled = vi.fn();
+  const over = async () => { await act(async () => { door().dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body })); }); };
+  beforeEach(() => { scrolled.mockReset(); Element.prototype.scrollIntoView = scrolled; });
+  afterEach(() => { delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView; });
+  const failLate = async (held: boolean) => {
+    server.rows = rows("Petra", ["a", "b", "c"], 1_000); server.surface = true;
+    let fail!: () => void;
+    server.preview = () => new Promise((_, reject) => { fail = () => reject(new Error("The approvals could not be read.")); });
+    await render();
+    await act(async () => { document.querySelector<HTMLButtonElement>("[data-approve-all]")!.click(); }); await settle();
+    if (held) await over();
+    await act(async () => { fail(); }); await settle();
+    return document.querySelector<HTMLElement>('[role="alert"]')!;
+  };
+
+  it("H1 a late failure does not scroll the held list: its line stands in the page's head", async () => {
+    const line = await failLate(true);
+    expect(line.textContent).toContain("The approvals could not be read.");
+    expect(scrolled).not.toHaveBeenCalled();
+    expect(line.closest(".lk-page-head")).not.toBeNull();
+    expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  });
+
+  it("H2 with nobody on the list the line stands above the rows and is brought into view, as before", async () => {
+    const line = await failLate(false);
+    expect(line.closest(".lk-page-head")).toBeNull();
+    expect(scrolled).toHaveBeenCalled();
+  });
+
+  it("H3 the result line over the held rows belongs to the list: a finger or a pointer on it closes nothing up", async () => {
+    const line = await failLate(true);
+    server.rows = server.rows.slice(1); refresh += 1; await render();
+    expect(slots().length, "the row that left keeps its slot").toBe(3);
+    await act(async () => { line.dispatchEvent(Object.assign(new Event("pointerdown", { bubbles: true }), { pointerType: "touch" })); });
+    expect(slots().length).toBe(3);
+    await act(async () => { door().dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: line })); });
+    expect(slots().length).toBe(3);
+    await act(async () => { line.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body })); });
+    expect(slots().length, "left for good").toBe(2);
+  });
+
+  it("H4 a batch that is out of date does not scroll the held list: its line stands in the head", async () => {
+    server.rows = rows("Petra", ["a", "b", "c"], 1_000); server.surface = true; server.app = "desktop";
+    server.preview = async () => ({ batchId: "b", more: 0, excluded: [], eligible: ["a", "b", "c"].map(id => ({ threadId: "thread-Petra", requestId: `req-${id}`, messageId: `msg-${id}`, wants: "ls", kindLine: "command", digest: id, card: { tool: "Bash" } })) });
+    let expire!: () => void;
+    server.apply = () => new Promise((_, reject) => { expire = () => reject(Object.assign(new Error("out of date"), { status: 409, body: { code: "batch_unknown" } })); });
+    await render();
+    await act(async () => { document.querySelector<HTMLButtonElement>("[data-approve-all]")!.click(); }); await settle();
+    await act(async () => { document.querySelector<HTMLButtonElement>("[data-review-approve]")!.click(); }); await settle();
+    await over(); scrolled.mockReset();
+    await act(async () => { expire(); }); await settle();
+    const said = [...document.querySelectorAll<HTMLElement>('[role="status"]')].filter(one => one.textContent === "This list is out of date. Nothing was approved.");
+    expect(scrolled).not.toHaveBeenCalled();
+    expect(said).toHaveLength(1);
+    expect(said[0]!.closest(".lk-page-head")).not.toBeNull();
   });
 });

@@ -22,6 +22,10 @@ import { EnginesSettings } from "../EnginesSettings";
 import { ModelRouteRow } from "../ModelRouteRow";
 import type { InstanceInfo } from "@/state/store";
 
+/** What the desktop app answers for a backup of the folder and key in use, with no failed run after it and nothing left out. */
+const PROVEN = { refs: { installationRef: "i", destinationRef: "d", recoveryRef: "r" }, schedule: { installationRef: "i", destinationRef: "d", recoveryRef: "r" }, binding: "current", file: "there", lastAttempt: "succeeded", dueBy: Date.now() + 9 * 3_600_000, lastSkipped: { count: 0, items: [], bots: {} } };
+const PROVEN_RECEIPT = { installationRef: "i", destinationRef: "d" };
+
 const fx = vi.hoisted(() => ({ api: (async () => null) as (path: string, init?: RequestInit) => Promise<unknown>, state: {} as Record<string, unknown>, subs: new Set<() => void>() }));
 vi.mock("@/state/store", async (original) => {
   const real = await original<typeof import("@/state/store")>();
@@ -550,7 +554,8 @@ describe("W16: coverage and watch findings withhold the all-clear; a note does n
     expect(said()).toEqual([null, null, null]);
     await unmount(); reset();
     await settled(() => OK(), summaryOf(1, {}, { backgroundChecksRetired: true }));
-    expect(said()).toEqual(["Not checked here", "Not checked here", "Not checked here"]);
+    expect(said()).toEqual([null, null, null]);
+    expect(shot().text).toContain("Not checked on this page: writing files, engine activity, memory learning.");
   });
   it("(d) one open note only: green dot, the note sentence and the ticks stay", async () => {
     await settled(() => OK(), summaryOf(1, { openCount: 1, topTitleKey: NOTE_KEY }), [issue(1, NOTE_KEY)]);
@@ -621,16 +626,16 @@ describe("checks switched off on purpose raise no alarm; a real failure does, wi
     use({ ok: false, reason: "descriptor-missing" }, true);
     const hour = 3_600_000;
     fx.state = { ...fx.state, routinesLoaded: true };
-    backup(async () => ({ supported: true, enabled: true, phase: "idle", schedule: { time: "03:00" }, lastVerified: { verifiedAt: Date.now() - 5 * hour } }));
+    backup(async () => ({ supported: true, enabled: true, phase: "idle", ...PROVEN, schedule: { ...PROVEN.schedule, time: "03:00" }, lastVerified: { ...PROVEN_RECEIPT, verifiedAt: Date.now() - 5 * hour } }));
     await mount();
     expect(shot().alert).toBeNull();
     expect(button("Try again")).toBeUndefined();
-    expect(shot().head).toBe("Your engines and key are working.");
-    expect(shot().more).toBe("Not checked on this computer: writing files, engine activity and memory learning.");
+    expect(shot().head).toBe("No problems found");
+    expect(shot().more).toBe("Checked just now.");
     expect(button("Recently closed"), "there is no history to open").toBeUndefined();
     expect(checkedRow("Routines")).toBe("RoutinesNo new problems");
     expect(checkedRow("Backups")).toBe("BackupsOn, last checked backup 5 h agoOn time");
-    expect(checkedRow("Memory learning")).toBe("Memory learningNot checked here");
+    expect(shot().text).toContain("Not checked on this page: writing files, engine activity, memory learning.");
   });
   it.each(["descriptor-missing", "output-root"])("Windows, Linux or Cloud before the checker is set up (%s): its sentence, no alert", async (reason) => {
     use({ ok: false, reason }, false);
@@ -669,8 +674,8 @@ describe("checks switched off on purpose raise no alarm; a real failure does, wi
     use({ ok: false, reason: "descriptor-missing" }, true);
     backup(async () => ({ supported: true, enabled: false, phase: "idle", schedule: {}, lastVerified: null }));
     await mount();
-    expect(checkedRow("Backups")).toBe("BackupsOff");
-    expect(shot().more).toContain("Daily backups are off, so nothing new is being backed up.");
+    expect(checkedRow("Backups")).toBe("BackupsOffTurn on");
+    expect(shot().more).toContain("Backups are off, so your work is not being backed up.");
     await unmount();
     backup(async () => { throw new Error("no"); });
     await mount();
@@ -683,20 +688,28 @@ describe("checks switched off on purpose raise no alarm; a real failure does, wi
     ["waiting without a cause", { phase: "waiting" }, "BackupsWorth a look", "Needs a look: open Backups in Settings"],
     ["last one refused", { error: "BACKUP_DESTINATION_UNAVAILABLE" }, "BackupsWorth a look", ""],
     ["tool broken", { supported: false, unavailable: "tool" }, "BackupsWorth a look", ""],
-    ["a newer backup, due while Murage was closed, could not run", { lastClosedResult: { status: "unavailable", reason: "capability-unavailable", at: Date.now() - 3_600_000, revision: 1 } }, "BackupsWorth a look", "A backup was due while Murage was closed, but it couldn't start because you weren't signed in to your desktop."],
+    ["a newer backup, due while Murage was closed, could not run", { lastAttempt: "closed", lastClosedResult: { status: "unavailable", reason: "capability-unavailable", at: Date.now() - 3_600_000, revision: 1 } }, "BackupsWorth a look", "A backup was due while Murage was closed, but it couldn't start because you weren't signed in to your desktop."],
     ["an older one could not run, and a checked one is newer", { lastClosedResult: { status: "unavailable", reason: "capability-unavailable", at: Date.now() - 9 * 3_600_000, revision: 1 } }, "BackupsOn, last checked backup 5 h agoOn time", null],
     ["a restore pauses the schedule", { restoreDeferred: true }, "BackupsScheduled backups are paused while a restore finishes. They start again by themselves afterwards.", null],
     ["tool still being checked", { supported: false, checking: true }, "BackupsChecking.", null],
     ["running now", { phase: "capturing", pending: true }, "BackupsOn, last checked backup 5 h ago", null],
-    ["none taken yet", { lastVerified: null }, "BackupsOn, waiting for the first one", null],
-    ["later than a day", { lastVerified: { verifiedAt: Date.now() - 30 * 3_600_000 } }, "BackupsOn, last checked backup 1 d ago", null],
-    ["three days old", { lastVerified: { verifiedAt: Date.now() - 3 * DAY - 1000 } }, "BackupsWorth a look", "The last backup is more than 2 days old."],
-    ["three days old while one runs", { pending: true, phase: "capturing", lastVerified: { verifiedAt: Date.now() - 3 * DAY - 1000 } }, "BackupsLast checked backup 3 d ago", null],
-    ["none ever checked, and the one due while Murage was closed could not run", { lastVerified: null, lastClosedResult: { status: "unavailable", reason: "capability-unavailable", at: Date.now() - 3_600_000, revision: 1 } }, "BackupsWorth a look", "A backup was due while Murage was closed"],
+    ["none taken yet", { lastVerified: null, lastAttempt: "none" }, "BackupsOn, waiting for the first one", null],
+    ["a daily one missed since", { dueBy: Date.now() - 60_000, lastVerified: { ...PROVEN_RECEIPT, verifiedAt: Date.now() - 30 * 3_600_000 } }, "BackupsWorth a look", "A backup was due and has not been made yet."],
+    ["with its file gone", { file: "gone" }, "BackupsWorth a look", "The last backup's file is not in the backup folder any more."],
+    ["with a list of what was left out that can't be read", { lastSkipped: undefined }, "BackupsWorth a look", "Murage has no list of what was left out."],
+    ["with messages left out", { lastSkipped: { count: 1, items: [{ path: "messages.db/conversation c/message m", reason: "unreadable" }], bots: {} } }, "BackupsWorth a look", "without 1 message."],
+    ["from a version without the record", { lastAttempt: "none" }, "BackupsWorth a look", "and hasn't been checked."],
+    ["none ever checked, the first one failed and its message cleared", { lastVerified: null, lastAttempt: "failed" }, "BackupsWorth a look", "The last backup didn't finish, and Murage has made no new one since."],
+    ["of a folder that changed since", { binding: "changed" }, "BackupsWorth a look", "Backups stopped: the folder, the key or Murage's data is not what it was at set-up."],
+    ["with a failed run after it, its message cleared", { lastAttempt: "failed" }, "BackupsWorth a look", "The last backup didn't finish, and Murage has made no new one since."],
+    ["with nothing said about later runs", { lastAttempt: undefined }, "BackupsWorth a look", "Murage can't tell whether a later backup failed."],
+    ["three days old", { dueBy: Date.now() - DAY, lastVerified: { verifiedAt: Date.now() - 3 * DAY - 1000 } }, "BackupsWorth a look", "No checked backup for 3 days."],
+    ["three days old while one runs", { dueBy: Date.now() - DAY, pending: true, phase: "capturing", lastVerified: { verifiedAt: Date.now() - 3 * DAY - 1000 } }, "BackupsLast checked backup 3 d ago", null],
+    ["none ever checked, and the one due while Murage was closed could not run", { lastVerified: null, lastAttempt: "closed", lastClosedResult: { status: "unavailable", reason: "capability-unavailable", at: Date.now() - 3_600_000, revision: 1 } }, "BackupsWorth a look", "A backup was due while Murage was closed"],
     ["not for this app", { supported: false }, undefined, null],
   ])("backups, %s: never read as fine", async (_name, over, said, why) => {
     use({ ok: false, reason: "descriptor-missing" }, true);
-    backup(async () => ({ supported: true, enabled: true, pending: false, phase: "idle", schedule: {}, lastVerified: { verifiedAt: Date.now() - 5 * 3_600_000 }, ...over }));
+    backup(async () => ({ supported: true, enabled: true, pending: false, phase: "idle", ...PROVEN, lastVerified: { ...PROVEN_RECEIPT, verifiedAt: Date.now() - 5 * 3_600_000 }, ...over }));
     await mount();
     expect(checkedRow("Backups")).toBe(said);
     if (why === null) { expect(shot().dot).toBe("partial"); return; }
@@ -709,7 +722,7 @@ describe("checks switched off on purpose raise no alarm; a real failure does, wi
     use({ ok: false, reason: "descriptor-missing" }, true);
     const waiting = { cause, code: "BACKUP_BUSY", drive: null, volumes: [], nextAt: Date.now() + 60_000 };
     let last = Date.now() - 5 * 3_600_000;
-    backup(async () => ({ supported: true, enabled: true, pending: false, phase: "waiting", waiting, schedule: {}, lastVerified: { verifiedAt: last } }));
+    backup(async () => ({ supported: true, enabled: true, pending: false, phase: "waiting", waiting, ...PROVEN, dueBy: last + DAY, lastVerified: { ...PROVEN_RECEIPT, verifiedAt: last } }));
     await mount();
     expect(shot().head).not.toBe("Backups need a look");
     expect(shot().dot).toBe("partial");
@@ -731,7 +744,7 @@ describe("checks switched off on purpose raise no alarm; a real failure does, wi
     expect(badge()?.getAttribute("data-tone"), "a bot uses it").toBe("bad");
   });
   it("paused or unreadable backups withhold the all-clear, also where every check is complete", async () => {
-    const good = { supported: true, enabled: true, pending: false, phase: "idle", schedule: {}, lastVerified: { verifiedAt: Date.now() - 3_600_000 } };
+    const good = { supported: true, enabled: true, pending: false, phase: "idle", ...PROVEN, lastVerified: { ...PROVEN_RECEIPT, verifiedAt: Date.now() - 3_600_000 } };
     for (const [status, level] of [[async () => good, "ok"], [async () => ({ ...good, restoreDeferred: true }), "partial"], [async () => ({ ...good, enabled: false }), "partial"], [async () => { throw new Error("no"); }, "partial"]] as const) {
       backup(status);
       await mount();
@@ -740,7 +753,7 @@ describe("checks switched off on purpose raise no alarm; a real failure does, wi
     }
   });
   it("the desktop is asked about backups again when Settings closes, when the window comes back and on Check again", async () => {
-    const good = { supported: true, enabled: true, pending: false, phase: "idle", schedule: {}, lastVerified: { verifiedAt: Date.now() - 3_600_000 } };
+    const good = { supported: true, enabled: true, pending: false, phase: "idle", ...PROVEN, lastVerified: { ...PROVEN_RECEIPT, verifiedAt: Date.now() - 3_600_000 } };
     let now: Record<string, unknown> = { ...good, phase: "needs-review" };
     backup(async () => now);
     await mount();
@@ -761,7 +774,7 @@ describe("checks switched off on purpose raise no alarm; a real failure does, wi
   it("beside an open backup check the row still says what the desktop knows: a restore holds the schedule", async () => {
     srv.summary = () => summaryOf(1, { openCount: 1, topTitleKey: WATCH_KEY });
     srv.issues = () => pageOf(1, [issue(1, WATCH_KEY)]);
-    backup(async () => ({ supported: true, enabled: true, pending: false, phase: "idle", schedule: {}, restoreDeferred: true, lastVerified: { verifiedAt: Date.now() - 3_600_000 } }));
+    backup(async () => ({ supported: true, enabled: true, pending: false, phase: "idle", ...PROVEN, restoreDeferred: true, lastVerified: { ...PROVEN_RECEIPT, verifiedAt: Date.now() - 3_600_000 } }));
     await mount();
     expect(checkedRow("Backups")).toBe("BackupsScheduled backups are paused while a restore finishes. They start again by themselves afterwards.Worth a look");
   });
@@ -801,7 +814,7 @@ describe("checks switched off on purpose raise no alarm; a real failure does, wi
     srv.issues = () => pageOf(1, [issue(1, WATCH_KEY)]);
     let pending = false;
     const runNow = vi.fn(async () => { pending = true; return {}; });
-    vi.stubGlobal("muragebox", { backupSchedule: { runNow, status: async () => ({ supported: true, enabled: true, pending, revision: 7, phase: pending ? "capturing" : "idle", schedule: {}, lastVerified: { verifiedAt: Date.now() - 5 * 3_600_000 } }) } });
+    vi.stubGlobal("muragebox", { backupSchedule: { runNow, status: async () => ({ supported: true, enabled: true, pending, revision: 7, phase: pending ? "capturing" : "idle", ...PROVEN, lastVerified: { ...PROVEN_RECEIPT, verifiedAt: Date.now() - 5 * 3_600_000 } }) } });
     await mount();
     await click("Back up now");
     expect(runNow).toHaveBeenCalledWith(7);

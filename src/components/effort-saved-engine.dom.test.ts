@@ -9,7 +9,6 @@ import { initialState, type Bot } from "../state/store";
 import { cleanup, installDOMHarness, mount } from "../testing/dom-harness";
 import { ModelPicker } from "./ModelPicker";
 import { ModelPart } from "./bot-pages/BotModelPage";
-import { effortLabel } from "@/lib/effort-label";
 
 const fixture = vi.hoisted(() => ({ state: {} as typeof initialState, dispatch: vi.fn(), patch: vi.fn() }));
 vi.mock("@/state/store", async original => ({
@@ -43,30 +42,37 @@ function stubLayout() {
   vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} })));
 }
 
-it.each([["some levels", ["low", "high"]], ["no levels", []]])("picker Thread effort (%s): a saved effort the engine no longer lists stays selected; one tap back to Engine default", async (_, levels) => {
+it.each([["some levels", ["low", "high"]], ["no levels", []]])("picker effort (%s): a saved effort the engine no longer lists stays selected; one tap back to Normal, the engine's own setting", async (_, levels) => {
   withLevels(levels); stubLayout();
   const { container } = mount(h(ModelPicker, { bot, threadId: bot.threadId, contained: true }));
   await act(async () => { container.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!.click(); });
   await act(async () => { await vi.dynamicImportSettled(); });
-  const select = container.querySelector<HTMLSelectElement>('select[aria-label="Thread effort"]')!;
-  expect(select).not.toBeNull();
-  expect(select.value).toBe("max");
-  await act(async () => {
-    select.value = "";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  const choices = () => [...container.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Effort"] [role="radio"]')];
+  expect(choices().filter(choice => choice.getAttribute("aria-checked") === "true").map(choice => choice.textContent)).toEqual(["Max"]);
+  await act(async () => { choices().find(choice => choice.textContent === "Normal")!.click(); });
   expect(fixture.dispatch).toHaveBeenCalledOnce();
-  expect(fixture.dispatch.mock.calls[0][0].selection).toEqual(route);
+  expect(fixture.dispatch.mock.calls[0][0]).toEqual({ type: "setEffort", botId: "fixture-bot", threadId: "fixture-thread" });
 });
 
-it.each([["some levels", ["low", "high"]], ["no levels", []]])("bot settings effort (%s): a saved effort the engine no longer lists stays pressed; one tap back to Default", async (_, levels) => {
+it.each([["some levels", ["low", "high"]], ["no levels", []]])("bot settings effort (%s): a saved effort the engine no longer lists stays pressed; one tap back to Normal, the engine's own setting", async (_, levels) => {
   const current = withLevels(levels); stubLayout();
   const ctx = { bot, section: "model", desktop: false, dispatch: fixture.dispatch, patch: fixture.patch, engine: current };
   const { container } = mount(h(ModelPart, { ctx } as unknown as Parameters<typeof ModelPart>[0]));
   const buttons = [...container.querySelectorAll<HTMLButtonElement>("#bot-setting-effort button")];
-  expect(buttons.map(b => b.textContent)).toEqual(["Default", ...levels.map(effortLabel), "Max"]);
+  expect(buttons.map(b => b.textContent)).toEqual(levels.length ? ["Low", "Normal", "High", "Max"] : ["Normal", "Max"]);
   expect(buttons.filter(b => b.getAttribute("aria-pressed") === "true").map(b => b.textContent)).toEqual(["Max"]);
-  await act(async () => { buttons[0].click(); });
-  expect(fixture.patch).toHaveBeenCalledOnce();
-  expect(fixture.patch.mock.calls[0][0].modelSelection).toEqual({ ...route, variant: undefined, effort: undefined });
+  await act(async () => { buttons.find(b => b.textContent === "Normal")!.click(); });
+  expect(fixture.patch).not.toHaveBeenCalled();
+  expect(fixture.dispatch).toHaveBeenCalledOnce();
+  expect(fixture.dispatch.mock.calls[0][0]).toEqual({ type: "setEffort", botId: "fixture-bot" });
+});
+
+it("bot settings effort: while the bot works the buttons are off and the line says why, as the server refuses the change (1.0.28)", async () => {
+  const current = withLevels(["low", "high"]); stubLayout();
+  const ctx = { bot: { ...bot, busy: true }, section: "model", desktop: false, dispatch: fixture.dispatch, patch: fixture.patch, engine: current };
+  const { container } = mount(h(ModelPart, { ctx } as unknown as Parameters<typeof ModelPart>[0]));
+  for (const button of container.querySelectorAll<HTMLButtonElement>("#bot-setting-effort button")) await act(async () => { button.click(); });
+  expect(fixture.patch).not.toHaveBeenCalled();
+  expect(fixture.dispatch).not.toHaveBeenCalled();
+  expect(container.querySelector("#bot-setting-effort")?.textContent).toContain("Fixture is working. Stop it or wait for the answer, then change the model or effort.");
 });

@@ -4,6 +4,7 @@ import { beginWrite, endWrite, undoWrite } from "../write-tx.ts";
 import { authoredTurnPieces } from "../reply-action-guard.ts";
 import { isEmailReadToolName, isHighLevelChangeToolName } from "../email/external-marks.ts";
 import { threadHumanPrincipal, isWorkspaceOwner } from "../human-principals.ts";
+import { notTheOwnersWords } from "../whose-line.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { memoryCaptures, memoryRecalls } from "./capture-gate.ts";
@@ -39,7 +40,7 @@ import { looksLikeExport } from "../../shared/learn-about-me/detect.ts";
 import { isToolOutcomeWork } from "./jobs.ts";
 import { recordMemoryProcessing } from "./health.ts";
 import { memcoreOn } from "../memcore/door.ts";
-import { cleanSetAside, withDerivedIn } from "./set-aside.ts";
+import { cleanSetAside, withDerivedIn, setAsideHeld } from "./set-aside.ts";
 
 /** Whether local memory captures and recalls now. Flux memory follows it: capture only where this captures, inject only where it recalls. */
 export function localMemory(db: DatabaseSync): { capture: boolean; recall: boolean } { const mode = db.prepare("SELECT mode FROM memory_meta WHERE id=1").get()?.mode as string | undefined; const hold = memoryGate(db, "capture") === "ok" ? null : "held"; return { capture: memoryCaptures(mode, hold), recall: memoryRecalls(mode, hold) }; }
@@ -87,13 +88,14 @@ export function captureSource(db: DatabaseSync, source: {id: string; threadId: s
   const emptyTool = (source.kind === "tool-outcome" || source.kind === "activity") && !text.trim();
   const content = {text,kind:source.kind,speaker:source.speaker,outcome:source.outcome,
     ...(source.occurredAt !== undefined && Number.isSafeInteger(source.occurredAt) && source.occurredAt >= 0 ? {occurredAt:source.occurredAt} : {}),
-    ...(source.actorId ? {actorId:source.actorId} : {}),
+    actorId: source.actorId || undefined,
     ...(source.artifactIds?.length ? {artifactIds:[...source.artifactIds]} : {}),
     ...(source.action ? {action:{...source.action,label:actionLabel,...(source.action.detail ? {detail:actionDetail} : {})}} : {}),
     ...source.excluded?{excluded:source.excluded}:{}};
   // engine is metadata like origin: kept in the payload, never in the content hash, no column.
   const payload = JSON.stringify({...content,...(source.origin?{origin:source.origin}:{}),...(source.externalContent?{externalContent:source.externalContent}:{}),...(source.engine?{engine:source.engine}:{}),...(source.actionCheck?{actionCheck:source.actionCheck}:{})});
-  const hash = createHash("sha256").update(JSON.stringify(content)).digest("hex");
+  const contentHash = (value: object) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const hash = contentHash(content);
   const scope = captureScopeId(db,source.threadId);
   if (db.prepare("SELECT 1 FROM memory_tombstones WHERE (target_type='source' AND target_id=? AND revision IS NULL) OR (target_type='import' AND target_id=? AND content_hash=?)").get(source.id,scope,hash)) return;
   // a deleted conversation or bot takes nothing new (deny.ts)
@@ -110,22 +112,27 @@ export function captureSource(db: DatabaseSync, source: {id: string; threadId: s
     // its job's checkpoint can never roll now: a thread marker it held goes to the thread's next owed job (memv2 E3)
     moveSourceDebt(db, source.id);
   }
-  if (previous?.content_hash === hash) {
+  const version = previous && db.prepare("SELECT payload FROM memory_source_versions WHERE source_id=? AND revision=?").get(source.id,previous.revision);
+  const stored = JSON.parse(String(version?.payload ?? "{}"));
+  // The same words recorded under another identity (an older line whose speaker is now told apart) keep that identity and their evidence. Only
+  // their metadata follows, the origin above all: it decides whether they may still be learned from.
+  const identity = version && (stored.speaker !== content.speaker || stored.actorId !== content.actorId) ? { speaker: stored.speaker, actorId: stored.actorId } : undefined;
+  // Recheck the original hash with the recorded identity. Forget may have blanked words in the stored text.
+  if (previous && (previous.content_hash === hash || identity && contentHash({ ...content, ...identity }) === previous.content_hash)) {
     // Metadata changes do not enqueue extraction or duplicate captured text.
-    const version = db.prepare("SELECT payload FROM memory_source_versions WHERE source_id=? AND revision=?").get(source.id,previous.revision);
-    const stored = JSON.parse(String(version?.payload ?? "{}"));
     // the stored text stays: the same hash means the same words were captured, and a Forget may since have blanked some of them in the
     // stored copy only (memory-revocation.ts scrubForgottenSpans, restore.ts); the incoming copy would write them back (H207c)
-    const merged = JSON.stringify({ ...stored, ...JSON.parse(payload), ...(typeof stored.text === "string" ? {text: stored.text} : {}) });
+    const merged = JSON.stringify({ ...stored, ...JSON.parse(payload), ...identity, ...(typeof stored.text === "string" ? {text: stored.text} : {}) });
     // A patch that changes nothing in what is stored (a streaming patch, a replay) writes nothing (mem-f6): the same bytes were rewritten per patch.
     if (version && merged === String(version.payload)) return;
     db.prepare("UPDATE memory_source_versions SET payload=? WHERE source_id=? AND revision=?").run(merged,source.id,previous.revision);
     return;
   }
   // Keep evidence captured by the first v4 writer intact too: origin is metadata.
-  if(previous){
-    const version=db.prepare("SELECT payload FROM memory_source_versions WHERE source_id=? AND revision=?").get(source.id,previous.revision);
-    if(version){const prior=JSON.parse(String(version.payload));delete prior.origin;delete prior.engine;delete prior.actionCheck;if(JSON.stringify(prior)===JSON.stringify(content))return;}
+  if (version) {
+    const prior = { ...stored };
+    delete prior.origin; delete prior.engine; delete prior.actionCheck;
+    if (JSON.stringify(prior) === JSON.stringify(content)) return;
   }
   const revision = previous ? Number(previous.revision)+1 : 1;
   // One data_revision bump per commit, and only where what is keyed on it can read differently (design 4.1 E5). A NEW tool outcome is
@@ -380,14 +387,18 @@ export function captureMessage(db: DatabaseSync, threadId: string, message: Mess
   // metadata and its `action` label and stays active, so what the bot did is still admitted as an action (pip-admission.ts actionRow).
   // A failed one stays as it was (procedure evidence, its job already born complete).
   const nameOnly = !leftOut && tool && message.tool!.ok && !message.text?.trim() && !message.tool!.errorDetails?.trim();
+  // SPEAKER-1027: the thread names whose chat it is, the line's own marks whose words these are. Words nobody proved to be the owner's (a phone
+  // share, a webhook, an unproven caller) are a person's, never "the owner said".
+  const principal = message.role === "user" ? threadHumanPrincipal(threadId,db) : undefined;
+  const personId = principal && (isWorkspaceOwner(principal) && notTheOwnersWords(message) ? "unproven" : principal.personId);
   captureSource(db,{id:`message:${threadId}:${message.id}`,threadId,messageId:message.id,turnId:message.turnId,parentId:message.parentId,
-    kind:tool?"tool-outcome":message.kind,speaker:message.role === "user"?(isWorkspaceOwner(threadHumanPrincipal(threadId,db))?"owner":"person:"+threadHumanPrincipal(threadId,db).personId):tool?"tool":message.from?.botId??"assistant",
+    kind:tool?"tool-outcome":message.kind,speaker:principal?(isWorkspaceOwner(principal)&&personId===principal.personId?"owner":"person:"+personId):tool?"tool":message.from?.botId??"assistant",
     outcome:tool?(message.tool!.ok?"completed":"failed"):"recorded",
     // images a turn left out never come back through recall (turn-images.ts)
     text:leftOut||nameOnly?"":userText?withoutImageTags(message.text??"",message.imagesNotSent??[]):finalText?(message.turnTerminal?wholeTurnText(db,threadId,message):message.text??""):tool?[message.tool!.name,message.text,message.tool!.errorDetails].filter(Boolean).join("\n"):"",
     ...(userText?{origin:message.automation??{kind:message.origin==="desktop"||message.origin==="companion"?"attended":message.origin==="unproven"?"unproven":"unknown"}}:{}),
     ...(message.role==="bot"&&message.engine?{engine:{instanceId:message.engine.instanceId,model:message.engine.model,capabilityHash:message.engine.capabilityHash}}:{}),
-    actionCheck:message.actionCheck,occurredAt:message.at,actorId:message.role==="user"?threadHumanPrincipal(threadId,db).personId:message.from?.botId,artifactIds:message.artifactIds,
+    actionCheck:message.actionCheck,occurredAt:message.at,actorId:principal?personId:message.from?.botId,artifactIds:message.artifactIds,
     // a reply written after reading mail carries that origin: automatic learning holds it for the owner (5.4)
     ...(message.externalContent==="email"?{externalContent:"email" as const}:{}),
     ...(tool&&!leftOut?{action:{label:message.tool!.name,reportedOutcome:message.tool!.ok?"completed" as const:"failed" as const,detail:message.tool!.errorDetails??message.text,verification:"tool-reported" as const}}:{}),
@@ -430,7 +441,7 @@ export function captureThreadDeletion(db: DatabaseSync, threadId: string, rehear
     && Boolean(db.prepare("SELECT 1 FROM memory_deny_point WHERE thread_id=? AND lsn=? AND reason='delete-conversation' LIMIT 1").get(threadId, FIRST_LSN));
   if (committed) return;
   // SR07 H2: the place first, before the first write of the deletion (the store's chat deletes clean before their own first change, cleanThreadSetAside)
-  if (rehearsal) threadSetAsideKeys(db, [threadId]); else cleanThreadSetAside(db, threadId);
+  if (!rehearsal) cleanThreadSetAside(db, threadId); else if (setAsideHeld()) threadSetAsideKeys(db, [threadId]);
   // The deny row is written whatever memory captured from the conversation (revbound r3 A1, Fable P1-2): a line
   // carried out of it, or a lesson citing one of its messages, has no source row to be refused by, only the conversation's deny.
   noteThreadDeletion(db);
@@ -466,9 +477,9 @@ function threadSetAsideKeys(db: DatabaseSync, threads: readonly string[]): strin
   return withDerivedIn(db, threads.flatMap(threadId => [threadId, ...keys.all(threadId, threadId, threadId).map(row => row.k as string | null)]));
 }
 /** Every read and write memory makes for this deletion, for a transaction the caller rolls back (store.ts assertCanDelete): it throws what the
- * deletion itself would meet half way. The Set aside place is read for, never cleaned, and no listener is told. */
+ * deletion itself would meet half way. The Set aside place is read for when there is one, never cleaned, and no listener is told. */
 export function rehearseDeletion(db: DatabaseSync, threadIds: readonly string[], botId?: string): void {
-  if (botId !== undefined) { botSetAsideKeys(db, botId, threadIds); captureBotDeletion(db, botId); }
+  if (botId !== undefined) { if (setAsideHeld()) botSetAsideKeys(db, botId, threadIds); captureBotDeletion(db, botId); }
   for (const threadId of threadIds) captureThreadDeletion(db, threadId, true);
 }
 
@@ -488,11 +499,17 @@ function botSetAsideKeys(db: DatabaseSync, botId: string, threadIds: readonly st
     ...db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_lessons'").get() ? keys("SELECT id AS k FROM memory_lessons WHERE bot_id=?", botId) : []]);
 }
 
+const BOT_SCOPES = "SELECT id FROM memory_scopes WHERE kind='bot' AND (owner_key=? OR substr(owner_key,1,?)=?)";
+/** captureBotDeletion for a delete that was cut short: nothing when it had committed (its deny rows and its job are one transaction). */
+export function repeatBotDeletion(db: DatabaseSync, botId: string): void {
+  if (db.prepare(`${BOT_SCOPES} AND id NOT IN (SELECT id FROM memory_deny WHERE kind='scope') LIMIT 1`).get(botId, botId.length + 1, botId + "#")) captureBotDeletion(db, botId);
+}
+
 /** Bot notebooks, including every composite partition, share deletion semantics. The commit writes one deny row per scope (every
  * reader refuses its sources and records from here on) and revokes the bindings. The background publication fence advances;
  * foreground watermarks stay current for unrelated readers. The durable scope job blanks the deleted material and ends dependent receipts. */
 export function captureBotDeletion(db: DatabaseSync, botId: string): void {
-  const scopes = db.prepare("SELECT id FROM memory_scopes WHERE kind='bot' AND (owner_key=? OR substr(owner_key,1,?)=?)").all(botId,botId.length+1,botId+"#").map(row=>String(row.id));
+  const scopes = db.prepare(BOT_SCOPES).all(botId,botId.length+1,botId+"#").map(row=>String(row.id));
   if (!scopes.length) return;
   const encoded = JSON.stringify(scopes);
   // The same conservative background fence as conversation deletion, without invalidating unrelated foreground sends.

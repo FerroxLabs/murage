@@ -1,0 +1,268 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright 2026 Ferrox Labs */
+/* The Files panel as approved on 26 December 2026. Every colour is a token of src/styles.css or a share of the ink. */
+@layer theme, base, components, utilities;
+
+@layer components {
+  .fl { --fl-tile: color-mix(in srgb, var(--color-ink) 6%, transparent); --fl-tile-h: color-mix(in srgb, var(--color-ink) 10%, transparent);
+    --fl-sel: color-mix(in srgb, var(--color-ink) 11%, transparent); --fl-sel-line: color-mix(in srgb, var(--color-ink) 22%, transparent);
+    --fl-pop: 0 28px 64px -16px rgb(0 0 0 / 0.72), 0 3px 10px rgb(0 0 0 / 0.4); }
+  [data-skin="light"] .fl { --fl-tile: color-mix(in srgb, var(--color-ink) 4.5%, transparent); --fl-tile-h: color-mix(in srgb, var(--color-ink) 8%, transparent);
+    --fl-sel: color-mix(in srgb, var(--color-ink) 9%, transparent); --fl-pop: 0 28px 64px -20px rgb(0 0 0 / 0.3), 0 2px 8px rgb(0 0 0 / 0.08); }
+  .fl :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
+
+  /* ── Buttons ── */
+  .fl-btn { position: relative; display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 9px;
+    box-shadow: inset 0 0 0 1px var(--lk-line); color: var(--color-ink); font: 500 13px/18px var(--font-sans); white-space: nowrap; cursor: pointer; transition: background-color var(--ui-fast); }
+  .fl-btn > svg { flex: none; width: 15px; height: 15px; }
+  .fl-btn:hover { background: var(--fl-tile); }
+  .fl-btn[data-kind="strong"] { background: var(--color-ink); color: var(--color-app); box-shadow: none; font-weight: 600; }
+  .fl-btn[data-kind="strong"]:hover { background: color-mix(in srgb, var(--color-ink) 88%, var(--color-app)); }
+  .fl-btn[data-kind="quiet"] { box-shadow: none; color: var(--color-ink-secondary); }
+  .fl-btn[data-small] { height: 28px; padding: 0 10px; font-size: 12.5px; }
+  .fl-btn[data-small]::after { content: ""; position: absolute; inset: -2px; }
+  .fl-btn[data-icon] { width: 32px; padding: 0; }
+  .fl-btn[aria-pressed="true"], .fl-btn[aria-expanded="true"] { background: var(--fl-sel); box-shadow: inset 0 0 0 1px var(--fl-sel-line); }
+  .fl-btn:disabled { opacity: 0.45; cursor: default; }
+  .fl-btn:disabled:hover { background: none; }
+  .fl-btn[data-kind="strong"]:disabled:hover { background: var(--color-ink); }
+
+  /* ── A name keeps its start and its ending; the middle gives way ── */
+  .fl-name { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+  .fl-name > [data-part="start"] { display: inline-block; overflow: hidden; text-overflow: ellipsis; white-space: pre; vertical-align: bottom; }
+  /* A row is a button: its name is not selected as text, so there the start can give way exactly as far as it has to. */
+  .fl-hit .fl-name:has(> [data-part="end"]) { display: flex; }
+  .fl-hit .fl-name > [data-part="start"] { flex: 0 1 auto; min-width: 0; max-width: none !important; }
+  .fl-hit .fl-name > [data-part="end"] { flex: none; }
+
+  /* ── One file, opened ── */
+  .fl-doc { display: flex; flex-direction: column; height: 100%; min-width: 0; overflow-x: hidden; overflow-y: auto; }
+  .fl-doc-head { flex: none; padding: 12px 16px 0; }
+  .fl-doc-head > h3 { font: 600 15px/22px var(--font-sans); }
+  .fl-doc-head > p { margin-top: 1px; color: var(--color-ink-secondary); font: 400 12.5px/17px var(--font-sans); }
+  .fl-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .fl-views { display: inline-flex; flex: none; align-self: flex-start; gap: 1px; margin: 10px 16px 0; padding: 2px; border-radius: 10px; background: var(--color-inset); }
+  .fl-views > button { height: 24px; padding: 0 8px; border-radius: 7px; color: var(--color-ink-secondary); font: 500 12px/16px var(--font-sans); white-space: nowrap; }
+  .fl-views > button:hover { color: var(--color-ink); }
+  .fl-views > button[aria-pressed="true"] { background: var(--color-raised); color: var(--color-ink); box-shadow: var(--ui-tab-shadow); }
+  .fl-views > button:disabled { opacity: 0.45; }
+  .fl-strip { display: flex; flex: none; align-items: center; gap: 8px; margin: 10px 12px 0; padding: 7px 10px; border-radius: 10px; background: var(--fl-tile); color: var(--color-ink-secondary); font: 400 12.5px/17px var(--font-sans); overflow-wrap: anywhere; }
+  .fl-strip > svg { flex: none; width: 14px; height: 14px; }
+  .fl-strip[data-tone="bad"] { background: var(--color-danger-soft); color: var(--color-ink); }
+  .fl-strip[data-tone="warn"] { background: var(--color-warning-soft); color: var(--color-ink); }
+  .fl-view { position: relative; flex: 1 1 0; min-height: 220px; margin: 12px 12px 0; overflow: auto; border: 1px solid var(--lk-line); border-radius: 14px; background: var(--color-inset); color: var(--color-ink); }
+  .fl-strip + .fl-view { margin-top: 8px; }
+  .fl-view[data-paper] { background: #fff; color: #18181b; }
+  .fl-view[data-paper="page"] { overflow: hidden; }
+  .fl-view[data-dark] { display: grid; place-items: center; padding: 12px; background: #17181b; color: #f5f5f5; }
+  .fl-view:has(> .fl-pdf) { background: #55585e; }
+  .fl-pdf { display: flex; flex-direction: column; min-height: 100%; padding: 16px 0 12px; }
+  .fl-pdf > div { display: flex; flex: 1 0 auto; flex-direction: column; align-items: center; gap: 12px; }
+  .fl-pdf section { position: relative; flex: none; width: 86%; max-width: 820px; overflow: hidden; background: #fff; color: #222; box-shadow: 0 2px 10px rgb(0 0 0 / 0.35); }
+  .fl-pdf canvas { display: block; width: 100%; height: 100%; }
+  .fl-pdf section > div { position: absolute; inset: 0; }
+  .fl-pdf section > p { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; text-align: center; font: 400 13px/19px var(--font-sans); }
+  .fl-pdf section > a { position: absolute; z-index: 2; }
+  .fl-pdf section > a:hover { background: rgb(37 99 235 / 0.12); }
+  .fl-pdf section > a:focus-visible { outline: 2px solid #2563eb; }
+  /* The words, invisible over the drawn page, so they can be marked, copied and read aloud (the shape pdf.js expects). */
+  .fl-pdf-text { --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); position: absolute; inset: 0; z-index: 1; overflow: clip; color-scheme: only light; line-height: 1; text-align: initial; text-size-adjust: none; transform-origin: 0 0; }
+  .fl-pdf-text :is(span, br) { position: absolute; color: transparent; white-space: pre; cursor: text; transform-origin: 0% 0%; user-select: text; }
+  .fl-pdf-text > :not(.markedContent), .fl-pdf-text .markedContent span:not(.markedContent) { --font-height: 0; --scale-x: 1; --rotate: 0deg; font-size: calc(var(--text-scale-factor) * var(--font-height)); transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
+  .fl-pdf-text .markedContent { display: contents; }
+  .fl-pdf-text ::selection { background: rgb(37 99 235 / 0.3); color: transparent; }
+  .fl-pdf-at { position: sticky; bottom: 12px; z-index: 3; width: fit-content; margin: -14px auto 0; padding: 4px 11px; border-radius: 13px; background: rgb(24 24 27 / 0.82); color: #fff; font: 500 12.5px/18px var(--font-sans); pointer-events: none; }
+  .fl-view > iframe { display: block; width: 100%; height: 100%; border: 0; background: #fff; }
+  .fl-prose { padding: 26px 30px; font: 400 14px/22px var(--font-sans); overflow-wrap: anywhere; }
+  .fl-code { min-width: 0; margin: 0; padding: 14px 16px; font: 400 12.5px/20px var(--font-mono, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .fl-lines { counter-reset: line; }
+  .fl-lines > span { display: block; position: relative; min-height: 20px; padding-inline-start: calc(var(--fl-digits) + 20px); }
+  .fl-lines > span::before { counter-increment: line; content: counter(line); position: absolute; inset-inline-start: 0; width: var(--fl-digits); color: var(--color-ink-secondary); text-align: end; }
+  .fl-lines[data-whole] { display: flex; width: max-content; min-width: 100%; }
+  .fl-lines[data-whole] > .fl-code { white-space: pre; }
+  .fl-numbers { position: sticky; inset-inline-start: 0; flex: none; margin: 0; padding: 14px 4px 14px 16px; background: var(--color-inset); color: var(--color-ink-secondary); font: 400 12.5px/20px var(--font-mono, ui-monospace, monospace); text-align: end; user-select: none; }
+  .fl-table { min-width: 100%; border-collapse: separate; border-spacing: 0; font: 400 12.5px/17px var(--font-sans); }
+  .fl-table :is(th, td) { max-width: 420px; padding: 7px 12px; border-bottom: 1px solid #e4e4e7; border-inline-end: 1px solid #e4e4e7; overflow-wrap: anywhere; text-align: start; vertical-align: top; white-space: pre-wrap; }
+  .fl-table :is(th, td):last-child { border-inline-end: 0; }
+  .fl-table th { position: sticky; top: 0; background: #f4f4f5; font-weight: 600; }
+  .fl-table [data-number] { font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
+  .fl-rest { position: sticky; inset-inline-start: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; font: 400 12.5px/17px var(--font-sans); }
+  .fl-edit { flex: 1 0 auto; min-width: 0; margin: 12px 12px 0; }
+  .fl-more { flex: none; padding: 6px 12px 10px; }
+
+  /* ── A fold ── */
+  .fl-fold { display: flex; align-items: center; gap: 6px; width: 100%; height: 34px; margin-top: 2px; padding: 0 6px; border-radius: 9px; color: var(--color-ink-secondary); font: 500 12.5px/16px var(--font-sans); text-align: start; }
+  .fl-fold:hover { background: var(--fl-tile); }
+  .fl-fold > svg { flex: none; width: 13px; height: 13px; }
+  .fl-versions { margin: 0 0 4px; padding: 0 6px 0 26px; list-style: none; }
+  .fl-versions > li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 34px; font: 400 13px/18px var(--font-sans); }
+  .fl-versions > li > span { flex: 1; min-width: 0; }
+  .fl-versions small { color: var(--color-ink-secondary); font: 400 12.5px/18px var(--font-sans); }
+  .fl-versions .fl-btn { color: var(--color-ink-secondary); }
+  .fl-facts { margin: 0 6px 4px 26px; color: var(--color-ink-secondary); font: 400 12.5px/19px var(--font-sans); }
+  .fl-facts > div { display: flex; gap: 10px; }
+  .fl-facts dt { flex: none; width: 76px; overflow-wrap: anywhere; }
+  .fl-facts dd { min-width: 0; margin: 0; color: var(--color-ink); overflow-wrap: anywhere; }
+  .fl-facts dd small { display: block; color: var(--color-ink-secondary); font: inherit; }
+
+  /* ── The dots menu ── */
+  .fl-menu { position: fixed; z-index: 60; width: 264px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow-y: auto; padding: 6px; border: 1px solid var(--lk-line); border-radius: 14px; background: var(--color-card); color: var(--color-ink); box-shadow: var(--fl-pop); }
+  .fl-menu > button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px; padding: 4px 10px; border-radius: 9px; font: 500 13px/18px var(--font-sans); text-align: start; }
+  .fl-menu > button:is(:hover, :focus-visible) { background: var(--fl-tile); }
+  .fl-menu > button > svg { flex: none; width: 15px; height: 15px; color: var(--color-ink-secondary); }
+  .fl-menu > button > span { flex: 1; min-width: 0; }
+  .fl-menu > button small { display: block; color: var(--color-ink-secondary); font: 400 12px/16px var(--font-sans); }
+  .fl-menu > button[aria-disabled="true"] { opacity: 0.45; }
+
+  /* ── One message in the middle ── */
+  .fl-mid { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 100%; padding: 20px 28px; text-align: center; }
+  .fl-mid > span { display: grid; place-items: center; width: 44px; height: 44px; margin-bottom: 6px; border-radius: 13px; background: var(--fl-tile-h); }
+  .fl-mid > span > svg { width: 16px; height: 16px; }
+  .fl-mid > b { font: 600 14.5px/20px var(--font-sans); }
+  .fl-mid > p { max-width: 300px; margin: 0 0 8px; color: var(--color-ink-secondary); font: 400 13px/19px var(--font-sans); }
+  .fl-acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+
+  /* ── A field to type a name in ── */
+  .fl-form { display: flex; flex: none; flex-wrap: wrap; align-items: flex-end; gap: 6px; margin: 10px 12px 0; padding: 10px 12px; border-radius: 11px; background: var(--fl-tile); }
+  .fl-form > label { flex: 1 1 100%; min-width: 0; color: var(--color-ink-secondary); font: 400 12px/16px var(--font-sans); }
+  .fl-form input { width: 100%; height: 34px; margin-top: 4px; padding: 0 10px; border: 1px solid var(--lk-line-soft); border-radius: 10px; background: var(--color-inset); color: var(--color-ink); font: 400 13px/18px var(--font-sans); }
+}
+
+@layer components {
+  /* ── A row of the list ── */
+  .fl-rows { display: flex; flex-direction: column; min-width: 0; margin: 0; padding: 0; list-style: none; }
+  .fl-row { position: relative; display: flex; flex: none; align-items: center; gap: 10px; min-width: 0; min-height: 48px; padding: 0 6px 0 8px; border-radius: 12px; transition: background-color var(--ui-fast); }
+  .fl-row[data-adding] { padding-block: 6px; }
+  .fl-row:hover { background: var(--fl-tile); }
+  .fl-row[data-on] { background: var(--fl-sel); box-shadow: inset 0 0 0 1px var(--fl-sel-line); }
+  .fl-kind { display: grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: var(--fl-tile) center / cover; }
+  .fl-kind > svg { width: 16px; height: 16px; }
+  .fl-words { flex: 1; min-width: 0; }
+  .fl-words .fl-name { font: 500 13.5px/19px var(--font-sans); }
+  .fl-words small { display: block; overflow: hidden; color: var(--color-ink-secondary); font: 400 12px/16px var(--font-sans); text-overflow: ellipsis; white-space: nowrap; }
+  .fl-words small[data-why] { overflow: visible; overflow-wrap: anywhere; color: var(--color-ink); line-height: 17px; white-space: normal; }
+  .fl-words small.fl-exact { display: flex; gap: 4px; }
+  .fl-exact > .fl-name { flex: 0 1 auto; font: inherit; }
+  .fl-exact > span:last-child { flex: none; }
+  .fl-mark { flex: none; height: 20px; margin-right: 6px; padding: 0 8px; border-radius: 999px; background: var(--fl-sel); color: var(--color-ink); font: 600 11px/20px var(--font-sans); }
+  @media (hover: hover) { .fl-row:is(:hover, :focus-within) .fl-mark { visibility: hidden; } }
+  .fl-progress { display: block; height: 3px; margin-top: 4px; overflow: hidden; border-radius: 2px; background: var(--fl-tile-h); }
+  .fl-progress > i { display: block; height: 100%; border-radius: 2px; background: var(--color-ink); }
+  .fl-ok { display: flex; flex: none; align-items: center; gap: 4px; margin-right: 6px; color: var(--color-ink-secondary); font: 500 12px/16px var(--font-sans); }
+  .fl-ok > svg { width: 14px; height: 14px; }
+  .fl-icon { position: relative; display: grid; flex: none; place-items: center; width: 28px; height: 28px; border-radius: 8px; color: var(--color-ink-secondary); }
+  .fl-icon::after { content: ""; position: absolute; inset: -2px; }
+  .fl-icon:hover { background: var(--fl-tile); color: var(--color-ink); }
+  .fl-icon > svg { width: 15px; height: 15px; }
+  .fl-group { display: flex; flex: none; align-items: center; gap: 8px; min-height: 30px; margin-top: 10px; padding: 0 4px; color: var(--color-ink-secondary); font: 600 12px/16px var(--font-sans); }
+  .fl-group > :first-child { flex: 1; min-width: 0; }
+  .fl-note { margin: 2px 4px 6px; color: var(--color-ink-secondary); font: 400 12.5px/18px var(--font-sans); }
+
+  /* ── The box to drop files in ── */
+  .fl-drop { position: relative; display: flex; flex: none; flex-direction: column; align-items: center; justify-content: center; box-sizing: border-box; height: 176px; margin-top: 10px; padding: 0 20px; overflow: hidden; border: 1.5px dashed var(--color-hairline); border-radius: 14px; color: var(--color-ink-secondary); text-align: center; }
+  .fl-drop > svg { flex: none; width: 36px; height: 36px; margin-bottom: 10px; color: var(--color-ink); opacity: 0.3; pointer-events: none; }
+  .fl-drop > p { display: flex; flex-direction: column; gap: 2px; min-width: 0; max-width: 100%; margin: 0; }
+  .fl-drop b { color: var(--color-ink); font: 600 14px/20px var(--font-sans); }
+  .fl-drop small { min-width: 0; overflow: hidden; font: 400 12.5px/18px var(--font-sans); text-overflow: ellipsis; white-space: nowrap; }
+  .fl-drop > .fl-btn { margin-top: 14px; background: var(--color-card); }
+  .fl-drop > .fl-btn:hover { background: var(--color-raised-hover); }
+  .fl-drop[data-form="low"] { display: grid; grid-template: "i b u" 28px "s s s" 17px / auto auto auto; place-content: center; align-items: center; column-gap: 10px; row-gap: 5px; height: 76px; padding: 0 12px; }
+  .fl-drop[data-form="low"] > p { display: contents; }
+  .fl-drop[data-form="low"] > svg { grid-area: i; width: 20px; height: 20px; margin: 0; }
+  .fl-drop[data-form="low"] b { grid-area: b; min-width: 0; overflow: hidden; font-size: 13.5px; text-overflow: ellipsis; white-space: nowrap; }
+  .fl-drop[data-form="low"] > .fl-btn { grid-area: u; margin: 0 0 0 4px; }
+  .fl-drop[data-form="low"] small { grid-area: s; font-size: 12px; line-height: 17px; }
+  .fl-drop[data-form="big"] { flex: 1; height: auto; min-height: 220px; padding: 0 28px; }
+  .fl-drop[data-form="big"] > svg { width: 56px; height: 56px; margin-bottom: 14px; opacity: 0.24; }
+  .fl-drop[data-form="big"] small { max-width: 300px; margin-top: 4px; font-size: 13px; line-height: 19px; white-space: normal; }
+  .fl-drop[data-form="big"] > .fl-btn { margin-top: 18px; }
+  .fl-drop[data-over] { border: 2px solid var(--color-ink); background: var(--fl-sel); }
+  .fl-drop[data-over] > svg { opacity: 1; }
+  .fl-drop[data-over] small { color: var(--color-ink); }
+  /* The answer to a drag: the whole panel is the target, the list steps back. */
+  .fl-target { position: absolute; inset: 0; z-index: 9; border: 2px solid var(--color-ink); pointer-events: none; }
+  .fl-dim > * { opacity: 0.38; }
+  .fl-wide { width: 100%; height: 48px; border-radius: 12px; font-size: 15px; font-weight: 600; }
+  .fl-wide > svg { width: 18px; height: 18px; }
+  .fl-phone-add { flex: none; margin: 0 -12px; padding: 10px 12px 4px; border-top: 1px solid var(--lk-line); }
+  .fl-phone-add > p { margin: 8px 0 0; color: var(--color-ink-secondary); font: 400 12.5px/17px var(--font-sans); text-align: center; }
+  @media (pointer: coarse) { .fl-row .fl-icon { width: 44px; height: 44px; } }
+  /* On a phone a row is its name; keeping open and editing are on the opened file. */
+  [data-layout="compact"] .fl-row-acts > :not([aria-pressed="true"]) { display: none; }
+
+  /* ── A question inside the panel ── */
+  .fl-veil { position: absolute; inset: 0; z-index: 21; display: flex; align-items: center; padding: 20px; }
+  .fl-dialog { overflow-y: auto; max-height: 100%; width: 100%; max-width: 440px; margin: auto; padding: 16px; border: 1px solid var(--lk-line); border-radius: 14px; background: var(--color-card); box-shadow: var(--fl-pop); }
+  .fl-dialog > b { display: block; font: 600 14.5px/20px var(--font-sans); overflow-wrap: anywhere; }
+  .fl-dialog > p { margin: 6px 0 12px; color: var(--color-ink-secondary); font: 400 13px/19px var(--font-sans); overflow-wrap: anywhere; }
+  .fl-dialog > .fl-acts { justify-content: flex-start; }
+
+  /* ── The list ── */
+  .fl-list { position: relative; display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; padding: 0 12px 12px; }
+  .fl-find { display: flex; flex: none; align-items: center; gap: 8px; height: 36px; padding: 0 4px 0 10px; border: 1px solid var(--lk-line-soft); border-radius: 10px; background: var(--color-inset); color: var(--color-ink-secondary); }
+  .fl-find:focus-within { border-color: var(--color-focus); }
+  .fl-find > svg { flex: none; width: 14px; height: 14px; }
+  .fl-find > input { flex: 1; min-width: 0; height: 100%; background: transparent; color: var(--color-ink); font: 400 13px/18px var(--font-sans); outline: none; }
+  .fl-find > input::placeholder { color: var(--color-ink-secondary); opacity: 1; }
+  .fl-find > input::-webkit-search-cancel-button { display: none; }
+  .fl-scroll { flex: 1; min-height: 0; overflow: hidden auto; padding-bottom: 4px; }
+  .fl-row > .fl-hit { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; min-height: 48px; border-radius: 10px; text-align: start; }
+  .fl-row > .fl-hit::before { content: ""; position: absolute; inset: 0; border-radius: 12px; }
+  .fl-row > .fl-hit:focus-visible { outline: none; }
+  .fl-row > .fl-hit:focus-visible::before { outline: 2px solid var(--color-focus); outline-offset: -2px; }
+  .fl-row[data-folder], .fl-row[data-folder] > .fl-hit { min-height: 38px; }
+  .fl-row[data-folder] .fl-kind { height: 28px; background: none; }
+  .fl-row[data-folder] > .fl-hit > svg { flex: none; width: 14px; height: 14px; margin-right: 4px; color: var(--color-ink-secondary); }
+  .fl-row > .fl-still { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; min-height: 48px; padding-block: 6px; color: var(--color-ink-secondary); }
+  .fl-row > .fl-still small { white-space: normal; }
+  .fl-row-acts { position: relative; z-index: 1; display: flex; flex: none; gap: 2px; }
+  /* Shown for the row under the pointer or the keyboard, and always where there is no pointer to rest on it. */
+  @media (hover: hover) { .fl-row:not(:hover, :focus-within, [data-on]) .fl-row-acts > :not([aria-pressed="true"]) { position: absolute; right: 0; opacity: 0; pointer-events: none; } }
+  .fl-crumbs { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 2px; min-height: 30px; margin-top: 8px; color: var(--color-ink-secondary); font: 500 12.5px/16px var(--font-sans); }
+  .fl-crumbs svg { flex: none; width: 13px; height: 13px; }
+  .fl-crumbs button, .fl-crumbs b { padding: 4px 6px; border-radius: 7px; overflow-wrap: anywhere; text-align: start; }
+  .fl-crumbs button:hover { background: var(--fl-tile); }
+  .fl-crumbs b { color: var(--color-ink); font-weight: 600; }
+  .fl-link { position: relative; flex: none; color: var(--color-ink-secondary); font-weight: 500; text-decoration: underline; text-decoration-color: var(--fl-sel-line); text-underline-offset: 3px; }
+  .fl-link::after { content: ""; position: absolute; inset: -8px -2px; }
+  .fl-link:hover { color: var(--color-ink); }
+  .fl-path { margin: -4px 4px 4px; overflow: hidden; color: var(--color-ink-secondary); font: 400 12px/16px var(--font-sans); text-overflow: ellipsis; white-space: nowrap; }
+
+  /* ── The panel itself ── */
+  .fl-over { box-shadow: -24px 0 48px -12px rgb(0 0 0 / 0.55); }
+  .fl-head { display: flex; flex: none; align-items: center; gap: 4px; height: 56px; padding: 0 8px 0 16px; }
+  .fl-title { flex: 1; min-width: 0; }
+  .fl-title > h2 { display: flex; align-items: center; gap: 8px; min-width: 0; font: 600 14.5px/20px var(--font-sans); outline: none; }
+  .fl-title > h2 > svg { flex: none; width: 14px; height: 14px; }
+  .fl-title > p { overflow: hidden; color: var(--color-ink-secondary); font: 400 12.5px/17px var(--font-sans); text-overflow: ellipsis; white-space: nowrap; }
+  [data-layout="expanded"] > .fl-head { gap: 8px; padding: 0 14px; border-bottom: 1px solid var(--lk-line); }
+  [data-layout="expanded"] > .fl-head > .fl-title { display: flex; align-items: center; gap: 12px; }
+  .fl-title > .fl-whose { height: 32px; padding: 0 11px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--lk-line); color: var(--color-ink); font: 500 13px/32px var(--font-sans); }
+  [data-layout="compact"] > .fl-head { height: 60px; padding: 0 14px; gap: 10px; border-bottom: 1px solid var(--lk-line); }
+  [data-layout="compact"] > .fl-head > .fl-icon { width: 36px; height: 36px; border-radius: 50%; background: var(--fl-tile); color: var(--color-ink); }
+  [data-layout="compact"] .fl-list { padding-top: 12px; }
+  .fl-side { flex: none; width: 380px; border-right: 1px solid var(--lk-line); }
+  .fl-side > div { padding-top: 14px; }
+  .fl-above { flex: none; max-height: 45%; padding: 0 12px 6px; border-bottom: 1px solid var(--lk-line-soft); }
+  .fl-above .fl-list { padding: 0; }
+  .fl-above .fl-group { margin-top: 0; }
+  .fl-foot { display: flex; flex: none; justify-content: flex-end; margin: 0 12px; padding: 10px 4px 12px; border-top: 1px solid var(--lk-line-soft); font: 400 12.5px/18px var(--font-sans); }
+  .fl-foot > .fl-link { color: var(--color-ink); }
+  .fl-back { position: relative; display: inline-flex; flex: none; align-items: center; gap: 4px; height: 30px; margin: -4px 0 4px -4px; padding: 0 8px 0 4px; border-radius: 8px; color: var(--color-ink-secondary); font: 500 12.5px/16px var(--font-sans); }
+  .fl-back:hover { background: var(--fl-tile); color: var(--color-ink); }
+  .fl-back > svg { width: 14px; height: 14px; }
+
+  /* ── The open files ── */
+  .fl-tabs { display: grid; flex: none; column-gap: 2px; align-items: end; height: 38px; padding: 0 12px; overflow-x: auto; overflow-y: hidden; border-bottom: 1px solid var(--lk-line-soft); scrollbar-width: none; }
+  .fl-tab { display: flex; min-width: 0; max-width: 200px; height: 32px; align-self: end; border-radius: 9px 9px 0 0; color: var(--color-ink-secondary); font: 500 12.5px/16px var(--font-sans); }
+  .fl-tab:hover { background: var(--fl-tile); }
+  .fl-tab[data-on] { background: var(--fl-sel); box-shadow: inset 0 -2px 0 var(--color-ink); color: var(--color-ink); }
+  .fl-tab-name { display: flex; min-width: 0; white-space: pre; }
+  .fl-tab-name > :first-child { min-width: 40px; overflow: hidden; text-overflow: ellipsis; }
+  .fl-tab[data-preview] .fl-tab-name { font-style: italic; }
+  .fl-tab > button { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 0 30px 0 10px; border-radius: inherit; }
+  .fl-tab > button > svg { flex: none; width: 13px; height: 13px; }
+  .fl-tab > button > em { flex: none; max-width: 80px; overflow: hidden; font-style: normal; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+  .fl-tabs > .fl-icon { z-index: 1; justify-self: end; align-self: end; width: 24px; height: 24px; margin: 0 3px 4px 0; }
+  .fl-tabs > .fl-icon > svg { width: 12px; height: 12px; }
+}

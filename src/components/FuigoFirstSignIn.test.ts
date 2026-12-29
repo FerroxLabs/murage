@@ -114,7 +114,7 @@ describe("the Chief's first-run card shows Fuigo and Flux only", () => {
     expect(markup).not.toContain(asHtml(FIRST_RUN_COPY.agents["signed-out"].chief));
     // Nothing can answer yet, so it says the key is next, in the words the flow already uses.
     expect(markup).toContain(asHtml(FIRST_RUN_COPY.agents["bare-needs-key"].second));
-    expect(markup).toContain(FIRST_RUN_COPY.agents.detect.action);
+    expect(markup).not.toContain(FIRST_RUN_COPY.agents.detect.action);
   });
 
   it("says the engine in the box is running when it is", async () => {

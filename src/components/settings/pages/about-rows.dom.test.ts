@@ -194,7 +194,7 @@ describe("one Version and updates card", () => {
   it.each([
     ["idle", "check", "updates.check"],
     ["available", "download", "updates.download"],
-    ["downloaded", "install", "updates.restartInstall"],
+    ["downloaded", "install", "updates.restart"],
     ["error", "retry", "updates.retry"],
   ] as const)("preserves the %s updater action inside the merged card", async (status, method, label) => {
     const updater = { check: vi.fn(), download: vi.fn(), install: vi.fn(), retry: vi.fn() };
@@ -246,4 +246,20 @@ describe("the source offer sits at the bottom of the page", () => {
     expect(container.textContent).toContain(sourceVersionLabel(APP_VERSION));
     expect(source.textContent).toBe(t("settings.about.sourceOpen"));
   });
+});
+
+it("About repeats the backup warning and retry never grants permission to skip",async()=>{
+  const install=vi.fn(async()=>{});
+  vi.stubGlobal("muragebox",{updater:{install}});
+  fixture.updater={status:"downloaded",version:"1.0.29",action:"backup-failed"};
+  const {container}=mount(card("about.version"));
+  const row=container.querySelector("#updates-heading")!;
+  expect(row.textContent).toContain(t("updates.backupFailed"));
+  const retry=[...row.querySelectorAll("button")].find(b=>b.textContent==="Try again")!;
+  const skip=[...row.querySelectorAll("button")].find(b=>b.textContent==="Update without a backup")!;
+  expect([!!retry,!!skip]).toEqual([true,true]);
+  act(()=>{retry.click();retry.click();});
+  expect(install.mock.calls).toEqual([[false],[false]]);
+  act(()=>skip.click());
+  expect(install.mock.calls.at(-1)).toEqual([true]);
 });

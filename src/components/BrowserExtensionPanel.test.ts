@@ -21,7 +21,7 @@ describe("browser extension panel",()=>{
  it("shows live controls and site meaning without permission overclaim",()=>{const markup=renderToStaticMarkup(createElement(BrowserExtensionPanelView,props()));expect(markup).toContain("Connected through Murage for Chrome");expect(markup).toContain("Use my Chrome</h3>");expect(markup).toContain("Site access permits reading");expect(markup).toContain("Resume here or in the side panel after checking the page");expect(markup).toContain("Site access for https://example.com");});
  it("only offers profile selector for multiple profiles",()=>{const single=renderToStaticMarkup(createElement(BrowserExtensionPanelView,props()));expect(single).not.toContain("Connected browser profile");const multiple=renderToStaticMarkup(createElement(BrowserExtensionPanelView,{...props(),status:{...status,profiles:[...status.profiles,{profileId:"two",browser:"Edge"}]}}));expect(multiple).toContain("Connected browser profile");});
  it("Stop and site controls dispatch the exact binding and origin",()=>{const p=props();const tree=BrowserExtensionPanelView(p);find(tree,item=>item.children==="Stop")!.onClick();expect(p.onAction).toHaveBeenCalledWith("stop","binding");find(tree,item=>item["aria-label"]==="Site access for https://example.com")!.onChange({target:{value:"never"}});expect(p.onSite).toHaveBeenCalledWith("binding","https://example.com","never");});
- it("pause and stop are disabled after Stop",()=>{const p=props();const tree=BrowserExtensionPanelView({...p,status:{...status,bindings:[{...status.bindings[0],state:"stopped"}]}});expect(find(tree,item=>item.children==="Stop")!.disabled).toBe(true);expect(find(tree,item=>item.children==="Pause")!.disabled).toBe(true);});
+ it("pause and stop are not drawn after Stop",()=>{const p=props();const tree=BrowserExtensionPanelView({...p,status:{...status,bindings:[{...status.bindings[0],state:"stopped"}]}});expect(find(tree,item=>item.children==="Stop")).toBeUndefined();expect(find(tree,item=>item.children==="Pause")).toBeUndefined();});
  it("offline errors replace indefinite checking with repair action",()=>{const markup=renderToStaticMarkup(createElement(BrowserExtensionPanelView,{...props(),status:null,error:"Murage is offline"}));expect(markup).toContain("Browser connection unavailable");expect(markup).not.toContain("unpacked development extension");expect(markup).toContain('role="alert"');expect(markup).toContain('data-step="1" data-state="current"');expect(markup).not.toContain("Checking browser connection");});
 });
 
@@ -65,15 +65,15 @@ it("the lowered-sites notice comes from the status poll, without the sites list 
   expect(renderToStaticMarkup(createElement(BrowserApprovedSites, { bot, phone: false, sitesLowered: true }))).toContain('data-note="lowered"');
   expect(renderToStaticMarkup(createElement(BrowserApprovedSites, { bot, phone: false }))).not.toContain('data-note="lowered"');
 });
-it("Start a new task shows only for a stopped task and only when the server advertises its route",()=>{
+it("Start again shows only for a stopped task and only when the server advertises its route",()=>{
   const stopped={...status,bindings:[{...status.bindings[0],state:"stopped" as const}]};
   const p=props();
-  expect(renderToStaticMarkup(createElement(BrowserExtensionPanelView,{...p,onStartNew:p.onAction,status:stopped}))).not.toContain("Start a new task");
+  expect(renderToStaticMarkup(createElement(BrowserExtensionPanelView,{...p,onStartNew:p.onAction,status:stopped}))).not.toContain("Start again");
   const withRoute={...stopped,startTaskRoute:"/api/bots/x/browser-extension/start-task"};
   const q={...props(),onStartNew:vi.fn()};
-  expect(renderToStaticMarkup(createElement(BrowserExtensionPanelView,{...q,status:withRoute}))).toContain("Start a new task");
+  expect(renderToStaticMarkup(createElement(BrowserExtensionPanelView,{...q,status:withRoute}))).toContain("Start again");
   find(BrowserExtensionPanelView({...q,status:withRoute}),item=>item["data-action"]==="start-new-task")!.onClick();expect(q.onStartNew).toHaveBeenCalledWith("binding");
-  expect(renderToStaticMarkup(createElement(BrowserExtensionPanelView,{...q,status:{...withRoute,bindings:[{...withRoute.bindings[0],state:"active" as const}]}}))).not.toContain("Start a new task");
+  expect(renderToStaticMarkup(createElement(BrowserExtensionPanelView,{...q,status:{...withRoute,bindings:[{...withRoute.bindings[0],state:"active" as const}]}}))).not.toContain("Start again");
   for(const bad of ["https://evil.example/x","//evil.example","/api/../x","javascript:alert(1)",""])expect(startNewTaskRoute({...stopped,startTaskRoute:bad}),bad).toBeNull();
   expect(startNewTaskRoute(withRoute)).toBe("/api/bots/x/browser-extension/start-task");
  });

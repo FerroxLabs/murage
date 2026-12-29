@@ -31,7 +31,7 @@ const { Composer } = await import("./Composer");
 
 const posixOnly = describe.skipIf(process.platform === "win32");
 const realFetch = globalThis.fetch;
-let server: VerificationServer, headers: Record<string, string>, roomId = "", seeded = "", restore: () => void;
+let server: VerificationServer, headers: Record<string, string>, roomId = "", offRoomId = "", seeded = "", restore: () => void;
 const roster = async () => await (await realFetch(`${server.info.url}/api/bots?messages=0`, { headers })).json() as { bots: AppState["bots"]; groups: AppState["groups"] };
 const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); }); };
 
@@ -50,10 +50,16 @@ posixOnly("q1026-pillsui paperclip menu through the booted server", () => {
       materializeProjectCreation(store,'seeded-project');
       const room=store.createGroup('Fixture room',[lead.id],false,undefined,{completed:true});
       fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR,'room-id'),room.id);
+      const off=store.createGroup('Memory off room',[lead.id],false,undefined,{completed:true});
+      const {ensureScope}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/memory/policy.ts")).href)});
+      database().prepare("INSERT INTO memory_scope_bindings VALUES('memory-owner-settings',?,'owner','owner',0,'granted',?) ON CONFLICT(id) DO UPDATE SET intent=excluded.intent")
+        .run(ensureScope('conversation','direct'),JSON.stringify({excludedThreadIds:[off.threadId]}));
+      fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR,'off-room-id'),off.id);
     ` }).catch((error: Error) => { const log = /see (\S+)$/.exec(error.message)?.[1]; throw new Error(`${error.message}\n${log ? readFileSync(log, "utf8").slice(-3000) : ""}`); });
     const proof = await (await realFetch(`${server.info.url}/api/desktop-secret`)).json() as { secret: string };
     headers = { "content-type": "application/json", "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
     roomId = readFileSync(join(server.info.dataDir, "room-id"), "utf8");
+    offRoomId = readFileSync(join(server.info.dataDir, "off-room-id"), "utf8");
     restore = installDOMHarness();
     Object.defineProperty(HTMLElement.prototype, "scrollTo", { configurable: true, value() {} });
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value() {} });
@@ -86,6 +92,9 @@ posixOnly("q1026-pillsui paperclip menu through the booted server", () => {
     mount(h(GroupView, { group: group! }));
     await flush();
     await vi.waitFor(() => { if (!clip()) throw new Error("paperclip not drawn yet"); }, { timeout: 5000 }).catch(() => {});
+    // The room asks the server whether there is anything to add from a private chat; the menu follows its answer.
+    const offered = await (await realFetch(`${server.info.url}/api/groups/${id}/room-shares`, { headers })).json() as { botIds?: string[] };
+    if (offered.botIds?.length !== 0) await vi.waitFor(async () => { await flush(); if (clip()?.getAttribute("aria-haspopup") !== "menu") throw new Error("menu not offered yet"); }, { timeout: 5000 }).catch(() => {});
     await flush();
   };
   const picked = () => {
@@ -135,6 +144,18 @@ posixOnly("q1026-pillsui paperclip menu through the booted server", () => {
     await vi.waitFor(() => { if (!asks.length) throw new Error("no ask yet"); }, { timeout: 5000 }).catch(() => {});
     await flush();
     expect({ asks, answered: Boolean(document.querySelector('[role="status"]')?.textContent) || !lookFor() }, "Find posts to the room-share route and shows its answer").toEqual({ asks: ["POST 200"], answered: true });
+  });
+
+  it("a room with memory off, where the server refuses every ask, keeps the one-click file picker (ASK-12-22-5)", async () => {
+    const refused = await realFetch(`${server.info.url}/api/groups/${offRoomId}/room-shares`, { method: "POST", headers, body: JSON.stringify({ botId: fixture.state.groups.find((row) => row.id === offRoomId)!.memberIds[0], query: "fixture" }) });
+    expect(refused.status, "set-up: the server refuses here").toBe(403);
+    await mountRoom(offRoomId);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await flush();
+    const files = picked();
+    await click(clip()!);
+    expect({ popup: clip()?.getAttribute("aria-haspopup") ?? null, picker: files.mock.calls.length, menu: items().length }).toEqual({ popup: null, picker: 1, menu: 0 });
+    files.mockRestore();
   });
 
   it("B6.4 Escape closes the menu and gives focus back to the paperclip", async () => {

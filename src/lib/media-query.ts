@@ -24,6 +24,10 @@ export function useNarrowViewport(): boolean {
   return narrow;
 }
 
+/** Too low for what a room stacks above its messages (title, tools, tabs, instructions) and a waiting card as well: a phone on
+ * its side. There Stop stands in the header (StopTurn.tsx). */
+export const SHORT_MEDIA_QUERY = "(max-height: 500px)";
+
 /** A finger is the primary pointer: phones, and tablets without a trackpad. */
 export const COARSE_POINTER_QUERY = "(pointer: coarse)";
 

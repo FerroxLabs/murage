@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { api, useStore, type InstanceInfo } from "@/state/store";
+import { raiseTransientError } from "@/state/chat-error";
+import { isCloudHome } from "@/lib/cloud-workspace";
+import { canSignInHere, fluxConfigured, fluxReadyOf, LAUNCH_HIDDEN_ENGINES } from "@/lib/cloud-signin-status";
+import { currentLocalEngineLogin } from "@/lib/engine-signin-surface";
+import { fluxDesktopSigninEnabled } from "@/lib/feature-flags";
+import { fluxBridge, readFluxStatus, saveAndProveFluxKey } from "@/lib/flux-key-paste";
+import { FluxRouterConnection } from "./FluxRouterConnection";
+import { fluxSigninBridge, signInAndProveFlux } from "@/lib/flux-signin";
+import { useDesktopSurface } from "@/lib/use-surface";
+import { t } from "@/lib/i18n";
+import { EngineSignInButton, primary } from "./EngineSignInButton";
+import { BrowserSignInDialog, offerShownHere, runOfferSignIn, type BrowserSignInTarget } from "./cloud/BotSignInOffer";
+import { usableFuigo } from "./engine/UseFuigoInstead";
+import type { SignedOutEngineRow } from "@/lib/signed-out-engines";
+import type { FuigoWall } from "./engine/SignInWall";
+
+const ModelsSettings = lazy(() => import("./ModelsSettings").then(module => ({ default: module.ModelsSettings })));
+
+type Home = { codexPlan?: boolean; claudeAgent?: boolean; bots?: { id: string; engine: string; signedIn: boolean; signedInEngines?: string[] }[] };
+const secondary = "min-h-11 rounded-lg border border-hairline/50 bg-control px-3 py-2 font-medium text-ink hover:bg-raised-hover focus-visible:ring-2 focus-visible:ring-accent";
+
+export function useEngineHome(enabled: boolean, id: string, users?: SignedOutEngineRow["usedBy"]) {
+  const [home, setHome] = useState<Home>();
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    api("/api/cloud/engine-signins").then(result => { if (live) setHome(result); }).catch(() => {});
+    return () => { live = false; };
+  }, [enabled, id, users]);
+  return home;
+}
+
+export function EngineChoice({ bot, instance, messageId, inbox, onDone, children }: {
+  messageId?: string; inbox?: { threadId?: string; home?: Home };
+  bot: FuigoWall["bot"]; instance: InstanceInfo; onDone?: () => void; children?: ReactNode;
+}) {
+  const owner = useDesktopSurface();
+  const { state, dispatch, refreshInstances } = useStore();
+  const cloud = isCloudHome();
+  const reading = useEngineHome(cloud && owner === true && !inbox, bot.id);
+  const home = inbox?.home ?? reading;
+  const [browser, setBrowser] = useState<BrowserSignInTarget>();
+  const [openAI, setOpenAI] = useState(false);
+  const [paste, setPaste] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const pressing = useRef(false);
+  const pastedRevision = useRef<string | undefined>(undefined);
+  const credit = useId();
+  const kind = instance.driverKind;
+  if (!owner) return null;
+
+  const threadId = inbox ? inbox.threadId : bot.threadId;
+  const fuigo = usableFuigo(state.instances);
+  // Before desktop connection the catalogue has its Flux rows filtered out.
+  const ready = fluxReadyOf(state.config);
+  const canInstant = ready ? fuigo?.models.options.some(model => model.id === "flux-auto")
+    : !cloud && !fluxConfigured(state.config) && state.instances.filter(i => i.driverKind === "fuigoAgent" && i.enabled !== false && i.snapshot.state === "available").length === 1;
+  const name = state.bots.find(b => b.id === bot.id)?.name ?? bot.id;
+  const offered = !cloud || (home && !LAUNCH_HIDDEN_ENGINES.includes(kind)
+    && !(kind === "claudeAgent" && home.claudeAgent === false)
+    && state.instances.some(i => i.instanceId === instance.instanceId && i.enabled !== false));
+  const plan = offered && instance.snapshot.state === "available" &&
+    (cloud ? canSignInHere(kind) && offerShownHere(kind) && !(kind === "codex" && home?.codexPlan === false)
+      : instance.install?.signInCommand && currentLocalEngineLogin());
+  const key = offered && !cloud && ["claudeAgent", "codex", "grok", "grokAgent", "qwenAgent", "hermesAgent", "openai-compat", "opencodeGo"].includes(kind);
+  const label = kind === "claudeAgent" ? t("engineChoice.claude") : kind === "codex" ? t("engineChoice.chatgpt")
+    : kind === "grokAgent" ? t("engineChoice.grok") : t("engineSignIn.button", { name: instance.displayName });
+  const target = { bot: { id: bot.id, name }, engine: kind, label: instance.displayName };
+  const models = (anchor?: string) => dispatch({ type: "toggleAppSettings", open: true, section: "models", anchor });
+  async function instant(rawKey?: string) {
+    if (pressing.current) {
+      if (rawKey !== undefined) throw new Error(t("common.checkAgain"));
+      return;
+    }
+    pressing.current = true;
+    setBusy(true);
+    setError("");
+    let moving = false;
+    try {
+      if (rawKey !== undefined) {
+        const status = await readFluxStatus(api);
+        if (status.configured && status.revision !== pastedRevision.current) throw new Error(t("common.checkAgain"));
+        const proof = await saveAndProveFluxKey(rawKey, { status, bridge: fluxBridge(), request: api, onStored: saved => { pastedRevision.current = saved.revision; }, desktop: !!window.muragebox, refresh: refreshInstances });
+        if (proof !== "proved") throw new Error(t("engineChoice.failed"));
+        setPaste(false);
+      } else if (paste) {
+        return;
+      } else if (!ready) {
+        const bridge = fluxSigninBridge();
+        if (!bridge || !fluxDesktopSigninEnabled(state.config)) {
+          setPaste(true);
+          return;
+        }
+        const result = await signInAndProveFlux({ bridge, request: api, refresh: refreshInstances, answer: async () => {} });
+        if (!result.ok || result.proof !== "proved") { setError(t("engineChoice.failed")); return; }
+      }
+      moving = true;
+      const result = await api("/api/bots/" + bot.id + "/use-fuigo", {
+        method: "POST", body: JSON.stringify({ threadId, messageId, inboxInstanceId: inbox && instance.instanceId, engineRev: bot.engineRev ?? 0, fluxAuto: true }),
+      });
+      if (result.notice) raiseTransientError(dispatch, t(result.checkConversation ? "engineChoice.checkMove" : "engineChoice.moved", { name: result.bot.name }));
+      onDone?.();
+    } catch {
+      if (!moving && rawKey !== undefined) throw new Error(t("engineChoice.failed"));
+      setError(t(moving ? "engineChoice.checkChat" : "engineChoice.failed"));
+    }
+    finally { pressing.current = false; setBusy(false); }
+  }
+  if (!canInstant && !paste && !plan && !key && !children) return null;
+  return <section data-engine-choices aria-label={instance.displayName} className="my-2 grid min-w-0 gap-2 rounded-xl border border-hairline/50 bg-card p-3 text-left text-[13px] leading-5 text-ink [overflow-wrap:anywhere]">
+    <strong>{name} · {instance.displayName}</strong>
+    {canInstant && !paste && <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <button type="button" className={primary + " min-h-11 min-w-0 grow basis-64 text-balance"} aria-describedby={credit} disabled={busy} onClick={() => void instant()}>{t("engineChoice.instant")}</button>
+      <p className="grow basis-44 text-[12.5px] text-ink-secondary" id={credit}>{t("engineChoice.credit")}</p>
+    </div>}
+    {paste && <FluxRouterConnection configured={false} onSave={instant}
+      onTest={() => api("/api/flux-connection/test", { method: "POST" })} onDisconnect={async () => setPaste(false)} />}
+    {error && <p role="alert" className="text-danger">{error}</p>}
+    {children}
+    {plan && (cloud
+      ? <button type="button" className={secondary} disabled={busy} onClick={() => void runOfferSignIn(bot.id, kind, { setBusy, setError, openBrowser: () => setBrowser(target) })}>{label}</button>
+      : <EngineSignInButton className="[&>button]:min-h-11 [&>button]:w-full" secondary label={label} instanceId={instance.instanceId} name={instance.displayName} command={instance.install?.signInCommand} onDone={onDone}
+          onSignedIn={() => api("/api/engine-signin-probe", { method: "POST", body: JSON.stringify({ instanceId: instance.instanceId, signedIn: true, botId: bot.id, threadId, messageId }) })
+            .then(result => result.notice ? t("engineChoice.unsent") : undefined)
+            .catch(() => { setError(t("engineChoice.checkChat")); return undefined; })} />)}
+    {key && <button type="button" className={kind === "codex" ? "min-h-11 text-xs text-accent underline underline-offset-2 focus-visible:ring-2 focus-visible:ring-accent" : secondary}
+      aria-expanded={kind === "codex" && !cloud ? openAI : undefined} onClick={() => {
+        if (kind === "codex") setOpenAI(!openAI);
+        else models("models-heading");
+      }}>{t("engineChoice.add")}</button>}
+    {key && kind === "codex" && openAI && <Suspense fallback={null}><ModelsSettings openAIOnly /></Suspense>}
+    {browser && <BrowserSignInDialog target={browser} onClose={() => { setBrowser(undefined); onDone?.(); }} />}
+  </section>;
+}

@@ -111,7 +111,9 @@ posixOnly("deny by default on a running server", () => {
       for (const method of METHODS) {
         const kind = routeClass(method, path);
         // Never replay a turn or a routine: the sweep is about the gate.
-        const bot = await call(method, path, { ...bare, authorization: `Bearer ${botToken}` });
+        // An internal route is the turn's own: a wrong request there with its live credential ends the turn, and with it the credential
+        // every later check needs. Its gate check takes a credential no turn holds.
+        const bot = await call(method, path, { ...bare, authorization: `Bearer ${kind === "internal" ? "0".repeat(48) : botToken}` });
         if (kind === "desktop") {
           desktopChecked++;
           const plain = await call(method, path);
@@ -484,9 +486,11 @@ posixOnly("deny by default on a running server", () => {
 
   it("the phone's companion still reaches its routes; a bot's credential does not", async () => {
     const phone = { "x-murage-companion": "1", "x-murage-companion-token": COMPANION_TOKEN };
-    const inbox = await call("GET", "/api/inbox", phone);
-    expect(inbox.status).toBe(200);
-    expect((await call("POST", "/api/inbox/state", phone)).status).not.toBe(403);
+    // the Inbox is the owner's list: their own phone also carries the owner's proof, without it the same door gets none (efadb815371)
+    const ownPhone = { ...phone, "x-murage-paired-profile": COMPANION_TOKEN };
+    expect((await call("GET", "/api/inbox", ownPhone)).status).toBe(200);
+    expect((await call("GET", "/api/inbox", phone)).status).toBe(404);
+    expect((await call("POST", "/api/inbox/state", ownPhone)).status).not.toBe(403);
     expect((await call("GET", "/api/inbox", { authorization: `Bearer ${botToken}` })).body).toEqual({ error: DESKTOP_ONLY_SENTENCE });
     expect((await call("GET", "/api/inbox")).status).toBe(404);
     // The phone's conversation routes carry the door header, not the owner proof, and still work.

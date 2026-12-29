@@ -2438,7 +2438,7 @@ var WRAPPERS = {
   nsenter: spec("-a --all -m -u -i -n -p -U -C -T --preserve-credentials", "-t --target -r --root -w --wd -S -G", { cwd: /* @__PURE__ */ new Set(["-w", "--wd"]) }),
   flock: spec("-s -x -u -n -o -c -E --shared --exclusive --unlock --nonblock --close --conflict-exit-code", "-w --timeout -E", { scripts: /* @__PURE__ */ new Set(["-c", "--command"]), positional: 1 }),
   taskset: spec("-a --all-tasks -p --pid", "-c --cpu-list", { positional: 1 }),
-  chrt: spec("-f -r -b -o -i -d -a -p -R --fifo --rr --batch --other --idle --deadline --all-tasks --pid --reset-on-fork", "-T -P -D", { positional: 1 }),
+  chrt: spec("-f -r -b -o -i -d -a -p -R --fifo --rr --batch --other --idle --deadline --all-tasks --pid --reset-on-fork", "-T -P -D", { positional: 1, positionalNumber: true }),
   "systemd-run": spec("--scope --user --system --pty -P --pipe -p --wait --collect --no-block -q --quiet -G", "--unit --description --slice --property --uid --gid --nice --setenv --working-directory -E -p", { cwd: /* @__PURE__ */ new Set(["--working-directory"]) }),
   strace: spec("-f -ff -v -x -xx -c -C -i -q -qq -r -t -tt -ttt -T -y -yy -z -Z", "-e -o -p -s -P -u -E -b -a -O -S -X", { positional: 0 }),
   ltrace: spec("-f -i -r -t -tt -ttt -T -S -C -w", "-e -o -p -s -u -A -n -x -l")
@@ -2947,7 +2947,7 @@ function unwrap(words2, ctx) {
         i++;
         continue;
       }
-      if ((wrapper2.positional ?? 0) > positional) {
+      if ((wrapper2.positional ?? 0) > positional && (!wrapper2.positionalNumber || /^\d+$/.test(text4))) {
         if (positional === 0 && wrapper2.userPositional) user = word;
         if (positional === 0 && wrapper2.rootUnless) root = word;
         positional++;
@@ -7672,12 +7672,14 @@ function commandRoles(words2, dialect = "posix", sourceWords) {
         operands = operands.slice(1);
       }
     }
-    const positional = name2 === "timeout" || name2 === "chrt" || name2 === "flock" || name2 === "taskset" && !parsed2.items.some((i) => i.key === "-c" || i.key === "--cpu-list");
+    const priority = name2 === "chrt" && (operands[0]?.value === void 0 || /^\d+$/.test(operands[0].value));
+    const positional = name2 === "timeout" || priority || name2 === "flock" || name2 === "taskset" && !parsed2.items.some((i) => i.key === "-c" || i.key === "--cpu-list");
     if (positional && operands[0]) {
       const item = operands[0];
       put(start + item.arg, item.value, name2 === "flock" ? "write" : "value");
       operands = operands.slice(1);
     }
+    if (name2 === "chrt" && operands[0]?.value === "--") operands = operands.slice(1);
     if (!operands[0]) {
       result.program = name2;
       result.known = true;
@@ -11767,7 +11769,11 @@ function evidenceScan(source2, state) {
           }
           if (/^(?:-[ughnCDSfoa]|--(?:user|group|host|chdir|split-string|format|output))$/.test(option)) index++;
         }
-        if (["timeout", "flock", "chrt", "taskset"].includes(wrapper2)) index++;
+        if (["timeout", "flock", "taskset"].includes(wrapper2)) index++;
+        if (wrapper2 === "chrt") {
+          if (words2[index] === unresolved || /^\d+$/.test(words2[index] ?? "")) index++;
+          if (words2[index] === "--") index++;
+        }
         program = (words2[index++] ?? "").split(/[\\/]/).at(-1).toLowerCase();
       }
       const args = words2.slice(index);
@@ -12993,7 +12999,7 @@ var hosts = [
   wrapper("timeout", "v", "ks", "foreground preserve-status verbose", "kill-after signal", {}, { lead: 1 }),
   wrapper("stdbuf", "", "ioe", "", "input output error"),
   wrapper("taskset", "ap", "c", "all-tasks pid", "cpu-list", {}, { lead: 1, leadUnless: ["c", "cpu-list"] }),
-  wrapper("chrt", "afmobprRvdi", "PTD", "all-tasks fifo max other batch pid reset-on-fork rr verbose deadline idle", "sched-runtime sched-period sched-deadline", {}, { lead: 1 }),
+  wrapper("chrt", "afmobprRvdi", "PTD", "all-tasks fifo max other batch pid reset-on-fork rr verbose deadline idle", "sched-runtime sched-period sched-deadline", {}, { lead: 1, leadNumeric: true }),
   wrapper("flock", "enouxsvF", "wEc", "exclusive nonblock unlock shared verbose no-fork close", "timeout wait conflict-exit-code command", { c: "source", command: "source" }, { positional: "lock-then-program" }),
   wrapper("caffeinate", "dimsu", "tw"),
   wrapper("setsid", "cfw", "", "ctty fork wait"),
@@ -13462,7 +13468,12 @@ function inspectHost(host, input, x) {
     }
     return { argv: next, raw: nextRaw };
   }
-  const lead = host.lead && !host.leadUnless?.some((name) => read2.flags.has(name)) ? host.lead : 0;
+  let lead = host.lead && !host.leadUnless?.some((name) => read2.flags.has(name)) ? host.lead : 0;
+  if (host.leadNumeric) {
+    const first = str(rest[0]);
+    if (first !== void 0 && !/^\d+$/.test(first)) lead = 0;
+    if (str(rest[lead]) === "--") lead++;
+  }
   return { argv: rest.slice(lead), raw: raw.slice(read2.restAt + lead) };
 }
 
@@ -14236,8 +14247,34 @@ function readSh(text4, depth, noCertainty) {
     const start2 = i;
     let level = 1, quote = "";
     const heredocs = [];
+    const cases = [];
+    let at = "command";
     while (i < text4.length) {
+      if (end === ")" && !quote && at !== "comment" && !/[\s;&|()]/.test(text4[i]) && (i === start2 || /[\s;&|()]/.test(text4[i - 1])) && text4.slice(i, i + 2) !== "\\\n") {
+        const name = /^([^\s;&|()<>'"\\$`]+)(?:[\s;&|()<>]|$)/.exec(text4.slice(i, i + 64))?.[1], inCase = cases.at(-1) === level;
+        if (text4[i] === "#") at = "comment";
+        else if (at === "subject") at = "in";
+        else if (at === "in") {
+          if (inCase) at = name === "in" ? "pattern" : "argument";
+        } else if (name === "esac" && inCase && at !== "argument") {
+          cases.pop();
+          at = "argument";
+        } else if (name === "case" && at === "command") {
+          cases.push(level);
+          at = "subject";
+        } else if (at === "command" && !/^(?:then|do|else|elif|if|while|until|!|time|\{)$/.test(name ?? "")) at = "argument";
+      }
       const ch = text4[i++];
+      if (!quote) {
+        if (at === "comment" && cases.length && ch !== "\n") continue;
+        if (ch === "\n" && (at === "argument" || at === "comment")) at = "command";
+        else if ((at === "argument" || at === "command") && /[;&|(]/.test(ch)) at = ch === ";" && /[;&]/.test(text4[i] ?? "") && cases.at(-1) === level ? "pattern" : "command";
+        if (ch === ")" && cases.at(-1) === level) {
+          at = "command";
+          continue;
+        }
+        if (ch === ")" && at === "pattern" && cases.at(-1) === level - 1) at = "command";
+      }
       if (ch === "\\" && quote !== "'") {
         i++;
         continue;
@@ -14582,6 +14619,10 @@ function readSh(text4, depth, noCertainty) {
       finish(text4[i + 1] === ch ? ch + ch : ch);
       i += text4[i + 1] === ch ? 2 : 1;
       if (header === "for") header = void 0;
+      continue;
+    }
+    if (ch === "(" && header === "case") {
+      i++;
       continue;
     }
     if (ch === "(" || ch === "{" && /\s/.test(text4[i + 1] ?? "")) {
@@ -16676,7 +16717,9 @@ var RootRegistry = class {
   snapshot() {
     this.ensureBuilt();
     if (this.buildFault) throw Error("wipe-root-inventory-unavailable");
-    return [...new Set([...this.owners.values()].flatMap((paths2) => [...paths2.values()].flatMap((forms) => [...forms])))];
+    const roots2 = /* @__PURE__ */ new Set();
+    for (const paths2 of this.owners.values()) for (const forms of paths2.values()) for (const form of forms) roots2.add(form);
+    return [...roots2];
   }
   rootForOwner(owner) {
     this.ensureBuilt();
@@ -16701,10 +16744,18 @@ var RootRegistry = class {
 var registeredWipeProjects = new RootRegistry();
 
 // server/wipe/decide.ts
+var SERIOUS = { "fs-root": 7, "drive-root": 6, home: 5, "homes-parent": 5, "os-dir": 4, "murage-data": 3, disk: 2, "project-root": 1 };
 function decide(effects, classifier) {
-  for (const effect of effects) {
+  let worst = { k: "run" }, rank = 0;
+  for (const effect of effects) try {
     if (effect.k === "write" || effect.k === "delete" && effect.recursive === false) continue;
-    if (effect.k === "disk-tool" || effect.k === "device-write" && classifier.isDevice(effect.target)) return { k: "card", rule: "disk-erase", what: "This would erase or repartition a disk. Run it anyway?", effect };
+    if (effect.k === "disk-tool" || effect.k === "device-write" && classifier.isDevice(effect.target)) {
+      if (SERIOUS.disk > rank) {
+        rank = SERIOUS.disk;
+        worst = { k: "card", rule: "disk-erase", what: "This would erase or repartition a disk. Run it anyway?", effect };
+      }
+      continue;
+    }
     if (effect.k === "device-write") continue;
     const targets = effect.k === "uncertain-operands" ? effect.words : effect.k === "move-away" ? [effect.source] : effect.k === "sync-wipe" ? [effect.dest] : effect.k === "delete" || effect.k === "git-clean" ? [effect.target] : [];
     for (const target of targets) {
@@ -16713,10 +16764,14 @@ function decide(effects, classifier) {
       if (!root || effect.k === "git-clean" && root === "project-root" || root === "project-root" && target.k === "known" && target.dirsOnly) continue;
       const rule = root === "fs-root" || root === "drive-root" ? "delete-root" : root === "home" || root === "homes-parent" ? "delete-home" : "delete-system-folder";
       const description = { "fs-root": "the whole filesystem", "drive-root": "a whole drive", "home": "your whole home folder", "homes-parent": "the home folders", "os-dir": "a whole operating system folder", "murage-data": "all Murage data", "project-root": "your whole project folder" }[root];
-      return { k: "card", rule, what: effect.k === "move-away" ? `This would move ${description} away. Run it anyway?` : `This would wipe ${description}. Run it anyway?`, effect, root };
+      if (SERIOUS[root] <= rank) continue;
+      rank = SERIOUS[root];
+      worst = { k: "card", rule, what: effect.k === "move-away" ? `This would move ${description} away. Run it anyway?` : `This would wipe ${description}. Run it anyway?`, effect, root };
     }
+  } catch (error) {
+    if (!rank) throw error;
   }
-  return { k: "run" };
+  return worst;
 }
 var faultVerdict = () => ({ k: "card", rule: "wipe-check-fault", what: "Murage couldn't finish checking this command for a whole-drive wipe. Run it anyway?" });
 

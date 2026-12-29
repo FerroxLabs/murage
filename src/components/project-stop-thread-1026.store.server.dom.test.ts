@@ -148,14 +148,17 @@ posixOnly("q1026-stopthread: one project thread's Stop, Inject and busy line are
     const other = await startThread(id, "finch"), open = await startThread(id, "wren");
     await openPage(id);
     await settle(() => Boolean(button("Stop this turn")));
-    const before = await working(id);
+    const { workingThreads } = await room(id);
+    const before = Object.keys(workingThreads).sort();
+    const turnStartedAt = workingThreads[open].startedAt;
+    expect(turnStartedAt).toBeTypeOf("number");
     const pressed = await press("Stop this turn");
     await settle(async () => !(await working(id)).includes(open));
     const after = await working(id);
     finish("finch"); finish("wren");
     await settle(async () => !(await working(id)).length);
     expect({ before, pressed, posted: interrupts, after, other: await answers(other), open: await answers(open) }).toEqual({
-      before: [other, open].sort(), pressed: true, posted: [{ threadId: open }], after: [other], other: ["Answer from finch"], open: [],
+      before: [other, open].sort(), pressed: true, posted: [{ threadId: open, turnStartedAt }], after: [other], other: ["Answer from finch"], open: [],
     });
     // the stopped thread's own box is free again
     await settle(() => !button("Stop this turn"));
@@ -168,13 +171,15 @@ posixOnly("q1026-stopthread: one project thread's Stop, Inject and busy line are
     await openPage(id);
     await remote("POST", `/api/groups/${id}/messages`, { text: "One more thing", threadId: open, responderId: bots.wren, sendId: `stopthread-inject-${open}` });
     await settle(() => Boolean(button("Inject queued message now")));
+    // 1.0.28: a turn runs in this thread, so Stop is there too, whatever waits behind it.
+    const stopBeside = Boolean(button("Stop this turn"));
     const pressed = await press("Inject queued message now");
     await settle(async () => queued(open) === 0 && (await working(id)).includes(open));
     const after = await working(id);
     finish("finch"); finish("wren");
     await settle(async () => !(await working(id)).length);
-    expect({ pressed, posted: interrupts, after, other: await answers(other), open: await answers(open) }).toEqual({
-      pressed: true, posted: [{ threadId: open, queueIds: [expect.any(String)] }], after: [other, open].sort(), other: ["Answer from finch"], open: ["Answer from wren"],
+    expect({ stopBeside, pressed, posted: interrupts, after, other: await answers(other), open: await answers(open) }).toEqual({
+      stopBeside: true, pressed: true, posted: [{ threadId: open, queueIds: [expect.any(String)] }], after: [other, open].sort(), other: ["Answer from finch"], open: ["Answer from wren"],
     });
   }, 60000);
 

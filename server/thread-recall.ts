@@ -18,6 +18,7 @@
 import { emailDerivedText, markTurnEmailDerived, recallRowsOutside } from "./email/external-marks.ts";
 import { Buffer } from "node:buffer";
 import { z } from "zod";
+import { engineTitleOf, forgottenForEngine } from "./forget-refs.ts";
 import { database, transaction } from "./database.ts";
 import { onRollback } from "./tx-scope.ts";
 import { recallVisible } from "./memory/recall-visibility.ts";
@@ -261,8 +262,11 @@ function threadInfo(botId: string, threadId: string): ThreadInfo {
   const bot = executionStore()?.bot(botId);
   const task = bot?.tasks?.find(candidate => candidate.threadId === threadId);
   const work = Boolean(task && (task.automationEventId || task.channelProjectDesk || task.sharedWork));
+  const db = database(), forgotten = forgottenForEngine(db, threadId);
+  const first = forgotten.any ? db.prepare("SELECT id FROM messages WHERE thread_id=? AND role='user' ORDER BY rowid LIMIT 1").get(threadId) : undefined;
+  const title = engineTitleOf(forgotten, "chat", String(task?.title ?? bot?.title ?? ""), first ? { firstLineId: String(first.id) } : {});
   return {
-    title: cut(String(task?.title ?? bot?.title ?? ""), TITLE_CHARS).text,
+    title: cut(title, TITLE_CHARS).text,
     kind: work ? "task" : "chat",
     createdAt: task?.createdAt ?? 0,
   };
@@ -823,8 +827,8 @@ function relisted(botId: string, threads: ListedThread[], cutoff: number | undef
   for (const thread of threads) {
     const last = newestRememberedAt(thread.threadId);
     if (last === null || (cutoff !== undefined && last >= cutoff)) continue;
-    const created = threadInfo(botId, thread.threadId).createdAt;
-    out.push({ ...thread, createdAt: created ? iso(created) : iso(last), lastAt: iso(last), last });
+    const { createdAt: created, title } = threadInfo(botId, thread.threadId);
+    out.push({ ...thread, title, createdAt: created ? iso(created) : iso(last), lastAt: iso(last), last });
   }
   out.sort((a, b) => b.last - a.last || a.threadId.localeCompare(b.threadId));
   return out.map(({ last: _last, ...thread }) => thread);

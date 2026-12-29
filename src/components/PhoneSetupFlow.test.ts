@@ -309,3 +309,9 @@ describe("a switch action that fails still shows what is running", () => {
     expect(failure).toContain("setState(");
   });
 });
+
+it.each(["127.0.0.1", "::1", "localhost."])("CA10 setup gives neither browser link nor typed address for %s", host => {
+  const door = { ...DOOR, host };
+  expect(companionBrowserLink(door, TOKEN)).toBeNull();
+  expect(companionDoorUrl(door)).toBeNull();
+});

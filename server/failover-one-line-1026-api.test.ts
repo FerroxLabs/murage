@@ -205,6 +205,32 @@ describe.skipIf(process.platform === "win32")("1.0.26 H201 W11: a line a limit f
     } finally { db.close(); }
   }, 120000);
 
+  const chat = async (botId: string, threadId: string) => (await api("GET", `/api/bots/${botId}/tasks`)).body.tasks.find((task: any) => task.threadId === threadId);
+  async function movedToBackup(name: string) {
+    const bot = (await api("POST", "/api/bots", { name, modelSelection: { instanceId: "src-p", model: "ask-1" } })).body.bot as { id: string; threadId: string };
+    expect((await api("PUT", `/api/bots/${bot.id}/limit-backup`, { selection: { instanceId: "bk-p", model: "ask-1" }, routines: false })).status).toBe(200);
+    for (const file of ["hold", "live", "release", "limit"]) rmSync(join(askDir(), file), { force: true });
+    writeFileSync(join(askDir(), "limit"), "");
+    expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `limit for ${name}`, sendId: `moved-${Date.now()}-padding-padding` })).status).toBeLessThan(300);
+    await expect.poll(async () => (await messages(bot.threadId)).some(m => String(m.tool?.name ?? "").includes("took over until it resets")), { timeout: 30000 }).toBe(true);
+    await expect.poll(() => busy(bot.id), { timeout: 30000 }).toBe(false);
+    await settle();
+    expect((await chat(bot.id, bot.threadId)).modelSelection).toMatchObject({ instanceId: "bk-p" });
+    return bot;
+  }
+
+  it("an idle chat stops naming the backup once the limit has reset", async () => {
+    const moved = await movedToBackup("Idle after reset");
+    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
+    try {
+      const row = (db.prepare("SELECT value FROM limit_failover_rows").all() as Array<{ value: string }>).map(r => JSON.parse(r.value)).find(r => r.threadId === moved.threadId);
+      expect(row).toMatchObject({ state: "applied" });
+      db.prepare("UPDATE limit_failover_rows SET value=? WHERE row_id=?").run(JSON.stringify({ ...row, resetsAt: Date.now() - 1 }), row.rowId);
+    } finally { db.close(); }
+    await expect.poll(async () => (await chat(moved.id, moved.threadId)).modelSelection ?? null, { timeout: 45000 }).toBeNull();
+    expect(turns(moved.threadId), "no message was sent to get there").toHaveLength(2);
+  }, 120000);
+
   // W9 (failFromLine, steer-queue.ts drain): the failover's re-run K cannot leave waiting (its one transaction fails). Nothing runs, ever: K
   // ends failed naming the line, the chat keeps one owner line, and the owner's next line still runs (the rows behind K drain).
   it("W9: a from-line start that fails runs nothing, now or later; one owner line; the next line still runs", async () => {

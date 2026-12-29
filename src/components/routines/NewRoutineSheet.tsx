@@ -1,20 +1,18 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// UX L5B: a new routine from one sentence (Desktop.dc.html ~765-781). The
-// sheet shows Who and the Level line. "Ask <Chief> to set it up" (the primary)
-// puts the sentence in the Chief's chat draft for the owner to send; the bot
-// answers with a routine card to approve. Nothing here sends a chat message.
+// Ask sends a proposal request through the chat outbox. The paired phone keeps its draft-only handoff.
 // "Pick a time" opens the full editor with the words as the instructions and
 // the When read from the sentence (schedule-words.ts): "every Monday at 9"
 // opens a weekly routine, Mondays at 09:00, for the owner to save. A sentence
 // with no When the parser can read opens at the default moment, as before.
 
+import "@/lib/face-g1b-words";
 import { imeComposing } from "@/lib/composer-enter";
 import { useCalendarLayer, type CalendarLayerProps } from "@/components/CalendarLayer";
 import { LayerSurface } from "@/components/LayerSurface";
 import { useRef, useState } from "react";
-import { MessageSquare, X } from "lucide-react";
+import { X } from "lucide-react";
 import { BotAvatar } from "@/components/Avatar";
 import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "@/components/ui/BoxShell";
 import { useDirtyBaseline } from "@/hooks/use-dirty-baseline";
@@ -23,7 +21,11 @@ import { cn } from "@/lib/cn";
 import { composeIo, type ComposeIo } from "@/lib/compose-link";
 import { t } from "@/lib/i18n";
 import { levelName } from "@/lib/fold-words";
-import { permissionModeOf } from "@/lib/permission-mode";
+import { Button, IconButton } from "../ui/Button";
+import { Select, TextArea } from "../ui/Field";
+import { PERMISSION_MODES } from "../PermissionModes";
+import type { RoutineLevelChoice } from "../RoutineApprovals";
+import { ownerBotPermissions, permissionModeOf } from "@/lib/permission-mode";
 import { defaultOnceMoment } from "@/lib/routine-calendar";
 import { routineInstructionsLimit } from "@/lib/routine-instructions-limit";
 import type { RoutineSchedule } from "@/lib/routines";
@@ -63,6 +65,7 @@ export function routeSentenceToChat(bot: Pick<Bot, "id" | "threadId">, sentence:
 
 export interface SentenceChange {
   botId: string;
+  permissionMode: RoutineLevelChoice;
   name: string;
   prompt: string;
   /** null: the sentence had no When the parser could read. */
@@ -75,9 +78,23 @@ export interface SentenceChange {
 // software keyboard would otherwise cover the bottom-aligned sheet. Exported
 // for phone-cards.human.spec.ts, which measures them with a keyboard up.
 export const NEW_ROUTINE_BACKDROP = "overlay-inset fixed inset-x-0 top-0 flex h-[var(--vvh,100dvh)] items-end justify-center bg-black/50 p-0 md:items-center md:p-3";
-export const NEW_ROUTINE_BOX = "max-h-[min(85dvh,calc(var(--vvh,100dvh)-0.5rem))] w-full max-w-[520px] rounded-t-2xl md:max-h-[calc(var(--vvh,100dvh)-1.5rem)] md:rounded-2xl border border-hairline/60 bg-panel shadow-2xl";
+export const NEW_ROUTINE_BOX = "max-h-[min(85dvh,calc(var(--vvh,100dvh)-0.5rem))] w-full max-w-[560px] rounded-t-2xl md:max-h-[calc(var(--vvh,100dvh)-1.5rem)] md:rounded-2xl lk-dialog";
 
-export function NewRoutineSheet({ lifecycle,
+export function RoutineBotSelect({ bots, value, onChange, locked, label = t("ux.face-g1b.who") }: {
+  bots: Bot[]; value?: string; onChange: (id: string) => void; locked?: boolean; label?: string;
+}) {
+  const bot = bots.find(candidate => candidate.id === value);
+  return <div className="relative min-w-0">
+    <Select label={label} value={value ?? ""} disabled={locked} onChange={e => onChange(e.target.value)}
+      className={bot ? "[&>select]:pl-10" : ""}>
+      {!bot && <option value="">{t("ux.face-g1b.chooseBot")}</option>}
+      {bots.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
+    </Select>
+    {bot && <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"><BotAvatar bot={bot} state="idle" size={20} animated={false} /></span>}
+  </div>;
+}
+
+export function NewRoutineSheet({ lifecycle, examples,
   preferredBotId,
   chatOnly = false,
   onClose,
@@ -85,6 +102,7 @@ export function NewRoutineSheet({ lifecycle,
   onAskInChat,
 }: {
   preferredBotId?: string | null;
+  examples?: boolean;
   /** A phone (UX L7): schedules are set on the computer, so the words go to the bot's chat only. */
   chatOnly?: boolean;
   onClose: () => void;
@@ -93,13 +111,18 @@ export function NewRoutineSheet({ lifecycle,
   /** Opens that bot's chat (the sentence is already in its draft). */
   onAskInChat: (botId: string) => void;
 } & CalendarLayerProps) {
-  const { state } = useStore();
+  const { state, dispatch } = useStore();
   const [sentence, setSentence] = useState("");
   const dialogRef = useRef<HTMLDivElement>(null);
-  const dirty = useDirtyBaseline({ sentence });
+  // A roster refresh must never redirect words written for another bot.
+  const [picked, setPicked] = useState(() => sentenceRoutineBot(state.bots, preferredBotId)?.id);
+  const [permissionMode, setPermissionMode] = useState<RoutineLevelChoice>("inherit");
+  const dirty = useDirtyBaseline({ sentence, picked, permissionMode });
   const layer = useCalendarLayer(dialogRef, "new-routine-sheet", () => dirty.closeWithAsk(onClose), lifecycle, "textarea");
-  const bot = sentenceRoutineBot(state.bots, preferredBotId);
-  const level = bot ? levelName(permissionModeOf(bot)) : "";
+  const visible = state.bots.filter(b => !b.hidden);
+  const bot = visible.find(b => b.id === picked);
+  if (picked && !bot) setPicked(undefined);
+  const level = bot ? levelName(permissionModeOf(ownerBotPermissions(bot, state.bots, state.config?.newBots?.permissionLevel))) : "";
   const task = sentence.trim();
   const limit = routineInstructionsLimit(task);
   const hasWords = task.length > 0;
@@ -110,56 +133,64 @@ export function NewRoutineSheet({ lifecycle,
     const { when, task: rest } = parseScheduleWords(task, now);
     const schedule = when ? scheduleFromWhen(when) : null;
     const words = when && rest.trim() ? rest.trim() : task;
-    onChange({ botId: bot.id, name: sentenceRoutineName(words), prompt: words, schedule, at: (schedule && nextOccurrence(schedule, now)) ?? defaultOnceMoment(now) });
+    onChange({ botId: bot.id, permissionMode, name: sentenceRoutineName(words), prompt: words, schedule, at: (schedule && nextOccurrence(schedule, now)) ?? defaultOnceMoment(now) });
   };
 
   const askInChat = () => {
-    if (!bot || !hasWords) return;
-    routeSentenceToChat(bot, sentence);
+    if (!bot || !hasWords || limit?.over) return;
+    if (chatOnly) routeSentenceToChat(bot, sentence);
+    else {
+      const requested = permissionMode === "inherit" ? t("ux.face-g1b.same", { bot: bot.name, level }) : levelName(permissionMode);
+      const request = t("ux.face-g1b.request", { bot: bot.name, level: requested });
+      dispatch({ type: "send", botId: bot.id, threadId: bot.threadId, text: `${request}\n\n${task}`, noSteer: true });
+    }
     onAskInChat(bot.id);
   };
 
   return <LayerSurface handle={layer}><div className={NEW_ROUTINE_BACKDROP} data-phone-bottom-sheet onMouseDown={(event) => event.target === event.currentTarget && dirty.closeWithAsk(onClose)}>
       <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t("ux.l5b.new.title")} data-new-routine-sheet className={cn(BOX_FRAME, NEW_ROUTINE_BOX)}>
-        <BoxHead className="border-b border-hairline/40 px-5 py-4">
-          <div className="text-[16px] font-semibold text-ink">{t("ux.l5b.new.title")}</div>
-          <button type="button" onClick={() => dirty.closeWithAsk(onClose)} aria-label={t("ux.l5b.close")} className="flex size-11 items-center justify-center rounded-full text-ink-secondary hover:bg-raised"><X size={17} /></button>
+        <BoxHead className="lk-dialog-head">
+          <h2 className="lk-dialog-title">{t("ux.l5b.new.title")}</h2>
+          <IconButton icon={X} name={t("ux.l5b.close")} onClick={() => dirty.closeWithAsk(onClose)} />
         </BoxHead>
-        <BoxBody className="space-y-4 px-5 py-4">
-          {!bot ? <p className="text-[12.5px] text-ink-secondary">{t("ux.l5b.new.noBot")}</p> : (
-            <>
-              <label className="block">
-                <span className="text-[12px] font-medium text-ink-secondary">{t("ux.l5b.new.prompt")}</span>
-                <textarea
-                  value={sentence}
-                  onChange={(event) => setSentence(event.target.value)}
-                  onKeyDown={(event) => { if (event.key === "Enter" && !imeComposing(event.nativeEvent) && !event.shiftKey && hasWords) { event.preventDefault(); askInChat(); } }}
-                  placeholder={t("ux.l5b.new.placeholder")}
-                  rows={3}
-                  className="mt-1.5 w-full resize-none rounded-xl border border-hairline/60 bg-inset px-3 py-2.5 text-[13px] text-ink outline-none focus:border-accent"
-                />
-              </label>
-              <div className="space-y-2 text-[12.5px]">
-                <div className="grid grid-cols-[96px_1fr] items-center gap-3">
-                  <span className="text-[11px] font-medium uppercase tracking-wider text-ink-secondary">{t("ux.l5b.who.label")}</span>
-                  <span className="flex items-center gap-2 text-ink"><BotAvatar bot={bot} state="idle" size={22} animated={false} />{bot.name}</span>
-                </div>
-                <div className="grid grid-cols-[96px_1fr] items-center gap-3">
-                  <span className="text-[11px] font-medium uppercase tracking-wider text-ink-secondary">{t("ux.l5b.level.label")}</span>
-                  <span className="text-ink">{t("ux.l5b.level.follows", { bot: bot.name, level })}</span>
-                </div>
+        <BoxBody className="lk-dialog-body">
+          {!visible.length && !sentence ? <p>{t("ux.l5b.new.noBot")}</p> : <div className="grid gap-4">
+            <div>
+              <p className="mb-1.5 text-[13px] font-medium">{t("ux.face-g1b.prompt")}</p>
+              <TextArea label={t("ux.face-g1b.prompt")} value={sentence} onChange={event => setSentence(event.target.value)}
+                onKeyDown={event => { if (event.key === "Enter" && !event.repeat && !imeComposing(event.nativeEvent) && !event.shiftKey && hasWords) { event.preventDefault(); askInChat(); } }}
+                placeholder={t("ux.l5b.new.placeholder")} rows={3} className="min-h-[84px]" />
+              <p role="status" className="mt-1.5 text-[12.5px] text-ink-secondary">{bot
+                ? t(chatOnly ? "ux.face-g1b.draftHelp" : "ux.face-g1b.help", { bot: bot.name })
+                : t(visible.length ? "ux.face-g1b.chooseBot" : "ux.l5b.new.noBot")}</p>
+            </div>
+            {examples && <div className="grid justify-items-start gap-1">
+              {[t("ux.l5b.new.placeholder"), t("ux.face-g1b.example")].map(example =>
+                <Button key={example} disabled={hasWords} onClick={() => setSentence(example)}>{example}</Button>)}
+            </div>}
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <p className="mb-1.5 text-[13px] font-medium">{t("ux.face-g1b.who")}</p>
+                <RoutineBotSelect bots={visible} value={bot?.id} locked={!visible.length} onChange={id => { setPicked(id); setPermissionMode("inherit"); }} />
               </div>
-              {limit && <p className={cn("text-[12px]", limit.over ? "text-danger" : "text-ink-secondary")}>{limit.line}</p>}
-            </>
-          )}
+              {bot && <div>
+                <p className="mb-1.5 text-[13px] font-medium">{t("ux.l5b.level.label")}</p>
+                {chatOnly ? t("ux.l5b.level.follows", { bot: bot.name, level }) :
+                  <Select label={t("ux.l5b.level.label")} value={permissionMode} onChange={e => setPermissionMode(e.target.value as RoutineLevelChoice)}>
+                    <option value="inherit">{t("ux.face-g1b.same", { bot: bot.name, level })}</option>
+                    {PERMISSION_MODES.map(entry => <option key={entry.mode} value={entry.mode}>{entry.label}</option>)}
+                  </Select>}
+              </div>}
+            </div>
+            {bot && permissionMode !== "inherit" && <p className="text-[12.5px] text-ink-secondary">{t("ux.face-g1b.manualLevel", { bot: bot.name })}</p>}
+            {limit && <p className={cn("text-[12px]", limit.over ? "text-danger" : "text-ink-secondary")}>{limit.line}</p>}
+          </div>}
         </BoxBody>
-        {bot && (
-          <BoxFoot className="flex-wrap items-center justify-end gap-2 border-t border-hairline/40 px-4 py-3">
-            {!chatOnly && <button type="button" disabled={!hasWords} onClick={pickTime} className="flex min-h-11 items-center rounded-lg px-3 text-[12px] font-medium text-ink-secondary hover:bg-raised hover:text-ink disabled:opacity-40">{t("ux.l5b.new.pickTime")}</button>}
-            <button type="button" disabled={!hasWords || Boolean(limit?.over)} onClick={askInChat} title={t("ux.l5b.new.askHint", { bot: bot.name })} className="flex min-h-11 items-center gap-1.5 rounded-lg bg-accent px-4 text-[12px] font-semibold text-white hover:brightness-110 disabled:opacity-50"><MessageSquare size={13} aria-hidden />{t("ux.l5b.new.ask", { bot: bot.name })}</button>
-          </BoxFoot>
-        )}
+        <BoxFoot className="lk-dialog-foot">
+          {bot && !chatOnly && <Button kind="quiet" className="mr-auto" disabled={!hasWords} onClick={pickTime}>{t("ux.face-g1b.pick")}</Button>}
+          <Button kind="quiet" onClick={() => dirty.closeWithAsk(onClose)}>{t("ux.face-g1b.cancel")}</Button>
+          {bot && <Button kind="primary" disabled={!hasWords || Boolean(limit?.over)} onClick={askInChat}>{chatOnly ? t("ux.face-g1b.continue") : t("ux.l5b.new.ask", { bot: bot.name })}</Button>}
+        </BoxFoot>
       </div>
     </div></LayerSurface>;
 }
-

@@ -12,19 +12,35 @@ Close Murage before taking a filesystem-level backup so SQLite and configuration
 
 ## Turn on backups
 
-In the Backups settings, choose **Turn on backups**. Murage asks you for one thing: the folder to keep the backups in. It then creates your recovery key itself, outside that folder, and asks you once to confirm the folder, the key and the one permission it needs: that Murage may close and reopen its own window when you are not using it, so it can take the backup. Murage does that itself; you never need to quit it. Daily backups are on as soon as you confirm.
+After first setup, Murage waits for a quiet moment with no active work before closing and reopening for the first backup. With the window open, you get a minute’s warning. Choose **Not now** to wait for the next quiet moment. After the copy is checked, **Show** opens **Backups**, where you can also find the folder that holds your recovery key.
 
-If you already keep your own age key file, open **I already have a recovery key** and Murage will use that one instead of making a new one.
+On supported computers, new setups also run daily backups while Murage is closed and you are signed in. Existing schedules keep their settings. You can turn on the background job in **Backups**. Choose **Undo** in **Backups** to keep daily backups running only while Murage is open. This leaves your existing backups in place.
+
+In the Backups settings, choose **Turn on backups**. Murage asks you for one thing: the folder to keep the backups in. It then creates your recovery key itself, outside that folder, and asks you once to confirm the folder, the key and the one permission it needs: that Murage may close and reopen its own window when you are not using it, so it can take the backup. Murage does that itself; you never need to quit it. Daily backups are on as soon as you confirm. If you already chose a folder and key, turn daily backups on with one press.
+
+Choose **Use a key I already have** to select a key outside both the backup and Murage data folders. Cancel keeps your current choice.
 
 ## Keep a copy of your recovery key
 
-Your recovery key is the only thing that can open your backups, and Murage never keeps a copy. Murage saves it outside both its own data folder and your backup folder, because a key stored beside the archives is lost with them. Use **Save a copy…** to put a second copy somewhere else, such as a USB drive, another computer or your password manager. Murage never replaces an existing file, and refuses any location inside its data folder or inside your backup folder.
+Your recovery key is the only thing that can open your backups, and Murage never keeps a copy. Murage saves it outside both its own data folder and your backup folder, because a key stored beside the archives is lost with them. Murage checks the key against your backup settings before saving a copy. Use **Save a copy…** to put a second copy somewhere else, such as a USB drive, another computer or your password manager. Murage never replaces an existing file, and refuses any location inside its data folder or inside your backup folder.
+
+## When backups run
+
+If Murage is running with its window closed, the first copy can run at the daily time. If Murage can’t tell whether you’re idle with the window open, choose **Show** and then **Back up now** when you’re ready.
+
+Your daily time is the preferred time. If the last checked copy is over 24 hours old, Murage tries at the next quiet moment, even if you only turn on your computer in the evening. When the clock jumps past the chosen time, Murage uses the first minute after the jump. A repeated hour counts once.
+
+If a backup is interrupted, Murage waits 15 minutes before trying again, then an hour after another interruption. After two failed attempts it notifies you once for that daily backup. If daily backups then pause, Murage tells you. If the third attempt fails, Murage waits for the next daily time. A missing recovery key is reported right away. If the backup folder or recovery key is on a disconnected drive, reconnect the same drive. Murage checks it before starting. Older copies stay in your folder.
 
 ## Back up now
 
 Once your backup folder and recovery key are chosen and you have allowed Murage to restart for backups, **Back up now** runs one backup straight away instead of waiting for the daily time. Murage closes its idle services, restarts to take the backup, then reopens. It will not start while a bot is working or another backup is in progress. The result shows as your latest verified backup, just like a scheduled one.
 
 If SQLite recovery left a `lost_and_found` table in your conversation database, your backups leave those rows out, because they can contain email text or words you deleted. The backup still completes with your conversations, and its result says "Recovered database fragments were not included. They are still on this computer." The rows stay in the database on this computer. A table, index, view or trigger that Murage did not make, for example one added by a database tool, is left out too: the backup completes, its result names what was left out, and it stays in the database on this computer. A backup still stops when one of Murage's own tables was changed; the notice names that table when the name can be shown safely.
+
+## What was left out
+
+Murage keeps a bot’s work even in a folder with a name that tools also use, such as `venv`. It can leave out folders that tools mark as caches, packages with a dependency list and Python files that still match their installation records. Check the list before restoring. It shows up to 50 entries and counts any others. Older backups may have left out folders based on their names alone.
 
 ## Keep an off-site copy
 

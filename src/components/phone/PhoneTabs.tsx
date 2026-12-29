@@ -28,7 +28,7 @@ export function PhoneTabs({ active, needsCount, onSelect }: PhoneTabsProps) {
     <nav
       aria-label={t("ux.l2a.door.navLabel")}
       data-phone-tabs
-      className="flex border-t border-hairline/40 bg-panel pb-[env(safe-area-inset-bottom)]"
+      className="flex border-t border-hairline/40 bg-panel px-1 pb-[env(safe-area-inset-bottom)]"
     >
       {SHELL_DOORS.map((door) => {
         const on = active === door;
@@ -41,23 +41,23 @@ export function PhoneTabs({ active, needsCount, onSelect }: PhoneTabsProps) {
             aria-label={door === "needs-you" ? needsDoorName(needsCount, false) : undefined}
             onClick={() => onSelect(door)}
             className={cn(
-              "flex h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-[12px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus",
-              on ? "text-accent-text" : "text-ink-secondary",
+              "flex h-14 min-w-0 flex-1 my-1 flex-col items-center justify-center gap-0.5 text-[12px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus",
+              on ? "text-ink" : "text-ink-secondary",
             )}
           >
-            <span className="relative">
+            <span className={cn("relative flex h-7 w-11 items-center justify-center rounded-lg", on && "bg-control ring-1 ring-[var(--lk-line)]")}>
               {DOOR_ICON[door](22)}
               {door === "needs-you" && waiting && (
                 <span
                   aria-hidden="true"
                   data-phone-needs-count
-                  className="absolute -right-3 -top-1.5 min-w-5 rounded-full bg-accent px-1 text-center text-[11px] font-semibold leading-[18px] text-accent-ink ring-2 ring-panel"
+                  className="absolute -right-1 -top-1.5 min-w-5 rounded-full bg-accent px-1 text-center text-[11px] font-semibold leading-[18px] text-accent-ink ring-2 ring-panel"
                 >
                   {phoneBadge(needsCount ?? 0)}
                 </span>
               )}
             </span>
-            <span className="max-w-full truncate px-1">{t(DOOR_LABEL[door])}</span>
+            <span className="max-w-full px-0.5 leading-[13px] [overflow-wrap:anywhere]">{t(DOOR_LABEL[door])}</span>
           </button>
         );
       })}

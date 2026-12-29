@@ -42,7 +42,7 @@ import { FIRST_RUN_COPY, firstRunAddress, setUpJobsLabel } from "@/lib/first-run
 import { inTableOrder, jobTitle, setPendingLocal, writePendingJobs } from "@/lib/first-run-pending";
 import { usePendingJobs } from "./today/use-pending-jobs";
 import { enableFirstRunReview, installFirstRunCrew } from "@/lib/first-run-crew";
-import { engineRowTitle } from "@/lib/first-run-detect";
+import { localPickerModel } from "../../shared/local-models";
 import {
   briefRoutineRequest,
   businessResult,
@@ -53,7 +53,6 @@ import {
   firstRunStage,
   notesResult,
   parseLines,
-  researchResult,
   workingLines,
   type FirstRunBusinessResult,
   type FirstRunCrewReading,
@@ -62,7 +61,6 @@ import {
   type FirstRunInputScreen,
   type FirstRunItem,
   type FirstRunNotesResult,
-  type FirstRunResearchResult,
 } from "@/lib/first-run-flow";
 import {
   FIRST_RUN_JOB_IDS,
@@ -157,14 +155,6 @@ export function useFirstRunWorld(view: SetupView | null): FirstRunJobWorld | nul
   return useMemo(() => (view ? firstRunJobWorld(view, search ?? "anonymous", isCloudHome() ? cloudJobRows() : undefined) : null), [view, search]);
 }
 
-/** The engine that is answering, named the way its owner names it, for the
- *  Chief's third status line. "" when nothing is, which that line has its own
- *  wording for. */
-function engineName(view: SetupView | null): string {
-  const first = view?.agents[0];
-  return first ? engineRowTitle(first) : "";
-}
-
 /** The job the person chose, read back off the step that recorded it. A note
  *  from an older build, or from a job that no longer exists, reads as no
  *  choice rather than throwing its way into the card. */
@@ -242,6 +232,7 @@ const UNKNOWN_CLOUD_ROWS = unknownRows(true);
  */
 export function FirstRunJobsCard({ settled, bot }: { settled: boolean; bot?: Bot | null }) {
   const { view } = useSetupView();
+  const { state: { instances } } = useStore();
   const world = useFirstRunWorld(view);
   const [busy, setBusy] = useState("");
   const [failure, setFailure] = useState("");
@@ -347,7 +338,14 @@ export function FirstRunJobsCard({ settled, bot }: { settled: boolean; bot?: Bot
   const rows: readonly JobRowView[] | null = world ? firstRunJobRows(world) : null;
   // On a Cloud home in a browser: how to get back in. Null everywhere else.
   const bookmark = isCloudHome() ? cloudBookmarkLine() : null;
-  const statusLine = world ? chiefStatusLine(world, engineName(view)) : "";
+  // ChatView has already applied this thread's pin. A connection can reuse an engine's model id.
+  const selection = bot?.modelSelection;
+  const engine = selection?.model && !selection.connectionId && view?.agents.some(agent => agent.id === selection.instanceId)
+    ? instances.find(row => row.instanceId === selection.instanceId) : undefined;
+  const option = engine?.models.options.find(row => row.id === selection?.model);
+  const model = option && (localPickerModel(option.id)?.model ?? option.label);
+  const refused = view?.signedOutAgents.some(agent => agent.id === selection?.instanceId);
+  const statusLine = world && !(refused && world.fluxReady) ? chiefStatusLine(world, engine?.displayName, model) : "";
 
   return (
     <FirstRunBubble>
@@ -775,32 +773,15 @@ export function FirstRunNotesResultView({ result, onAgain }: { result: FirstRunN
   );
 }
 
-/**
- * The research job's answer arrives in the THREAD, not in this card.
- *
- * The topic was sent as an ordinary message from the person, exactly as the
- * composer sends one, so the Chief answers it below in its own voice with
- * whatever engine this machine routes to. That is the honest wiring: this
- * card has no model behind it and must not draw a box that looks like one.
- * What it does own is the one thing the module decided, which is whether to
- * say that a bigger model would read this faster.
- *
- * AND WHETHER THE QUESTION GOT THERE AT ALL. This screen took no failure, so
- * the card's own `setFailure` had nowhere to appear on the one job whose
- * whole result lives somewhere else: a send the server refused drew this
- * screen unchanged, with its quiet return button, saying nothing. That is the
- * one thing the person cannot check for themselves, because the answer they
- * are waiting for is in a thread that will never get one.
- */
+/** The answer arrives in the thread. Keep send failures and the way back on the card. */
 export function FirstRunResearchResultView(
-  { result, failure = "", onAgain }: { result: FirstRunResearchResult; failure?: string; onAgain: () => void },
+  { failure = "", onAgain }: { failure?: string; onAgain: () => void },
 ) {
   return (
     <FirstRunBubble>
-      {result.onLocal && <FirstRunLine quiet>{result.onLocal}</FirstRunLine>}
       <FirstRunFailure message={failure} />
       <button type="button" onClick={onAgain} className={`mt-2 ${FIRST_RUN_QUIET} ${FIRST_RUN_FOCUS}`}>
-        {result.again}
+        {flowCopy.again}
       </button>
     </FirstRunBubble>
   );
@@ -1520,15 +1501,7 @@ function FirstRunDoItCardInner({ bot, settled }: { bot: Bot; settled: boolean })
     );
   }
   if (id === "notes") return <FirstRunNotesResultView result={notesResult(items)} onAgain={() => void elsewhere()} />;
-  if (id === "research") {
-    return (
-      <FirstRunResearchResultView
-        result={researchResult(world)}
-        failure={failure}
-        onAgain={() => void elsewhere()}
-      />
-    );
-  }
+  if (id === "research") return <FirstRunResearchResultView failure={failure} onAgain={() => void elsewhere()} />;
   // The crew, described from the package rather than from memory. Until the
   // install answers there is nothing true to say about what they got, and if
   // it refused there has to be a way off this screen.

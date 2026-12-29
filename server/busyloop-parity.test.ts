@@ -48,10 +48,25 @@ it('M15 cause-specific copy and STOP does not advance the repeat counter', () =>
   expect([1, 2, 3].map(() => streaks.refused(prompt(), 'unknownLimit', frozenNow, false).repeated)).toEqual([false, false, true]);
 });
 
-import { refusalResetAt } from './drivers/flux-busyloop-readers.ts';
+import { acpRefusal, refusalResetAt } from './drivers/flux-busyloop-readers.ts';
 it.each([false, true])('H145 A6: a relayed 402 reads the actual premium_locked field value %s', locked => {
   const message = 'API Error: 402 ' + JSON.stringify({ _meta: { premium_locked: locked } });
   expect(cliRefusal({ message }).decision).toMatchObject({ action: 'STOP', reason: locked ? 'planLocked' : 'fluxStop' });
+});
+// Flux's January sentence is not known yet: only the code word may decide, wherever Flux puts it.
+const REWORDED = 'This account needs a top-up.';
+it.each([
+  ['error.code', { error: { code: 'credit_exhausted', message: REWORDED } }, {}],
+  ['error.state', { error: { state: 'credit_exhausted', message: REWORDED } }, {}],
+  ['provider_specific_fields.code', { error: { code: '402', message: REWORDED, provider_specific_fields: { code: 'credit_exhausted' } } }, {}],
+  ['provider_specific_fields.state', { error: { code: '402', message: REWORDED, provider_specific_fields: { state: 'credit_exhausted' } } }, {}],
+  ['provider_specific_fields.error.code', { error: { code: '402', message: REWORDED, provider_specific_fields: { error: { code: 'credit_exhausted' } } } }, {}],
+  ['X-Flux-Hold-Reason', { error: { message: REWORDED } }, { 'x-flux-hold-reason': 'credit_exhausted' }],
+] as const)('FLUXCREDITCODE: %s says the credit ran out on every endpoint and every engine road, without the old sentence', (_where, body, headers) => {
+  for (const endpoint of ['chat', 'resp', 'msg'] as const) expect(classify(endpoint, 402, headers, body, frozenNow)).toMatchObject({ reason: 'credit', action: 'STOP' });
+  if (Object.keys(headers).length) return; // an engine's error line and data carry no response headers
+  expect(cliRefusal({ message: 'API Error: 402 ' + JSON.stringify(body) }).decision).toMatchObject({ reason: 'credit', action: 'STOP' });
+  expect(acpRefusal({ http_status: 402, message: REWORDED, body }, -32603, REWORDED)).toMatchObject({ reason: 'credit', action: 'STOP' });
 });
 it('M10 reset dates are copy only; waits keep the executable spec value', () => {
   const row = rows.find(r => r.id === '12.resp')!, v = input(row);
@@ -110,4 +125,26 @@ import { cliRefusal } from './drivers/flux-busyloop-readers.ts';
 for (const row of rows.filter(r=>r.endpoint==='resp')) it('nested CLI raw-envelope parity: '+row.id,()=>{
   const v=input(row), got=cliRefusal({data:{http_status:v.status,headers:v.headers,body:v.body}}, frozenNow).decision;
   expect([got.reason,got.action,String(got.wait)]).toEqual([row.reason,row.action,row.wait]);
+});
+
+// FLUXKEYWORDS: a sign-in the engine can renew is renewed once for an expired key, never for a blocked one; neither is sent again.
+import { refreshEligible } from '../shared/flux-busyloop.ts';
+import { FLUX_KEY_ANSWERS } from './testing/flux-key-refusals.ts';
+it.each([['expired', true], ['januaryExpired', true], ['blocked', false], ['januaryBlocked', false]] as const)('a key that is %s: one renewal allowed %s', (name, renew) => {
+  const { status, headers, body } = FLUX_KEY_ANSWERS[name];
+  const decision = classify('chat', status, headers, body);
+  expect(isTerminal(decision)).toBe(true);
+  expect(refreshEligible(status, decision, true)).toBe(renew);
+  expect(refreshEligible(status, decision, false)).toBe(false);
+});
+// A 503 is Flux being away: whatever code or sentence it carries, it is not final and says nothing about the key.
+it.each(['key_expired', 'key_blocked', 'key_revoked', 'key_not_found', 'premium_locked', 'credit_exhausted', 'hourly_burn_limit'])('a 503 that carries %s is tried again', (code) => {
+  const body = { error: { message: 'This API key has been revoked', type: 'auth_error', code } };
+  for (const got of [classify('chat', 503, { 'X-Flux-Error': code }, body), classify('chat', 503, { 'X-Flux-Hold-Reason': code }, null), decide(signalsFromUpstream({ http_status: 503, type: 'auth_error', code, codes: [code] }, 'This API key has been revoked'))]) {
+    expect(got).toEqual({ reason: 'busy', action: 'RETRY_ONCE', wait: 2 });
+    expect(keyRejectedMark(got)).toBe(false);
+  }
+});
+it.each([429, 502])('a key code at %s, where Flux never sends one, does not name the key', (status) => {
+  for (const code of ['key_expired', 'key_blocked']) expect(isTerminal(classify('chat', status, { 'retry-after': '3' }, { error: { message: 'Refused', type: 'auth_error', code } }))).toBe(false);
 });

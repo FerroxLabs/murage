@@ -4,6 +4,9 @@
 // B3 WP5: the engine sign-ins of a connected Cloud home, shown under that home's row on the Connect panel. Each opens the
 // engine sign-in terminal (xterm relay). A per-bot sign-in (Codex, Grok, Kimi, OpenCode; CLOUD-ENGINES-DESIGN.md r8 R4)
 // first asks which bot it is for. Runs in the MAIN (local) window only. No token or key is ever held here.
+import { t } from "@/lib/i18n";
+import { Row, Rows } from "../ui/Row";
+import { Badge } from "../ui/Badge";
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 
 import { BOT_LOGIN_ENGINES, agySignInConfirmCopy, engineLoginNeedsBot, type EngineLoginAction, type EngineLoginEngine } from "@/lib/engine-login-terminal";
@@ -52,7 +55,7 @@ export function signInRows(engines: HomeEngine[] | null | undefined): typeof SIG
   });
 }
 
-const button = "rounded-md bg-control px-3 py-1.5 text-[13px] font-medium text-ink hover:bg-inset disabled:opacity-50";
+const button = "lk-btn max-w-full h-auto min-h-[var(--lk-h)] whitespace-normal";
 
 export interface EngineSignInsViewProps {
   /** E1/S1: the engines the home has (null or absent: the home could not say, every row is offered). */
@@ -86,11 +89,14 @@ export function EngineSignInsView(props: EngineSignInsViewProps) {
   const { homeId, busy, signIn } = props;
   return (
     <>
-      <div className="flex flex-wrap gap-2">
-        {signInRows(props.engines).map(({ engine, action, label }) => (
-          <button key={engine + action} type="button" className={button} disabled={busy} onClick={() => props.onSignIn(homeId, engine, action)}>{label}</button>
-        ))}
-      </div>
+      <Rows>
+        {signInRows(props.engines).map(({ engine, action, label }) => {
+          const state = props.engines?.find(item => item.engine === engine);
+          return <Row key={engine + action} wrap title={engine === "claudeAgent" ? "Claude" : engineName(engine)}
+            trail={state && !BOT_LOGIN_ENGINES.includes(engine) && <Badge tone={state.signedIn ? "ok" : "warn"}>{t(state.signedIn ? "ux.face-g6c.cloud.in" : "ux.face-g6c.cloud.out")}</Badge>}
+            actions={<button type="button" className="lk-btn lk-small" disabled={busy} onClick={() => props.onSignIn(homeId, engine, action)}>{label}</button>} />;
+        })}
+      </Rows>
       {props.bots && props.bots.some((bot) => bot.signIn) ? <BotLines bots={props.bots} busy={busy} onSignInBot={props.onSignInBot} /> : null}
       {props.offer && !signIn ? (
         <section aria-label="Sign the other bots in" className="flex flex-col gap-2">
@@ -131,22 +137,20 @@ const replacesAgySignIn = (bots: HomeBot[] | null | undefined, botId: string | u
 /** One line per bot: its engine's state in plain words, and the one button that changes it. */
 function BotLines({ bots, busy, onSignInBot }: { bots: HomeBot[]; busy: boolean; onSignInBot?: EngineSignInsViewProps["onSignInBot"] }) {
   return (
-    <ul aria-label="Bot sign-ins" className="flex flex-col gap-1">
+    <Rows label="Bot sign-ins">
       {bots.filter((bot) => bot.signIn).map((bot) => {
         const state = bot.signIn!, engine = state.engine;
         return (
-          <li key={bot.id} className="flex flex-wrap items-center gap-2">
-            <span className="font-medium">{bot.name}</span>
-            <span className={state.signedIn ? "text-ink-secondary" : "text-ink"}>{signInLine(bot)}</span>
-            {onSignInBot && canSignInHere(engine) ? (
+          <Row key={bot.id} wrap title={bot.name} meta={signInLine(bot)}
+            trail={<Badge tone={state.signedIn ? "ok" : "warn"}>{t(state.signedIn ? "ux.face-g6c.cloud.in" : "ux.face-g6c.cloud.out")}</Badge>}
+            actions={onSignInBot && canSignInHere(engine) ? (
               engine !== "claudeAgent"
-                ? (!state.signedIn ? <button type="button" className={button} disabled={busy} onClick={() => onSignInBot(bot, engine)}>Sign in</button> : null)
-                : (state.signedIn ? <button type="button" className={button} disabled={busy} onClick={() => onSignInBot(bot, engine, state.uses === "own" ? "logout" : "login")}>{state.uses === "own" ? HOME_CLAUDE_BUTTON : OWN_CLAUDE_BUTTON}</button> : null)
-            ) : null}
-          </li>
+                ? (!state.signedIn ? <button type="button" className="lk-btn lk-small" disabled={busy} onClick={() => onSignInBot(bot, engine)}>Sign in</button> : null)
+                : (state.signedIn ? <button type="button" className="lk-btn lk-small" disabled={busy} onClick={() => onSignInBot(bot, engine, state.uses === "own" ? "logout" : "login")}>{state.uses === "own" ? HOME_CLAUDE_BUTTON : OWN_CLAUDE_BUTTON}</button> : null)
+            ) : null} />
         );
       })}
-    </ul>
+    </Rows>
   );
 }
 

@@ -19,7 +19,7 @@ describe("Auto in the Who answers select", () => {
     expect(deciderRoutesRooms({ decider: { enabled: false, jobs: { roomRouting: true } } })).toBe(false);
     expect(deciderRoutesRooms({ decider: { enabled: true, jobs: { roomRouting: true } } })).toBe(true);
     expect(DETAILS).toContain('const showAuto = deciderRoutesRooms(state.config) || responder.kind === "auto";');
-    expect(DETAILS).toContain('{showAuto && <option value="auto">Murage picks who answers</option>}');
+    // The enabled and disabled choices are exercised on the mounted panel by G3.
   });
 
   it("selecting it dispatches { kind: auto } and keeps a saved fallback", () => {

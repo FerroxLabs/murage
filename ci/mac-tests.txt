@@ -154,7 +154,7 @@ electron/credential-authority.node-test.mjs
 electron/cua-async.node-test.mjs
 electron/cua-cleanup-race.node-test.mjs
 electron/cua-linux-bundle.test.mjs
-electron/cua-linux-runtime-0737.test.mjs
+electron/cua-linux-runtime-0841.test.mjs
 electron/cua-linux-runtime.test.mjs
 electron/cua-mac-env.test.mjs
 electron/cua-mac-prompt.test.mjs
@@ -363,6 +363,7 @@ scripts/mac-staple-retry.test.mjs
 scripts/mac-update-floor.node-test.mjs
 scripts/no-limits-live/review-r9.node-test.mjs
 scripts/prepare-backup-restic.node-test.mjs
+scripts/prepare-cua-mac-driver.test.mjs
 scripts/release-workflows.test.mjs
 scripts/wipe-guard-bundle.node-test.mjs
 server/acpwarm-fuigo-default-1026.test.ts
@@ -377,11 +378,10 @@ server/browser-extension-api.test.ts
 server/browser-handback.test.ts
 server/browser-macos-identity.test.ts
 server/browserfix-1026-api.test.ts
+server/chat-while-working-1028-api.test.ts
 server/claude-code-import.test.ts
 server/conversation-deletion.test.ts
 server/copy-charge-1025.test.ts
-server/decision/release-guard-r2.test.ts
-server/decision/release-guard-reopen.test.ts
 server/drivers/acp/fuigo-1048-pscope.test.ts
 server/drivers/acp/setup-boundary.test.ts
 server/drivers/headless-browser-proxy.test.ts
@@ -400,6 +400,7 @@ server/host/hosted-s1a.test.ts
 server/index-2.test.ts
 server/io-page-charge-1025.test.ts
 server/mac-folder-prompt.test.ts
+server/memory-proof-reclaim-restart.e2e.test.ts
 server/memory/msearch-r6.test.ts
 server/memory/upgrade-fix-r8.test.ts
 server/no-limits-placement-role-parity.test.ts
@@ -407,13 +408,15 @@ server/no-limits-s5-classifier.test.ts
 server/protected-folders.test.ts
 server/proxy-sigterm-receipt-1025.test.ts
 server/routine-named-method-1025-api.test.ts
-server/sentinel/default-coverage.test.ts
+server/sentinel-coverage-regression.test.ts
 server/session-script-capitals-1027-api.test.ts
 server/use-my-chrome.test.ts
 server/walk-session-script-capitals-1027.test.ts
 server/windows-backup-readback-in-place.test.ts
+server/windows-restore-source-copy.test.ts
 server/wipe-guard/kept-guard-1027.test.ts
 server/wipe-guard/rename-in-place-1027.test.ts
+server/wipe-guard/shim-start-1027.test.ts
 shared/mac-folder-prompt-plist.test.ts
 src/components/ReconnectAppsBanner.mac-inset.test.ts
 src/e2e/b10-generated-code-sandbox.offline.node-test.ts

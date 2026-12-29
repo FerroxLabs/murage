@@ -91,11 +91,6 @@ export function sidebarMarkNameClass(mark: SidebarMark): string {
   return "font-medium text-ink";
 }
 
-/** The tint that backs the amber dot. Waiting only — nothing else is coloured. */
-export function sidebarMarkRowClass(mark: SidebarMark): string {
-  return mark.kind === "waiting" ? "bg-warning/10" : "";
-}
-
 export type SidebarSectionAttention = {
   unread: number;
   waiting: number;
@@ -111,7 +106,7 @@ export function sidebarSectionAttention(
     unread:
       bots.filter((bot) => Boolean(bot.unread)).length +
       groups.filter((group) => Boolean(group.unread)).length,
-    waiting: bots.filter((bot) => bot.activity === "waiting-on-you").length,
+    waiting: bots.filter((bot) => bot.activity === "waiting-on-you").length + groups.reduce((sum, group) => sum + (group.needsYou ?? 0), 0),
     working:
       bots.filter(
         (bot) =>

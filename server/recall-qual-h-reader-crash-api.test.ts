@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Producer owner: recall-qual-h. Reader-proof consumer owner: recall-prod-y; recovery consumer owner: recall-prod-x; MAIN integrates.
+import { childExit, selfKillExit } from "./testing/self-kill.ts";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -47,7 +48,7 @@ for (const withdraw of [false, true]) it(`reader SIGKILL with owed capture: ${wi
     writeFileSync(hold, 'fixture');
     writeFileSync(join(w.fixture.info.dataDir, 'qualification-reader-crash'), 'fixture');
     await w.api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: 'Crash before the reader checkpoint commits.' });
-    await expect.poll(() => w.fixture.child.signalCode, { timeout: 15_000 }).toBe('SIGKILL');
+    await expect.poll(() => childExit(w.fixture.child), { timeout: 15_000 }).toEqual(selfKillExit);
     const cut = join(w.fixture.info.dataDir, 'qualification-reader-cut.json');
     expect(existsSync(cut)).toBe(true);
     expect(JSON.parse(readFileSync(cut, 'utf8')).pending).toBeGreaterThan(0);

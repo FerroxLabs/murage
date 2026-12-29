@@ -1,0 +1,17 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+@container lk-page (max-width: 519px) {
+  .needs-head { column-gap: 4px; }
+  .needs-head .lk-page-acts { gap: 4px; }
+  .needs-head .lk-page-title { font-size: 20px; }
+}
+.needs-head .needs-find { display: none; }
+@container lk-page (max-width: 719px) {
+  .needs-head .needs-find { display: inline-flex; }
+  .needs-head .needs-search { order: 2; flex-basis: 100%; max-width: none; }
+  .needs-head .needs-search:not([data-expanded]) { display: none; }
+}
+/* Moving the highlight must not change the width of a translated answer. */
+.lk-answers [data-needs-quick][data-kind="primary"] { font-weight: 500; }
+@container lk-page (max-width: 359px) {
+  .lk-answers [data-needs-quick] { padding-inline: 5px; }
+}

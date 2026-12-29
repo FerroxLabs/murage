@@ -46,6 +46,7 @@
 // must match no route until it does, and then lose the mark.
 
 import { ENGINE_LOGIN_PATH } from "./cloud-home/engine-login-engines.ts";
+import { WORKSPACE_FILES_ROUTES } from "../shared/workspace-files.ts";
 import { browserOwnerRule, browserOwnerNeedsBody, browserOwnerTier } from "./browser-owner-policy.ts";
 
 export type RouteClass = "desktop" | "conversation" | "companion" | "internal" | "media" | "extension" | "health" | "engine-login" | "phone";
@@ -105,7 +106,8 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: ["PUT"], path: /^\/api\/groups\/[\w-]+\/project\/sources$/, class: "desktop", cloudWrite: "ordinary", why: "Context > Sources: links, connected apps (read-only references) and files copied into the project folder; they give a bot no new access." },
   { methods: ["POST"], path: /^\/api\/groups\/[\w-]+\/project\/memory-drop$/, class: "desktop", cloudWrite: "ordinary", why: "Context > Memory: a dropped file is read by a turn that can only reply, and what it lists is kept in the project's memory." },
   { methods: ["GET"], path: /^\/api\/groups\/[\w-]+\/project\/files$/, class: "desktop", why: "The owner searches project file names, lists the chosen folder, and previews one file they open." },
-  { methods: ["PUT"], path: /^\/api\/groups\/[\w-]+\/project\/files$/, class: "desktop", cloudWrite: "ordinary", why: "Upload and drag and drop copy a file into the project folder, never over an existing one and never outside it." },
+  { methods: ["PUT"], path: /^\/api\/groups\/[\w-]+\/project\/files$/, class: "desktop", cloudWrite: "ordinary", why: "Upload and drag and drop: a file is copied into the project folder, never over an existing one and never outside it." },
+  { methods: ["POST"], path: /^\/api\/groups\/[\w-]+\/project\/files\/undo$/, class: "desktop", cloudWrite: "ordinary", why: "Undo by a drop’s one-time name can remove only unchanged copies." },
   // ── health ────────────────────────────────────────────────────────────
   { methods: ["GET"], path: "/api/health", class: "health", why: "a liveness probe the companion, the MCP server and the launcher read before anything else" },
   { methods: "*", path: "/api/desktop/resource-ticket", class: "desktop", cloudWrite: "ordinary", why: "POST only (the handler answers 404 otherwise): the desktop window's single-use ticket for one URL-loaded resource (EventSource, image, download link), so the launch proof never rides in a URL; the handler answers 404 on a cloud home" },
@@ -134,6 +136,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   // CROSS-CHAT-READ-1019: the share card, Share / Don't share and the composer entry; the route itself requires the owner's desktop or companion origin
   { methods: ["GET"], path: re(`/api/room-shares/${ID}`), class: "companion", why: "the owner reads a bot's share request card (room-shares.ts shareCard), owner origin only" },
   { methods: ["POST"], path: re(`/api/room-shares/${ID}/(share|decline)`), class: "companion", cloudWrite: "step-up", why: "the owner shares the exact excerpts or keeps them private, with the draft's nonce and digest" },
+  { methods: ["GET"], path: re(`/api/groups/${ID}/room-shares`), class: "companion", why: "which room members the owner can add from a private chat (shareMounts), owner origin only" },
   { methods: ["POST"], path: re(`/api/groups/${ID}/room-shares`), class: "companion", cloudWrite: "step-up", why: "the owner's composer entry asks the same picker for a room member" },
   { methods: ["GET"], path: "/api/inbox", class: "companion", why: "the phone's Inbox, scoped to the conversations its sidebar shows (inbox-access.ts)" },
   { methods: ["POST"], path: "/api/inbox/state", class: "companion", cloudWrite: "ordinary", why: "read, snooze and clear marks on items inside that same list" },
@@ -204,6 +207,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: ["GET"], path: re(`/api/bots/${ID}`), class: "conversation", why: "one bot's whole record (its full description, its playbooks), no transcript, for a settings panel that booted from the roster's cut copy; the same visibility as the fleet listing" },
   { methods: ["POST"], path: re(`/api/bots/${ID}/messages`), class: "conversation", cloudWrite: "ordinary", why: "talking to a bot; words not proven to be the owner's are recorded as unproven and never run engine commands" },
   { methods: ["POST"], path: re(`/api/bots/${ID}/messages/${ID}/edit`), class: "conversation", cloudWrite: "ordinary", why: "edit and rerun a message, same rule" },
+  { methods: ["GET", "POST"], path: re(`/api/bots/${ID}/earlier-run`), class: "conversation", cloudWrite: "ordinary", why: "whether a message waits behind an earlier run, and Check and continue" },
   { methods: ["POST"], path: re(`/api/bots/${ID}/interrupt`), class: "conversation", cloudWrite: "ordinary", why: "stop a bot's turn" },
   { methods: ["POST"], path: re(`/api/bots/${ID}/read`), class: "conversation", cloudWrite: "ordinary", why: "mark a conversation read" },
   { methods: ["POST"], path: re(`/api/bots/${ID}/warm`), class: "conversation", cloudWrite: "ordinary", why: "hold a thread's idle engine ready while its composer is focused" },
@@ -257,6 +261,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: ["GET"], path: re(`/api/sends/${ID}/${ID}`), class: "conversation", why: "whether one send of a draft reached the server, same visibility as the transcript" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/owner`), class: "conversation", why: "which bot or room a thread belongs to, for a link to a conversation older than the roster window" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/suggested-next`), class: "companion", why: "only the owner can pick a next step from a visible reply" },
+  { methods: ["GET"], path: re(`/api/threads/${ID}/steps/${ID}/detail`), class: "companion", why: "what one step of a turn was asked and answered; only the owner, in his own conversation" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/open-cards`), class: "conversation", why: "the open request cards on the active branch of one thread" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/messages/${ID}/image`), class: "conversation", why: "an image in a transcript" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/messages/${ID}/original`), class: "companion", why: "the owner's own \"show original\" of a reply kept under the owner mask, only in his own private chat (index.ts ownerOnlyTranscript, q1024-maskfix)" },
@@ -479,7 +484,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
  * desktop gets the same answer for a hidden bot or a bot-to-bot room as for
  * one that does not exist (visibleToCompanion), whatever the route. */
 export function conversationSubject(target: string): { scope: "bot"; botId: string } | { scope: "group"; groupId: string } | null {
-  const bot = /^\/api\/bots\/([\w-]+)\/(?:turn-state|send-actions|queue\/[\w-]+|messages(?:\/[\w-]+\/edit)?|calls\/rules|interrupt|message-allow|read|warm|typing|active-branch|engine-commands|postable-venues|avatar\/generate|profile|respond|review|cards\/[\w-]+|skills|mcp-servers|browser-choice\/(?:preview|preflight|retry|cancel|switch-now|setup|open-chrome)|browser-extension(?:\/(?:activity|mode|sites))?|work-threads|tasks(?:\/[\w-]+)?|task-allow\/(?:remove|clear)|browser-off)$/.exec(target);
+  const bot = /^\/api\/bots\/([\w-]+)\/(?:turn-state|send-actions|queue\/[\w-]+|messages(?:\/[\w-]+\/edit)?|calls\/rules|interrupt|earlier-run|message-allow|read|warm|typing|active-branch|engine-commands|postable-venues|avatar\/generate|profile|respond|review|cards\/[\w-]+|skills|mcp-servers|browser-choice\/(?:preview|preflight|retry|cancel|switch-now|setup|open-chrome)|browser-extension(?:\/(?:activity|mode|sites))?|work-threads|tasks(?:\/[\w-]+)?|task-allow\/(?:remove|clear)|browser-off)$/.exec(target);
   if (bot) return { scope: "bot", botId: bot[1]! };
   const group = /^\/api\/groups\/([\w-]+)\/(?:send-actions|queue\/[\w-]+|messages|interrupt|read|tasks(?:\/[\w-]+)?|project(?:\/[\w-]+)*|board(?:\/[\w-]+)*|activity|usage|room-shares|requests(?:\/[\w-]+)*)$/.exec(target);
   if (group) return { scope: "group", groupId: group[1]! };
@@ -648,6 +653,8 @@ function rememberedOwnerDecision(method: string, targetRoute: string, entry: Rou
  * streams retain their existing readers, limits and cancellation behavior. */
 export function cloudRouteNeedsBody(method: string, targetRoute: string): boolean {
   if (["GET","HEAD","OPTIONS"].includes(method)) return false;
+  // A file added to the chat's folder: its bytes are not JSON and decide nothing.
+  if (method === "PUT" && targetRoute === WORKSPACE_FILES_ROUTES.add) return false;
   return method === "DELETE" || targetRoute.startsWith("/api/cloud/")
     || /^\/api\/(?:bots|threads)\/[\w-]+\/respond$/.test(targetRoute)
     || routeClass(method,targetRoute) === "desktop"

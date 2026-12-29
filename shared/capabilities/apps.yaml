@@ -68,18 +68,38 @@ entries:
       you can watch it and take over at any time. It is on by default. Switch it off for every bot
       under Settings, Computer & browser, Built-in browser, or for one bot in its Bot settings.
     limits: >
-      It works on the engines that take Murage's browser: Fuigo, Claude, Codex and the agent engines
-      without tools of their own. OpenClaw, Pi, Antigravity and OpenAI-compatible engines do not get it.
+      OpenAI-compatible engines can use it in chats and rooms where you're the only person.
+      Draft-only bots and text-only models have no tools. OpenClaw, Pi and Antigravity do not get this browser.
     settings_path: Settings → Computer & browser → Built-in browser
     platforms: [mac, windows, linux]
-    engines: [fuigo, claude, codex, grok, cursor, kimi, droid, opencode, qwen, hermes, gemini, cline]
+    engines: [fuigo, claude, codex, grok, cursor, kimi, droid, opencode, qwen, hermes, gemini, cline, openai-compatible]
     anchors:
       - settings-card:companion/browser
       - file:server/config.ts#export function builtInBrowserEnabled
       - "file:server/drivers/acp/core.ts#browserMcp: !support.ownTools"
-    verified: 1.0.10
+      - 'file:server/drivers/openai-chat.ts#browserMcp: true, agentsMcp: true'
+    verified: 1.0.28
     doc: features/settings-guide#built-in-browser
-    internal: KB apps-30. Engine list from browserMcp (claude.ts, codex.ts true; ACP core true unless ownTools).
+
+  - id: apps.browser-upload
+    name: Attach files to a web page
+    status: can
+    questions:
+      - Can my bot upload a file to a website?
+      - Can a bot attach a document to a form?
+      - Which files can my bot send to a web page?
+    answer: >
+      Yes. In the built-in browser a bot can attach files from its own folder or a folder you gave it.
+      Below No limits, it asks you first.
+    limits: >
+      Even at No limits, Murage blocks keys and sign-in files it recognizes. Check files for private information before sharing them.
+    platforms: [mac, windows, linux]
+    engines: [fuigo, claude, codex, grok, cursor, kimi, droid, opencode, qwen, hermes, gemini, cline, openai-compatible]
+    anchors:
+      - file:server/browser-upload-files.ts#export function readUploadFiles
+      - file:server/browser-levels.ts#UPLOAD_OPERATIONS.has(opName)
+    since: 1.0.27
+    verified: 1.0.28
 
   - id: apps.webhook-routines
     name: Start a routine from a webhook
@@ -101,7 +121,7 @@ entries:
     engines: [all]
     anchors:
       - 'file:server/webhook-ingress.ts#const host = options.host ?? "127.0.0.1"'
-      - 'file:src/components/WebhooksPanel.tsx#New local webhook'
+      - 'file:src/components/WebhooksPanel.tsx#setEditor("new")'
       - 'file:server/drivers/agents-proxy.ts#On the desktop app that link listens on this computer only'
     verified: 1.0.14
     doc: features/automation#routines

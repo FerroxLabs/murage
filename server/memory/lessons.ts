@@ -32,7 +32,7 @@ import { parseStyleSpec, parseWhere, renderStyleLine, specKey, supersedeKey, typ
 import { recordLearningEvent } from "./learning-ledger.ts";
 import { integrityFlags } from "./integrity-flags.ts";
 import { MEMORY_HELD_MESSAGE, memoryGate } from "./memory-gate.ts";
-import { DENIED_PLACE } from "./deny.ts";
+import { DENIED_PLACE, recordForgotten, threadExcluded } from "./deny.ts";
 import { denyLookup, lineageLive, memoryLookup } from "./deny-read.ts";
 import { memoryRefKey } from "./lineage-types.ts";
 import { cascadeLineageRestore, cascadeLineageUndo, lessonsConflict } from "./lesson-lineage.ts";
@@ -360,6 +360,8 @@ export function addLesson(db: DatabaseSync, input: AddLessonInput): AddLessonRes
   const now = input.now ?? Date.now();
   const typed = input.origin === "typed";
   if (learningWritesHeld(db)) return { status: "refused", reason: "memory-held" };
+  const threadId = input.threadId ?? input.chip?.threadId;
+  if (threadId && threadExcluded(db, threadId)) return { status: "refused", reason: "learning-off" };
   if (!typed && !input.learning.enabled) return { status: "refused", reason: "learning-off" };
   // A style lesson is a typed value; a typed-by-the-owner lesson is always a note.
   let spec: StyleSpec | null = null, where: Where | null = null;
@@ -738,6 +740,7 @@ const KEPT_KINDS_SQL = "'feedback-detected','outcome-marked'";
 /** The chip items under this thread's replies, from stored events only. An
  * undone item stays for the Keep window and then drops out. */
 export function chipItemsForThread(db: DatabaseSync, input: { botId: string; threadId: string; now?: number }): ChipItem[] {
+  if (threadExcluded(db, input.threadId)) return [];
   const now = input.now ?? Date.now();
   const rows = db.prepare(`SELECT * FROM memory_learning_events WHERE bot_id=? AND json_extract(detail,'$.threadId')=? AND json_extract(detail,'$.replyMessageId') IS NOT NULL
     AND ((kind='lesson-learned') OR (kind IN (${KEPT_KINDS_SQL},'activated') AND json_extract(detail,'$.chip')=1))
@@ -757,7 +760,7 @@ export function chipItemsForThread(db: DatabaseSync, input: { botId: string; thr
       // A memory the worker stored. Forget is the existing undo while the entry is as it was learned;
       // after the owner edits it (a new version), Forget archives the current version. Edit is the Memory view's own correct.
       const record = db.prepare("SELECT id,version,text,state FROM memory_records WHERE id=? ORDER BY version DESC LIMIT 1").get(String(event.record_id));
-      if (!record || record.state !== "active") continue;
+      if (!record || record.state !== "active" || recordForgotten(db, String(record.id), Number(record.version))) continue;
       items.push({ eventId: String(event.id), kind: "remembered", group: "remembered", template: Number(detail.template), text: String(record.text), state: "active", undoneAt: null,
         replyMessageId: String(detail.replyMessageId), recordId: String(record.id), recordVersion: Number(record.version), edited: Number(record.version) !== Number(event.record_version),
         actions: { edit: true, undo: false, forget: true, notQuite: false, notExample: false, restorable: false } });
@@ -835,13 +838,14 @@ function withdrawFreshLesson(db: DatabaseSync, lesson: Lesson, now: number): boo
 }
 
 export interface KeptMomentInput { botId: string; threadId: string; replyMessageId: string; label: string; variant: "praise" | "win"; exemplarKey: string; now?: number }
-export type KeptMomentResult = { shown: true; eventId: string } | { shown: false; reason: "rate-limited" | "same-exemplar" | "empty" };
+export type KeptMomentResult = { shown: true; eventId: string } | { shown: false; reason: "rate-limited" | "same-exemplar" | "empty" | "excluded" };
 
 /** Call after the exemplar or the won/good outcome is really stored (B1, B2,
  * B6). Records the chip's ledger row, subject to the rates in design 12a: at
  * most one praise or win chip per 10 turns per bot, never twice for the same
  * exemplar. A suppressed moment writes nothing. */
 export function recordKeptMoment(db: DatabaseSync, input: KeptMomentInput, options: { turnsSince?: TurnsSince } = {}): KeptMomentResult {
+  if (threadExcluded(db, input.threadId)) return { shown: false, reason: "excluded" };
   const now = input.now ?? Date.now();
   const label = chipClause(input.label);
   if (!label || !input.exemplarKey) return { shown: false, reason: "empty" };

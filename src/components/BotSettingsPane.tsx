@@ -1,4 +1,5 @@
-import { BotReviewSheet } from './BotReviewSheet';
+import { settingsCover } from "@/lib/settings-frame";
+import { BotReviewSheet } from "./LazyChatCards";
 import { EngineLimitRow } from "./EngineLimitRow";
 import { engineLimitText } from "../../shared/web-read-routing";
 // Copyright 2026 Ferrox Labs
@@ -26,7 +27,7 @@ import { clearBotSettingsReturn, hasBotSettingsReturn, registerBotSettingsLocati
 import { t } from "@/lib/i18n";
 
 /** Runs `operation` once the bot's page may be left: asks first when there are unsaved edits, waits while one saves. */
-export type BotSettingsLeave = (operation: () => void) => void;
+export type BotSettingsLeave = (operation: (discarded?: boolean) => void) => void;
 
 /** The bot header chips: each opens its section with its row highlighted, as a Settings address does. */
 export const BOT_HEADER_CHIPS: readonly { id: string; label: string; section: BotSettingsSection; anchor: string }[] = [
@@ -75,10 +76,11 @@ function ActiveBotSettingsPane({ bot, onClose, leaveRef }: { bot: Bot; onClose: 
     if (!state && !current[key]) return current;
     const next = { ...current }; if (state) next[key] = state; else delete next[key]; return next;
   }), []);
-  const navigate: BotSettingsLeave = (operation) => {
+  const navigate: BotSettingsLeave = (leave) => {
     if (saving) { setNotice("Wait for the current operation to finish before closing."); return; }
     if (dirty.length && !window.confirm("Discard unsaved changes and close bot settings?")) return;
     // Answered: what the operation dispatches is not asked again by the store's gate (lib/settings-leave.ts).
+    const operation = () => leave(dirty.length > 0);
     passThrough(operation);
   };
   // The window asks this page before it closes or shows another page.
@@ -109,13 +111,17 @@ function ActiveBotSettingsPane({ bot, onClose, leaveRef }: { bot: Bot; onClose: 
   // in the workspace pane (MemoryLauncher, Sidebar). That pane is behind this
   // window, so the window closes to let it be seen; unsaved edits still ask.
   const closeRef = useRef(close); closeRef.current = close;
+  const cover = useRef(false); cover.current = settingsCover(state);
   useEffect(() => {
-    const opened = () => closeRef.current();
+    // As a page, Sidebar's own "open memory" leaves settings, with the one question.
+    const opened = () => { if (!cover.current) closeRef.current(); };
     window.addEventListener("murage:open-memory", opened);
     return () => window.removeEventListener("murage:open-memory", opened);
   }, []);
   useEffect(() => { if (query && matches.length && !matches.some(item => item.id === section)) setSection(matches[0].id); }, [query, matches, section]);
   return <div data-bot-settings-pane={bot.id} onKeyDown={event => {
+    // As a page, a confirmation in it is cancelled first, by the page (SettingsPageFrame.tsx).
+    if (settingsCover(state) && event.currentTarget.querySelector("[data-level-confirm]")) return;
     if (hasBotSettingsReturn() && canHandleLayerEscape(owner?.handle, event.nativeEvent)) {
       event.preventDefault(); event.stopPropagation(); back();
     }
@@ -123,10 +129,7 @@ function ActiveBotSettingsPane({ bot, onClose, leaveRef }: { bot: Bot; onClose: 
     {hasBotSettingsReturn() && <div className="px-4 pt-2"><button type="button" onClick={back} className="min-h-10 rounded-lg px-3 text-[13px] text-ink-secondary hover:bg-inset focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">{t("freshStart.back")}</button></div>}
     <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
       <nav aria-label="Bot settings sections" className="shrink-0 border-b border-hairline/40 p-3 sm:w-[220px] sm:overflow-y-auto sm:border-b-0 sm:border-r">
-        {/* On a phone the search and the section choice share one row, so
-            a short screen (the keyboard up, or a small phone) keeps its
-            height for the settings themselves. */}
-        <div className="flex gap-2 sm:block">
+        <div className="flex gap-2 sm:block @max-[640px]/settings:flex-col">
         <label htmlFor="bot-settings-search" className="sr-only">Search settings</label>
         <input ref={searchRef} id="bot-settings-search" type="search" value={query} maxLength={100} onChange={event => setQuery(event.target.value)} placeholder={`Search ${bot.name}'s settings`} className="min-h-10 w-full min-w-0 flex-1 rounded-lg border border-hairline/50 bg-inset px-3 py-2 text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus sm:min-h-0" />
         <label className="block min-w-0 flex-1 text-[12px] sm:hidden"><span className="sr-only">Section</span><select value={section} onChange={event => chooseSection(event.target.value as BotSettingsSection)} className="min-h-10 w-full rounded-lg border border-hairline/50 bg-inset px-2 text-[13px]">
@@ -139,7 +142,7 @@ function ActiveBotSettingsPane({ bot, onClose, leaveRef }: { bot: Bot; onClose: 
       </nav>
       {/* The page scrolls one level down, in [data-settings-scroll], under its own section title. */}
       <BoxBody ref={content} className="flex flex-1 flex-col overflow-y-clip">
-        <div role="group" aria-label={`Go to one of ${bot.name}'s settings`} data-bot-header-chips className="flex shrink-0 flex-wrap gap-1.5 px-5 pt-3 keyboard-open:hidden">
+        <div role="group" aria-label={`Go to one of ${bot.name}'s settings`} data-bot-header-chips className="[--spacing:4px] flex shrink-0 flex-wrap gap-1.5 px-5 pt-3 keyboard-open:hidden">
           {BOT_HEADER_CHIPS.map(chip => <button key={chip.id} type="button" data-bot-header-chip={chip.id} onClick={() => openChip(chip)}
             className="min-h-8 rounded-full border border-hairline/40 bg-raised/60 px-3 text-[12px] text-ink-secondary hover:bg-raised hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">{chip.label}{chip.section === "email" && gatedOff("email") ? ` (${GATED_ROW_MARK})` : ""}</button>)}
         </div>

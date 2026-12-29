@@ -99,7 +99,7 @@ export function quarantineIndex(path: string, now = Date.now(), rename: (from: s
     for (const suffix of ["", ...MOVED_SUFFIXES]) {
       const from = `${path}${suffix}`, to = `${aside}${suffix}`;
       if (suffix) { const stat = entry(from); if (!stat) continue; if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(UNSAFE); }
-      if (entry(to)) throw new Error("index safety copy already exists");
+      if (entry(to)) throw new Error("a set-aside index with this name already exists");
       rename(from, to);
       moved.push([from, to]);
     }
@@ -127,7 +127,7 @@ export function quarantineIndexAny(path: string, now = Date.now(), rename: (from
     for (const suffix of ["", ...MOVED_SUFFIXES]) {
       const from = `${path}${suffix}`, to = `${aside}${suffix}`;
       if (!entry(from)) continue;
-      if (entry(to)) throw new Error("index safety copy already exists");
+      if (entry(to)) throw new Error("a set-aside index with this name already exists");
       rename(from, to);
       moved.push([from, to]);
     }

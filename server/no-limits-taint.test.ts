@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { systemEtc, systemHosts } from './testing/platform-fixtures.ts';
 import { afterEach, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,13 +13,13 @@ function fixture(setup: string | undefined, safe: boolean) {
   const root=mkdtempSync(join(tmpdir(),'murage-nlsym-')); roots.push(root);
   for(const dir of ['data','one','two','sub','src','source','work/deep','backup/deep','dst/src','d/src','out']) mkdirSync(join(root,dir),{recursive:true});
   for(const file of ['plain','blob','hosts','h','two/src','one/h','source/h','src/blob']) writeFileSync(join(root,file),'fixture');
-  const link=(name:string,target='/etc/hosts')=>{
+  const link=(name:string,target=systemHosts)=>{
     // Fixtures never mutate or execute a protected path; only their own names.
     const path=join(root,name);removeTempDirSync(path);
     symlinkSync(safe?join(root,'plain'):target,path);
   };
   if(setup==='h')link('h');
-  if(setup==='dangling')link('h','/etc/murage-fixture-absent');
+  if(setup==='dangling')link('h',join(systemEtc,'murage-fixture-absent'));
   if(setup==='tree') {mkdirSync(join(root,'a'));mkdirSync(join(root,'other'));link('a/h');writeFileSync(join(root,'other/h'),'ordinary');}
   if(setup==='copy'){link('src/f');link('dst/src/f');}
   if(setup==='backup')link('work/deep/h');
@@ -30,7 +31,7 @@ function fixture(setup: string | undefined, safe: boolean) {
     symlinkSync(safe?join(root,'safe/deep'):'/etc/ssl',join(root,'e'));
   }
   if(setup==='chain')for(let i=0;i<45;i++)symlinkSync(i===44?join(root,'plain'):`h${i+1}`,join(root,`h${i}`));
-  return root;
+  return root.replaceAll('\\', '/');
 }
 
 it.each(symlinkCorpus.filter(row=>row.selected&&row.id!=='B01-dir'&&!/^(?:W12|E32|C33|S08|B09)/.test(row.id)))('$id selected consumer retains taint and complete causes',row=>{

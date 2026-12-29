@@ -2,40 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // The model picker's dialog-side rules (1.0.19, SETTINGS-ENGINES-1019 slice P):
-// the order and zone ladder, the Engine control's families and keys, the Local
-// rail, and the empty and count lines. Only the dialog draws them, so they load
+// the order and zone ladder, what a price says, an engine family's header, and what a local row says. Only the dialog draws them, so they load
 // with ModelPickerDialog.tsx on the first open; the chip's own rules (rows,
 // keys, its label and title) stay in provider-model-picker.ts with the first
 // paint (first-paint.test.ts).
-import { orderModels } from "../../shared/model-order.ts";
-import { localEngineSupport } from "../../shared/local-models.ts";
-import { LOCAL_MODELS_GROUP, type PickerEngine, type PickerModel } from "./provider-model-picker.ts";
-/** Every row the Local rail owns, before any search filter: the rail's
- *  presence is a fact about this computer, not about what was typed. */
-export function localPickerRows(rows: readonly PickerModel[]): PickerModel[] {
-  return rows.filter((row) => row.group === LOCAL_MODELS_GROUP);
-}
-/** Whether the Local rail shows its "no local server" row for this engine.
- *  Only a local engine (spec E1/E3: a `tools` driver, whose catalog carries a
- *  `localServer` row once a server is detected) is told there is none.
- *  openai-compat runs tools on local rows too, but it is the engine for an
- *  endpoint the owner named, so its local rows are extras that appear once a
- *  server exists and an "add one" row would be noise in every cloud picker.
- *  Its Engines line already says it works with local models. A driver with
- *  no local support at all (grok API, gemini, cursor) has no rail. */
-export function showNoLocalServerRow(engine: Pick<PickerEngine, "driverKind"> | null | undefined, rows: readonly PickerModel[]): boolean {
-  if (!engine || localEngineSupport(engine.driverKind) !== "tools") return false;
-  return localPickerRows(rows).length === 0;
-}
-
-/** "qwen3.8-27b · llama.cpp on a local box" (spec V3), whichever half the
- *  engine's own catalog supplied. */
-export function localRowLabel(row: PickerModel): string {
-  if (!row.localServer) return row.label;
-  return row.label.includes(row.localServer) ? row.label : `${row.label} · ${row.localServer}`;
-}
-/** The second line of a local row. The first line already names the server,
- *  so this one says what the tool test found — the thing that decides whether
+import type { ProviderModel } from "../../shared/provider-connections.ts";
+import { PRICE_BANDS, modelPriceTier, orderModels } from "../../shared/model-order.ts";
+import { fluxRoutePriceLabel, modelMetadataReady, modelMetadataUpdatedAt } from "./model-metadata.ts";
+import { contextK, type PickerEngine, type PickerModel } from "./provider-model-picker.ts";
+export { PRICE_BANDS };
+/** The second line of a local row. The server's name stands before it
+ *  (model-picker-view.ts rowNote); this says what the tool test found — the thing that decides whether
  *  the pick will work for an agent. A failed test is left to the warning. */
 export function localRowNote(row: PickerModel): string {
   if (!row.localServer) return "";
@@ -43,37 +20,6 @@ export function localRowNote(row: PickerModel): string {
   if (row.localTools === "partial") return "Tools work, with gaps";
   if (row.localTools === "failed") return "";
   return "Not tested yet";
-}
-/** What the engine control reads when nothing is selected, so it is never a
- *  blank box with no clue what it wants. It was the `<select>`'s first
- *  `<option>`; it is now the combobox's own text. */
-export const CHOOSE_ENGINE_OPTION = "Choose an engine";
-/** The line under the search box. "0 compatible chat models" is true and
- *  useless on a fresh profile: it counts a list the person was never given a
- *  way to fill. Each state says what to do next instead. */
-export function pickerCountLine(engineChosen: boolean, count: number): string {
-  if (!engineChosen) return "Pick an engine above to see the models it can run";
-  if (count === 0) return "No models to choose here yet";
-  return `${count} compatible chat model${count === 1 ? "" : "s"}`;
-}
-/** The body of the list when it has nothing in it. `null` means the caller's
- *  own branches (engine setup card, "no matching…") own this state. */
-export function pickerEmptyState(
-  engineChosen: boolean,
-  hasQuery: boolean,
-): { title: string; body: string; action: string; localAction: string } | null {
-  if (engineChosen || hasQuery) return null;
-  return {
-    title: "No engine set up yet",
-    body: "An engine is the program that answers your messages. Set one up and its models appear here.",
-    action: "Set up an engine",
-    // The Local rail's own row needs an engine to be truthful about detection
-    // (showNoLocalServerRow), so on a fresh profile it goes quiet — which used
-    // to hide the fastest route to a working app from the only person who
-    // needed it. This offer claims nothing about what is running; it just
-    // opens the same screen that row opens.
-    localAction: "Use a model on this computer",
-  };
 }
 /** The picker's warning marker, in plain words. Empty when there is nothing to
  *  warn about — an untested model is not accused of anything. */
@@ -103,16 +49,6 @@ export function isFluxTierRow(row: Pick<PickerModel, "selection">): boolean { re
  *  model bought through a Flux connection under its own name. */
 export function isFluxPinnedRow(row: Pick<PickerModel, "selection"|"provider">): boolean { return isFluxRouterRow(row) && !isFluxTierRow(row); }
 const ENGINE_MODELS_GROUP = "Engine models";
-/** Where a row's model comes from, as its second line says it. An engine
- *  reaches Flux Router's routes through its own catalog, so those rows carry
- *  the engine's "Engine models" group; printed under the "Flux Router"
- *  heading that read as if every tier were the engine's own model. A tier
- *  needs no source line (its heading is the source); a pinned route says Flux
- *  Router; everything else keeps its group. */
-export function pickerRowSource(row: Pick<PickerModel, "selection"|"provider"|"group">): string {
-  if (row.selection.connectionId || !isFluxRouterRow(row)) return row.group;
-  return isFluxTierRow(row) ? "" : "Flux Router";
-}
 function isNativeEngineRow(row: PickerModel): boolean { return !row.selection.connectionId && row.group === ENGINE_MODELS_GROUP && !isFluxRouterRow(row); }
 /** The picker's order. Flux Router leads every model list:
  *
@@ -185,7 +121,7 @@ export function engineFamilies<T extends PickerEngine>(instances: readonly T[]):
  *  own, its rows fall through to `row.group`, another rank's rows further down
  *  carry that same group, and the list prints one heading twice with a
  *  different heading between them — a name drawn twice, which is the whole
- *  reason this lane exists. `pickerHeadings` below is the guard.
+ *  reason this lane exists. the ladders' order is pinned in provider-model-picker.test.ts.
  *
  *  Lives here, at the end of the file rather than beside `orderedPickerModels`,
  *  so this lane's additions stay clear of the concurrent metadata lane's hunks. */
@@ -201,33 +137,6 @@ export const PICKER_ZONES: readonly PickerZone[] = Object.freeze([
 export function pickerZone(row: PickerModel, favorites: readonly string[], recent: readonly string[]): string {
   return PICKER_ZONES.find(zone => zone.match(row, favorites, recent))?.name ?? row.group;
 }
-/** The headings a drawn list prints, in order — the picker's own fold over the
- *  ordered rows, extracted so a test can read it without a DOM. A heading is
- *  drawn when the zone changes, so a repeated entry in this list means one
- *  heading was printed twice with something else in between. */
-export function pickerHeadings(ordered: readonly PickerModel[], favorites: readonly string[], recent: readonly string[]): string[] {
-  const headings: string[] = [];
-  let previous = "";
-  for (const row of ordered) { const zone = pickerZone(row, favorites, recent); if (zone !== previous) headings.push(zone); previous = zone; }
-  return headings;
-}
-/** The suffix an engine the user switched off still carries, so "why can I not
- *  pick this" is answered in the list rather than in Settings. */
-export const ENGINE_DISABLED_SUFFIX = " · Disabled";
-/** One engine as the Engine control draws it: its own icon comes from
- *  `driverKind`, its name from `displayName`, and the disabled suffix is part
- *  of the label so the row's text reads the same as the old `<option>` did. */
-export interface EngineChoice<T extends PickerEngine> { instance: T; label: string; disabled: boolean }
-/** A family of engines sharing one driver. `header` is the empty string for a
- *  family of one.
- *
- *  Why: the Engine control used to wrap every family in an `<optgroup
- *  label={primary.displayName}>` whose single `<option>` carried that same
- *  displayName, so the normal case — one connection per driver — printed every
- *  engine's name twice ("Claude / Claude / Codex / Codex", Sean's screenshot,
- *  2026-09-18). A header only carries information when it groups more than one
- *  row, so only then is one emitted. */
-export interface EngineMenuFamily<T extends PickerEngine> { key: string; header: string; options: Array<EngineChoice<T>> }
 /** The one rule, for every surface that draws engine families: a family header
  *  is the family's name only when it groups more than one connection, and the
  *  empty string otherwise. `engineFamilies` picks `primary` out of `members`,
@@ -236,40 +145,76 @@ export interface EngineMenuFamily<T extends PickerEngine> { key: string; header:
 export function engineFamilyHeader<T extends PickerEngine>(primary: T, members: readonly T[]): string {
   return members.length>1?primary.displayName:"";
 }
-export function engineMenuFamilies<T extends PickerEngine>(instances: readonly T[]): Array<EngineMenuFamily<T>> {
-  return engineFamilies(instances).map(({primary,members})=>({
-    key: primary.driverKind,
-    header: engineFamilyHeader(primary,members),
-    options: members.map(instance=>({instance,label:`${instance.displayName}${instance.enabled===false?ENGINE_DISABLED_SUFFIX:""}`,disabled:instance.enabled===false})),
-  }));
+
+/** Dollars per million OUTPUT tokens, and the band each range earns.
+ *
+ *  Five tiers, not the three this shipped with (Sean, 2026-09-18). The old
+ *  `<5 / <25 / else` collapsed Claude Sonnet, Opus and Fable into one "$$$",
+ *  which is the distinction the band exists to draw: the scale has to run from
+ *  "cheap" to "frontier-ridiculous", and the frontier has moved.
+ *
+ *  Output price is the metric because it is the one that tracks the frontier —
+ *  input prices sit within a factor of a few of each other across the whole
+ *  market, output prices span three orders of magnitude.
+ *
+ *  Verified against the bundled snapshot (src/lib/price-band.test.ts walks
+ *  every priced model): DeepSeek V4 Flash 0.60 → $ · Claude Haiku 4.5 5 → $$ ·
+ *  Grok 4.6 6 → $$ · Claude Sonnet 5 10 → $$$ · Claude Sonnet 4.6 15 → $$$ ·
+ *  Claude Opus 5 25 → $$$$ · Claude Fable 5.1 50 → $$$$$ · o1-pro 600 → $$$$$. */
+/** What a row says when no published rate could be resolved for it. An honest
+ *  and expected answer (Sean, 2026-09-18: "if we don't know a price, it's
+ *  unknown") — but it must not be mistaken for the cheap end of the scale, so
+ *  it is a word rather than a symbol, and `isPriceUnknown` lets the row style
+ *  it as the absence it is instead of as a band. */
+export const PRICE_UNKNOWN = "Price unavailable";
+export function priceBand(price: ProviderModel["pricing"]): string { const tier=modelPriceTier(price); return tier===undefined?PRICE_UNKNOWN:PRICE_BANDS[tier-1]!.band; }
+/** Is this row's price cell the unknown state rather than a band or a range?
+ *  For the picker to draw it differently — muted, not $-coloured. */
+export function isPriceUnknown(row: Pick<PickerModel, "selection"|"pricing">): boolean { return modelPriceLabel(row)===PRICE_UNKNOWN; }
+/** Is this row's band still on its way? The bundled snapshot arrives after the
+ *  first paint (1.0.18), and until then a row with no live price and no Flux
+ *  band is not known to be unknown: the picker draws a placeholder, never
+ *  "Price unavailable", and fills the band when the snapshot lands. */
+export function isPricePending(row: Pick<PickerModel, "selection"|"pricing">): boolean { return !row.pricing&&!fluxRoutePriceLabel(row.selection.model)&&!modelMetadataReady(); }
+/** Published rates move constantly and a band is a snapshot of one day's
+ *  prices, so the picker says so ONCE, under the list — not as a disclaimer
+ *  on every row. Dated from the snapshot itself so it cannot quietly go
+ *  stale. */
+export function priceBandNote(updatedAt: number = modelMetadataUpdatedAt()): string {
+  if(!Number.isFinite(updatedAt))return "Bands are approximate, from published rates";
+  const when=new Date(updatedAt).toLocaleString(undefined,{month:"long",year:"numeric",timeZone:"UTC"});
+  return `Bands are approximate, from published rates, ${when}`;
 }
-/** Every selectable row of the Engine control, in the order it is drawn.
- *  Headers are not selectable, so arrow keys never land on one. */
-export function engineMenuOptions<T extends PickerEngine>(instances: readonly T[]): Array<EngineChoice<T>> {
-  return engineMenuFamilies(instances).flatMap(family=>family.options);
+/** "$1 ≈ 20K output tokens" — the band in a unit anybody already owns an
+ *  intuition for. Tooltip only: it is an arithmetic restatement of the exact
+ *  rate that is already there, not a new claim, and it is rounded hard
+ *  (two significant figures) so it never implies precision the published rate
+ *  does not have. */
+export function dollarOfTokens(price: ProviderModel["pricing"]): string {
+  const n=price?.outputPerMillion;
+  if(typeof n!=="number"||!Number.isFinite(n)||n<=0)return "";
+  // Two significant figures, then the unit. "$1 ≈ 1.7K" and "$1 ≈ 20K" both
+  // say as much as a published rate can support; "$1 ≈ 1,666.67" would be
+  // arithmetic theatre on a number that changes without notice.
+  const tokens=1_000_000/n;
+  const magnitude=10**(Math.floor(Math.log10(tokens))-1);
+  const rounded=Math.round(tokens/magnitude)*magnitude;
+  const scale=rounded>=1_000_000?[1_000_000,"M"] as const:rounded>=1000?[1000,"K"] as const:[1,""] as const;
+  const value=rounded/scale[0];
+  return `$1 ≈ ${value<10&&!Number.isInteger(value)?value.toFixed(1):String(Math.round(value))}${scale[1]} output tokens`;
 }
-/** What one key press does to the Engine control, decided without a DOM so it
- *  can be tested and so the component stays a thin renderer. Wrapping matches
- *  the model rows below, whose own ArrowDown/ArrowUp handler wraps. */
-export type EngineMenuKeyAction =
-  | { type: "open"; index: number }
-  | { type: "move"; index: number }
-  | { type: "select"; index: number }
-  | { type: "close" }
-  | { type: "none" };
-export function engineMenuKey(key: string, state: { open: boolean; index: number; count: number }): EngineMenuKeyAction {
-  const{open,count}=state,index=Math.min(Math.max(state.index,0),Math.max(count-1,0));
-  if(open&&(key==="Escape"||key==="Tab"))return{type:"close"};
-  if(!count)return{type:"none"};
-  if(!open){
-    if(key==="ArrowDown"||key==="Enter"||key===" "||key==="Home")return{type:"open",index:key==="Home"?0:index};
-    if(key==="ArrowUp"||key==="End")return{type:"open",index:key==="End"?count-1:index};
-    return{type:"none"};
-  }
-  if(key==="ArrowDown")return{type:"move",index:(index+1)%count};
-  if(key==="ArrowUp")return{type:"move",index:(index-1+count)%count};
-  if(key==="Home")return{type:"move",index:0};
-  if(key==="End")return{type:"move",index:count-1};
-  if(key==="Enter"||key===" ")return{type:"select",index};
-  return{type:"none"};
+/** What one row's price cell says — the coarse band and nothing more (Sean,
+ *  2026-09-18: no per-million figures and no per-task estimate in the row).
+ *  The exact input/output numbers stay in the row's tooltip, which is what
+ *  keeps the band honest: anyone can see the real figure behind it.
+ *
+ *  A Flux route is the one row a single band cannot describe: `flux-auto`
+ *  dispatches across tiers, so it reads as their span ("$–$$$"). See
+ *  FLUX_TIER_BANDS in ./model-metadata.ts for where those four bands come
+ *  from and why they are labelled differently from every other number here.
+ *  `flux-pinned-*` is NOT a route: it names one model, resolves through the
+ *  snapshot, and gets a real band. */
+export function modelPriceLabel(row: Pick<PickerModel, "selection"|"pricing">): string {
+  return fluxRoutePriceLabel(row.selection.model) || priceBand(row.pricing);
 }
+export function contextLabel(value: unknown): string { if(typeof value!=="number"||!Number.isFinite(value)||value<=0)return "";return `${contextK(value)} context`; }

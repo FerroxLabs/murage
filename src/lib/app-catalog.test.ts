@@ -26,15 +26,16 @@ describe("every catalog fallback says why and offers Retry (Part A)", () => {
   it.each(reasons)("%s", (reason) => {
     const notice = catalogNotice({ source: "curated", reason });
     expect(notice).toMatchObject({ tone: "warning", retry: true });
-    expect(notice!.text).toMatch(/^Showing featured apps only\. \S/);
-    expect(notice!.text).not.toMatch(/composio|—/i);
+    expect(notice!.title).toBe("You see the featured apps only");
+    expect(notice!.text).toMatch(/^\S/);
+    expect(notice!.text).not.toMatch(/composio|connected-apps service|—/i);
   });
   it("says how much arrived when the list stopped part way", () => {
-    expect(catalogNotice({ source: "curated", reason: "incomplete", detail: { loaded: 1_000, total: 1_600 } })!.text)
-      .toBe("Showing featured apps only. The full list stopped loading after 1,000 of 1,600 apps.");
+    expect(catalogNotice({ source: "curated", reason: "incomplete", detail: { loaded: 1_000, total: 1_600 } }))
+      .toMatchObject({ title: "You see the featured apps only", text: "The full list stopped loading after 1,000 of 1,600 apps." });
   });
   it("names a saved copy served because a check failed", () => {
-    expect(catalogNotice({ source: "cache", reason: "http" })).toMatchObject({ retry: true, text: expect.stringMatching(/^Showing the app list saved earlier\./) });
+    expect(catalogNotice({ source: "cache", reason: "http" })).toMatchObject({ retry: true, title: "You see the app list saved earlier", text: "There was a problem sending the full list." });
   });
   it("is quiet for a complete catalog, and plain while still loading", () => {
     expect(catalogNotice({ source: "api" })).toBeNull();

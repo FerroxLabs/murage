@@ -1,0 +1,20 @@
+.lk-toast {
+  transform: translateX(-50%); width: max-content; max-width: min(520px, 100vw - 16px);
+  padding: 6px 6px 6px 14px; border: 1px solid var(--lk-line); border-radius: 13px;
+  background: var(--color-raised); color: var(--color-ink); box-shadow: var(--ui-lift-shadow);
+  font: var(--lk-t-strong); overflow-wrap: anywhere;
+}
+.lk-toast-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.lk-toast-line > svg { flex: none; color: var(--color-ink-secondary); }
+.lk-toast-line > span { flex: 1 1 120px; min-width: 0; margin-inline: 4px; }
+.lk-toast-line > span > span { color: var(--color-ink-secondary); display: inline-block; font-weight: 400; max-width: 100%; }
+.lk-toast button { display: inline-flex; min-height: 44px; min-width: 44px; align-items: center; justify-content: center; padding-inline: 8px; border-radius: 8px; background: var(--tile); }
+.lk-toast button.quiet { background: transparent; color: var(--color-ink-secondary); }
+.lk-toast button:hover { background: var(--tile-h); color: var(--color-ink); }
+.lk-toast button:disabled { opacity: .45; }
+@media (min-width: 520px) and (pointer: fine) {
+  .lk-toast button { position: relative; min-height: 32px; }
+  .lk-toast button::after { content: ""; position: absolute; inset: -6px 0; }
+  .lk-toast button[aria-label] { width: 44px; height: 32px; }
+}
+@media (max-width: 519px) { .lk-toast { width: calc(100vw - 16px); } }

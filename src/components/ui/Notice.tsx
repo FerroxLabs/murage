@@ -16,7 +16,7 @@ export interface NoticeProps {
   title: ReactNode;
   /** At most one more line. */
   text?: ReactNode;
-  /** One Button. */
+  /** A Button or a wrapping group when the notice also offers a choice to defer. */
   action?: ReactNode;
   /** An ActionLine for that button. */
   children?: ReactNode;

@@ -5,8 +5,8 @@
 import { describe, expect, it } from "vitest";
 import { fixture } from "./decision/fixture.ts";
 import * as d from "./decision/index.ts";
-import { builtinFloorLift } from "./browser-floor-lift.ts";
-import { markTurnOutside } from "./email/external-marks.ts";
+import { builtinFloorLift, ladderSteersAsOwner, ownChainEnded, ownChainVouch } from "./browser-floor-lift.ts";
+import { beginOutsideTurn, markTurnOutside } from "./email/external-marks.ts";
 import { useOutsideStoreFixture } from "./testing/outside-store-fixture.ts";
 
 useOutsideStoreFixture();
@@ -38,6 +38,23 @@ const ROWS: Array<{ row: string; level: Parameters<typeof fixture>[0]; initiator
   { row: "owner typed turn carrying another bot's mark", level: "unlimited", initiator: { k: "owner-typed" }, mark: "another bot", lifts: false },
 ];
 describe("builtinFloorLift", () => {
+  it.each(["memory:own-thread", "turn-start:memory:own-thread", "turn-start:memory", "unlabelled"])("keeps the ladder and floor rules for %s", site => {
+    fixture();
+    beginOutsideTurn("t", "p", "first", false);
+    ownChainVouch(turn, true);
+    ownChainEnded("t", { state: "climbed", rung: 2, text: "Browser" });
+    markTurnOutside("t", "memory", undefined, undefined, site);
+    const own = site === "memory:own-thread" || site === "turn-start:memory:own-thread";
+    expect(ladderSteersAsOwner(turn)).toBe(own);
+    expect(builtinFloorLift(turn)).toBe(false);
+    beginOutsideTurn("t", "p", "resume", true);
+    ownChainVouch(turn, false);
+    expect(ladderSteersAsOwner(turn)).toBe(own);
+    expect(builtinFloorLift(turn)).toBe(false);
+    ownChainEnded("t", undefined);
+    markTurnOutside("t", "memory", undefined, undefined, site);
+    expect(ladderSteersAsOwner(turn)).toBe(false);
+  });
   for (const { row, level, initiator, routine, mark, then, lifts } of ROWS) it(`${row}: ${lifts ? "lifts" : "keeps"} the floor`, () => {
     fixture(level, initiator);
     // A routine turn's live policy names the routine as its actor (as the routine runner installs it); without it the fixture reads the turn as owner-typed.

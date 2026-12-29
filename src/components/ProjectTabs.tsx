@@ -15,9 +15,9 @@ export function ProjectTabs({ value, onChange, onSettings, settingsOpen = false 
   const tabs: ProjectTab[] = ["chat", "files", "memory"];
   const close = () => { setOpen(false); trigger.current?.focus(); };
   useEffect(() => { if (open) menu.current?.querySelector<HTMLButtonElement>("button")?.focus(); }, [open]);
-  const buttonClass = "min-h-11 rounded-lg px-3 text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent";
-  return <nav aria-label={t("projects.tabs.channelViews")} className="relative flex min-w-0 items-center gap-1 px-2">
-    <div role="tablist" aria-label={t("projects.tabs.conversationViews")} className="flex min-w-0" onKeyDown={(event) => {
+  const buttonClass = "lk-tool";
+  return <nav aria-label={t("projects.tabs.channelViews")} className="relative flex min-w-0 items-center gap-1 px-3.5 py-2">
+    <div role="tablist" aria-label={t("projects.tabs.conversationViews")} className="lk-tabs min-w-0" onKeyDown={(event) => {
       if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
       event.preventDefault();
       const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].filter((button) => button.offsetParent !== null);
@@ -26,7 +26,7 @@ export function ProjectTabs({ value, onChange, onSettings, settingsOpen = false 
       buttons[index]?.focus(); buttons[index]?.click();
     }}>
       {tabs.map((tab) => <button key={tab} type="button" role="tab" aria-selected={value === tab} onClick={() => onChange(tab)}
-        className={`${buttonClass} ${value === tab ? "bg-accent/15 text-ink underline decoration-accent underline-offset-4" : "text-ink-secondary hover:bg-raised"} ${tab === "chat" ? "" : "max-md:hidden"}`}>{labels(tab)}</button>)}
+        className={`${buttonClass} aria-selected:text-ink ${tab === "chat" ? "" : "max-md:hidden"}`}>{labels(tab)}</button>)}
     </div>
     <button ref={trigger} type="button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} className={`${buttonClass} md:hidden`}>
       {value !== "chat" ? labels(value) : t("projects.tabs.moreViews")}
@@ -41,6 +41,6 @@ export function ProjectTabs({ value, onChange, onSettings, settingsOpen = false 
           buttons[event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (i + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
         }
       }}>{tabs.filter((tab) => tab !== "chat").map((tab) => <button key={tab} type="button" role="menuitem" className={`${buttonClass} block w-full text-left hover:bg-raised`} onClick={() => { onChange(tab); close(); }}>{labels(tab)}</button>)}</div>}
-    <button type="button" aria-label={t("projects.tabs.channelSettings")} aria-haspopup="menu" aria-expanded={settingsOpen} onClick={(event) => onSettings(event.currentTarget)} className={`${buttonClass} ml-auto shrink-0`}><Settings size={16} /></button>
+    <button type="button" title={t("projects.tabs.channelSettings")} aria-label={t("projects.tabs.channelSettings")} aria-haspopup="menu" aria-expanded={settingsOpen} onClick={(event) => onSettings(event.currentTarget)} className={`${buttonClass} ml-auto shrink-0`}><Settings size={16} /></button>
   </nav>;
 }

@@ -23,10 +23,11 @@
 //   plainReason(text)                      a failure in the owner's words, the raw text kept for Details
 //   lastResult(runs, botNames, now)        the newest finished run from before today, for a quiet day
 //   todayEngine(fallback, engines, botEngineIds)   Fuigo first when any visible bot runs on a Fuigo engine
-//   engineTag(...)                         a ready Fuigo engine reads "Fuigo on Flux Router"
+//   engineTag(...)                         a ready Fuigo engine reads "Flux connected"
 //   leadLine({ needs, working, ran, failed })  the lead line's parts, zero parts dropped
 //   routinesRanToday(runs, now)            runs that ran today and those that did not finish (the lead line's numbers)
 //   doneToday(runs, botNames, now)         Done today rows: title = routine name, failed and missed first
+import { healthEngineLabel } from "../../shared/local-models";
 import { formatClock } from "@/lib/clock-format";
 import { t } from "@/lib/i18n";
 import { plainText } from "@/lib/plain-text";
@@ -145,7 +146,10 @@ export function engineTag(input: Pick<TodayInput, "engine" | "flux" | "connectiv
   if (!engine) return null;
   const name = engine.label;
   switch (engine.state) {
-    case "ready": return { key: "engine", tone: "ok", text: engine.fuigo ? t("ux.l2a.today.tag.fuigoFlux") : t("ux.l2a.tag.signedIn", { engine: name }), action: "engines" };
+    case "ready":
+      // Fuigo is the engine, Flux is what the owner connected. Nothing is said when Flux is not known to be connected.
+      if (engine.fuigo && input.flux !== "ok") return null;
+      return { key: "engine", tone: "ok", text: engine.fuigo ? t("ux.l2a.today.tag.fuigoFlux") : t("ux.l2a.tag.signedIn", { engine: name }), action: "engines" };
     case "checking": return { key: "engine", tone: "info", text: t("ux.l2a.tag.checking", { engine: name }), action: "engines" };
     case "signed-out": return { key: "engine", tone: "bad", text: t("ux.l2a.tag.signedOut", { engine: name }), action: "engines" };
     case "limit": return { key: "engine", tone: "warn", text: t("ux.l2a.tag.limit", { engine: name }), action: "engines" };
@@ -211,7 +215,7 @@ export function primaryEngine(engines: readonly EngineReading[], botEngineIds: r
   for (const id of botEngineIds) counts.set(id, (counts.get(id) ?? 0) + 1);
   const used = [...engines].filter((e) => counts.has(e.instanceId)).sort((a, b) => (counts.get(b.instanceId) ?? 0) - (counts.get(a.instanceId) ?? 0));
   const pick = used[0] ?? engines.find((e) => engineState(e) === "ready") ?? engines[0];
-  return { id: pick.instanceId, label: pick.displayName, state: engineState(pick), line: "" };
+  return { id: pick.instanceId, label: healthEngineLabel(pick), state: engineState(pick), line: "" };
 }
 
 const HEALTH_RANK: Record<EngineHealthRow["state"], number> = { missing: 5, "signed-out": 5, limit: 3, off: 3, checking: 1, ready: 0 };
@@ -229,7 +233,7 @@ export function healthEngine(rows: readonly EngineHealthRow[], defaultId: string
 }
 
 /** Today's engine (1.0.18): Fuigo first when any visible bot runs on a Fuigo engine (driver fuigoAgent), marked
- *  `fuigo: true` so its tag reads "Fuigo on Flux Router"; otherwise `fallback` (the server's primary, or
+ *  `fuigo: true` so its tag reads "Flux connected"; otherwise `fallback` (the server's primary, or
  *  `primaryEngine`) unchanged. `serverRows` are the server's own rows when it answered, so the state stays the
  *  server's. Today only: the badge's engine reading (`useEngineReading`) is not changed by this. */
 export function todayEngine(fallback: EngineHealthRow | null, engines: readonly EngineReading[], botEngineIds: readonly string[], serverRows: readonly EngineHealthRow[] | null = null): EngineHealthRow | null {
@@ -237,7 +241,7 @@ export function todayEngine(fallback: EngineHealthRow | null, engines: readonly 
   const fuigo = engines.find((engine) => engine.driverKind === "fuigoAgent" && used.has(engine.instanceId));
   if (!fuigo) return fallback;
   const server = serverRows?.find((row) => row.id === fuigo.instanceId);
-  const row = server ?? (fallback?.id === fuigo.instanceId ? fallback : null) ?? { id: fuigo.instanceId, label: fuigo.displayName, state: engineState(fuigo), line: "" };
+  const row = server ?? (fallback?.id === fuigo.instanceId ? fallback : null) ?? { id: fuigo.instanceId, label: healthEngineLabel(fuigo), state: engineState(fuigo), line: "" };
   return { ...row, fuigo: true };
 }
 

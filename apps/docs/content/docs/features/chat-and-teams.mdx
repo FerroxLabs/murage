@@ -8,7 +8,15 @@ icon: MessagesSquare
 
 A bot is a lasting helper with its own name and settings. A task is one conversation with that bot, with its own messages, session with your AI service, approvals, costs and status.
 
+Bots suggest next steps by default. To turn them off for a bot, open **Bot settings → Voice & alerts → Suggest next steps**. Murage makes the suggestions locally from the reply.
+
 Use separate tasks when you want fresh context without duplicating the bot. Messages sent while a bot is busy are queued, and supported AI apps can take new directions while they work. A direct message sent while the bot is busy in a channel waits its turn instead of failing.
+
+**Stop** ends the current answer. While the AI app is closing the turn, you’ll see **Stopping…**. If the app can’t confirm the stop, check the chat before starting the work again. Messages still waiting in that conversation stay unsent until you send them again.
+
+In a one-to-one chat, turn on **Suggest next steps** in the bot’s settings to see up to three answers under a reply. Tapping an answer sends its words to that bot. In a room, **Suggested next** appears above the message box when the replying bot has this setting on. Tapping a step sends it just as if you had typed it in the room.
+
+If your message waits because the bot never reported that its last run finished, a small card appears above the message box. You can press **Check and continue** on your computer, a paired phone or a paired browser. If the run has ended, your message is sent once and the bot starts on it. If it is still going, your message goes next by itself, or press **Stop the earlier run** to send it now. If a waiting message has already started, Stop leaves the new run alone. **Cancel message** saves your words in the message box before removing them from the queue.
 
 ## Rooms
 
@@ -58,7 +66,7 @@ Delete team removes the heading from the sidebar. No bot, channel or conversatio
 
 Right-click a channel in the sidebar, or use the channel's More actions menu, and choose Delete. Type the name to confirm. Every message in it goes, but the bots stay. Deleting the last conversation in a channel leaves a fresh, empty one, and a channel shows an error instead of failing quietly when something goes wrong.
 
-When you delete a conversation, Murage removes its words from the coding engines' files on this computer. If an engine is using one of those files, Murage leaves that file alone, tells you, and finishes later. Murage never changes another conversation's words. Copies in backups or in an engine's online account are not removed by Murage.
+When you delete a conversation, Murage removes its words from the coding engines' files on this computer. If an engine is using one of those files, Murage leaves that file alone, tells you, and finishes later. Murage never changes another conversation's words, so what a bot repeated from the deleted one in another conversation stays there. Copies in backups or in an engine's online account are not removed by Murage.
 
 When an engine has a file open, Murage says so with the engine's name: "Claude Code is open on this computer. Murage will remove its copy when Claude Code is closed, and tries again each time Murage starts." Close that engine and choose Try again now to finish at once. When the copy is gone you see "Removed from Claude Code."
 

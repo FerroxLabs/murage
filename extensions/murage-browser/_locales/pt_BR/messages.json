@@ -3,7 +3,7 @@
     "message": "Murage for Chrome"
   },
   "extDescription": {
-    "message": "Compartilhe abas escolhidas do navegador com seus bots do Murage e mantenha o controle com Pausar e Parar."
+    "message": "Compartilhe guias escolhidas do navegador com seus bots do Murage e mantenha o controle com Pausar e Parar."
   },
   "groupTitle": {
     "message": "Murage"
@@ -55,7 +55,7 @@
     "message": "Totalmente permissivo"
   },
   "overlayAria": {
-    "message": "$BOT$ está usando esta aba. Pause ou pare aqui.",
+    "message": "$BOT$ está usando esta guia. Pause ou pare aqui.",
     "placeholders": {
       "bot": {
         "content": "$1"
@@ -80,7 +80,7 @@
     "message": "O Murage não está conectado"
   },
   "spBotLine": {
-    "message": "$BOT$ em \"$CONVERSATION$\"",
+    "message": "$BOT$ em $CONVERSATION$",
     "placeholders": {
       "bot": {
         "content": "$1"
@@ -105,12 +105,6 @@
   "spStateYourTurn": {
     "message": "Sua vez"
   },
-  "spModeStep": {
-    "message": "Pergunta a cada passo"
-  },
-  "spModeTask": {
-    "message": "Pergunta uma vez por tarefa"
-  },
   "spModeFull": {
     "message": "Totalmente permissivo"
   },
@@ -130,10 +124,10 @@
     "message": "Continuar"
   },
   "btnShare": {
-    "message": "Compartilhar esta aba"
+    "message": "Compartilhar esta guia"
   },
   "btnUnshare": {
-    "message": "Parar de compartilhar"
+    "message": "Remover"
   },
   "spTaskTitle": {
     "message": "Esta tarefa"
@@ -173,7 +167,7 @@
     "message": "Pergunta a cada passo"
   },
   "spShareTitle": {
-    "message": "Compartilhar esta aba com $BOT$?",
+    "message": "Compartilhar esta guia com $BOT$?",
     "placeholders": {
       "bot": {
         "content": "$1"
@@ -187,7 +181,7 @@
     "message": "Agora não"
   },
   "spUnshareTitle": {
-    "message": "Parar de compartilhar esta aba com $BOT$?",
+    "message": "Parar de compartilhar esta guia com $BOT$?",
     "placeholders": {
       "bot": {
         "content": "$1"
@@ -201,7 +195,7 @@
     "message": "Manter"
   },
   "spDebugNote": {
-    "message": "Enquanto $BOT$ trabalha, o Chrome mostra uma barra dizendo que o Murage for Chrome começou a depurar este navegador. É o Chrome avisando que uma extensão pode agir nas suas abas. Pressionar Cancelar nessa barra pausa $BOT$.",
+    "message": "Enquanto $BOT$ trabalha, o Chrome mostra uma barra dizendo que o Murage for Chrome começou a depurar este navegador. É o Chrome avisando que uma extensão pode agir nas suas guias. Pressionar Cancelar nessa barra pausa $BOT$.",
     "placeholders": {
       "bot": {
         "content": "$1"
@@ -247,22 +241,6 @@
   "spModeTitle": {
     "message": "Modo de aprovação"
   },
-  "spHintStep": {
-    "message": "$BOT$ pergunta antes de cada ação que altera um site.",
-    "placeholders": {
-      "bot": {
-        "content": "$1"
-      }
-    }
-  },
-  "spHintTask": {
-    "message": "Um cartão por site, depois $BOT$ conclui a tarefa.",
-    "placeholders": {
-      "bot": {
-        "content": "$1"
-      }
-    }
-  },
   "spHintFull": {
     "message": "Sem cartões para ações comuns. O que só você pode fazer continua voltando para você."
   },
@@ -275,7 +253,7 @@
     }
   },
   "spUnshareAria": {
-    "message": "Parar de compartilhar $SITE$",
+    "message": "Remover $SITE$",
     "placeholders": {
       "site": {
         "content": "$1"
@@ -301,18 +279,10 @@
     "message": "Conectar ao Murage"
   },
   "spSetupBody": {
-    "message": "O Murage precisa configurar este navegador antes de se conectar. No app do Murage, abra o painel de navegador de um bot, escolha \"Use my Chrome\" e toque em \"Set up my browser\". Depois toque em Verificar conexão aqui."
+    "message": "Abra o Murage neste computador. Na aba Navegador de um bot, escolha \"My Chrome + extension\" e toque em \"Authorize connection\"."
   },
   "spCheckConnection": {
     "message": "Verificar conexão"
-  },
-  "spProfile": {
-    "message": "Perfil do Chrome: $PROFILE$",
-    "placeholders": {
-      "profile": {
-        "content": "$1"
-      }
-    }
   },
   "spBodyWorking": {
     "message": "Trabalhando nas guias compartilhadas."
@@ -321,7 +291,12 @@
     "message": "As guias permanecem privadas até você retomar."
   },
   "spBodyStopped": {
-    "message": "Esta tarefa foi interrompida. Peça ao bot para recomeçar em uma nova conversa."
+    "message": "Esta tarefa está parada. Abra o Murage e toque em \"Iniciar novamente\" no chat de $BOT$.",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
   },
   "spBodyReconnect": {
     "message": "Aguardando o Murage reconectar este bot."
@@ -339,13 +314,13 @@
     "message": "Retome este bot no Murage antes de compartilhar guias."
   },
   "spErrTabOwned": {
-    "message": "Outro bot já é dono desta guia."
+    "message": "Outra tarefa já usa esta guia."
   },
   "spErrUnknownBinding": {
     "message": "Inicie primeiro uma tarefa de navegador no Murage."
   },
   "spErrBindingStopped": {
-    "message": "Esta tarefa foi interrompida. Peça ao bot para recomeçar em uma nova conversa."
+    "message": "Esta tarefa está parada. Abra o Murage e toque em \"Iniciar novamente\" no chat do bot."
   },
   "spErrGeneric": {
     "message": "A ação do navegador não pôde terminar. Verifique a conexão e tente novamente."
@@ -394,11 +369,8 @@
   "spPhaseWaiting": {
     "message": "Esperando por você"
   },
-  "btnNewTask": {
-    "message": "Iniciar uma nova tarefa"
-  },
   "spRecoveryReshare": {
-    "message": "O Murage for Chrome recomeçou do zero. Compartilhe suas abas novamente para continuar."
+    "message": "O Murage for Chrome recomeçou do zero. Compartilhe suas guias novamente para continuar."
   },
   "spErrHandoffUseContinue": {
     "message": "Seu bot está esperando por você. Toque em Continuar quando terminar a etapa."
@@ -416,7 +388,7 @@
     "message": "Este perfil foi salvo por uma versão mais recente do Murage for Chrome. Atualize a extensão para continuar."
   },
   "spErrStorageUnavailable": {
-    "message": "Não foi possível ler o armazenamento do Chrome. Reinicie o Chrome e compartilhe suas abas novamente."
+    "message": "Não foi possível ler o armazenamento do Chrome. Reinicie o Chrome e compartilhe suas guias novamente."
   },
   "spGrantTitle": {
     "message": "Seu navegador"
@@ -436,5 +408,79 @@
         "content": "$1"
       }
     }
+  },
+  "spReady": {
+    "message": "$BOT$ está disponível",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spBodyReady": {
+    "message": "Nada em andamento. Peça a $BOT$ no Murage.",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spFinished": {
+    "message": "$BOT$ acabou de terminar",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spBodyFinished": {
+    "message": "Agora não há nada em andamento."
+  },
+  "spIdle": {
+    "message": "Nenhum bot está usando este Chrome agora. Peça a um bot no Murage e ele aparece aqui."
+  },
+  "spShareWhen": {
+    "message": "Compartilhe uma guia enquanto a tarefa de $BOT$ estiver em andamento.",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spNowStep": {
+    "message": "$BOT$ pergunta a cada passo.",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spNowTask": {
+    "message": "$BOT$ pergunta uma vez por tarefa.",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spPickStep": {
+    "message": "Perguntar a cada passo"
+  },
+  "spPickTask": {
+    "message": "Perguntar uma vez por tarefa"
+  },
+  "spNoLimits": {
+    "message": "$BOT$ está em Sem limites aqui e age sem perguntar, exceto antes de excluir contas ou muitos dados.",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spErrShareChanged": {
+    "message": "Essa guia não foi compartilhada. Toque em Compartilhar novamente."
+  },
+  "spMore": {
+    "message": "Mais"
   }
 }

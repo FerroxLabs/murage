@@ -23,7 +23,7 @@ const names = [
   "HELD_RUN_ENDED_LINE", "HELD_RUN_ENDED", "HELD_RUN_NOT_LIVE_LINE", "HELD_SENT_ONCE", "SETUP_RETRY_CODE", "REFUSED_TEARDOWN_WAIT_MS",
   ...heldTerminalSourceNames,
   "MCP_WIPE_HINTS_BODY", "MCP_TOOLS_PLACE", "PENDING_GRANT_FIRST_WAIT_MS", "PENDING_GRANT_LATER_WAIT_MS", "CATALOG_SEARCH_TTL_MS",
-  "MEMBER_BUSY_REFUSALS", "HOST_WEB_TOOL", "DAY_WATCH_NOTICE_ID", "SETUP_ROUTINE_TEMPLATES",
+  "MEMBER_BUSY_REFUSALS", "HOST_WEB_TOOL", "DAY_WATCH_NOTICE_ID", "SETUP_ROUTINE_TEMPLATES", "POST_PICK_MUST_WAIT",
   "watchdog.stallMs", "watchdog.setupStallMs", "watchdog.heartbeatOnlyMs", "watchdog.checkMs",
   "repeats.thresholds", "repeats.maxKeysPerThread",
   "routines.catchUpStaggerMs", "routines.dispatchStaggerMs", "routines.maxConcurrentAutomaticRuns", "routines.automaticCapCeiling",

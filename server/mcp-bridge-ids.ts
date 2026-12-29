@@ -39,6 +39,8 @@ export type IssueResult =
 
 export interface BridgeIds {
   issue(engineKey: string, engineIdRaw: string, req: McpRequest): IssueResult;
+  /** Whether an answer with this id would be delivered now. Changes nothing. */
+  isLive(childId: unknown): boolean;
   take(childId: unknown): TakeResult;
   settle(entry: BridgeEntry): void;
   cancelByEngine(engineKey: string): string | undefined;
@@ -105,6 +107,10 @@ export function createBridgeIds(options: {
       live.set(seq, entry);
       byEngine.set(engineKey, seq);
       return refused ? { admitted: false, entry } : { admitted: true, bridgeId, entry };
+    },
+    isLive(childId) {
+      const seq = typeof childId === "string" && childId.startsWith(prefix) ? seqOf(childId) : undefined;
+      return seq !== undefined && live.get(seq)?.state === "open";
     },
     take(childId) {
       if (typeof childId === "string" && childId.startsWith(prefix)) {

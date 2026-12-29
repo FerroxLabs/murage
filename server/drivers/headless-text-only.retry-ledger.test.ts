@@ -14,8 +14,9 @@ import * as reaper from "../memory/pip-reaper.ts";
 import { httpTextOnlyTurn } from "./http-text-only.ts";
 import { claudeTextOnlyTurn, headlessTextOnlyTurn, runHeadlessCli, sumUsageReports } from "./headless-text-only.ts";
 import { createTempRoot, fixedPrompt, headlessUsageReport, type TransportHooks } from "../memory/pip-transport.ts";
-import { captureMemoryUsage, clearUnseenExcess, unseenExcessCalls, type MemoryUsageReport } from "../memory/extract.ts";
+import { captureMemoryUsage, clearUnseenExcess, extractCandidates, requestMemoryExtraction, unseenExcessCalls, type MemoryUsageReport } from "../memory/extract.ts";
 import { withRetryReservation } from "../testing/retry-reservation.ts";
+import { openLearningGate } from "../testing/open-learning-gate.ts";
 import { learningGate, sampleLearningFence } from "../memory/learning-send.ts";
 import { learningCeilingStatus } from "../memory/settings.ts";
 import { learningSpendLedgerId, learningSpendMonth } from "../../shared/memory-learning-contract.ts";
@@ -308,7 +309,7 @@ it.each([
   expect(unseenExcessCalls(row())).toEqual({ inFlight: 0, settled: 0 });
 });
 
-async function httpUsageTurn(flux: boolean, mode: "messages-cancelled" | "responses-zero" | "finished-missing" | "plan-refusal" | "plan-refusal-usage" | "metered-fast") {
+async function httpUsageTurn(flux: boolean, mode: "unreadable" | "messages-cancelled" | "responses-zero" | "finished-missing" | "plan-refusal" | "plan-refusal-usage" | "metered-fast") {
   return withRetryReservation(() => httpTextOnlyTurn({
     system: fixedPrompt(system), text, model: mode === "plan-refusal" || mode === "plan-refusal-usage" ? "flux-standard" : mode === "metered-fast" ? "flux-fast" : "m", signal: controller.signal,
     outputSchema: schema, maxOutputBytes: 12000, maxOutputTokens: 3000,
@@ -319,6 +320,7 @@ async function httpUsageTurn(flux: boolean, mode: "messages-cancelled" | "respon
     apiKey: "fixture", buildBody: (model, messages) => ({ model, messages }),
     fetchImpl: async () => {
       held = { input: row().input, output: row().output };
+      if (mode === "unreadable") return new Response("{");
       if (mode === "plan-refusal") return Response.json({ detail: { error: "premium_locked", requested_model: "flux-standard" } }, { status: 402 });
       if (mode === "plan-refusal-usage") return Response.json({ detail: { error: "premium_locked", requested_model: "flux-standard" }, usage: { prompt_tokens: 11, completion_tokens: 7 } }, { status: 402 });
       if (mode === "metered-fast") return Response.json({ choices: [{ finish_reason: "stop", message: { content: '{"ok":true}' } }], usage: { prompt_tokens: 11, completion_tokens: 7 } });
@@ -425,4 +427,123 @@ it.each((["messages-cancelled", "responses-zero", "finished-missing", "off-flux-
     expect(row().estimatedRuns).toBeUndefined();
     expect(unseenExcessCalls(row())).toEqual({ inFlight: 0, settled: 0 });
   }
+});
+
+it.each(["http", "headless"])("learning interruption: two cancelled %s replies leave room for the next run", async driver => {
+  for (let i = 0; i < 2; i++) {
+    controller = new AbortController();
+    if (driver === "headless") stub([null]);
+    await expect(driver === "http" ? httpUsageTurn(true, "messages-cancelled") : turn()).rejects.toMatchObject({ name: "cancelled" });
+  }
+  expect(row()).toMatchObject({ output: 6000, estimatedRuns: 2, unmetered: 2 });
+  controller = new AbortController();
+  expect(learningCeilingStatus(database(), readMemoryLearning(database()).ceiling).paused).toBe(false);
+  expect((await httpUsageTurn(true, "metered-fast")).verdict.state).toBe("validated");
+  expect(row().output).toBe(6007);
+});
+
+it.each(["completed", "crashed"])("Flux upgrade: %s retry keeps both unknown calls paused", async state => {
+  const ceiling = { input: 1_000_000, output: 6000 };
+  updateMemoryLearning(database(), { ceiling }, readMemoryLearning(database()).revision);
+  vi.useFakeTimers();
+  const db = database(), prepare = db.prepare.bind(db);
+  stub([init + result(undefined)], { inspect: () => {
+    if (state === "crashed" && roots.length === 1) {
+      // Lose the parent after the retry is released, before settlement can commit.
+      vi.spyOn(db, "prepare").mockImplementation(((sql: string) => {
+        if (sql === "UPDATE memory_scope_bindings SET intent=? WHERE id=?") throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+        return prepare(sql);
+      }) as typeof db.prepare);
+    }
+  } });
+  await turn();
+  expect(roots).toHaveLength(2);
+  expect(row().output).toBe(3000);
+  if (state === "completed") {
+    expect(row().unmetered).toBe(2);
+    // 1.0.27 recorded the unknown count without a classification.
+    other.prepare("UPDATE memory_scope_bindings SET intent=json_remove(intent,'$.atReserve') WHERE id=?").run(monthId());
+  } else {
+    expect(Object.values(row().retryRecords)).toMatchObject([{ usage: {}, estimated: true }]);
+    expect(Object.values(row().open)).toEqual([1]);
+  }
+  vi.clearAllTimers();
+  vi.useRealTimers();
+  closeDatabase();
+  vi.resetModules();
+  const { maintainPip } = await import("../memory/pip-reflect.ts");
+  const reboot = await import("../database.ts");
+  const { unseenExcessCalls: counts } = await import("../memory/extract.ts");
+  const { learningCeilingStatus: status } = await import("../memory/settings.ts");
+  const { withRetryReservation: request } = await import("../testing/retry-reservation.ts");
+  try {
+    await maintainPip({ bots: () => [], resolveRoute: async () => { throw new Error("no bot"); }, memoryMode: () => "active", tmpBase: join(DATA_DIR, "tmp"), bootEpoch: { pid: 1, startedAt: 1 } }, { startup: true });
+    const send = vi.fn(async () => "sent");
+    await expect(request(send)).rejects.toThrow("Fixture reservation was refused");
+    expect(send).not.toHaveBeenCalled();
+    expect(row()).toMatchObject({ output: 3000, retryRecords: {} });
+    expect(counts(row())).toEqual({ inFlight: 0, settled: 2 });
+    expect(status(reboot.database(), ceiling)).toMatchObject({ paused: true, pausedBy: "unseen" });
+  } finally { reboot.closeDatabase(); }
+});
+
+// 1.0.27 refused the third unknown. Only a pair of fully reserved interruptions can lift that stop.
+it.each([
+  ["retry", "interrupted", 5000],
+  ["interrupted", "retry", 5000],
+  ["missing", "interrupted", 4000],
+  ["interrupted", "missing", 4000],
+  ["partial", "interrupted", 4000],
+  ["legacy", "interrupted", 4000],
+  ["stale", "interrupted", 4000],
+  ["http", "interrupted", 5000],
+  ["unreadable", "interrupted", 5000],
+  ["cli", "interrupted", 5000],
+  ["retry", "missing", 5000],
+  ["missing", "missing", 4000],
+  ["interrupted", "interrupted", 4000],
+] as const)("monthly admission: %s then %s", async (first, second, output) => {
+  const ceiling = { input: 1_000_000, output: 7000 };
+  updateMemoryLearning(database(), { ceiling }, readMemoryLearning(database()).revision);
+  const extract = () => extractCandidates("tea", (source, max, signal, dispatch) =>
+    requestMemoryExtraction({ url: "https://fixture.invalid/v1", apiKey: "fixture", model: "m" }, source, max, signal, dispatch?.messages, dispatch?.fence),
+    controller.signal, undefined, undefined, { fence: openLearningGate() });
+  const reply = (usage?: object) => Response.json({ choices: [{ finish_reason: "stop", message: { content: "[]" } }], usage });
+  let billed = 0;
+  try {
+    for (const step of [first, second]) {
+      if (step === "retry") {
+        stub([init + result({ input_tokens: 11, output_tokens: 2700 }), init + result(undefined, '{"ok":true}')],
+          { inspect: () => { billed += 2700; } });
+        await turn();
+        expect(billed).toBe(5400);
+      } else if (step === "cli") {
+        stub([init + result(undefined, '{"ok":true}')]);
+        await turn();
+        expect(roots).toHaveLength(1);
+      } else if (step === "http" || step === "unreadable") {
+        await httpUsageTurn(true, step === "http" ? "finished-missing" : step);
+      } else {
+        vi.stubGlobal("fetch", async () => step === "interrupted"
+          ? new Response(new ReadableStream({ pull(c) { c.error(new Error("connection lost")); } }))
+          : reply(step === "partial" ? { prompt_tokens: 11 } : undefined));
+        expect((await extract()).status).toBe(step === "interrupted" ? "deferred" : "complete");
+        // Preserve the charge but use the counters a previous version or a dead boot left behind.
+        if (step === "legacy") other.prepare("UPDATE memory_scope_bindings SET intent=json_remove(intent,'$.atReserve') WHERE id=?").run(monthId());
+        if (step === "stale") other.prepare("UPDATE memory_scope_bindings SET intent=json_set(json_remove(intent,'$.atReserve','$.unmetered'),'$.open',json_object('prior',1)) WHERE id=?").run(monthId());
+      }
+    }
+    expect(row().output).toBe(output);
+    expect(unseenExcessCalls(row())).toEqual({ inFlight: 0, settled: 2 });
+    const allowed = first === "interrupted" && second === "interrupted";
+    const send = vi.fn(async () => { billed += 1800; return reply({ prompt_tokens: 11, completion_tokens: 1800 }); });
+    vi.stubGlobal("fetch", send);
+    const status = learningCeilingStatus(database(), ceiling);
+    const next = await extract();
+    expect(send).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    expect(next).toMatchObject(allowed ? { status: "complete" } : { reason: "spend-ceiling" });
+    expect(status.paused).toBe(!allowed);
+    expect(row().output).toBe(output + (allowed ? 1800 : 0));
+    expect(billed).toBeLessThanOrEqual(ceiling.output);
+  } finally { vi.unstubAllGlobals(); }
 });

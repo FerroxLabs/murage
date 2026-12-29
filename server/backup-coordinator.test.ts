@@ -627,3 +627,69 @@ it("a capture that died mid-flight blocks a restore until startup reconciles it,
  expect(next.reconcileStartup()).toMatchObject({blocked:false,phase:"needs-review"});
  expect(next.busy()).toBe(false);expect(next.status().message).toMatch(/needs review/);
 });
+
+const evening={...choices,timezone:"UTC",time:"02:00",catchupMs:12*3600000,closedApp:true};
+it.each(["first","checked","busy"])("evenings outside catch-up: %s",async mode=>{
+ const f=fixture(),c=f.coordinator;
+ f.setNow("2026-09-13T20:00Z");c.configure(0,evening);
+ if(mode!=="first"){
+  f.setNow("2026-09-14T03:00Z");await c.tick();
+  f.setNow("2026-09-14T20:00Z");await c.tick();expect(f.captureOffline).toHaveBeenCalledTimes(1);
+ }
+ f.setNow("2026-09-15T20:00Z");
+ if(mode==="busy")f.claimIdle.mockResolvedValueOnce({state:"busy"} as never);
+ const wake=c.closedEligibility().status,opened=await c.tick();
+ expect([wake,opened.phase,opened.job?.id===opened.lastVerified?.jobId]).toEqual(["due",mode==="busy"?"waiting-idle":"local-verified",mode!=="busy"]);
+ const done=await new BackupCoordinator(f.options).tick();
+ expect(done.lastVerified?.verifiedAt).toBe(f.options.now());
+ expect(c.closedEligibility().status).toBe("not-due");
+ expect(f.captureOffline).toHaveBeenCalledTimes(mode==="first"?1:2);
+});
+it.each(["unchanged","toggle","manual"])("year ahead then corrected: %s",async mode=>{
+ const f=fixture(),c=f.coordinator;
+ c.configure(0,evening);f.setNow("2027-09-14T03:00Z");const future=(await c.tick()).lastVerified!;
+ f.setNow("2026-09-14T03:00Z");
+ if(mode==="toggle"){c.configure(1,{...evening,enabled:false});c.configure(2,evening);}
+ if(mode==="manual"){
+  const job=c.requestManual(1,"pressed").job!,intent={version:1 as const,id:randomUUID(),bindingRevision:"b".repeat(64),installationIdentity:"c".repeat(64),expiresAt:f.options.now()+60000};
+  c.prepareHandoff(job.id,intent);c.armHandoff(intent.id);c.claimHandoff(intent.id,intent.bindingRevision,intent.installationIdentity);c.beginHandoffCapture(intent.id);
+  c.completeHandoff(intent.id,{...future,jobId:job.id,artifactRef:job.id,verifiedAt:f.options.now()});c.completeReturn(intent.id);
+  f.advance(86400000);
+ }
+ const wake=c.closedEligibility().status,done=await new BackupCoordinator(f.options).tick();
+ expect([wake,done.lastVerified?.verifiedAt,done.job?.id!==future.jobId]).toEqual(["due",f.options.now(),true]);
+ expect(c.closedEligibility().status).toBe("not-due");
+ f.advance(86400000);await c.tick();expect(f.captureOffline).toHaveBeenCalledTimes(3);
+});
+it.each([
+ ["gap","02:30","2026-03-07T07:30Z","2026-03-08T07:00Z"],
+ ["fold","01:30","2026-10-31T05:30Z","2026-11-01T05:30Z"],
+])("local clock %s runs once at the first available minute",async(_,time,prior,target)=>{
+ const f=fixture(),c=f.coordinator;
+ f.setNow(prior);c.configure(0,{...evening,time,timezone:"America/New_York"});await c.tick();
+ f.setNow(target);const wake=c.closedEligibility().status;await c.tick();
+ f.advance(3600000);await new BackupCoordinator(f.options).tick();
+ expect([wake,c.status().lastVerified?.verifiedAt,f.captureOffline.mock.calls.length]).toEqual(["due",Date.parse(target),2]);
+});
+it("a checked copy is due after one day even with a long catch-up",async()=>{
+ const f=fixture();f.coordinator.configure(0,choices);f.setNow("2026-09-13T03:00Z");
+ await f.coordinator.tick();
+ expect(f.coordinator.dueBy()).toBe(f.options.now()+86400000);
+});
+it("a second visit with the old calendar day cannot overwrite the future copy",async()=>{
+ const f=fixture(),c=f.coordinator;c.configure(0,evening);
+ f.setNow("2027-03-01T03:00Z");const future=(await c.tick()).lastVerified!;
+ f.setNow("2026-03-01T03:00Z");const corrected=(await c.tick()).lastVerified!;
+ f.setNow("2027-03-01T03:00Z");const again=(await c.tick()).lastVerified!;
+ expect(new Set([future.jobId,corrected.jobId,again.jobId]).size).toBe(3);
+});
+
+it("R2 long autumn day does not schedule an extra late copy",async()=>{
+ const f=fixture(),c=f.coordinator;
+ f.setNow("2026-10-31T05:30Z");c.configure(0,{...evening,timezone:"America/New_York"});
+ for(const at of ["2026-10-31T06:03Z","2026-11-01T06:10Z","2026-11-01T07:00Z"]){
+  f.setNow(at);await c.tick();
+ }
+ expect(f.captureOffline.mock.calls.length).toBe(2);
+ expect(c.status().lastVerified?.verifiedAt).toBe(f.options.now());
+});

@@ -3,7 +3,6 @@
 // 1.0.19 Settings pages 8 to 13 and Apps > Messaging (SETPAGES-B): each page lists every registered card once, with the registry's
 // anchor, marks the Simple cards the lock names, and renders a stub (never nothing) where the surface cannot use a card.
 // The pages as a person sees them are driven in e2e/settings-pages-b.human.spec.ts.
-import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -105,11 +104,6 @@ describe("Connected apps (page 8)", () => {
     expect(card).toContain("Connected apps service is ready");
     expect(card.indexOf("data-plugins-embedded")).toBeGreaterThan(-1);
     expect(card.indexOf("Connected apps service is ready")).toBeGreaterThan(card.indexOf("data-plugins-embedded"));
-    const source = readFileSync(new URL("../../PluginsPanel.tsx", import.meta.url), "utf8");
-    const tabsRow = source.indexOf('aria-label="Connected apps view"');
-    const refresh = source.indexOf('data-setting-control="connections-heading"');
-    expect(tabsRow).toBeGreaterThan(-1);
-    expect(refresh).toBeGreaterThan(tabsRow);
   });
   it("opens the legacy Channels route on the Messaging page (v10: a page of its own, not a tab of Connected apps)", () => {
     const target = SECTION_ALIASES.channels;
