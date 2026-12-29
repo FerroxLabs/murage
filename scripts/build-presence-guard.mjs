@@ -69,7 +69,7 @@ export function buildPresenceGuard({
       exec("/usr/bin/xcrun", ["clang++", "-std=c++17", "-fobjc-arc", "-fblocks", "-DNAPI_VERSION=9",
         "-mmacosx-version-min=12.0", "-arch", compilerArch, "-bundle", "-undefined", "dynamic_lookup",
         "-I", headerDirectory, "-I", directory, "-framework", "Foundation", "-framework", "AppKit",
-        "-framework", "CoreGraphics", source, "-o", output], { timeout: 120000, stdio: "inherit" });
+        "-framework", "CoreGraphics", "-framework", "Network", source, "-o", output], { timeout: 120000, stdio: "inherit" });
       exec("/usr/bin/lipo", [output, "-verify_arch", compilerArch], { timeout: 5000, stdio: "inherit" });
     } else {
       // Include shared inline helpers as well as the platform translation unit.
@@ -83,7 +83,7 @@ export function buildPresenceGuard({
       run("lib.exe", ["/nologo", "/def:" + def, "/machine:x64", "/out:" + lib], 60000);
       run("cl.exe", ["/nologo", "/std:c++17", "/EHsc", "/O2", "/W3", "/MT", "/LD", "/DNAPI_VERSION=9",
         "/I" + headerDirectory, source, hostHook, "/Fo" + directory.replace(/\\/g, "/") + "/", "/Fe" + output,
-        "/link", "/DELAYLOAD:node.exe", "delayimp.lib", "Shell32.lib", "User32.lib", lib], 120000);
+        "/link", "/DELAYLOAD:node.exe", "delayimp.lib", "Shell32.lib", "User32.lib", "Ole32.lib", lib], 120000);
     }
     const receipt = { version: 1, target: platform + "-" + targetArch, napiVersion: 9, nodeHeadersVersion,
       headerSha256, sourceSha256, sha256: digest(io.readFileSync(output)) };
@@ -93,4 +93,10 @@ export function buildPresenceGuard({
   return outputs;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) buildPresenceGuard();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  buildPresenceGuard();
+  // Load and call the finished file in its own process: a crash here must stop the package, not the owner's app.
+  const directory = path.join(root, "dist-native/presence-guard", process.platform + "-" + process.arch);
+  execFileSync(process.execPath, ["-e", "const a = require(process.argv[1]); a.read(); const one = a.onChange(() => {}), two = a.onChange(() => {}); one(); two(); two();",
+    path.join(directory, "presence-guard.node")], { timeout: 60000, stdio: "inherit" });
+}

@@ -15,11 +15,11 @@ export function RoutineRunDivider({ trigger, routineName, at }: { trigger: Routi
       role="separator"
       aria-label={`${label} of ${routineName}, ${when}`}
       data-testid="routine-run-divider"
-      className="flex items-center gap-3 py-3 text-[12px] text-ink-secondary"
+      className="flex items-center gap-3 py-3 text-[12px] font-semibold text-ink-secondary"
     >
       <span className="h-px flex-1 bg-hairline/60" aria-hidden="true" />
       <span className="min-w-0 max-w-[80%] truncate">
-        <span className="font-medium text-ink">{label}</span> · {routineName} · {when}
+        {label} · {routineName} · {when}
       </span>
       <span className="h-px flex-1 bg-hairline/60" aria-hidden="true" />
     </div>

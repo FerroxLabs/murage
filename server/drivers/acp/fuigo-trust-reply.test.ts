@@ -1,5 +1,6 @@
 // Producer: fuigo-trust-reply.ts. Consumer: the ACP driver's withheld-configuration activity row.
 import { describe, expect, it } from 'vitest';
+import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { recordActivity } from '../../folder-trust-activity.ts';
 import { automaticFolderChoice, automaticRejectReason, folderSourcesRunCommands } from './fuigo-trust-reply.ts';
@@ -7,7 +8,7 @@ import { fixture as decisionFixture } from '../../decision/fixture.ts';
 import { folderTrustOwner, trustOriginNow } from '../../decision/trust-origin.ts';
 import { withTrustSnapshot } from "../../testing/turn-gate-snapshot.ts";
 
-const key = '/fixture/workspace';
+const key = resolve('/fixture/workspace');
 const authority = { generation: 'g1', owner: true, level: 'unlimited' as 'ask' | 'auto' | 'full' | 'unlimited', revision: 'r1' };
 const gate = (over: Record<string, unknown> = {}) => withTrustSnapshot({ key, noCardPickKeys: [key], upstreamReadable: true, upstreamDeclined: false, seedComplete: true, rejects: [], ...over });
 const input = (over: { gate?: Record<string, unknown>; turn?: Record<string, unknown>; key?: unknown; scope?: unknown; processReply?: boolean; live?: boolean; launchAuthority?: typeof authority | null } = {}) => ({
@@ -50,7 +51,7 @@ describe('automaticRejectReason (K15 §6, M-T30)', () => {
     ['upstream declined', input({ gate: { upstreamDeclined: true } }), 'saved-decline'],
     ['saved decision rejects', input({ gate: { decision: 'reject' } }), 'saved-decline'],
     ['stored no pick', input({ gate: { storedNoPick: true } }), 'saved-decline'],
-    ['declined child', input({ gate: { rejects: [{ key: key + '/child', folder: key + '/child' }] } }), 'saved-decline'],
+    ['declined child', input({ gate: { rejects: [{ key: join(key, 'child'), folder: join(key, 'child') }] } }), 'saved-decline'],
     ['exact saved decline', input({ gate: { rejects: [{ key, folder: key }] } }), 'saved-decline'],
     ['seed not durable', input({ gate: { seedComplete: false } }), 'seed-not-durable'],
     ['inactive turn', input({ live: false }), 'inactive-turn'],

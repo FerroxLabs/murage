@@ -419,6 +419,13 @@ describe("sidebar section order", () => {
     expect(live.sidebarSectionOrder).toEqual(["builtin:pinned", "section:Ops"]);
   });
 
+  it("takes the projects' own order the same way", () => {
+    const hydrated = reducer(initialState, { type: "hydrate", ...httpNow, bots: [], groups: [], computerControl: {}, sidebarProjectOrder: ["p2", "p1"] });
+    expect(hydrated.sidebarProjectOrder).toEqual(["p2", "p1"]);
+    expect(reducer(hydrated, { type: "sidebarProjectOrder", projects: ["p1", "p2"] }).sidebarProjectOrder).toEqual(["p1", "p2"]);
+    expect(reducer(hydrated, { type: "hydrate", ...httpNow, bots: [], groups: [], computerControl: {} }).sidebarProjectOrder).toBeUndefined();
+  });
+
   it("leaves it unknown when the harness does not send one", () => {
     expect(reducer(initialState, { type: "hydrate", ...httpNow, bots: [], groups: [], computerControl: {} }).sidebarSectionOrder).toBeUndefined();
   });
@@ -1655,6 +1662,12 @@ describe("messageAdded avatar motion", () => {
     expect(added({ tool: { name: "Bash", ok: false } }).mascotMotion?.kind).toBe("failure");
     expect(added({ tool: { name: "error: claude exited null before result", ok: false } }).mascotMotion?.kind).toBe("failure");
     expect(patched({ tool: { name: "Bash", ok: false } }).mascotMotion?.kind).toBe("failure");
+  });
+
+  it("does not play the failure motion for a step the engine never ran", () => {
+    const cut = { tool: { name: "write", ok: false, notRun: true as const, notRunFile: "report.md" } };
+    expect(added(cut).mascotMotion).toBeNull();
+    expect(patched(cut).mascotMotion?.kind).not.toBe("failure");
   });
 
   it("does not play the failure motion for a host-stop notice (a neutral stop, STOP2)", () => {

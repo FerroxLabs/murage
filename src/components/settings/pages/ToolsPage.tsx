@@ -19,9 +19,9 @@ const focus = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visi
 
 function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   return (
-    <div role="presentation" className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+    <div role="presentation" className="overlay-inset fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
       onKeyDown={event => { if (event.key === "Escape") onClose(); }}>
-      <div role="dialog" aria-modal="true" aria-label={title} data-tools-sheet className={`${BOX_FRAME} max-h-[85vh] w-full max-w-xl rounded-xl bg-card p-4`}>
+      <div role="dialog" aria-modal="true" aria-label={title} data-tools-sheet className={`${BOX_FRAME} max-h-[min(85vh,calc(var(--vvh,100dvh)-2rem))] w-full max-w-xl rounded-xl bg-card p-4`}>
         <BoxHead className="mb-3">
           <div className="text-[15px] font-medium text-ink">{title}</div>
           <button type="button" autoFocus onClick={onClose} className={`min-h-11 rounded-md px-3 text-[13px] ${focus}`}>{tw("settings.tools.sheetClose")}</button>

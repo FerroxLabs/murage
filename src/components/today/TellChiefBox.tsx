@@ -10,12 +10,14 @@
 // then the words stay in the box. Hidden with no Chief and during first run (TodayView draws it only then).
 import { useEffect, useState } from "react";
 import { t } from "@/lib/i18n";
-import type { Bot } from "@/state/store";
+import { viewedTaskBot, type Bot } from "@/state/store";
 import { Composer } from "@/components/Composer";
 
 import { TellSentLine, tellReceiptShows, type TellReceipt } from "./TellSentLine";
 
-export function TellChiefBox({ chief, onOpenChat }: { chief: Bot; onOpenChat: (botId: string, threadId?: string) => void }) {
+export function TellChiefBox({ chief: profile, onOpenChat }: { chief: Bot; onOpenChat: (botId: string, threadId?: string) => void }) {
+  // As in the Chief's chat: what this conversation does, not all the Chief does.
+  const chief = viewedTaskBot(profile);
   // The Chief and conversation the last acknowledged send went to. It holds only while both are still the current
   // destination, so "Open the chat" always opens where the box sends now; a new Chief or task clears it.
   const [sentTo, setSentTo] = useState<TellReceipt | null>(null);

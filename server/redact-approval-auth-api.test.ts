@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { launchVerificationServer, type VerificationServer } from '../scripts/control-murage.ts';
+import { pairedProfileHeaders } from '../companion/src/routes.ts';
 import { approvalDigest } from '../shared/approval-digest.ts';
 import { proofMessage } from './approval-fresh-auth.ts';
 
@@ -15,8 +16,7 @@ const evidence: unknown[] = [];
 const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
 const jwk = publicKey.export({ format: 'jwk' });
 const point = Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x!, 'base64url'), Buffer.from(jwk.y!, 'base64url')]).toString('base64url');
-const phone = { 'x-murage-companion': '1', 'x-murage-companion-token': 'c'.repeat(64),
-  'x-murage-approval-device': randomUUID(), 'x-murage-approval-class': 'app', 'x-murage-approval-key': point };
+const companionToken = 'c'.repeat(64);
 async function api(method: string, path: string, body?: unknown, headers = desktop) {
   const response = await fetch(fixture.info.url + path, { method, headers: { ...headers, 'content-type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -58,6 +58,9 @@ it.each([false, true])('opaque Allow with task=%s signs the displayed identity a
     expect(message.card.requestId).toBeUndefined();
     if (task) expect(message.card.taskAllowKey, "the fixture must actually offer a task scope").toBeTruthy();
     const path = `/api/threads/${bot.threadId}/respond`;
+    const phone = { ...pairedProfileHeaders('POST', path, companionToken),
+      'x-murage-companion': '1', 'x-murage-companion-token': companionToken,
+      'x-murage-approval-device': randomUUID(), 'x-murage-approval-class': 'app', 'x-murage-approval-key': point };
     const submission = { requestHandle, action: 'allow', ...(task ? { allowForTask: true } : {}) };
     const first = await api('POST', path, submission, phone);
     expect(first).toMatchObject({ status: 403, body: { code: 'fresh_auth' } });

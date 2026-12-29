@@ -35,7 +35,8 @@ import type { LamProvider } from "../../shared/learn-about-me/parse.ts";
 import { memoryLookup } from "./deny-read.ts";
 import type { LineageReader } from "./lineage-types.ts";
 import { ownerDirectChat } from "./disclosures.ts";
-import { learningDeletionEpoch } from "./deny.ts";
+import { learningDeletionEpoch, recordForgotten } from "./deny.ts";
+export { recordForgotten };
 import { closeKeptTwins, insertMemoryRecord } from "./record-write.ts";
 import { rememberedMomentsForRecord } from "./memory-moments.ts";
 
@@ -54,14 +55,6 @@ export function assertGenericMemoryTarget(db:DatabaseSync,id:string,version:numb
   if(db.prepare("SELECT 1 FROM memory_record_details WHERE record_id=? AND record_version=? AND partition='identity'").get(id,version))throw new Error("MEMORY_IDENTITY_WRITE_REQUIRED");
 }
 
-/** True when the owner forgot this record (a record tombstone on any of its revisions): one probe of UNIQUE(target_type,target_id,revision).
- * With `version` (DESIGN-FORGETHEADINGS-1026 D9): a notebook chunk whose earlier version a line Forget ended (a per-version 'forgotten-copy'
- * tombstone, restore.ts forgetNotebookLines) is not forgotten at its successor; any other record tombstone, one on this version, or one on
- * every version still refuses, so a record the owner forgot stays refused. */
-export function recordForgotten(db:DatabaseSync,id:string,version?:number):boolean{
-  if(version===undefined)return Boolean(db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='record' AND target_id=? LIMIT 1").get(id));
-  return Boolean(db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='record' AND target_id=? AND (revision IS NULL OR revision=? OR reason<>'forgotten-copy') LIMIT 1").get(id,version));
-}
 /** Memory screen B2 (spec r3 2.5): no write lands on a forgotten record. A forget leaves the record active until its job's affect step, so
  * a stale second window could otherwise re-pin it (and stop the next turn) or write new words under its id. */
 export function assertNotForgotten(db:DatabaseSync,id:string,version?:number){

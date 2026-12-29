@@ -17,7 +17,7 @@
 // Which sections are collapsed stays per device, in the renderer.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { knownSidebarOrderId, mergeStoredSidebarOrder, parseSidebarOrder, visibleSidebarOrder } from "../shared/sidebar-order.ts";
+import { knownSidebarOrderId, mergeStoredSidebarOrder, parseProjectOrder, parseSidebarOrder, visibleSidebarOrder } from "../shared/sidebar-order.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 
@@ -26,23 +26,27 @@ const FILE = "sidebar-order.json";
 /** The order on disk, or null when there is none or it cannot be read. A
  * layout preference is not worth stopping startup over: a damaged file reads
  * as "no order yet", and the next save replaces it. */
-function read(dir: string): string[] | null {
+function read(dir: string): { order: string[] | null; projects: string[] } {
   try {
     const parsed: unknown = JSON.parse(readFileSync(join(dir, FILE), "utf8"));
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    return parseSidebarOrder((parsed as Record<string, unknown>).order);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { order: null, projects: [] };
+    const { order, projects } = parsed as Record<string, unknown>;
+    return { order: parseSidebarOrder(order), projects: parseProjectOrder(projects) ?? [] };
   } catch {
-    return null;
+    return { order: null, projects: [] };
   }
 }
 
 export class SidebarOrderStore {
   private order: string[] | null;
+  /** The hand-made order of the projects, in the same file (1.0.29). 1.0.26 to 1.0.28 read `order` alone and leave this out
+   * when they save: the projects then stand as they did before, and nothing else is lost. */
+  private projects: string[];
   private readonly dir: string;
 
   constructor(dir: string = DATA_DIR) {
     this.dir = dir;
-    this.order = read(dir);
+    ({ order: this.order, projects: this.projects } = read(dir));
   }
 
   current(): string[] | null {
@@ -57,9 +61,25 @@ export class SidebarOrderStore {
     if (this.order && next.length === this.order.length && next.every((id, index) => id === this.order![index])) {
       return { order: next, changed: false };
     }
-    writeFileAtomic(join(this.dir, FILE), JSON.stringify({ order: next }, null, 2) + "\n", { mode: 0o600 });
-    this.order = next;
+    this.write(next, this.projects);
     return { order: [...next], changed: true };
+  }
+
+  projectOrder(): string[] {
+    return [...this.projects];
+  }
+
+  /** Replaces the projects' order; `changed` as above. */
+  saveProjects(next: string[]): { projects: string[]; changed: boolean } {
+    const changed = next.length !== this.projects.length || next.some((id, index) => id !== this.projects[index]);
+    if (changed) this.write(this.order, [...next]);
+    return { projects: [...next], changed };
+  }
+
+  private write(order: string[] | null, projects: string[]): void {
+    writeFileAtomic(join(this.dir, FILE), JSON.stringify({ ...(order ? { order } : {}), ...(projects.length ? { projects } : {}) }, null, 2) + "\n", { mode: 0o600 });
+    this.order = order;
+    this.projects = projects;
   }
 }
 

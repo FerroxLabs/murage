@@ -18,9 +18,12 @@ import { join } from "node:path";
 
 import type { ModelCatalog } from "../contracts.ts";
 import {
+  classifyLocalHostname,
   isOllamaCloudModel,
   llamaCppModelId,
   LOCAL_ENGINE_SURFACE,
+  LOCAL_SERVER_KIND_LABELS,
+  USER_LOCAL_SERVER_ID,
   localServerDisplayLabel,
   type LocalContextReading,
   type LocalServerKind,
@@ -28,7 +31,7 @@ import {
 } from "../../shared/local-models.ts";
 import { codexProviderTableArgs } from "../flux-routing.ts";
 import { checkLocalServerUrl } from "../local-address-guard.ts";
-import { cachedLocalToolTest, localAddressGeneration, localAddressOwner, readLocalServers, userLocalServer, type StoredLocalServer } from "../local-servers.ts";
+import { cachedLocalToolTest, localAddressGeneration, localAddressOwner, localServerMoved, readLocalServers, userLocalServer, type StoredLocalServer } from "../local-servers.ts";
 
 export interface LocalHost {
   id: string;
@@ -170,6 +173,8 @@ export interface InjectedModel {
   tools?: "pass" | "partial" | "failed";
   /** In VRAM / running on the host right now — Custom pins these first. */
   loaded?: boolean;
+  /** Where the answers come from, only when it is known (localModelPlace). */
+  place?: "here" | "elsewhere";
   /** the host's own word on the model's context window (Ollama reports it
    * for running models in /api/ps) — sizes the model-facing rebuild instead
    * of guessing from the name */
@@ -639,7 +644,54 @@ function servedModelIds(host: LocalHost, catalog: unknown): Set<string> {
   return out;
 }
 
+/** Where Ollama runs its models, as far as its two lists say so: a cloud name, or a row that carries the remote it points at, runs
+ *  elsewhere; what it runs now (/api/ps) runs here. A row without a remote proves nothing: a copy of a cloud model can look like
+ *  that until it is asked for by itself, so such a model is left out. */
+export function ollamaPlaces(tags: unknown, running: unknown): Map<string, "here" | "elsewhere"> {
+  const out = new Map<string, "here" | "elsewhere">();
+  const read = (list: unknown, say: (id: string, cloud: boolean) => void) => {
+    const rows = record(list)?.models;
+    if (Array.isArray(rows)) for (const value of rows) {
+      const row = record(value);
+      if (row) for (const id of [row.model, row.name]) if (typeof id === "string") say(id, isOllamaCloudModel(id, row));
+    }
+  };
+  read(running, (id, cloud) => out.set(id, cloud ? "elsewhere" : "here"));
+  read(tags, (id, cloud) => { if (cloud) out.set(id, "elsewhere"); });
+  return out;
+}
+
+const ROW_OWNER: Partial<Record<LocalServerKind, string>> = { vllm: "vllm", sglang: "sglang", exo: "exo", omlx: "omlx", unsloth: "unsloth-studio" };
+/** A gateway can mix a server's own inventory with paid upstream models. Only its inventory proves place. */
+function localInventory(kind: LocalServerKind, catalog: unknown, extra: unknown, native: LmStudioNativeCatalog | null, loaded: Set<string>) {
+  const rows = modelRows(catalog), owner = ROW_OWNER[kind];
+  if (native) return native.ids;
+  if (kind === "lmstudio") return modelRows(extra).filter(row => row.state === "loaded" || row.state === "not-loaded").map(rowId);
+  if (kind === "llamacpp" && isLlamaCppProps(extra)) {
+    if (rows.length <= 1 && rows[0]?.owned_by == null) return [...loaded];
+    return rows.filter(row => row.owned_by === "llamacpp" && loaded.has(rowId(row) ?? "")).map(rowId);
+  }
+  if (owner && rows.every(row => row.owned_by === owner) && rows.length) return rows.map(rowId);
+  if (kind === "omlx") return modelRows(extra).filter(row => typeof row.loaded === "boolean").map(rowId);
+  return [];
+}
+
+/** Whether a model answers on this computer: the one place this is decided, and the picker shows only what it says. Said only when it
+ *  is known: a server on another machine, one that was not recognised or not asked yet (it may pass every message on) and an Ollama
+ *  that did not list the model stay unsaid. */
+export function localModelPlace(host: LocalHost, model: string, page?: Pick<LocalHostPage, "recognised" | "places">): "here" | "elsewhere" | undefined {
+  if (isKnownOllamaCloudHost(host, model)) return "elsewhere";
+  let address: string;
+  try { address = new URL(host.baseUrl).hostname; } catch { return undefined; }
+  const place = page?.places?.get(model);
+  return place === "here" && classifyLocalHostname(address) !== "loopback" ? undefined : place;
+}
+
 export interface LocalHostPage {
+  /** What answered proved to be this kind of server. */
+  recognised: boolean;
+  /** Only the models the server identified as its own or remote. */
+  places?: Map<string, "here" | "elsewhere">;
   /** The host these rows belong to (fingerprinted when two share an address). */
   host: LocalHost;
   /** Every host id at this address (aliases such as `local_ollama`). */
@@ -653,8 +705,8 @@ export interface LocalHostPage {
 /**
  * Probe one address. Where oMLX and llama.cpp share :8080 the answer decides
  * the label: llama-server has `/props`, oMLX has `/v1/models/status`. A server
- * that has neither but still answers on 8080 is most likely llama-server, whose
- * default port that is.
+ * that has neither keeps llama-server's id, whose default port that is, but goes
+ * by its address: it was not recognised.
  */
 async function probeHostGroup(
   group: LocalHost[],
@@ -672,6 +724,8 @@ async function probeHostGroup(
   let catalog: unknown | null;
   let extra: unknown | null;
   let native: LmStudioNativeCatalog | null = null;
+  let places: Map<string, "here" | "elsewhere"> | undefined;
+  let tags: unknown = null;
   if (llama && omlx) {
     const [listed, props, status] = await Promise.all([
       timedJson(catalogUrl, env, host, fetchImpl),
@@ -687,22 +741,23 @@ async function probeHostGroup(
     // Only a server known as LM Studio is asked for its native catalog: any
     // other local server would get a request it never serves.
     const nativeUrl = host.kind === "lmstudio" ? `${root}/api/v1/models` : null;
+    // A gateway can expose more models through /v1 than through Ollama's tags.
     let nativePayload: unknown | null;
-    [catalog, extra, nativePayload] = await Promise.all([
+    [catalog, extra, nativePayload, tags] = await Promise.all([
       timedJson(catalogUrl, env, host, fetchImpl),
-      extraUrl ? timedJson(extraUrl, env, host, fetchImpl) : Promise.resolve(null),
-      nativeUrl ? timedJson(nativeUrl, env, host, fetchImpl) : Promise.resolve(null),
+      extraUrl ? timedJson(extraUrl, env, host, fetchImpl) : null,
+      nativeUrl ? timedJson(nativeUrl, env, host, fetchImpl) : null,
+      host.kind === "ollama" ? timedJson(`${root}/api/tags`, env, host, fetchImpl) : null,
     ]);
     const parsed = nativeUrl ? lmStudioNativeCatalog(nativePayload) : null;
     // A parsed native list is the answer even with no chat model in it (only embeddings downloaded): falling back
     // to /v1/models would bring the embeddings back as chat models (Astra r1 Medium).
     if (parsed) native = parsed;
-    // Ollama older than the /v1 surface, or one with it disabled, still lists
-    // its models on the native API.
-    if (catalog === null && host.kind === "ollama") catalog = await timedJson(`${root}/api/tags`, env, host, fetchImpl);
   }
   // LM Studio 0.4: the native list is the downloaded chat models by the id
   // chat accepts; /v1/models there names quant variants and embeddings too.
+  const tagIds = Array.isArray(record(tags)?.models) ? idsFromModelsPayload(tags) : [];
+  if (tagIds.length) places = ollamaPlaces(tags, extra);
   const catalogIds = native ? native.ids : catalog ? idsFromModelsPayload(catalog) : [];
   const extraIds = !native && extra && host.kind !== "llamacpp" ? idsFromModelsPayload(extra) : [];
   const loaded = native
@@ -710,7 +765,7 @@ async function probeHostGroup(
     : host.kind === "llamacpp" || host.kind === "vllm" || host.kind === "sglang"
       ? servedModelIds(host, catalog)
       : loadedIdsFromPayloads(host, catalog ?? extra, extra);
-  const ids = [...new Set([...catalogIds, ...extraIds, ...loaded])];
+  const ids = [...new Set([...catalogIds, ...tagIds, ...extraIds, ...loaded])];
   // A single-model llama-server names its model by the path it was given, so
   // on Windows every id it reports is rejected by MODEL_ID and the card ends up
   // "running, no models". `llamaCppModelId` recovers the file's own name, which
@@ -740,11 +795,21 @@ async function probeHostGroup(
     const window = contextFromLlamaProps(extra);
     if (window) for (const id of loaded) contexts.set(id, { contextWindow: window, source: "llamacpp-props", loaded: true });
   }
+  if (host.kind !== "ollama") {
+    places = new Map();
+    for (const id of localInventory(host.kind, catalog, extra, native, loaded)) if (id) places.set(id, "here");
+  }
+  const known = tagIds.length > 0 || Boolean(places?.size) || (host.kind === "llamacpp" && isLlamaCppProps(extra));
+  // Murage's own name for a port is a guess until then, so its models go by the address; a name the owner gave stays.
+  if (!known && ids.length && host.source !== "added") host = { ...host, label: new URL(host.baseUrl).host };
   const aliases = group.filter((row) => row.kind === host.kind).map((row) => row.id);
   const fence = fences.get(host.kind)!;
   for (const [id, reading] of contexts) rememberLocalContext(fence, id, reading);
-  const page: LocalHostPage = { host, aliases, reachable: catalog !== null || extra !== null || native !== null, ids, loaded, contexts };
-  if (group.some((row) => row.source === "added")) lastPages.set(catalogUrl.replace(/\/models$/, ""), page);
+  const page: LocalHostPage = { recognised: known, host, aliases, reachable: catalog !== null || tags !== null || extra !== null || native !== null, ids, loaded, contexts, ...(places ? { places } : {}) };
+  if (group.some((row) => row.source === "added")) {
+    if (localAddressGeneration(fence.owner) !== fence.generation) return { ...page, places: undefined, contexts: new Map() };
+    lastPages.set(catalogUrl.replace(/\/models$/, ""), { page, fence });
+  }
   return page;
 }
 
@@ -772,7 +837,49 @@ export interface LocalProbeScope {
 const probeScope = new AsyncLocalStorage<LocalProbeScope>();
 // Last answer per address, kept so a background refresh can still list a
 // user-added server's models without calling it.
-const lastPages = new Map<string, LocalHostPage>();
+const lastPages = new Map<string, { page: LocalHostPage; fence: LocalContextFence }>();
+/** What answered at this host's address, unless an add, edit or delete changed that address since the read began. */
+function lastPage(host: LocalHost): LocalHostPage | undefined {
+  const last = lastPages.get(host.baseUrl.replace(/\/$/, ""));
+  return last && last.fence.owner === localAddressOwner(host.kind, host.baseUrl) && localAddressGeneration(last.fence.owner) === last.fence.generation ? last.page : undefined;
+}
+
+/** What a turn says when the model's server is no longer on the owner's list (server/index.ts unavailableModelMessage). */
+export const MODEL_CONNECTION_GONE = "This bot's AI connection is unavailable. Choose another model, or reconnect your provider in App Settings.";
+/** A model of an added server that was removed. Its id means nothing to anyone else, and the message must not reach them. */
+export function ofRemovedLocalServer(modelId: string | null | undefined): boolean {
+  const id = modelId?.split(INJECT_SEP, 1)[0] ?? "";
+  return id !== modelId && USER_LOCAL_SERVER_ID.test(id) && !localHost(id);
+}
+
+/** The same rows for a reader who is not the owner: a model by its own name. Which servers the owner has, what they are called and
+ *  where they are, also in the engines' own settings, is the owner's. */
+export function withoutServerNames(options: ModelCatalog["options"]): ModelCatalog["options"] {
+  return options.map((option) => {
+    if (!option.custom && !option.localServer) return option;
+    const { provider: _own, ...row } = option;
+    const at = option.id.indexOf(INJECT_SEP), model = at > 0 ? option.id.slice(at + INJECT_SEP.length) : option.id.replace(/^custom:/, "");
+    if (!option.localServer) return { ...row, label: model };
+    const localServer = LOCAL_SERVER_KIND_LABELS[localHost(option.id.slice(0, Math.max(at, 0)))?.kind ?? "openai"];
+    return { ...row, localServer, label: `${model} · ${localServer}` };
+  });
+}
+
+/** An engine's list as it goes to a screen. An engine keeps its list for a day, and its rows name a server by id; where an added server
+ *  answers belongs to its address, which the owner can change under them. So its place is read here, from what answered at the
+ *  address the next turn goes to, and a server that moved goes by that address until it has answered. */
+export function withPlacesNow(options: ModelCatalog["options"]): ModelCatalog["options"] {
+  return options.map((option) => {
+    const [id = "", model = ""] = option.localServer ? option.id.split(INJECT_SEP) : [];
+    if (!USER_LOCAL_SERVER_ID.test(id)) return option;
+    const { localPlace: _before, ...row } = option;
+    const host = localHost(id);
+    if (!host) return row;
+    const page = lastPage(host), place = localModelPlace(host, model, page?.ids.includes(model) ? page : undefined);
+    const localServer = page?.reachable || !localServerMoved(id) ? host.label : new URL(host.baseUrl).host;
+    return { ...row, localServer, label: row.label.replace(` · ${option.localServer}`, ` · ${localServer}`), ...(place ? { localPlace: place } : {}) };
+  });
+}
 
 export function runInLocalProbeScope<T>(onDemand: boolean, run: () => Promise<T>): Promise<T> {
   return probeScope.run({ onDemand, pages: new Map() }, run);
@@ -798,14 +905,15 @@ export async function probeLocalHosts(
       continue;
     }
     if (!scope.onDemand && group.every((row) => row.source === "added")) {
-      const last = lastPages.get(key);
+      const last = lastPage(group[0]!);
       if (last) pages.push(last);
       continue;
     }
-    let shared = scope.pages.get(key);
+    const cacheKey = group[0]!.source === "added" ? `${key}#${contextFence(group[0]!).generation}` : key;
+    let shared = scope.pages.get(cacheKey);
     if (!shared) {
       shared = probeHostGroup(group, env, fetchImpl);
-      scope.pages.set(key, shared);
+      scope.pages.set(cacheKey, shared);
     }
     pages.push(shared);
   }
@@ -828,7 +936,8 @@ export async function probeLocalInjects(
 ): Promise<InjectedModel[]> {
   const found: InjectedModel[] = [];
   const pages = await probeLocalHosts(env, fetchImpl);
-  const answered = new Set(pages.map((page) => page.host.id));
+  // Nor is one lost while its server is silent: the chip then still says what the pick is reached through.
+  const answered = new Set(pages.filter((page) => page.reachable).map((page) => page.host.id));
   const stubbed = new Set<string>();
   for (const id of pinnedModels()) {
     const decoded = decodeInjectId(id);
@@ -836,12 +945,14 @@ export async function probeLocalInjects(
     if (!decoded || !host || host.source !== "added" || answered.has(host.id) || stubbed.has(id!)) continue;
     stubbed.add(id!);
     const tools = localToolsBadge(cachedLocalTestFor(host.id, decoded.model));
+    const place = localModelPlace(host, decoded.model);
     found.push({
       id: id!, host: host.id, model: decoded.model, label: `${decoded.model} · ${host.label}`, server: host.label,
-      ...(tools ? { tools } : {}), loaded: false,
+      ...(tools ? { tools } : {}), ...(place ? { place } : {}), loaded: false,
     });
   }
-  for (const { host, ids, loaded } of pages) {
+  for (const page of pages) {
+    const { host, ids, loaded } = page;
     for (const model of ids) {
       // M10 (Opus r2 M1): a cloud model's window lives only in the cache (it
       // never reaches the ps map), so the engines read it from there.
@@ -856,6 +967,7 @@ export async function probeLocalInjects(
         ? (reading?.cloud === true ? reading.contextWindow : undefined)
         : reading?.contextWindow;
       const tools = localToolsBadge(cachedLocalTestFor(host.id, model));
+      const place = localModelPlace(host, model, page);
       found.push({
         id: encodeInjectId(host.id, model),
         host: host.id,
@@ -865,6 +977,7 @@ export async function probeLocalInjects(
         label: `${model} · ${host.label}`,
         server: host.label,
         ...(tools ? { tools } : {}),
+        ...(place ? { place } : {}),
         loaded: loaded.has(model),
         ...(contextWindow ? { contextWindow } : {}),
       });
@@ -916,6 +1029,8 @@ export async function mergeLocalInject(
   const vitest = env.VITEST ?? process.env.VITEST;
   const probe = env.MURAGE_PROBE_LOCAL_INJECT ?? process.env.MURAGE_PROBE_LOCAL_INJECT;
   if (vitest === "true" && probe !== "1") return catalog;
+  // An engine may hand in the list it had: where its local models answer is only what this probe says.
+  catalog = { ...catalog, options: catalog.options.map(({ localPlace: _before, ...option }) => option) };
   let extras = await probeLocalInjects(env, fetchImpl);
   // No dead ends (spec E3): Codex needs a working /v1/responses and Claude
   // Code a working /v1/messages. Only a model whose Local models test passed
@@ -939,6 +1054,7 @@ export async function mergeLocalInject(
       if (extra.contextWindow) existing.contextWindow = extra.contextWindow;
       existing.localServer = extra.server;
       if (extra.tools) existing.localTools = extra.tools;
+      if (extra.place) existing.localPlace = extra.place;
       continue;
     }
     seen.add(extra.id);
@@ -948,6 +1064,7 @@ export async function mergeLocalInject(
       custom: true,
       localServer: extra.server,
       ...(extra.tools ? { localTools: extra.tools } : {}),
+      ...(extra.place ? { localPlace: extra.place } : {}),
       ...(extra.loaded ? { loaded: true } : {}),
       ...(extra.contextWindow ? { contextWindow: extra.contextWindow } : {}),
     });

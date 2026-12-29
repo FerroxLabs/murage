@@ -114,10 +114,13 @@ export function applyRingOp(current, op, input = {}, now = Date.now()) {
     const bad = version(input.version), previous = version(input.previous, "previous");
     if (compareVersions(previous, bad) >= 0) refuse(`previous ${previous} must be older than ${bad}`);
     // Halting a ring halts every wider ring, and each halted ring is pinned to the version it had before `bad`
-    // (the client never reads `halted` alone: the pin is what stops the offer, Fable M5).
-    for (const name of RINGS.slice(ringIndex(input.ring))) {
+    // (the client never reads `halted` alone: the pin is what stops the offer, Fable M5). A ring that already holds a
+    // newer version (a fix that went out since) is left alone: an old halt run again must never move it back.
+    const held = RINGS.slice(ringIndex(input.ring)).filter((name) => compareVersions(next.rings[name].version, bad) <= 0);
+    if (!held.length) refuse(`every ring from ${input.ring} on holds a version newer than ${bad}; nothing was changed`);
+    for (const name of held) {
       const ring = next.rings[name];
-      if (compareVersions(ring.version, bad) >= 0 && ring.version !== previous) { ring.version = previous; changed = true; }
+      if (ring.version === bad) { ring.version = previous; changed = true; }
       if (!ring.halted) { ring.halted = true; changed = true; }
     }
     if (!changed) return null;
@@ -234,8 +237,11 @@ export function runRingOp(op, input, { apiGet, run, sign, publicKey, writers, no
     }
   } else if (next) write();
   if (op === "halt") {
-    const latest = apiGet(`repos/${RINGS_REPO}/releases/latest`, { run });
-    if (latest?.tag_name === `v${input.version}`) pinLatest(input.version, input.previous);
+    // An earlier try may have moved latest and then failed before the bad release became a prerelease again, so that
+    // half is checked on its own. When latest is already newer, neither half is touched.
+    const latest = String(apiGet(`repos/${RINGS_REPO}/releases/latest`, { run })?.tag_name ?? "").replace(/^v/, "");
+    const bad = apiGet(`repos/${RINGS_REPO}/releases/tags/v${input.version}`, { allow404: true, run });
+    if (latest === input.version || (bad?.draft === false && bad.prerelease === false && compareVersions(latest, input.version) < 0)) pinLatest(input.version, input.previous);
   }
   if (!next) { log(`ring-op ${op}: already in effect (seq ${current?.seq})`); return null; }
   log(`ring-op ${op}: seq ${next.seq} internal=${next.rings.internal.version} beta=${next.rings.beta.version}${next.rings.beta.halted ? "(halted)" : ""} all=${next.rings.all.version}${next.rings.all.halted ? "(halted)" : ""} kills=${next.kill.length}`);

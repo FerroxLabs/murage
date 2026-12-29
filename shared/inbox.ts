@@ -84,6 +84,15 @@ import type { BackupWaiting } from "./backup-waiting.ts";
 import type { HealthInbox } from "./sentinel-view.ts";
 
 export interface InboxLink { threadId: string; messageId: string; runId?: string; artifactId?: string }
+/** Which message a request is: its chat AND its id, as the messages table keys it (server/message-tables.ts). */
+export const requestKey = (link: Pick<InboxLink, "threadId" | "messageId">): string => `${link.threadId}:${link.messageId}`;
+/** Desktop notices decorate decisions. Only the three live segments ask for an answer. */
+export function waitingCount(page: Pick<InboxPage, "decisions"> & Partial<Pick<InboxPage, "approvals" | "questions" | "connections">>): number {
+  const { approvals, questions, connections } = page;
+  return approvals === undefined || questions === undefined || connections === undefined
+    ? page.decisions : approvals + questions + connections;
+}
+
 export interface InboxItem {
   id: string;
   version: string;
@@ -161,7 +170,15 @@ export interface InboxLearningSuggestion {
   scope?: "bot" | "bots" | "team"; fromName?: string; recipients?: Array<{ id: string; name: string }>;
   targetKind?: "skill" | "routine"; label?: string; summary?: string; reasons?: string[]; proposedHash?: string; edited?: boolean;
 }
+/** An answer the owner gave on a card in a room, that Murage closed on before any bot read it: shown again with Send again. */
+export interface LostAnswer { threadId: string; messageId: string; botId: string; source: string; question: string; answer: string }
+
 export interface InboxPage {
+  /** The desktop's own read only. Absent when there are none. */
+  lostAnswers?: LostAnswer[];
+  /** Worth a look on the first page. These are never decisions. */
+  failedReplies?: InboxItem[];
+  hiddenFailures?: Record<string, string>;
   projects?:ProjectInboxRow[];
   items: InboxItem[]; total: number; page: number; pageSize: number;
   /** Where the next page starts, when this one is full: pass it back as `after`. */
@@ -176,7 +193,7 @@ export interface InboxPage {
    *  `questions` and `connections`, plus one while `backupFailed` shows. */
   decisions: number;
   /** Owed items snoozed right now (UX L2B). They are left out of `decisions` and the segments, and they are still
-   *  owed: snoozing is not answering, so the Needs you badge and the umbrella tab add this back. Absent when zero. */
+   *  owed: snoozing is not answering, but the badge leaves them out until due. Absent when zero. */
   snoozedOwed?: number;
   /** On a segment view (approvals, questions, connections): that segment's owed items snoozed right now, what its tab's
    *  "N snoozed" line says. Absent when zero and on every other view. */
@@ -203,6 +220,8 @@ export interface InboxPage {
    *  answer (shared/backup-waiting.ts). Desktop only, and never counted: the
    *  waiting card itself is. Gone the moment the card is answered. */
   backupWaiting?: BackupWaiting;
+  /** A seen price keeps only the model so an open page can keep its line until the pick changes. */
+  imagePrice?: { model: string; line?: string };
   /** The last backup stopped and backups are paused until the owner clears
    *  it (0.1.60 Windows W-D7). The desktop reports it after the restart that
    *  follows the failure; the sentence says what failed and what to do.

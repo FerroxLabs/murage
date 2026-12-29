@@ -69,6 +69,7 @@ describe("Computer panel: Auto never reaches the desktop it was not granted (Win
       const html = render(platform, "unconfigured");
       expect(html).toContain("Auto uses a cloud box when one is configured; otherwise computer use stays off.");
       expect(html).not.toMatch(/otherwise this computer/);
+      expect(html).not.toContain("else this one");
       expect(html).not.toContain("Using this computer on Auto");
       forced.localOn = true;
     });

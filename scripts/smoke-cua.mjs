@@ -11,6 +11,7 @@ const hostArch = process.arch === "arm64" ? "arm64" : "x64";
 const resources = process.env.MURAGE_CUA_RESOURCES ?? join(root, "dist-native", hostArch);
 process.env.MURAGE_CUA_SDK_LIBRARY = join(resources, "cua-sdk/native/libcua_driver_sdk.dylib");
 process.env.CUA_DRIVER_RS_TELEMETRY_ENABLED = "0";
+process.env.CUA_DRIVER_RS_UPDATE_CHECK = "false";
 const sdk = pathToFileURL(join(resources, "cua-sdk/cua-sdk.mjs")).href;
 const binary = join(resources, "cua-driver");
 const { EmbeddedCuaDriverHost } = await import(sdk);

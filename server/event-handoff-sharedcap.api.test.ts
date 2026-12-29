@@ -109,10 +109,13 @@ describe("a queued hand-off to a shared bot whose queue is full", () => {
     const first = await run.call("/api/internal/ask-bot", { toBotId: target.id, message: "First shared thing __fixture_finish_turn__" });
     expect(first.status).toBe(200);
     const row = await until(() => { const r = rowFor(asker.id, target.id); return r?.target_thread_id && ["done", "failed"].includes(r.state) ? r : null; });
+    const busy = async () => ((await api("GET", "/api/bots")).body?.bots as Array<{ id: string; busy?: boolean }> | undefined)?.find(bot => bot.id === target.id)?.busy === true;
+    // The answer is out before the target's turn has closed. An ask in that gap is queued behind the asker's own turn, which this test holds open.
+    for (let i = 0; i < 100 && await busy(); i++) await sleep(100);
+    expect(await busy()).toBe(false);
     // The target busy in its own chat: the ask takes the busy fallback (a delegate queues either way).
     const held = run.call("/api/internal/ask-bot", { toBotId: target.id, message: `HOLD${targetTag} keep the shared bot busy` });
     await until(() => { try { readFileSync(dataFile("seen" + targetTag)); return true; } catch { return false; } });
-    const busy = async () => ((await api("GET", "/api/bots")).body?.bots as Array<{ id: string; busy?: boolean }> | undefined)?.find(bot => bot.id === target.id)?.busy === true;
     for (let i = 0; i < 100 && !(await busy()); i++) await sleep(100);
     expect(await busy()).toBe(true);
     // The shared queue at its cap (shared-work.ts enqueueSharedWork: 20 queued in the target's thread).

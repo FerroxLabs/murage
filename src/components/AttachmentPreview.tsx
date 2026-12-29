@@ -10,7 +10,7 @@ import { attachmentBasename, attachmentImageUrl, type TranscriptFileAttachment }
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { attachmentImageItem, ImageGallery, ImageLightbox, type ImageMediaItem } from "./ImageMedia";
-import { LocalMedia } from "./MediaPlayer";
+import { LocalMedia } from "./LocalMedia";
 import type { WorkspaceScopeRef } from "../../shared/workspace-files";
 
 export interface PreviewImage {

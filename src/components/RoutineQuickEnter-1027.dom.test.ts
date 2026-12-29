@@ -33,9 +33,10 @@ const flush = async () => { for (let i = 0; i < 5; i++) await act(async () => { 
 async function open(kind: "routine" | "call") {
   const seed = { kind, at: Date.now() + 86_400_000, durationMinutes: 30, botIds: ["b"], name: "Morning notes", description: "Write the notes", recurrence: "daily" as const };
   const done = { onClose: vi.fn(), onSavedRoutine: vi.fn(), onSavedCall: vi.fn(), onMore: vi.fn() };
-  mount(h(QuickComposer, { seed, bots: [bot] as never, ...done }));
+  const render = () => mount(h(QuickComposer, { seed, bots: [bot] as never, ...done }));
+  const view = render();
   await flush();
-  return { done, title: document.querySelector<HTMLInputElement>("input")! };
+  return { done, render, view, title: document.querySelector<HTMLInputElement>("input")! };
 }
 
 it.each([["routine", "/api/routines"], ["call", "/api/calendar-calls"]] as const)("Enter pressed twice, then held, makes one %s", async (kind, path) => {
@@ -72,4 +73,25 @@ it("More options opens no second form while a save is out, and opens it after a 
   await act(async () => { answer[0]!.no(new Error("Not now")); }); await flush();
   await act(async () => { more().click(); });
   expect(done.onMore).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: "Morning notes", description: "Write the notes" }));
+});
+
+it("a remounted Quick form waits for the pending save and keeps later words", async () => {
+  const { title, view, render, done } = await open("routine");
+  press("Enter", title);
+  view.unmount();
+  render(); await flush();
+  const field = document.querySelector<HTMLInputElement>("input")!;
+  press("Enter", field);
+  expect(posts).toEqual(["/api/routines"]);
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "Later notes");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => answer[0]!.yes({ routine: { id: "r", name: "Morning notes", schedule: {} } }));
+  expect(done.onClose).not.toHaveBeenCalled();
+  expect(field.value).toBe("Later notes");
+  press("Enter", field);
+  expect(posts).toHaveLength(2);
+  await act(async () => answer[1]!.yes({ routine: { id: "r2", name: "Later notes", schedule: {} } }));
+  expect(done.onClose).toHaveBeenCalledOnce();
 });

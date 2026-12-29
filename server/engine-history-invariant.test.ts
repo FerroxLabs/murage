@@ -13,12 +13,14 @@
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { executeEnginePlans } from "./engine-exec.ts";
+import { exclOps } from "./engine-fs.ts";
 import { applyFactsDelta, planEngineHistory, removeEngineHistoryFiles } from "./engine-history-run.ts";
 import { hasContentSteps, homeKey } from "./engine-plan-core.ts";
 import { ALL_KINDS, ERRNO_KINDS, instrument } from "./testing/engine-history-faults.ts";
+import { proc } from "./testing/engine-exclusion-fake.ts";
 import { buildFixture, canaryHits, ENGINES, holdDatabasesOpen, idHits, treeDigest, type Fixture } from "./testing/engine-history-fixtures.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
@@ -32,6 +34,14 @@ afterAll(() => {
 const job = (fx: Fixture, extra: Record<string, unknown> = {}) => ({ homes: fx.homes, folders: fx.folders, memoryFolders: fx.memoryFolders, sessions: fx.sessions, kind: "plan" as const, ...extra });
 const runAll = (fx: Fixture) => removeEngineHistoryFiles(fx.homes, fx.folders, fx.memoryFolders, fx.sessions, {}, true);
 const key = (fx: Fixture) => homeKey(fx.homes[0]!.engine, fx.homes[0]!.home);
+
+// Vary one fault at a time. An unrelated interpreter starting on Windows can make the process check inconclusive mid-replay.
+function quietMachine() {
+  const worker = exclOps.processes().filter(({ pid }) => pid === process.pid || pid === process.ppid);
+  const list = vi.spyOn(exclOps, "processes").mockReturnValue(worker);
+  onTestFinished(() => { list.mockRestore(); });
+  return { list, worker };
+}
 
 describe.each(ENGINES)("engine history deletion invariant: %s", (engine) => {
   const record = () => (stats[engine] ??= { reads: 0, steps: 0, faultsRun: 0, faultsApplied: 0, crashes: 0 });
@@ -51,11 +61,13 @@ describe.each(ENGINES)("engine history deletion invariant: %s", (engine) => {
   });
 
   it("a read that fails gives the home no plan, whatever read and however it fails", () => {
+    quietMachine();
     const fx = buildFixture(engine, scratch);
     const before = treeDigest(fx.root);
     const needles = [...fx.canaries, ...fx.folders, ...Object.values(fx.sessions).flat() as string[]];
     const clean = planEngineHistory(job(fx));
     const reads = (() => { const w = instrument(); try { planEngineHistory(job(fx)); } finally { w.restore(); } return w.log.length; })();
+    expect(reads).toBeGreaterThan(0);
     for (let at = 0; at < reads; at++) {
       for (const kind of ALL_KINDS) {
         const watch = instrument({ at, kind, needles });
@@ -75,13 +87,17 @@ describe.each(ENGINES)("engine history deletion invariant: %s", (engine) => {
   }, 300_000);
 
   it("a read that fails during a whole deletion removes nothing and keeps it owed; the clean retry removes everything", () => {
+    quietMachine();
     const reads = (() => { const probe = buildFixture(engine, scratch); const w = instrument(); try { planEngineHistory(job(probe)); } finally { w.restore(); } return w.log.length; })();
+    expect(reads).toBeGreaterThan(0);
     for (let at = 0; at < reads; at++) {
       const fx = buildFixture(engine, scratch);
       const before = treeDigest(fx.root);
       const watch = instrument({ at, kind: "EIO" });
       let failedRun: ReturnType<typeof runAll>;
       try { failedRun = runAll(fx); } finally { watch.restore(); }
+      expect(watch.applied()).toBe(true);
+      expect(failedRun.failedHomes).toEqual([key(fx)]);
       expect(failedRun.failed.length, `EIO at read ${at}: ${watch.log[at]}`).toBeGreaterThan(0);
       expect(failedRun.removed).toEqual([]);
       expect(treeDigest(fx.root)).toBe(before);
@@ -91,6 +107,23 @@ describe.each(ENGINES)("engine history deletion invariant: %s", (engine) => {
       expect(fx.checkBystanders()).toEqual([]);
     }
   }, 600_000);
+
+  it("an unreadable interpreter keeps the home owed until a clean retry", () => {
+    const fx = buildFixture(engine, scratch);
+    const before = treeDigest(fx.root);
+    const { list, worker } = quietMachine();
+    list.mockReturnValue([...worker, { ...proc("node", [], process.pid + 1), uid: null, argv: null }]);
+    const held = runAll(fx);
+    expect(held.failed).toEqual([fx.homes[0]!.home]);
+    expect(held.failedHomes).toEqual([key(fx)]);
+    expect(held.homeReasons?.[key(fx)]).toBe("engine-unchecked");
+    expect(held.removed).toEqual([]);
+    expect(treeDigest(fx.root)).toBe(before);
+    list.mockReturnValue(worker);
+    expect(runAll(fx).failed).toEqual([]);
+    expect(canaryHits(fx.root, fx.canaries)).toEqual([]);
+    expect(fx.checkBystanders()).toEqual([]);
+  });
 
   it("with every read failing there is no step at all", () => {
     const fx = buildFixture(engine, scratch);
@@ -161,7 +194,9 @@ describe.each(ENGINES)("engine history deletion invariant: %s", (engine) => {
   });
 
   it("a crash before any step, or after any step, is finished by the replay, with the marks kept or lost", () => {
+    quietMachine();
     const steps = (() => { const probe = buildFixture(engine, scratch); return planEngineHistory(job(probe)).plans![key(probe)]!.steps.length; })();
+    expect(steps).toBeGreaterThan(0);
     for (const keepMarks of [true, false]) {
       for (let crashAt = 0; crashAt < steps; crashAt++) {
         const fx = buildFixture(engine, scratch);

@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { InstanceProviderMark, PresetProviderMark, ProviderMark } from "./ProviderIcons";
+import { connectionMark, InstanceProviderMark, PresetProviderMark, ProviderMark } from "./ProviderIcons";
 import { PROVIDER_ICON_PRESETS } from "../../shared/provider-icon";
 
 const instance = (driverKind: string, icon?: { kind: "preset"; preset: (typeof PROVIDER_ICON_PRESETS)[number] }) =>
@@ -33,5 +33,26 @@ describe("an engine's mark", () => {
     for (const preset of PROVIDER_ICON_PRESETS) {
       expect(renderToStaticMarkup(createElement(PresetProviderMark, { preset, size: 22 })), preset).toContain('width="22"');
     }
+  });
+});
+
+describe("Flux Router and Fuigo", () => {
+  it("draws the official connection preset without a tile", () => {
+    const preset = connectionMark("flux");
+    const svg = preset ? renderToStaticMarkup(createElement(PresetProviderMark, { preset, size: 18 })) : "";
+    expect(svg).toContain('stroke="#ff6b35"');
+    expect(svg).toContain('viewBox="0 0 24 24"');
+    expect(svg).toContain('cx="6" cy="19" r="3"');
+    expect(svg).toContain('d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"');
+    expect(svg).toContain('cx="18" cy="5" r="3"');
+    expect(svg).not.toContain("<rect");
+    expect(svg).toBe(renderToStaticMarkup(createElement(ProviderMark, { driverKind: "flux", size: 18 })));
+  });
+
+  it("keeps the black tile and orbit on the Fuigo engine", () => {
+    const svg = instance("fuigoAgent");
+    expect(svg).toContain('rx="5.5" fill="#000000"');
+    expect(svg).toContain("M16.005 15.108");
+    expect(svg).not.toContain("M9 19h8.5");
   });
 });

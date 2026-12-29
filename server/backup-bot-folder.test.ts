@@ -130,6 +130,9 @@ it("leaves rebuildable folders out and lists them; keeps real work", async () =>
   const desk = deskOf(f.data);
   for (const folder of ["site/node_modules/left-pad", ".venv/lib", "src/__pycache__", "app/.next/cache", "crate/target/debug"]) mkdirSync(join(desk, folder), { recursive: true });
   writeFileSync(join(desk, "site", "node_modules", "left-pad", "index.js"), "x");
+  writeFileSync(join(desk, "site", "package.json"), JSON.stringify({ dependencies: { "left-pad": "1" } }));
+  writeFileSync(join(desk, ".venv", "pyvenv.cfg"), "home = /bin\n");
+  for (const folder of ["app/.next", "src/__pycache__"]) writeFileSync(join(desk, folder, "CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n");
   writeFileSync(join(desk, "crate", "target", "CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n");
   mkdirSync(join(desk, "env-by-another-name"), { recursive: true }); writeFileSync(join(desk, "env-by-another-name", "pyvenv.cfg"), "home = /usr/bin\n");
   writeFileSync(join(desk, "src", "main.py"), "print(1)\n");
@@ -236,7 +239,7 @@ it.skipIf(optionalBackupAgeUnavailable())("round trip: a used bot folder backs u
   const desk = deskOf(f.data);
   mkdirSync(join(desk, "site", "lib"), { recursive: true });
   writeFileSync(join(desk, "site", "lib", "index.js"), "module.exports = 42;\n");
-  writeFileSync(join(desk, "site", "package.json"), JSON.stringify({ name: "site", version: "1.0.0" }));
+  writeFileSync(join(desk, "site", "package.json"), JSON.stringify({ name: "site", version: "1.0.0", dependencies: { dep: "1" } }));
   // A shortcut the bot made, relative and inside its folder.
   symlinkSync("lib/index.js", join(desk, "site", "main.js"));
   symlinkSync("lib", join(desk, "site", "lib-dir"));
@@ -316,3 +319,73 @@ it("the stage copies no owner file, and refuses one that changed after it was ha
     });
   } finally { f.db.close(); removeTempDirSync(f.parent); }
 });
+
+it("restores original work under every conventional tool folder name", async () => {
+  const f = backupFixture(), desk = deskOf(f.data);
+  const names = ["node_modules", ".pnpm-store", ".yarn-cache", ".npm", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache",
+    ".tox", ".nox", ".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache", ".vite", ".angular", ".gradle"];
+  try {
+    for (const name of names) {
+      mkdirSync(join(desk, name), { recursive: true });
+      writeFileSync(join(desk, name, "notes.md"), name);
+    }
+    writeFileSync(join(desk, "package.json"), "{}");
+    writeFileSync(join(desk, ".venv", "pyvenv.cfg"), "home = /bin\n");
+    writeFileSync(join(desk, ".gradle", "CACHEDIR.TAG"), "notes");
+    f.db.close();
+    const saved = await writeInstallationArchive(f.data, join(f.parent, "archive.zip"));
+    const target = join(f.parent, "restored");
+    await restoreInstallation(target, saved.path, saved.sha256, { requireNew: true });
+    expect(names.filter(name => {
+      const file = join(deskOf(target), name, "notes.md");
+      return !existsSync(file) || readFileSync(file, "utf8") !== name;
+    })).toEqual([]);
+  } finally { removeTempDirSync(f.parent); }
+});
+
+for (const encrypted of [true, false]) {
+  it.skipIf(encrypted && optionalBackupAgeUnavailable())(`shows recorded omissions before restoring ${encrypted ? "encrypted" : "ZIP"} backups`, async () => {
+    const { installationRecoveryCommand } = await import("./installation-recovery-command.ts");
+    const { recoveryDesktopSummary } = await import("../electron/installation-recovery-protocol.mjs");
+    const { createInstallationRecoveryController } = await import(new URL("../electron/installation-recovery-controller.mjs", import.meta.url).href);
+    const vm = await import("node:vm");
+    const f = backupFixture(), cache = join(deskOf(f.data), "tool-cache");
+    try {
+      mkdirSync(cache, { recursive: true });
+      writeFileSync(join(cache, "CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n");
+      f.db.close();
+      const archive = join(f.parent, encrypted ? "backup.age" : "backup.zip");
+      const keys = encrypted ? testAgeKeys() : null;
+      const identity = { readIdentity: async () => keys!.identity };
+      if (keys) await writeEncryptedInstallationBackup(f.data, archive, { ...keys, selection });
+      else await writeInstallationArchive(f.data, archive);
+      const choose = async () => ({ path: archive, name: "backup" });
+      const controller = createInstallationRecoveryController({
+        isTrustedSender: () => true, isAvailable: () => true, encryptedAvailable: () => true,
+        chooseEncryptedBackup: choose, chooseBackup: choose, chooseRecoveryIdentity: async () => identity,
+        planSeparate: () => ({ dataDirectory: join(f.parent, "new") }),
+        run: async (operation: string, args: { archive: string }) => {
+          const options = keys ? ["--age-tool", keys.ageExecutable] : [];
+          const result = await installationRecoveryCommand([operation, "--archive", args.archive, ...options], identity);
+          return recoveryDesktopSummary(recoveryDesktopSummary(result));
+        },
+      });
+      const state = await controller.handle({}, { action: encrypted ? "choose-encrypted-backup" : "choose-backup" });
+      expect(state.error).toBeNull();
+      const elements = new Map<string, { dataset: object, textContent?: string }>();
+      const document = { documentElement: { dataset: {} }, querySelectorAll: () => [], getElementById(id: string) {
+        if (!elements.has(id)) elements.set(id, { dataset: {} });
+        return elements.get(id);
+      } };
+      const context = vm.createContext({ document, window: { murageRecovery: { action: async () => state } } });
+      for (const script of ["messages", "renderer"]) vm.runInContext(readFileSync(join("electron", "recovery", script + ".js"), "utf8"), context);
+      await new Promise(resolve => setImmediate(resolve));
+      const summary = elements.get("backup-summary")?.textContent;
+      expect(summary).toContain(encrypted ? "Encrypted backup" : "Older unencrypted recovery file");
+      expect(summary).toContain("threads/thread/tool-cache");
+      expect(summary).toContain("Fixture's folder");
+      expect(summary).not.toContain(f.data);
+      expect(existsSync(join(f.parent, "new"))).toBe(false);
+    } finally { removeTempDirSync(f.parent); }
+  });
+}

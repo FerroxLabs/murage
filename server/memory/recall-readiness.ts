@@ -172,12 +172,15 @@ export interface RecallPrepared {
 }
 /** q1024-memsearch J: what the dispatch log line says recall did. A turn whose bundle was built (RecallMode "full") but whose recall was
  * cut (a limit, an unavailable source) is "partial" (some records attached) or "empty" (none), with the bundle's own reason code, so a
- * turn whose recall answered nothing is never logged recall=full. Codes and counts only, never memory text. */
+ * turn whose recall answered nothing is never logged recall=full. A recall whose words answered in full while the meaning search was left out
+ * (semantic-skipped: search.ts says it only when the word index answered) is "words": the meaning search never marks an answer partial
+ * (search.ts, MAIN DESIGN RULING 2026-11-28), and it is not full either. Codes and counts only, never memory text. */
 export function recallLogLabel(recall: RecallMode | undefined, bundle?: { degradedReason?: string; recallPartial?: true; recordVersions: readonly unknown[] }): string {
   // H131: 'withheld' is the memory-free rebuild after the send fence refused (selective drop, last resort), never an ordinary turn; the log
   // names what happened, so the line is not read as memory kept from the owner.
   if (recall === 'withheld') return 'rebuilt-no-memory';
   if (recall !== 'full' || !bundle || (!bundle.degradedReason && !bundle.recallPartial)) return String(recall);
+  if (!bundle.recallPartial && bundle.degradedReason === 'semantic-skipped' && bundle.recordVersions.length) return 'words reason=semantic-skipped';
   return `${bundle.recordVersions.length ? 'partial' : 'empty'} reason=${bundle.degradedReason ?? 'MEMORY_RECALL_PARTIAL'}`;
 }
 export function assertRecallDispatch(input: { recall?: RecallMode; recallPrepared?: RecallPrepared; system?: string; integrations?: object; transcript?: readonly unknown[]; prompt?: { readonly parts: readonly { readonly text: string }[] } }): void {

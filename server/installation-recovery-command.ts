@@ -2,7 +2,8 @@ import { createBackupWork, removeBackupWork } from "./backup-local-work.ts";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { inspectInstallationArchive, writeInstallationArchive } from "./installation-archive.ts";
+import { botNames } from "./backup-skipped-summary.ts";
+import { inspectInstallationArchive, writeInstallationArchive, type InstallationArchiveManifest } from "./installation-archive.ts";
 import { prepareInstallationRestore } from "./installation-restore-preparation.ts";
 import { restoreInstallation, rollbackInstallationRestore } from "./installation-restore.ts";
 import { reviewInstallation, activateInstallation } from "./installation-activation.ts";
@@ -52,7 +53,9 @@ export async function installationRecoveryCommand(args: string[], input: { readI
     try{
       const result=await inspectEncryptedInstallationBackup(options.get("--archive")!,scratch,{ageExecutable:options.get("--age-tool")!,identity:await(input.readIdentity??identityFromStdin)()});
       completedDirectory=result.directory;
-      return{ok:true,operation:command,sha256:result.sha256,snapshotId:result.manifest.snapshotId,coverage:result.manifest.coverage,restorePolicy:result.manifest.restorePolicy,activationAvailable:false};
+      const recovery=result.manifest.recovery as InstallationArchiveManifest;
+      return{ok:true,operation:command,sha256:result.sha256,snapshotId:result.manifest.snapshotId,coverage:result.manifest.coverage,restorePolicy:result.manifest.restorePolicy,activationAvailable:false,
+        ...skippedSummary(recovery,recovery.skippedCount?botNames(join(result.stateDirectory,"recovery","bots.json")):{})};
     }finally{if(process.platform!=="win32")rmSync(scratch,{recursive:true,force:true});else{if(completedDirectory)rmSync(completedDirectory,{recursive:true,force:true});if(work)try{removeBackupWork(work);}catch{/* swept at the next start */}}}
   }
   if(command==="restore-encrypted-new"&&options.size===4&&["--data-dir","--archive","--sha256","--age-tool"].every(key=>options.has(key))){
@@ -82,7 +85,8 @@ export async function installationRecoveryCommand(args: string[], input: { readI
     const scratch = mkdtempSync(join(tmpdir(), "murage-restore-plan-command-"));
     try {
       const result = await prepareInstallationRestore(options.get("--archive")!, scratch);
-      return { ok: true, operation: "plan-restore", sha256: result.sha256, snapshotId: result.manifest.snapshotId, restorePolicy: "paused-review-required", modifications: result.modifications, quarantined: result.quarantined, omitted: result.manifest.omitted, missing: result.manifest.missing, activationAvailable: false };
+      return { ok: true, operation: "plan-restore", sha256: result.sha256, snapshotId: result.manifest.snapshotId, restorePolicy: "paused-review-required", modifications: result.modifications, quarantined: result.quarantined, omitted: result.manifest.omitted, missing: result.manifest.missing, activationAvailable: false,
+        ...skippedSummary(result.manifest, result.manifest.skippedCount ? botNames(join(result.stateDirectory, "bots.json")) : {}) };
     } finally { rmSync(scratch, { recursive: true, force: true }); }
   }
   if (command === "restore" && options.size === 3 && options.has("--data-dir") && options.has("--archive") && options.has("--sha256")) {

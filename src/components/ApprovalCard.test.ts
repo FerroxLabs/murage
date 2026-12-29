@@ -46,6 +46,17 @@ const routineRequest = {
   createdAt: 1,
 };
 
+describe("ApprovalCard: an Allow a restart left unconfirmed", () => {
+  it.each(["Bash", "local_computer_consent"])("%s: says it was allowed and may have run, never Denied", (tool) => {
+    // stored by recover() in server/decision/implementation.ts; 1.0.26 reads the same words
+    const message: Message = { id: "cut", role: "bot", kind: "options", at: 1,
+      card: { title: "Approval", subtitle: "make deploy", options: ["Allow", "Deny"], tool, answered: "Allowed, not run (restart)" } };
+    const markup = renderToStaticMarkup(createElement(ApprovalCard, { message }));
+    expect(markup).not.toMatch(/Denied|Not allowed/);
+    expect(markup).toContain("You allowed this, but Murage restarted before it was confirmed. Check whether it ran.");
+  });
+});
+
 describe("ApprovalCard hold explanation", () => {
   it.each([undefined, "allow", "deny"] as const)("only presents a current hold for unanswered cards (%s)", answered => {
     const held = "This task started outside the desktop. Your approval is required before this action can continue.";
@@ -442,10 +453,10 @@ describe("tool approvals, spoken on a call", () => {
 });
 
 describe("ApprovalCard names a recognised action behind an ACP kind", () => {
-  const bot = { name: "Ember" } as Parameters<typeof ApprovalCard>[0]["bot"];
-  const render = (subtitle: string) => renderToStaticMarkup(createElement(ApprovalCard, { bot, message: {
+  // 1.0.28: the one box at the composer says it; the chat keeps no row while the card waits
+  const render = (subtitle: string) => waiting({
     id: "a", role: "bot", kind: "options", at: 1, card: { title: "Local computer approval", subtitle, options: ["Allow", "Deny"], tool: "other", requestId: "r" },
-  } as Message }));
+  } as Message, "Ember");
   it.each([
     ["agents__send_voice_note", "Ember wants to send you a voice note"],
     ["composio__COMPOSIO_MULTI_EXECUTE_TOOL", "Ember wants to use your connected apps"],

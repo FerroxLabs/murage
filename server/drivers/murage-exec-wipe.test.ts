@@ -79,13 +79,15 @@ it('Git Bash seam converts native PATH and guard-file spelling before the comman
 
 it('installs discovered mkfs aliases in the private copy while leaving shipped resources unchanged', async () => {
   const { installWipeGuardShim } = await import('./murage-exec.ts');
+  const { wipeShimStart } = await import('../wipe-guard/shim-start.ts');
   const root = mkdtempSync(join(tmpdir(), 'wipe-install-')); dirs.push(root);
   const source = join(root, 'shim'); mkdirSync(source);
   writeFileSync(join(source, 'guard.sh'), '#!/bin/sh\nprintf fixture\n');
   writeFileSync(join(source, 'guard-lib.sh'), '# fixture library\n');
   const installed = installWipeGuardShim({ 'mkfs.fixturefs': '/fixture/tools/mkfs.fixturefs' }, source);
   expect(installed).not.toBe(source);
-  expect(readFileSync(join(installed, 'mkfs.fixturefs'), 'utf8')).toBe(readFileSync(join(source, 'guard.sh'), 'utf8'));
+  expect(readFileSync(join(installed, 'mkfs.fixturefs'), 'utf8')).toBe(wipeShimStart(readFileSync(join(source, 'guard.sh'), 'utf8')));
+  expect(readFileSync(join(source, 'guard.sh'), 'utf8')).toBe('#!/bin/sh\nprintf fixture\n');
   expect(existsSync(join(source, 'mkfs.fixturefs'))).toBe(false);
 });
 

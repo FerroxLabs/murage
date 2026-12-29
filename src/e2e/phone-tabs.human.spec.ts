@@ -65,7 +65,9 @@ test("phone: four 56 px tabs under the thumb, the Needs you count, and a Needs y
     expect(box, name).not.toBeNull();
     expect(Math.round(box!.height)).toBe(56);
     expect(box!.width).toBeGreaterThan(90);
-    expect(Math.round(box!.y + box!.height)).toBe(844);
+    expect(Math.round(box!.y + box!.height)).toBe(840);
+    expect(box!.x).toBeGreaterThanOrEqual(4);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(386);
   }
   expect(await tabs.locator("[data-phone-tab] > span:last-child").evaluateAll((els) => els.map((el) => getComputedStyle(el).fontSize))).toEqual(["12px", "12px", "12px", "12px"]);
   await expect(tabs.getByRole("button", { name: "Today" })).toHaveAttribute("aria-current", "page");

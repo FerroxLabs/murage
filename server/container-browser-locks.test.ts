@@ -122,6 +122,6 @@ describe.skipIf(process.platform === "win32")("desktop browser locks", () => {
   });
 
   it("ships the browser workspace script in the new managed image layer", () => {
-    expect(managedImageDockerfile()).toContain(`${IMAGE_LAYER_LABEL}="7"`);
+    expect(managedImageDockerfile()).toContain(`${IMAGE_LAYER_LABEL}="8"`);
   });
 });

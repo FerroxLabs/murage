@@ -5,10 +5,14 @@
 // per server it holds (spec MCP-LINK 3.10, 7). Paste, Continue, and the card
 // says what is needed: sign in, an API key, a value or two, a confirmation for a
 // link that points at this computer. Nothing is turned on until the owner says.
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, X } from "lucide-react";
+import { Button, IconButton } from "./ui/Button";
+import { Dialog } from "./ui/Dialog";
+import { TextArea } from "./ui/Field";
+import { Notice } from "./ui/Notice";
 
-import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import {
   envValues, headerFor, hostOf, headerValues, inspectInput, moveArgSecretsToEnv, saveCommand, saveRemote, setEnabled, signInTo, testServer,
@@ -28,7 +32,8 @@ const EXAMPLES: Array<{ label: string; text: string }> = [
 
 const MAX_PROBED = 5;
 
-export function McpAddSection({ onClose, onChanged, onNotice }: {
+export function McpAddSection({ embedded, onClose, onChanged, onNotice }: {
+  embedded?: boolean;
   onClose(): void;
   /** The list of saved servers changed: load it again. */
   onChanged(): void;
@@ -44,6 +49,7 @@ export function McpAddSection({ onClose, onChanged, onNotice }: {
   const [hint, setHint] = useState<string | null>(null);
   const [secretHidden, setSecretHidden] = useState(false);
   const inputRef = useRef("");
+  useFrameDraft(Boolean(text && text !== inputRef.current) || cards.some(card => !card.savedName));
   const cardsRef = useRef<DraftCardState[]>([]);
   cardsRef.current = cards;
   const deps = useCallback((): FlowDeps => ({ api, bridge: bridgeRef.current }), []);
@@ -223,47 +229,41 @@ export function McpAddSection({ onClose, onChanged, onNotice }: {
     }
   }, [cards, onClose]);
 
-  return (
-    <section className="mt-4 rounded-2xl border border-hairline/60 bg-card p-4 sm:p-5" aria-labelledby="mcp-add-heading">
-      <div className="flex items-start justify-between gap-3">
-        <h4 id="mcp-add-heading" className="text-[14px] font-medium text-ink">{t("mcp.add.heading")}</h4>
-        <button type="button" onClick={close} aria-label={t("mcp.add.close")} className="rounded-lg p-1.5 text-ink-secondary hover:bg-raised hover:text-ink"><X size={16} /></button>
+  const actions = <>
+      <Button kind="quiet" onClick={close}>{t("mcp.add.cancel")}</Button>
+      <Button kind={cards.length ? "secondary" : "primary"} disabled={!text.trim() || inspecting || !ready} onClick={() => void cont()}>
+        {inspecting && <Loader2 size={13} className="animate-spin" />}{t("mcp.add.continue")}
+      </Button>
+  </>;
+  const label = <label htmlFor="mcp-add-input" className="lk-meta">{t("mcp.add.label")}</label>;
+  const body = <>
+      {embedded ? label : <h3>{label}</h3>}
+      <TextArea label={t("mcp.add.label")} id="mcp-add-input" autoFocus rows={3} spellCheck={false} autoComplete="off"
+        value={text} onChange={event => { setText(event.target.value); setHint(null); }} placeholder={t("mcp.add.placeholder")} />
+      <p className="lk-meta">{t("mcp.add.help")}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="lk-meta">{t("mcp.add.examples")}</span>
+        {EXAMPLES.map(example => <Button key={example.label} onClick={() => { setText(example.text); setHint(null); }}>{example.label}</Button>)}
       </div>
-      <label htmlFor="mcp-add-input" className="mt-3 block text-[12.5px] font-medium text-ink">{t("mcp.add.label")}</label>
-      <textarea
-        id="mcp-add-input"
-        autoFocus
-        rows={3}
-        spellCheck={false}
-        autoComplete="off"
-        value={text}
-        onChange={(event) => { setText(event.target.value); setHint(null); }}
-        placeholder={t("mcp.add.placeholder")}
-        className="mt-1.5 w-full resize-y rounded-lg border border-hairline/60 bg-inset px-3 py-2.5 font-mono text-[12.5px] text-ink outline-none focus:border-accent"
-      />
-      <p className="mt-1.5 text-[12px] text-ink-secondary">{t("mcp.add.help")}</p>
-      <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        <span className="text-[12px] text-ink-secondary">{t("mcp.add.examples")}</span>
-        {EXAMPLES.map((example) => (
-          <button key={example.label} type="button" onClick={() => { setText(example.text); setHint(null); }} className="rounded-md border border-dashed border-hairline/70 bg-inset px-2 py-0.5 font-mono text-[11.5px] text-ink-secondary hover:border-accent hover:text-ink">{example.label}</button>
-        ))}
-      </div>
-      {secretHidden && <p role="status" className="mt-3 text-[12px] text-ink-secondary">{t("mcp.add.secretHidden")}</p>}
-      {hint && <p role="alert" className="mt-3 rounded-lg bg-warning/10 px-3 py-2 text-[12.5px] text-ink">{hint}</p>}
-      <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:justify-end">
-        <button type="button" onClick={close} className="min-h-[44px] rounded-lg px-3 py-2 text-[12.5px] text-ink-secondary hover:bg-raised sm:min-h-0">{t("mcp.add.cancel")}</button>
-        <button type="button" disabled={!text.trim() || inspecting || !ready} onClick={() => void cont()} className={cn("flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-[12.5px] font-medium text-white disabled:opacity-50 sm:min-h-0")}>
-          {inspecting && <Loader2 size={13} className="animate-spin" />} {t("mcp.add.continue")}
-        </button>
-      </div>
+      {secretHidden && <p role="status" className="lk-meta">{t("mcp.add.secretHidden")}</p>}
+      {hint && <div role="alert"><Notice title={hint} tone="warn" /></div>}
       {inspecting && <div role="status" className="mt-3 text-[12.5px] text-ink-secondary">{t("mcp.add.inspecting")}</div>}
       {notes.length > 0 && cards.length > 0 && <ul className="mt-3 space-y-1 text-[12px] text-ink-secondary">{notes.map((note) => <li key={note}>{note}</li>)}</ul>}
       {cards.length > MAX_PROBED && <p className="mt-3 text-[12px] text-ink-secondary">{t("mcp.add.tooMany", { count: MAX_PROBED })}</p>}
       <div className="mt-4 space-y-3" aria-live="polite">
         {cards.map((card, index) => <McpDraftCard key={`${card.draft.kind}-${index}`} state={card} actions={actionsFor(index)} />)}
       </div>
-    </section>
-  );
+  </>;
+  // Settings keeps drafts mounted while another page is open.
+  if (embedded) return <section className="lk-card space-y-3 p-4">
+    <div className="flex items-center justify-between">
+      <h4>{t("mcp.add.heading")}</h4>
+      <IconButton icon={X} name={t("mcp.add.close")} onClick={close} />
+    </div>
+    {body}
+    <div className="flex flex-wrap justify-end gap-2">{actions}</div>
+  </section>;
+  return <Dialog size={560} title={t("mcp.add.heading")} onClose={close} actions={actions}>{body}</Dialog>;
 }
 
 export type { MergedDraft };

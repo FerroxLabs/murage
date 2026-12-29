@@ -3,11 +3,12 @@
 // (MIT, OpenClaw Foundation); record naming follows Baileys use-multi-file-auth-state (MIT).
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  AuthStoreError, bufferJSON, CREDENTIAL_RECORD_TYPES, isAuthFileName, wipeAuthDir, decodeRecord, encodeRecord, newAuthKey, parseAuthKey, readAuthKeyFile, recordName, useEncryptedAuthState, writeFileAtomic,
+  AuthStoreError, bufferJSON, CREDENTIAL_RECORD_TYPES, isAuthFileName, UNSTORED_RECORD_TYPES, wipeAuthDir, decodeRecord, encodeRecord, newAuthKey, parseAuthKey, readAuthKeyFile, recordName, useEncryptedAuthState, writeFileAtomic,
   type AuthCreds, type AuthStateOptions,
 } from "./auth-store.ts";
 import { removeTempDirSync } from "../../../testing/cleanup.ts";
@@ -256,6 +257,22 @@ describe("credential-class wipe (OpenClaw fe6fa891ea4)", () => {
     expect([...CREDENTIAL_RECORD_TYPES].sort()).toEqual([
       "app-state-sync-key", "app-state-sync-version", "device-list", "identity-key", "lid-mapping", "pre-key", "sender-key", "sender-key-memory", "session", "tctoken",
     ]);
+  });
+  it("knows every class the installed Baileys can hand to a key store", () => {
+    const types = readFileSync(path.join(path.dirname(createRequire(import.meta.url).resolve("baileys")), "Types", "Auth.d.ts"), "utf8");
+    const map = /export type SignalDataTypeMap = \{([\s\S]*?)\n\};/.exec(types)![1].replace(/\/\*[\s\S]*?\*\//g, "");
+    const offered = [...map.matchAll(/^ {4}'?([a-z-]+)'?: /gm)].map((match) => match[1]);
+    expect(offered.sort()).toEqual([...CREDENTIAL_RECORD_TYPES, ...UNSTORED_RECORD_TYPES].sort());
+  });
+  it("keeps no per-message secret on disk, and one with an escaped id does not stop the channel", async () => {
+    const dir = path.join(root, "auth");
+    const failures: unknown[] = [];
+    const store = await useEncryptedAuthState(dir, newAuthKey(), { initCreds: () => ({}), onPersistenceFailure: (error) => failures.push(error) });
+    const ids = ["15550001@s.whatsapp.net_15550002@s.whatsapp.net_3EB0AA", "15550001@s.whatsapp.net_15550002@s.whatsapp.net_3EB0%5fBB"];
+    await store.state.keys.set({ "message-secret": Object.fromEntries(ids.map((id) => [id, { secret: Buffer.alloc(32, 1) }])), session: { a: { v: 1 } } });
+    expect(failures).toEqual([]);
+    expect(readdirSync(dir)).toEqual(["session-a.bin"]);
+    expect(await store.state.keys.get("message-secret", ids)).toEqual({});
   });
   it("recognises the files this store writes, and nothing else", () => {
     for (const type of CREDENTIAL_RECORD_TYPES) expect(isAuthFileName(`${type}-abc.bin`)).toBe(true);

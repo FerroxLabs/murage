@@ -17,7 +17,7 @@ windowsOnly("starts an MCP server that is only reachable as a .cmd shim", async 
   const dir = mkdtempSync(join(tmpdir(), "murage-bridge-shim-"));
   try {
     writeFileSync(join(dir, "shim-mcp.js"),
-      "let t='';process.stdin.on('data',c=>t+=c);process.stdin.on('end',()=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:9,result:{echo:t.trim().split('\\n').length}})+'\\n'));");
+      "let t='';process.stdin.on('data',c=>t+=c);process.stdin.on('end',()=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:JSON.parse(t).id,result:{echo:t.trim().split('\\n').length}})+'\\n'));");
     writeFileSync(join(dir, "shim-mcp.cmd"),
       '@ECHO off\r\nSETLOCAL\r\nSET dp0=%~dp0\r\n"%dp0%\\node.exe" "%dp0%\\shim-mcp.js" %*\r\n');
     const script = `import {runMcpBridge} from './server/mcp-bridge.ts';

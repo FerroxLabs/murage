@@ -1,0 +1,539 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1028-levels-r2-copyrev",
+    "account": "claude subagent, fresh read-only copy seat for cl-1028-levels-r2: the changed Level words in eight languages; drafted none of them; its corrections to four lines were applied word for word"
+  },
+  "author": "cl-1028-levels-r2",
+  "date": "2026-12-26",
+  "base": "a2c0dc190d686f6dca14d768af48cf6b8e9b2222",
+  "scope": "strings and lint files without a valid review",
+  "strings": {
+    "en:ux.l1.level.fullDetail": {
+      "text": "Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "en": "Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.note.never-for-payment": {
+      "text": "A payment is never allowed for a routine. After outside content it is refused.",
+      "en": "A payment is never allowed for a routine. After outside content it is refused.",
+      "verdict": "pass"
+    },
+    "en:ux.l1.confirm.fullStill": {
+      "text": "It still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "en": "It still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.cell.asks-refused-if-outside": {
+      "text": "Asks. Refused if something from outside was read",
+      "en": "Asks. Refused if something from outside was read",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.cell.goes-ahead-refused-if-outside": {
+      "text": "Goes ahead. Refused if something from outside was read",
+      "en": "Goes ahead. Refused if something from outside was read",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.cell.asks-payment-refused": {
+      "text": "Asks. Payments are refused",
+      "en": "Asks. Payments are refused",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.cell.asks-payment-refused-if-outside": {
+      "text": "Asks. A payment is refused after outside content",
+      "en": "Asks. A payment is refused after outside content",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.cell.routine-unlimited-stop": {
+      "text": "Runs at the lower of the two levels. At No limits, new recipients and public posts are refused, and payments after outside content",
+      "en": "Runs at the lower of the two levels. At No limits, new recipients and public posts are refused, and payments after outside content",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.cell.channel-unlimited-stop": {
+      "text": "Goes ahead when Channel messages is on. After outside content, payments, new recipients and public posts are refused",
+      "en": "Goes ahead when Channel messages is on. After outside content, payments, new recipients and public posts are refused",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.cell.webhook-unlimited-stop": {
+      "text": "Deletes ask. New recipients, public posts and payments are refused",
+      "en": "Deletes ask. New recipients, public posts and payments are refused",
+      "verdict": "pass"
+    },
+    "en:ux.l1.localComputer.full": {
+      "text": "Full access will let this bot click, type, and run tools on this computer without asking first. {still} Continue only if you are watching.",
+      "en": "Full access will let this bot click, type, and run tools on this computer without asking first. {still} Continue only if you are watching.",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.fullHere": {
+      "text": "Keeps going without asking, including on this computer and before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.full": {
+      "text": "Keeps going without asking, including before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "en": "Keeps going without asking, including before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.fullDetail": {
+      "text": "Fragt weiterhin vor dem Bezahlen, vor E-Mails an neue Kontakte, vor öffentlichen Posts und vor dem Löschen auf GitHub oder in einer Datenbank. In deinen eigenen Chats und Routinen kann ein Durchgang, der nichts von außen gelesen hat, auch ohne Nachfrage Dateien außerhalb des eigenen Ordners löschen und deine Schlüssel lesen; sonst wird dafür gefragt, außer du hast es schon erlaubt.",
+      "en": "Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.note.never-for-payment": {
+      "text": "Eine Zahlung ist für eine Routine nie erlaubt. Nach Inhalten von außen wird sie abgelehnt.",
+      "en": "A payment is never allowed for a routine. After outside content it is refused.",
+      "verdict": "pass"
+    },
+    "de:ux.l1.confirm.fullStill": {
+      "text": "Fragt weiterhin vor dem Bezahlen, vor E-Mails an neue Kontakte, vor öffentlichen Posts und vor dem Löschen auf GitHub oder in einer Datenbank. In deinen eigenen Chats und Routinen kann ein Durchgang, der nichts von außen gelesen hat, auch ohne Nachfrage Dateien außerhalb des eigenen Ordners löschen und deine Schlüssel lesen; sonst wird dafür gefragt, außer du hast es schon erlaubt.",
+      "en": "It still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.fullHere": {
+      "text": "Macht ohne Nachfrage weiter, auch auf diesem Computer und vor dem Kontaktieren anderer Bots. Fragt weiterhin vor dem Bezahlen, vor E-Mails an neue Kontakte, vor öffentlichen Posts und vor dem Löschen auf GitHub oder in einer Datenbank. In deinen eigenen Chats und Routinen kann ein Durchgang, der nichts von außen gelesen hat, auch ohne Nachfrage Dateien außerhalb des eigenen Ordners löschen und deine Schlüssel lesen; sonst wird dafür gefragt, außer du hast es schon erlaubt. Arbeit, die ein Trigger-Link einer anderen App startet, fragt weiterhin nach. Routinen behalten ihr eigenes Level und laufen nie über diesem.",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.full": {
+      "text": "Macht ohne Nachfrage weiter, auch vor dem Kontaktieren anderer Bots. Fragt weiterhin vor dem Bezahlen, vor E-Mails an neue Kontakte, vor öffentlichen Posts und vor dem Löschen auf GitHub oder in einer Datenbank. In deinen eigenen Chats und Routinen kann ein Durchgang, der nichts von außen gelesen hat, auch ohne Nachfrage Dateien außerhalb des eigenen Ordners löschen und deine Schlüssel lesen; sonst wird dafür gefragt, außer du hast es schon erlaubt. Arbeit, die ein Trigger-Link einer anderen App startet, fragt weiterhin nach. Routinen behalten ihr eigenes Level und laufen nie über diesem.",
+      "en": "Keeps going without asking, including before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.cell.asks-refused-if-outside": {
+      "text": "Fragt. Wird abgelehnt, wenn etwas von außen gelesen wurde",
+      "en": "Asks. Refused if something from outside was read",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.cell.goes-ahead-refused-if-outside": {
+      "text": "Macht direkt weiter. Wird abgelehnt, wenn etwas von außen gelesen wurde",
+      "en": "Goes ahead. Refused if something from outside was read",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.cell.asks-payment-refused": {
+      "text": "Fragt. Zahlungen werden abgelehnt",
+      "en": "Asks. Payments are refused",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.cell.asks-payment-refused-if-outside": {
+      "text": "Fragt. Nach Inhalten von außen wird eine Zahlung abgelehnt",
+      "en": "Asks. A payment is refused after outside content",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.cell.routine-unlimited-stop": {
+      "text": "Läuft mit dem niedrigeren der beiden Level. Bei „Keine Grenzen“ werden neue Empfänger und öffentliche Posts abgelehnt, Zahlungen nach Inhalten von außen ebenfalls",
+      "en": "Runs at the lower of the two levels. At No limits, new recipients and public posts are refused, and payments after outside content",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.cell.channel-unlimited-stop": {
+      "text": "Macht weiter, wenn Kanalnachrichten aktiviert sind. Nach Inhalten von außen werden Zahlungen, neue Empfänger und öffentliche Posts abgelehnt",
+      "en": "Goes ahead when Channel messages is on. After outside content, payments, new recipients and public posts are refused",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.cell.webhook-unlimited-stop": {
+      "text": "Beim Löschen wird gefragt. Neue Empfänger, öffentliche Posts und Zahlungen werden abgelehnt",
+      "en": "Deletes ask. New recipients, public posts and payments are refused",
+      "verdict": "pass"
+    },
+    "de:ux.l1.localComputer.full": {
+      "text": "Mit Vollzugriff kann dieser Bot auf diesem Computer ohne Nachfrage klicken, tippen und Werkzeuge ausführen. {still} Fahre nur fort, wenn du zusiehst.",
+      "en": "Full access will let this bot click, type, and run tools on this computer without asking first. {still} Continue only if you are watching.",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.fullDetail": {
+      "text": "Aun así pregunta antes de pagar, escribir un correo a alguien nuevo, publicar en público o borrar en GitHub o en una base de datos. En tus propios chats y rutinas, un turno que no ha leído nada de fuera también puede borrar archivos fuera de su carpeta y leer tus claves sin preguntar; en otro caso, pregunta, salvo que ya lo hayas permitido.",
+      "en": "Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.note.never-for-payment": {
+      "text": "Un pago nunca se permite para una rutina. Tras leer contenido de fuera, se rechaza.",
+      "en": "A payment is never allowed for a routine. After outside content it is refused.",
+      "verdict": "pass"
+    },
+    "es:ux.l1.confirm.fullStill": {
+      "text": "Aun así pregunta antes de pagar, escribir un correo a alguien nuevo, publicar en público o borrar en GitHub o en una base de datos. En tus propios chats y rutinas, un turno que no ha leído nada de fuera también puede borrar archivos fuera de su carpeta y leer tus claves sin preguntar; en otro caso, pregunta, salvo que ya lo hayas permitido.",
+      "en": "It still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.fullHere": {
+      "text": "Sigue adelante sin preguntar, también en este ordenador y antes de contactar con otros bots. Aun así pregunta antes de pagar, escribir un correo a alguien nuevo, publicar en público o borrar en GitHub o en una base de datos. En tus propios chats y rutinas, un turno que no ha leído nada de fuera también puede borrar archivos fuera de su carpeta y leer tus claves sin preguntar; en otro caso, pregunta, salvo que ya lo hayas permitido. El trabajo iniciado por el enlace de activación de otra app sigue preguntando. Las rutinas conservan su propio nivel y nunca se ejecutan por encima de este.",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.full": {
+      "text": "Sigue adelante sin preguntar, también antes de contactar con otros bots. Aun así pregunta antes de pagar, escribir un correo a alguien nuevo, publicar en público o borrar en GitHub o en una base de datos. En tus propios chats y rutinas, un turno que no ha leído nada de fuera también puede borrar archivos fuera de su carpeta y leer tus claves sin preguntar; en otro caso, pregunta, salvo que ya lo hayas permitido. El trabajo iniciado por el enlace de activación de otra app sigue preguntando. Las rutinas conservan su propio nivel y nunca se ejecutan por encima de este.",
+      "en": "Keeps going without asking, including before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.cell.asks-refused-if-outside": {
+      "text": "Pregunta. Se rechaza si se ha leído algo de fuera",
+      "en": "Asks. Refused if something from outside was read",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.cell.goes-ahead-refused-if-outside": {
+      "text": "Sigue adelante. Se rechaza si se ha leído algo de fuera",
+      "en": "Goes ahead. Refused if something from outside was read",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.cell.asks-payment-refused": {
+      "text": "Pregunta. Los pagos se rechazan",
+      "en": "Asks. Payments are refused",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.cell.asks-payment-refused-if-outside": {
+      "text": "Pregunta. Tras leer contenido de fuera, un pago se rechaza",
+      "en": "Asks. A payment is refused after outside content",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.cell.routine-unlimited-stop": {
+      "text": "Se ejecuta con el más bajo de los dos niveles. En Sin límites, se rechazan los destinatarios nuevos y las publicaciones públicas, y también los pagos tras leer contenido de fuera",
+      "en": "Runs at the lower of the two levels. At No limits, new recipients and public posts are refused, and payments after outside content",
+      "verdict": "pass",
+      "note": "the reviewer's own correction, applied word for word"
+    },
+    "es:ux.l1.level.cell.channel-unlimited-stop": {
+      "text": "Continúa cuando Mensajes de canales está activado. Tras leer contenido de fuera, se rechazan los pagos, los destinatarios nuevos y las publicaciones públicas",
+      "en": "Goes ahead when Channel messages is on. After outside content, payments, new recipients and public posts are refused",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.cell.webhook-unlimited-stop": {
+      "text": "Pregunta antes de borrar. Los destinatarios nuevos, las publicaciones públicas y los pagos se rechazan",
+      "en": "Deletes ask. New recipients, public posts and payments are refused",
+      "verdict": "pass",
+      "note": "the reviewer's own correction, applied word for word"
+    },
+    "es:ux.l1.localComputer.full": {
+      "text": "Con Acceso total, este bot podrá hacer clic, escribir y ejecutar herramientas en este ordenador sin preguntar antes. {still} Continúa solo si estás mirando.",
+      "en": "Full access will let this bot click, type, and run tools on this computer without asking first. {still} Continue only if you are watching.",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.fullDetail": {
+      "text": "Demande toujours avant de payer, d'envoyer un e-mail à un nouveau destinataire, de publier en public ou de supprimer sur GitHub ou dans une base de données. Dans tes propres discussions et routines, un tour qui n'a rien lu de l'extérieur peut aussi supprimer des fichiers hors de son dossier et lire tes clés sans demander ; sinon, il demande, sauf si tu l'as déjà autorisé.",
+      "en": "Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.note.never-for-payment": {
+      "text": "Un paiement n'est jamais autorisé pour une routine. Après un contenu extérieur, il est refusé.",
+      "en": "A payment is never allowed for a routine. After outside content it is refused.",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.confirm.fullStill": {
+      "text": "Demande toujours avant de payer, d'envoyer un e-mail à un nouveau destinataire, de publier en public ou de supprimer sur GitHub ou dans une base de données. Dans tes propres discussions et routines, un tour qui n'a rien lu de l'extérieur peut aussi supprimer des fichiers hors de son dossier et lire tes clés sans demander ; sinon, il demande, sauf si tu l'as déjà autorisé.",
+      "en": "It still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.fullHere": {
+      "text": "Continue sans demander, y compris sur cet ordinateur et avant de contacter d'autres bots. Demande toujours avant de payer, d'envoyer un e-mail à un nouveau destinataire, de publier en public ou de supprimer sur GitHub ou dans une base de données. Dans tes propres discussions et routines, un tour qui n'a rien lu de l'extérieur peut aussi supprimer des fichiers hors de son dossier et lire tes clés sans demander ; sinon, il demande, sauf si tu l'as déjà autorisé. Le travail lancé par le lien déclencheur d'une autre app demande encore. Les routines gardent leur propre niveau et ne dépassent jamais celui-ci.",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.full": {
+      "text": "Continue sans demander, y compris avant de contacter d'autres bots. Demande toujours avant de payer, d'envoyer un e-mail à un nouveau destinataire, de publier en public ou de supprimer sur GitHub ou dans une base de données. Dans tes propres discussions et routines, un tour qui n'a rien lu de l'extérieur peut aussi supprimer des fichiers hors de son dossier et lire tes clés sans demander ; sinon, il demande, sauf si tu l'as déjà autorisé. Le travail lancé par le lien déclencheur d'une autre app demande encore. Les routines gardent leur propre niveau et ne dépassent jamais celui-ci.",
+      "en": "Keeps going without asking, including before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.cell.asks-refused-if-outside": {
+      "text": "Demande. Refusé si quelque chose de l'extérieur a été lu",
+      "en": "Asks. Refused if something from outside was read",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.cell.goes-ahead-refused-if-outside": {
+      "text": "Continue. Refusé si quelque chose de l'extérieur a été lu",
+      "en": "Goes ahead. Refused if something from outside was read",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.cell.asks-payment-refused": {
+      "text": "Demande. Les paiements sont refusés",
+      "en": "Asks. Payments are refused",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.cell.asks-payment-refused-if-outside": {
+      "text": "Demande. Après un contenu extérieur, un paiement est refusé",
+      "en": "Asks. A payment is refused after outside content",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.cell.routine-unlimited-stop": {
+      "text": "S'exécute au plus bas des deux niveaux. En Sans limites, les nouveaux destinataires et les publications publiques sont refusés, ainsi que les paiements après un contenu extérieur",
+      "en": "Runs at the lower of the two levels. At No limits, new recipients and public posts are refused, and payments after outside content",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.cell.channel-unlimited-stop": {
+      "text": "Continue si Messages des canaux est activé. Après un contenu extérieur, les paiements, les nouveaux destinataires et les publications publiques sont refusés",
+      "en": "Goes ahead when Channel messages is on. After outside content, payments, new recipients and public posts are refused",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.cell.webhook-unlimited-stop": {
+      "text": "Demande avant de supprimer. Les nouveaux destinataires, les publications publiques et les paiements sont refusés",
+      "en": "Deletes ask. New recipients, public posts and payments are refused",
+      "verdict": "pass",
+      "note": "the reviewer's own correction, applied word for word"
+    },
+    "fr:ux.l1.localComputer.full": {
+      "text": "L'accès complet permettra à ce bot de cliquer, de saisir et de lancer des outils sur cet ordinateur sans demander. {still} Continue seulement si tu surveilles.",
+      "en": "Full access will let this bot click, type, and run tools on this computer without asking first. {still} Continue only if you are watching.",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.fullDetail": {
+      "text": "भुगतान करने, किसी नए व्यक्ति को ईमेल भेजने, सार्वजनिक पोस्ट करने, या GitHub या डेटाबेस में कुछ मिटाने से पहले फिर भी पूछता है। आपकी अपनी चैट और रूटीन में, जिस टर्न ने बाहर से कुछ नहीं पढ़ा है, वह बिना पूछे अपने फ़ोल्डर के बाहर की फ़ाइलें भी मिटा सकता है और आपकी कुंजियाँ भी पढ़ सकता है; वरना इनके लिए पूछता है, जब तक आपने पहले ही अनुमति न दी हो।",
+      "en": "Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.note.never-for-payment": {
+      "text": "रूटीन के लिए भुगतान की अनुमति कभी नहीं दी जाती। बाहर की सामग्री के बाद इसे मना कर दिया जाता है।",
+      "en": "A payment is never allowed for a routine. After outside content it is refused.",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.confirm.fullStill": {
+      "text": "भुगतान करने, किसी नए व्यक्ति को ईमेल भेजने, सार्वजनिक पोस्ट करने, या GitHub या डेटाबेस में कुछ मिटाने से पहले फिर भी पूछता है। आपकी अपनी चैट और रूटीन में, जिस टर्न ने बाहर से कुछ नहीं पढ़ा है, वह बिना पूछे अपने फ़ोल्डर के बाहर की फ़ाइलें भी मिटा सकता है और आपकी कुंजियाँ भी पढ़ सकता है; वरना इनके लिए पूछता है, जब तक आपने पहले ही अनुमति न दी हो।",
+      "en": "It still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.fullHere": {
+      "text": "बिना पूछे चलता रहता है, इस कंप्यूटर पर और दूसरे बॉट से संपर्क करने से पहले भी। भुगतान करने, किसी नए व्यक्ति को ईमेल भेजने, सार्वजनिक पोस्ट करने, या GitHub या डेटाबेस में कुछ मिटाने से पहले फिर भी पूछता है। आपकी अपनी चैट और रूटीन में, जिस टर्न ने बाहर से कुछ नहीं पढ़ा है, वह बिना पूछे अपने फ़ोल्डर के बाहर की फ़ाइलें भी मिटा सकता है और आपकी कुंजियाँ भी पढ़ सकता है; वरना इनके लिए पूछता है, जब तक आपने पहले ही अनुमति न दी हो। दूसरे ऐप के ट्रिगर लिंक से शुरू हुआ काम अब भी पूछता है। रूटीन अपना स्तर खुद रखते हैं और कभी इससे ऊपर नहीं चलते।",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.full": {
+      "text": "बिना पूछे चलता रहता है, दूसरे बॉट से संपर्क करने से पहले भी। भुगतान करने, किसी नए व्यक्ति को ईमेल भेजने, सार्वजनिक पोस्ट करने, या GitHub या डेटाबेस में कुछ मिटाने से पहले फिर भी पूछता है। आपकी अपनी चैट और रूटीन में, जिस टर्न ने बाहर से कुछ नहीं पढ़ा है, वह बिना पूछे अपने फ़ोल्डर के बाहर की फ़ाइलें भी मिटा सकता है और आपकी कुंजियाँ भी पढ़ सकता है; वरना इनके लिए पूछता है, जब तक आपने पहले ही अनुमति न दी हो। दूसरे ऐप के ट्रिगर लिंक से शुरू हुआ काम अब भी पूछता है। रूटीन अपना स्तर खुद रखते हैं और कभी इससे ऊपर नहीं चलते।",
+      "en": "Keeps going without asking, including before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.cell.asks-refused-if-outside": {
+      "text": "पूछता है। बाहर से कुछ पढ़ा हो तो मना कर दिया जाता है",
+      "en": "Asks. Refused if something from outside was read",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.cell.goes-ahead-refused-if-outside": {
+      "text": "आगे बढ़ता है। बाहर से कुछ पढ़ा हो तो मना कर दिया जाता है",
+      "en": "Goes ahead. Refused if something from outside was read",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.cell.asks-payment-refused": {
+      "text": "पूछता है। भुगतान मना कर दिए जाते हैं",
+      "en": "Asks. Payments are refused",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.cell.asks-payment-refused-if-outside": {
+      "text": "पूछता है। बाहर की सामग्री पढ़ने के बाद भुगतान मना कर दिया जाता है",
+      "en": "Asks. A payment is refused after outside content",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.cell.routine-unlimited-stop": {
+      "text": "दोनों स्तरों में से जो कम है, उस पर चलता है। कोई सीमा नहीं पर, नए प्राप्तकर्ता और सार्वजनिक पोस्ट मना कर दिए जाते हैं, और बाहर की सामग्री के बाद भुगतान भी",
+      "en": "Runs at the lower of the two levels. At No limits, new recipients and public posts are refused, and payments after outside content",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.cell.channel-unlimited-stop": {
+      "text": "चैनल संदेश चालू होने पर आगे बढ़ता है। बाहर की सामग्री के बाद भुगतान, नए प्राप्तकर्ता और सार्वजनिक पोस्ट मना कर दिए जाते हैं",
+      "en": "Goes ahead when Channel messages is on. After outside content, payments, new recipients and public posts are refused",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.cell.webhook-unlimited-stop": {
+      "text": "मिटाने से पहले पूछता है। नए प्राप्तकर्ता, सार्वजनिक पोस्ट और भुगतान मना कर दिए जाते हैं",
+      "en": "Deletes ask. New recipients, public posts and payments are refused",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.localComputer.full": {
+      "text": "पूरी पहुँच मिलने पर यह बॉट इस कंप्यूटर पर बिना पहले पूछे क्लिक कर सकेगा, टाइप कर सकेगा और टूल चला सकेगा। {still} तभी आगे बढ़ें जब आप देख रहे हों।",
+      "en": "Full access will let this bot click, type, and run tools on this computer without asking first. {still} Continue only if you are watching.",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.fullDetail": {
+      "text": "支払い、新しい相手へのメール、公開投稿、GitHub やデータベースでの削除の前には引き続き確認します。自分のチャットとルーティンでは、外部の内容を何も読んでいないターンなら、自分のフォルダ外のファイルの削除とキーの読み取りも確認なしで行えます。それ以外の場合は、すでに許可したものでなければ確認します。",
+      "en": "Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.note.never-for-payment": {
+      "text": "ルーティンでは、支払いは許可されません。外部の内容を読んだ後は拒否されます。",
+      "en": "A payment is never allowed for a routine. After outside content it is refused.",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.confirm.fullStill": {
+      "text": "支払い、新しい相手へのメール、公開投稿、GitHub やデータベースでの削除の前には引き続き確認します。自分のチャットとルーティンでは、外部の内容を何も読んでいないターンなら、自分のフォルダ外のファイルの削除とキーの読み取りも確認なしで行えます。それ以外の場合は、すでに許可したものでなければ確認します。",
+      "en": "It still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.fullHere": {
+      "text": "このコンピューター上でも、他のボットに連絡する前でも、確認なしで進めます。支払い、新しい相手へのメール、公開投稿、GitHub やデータベースでの削除の前には引き続き確認します。自分のチャットとルーティンでは、外部の内容を何も読んでいないターンなら、自分のフォルダ外のファイルの削除とキーの読み取りも確認なしで行えます。それ以外の場合は、すでに許可したものでなければ確認します。他のアプリのトリガーリンクで始まった作業は、引き続き確認します。ルーティンは自分のレベルを保ち、このレベルより上では実行されません。",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.full": {
+      "text": "他のボットに連絡する前でも、確認なしで進めます。支払い、新しい相手へのメール、公開投稿、GitHub やデータベースでの削除の前には引き続き確認します。自分のチャットとルーティンでは、外部の内容を何も読んでいないターンなら、自分のフォルダ外のファイルの削除とキーの読み取りも確認なしで行えます。それ以外の場合は、すでに許可したものでなければ確認します。他のアプリのトリガーリンクで始まった作業は、引き続き確認します。ルーティンは自分のレベルを保ち、このレベルより上では実行されません。",
+      "en": "Keeps going without asking, including before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.cell.asks-refused-if-outside": {
+      "text": "確認する。外部の内容を何か読んでいれば拒否",
+      "en": "Asks. Refused if something from outside was read",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.cell.goes-ahead-refused-if-outside": {
+      "text": "そのまま進む。外部の内容を何か読んでいれば拒否",
+      "en": "Goes ahead. Refused if something from outside was read",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.cell.asks-payment-refused": {
+      "text": "確認する。支払いは拒否",
+      "en": "Asks. Payments are refused",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.cell.asks-payment-refused-if-outside": {
+      "text": "確認する。外部の内容を読んだ後の支払いは拒否",
+      "en": "Asks. A payment is refused after outside content",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.cell.routine-unlimited-stop": {
+      "text": "2つのレベルの低いほうで実行。制限なしでは、新しい相手と公開投稿は拒否、外部の内容を読んだ後の支払いも拒否",
+      "en": "Runs at the lower of the two levels. At No limits, new recipients and public posts are refused, and payments after outside content",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.cell.channel-unlimited-stop": {
+      "text": "チャネルのメッセージがオンなら実行します。外部の内容を読んだ後は、支払い、新しい相手、公開投稿を拒否します",
+      "en": "Goes ahead when Channel messages is on. After outside content, payments, new recipients and public posts are refused",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.cell.webhook-unlimited-stop": {
+      "text": "削除は確認する。新しい相手、公開投稿、支払いは拒否",
+      "en": "Deletes ask. New recipients, public posts and payments are refused",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.localComputer.full": {
+      "text": "フルアクセスにすると、このボットはこのコンピューターで確認なしにクリック、入力、ツールの実行ができます。{still}画面を見ているときだけ続けてください。",
+      "en": "Full access will let this bot click, type, and run tools on this computer without asking first. {still} Continue only if you are watching.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.fullDetail": {
+      "text": "Ainda pergunta antes de pagar, mandar e-mail para alguém novo, publicar em público ou excluir no GitHub ou em um banco de dados. Nos seus próprios chats e rotinas, um turno que não leu nada de fora também pode apagar arquivos fora da própria pasta e ler suas chaves sem perguntar; caso contrário, ele pergunta, a menos que você já tenha permitido.",
+      "en": "Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.note.never-for-payment": {
+      "text": "Um pagamento nunca é permitido para uma rotina. Depois de conteúdo de fora, ele é recusado.",
+      "en": "A payment is never allowed for a routine. After outside content it is refused.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.confirm.fullStill": {
+      "text": "Ainda pergunta antes de pagar, mandar e-mail para alguém novo, publicar em público ou excluir no GitHub ou em um banco de dados. Nos seus próprios chats e rotinas, um turno que não leu nada de fora também pode apagar arquivos fora da própria pasta e ler suas chaves sem perguntar; caso contrário, ele pergunta, a menos que você já tenha permitido.",
+      "en": "It still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.fullHere": {
+      "text": "Continua sem perguntar, inclusive neste computador e antes de contatar outros bots. Ainda pergunta antes de pagar, mandar e-mail para alguém novo, publicar em público ou excluir no GitHub ou em um banco de dados. Nos seus próprios chats e rotinas, um turno que não leu nada de fora também pode apagar arquivos fora da própria pasta e ler suas chaves sem perguntar; caso contrário, ele pergunta, a menos que você já tenha permitido. O trabalho iniciado pelo link de gatilho de outro app ainda pergunta. As rotinas mantêm o próprio nível e nunca rodam acima deste.",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.full": {
+      "text": "Continua sem perguntar, inclusive antes de contatar outros bots. Ainda pergunta antes de pagar, mandar e-mail para alguém novo, publicar em público ou excluir no GitHub ou em um banco de dados. Nos seus próprios chats e rotinas, um turno que não leu nada de fora também pode apagar arquivos fora da própria pasta e ler suas chaves sem perguntar; caso contrário, ele pergunta, a menos que você já tenha permitido. O trabalho iniciado pelo link de gatilho de outro app ainda pergunta. As rotinas mantêm o próprio nível e nunca rodam acima deste.",
+      "en": "Keeps going without asking, including before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.cell.asks-refused-if-outside": {
+      "text": "Pergunta. Recusado se algo de fora foi lido",
+      "en": "Asks. Refused if something from outside was read",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.cell.goes-ahead-refused-if-outside": {
+      "text": "Segue em frente. Recusado se algo de fora foi lido",
+      "en": "Goes ahead. Refused if something from outside was read",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.cell.asks-payment-refused": {
+      "text": "Pergunta. Pagamentos são recusados",
+      "en": "Asks. Payments are refused",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.cell.asks-payment-refused-if-outside": {
+      "text": "Pergunta. Depois de conteúdo de fora, um pagamento é recusado",
+      "en": "Asks. A payment is refused after outside content",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.cell.routine-unlimited-stop": {
+      "text": "Executa no menor dos dois níveis. Em Sem limites, destinatários novos e publicações públicas são recusados, e pagamentos depois de conteúdo de fora também",
+      "en": "Runs at the lower of the two levels. At No limits, new recipients and public posts are refused, and payments after outside content",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.cell.channel-unlimited-stop": {
+      "text": "Continua quando Mensagens dos canais está ativado. Depois de conteúdo de fora, pagamentos, destinatários novos e publicações públicas são recusados",
+      "en": "Goes ahead when Channel messages is on. After outside content, payments, new recipients and public posts are refused",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.cell.webhook-unlimited-stop": {
+      "text": "Pergunta antes de apagar. Destinatários novos, publicações públicas e pagamentos são recusados",
+      "en": "Deletes ask. New recipients, public posts and payments are refused",
+      "verdict": "pass",
+      "note": "the reviewer's own correction, applied word for word"
+    },
+    "pt-br:ux.l1.localComputer.full": {
+      "text": "O Acesso total vai permitir que este bot clique, digite e execute ferramentas neste computador sem perguntar antes. {still} Continue só se você estiver olhando.",
+      "en": "Full access will let this bot click, type, and run tools on this computer without asking first. {still} Continue only if you are watching.",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.fullDetail": {
+      "text": "付款、给新联系人发邮件、公开发帖，或在 GitHub 或数据库中删除内容前仍会询问。在你自己的聊天和例行任务中，没有读取任何外部内容的一轮还可以不经询问删除其文件夹之外的文件并读取你的密钥；否则执行这些操作前会先询问，除非你已经允许过。",
+      "en": "Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.note.never-for-payment": {
+      "text": "例行任务中的支付永远不会被允许。读取外部内容后会被拒绝。",
+      "en": "A payment is never allowed for a routine. After outside content it is refused.",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.confirm.fullStill": {
+      "text": "付款、给新联系人发邮件、公开发帖，或在 GitHub 或数据库中删除内容前仍会询问。在你自己的聊天和例行任务中，没有读取任何外部内容的一轮还可以不经询问删除其文件夹之外的文件并读取你的密钥；否则执行这些操作前会先询问，除非你已经允许过。",
+      "en": "It still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.fullHere": {
+      "text": "无需询问就继续进行，包括在这台电脑上，以及联系其他机器人之前。付款、给新联系人发邮件、公开发帖，或在 GitHub 或数据库中删除内容前仍会询问。在你自己的聊天和例行任务中，没有读取任何外部内容的一轮还可以不经询问删除其文件夹之外的文件并读取你的密钥；否则执行这些操作前会先询问，除非你已经允许过。由其他应用的触发链接启动的工作仍会询问。例行任务保持各自的级别，运行时不会高于此级别。",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.full": {
+      "text": "无需询问就继续进行，包括联系其他机器人之前。付款、给新联系人发邮件、公开发帖，或在 GitHub 或数据库中删除内容前仍会询问。在你自己的聊天和例行任务中，没有读取任何外部内容的一轮还可以不经询问删除其文件夹之外的文件并读取你的密钥；否则执行这些操作前会先询问，除非你已经允许过。由其他应用的触发链接启动的工作仍会询问。例行任务保持各自的级别，运行时不会高于此级别。",
+      "en": "Keeps going without asking, including before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.cell.asks-refused-if-outside": {
+      "text": "询问。若读取过外部内容则拒绝",
+      "en": "Asks. Refused if something from outside was read",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.cell.goes-ahead-refused-if-outside": {
+      "text": "直接进行。若读取过外部内容则拒绝",
+      "en": "Goes ahead. Refused if something from outside was read",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.cell.asks-payment-refused": {
+      "text": "询问。付款会被拒绝",
+      "en": "Asks. Payments are refused",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.cell.asks-payment-refused-if-outside": {
+      "text": "询问。读取外部内容后，付款会被拒绝",
+      "en": "Asks. A payment is refused after outside content",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.cell.routine-unlimited-stop": {
+      "text": "按两个级别中较低的一个运行。在无限制级别，新收件人和公开发帖会被拒绝，读取外部内容后的付款也会被拒绝",
+      "en": "Runs at the lower of the two levels. At No limits, new recipients and public posts are refused, and payments after outside content",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.cell.channel-unlimited-stop": {
+      "text": "频道消息开启时直接执行。读取外部内容后，付款、新收件人和公开发帖会被拒绝",
+      "en": "Goes ahead when Channel messages is on. After outside content, payments, new recipients and public posts are refused",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.cell.webhook-unlimited-stop": {
+      "text": "删除前询问。新收件人、公开发帖和付款会被拒绝",
+      "en": "Deletes ask. New recipients, public posts and payments are refused",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.localComputer.full": {
+      "text": "完全访问权限会让此机器人无需事先询问即可在这台电脑上点击、输入和运行工具。{still}只有在你看着时才继续。",
+      "en": "Full access will let this bot click, type, and run tools on this computer without asking first. {still} Continue only if you are watching.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

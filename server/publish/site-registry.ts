@@ -19,8 +19,11 @@ export class SiteRegistry {
     const previous = includeAll === undefined ? this.forOwner(botId) : this.forTurn(botId, includeAll);
     this.store.patchBot(botId, { publishedSites: [...previous.filter(item => item.siteId !== site.siteId), site] });
   }
-  remove(botId: string, siteId: string, includeAll?: boolean): void {
-    const previous = includeAll === undefined ? this.forOwner(botId) : this.forTurn(botId, includeAll);
-    this.store.patchBot(botId, { publishedSites: previous.filter(item => item.siteId !== siteId) });
+  /** The site is gone from Netlify, so it leaves every bot's list: the owner may have given it to more than one. */
+  remove(siteId: string): void {
+    for (const bot of this.store.bots) {
+      const sites = this.forTurn(bot.id, true), left = sites.filter(item => item.siteId !== siteId);
+      if (left.length !== sites.length) this.store.patchBot(bot.id, { publishedSites: left });
+    }
   }
 }

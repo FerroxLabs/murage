@@ -198,7 +198,8 @@
       "reason": "recognizer: the command-tool names of an engine's tool call for the stop line, and a PowerShell command line it reads; starts nothing",
       "lines": {
         "977069360b0adadf": "const COMMAND_TOOLS = new Set([\"bash\", \"shell\", \"execute\", \"exec_command\", \"run_command\", ",
-        "f66ec09b84cdfaf5": "const POWERSHELL_TOOLS = new Set([\"powershell\", \"pwsh\"]);"
+        "f66ec09b84cdfaf5": "const POWERSHELL_TOOLS = new Set([\"powershell\", \"pwsh\"]);",
+        "7ebe778582ca46fc": "const powershell = commandShell === \"pwsh\" || POWERSHELL_TOOLS.has(tool.toLowerCase().replace(/^mcp__.+__/, \"\").split(/[./]/).pop()!)"
       }
     },
     "shared/app-action-grant.ts": {
@@ -762,7 +763,7 @@
       "launches": {
         "cea115c174263717": "run(win32.join(systemRoot, \"System32/WindowsPowerShell/v1.0/powershell.exe\"),\n        [\"-NoProfile\", \"-NonInteractive\", \"-ExecutionPolicy\", \"Bypass\", \"-Command\", \"-\"], { env: { ...env, MURAGE_SIGNAL_DIRS: JSON.stringify(existing) }, timeout: 15000,\n          input: DIRECTORY_SECURITY_SCRIPT })"
       },
-      "source_sha256": "1f7af8bbe3949e94d7737eae9d0d5a8d570827399a750d547291f9c4168a73fd"
+      "source_sha256": "6317203fb7b982b311926f89dd878c956aae13d1847b32b6fc60c3075d4a970b"
     },
     "server/browser-window-chrome.ts": {
       "reason": "Read-only Registry64 HKLM Chrome policy query: only explicit absent-key output permits preparation; reg.exe combines absence/access errors as exit 1 with localized diagnostics, and the shipped native helper has no registry query. Keep this fixed registry API script, absolute SystemRoot program, bounded hidden runner and fail-closed output validation.",
@@ -786,7 +787,7 @@
       "launches": {
         "907258e25f99ea70": "execCliSync(executable, [\"-NoProfile\", \"-NonInteractive\", \"-Command\", \"(Get-Acl -LiteralPath $env:MURAGE_CHECK_PATH).GetOwner([System.Security.Principal.SecurityIdentifier]).Value\"],\n        withHideInherit({ windowsHide: true, timeout: 20_000, maxBuffer: 1024 * 1024, env: { ...process.env, MURAGE_CHECK_PATH: folder } }))"
       },
-      "source_sha256": "4ecc58832134b376094d9555d9f93df827c7b44a017cb953cf48817d6e1a8060"
+      "source_sha256": "6c7b14ccafde9314cdb6e87247d13db142e88d3a3c45420c0a96c0e842c076ea"
     },
     "server/channels/signal/park-windows-protect.ts": {
       "reason": "Fixed access-list script, reachable only with the Signal channel on, which 1.0.26 does not ship (H55 g0 null); removal owed before the channel is enabled, MAIN-RULING on :25859.",

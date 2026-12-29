@@ -1,12 +1,16 @@
+// @vitest-environment jsdom
 // The chat says which app needs signing in again. Its Reconnect opens
 // Connected apps; the sign-in starts only from the confirmed label form.
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { createElement } from "react";
+import { resolve } from "node:path";
+import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { installDOMHarness, mount, settle } from "../testing/dom-harness";
+import { PluginsPanel } from "./PluginsPanel";
+import { initialState } from "../state/store";
+import { describe, expect, it, vi } from "vitest";
 
-import { ReconnectAppsBannerView, reconnectNotice, type ReconnectApp } from "./ReconnectAppsBanner";
+import { openReconnect, ReconnectAppsBannerView, reconnectNotice, type ReconnectApp } from "./ReconnectAppsBanner";
 
 const gmail = { slug: "gmail", label: "Gmail", accounts: [{ id: "ca_1", alias: "work" }] };
 const cal = { slug: "googlecalendar", label: "Google Calendar", accounts: [{ id: "ca_2" }] };
@@ -20,13 +24,13 @@ describe("reconnect line in the chat", () => {
     expect(reconnectNotice([gmail, cal])).toBe("Gmail needs you to sign in again. Google Calendar needs you to sign in again");
   });
   it("never authorizes from the chat line: Reconnect opens Connected apps (#758)", () => {
-    const source = readFileSync(fileURLToPath(new URL("./ReconnectAppsBanner.tsx", import.meta.url)), "utf8");
+    const source = readFileSync(resolve(import.meta.dirname, "ReconnectAppsBanner.tsx"), "utf8");
     expect(source).not.toMatch(/\/authorize/);
     expect(source).not.toMatch(/openExternalPage/);
     expect(source).toContain('accountId: app.accounts[0]?.id');
   });
   it("follows the copy rules", () => {
-    const source = readFileSync(fileURLToPath(new URL("./ReconnectAppsBanner.tsx", import.meta.url)), "utf8");
+    const source = readFileSync(resolve(import.meta.dirname, "ReconnectAppsBanner.tsx"), "utf8");
     for (const text of [source, reconnectNotice([gmail, cal])!]) expect(text).not.toMatch(/—|\bsafe(ly|ty)?\b|\bunsafe\b|Composio/i);
   });
 });
@@ -34,7 +38,7 @@ describe("reconnect line in the chat", () => {
 describe("the reconnect line as rendered", () => {
   const render = (apps: ReconnectApp[], desktop = true) =>
     renderToStaticMarkup(createElement(ReconnectAppsBannerView, { apps, busy: null, onReconnect: () => {}, desktop }));
-  const buttons = (html: string) => [...html.matchAll(/<button[^>]*>([^<]*)<\/button>/g)];
+  const buttons = (html: string) => [...html.matchAll(/<button[^>]*>(?:<span[^>]*>)+([^<]*)(?:<\/span>)+<\/button>/g)];
 
   it("renders nothing when no app needs reconnecting", () => {
     expect(render([])).toBe("");
@@ -62,20 +66,51 @@ describe("the reconnect line as rendered", () => {
 });
 
 describe("Connected apps panel Reconnect", () => {
-  const panel = readFileSync(fileURLToPath(new URL("./PluginsPanel.tsx", import.meta.url)), "utf8");
-  it("renders Reconnect for the affected account only, including non-ACTIVE accounts", () => {
-    expect(panel).toMatch(/const needsReconnect = account\.needsReconnect === true \|\| !active;/);
-    expect(panel).toContain('!CONNECTOR_SAFE_READS[card.slug]');
-    expect(panel).toContain('Murage checks this app when it is used.');
-    const at = panel.indexOf("data-connector-reconnect=");
-    expect(at).toBeGreaterThan(0);
-    const before = panel.slice(Math.max(0, at - 200), at);
-    expect(before).toMatch(/\{needsReconnect && \(\s*<button[\s\S]*$/);
-    const after = panel.slice(at, at + 900);
-    // The button only opens that account's label form (a "reconnect" event)...
-    expect(after).toContain('labelFormEvent({ type: "reconnect", slug: card.slug, accountId: account.id, alias: account.alias })');
-    expect(after.slice(0, after.indexOf("aria-label="))).not.toMatch(/\bconnect\(/);
-    // ...which names that account as the one replaced, on its own row only
-    // (connectorLabelFormAfter, driven in PluginsPanel.test.ts).
+  it("opens the affected account for confirmation without authorizing another account", () => {
+    const dispatch = vi.fn();
+    openReconnect(dispatch, { ...gmail, accounts: [...gmail.accounts, { id: "another", alias: "home" }] });
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "togglePlugins", open: true, surface: "apps",
+      reconnect: { slug: "gmail", accountId: "ca_1", alias: "work" } });
   });
+});
+
+const api = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/use-surface", () => ({ useDesktopSurface: () => true }));
+vi.mock("@/state/store", async original => ({
+  ...await original<typeof import("../state/store")>(), api,
+  useStore: () => ({ state: { ...initialState, config: { flux: { configured: true }, composio: { configured: true } } }, dispatch: vi.fn() }),
+}));
+
+it("requires a confirmed label to reconnect an expired account and leaves the active account alone", async () => {
+  const restore = installDOMHarness();
+  const app = { slug: "gmail", label: "Gmail", blurb: "Mail", logo: null, domain: null };
+  api.mockImplementation(async (path: string) => {
+    if (path.startsWith("/api/connectors/connected")) return {
+      services: { gmail: { connected: true, accounts: [
+        { id: "first", alias: "home", status: "ACTIVE" },
+        { id: "second", alias: "work", status: "EXPIRED" },
+      ] } }, apps: { gmail: app },
+    };
+    if (path === "/api/connectors/catalog/cached") return { held: false };
+    if (path === "/api/connectors/catalog") return { configured: true, mode: "managed", source: "api", cards: [app], total: 1, allApps: true };
+    throw Error("No external sign-in during this test");
+  });
+  const authorizations = () => api.mock.calls.filter(([path]) => path.endsWith("/authorize")).map(([path, init]) => [path, JSON.parse(init.body)]);
+  try {
+    mount(createElement<{ embedded?: boolean }>(PluginsPanel, { embedded: true }));
+    await settle();
+    const reconnect = document.querySelector<HTMLButtonElement>('[aria-label="Reconnect work for Gmail"]');
+    expect(reconnect).toBeTruthy();
+    act(() => reconnect!.click());
+    await settle();
+    expect(document.querySelector('[aria-label="Reconnect home for Gmail"]')).toBeNull();
+    expect(document.querySelector<HTMLInputElement>("form input")?.value).toBe("work");
+    expect(authorizations()).toEqual([]);
+    act(() => document.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click());
+    await settle();
+    expect(authorizations()).toEqual([["/api/connectors/gmail/authorize", { alias: "work", reconnect: "second" }]]);
+  } finally {
+    restore();
+    localStorage.clear();
+  }
 });

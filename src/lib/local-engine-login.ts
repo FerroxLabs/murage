@@ -18,145 +18,142 @@ export const LOCAL_ENGINE_LOGIN_CHANNELS = [
 
 /** headless: main runs the sign-in and the engine opens the browser. terminal: one button opens a real terminal with it running. none: the plain line. */
 export type LocalEngineLoginKind = "headless" | "terminal" | "none";
-export type LocalEngineLoginResultWord = "signed-in" | "not-finished" | "stopped" | "failed";
+export type LocalEngineLoginResultWord = "signed-in" | "not-finished" | "stopped" | "failed" | "timeout" | "api-key-configured";
 
 export type LocalEngineLoginFailure = { ok: false; code: string; message: string };
-export type LocalEngineLoginPreview = { ok: true; kind: LocalEngineLoginKind; label: string; accountRoot: string } | LocalEngineLoginFailure;
+export type LocalEngineLoginPreview = { ok: true; kind: LocalEngineLoginKind; driverKind?: string; label: string; accountRoot: string } | LocalEngineLoginFailure;
 export type LocalEngineLoginStartResult = { ok: true; id: string } | LocalEngineLoginFailure;
 export type LocalEngineLoginActionResult = { ok: true } | LocalEngineLoginFailure;
 
 /** Progress only: the probe saw this engine sign in. */
-export interface LocalEngineLoginData { id: string; finishing?: boolean }
-export interface LocalEngineLoginClosed { id: string; result: LocalEngineLoginResultWord; message?: string }
+export interface LocalEngineLoginData { id: string; finishing?: boolean; testing?: boolean }
+export interface LocalEngineLoginClosed { id: string; result: LocalEngineLoginResultWord; resumed?: boolean; freshLogin?: boolean; replyProof?: string; message?: string }
 
 export interface LocalEngineLoginBridge {
   /** What the dialog names before anything starts. Starts nothing. */
   preview(request: { instanceId: string }): Promise<LocalEngineLoginPreview>;
-  /** The press inside the dialog. */
-  start(request: { instanceId: string }): Promise<LocalEngineLoginStartResult>;
+  /** An explicit sign-in press. */
+  start(request: { instanceId: string; scoped?: boolean }): Promise<LocalEngineLoginStartResult>;
   stop(request: { id: string }): Promise<LocalEngineLoginActionResult>;
   /** Takes no command text: main builds what runs, and stops a running sign-in of this engine first. */
-  openTerminal(request: { instanceId: string }): Promise<LocalEngineLoginStartResult>;
+  openTerminal(request: { instanceId: string; scoped?: boolean }): Promise<LocalEngineLoginStartResult>;
   onData(listener: (payload: LocalEngineLoginData) => void): () => void;
   onClosed(listener: (payload: LocalEngineLoginClosed) => void): () => void;
 }
 
 export interface LocalLoginState {
-  /** loading: reading the preview. ready: names the engine, nothing has started. waiting and finishing: the sign-in runs. */
   phase: "loading" | "ready" | "waiting" | "finishing" | "refused" | "closed";
   kind?: LocalEngineLoginKind;
+  driverKind?: string;
   label?: string;
   accountRoot?: string;
-  /** True once the browser has had its 45 seconds: the dialog offers Terminal. */
   slow?: boolean;
+  testing?: boolean;
   terminal: "idle" | "opening" | "opened" | "failed";
   result?: LocalEngineLoginResultWord;
-  /** Main's own plain line for a refusal or a failure, such as an engine's own limit line. */
+  code?: string;
+  resumed?: boolean;
+  freshLogin?: boolean; replyProof?: string;
   message?: string;
 }
 
 export const LOCAL_LOGIN_START: LocalLoginState = { phase: "loading", terminal: "idle" };
-/** How long the browser gets before the dialog offers Terminal. */
 export const LOCAL_LOGIN_TERMINAL_OFFER_MS = 45_000;
 
-export type LocalLoginEvent =
-  | { type: "preview"; result: LocalEngineLoginPreview }
-  | { type: "started" }
-  | { type: "refused"; message: string }
-  | { type: "slow" }
-  | { type: "finishing" }
-  | { type: "closed"; closed: LocalEngineLoginClosed }
-  | { type: "terminal"; status: LocalLoginState["terminal"]; message?: string };
-
-export function localLoginReducer(state: LocalLoginState, event: LocalLoginEvent): LocalLoginState {
-  switch (event.type) {
-    case "preview": {
-      const { result } = event;
-      if (!result.ok) return { ...LOCAL_LOGIN_START, phase: "refused", message: result.message };
-      return { ...state, phase: "ready", kind: result.kind, label: result.label, accountRoot: result.accountRoot };
-    }
-    case "started":
-      return { ...state, phase: "waiting", slow: false };
-    case "refused":
-      return { ...state, phase: "refused", message: event.message };
-    case "slow":
-      return state.phase === "waiting" ? { ...state, slow: true } : state;
-    case "finishing":
-      return state.phase === "waiting" ? { ...state, phase: "finishing" } : state;
-    case "closed":
-      return { ...state, phase: "closed", result: event.closed.result, ...(event.closed.message ? { message: event.closed.message } : {}) };
-    case "terminal": {
-      const next = { ...state, terminal: event.status, ...(event.message ? { message: event.message } : {}) };
-      if (event.status === "opened") return { ...next, phase: "waiting", result: undefined, slow: false };
-      // Main stopped a running sign-in before the launch, so nothing is left running: the dialog says Not finished.
-      if (event.status === "failed" && (state.phase === "waiting" || state.phase === "finishing")) return { ...next, phase: "closed", result: "not-finished" };
-      return next;
-    }
-  }
-}
-
 export interface LocalLoginSession {
-  /** The press inside the dialog. */
   open(): Promise<void>;
+  reopen(): Promise<void>;
   openTerminal(): Promise<void>;
-  /** Closing the dialog. Safe to call twice; a start still on its way is stopped when it lands. */
   stop(): void;
 }
 
-/** One dialog, from its first paint to closing. Reads the preview and starts nothing until open or openTerminal. */
-export function openLocalLogin({ bridge, instanceId, onState, timers = globalThis }: { bridge: LocalEngineLoginBridge; instanceId: string; onState(state: LocalLoginState): void; timers?: Pick<typeof globalThis, "setTimeout" | "clearTimeout"> }): LocalLoginSession {
+type Progress = LocalEngineLoginData | LocalEngineLoginClosed;
+
+/** One dialog at a time. Only an explicit sign-in press may skip the account preview. */
+export function openLocalLogin({ bridge, instanceId, scoped, autoStart, onState, timers = globalThis }: {
+  bridge: LocalEngineLoginBridge; scoped?: boolean; autoStart?: boolean; instanceId: string;
+  onState(state: LocalLoginState, signal: AbortSignal): void; timers?: Pick<typeof globalThis, "setTimeout" | "clearTimeout">;
+}): LocalLoginSession {
   let state = LOCAL_LOGIN_START;
   let id: string | null = null;
-  let stopped = false;
+  const controller = new AbortController();
+  const { signal } = controller;
+  let launching = false;
   let slowTimer: ReturnType<typeof setTimeout> | null = null;
-  const apply = (event: LocalLoginEvent) => { if (stopped) return; state = localLoginReducer(state, event); onState(state); };
+  const request = scoped ? { instanceId, scoped } : { instanceId };
+  const show = (next: LocalLoginState) => { if (!signal.aborted) { state = next; onState(next, signal); } };
   const clearSlow = () => { if (slowTimer) timers.clearTimeout(slowTimer); slowTimer = null; };
-  // A session's events are read only once its id is known, and main sends nothing of one until after that answer but a
-  // child that left at once: those wait here with their id.
-  let early: Array<{ from: string; event: LocalLoginEvent }> = [];
-  const incoming = (sessionId: string, event: LocalLoginEvent) => {
-    if (stopped) return;
-    if (id === null) { early.push({ from: sessionId, event }); return; }
-    if (sessionId !== id) return;
-    if (event.type === "closed") { clearSlow(); id = null; }
-    apply(event);
-  };
-  const adopt = (sessionId: string) => {
-    if (stopped) { void bridge.stop({ id: sessionId }).catch(() => {}); return; }
-    id = sessionId;
-    const waiting = early;
-    early = [];
-    for (const { from, event } of waiting) incoming(from, event);
-  };
-  const offData = bridge.onData((data) => { if (data.finishing) incoming(data.id, { type: "finishing" }); });
-  const offClosed = bridge.onClosed((closed) => incoming(closed.id, { type: "closed", closed }));
 
-  void bridge.preview({ instanceId }).catch((): LocalEngineLoginPreview => ({ ok: false, code: "failed", message: "" })).then((result) => apply({ type: "preview", result }));
+  // A fast program can exit before the start answer gives us its id.
+  const early: Progress[] = [];
+  const incoming = (event: Progress) => {
+    if (signal.aborted) return;
+    if (id === null && launching) { early.push(event); return; }
+    if (event.id !== id || !("result" in event) && !event.finishing) return;
+    clearSlow();
+    if ("result" in event) {
+      id = null;
+      show({ ...state, phase: "closed", result: event.result, resumed: event.resumed, freshLogin: event.freshLogin, replyProof: event.replyProof, message: event.message });
+    } else if (event.finishing) show({ ...state, phase: "finishing", testing: event.testing });
+  };
+  const offData = bridge.onData(incoming);
+  const offClosed = bridge.onClosed(incoming);
+
+  async function launch(windowOnly: boolean) {
+    if (signal.aborted || launching || state.kind === "none" || !state.kind) return;
+    launching = true;
+    clearSlow();
+    const previous = id;
+    id = null;
+    const { kind, label, driverKind, accountRoot } = state;
+    const waiting: LocalLoginState = { kind, label, driverKind, accountRoot, phase: "waiting", terminal: windowOnly ? "opening" : "idle" };
+    show(waiting);
+    if (previous) {
+      const ended = await bridge.stop({ id: previous }).catch(() => null);
+      if (signal.aborted) return;
+      if (!ended || !ended.ok && ended.code !== "not-open") {
+        id = previous;
+        launching = false;
+        show({ ...waiting, phase: "refused", code: "unreachable" });
+        return;
+      }
+    }
+    early.length = 0;
+    const result = await (windowOnly ? bridge.openTerminal(request) : bridge.start(request))
+      .catch((): LocalEngineLoginFailure => ({ ok: false, code: "unreachable", message: "" }));
+    launching = false;
+    if (!result.ok) {
+      const failed = result.code === "terminal-failed" || result.code === "no-terminal";
+      show({ ...waiting, phase: failed ? "closed" : "refused", result: failed ? "not-finished" : undefined,
+        terminal: failed ? "failed" : "idle", code: result.code });
+      return;
+    }
+    if (signal.aborted) { void bridge.stop({ id: result.id }).catch(() => {}); return; }
+    id = result.id;
+    if (windowOnly) show({ ...waiting, terminal: "opened" });
+    else slowTimer = timers.setTimeout(() => show({ ...state, slow: true }), LOCAL_LOGIN_TERMINAL_OFFER_MS);
+    for (const event of early.splice(0)) incoming(event);
+  }
+
+  void bridge.preview({ instanceId }).catch((): LocalEngineLoginFailure => ({ ok: false, code: "unreachable", message: "" })).then(result => {
+    if (signal.aborted) return;
+    if (!result.ok) { show({ ...LOCAL_LOGIN_START, phase: "refused", code: result.code }); return; }
+    const { kind, driverKind, label, accountRoot } = result;
+    state = { ...LOCAL_LOGIN_START, phase: "ready", kind, driverKind, label, accountRoot };
+    const named = driverKind === "claudeAgent" && instanceId !== "claude"
+      || driverKind === "codex" && instanceId !== "codex"
+      || driverKind === "grokAgent" && instanceId !== "grok";
+    if (autoStart && kind === "headless" && !named) void launch(false);
+    else show(state);
+  });
 
   return {
-    async open() {
-      if (stopped || state.phase !== "ready") return;
-      apply({ type: "started" });
-      slowTimer = timers.setTimeout(() => apply({ type: "slow" }), LOCAL_LOGIN_TERMINAL_OFFER_MS);
-      const result = await bridge.start({ instanceId }).catch((): LocalEngineLoginStartResult => ({ ok: false, code: "failed", message: "" }));
-      if (result.ok) { adopt(result.id); return; }
-      clearSlow();
-      apply({ type: "refused", message: result.message });
-    },
-    async openTerminal() {
-      if (stopped || state.terminal === "opening") return;
-      clearSlow();
-      apply({ type: "terminal", status: "opening" });
-      // Main stops a running sign-in first; its session closes with no word, because this dialog carries on.
-      id = null;
-      early = [];
-      const result = await bridge.openTerminal({ instanceId }).catch((): LocalEngineLoginStartResult => ({ ok: false, code: "failed", message: "" }));
-      if (result.ok) { adopt(result.id); apply({ type: "terminal", status: "opened" }); return; }
-      apply({ type: "terminal", status: "failed", message: result.message });
-    },
+    async open() { if (state.phase === "ready") await launch(false); },
+    reopen: () => launch(false),
+    openTerminal: () => launch(true),
     stop() {
-      if (stopped) return;
-      stopped = true;
+      if (signal.aborted) return;
+      controller.abort();
       clearSlow();
       offData();
       offClosed();

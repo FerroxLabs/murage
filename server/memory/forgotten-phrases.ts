@@ -9,7 +9,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { inertMentions } from "../../shared/mention-boundary.ts";
-import { foldedView, maskSpans, wholeAt } from "./forget-match.ts";
+import { foldedView, maskSpans, matchesInsideLine, NO_SPACE, wholeAt } from "./forget-match.ts";
 import { beginWrite, endWrite, undoWrite } from "../write-tx.ts";
 
 // Not memory_*: messages.db also holds the memory schema, whose check (memory/schema.ts validateMemorySchema) counts every memory_ object,
@@ -189,16 +189,17 @@ export function noteForgottenPhrases(db: DatabaseSync, botId: string, words: rea
   for (const raw of words) { const word = foldedView(raw.trim()).hay; if (word) { putPhrase(db, botId, digest(word), word.length, cut); putMark(db, botId, digest(word), id); } }
 }
 
+const forgottenRows = (db: DatabaseSync, botId: string, since = 0) => db.prepare(`SELECT digest,units FROM ${forgetRows(db, TABLE)} WHERE bot_id=? AND created_at>=?`).all(botId, since) as Array<{ digest: string; units: number }>;
 /** Every byte span of `text` holding a phrase on `botId`'s forgotten list, as a whole word; `since`: only phrases whose last cut is at or after it. */
 export function forgottenPhraseSpans(db: DatabaseSync, botId: string | undefined, text: string, since = 0, whole = true): Array<[number, number]> {
   if (!botId || !text) return [];
-  return digestSpans(db.prepare(`SELECT digest,units FROM ${forgetRows(db, TABLE)} WHERE bot_id=? AND created_at>=?`).all(botId, since) as Array<{ digest: string; units: number }>, text, whole);
+  return digestSpans(forgottenRows(db, botId, since), text, whole);
 }
 
 /** Every byte span of `text` holding one of these digests (each of its folded length) as a whole word: the matcher above for a given list of
  *  rows (an owner restore applies the outgoing home's phrase rows to its staged copy with it, email/restore-carry.ts). `whole` false: inside a
  *  word too (containsForgottenPhrase). */
-export function digestSpans(rows: ReadonlyArray<{ digest: string; units: number }>, text: string, whole = true): Array<[number, number]> {
+export function digestSpans(rows: ReadonlyArray<{ digest: string; units: number }>, text: string, whole: boolean | "record" = true): Array<[number, number]> {
   if (!text) return [];
   const byUnits = new Map<number, Set<string>>();
   for (const row of rows) {
@@ -211,7 +212,12 @@ export function digestSpans(rows: ReadonlyArray<{ digest: string; units: number 
   for (const [units, digests] of byUnits) {
     for (let at = 0; at + units <= view.hay.length; at++) {
       const window = view.hay.slice(at, at + units);
-      if (digests.has(digest(window)) && (!whole || wholeAt(view.hay, at, window))) spans.push([view.from[at]!, view.to[at + units - 1]!]);
+      // the word's edges first: a hash costs far more, and with many forgotten phrases a long text took seconds
+      if (whole && !wholeAt(view.hay, at, window) && !(whole === "record" && NO_SPACE.test(window))) continue;
+      if (!digests.has(digest(window))) continue;
+      // A pending press or archive may still hold a short text digest written before the floor.
+      if (whole === "record" && window !== view.hay.trim() && !matchesInsideLine(window)) continue;
+      spans.push([view.from[at]!, view.to[at + units - 1]!]);
     }
   }
   return spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
@@ -229,6 +235,13 @@ export function holdsDigest(rows: ReadonlyArray<{ digest: string; units: number 
 
 /** Whether `text` holds a phrase on `botId`'s forgotten list (`since` as forgottenPhraseSpans). */
 export const holdsForgottenPhrase = (db: DatabaseSync, botId: string | undefined, text: string, since = 0): boolean => forgottenPhraseSpans(db, botId, text, since).length > 0;
+
+/** The same of several texts, the list read once. */
+export function anyHoldsForgottenPhrase(db: DatabaseSync, botId: string | undefined, texts: readonly string[]): boolean {
+  if (!botId) return false;
+  const rows = forgottenRows(db, botId);
+  return rows.length > 0 && texts.some((text) => digestSpans(rows, text).length > 0);
+}
 
 /** Whether `text` holds a phrase on `botId`'s forgotten list anywhere, inside a word too: the set-aside place's test, as the live forget
  *  removes a place row whose text includes the phrase (memcore/door.ts cleanPlaceForForget), so a restore withholds the same rows. */

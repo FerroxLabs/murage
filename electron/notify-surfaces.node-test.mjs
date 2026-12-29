@@ -11,6 +11,22 @@ const fixture = (files = {}) => { const d = mkdtempSync(join(tmpdir(), "ns-")); 
 test.after(() => { for (const d of dirs) safeWipeSync(d); });
 const file = d => join(d, NOTIFY_SURFACES_FILE);
 
+test("A6 six missing alerts follow fresh defaults and six saved choices survive restart", () => {
+  const saved = { nudgeMinutes: 0, receiptMinMinutes: 0, notifyActions: false, quietSummary: false, hideFullscreen: false, respectFocus: false };
+  for (const platform of ["darwin", "win32", "linux"]) {
+    const profileDir = fixture({ "messages.db": "x" });
+    const open = () => createNotifySurfaces({ profileDir, platform });
+    const fresh = createNotifySurfaces({ profileDir: fixture(), platform }).get();
+    const upgraded = open();
+    const values = state => Object.fromEntries(Object.keys(saved).map(key => [key, state[key]]));
+    assert.deepEqual(values(upgraded.get()), values(fresh));
+    for (const [key, value] of Object.entries(saved)) upgraded.set(key, value);
+    assert.deepEqual(values(open().get()), saved);
+    const old = { v: 1, origin: "upgrade", ...saved };
+    writeFileSync(file(profileDir), JSON.stringify(old));
+    assert.deepEqual(values(open().get()), saved);
+  }
+});
 test("fresh profile is new, and the file is written at once", () => {
   const d = fixture(); const ns = createNotifySurfaces({ profileDir: d, platform: "darwin" });
   assert.equal(ns.get().origin, "new"); assert.equal(ns.get().chooser, "unseen");
@@ -116,7 +132,7 @@ test("A3: an unreadable marker (corrupt, symlinked, oversized, wrong version) fa
   for (const make of [d => writeFileSync(markerFile(d), "{nope"), d => symlinkSync(join(d, "elsewhere"), markerFile(d)), d => writeFileSync(markerFile(d), "x".repeat(9000)), d => writeFileSync(markerFile(d), JSON.stringify({ v: 9, origin: "new" })), d => writeFileSync(markerFile(d), JSON.stringify({ v: 1, origin: "maybe" }))]) {
     const d = fixture(); make(d);
     const ns = createNotifySurfaces({ profileDir: d, platform: "linux" });
-    assert.equal(ns.get().origin, "upgrade"); assert.equal(ns.get().chooser, "done"); assert.equal(ns.get().notifyActions, false); // N05 (MAIN 12-20): the 1.0.25 default, banner actions off for upgraders
+    assert.equal(ns.get().origin, "upgrade"); assert.equal(ns.get().chooser, "done"); assert.equal(ns.get().notifyActions, false); // Unknown origin stays conservative.
   }
 });
 test("A3: a symlinked marker is never written through", () => {
@@ -229,4 +245,10 @@ test("r196: Unread and the switch stay the owner's choice once this version wrot
   const again = createNotifySurfaces({ profileDir: d, platform: "darwin" }).get();
   assert.equal(again.badgeCount, "unread", "a later Unread choice survives the next start");
   assert.equal(again.chiefHome, false, "a later switch-off survives the next start");
+});
+test("A6 an explicit alert set to its default is distinguishable after restart", () => {
+  const profileDir = fixture();
+  const open = () => createNotifySurfaces({ profileDir, platform: "linux" });
+  open().set("nudgeMinutes", 5);
+  assert.deepEqual(open().get().chosenAlerts, ["nudgeMinutes"]);
 });

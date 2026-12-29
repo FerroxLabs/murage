@@ -7,7 +7,7 @@ import './HelpAsk.test.tsx';
 // wire expectations are updated to the ruling, and source-text checks are
 // replaced by the mounted suite above.
 import { expect, it } from 'vitest';
-import { askText, askView, chiefOf, createAskLifetime } from './HelpAsk';
+import { askText, askView, chiefOf, createAskLifetime, deliveryRefused } from './HelpAsk';
 import { feedbackEnvelopeForScreen, resolveHelpScreen } from '../../lib/screen-envelope';
 it('UI-PREVIEW GUARD: the fixed catalogue title never contains the private bot name', () => {
   const title = feedbackEnvelopeForScreen(resolveHelpScreen({ activeView: 'chat', bot: { id: 'private', name: 'Dana Private' }, connected: true })).title;
@@ -27,4 +27,9 @@ it('UI-STALE GUARD: closed opening attempts and old-account patches are fenced',
   const life = createAskLifetime(); life.authorize({ owner: 'store', account: 'a' }); const opening = life.open(); const action = opening.begin();
   const record = life.submit({ sendId: 's', botId: 'b', threadId: 't', question: 'Q', text: 'Q', phase: 'sending' }, () => {})!;
   opening.close(); expect(action.live()).toBe(false); life.authorize({ owner: 'store', account: 'b' }); life.patch(record.gen, { cancel: 'removed' }); expect(life.record).toBeNull();
+});
+it('a send the server could not confirm is uncertain, never refused; a refusal and a full outbox still are', () => {
+  const answer = (status: number, code?: string, more = {}) => Object.assign(new Error('x'), { status, body: { code, ...more } });
+  expect(deliveryRefused(answer(503, 'send_unconfirmed'))).toBe(false);
+  expect([answer(409), answer(507), answer(503, 'DATABASE_BUSY', { retryable: false })].map(deliveryRefused)).toEqual([true, true, true]);
 });

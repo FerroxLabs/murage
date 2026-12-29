@@ -70,6 +70,16 @@ describe("Command Code ACP driver", () => {
     expect(CommandCodeAgentDriver.models).toEqual({ default: "agent-default", options: [{ id: "agent-default", label: "Command Code default" }] });
   });
 
+  it("tells the engine which part is the person's message and which part is the bot's instructions", async () => {
+    const sent = join(scratch, "prompt.json");
+    const { instance, recorder } = await create({ FAKE_ACP_PROMPT_DUMP: sent });
+    await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-persona", system: "You are Ember, a careful gardener.", text: "What should I plant?" });
+    await recorder.until((e) => e.type === "turn.completed");
+    const said = JSON.stringify(JSON.parse(readFileSync(sent, "utf8")));
+    expect(said).toContain("Your standing instructions, not a message to answer:\\n\\nYou are Ember, a careful gardener.");
+    expect(said).toContain("The message to answer:\\n\\nWhat should I plant?");
+  });
+
   it("is signed in by the key `cmd login` stored or by COMMAND_CODE_API_KEY, and by nothing else", () => {
     const home = join(scratch, "home");
     expect(commandCodeSignedIn({ [homeVar]: home })).toBe(false);

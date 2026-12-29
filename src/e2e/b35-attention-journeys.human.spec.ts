@@ -41,6 +41,13 @@ async function openApp(page: Page) {
   await page.goto(origin);
   return openSidebar(page);
 }
+/** The id the app shows a listed request by, read from its own chat. */
+async function requestOf(item: { link: { threadId: string; messageId: string } }): Promise<string> {
+  const { body } = await harness.request("GET", `/api/threads/${item.link.threadId}/messages?around=${item.link.messageId}&limit=1`);
+  const card = body.messages.find((entry: any) => entry.id === item.link.messageId).card, id = card.requestHandle ?? card.requestId;
+  expect(id).toBeTruthy();
+  return id;
+}
 async function openPendingApprovals(page: Page) {
   // 0.1.57: one sidebar row, not a menu entry folded under "Tools". The
   // dialog opens on "Needs you"; this walk wants the approvals-only view.
@@ -126,7 +133,8 @@ test("a Telegram-originated request is attention, opens its exact card, and the 
   const entry = page.locator(`[data-needs-row="${item.id}"]`);
   await expect(entry).toContainText("Approval requested");
   await entry.getByRole("button", { name: "Open request", exact: true }).click();
-  await expect(page.locator(`[data-mid="${item.link.messageId}"]`)).toBeVisible({ timeout: 15_000 });
+  // A request that waits is held by the box over the message field, not by a row of the chat: this one, by its own id.
+  await expect(page.locator(`[data-request-actions="${await requestOf(item)}"]`)).toBeVisible({ timeout: 15_000 });
   expect(await inbox().then((value: any) => value.total)).toBe(1); // opening is not answering
   const allow = page.getByRole("group", { name: "Approval" }).getByRole("button", { name: "Run", exact: true });
   await expect(allow).toHaveCount(1);
@@ -170,7 +178,7 @@ test("an off-screen bot's request and a burst across bots count, survive reload,
   const entry = page.locator(`[data-needs-row="${offscreenItem.id}"]`);
   await expect(entry).toContainText("Offscreen Researcher");
   await entry.getByRole("button", { name: "Open request", exact: true }).click();
-  await expect(page.locator(`[data-mid="${offscreenItem.link.messageId}"]`)).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator(`[data-request-actions="${await requestOf(offscreenItem)}"]`)).toBeVisible({ timeout: 15_000 });
   const deny = page.getByRole("button", { name: "Don't run", exact: true });
   await expect(deny).toHaveCount(1);
   await deny.click();

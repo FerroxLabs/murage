@@ -44,6 +44,10 @@ it.skipIf(process.platform === "win32")("invalidates old search before listen an
     const log = () => readFileSync(fixture.info.logPath, "utf8");
     // MAIN :12699 H2: "the migration drops search_owner + search_intents (and search.db) in ONE transaction before the server listens".
     // The inherited in-file posting erase still waits for health.
+    expect(existsSync(search)).toBe(false);
+    // The client can receive the health response before the server logs its finish event.
+    const erased = "[search-startup-test] index-commit";
+    await expect.poll(log, { timeout: 20_000 }).toContain(erased);
     const opening = log();
     const invalidated = opening.indexOf("[search-startup-test] state-commit");
     const listen = opening.indexOf("phase=startup.listen ");
@@ -51,8 +55,7 @@ it.skipIf(process.platform === "win32")("invalidates old search before listen an
     expect(invalidated, opening).toBeGreaterThan(-1);
     expect(listen, opening).toBeGreaterThan(invalidated);
     expect(health, opening).toBeGreaterThan(listen);
-    expect(existsSync(search)).toBe(false);
-    await expect.poll(() => log().indexOf("[search-startup-test] index-commit"), { timeout: 20_000 }).toBeGreaterThan(health);
+    expect(opening.indexOf(erased), opening).toBeGreaterThan(health);
     const db = new DatabaseSync(file, { readOnly: true });
     try {
       expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='search_intents' OR name GLOB 'messages_fts*'").all()).toEqual([]);

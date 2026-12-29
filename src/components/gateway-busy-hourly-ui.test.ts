@@ -10,6 +10,8 @@ import { GatewayBusyCard, GatewayBusyRetrying, gatewayBusyOffersCredit, gatewayB
 import { wireThread } from "../../server/transcript-page.ts";
 import { BUSY_RESEND_RUN } from "../../server/gateway-busy-resend.ts";
 import { fluxSignInUrl } from "../../shared/flux-links";
+import { KEY_REJECTED_REASON } from "../../server/key-rejections.ts";
+import en from "../locales/en.json";
 
 const AT = Date.UTC(2026, 10, 7, 15, 30);
 
@@ -34,7 +36,8 @@ it("keeps Stop visible on a paged busy row while an automatic resend is pending"
 it("the hourly reason is a card reason, and the card says the Flux hourly limit is reached, with no time", () => {
   expect(gatewayBusyReason("hourly")).toBe("hourly");
   const html = renderToStaticMarkup(createElement(GatewayBusyCard, { engine: "Fuigo", reason: "hourly" }));
-  expect(html).toContain("You&#x27;ve reached your Flux hourly limit. Your message is kept.");
+  expect(html).toContain("You&#x27;ve reached your Flux hourly limit");
+  expect(html).toContain("Your message is kept.");
   expect(html).not.toContain("resets");
   expect(html).not.toContain("data-gateway-credit");
   expect(gatewayBusyOffersCredit("hourly", true)).toBe(false);
@@ -42,7 +45,8 @@ it("the hourly reason is a card reason, and the card says the Flux hourly limit 
 
 it("with a reset time from the server the card names it", () => {
   const html = renderToStaticMarkup(createElement(GatewayBusyCard, { engine: "Fuigo", reason: "hourly", resetsAt: AT }));
-  expect(html).toContain(`You&#x27;ve reached your Flux hourly limit. It resets at about ${gatewayBusyResetTime(AT)}. Your message is kept.`);
+  expect(html).toContain(`You&#x27;ve reached your Flux hourly limit`);
+  expect(html).toContain(`It resets at about ${gatewayBusyResetTime(AT)}. Your message is kept.`);
   expect(gatewayBusyResetTime(AT)).toMatch(/\d/);
 });
 
@@ -98,4 +102,46 @@ it('A2.1 cause cards keep free allowance, token budget and unknown refusals dist
   const cap = renderToStaticMarkup(createElement(GatewayBusyCard, { engine: 'Flux', reason: 'freeCap', onRetry() {} }));
   expect(cap).toContain('Upgrade your Flux plan');
   expect(cap).not.toContain('Add credit');
+});
+
+// FLUXKEYWORDS: the sentences are ones the app already shows.
+it('an expired or blocked Flux key says so with a next step, and a Cloud home names no key', () => {
+  const draw = (reason: 'keyExpired' | 'keyBlocked' | 'keyNotAccepted') => renderToStaticMarkup(createElement(GatewayBusyCard, { engine: 'Flux', reason, onRetry() {} }));
+  expect(draw('keyBlocked')).toContain(`${en['connectedApps.flux.tokenBlocked']} Your message is kept.`);
+  expect(draw('keyBlocked')).toContain('Contact Flux support');
+  for (const reason of ['keyExpired', 'keyNotAccepted'] as const) {
+    expect(draw(reason)).toContain(`${KEY_REJECTED_REASON} Your message is kept.`);
+    expect(draw(reason)).toContain('Open Flux keys');
+  }
+  const doc = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = { querySelector: (selector: string) => selector === 'meta[name="murage-home-id"]' ? { getAttribute: () => 'home-key' } : null };
+  try {
+    for (const reason of ['keyExpired', 'keyBlocked', 'keyNotAccepted'] as const) {
+      expect(draw(reason)).toContain('The AI service refused this request');
+      expect(draw(reason)).not.toContain('data-gateway-account');
+    }
+  } finally { (globalThis as { document?: unknown }).document = doc; }
+});
+
+import { chatAnswers } from "../../server/testing/flux-turn-answers.ts";
+import { chatRefusal } from "../../server/drivers/flux-busyloop-readers.ts";
+
+it.each(chatAnswers)("Flux card: $name", ({ status, headers, body, reason }) => {
+  const decision = chatRefusal(status, new Headers(headers), JSON.stringify(body));
+  const card = gatewayBusyReason(decision.reason);
+  expect(card).toBe(reason);
+  const html = renderToStaticMarkup(createElement(GatewayBusyCard, { engine: "Flux", reason: card!, onRetry() {}, onChooseAI() {} }));
+  const words = html.replace(/<[^>]+>/g, "").replaceAll("&#x27;", "'");
+  if (reason === "accountDisputed") expect(words).toMatch(/review.*Contact Flux support/);
+  if (reason === "creditReview") expect(words).toMatch(/charge.*Contact Flux support/);
+  if (reason === "unresolved") expect(words).toContain("couldn't check your credit");
+  if (reason === "creditHold") expect(words).toMatch(/credit on hold.*Contact Flux support/);
+  if (reason === "credit") expect(words).toMatch(/run out.*Add credit/);
+  if (reason === "planAllowance") expect(words).toMatch(/allowance.*add credit.*Open Flux billing/i);
+  if (reason === "freeCredit") expect(words).toMatch(/free Flux credit.*Open Flux billing/);
+  if (reason === "modelAccess" || reason === "modelUnknown") expect(words).toMatch(/model.*Use another AI/i);
+  if (reason === "keyNotAccepted" || reason === "keyExpired" || reason === "keyRevoked" || reason === "keyBudget") expect(words).toContain("Open Flux keys");
+  if (reason === "keyBlocked" || reason === "keyNotFound") expect(words).toContain("Contact Flux support");
+  if (reason === "planLocked") expect(words).toContain("That model isn't on your plan");
+  if (!["credit", "planAllowance", "freeCredit"].includes(reason)) expect(html).not.toMatch(/billing|add credit|top up|add a card/i);
 });

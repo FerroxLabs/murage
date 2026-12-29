@@ -48,7 +48,7 @@ function desktop(pinned: string | (() => string), fetchImpl: typeof fetch = fetc
 }
 const newBot = async () => (await desktopApi("POST", "/api/bots")).body.bot as { id: string; threadId: string };
 
-const UNKNOWN = { ok: false, reason: "delivery-unknown" }, ARRIVED = { ok: false, reason: "arrived" };
+const UNKNOWN = { ok: false, reason: "delivery-unknown" }, ARRIVED = { ok: false, reason: "arrived" }, GONE = { ok: false, reason: "gone" };
 /** The words arrive; the answer to the first press never does. */
 function losing(first: () => Promise<unknown> = async () => {}) {
   let lose = true;
@@ -111,14 +111,14 @@ it("a refused quick message is not tied to its old chat", async () => {
   expect(lines(task.body.task.threadId)).toEqual(["fixture refused"]);
 }, 60_000);
 
-it("a quick message the owner took back in the chat is said to have arrived; an edit sends it", async () => {
+it("a quick message the owner took back in the chat is said to be taken back; an edit sends it", async () => {
   const bot = await newBot(), draft = randomUUID();
   const send = desktop(bot.id, losing(() => desktopApi("DELETE", `/api/bots/${bot.id}/queue/${queueIdOf(bot.threadId, draft)}`)));
   // a running turn, so the quick message waits its turn
   expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { text: "__fixture_hold_authority__", threadId: bot.threadId })).status).toBe(202);
   expect(await send("pinned", "fixture taken back", draft)).toEqual(UNKNOWN);
   expect(statusOf(bot.threadId, draft)).toBe("cancelled");
-  expect(await send("pinned", "fixture taken back", draft)).toEqual(ARRIVED);
+  expect(await send("pinned", "fixture taken back", draft)).toEqual({ ok: false, reason: "taken-back" });
   expect(accepted(bot.threadId)).toBe(2);
   expect(await send("pinned", "fixture taken back", randomUUID())).toEqual({ ok: true });
   expect(accepted(bot.threadId)).toBe(3);
@@ -142,6 +142,39 @@ for (const [how, words] of [["failed", "__fixture_fail_turn__ fixture work"], ["
   expect(accepted(bot.threadId)).toBe(1);
   expect(answers).toEqual([ARRIVED, ARRIVED]);
 }, 90_000);
+
+it("a draft whose bot was deleted says so, on the repeat and on a first press", async () => {
+  const bot = await newBot(), other = await newBot(), draft = randomUUID();
+  let pinned = bot.id;
+  const send = desktop(() => pinned, losing());
+  expect(await send("pinned", "fixture words", draft)).toEqual(UNKNOWN);
+  // its turn is stopped first: a bot that is working is not deleted
+  expect((await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBe(200);
+  await expect.poll(async () => (await desktopApi("DELETE", `/api/bots/${bot.id}`)).status, { timeout: 30_000 }).toBe(200);
+  expect(await send("pinned", "fixture words", draft)).toEqual(GONE);
+  expect(await send("pinned", "fixture words", draft)).toEqual(GONE);
+  expect(await send({ botId: bot.id }, "fixture other words", randomUUID())).toEqual(GONE);
+  // another bot is pinned meanwhile: the draft may have run already, so however often it is pressed it goes to nobody
+  pinned = other.id;
+  expect(await send("pinned", "fixture words", draft)).toEqual(GONE);
+  expect(await send("pinned", "fixture words", draft)).toEqual(GONE);
+  expect(accepted(other.threadId)).toBe(0);
+  // a new draft is the owner's own new message, sent once
+  expect(await send("pinned", "fixture words", randomUUID())).toEqual({ ok: true });
+  expect(accepted(other.threadId)).toBe(1);
+}, 60_000);
+
+it("a draft whose chat was deleted never goes to the bot's next chat", async () => {
+  const bot = await newBot(), draft = randomUUID();
+  const chat = (await desktopApi("POST", `/api/bots/${bot.id}/tasks`, { title: "Short chat" })).body.task.threadId as string;
+  const send = desktop(bot.id, losing());
+  expect(await send("pinned", "fixture words", draft)).toEqual(UNKNOWN);
+  expect(accepted(chat)).toBe(1);
+  expect((await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, { threadId: chat })).status).toBe(200);
+  await expect.poll(async () => (await desktopApi("DELETE", `/api/bots/${bot.id}/tasks/${chat}`)).status, { timeout: 30_000 }).toBe(200);
+  for (let press = 0; press < 3; press++) expect(await send("pinned", "fixture words", draft)).toEqual(GONE);
+  expect(accepted(bot.threadId)).toBe(0);
+}, 60_000);
 
 it("a receipt the server cannot tell the end of is not Sent", async () => {
   const bot = await newBot(), draft = randomUUID(), send = desktop(bot.id, losing());

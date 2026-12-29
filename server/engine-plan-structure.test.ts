@@ -27,8 +27,8 @@ describe("engine-history deletion structure", () => {
     const using = (module: string) => Object.keys(ENGINE_FILES).filter((name) => importsOf(source(name)).modules.includes(module)).sort();
     expect(using("node:sqlite")).toEqual(["engine-fs.ts"]);
     expect(using("node:zlib")).toEqual(["engine-fs.ts"]);
-    // the strict reader, the loader of the native addon (it only looks for the file), and the audited leaf that finds the worker
-    expect(using("node:fs")).toEqual(["engine-exclusion.ts", "engine-fs.ts", "proxy-paths.ts"]);
+    // the strict reader, the loader of the native addon (it only looks for the file), the macOS look at open files (its own temp folder), and the audited leaf that finds the worker
+    expect(using("node:fs")).toEqual(["engine-exclusion.ts", "engine-fs.ts", "engine-writers.ts", "proxy-paths.ts"]);
     // proxy-paths.ts reads its name list from shared/spawned-proxies.mjs: that file must stay import-free data
     expect(importsOf(readFileSync(join(SERVER, "..", "shared", "spawned-proxies.mjs"), "utf8")).modules).toEqual([]);
   });

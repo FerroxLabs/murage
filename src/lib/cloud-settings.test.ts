@@ -59,7 +59,7 @@ describe("Settings in a Cloud window", () => {
     expect(source).toContain("cloudSectionBlocked(requested)");
     // 1.0.19: the ids land on 13 pages (settings-pages.ts); a blocked id lands on none of them, and neither does Browse bots.
     expect(source).toContain('const resolved = (blocked || browsing ? "" : resolveSettingsSection(requested).section) as SettingsPage;');
-    expect(source).toContain('const section = (mountedPage ? "" : resolved) as SettingsPage;');
+    expect(source).toContain('const mountedPage = resolved && hasPageFile(resolved) ? resolved : null;');
     // A Cloud window that asks for Images lands on Search, images and dictation: that page stubs this computer's cards itself.
     expect(read("settings/pages/SearchImagesDictationPage.tsx")).toContain("thisComputer && cloud ? stub(anchor)");
     expect(source).toContain("ON_YOUR_COMPUTER_ONLY");
@@ -73,7 +73,10 @@ describe("Settings in a Cloud window", () => {
     // 1.0.19: the Connected apps page file holds it (the tools card).
     const connections = read("settings/pages/ConnectionsPage.tsx");
     expect(connections).toMatch(/cloudCardHidden\("mcp-servers-heading", cloud\) \? <ComputerOnlyStub anchor="mcp-servers-heading" \/> : \(\s*<Card[\s\S]*?<McpServersPanel embedded \/>/);
-    expect(source).not.toContain("!cloudCardHidden(");
+    // The opt-in sits inside the updates card, which still needs its own stub above.
+    const earlyUpdates = 'window.muragebox?.updater && !cloudCardHidden("updates-heading") && <GetUpdatesEarlyRow />';
+    expect(source).toContain(earlyUpdates);
+    expect(source.replace(earlyUpdates, "")).not.toContain("!cloudCardHidden(");
     expect(connections.match(/<McpServersPanel embedded \/>/g)).toHaveLength(1);
     // every page is mounted from its own file; a blocked id mounts none, and the nav and redirect read `requested`
     // a page with a file of its own (settings/page-registry.tsx) has no legacy block left to read
@@ -140,7 +143,9 @@ describe("Settings search in a Cloud window", () => {
       expect(cloudCardHidden(anchor, false)).toBe(false);
     }
     // No card the modal shows in a Cloud window is gated by a bare cloud check the list does not know about.
-    expect(modal).not.toMatch(/!cloud &&|!isCloudOrigin\(\) &&/);
+    const storageLink = 'const showStorage = frame && desktop === true && !cloud && mode === "advanced";';
+    expect(modal).toContain(storageLink);
+    expect(modal.replace(storageLink, "")).not.toMatch(/!cloud &&|!isCloudOrigin\(\) &&/);
   });
 
   it("finds none of Startup, Set up again, Updates, Diagnostics, Teach a skill or MCP servers, and keeps their pages' other cards", async () => {

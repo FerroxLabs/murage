@@ -31,6 +31,7 @@ import { Count } from "@/components/ui/Badge";
 import { Lead, Row as KitRow, Rows } from "@/components/ui/Row";
 import { CardSubhead } from "@/components/ui/Card";
 import { CardFoot } from "./TodayCards";
+import { coverRequests } from "./board-hold";
 import { RawDetails } from "./RawDetails";
 import { say } from "./say";
 import type { TodayQuickSlot } from "./today-quick";
@@ -46,8 +47,7 @@ export interface NeedsBlockProps {
   mode?: "calm" | "all";
   /** the count, for the one row shown while it is known but no row is read yet */
   count: number | undefined;
-  /** the count could not be refreshed (`useNeedsSummary().stale`): "Checking what needs you." over the rows as last
-   *  read, and a stale zero never reads as "Nothing needs you" */
+  /** The count or rows may be out of date. A stale zero never reads as "Nothing needs you". */
   stale?: boolean;
   onOpenLine: (line: NeedsLine) => void;
   /** the Needs you door */
@@ -86,7 +86,7 @@ function Row({ line, onOpen, answer, said, avatar, next, first }: { line: NeedsL
   const text = answer && said ? said : say(line.text);
   const act = say(line.act);
   return (
-    <li data-today-row={line.id} data-lead="" data-first={first ? "" : undefined} className={cn("lk-item", steady)}>
+    <li data-today-row={line.id} data-lead="" data-first={first ? "" : undefined} data-review={line.request?.review ? "" : undefined} className={cn("lk-item", steady)}>
       <div className="lk-row" data-press="" data-wrap="" data-acts={answer ? "" : undefined}>
         <span className="lk-row-lead">{avatar ?? <Lead icon={line.kind in MARK ? MARK[line.kind as keyof typeof MARK] : TriangleAlert} tone="warn" />}</span>
         <div className="lk-row-main">
@@ -122,6 +122,8 @@ export function NeedsBlock({ needs, expanded, onExpand, onCollapse, mode = "calm
   const openRows = () => section.current?.querySelectorAll<HTMLElement>("li[data-today-row]:not([data-needs-resolved])") ?? [];
   // The mouse's height on the page while it is over the list, a finger's while it is down.
   const pointerY = useRef<number | null>(null);
+  // A finger is down, or its click has not come yet: a row the mouse had fixed must not grow under it in between.
+  const tapping = useRef(false);
   const [staleShown, setStaleShown] = useState(stale);
   if (!held && staleShown !== stale) setStaleShown(stale);
   // Rows above the pointer stay exactly as they are; its own row and those below it may grow, which moves nothing under it.
@@ -131,7 +133,8 @@ export function NeedsBlock({ needs, expanded, onExpand, onCollapse, mode = "calm
       if (box.height <= 0) continue;
       heights.current.set(row.dataset.todayRow!, box.height);
       row.style.setProperty("--row", `${box.height}px`);
-      row.toggleAttribute("data-fixed", y !== null && box.bottom <= y);
+      if (y !== null && box.bottom <= y) row.setAttribute("data-fixed", "");
+      else if (!tapping.current) row.removeAttribute("data-fixed");
     }
     if (!held) return;
     // An answer or a new request: the next waiting lines go below the last one, and wait while the pointer is down there.
@@ -196,7 +199,13 @@ export function NeedsBlock({ needs, expanded, onExpand, onCollapse, mode = "calm
     // the last row answered: the block's heading (every state draws it), so focus is never dropped on the page
     (next ?? document.getElementById("today-needs"))?.focus({ preventScroll: pointer.current || !keyboard.current });
   });
-  if (!held && (needs.checking || (stale && needs.nothing))) {
+  const shown = held ?? liveShown;
+  const drawn = new Set(shown.map(line => line.id));
+  // An approval in view takes over only once its details and buttons mount.
+  useLayoutEffect(() => coverRequests(needs.all.flatMap(({ id, kind, request }) =>
+    request && (drawn.has(id) ? kind === "question" : !all) ? [`${request.threadId}:${request.messageId}`] : []
+  )), [needs, shown, all]);
+  if (!held && needs.checking && !needs.all.length) {
     return (
       <section aria-labelledby="today-needs" className="lk-card">
         <div className="lk-card-head"><h2 id="today-needs" tabIndex={-1} className="lk-card-title focus:outline-none">{title}</h2></div>
@@ -207,14 +216,12 @@ export function NeedsBlock({ needs, expanded, onExpand, onCollapse, mode = "calm
   if (!held && needs.nothing) {
     return (
       <section aria-labelledby="today-needs" data-needs="quiet" className="lk-quiet">
-        <span aria-hidden="true" className="lk-dot" data-tone="ok" />
-        <h2 id="today-needs" tabIndex={-1} className="focus:outline-none">{t("ux.l2a.today.needs.none")}</h2>
+        {!stale && <span aria-hidden="true" className="lk-dot" data-tone="ok" />}
+        <h2 id="today-needs" tabIndex={-1} className="focus:outline-none">{stale ? t("ux.l2a.door.needsStale", { label: title }) : t("ux.l2a.today.needs.none")}</h2>
       </section>
     );
   }
-  const shown = held ?? liveShown;
   const live = new Map(needs.all.map(line => [line.id, line]));
-  const drawn = new Set(shown.map((line) => line.id));
   const hidden = needs.all.filter((line) => !drawn.has(line.id)).length;
   const decide = shown.filter((line) => line.level === "decide");
   const look = shown.filter((line) => line.level === "look");
@@ -224,6 +231,7 @@ export function NeedsBlock({ needs, expanded, onExpand, onCollapse, mode = "calm
   const rest = all && needs.rest;
   // Nothing owed: what is worth a look is the card itself, with its own count.
   const lookOnly = decide.length === 0 && look.length > 0 && !count;
+  const label = lookOnly ? t("ux.l2a.today.needs.look") : title;
   const total = lookOnly ? needs.look : count;
   const firstLive = plain ? undefined : decide.find((line) => live.has(line.id) && line.request)?.id;
   const answerFor = (line: NeedsLine): ReactNode => {
@@ -249,20 +257,21 @@ export function NeedsBlock({ needs, expanded, onExpand, onCollapse, mode = "calm
   return (
     <section ref={section} aria-labelledby="today-needs" data-needs={all ? "all" : "capped"} className="lk-card t-needs"
       // Only a mouse can leave the list by moving. A finger's own leave comes with every tap: its next tap outside lets go.
-      onPointerOver={quickAnswer && ((event) => { if (event.pointerType !== "mouse") return; keyed.current = false; pointer.current = true; hold(event.clientY); })}
+      onPointerOver={quickAnswer && ((event) => { if (event.pointerType !== "mouse") return; tapping.current = false; keyed.current = false; pointer.current = true; hold(event.clientY); })}
       onPointerLeave={quickAnswer && ((event) => { hold(null); if (event.pointerType !== "mouse") return; pointer.current = false; if (!keyboard.current) letGo(event.relatedTarget, true); })}
-      onPointerDown={quickAnswer && ((event) => { keyed.current = false; hold(event.clientY); })}
+      onPointerDown={quickAnswer && ((event) => { tapping.current = event.pointerType !== "mouse"; keyed.current = false; hold(event.clientY); })}
+      onPointerCancel={quickAnswer && (() => { tapping.current = false; hold(null); })}
       // A screen reader sends a click and nothing before it.
-      onClickCapture={quickAnswer && (() => hold())}
+      onClickCapture={quickAnswer && (() => { tapping.current = false; hold(); })}
       onKeyDown={quickAnswer && (() => { keyboard.current = true; hold(); })}
       onFocus={quickAnswer && (() => { if (keyed.current) { keyboard.current = true; hold(); } })}>
       <div className="lk-card-head">
-        <h2 id="today-needs" tabIndex={-1} className="lk-card-title focus:outline-none">{lookOnly ? t("ux.l2a.today.needs.look") : title}</h2>
-        {/* The count of an old read is not a count: the line below says it is being checked. */}
+        <h2 id="today-needs" tabIndex={-1} className="lk-card-title focus:outline-none">
+          {staleShown ? <span role="status" data-needs-stale="">{t("ux.l2a.door.needsStale", { label })}</span> : label}
+        </h2>
         {total !== undefined && total > 0 && !staleShown && <Count value={total} loud={!lookOnly} />}
       </div>
       {quickAnswer && <p role="status" className="sr-only">{justAnswered && `${wordsOf(justAnswered)} ${t("questions.answered")}`}</p>}
-      {staleShown && <p role="status" data-needs-stale="" className="lk-meta px-4 pb-1">{t("ux.l2a.today.needsChecking")}</p>}
       {shown.length === 0 ? (
         // Owed, but no row read yet (or none Today can name): one row to the door. Never "Nothing needs you" here.
         <Rows><KitRow title={count === 1 ? t("ux.l2a.tag.needsOne") : t("ux.l2a.tag.needsMany", { n: count ?? needs.unnamed })} meta={t("ux.l2a.today.openNeeds")} onOpen={onOpenDoor} /></Rows>

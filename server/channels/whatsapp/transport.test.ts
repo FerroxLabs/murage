@@ -79,6 +79,16 @@ it("forwards link events only to the link listener and connection state to healt
   expect(f.transport.self()).toEqual({ pn: "15550001111@s.whatsapp.net", lid: "99@lid" });
   expect(JSON.stringify(f.health)).not.toContain("2@qr");
 });
+it("names a phone only while that phone is connected", async () => {
+  const f = scripted(); await f.start();
+  const self = { pn: "15550001111@s.whatsapp.net" };
+  f.children[0].say({ kind: "connection", state: "linking", self });
+  expect(f.transport.self()).toBeNull();
+  f.children[0].say({ kind: "connection", state: "connected", self });
+  expect(f.transport.self()).toEqual(self);
+  f.children[0].say({ kind: "connection", state: "logged-out", self });
+  expect(f.transport.self()).toBeNull();
+});
 it("hands over an inbound message and sends the bridge ack only when the service calls ack", async () => {
   const f = scripted(); await f.start();
   f.children[0].say({ kind: "inbound", seq: 9, envelope });

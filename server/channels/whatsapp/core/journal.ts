@@ -20,6 +20,8 @@ export interface JournalRow {
   id: string;
   done: boolean;
   doneAt?: number;
+  /** The bound number, written only when the phone-signed credentials proved it as the message was stored. Without it a row never runs. */
+  provenFor?: string;
   /** The serialised message (BufferJSON form), opaque here. */
   payload?: unknown;
 }
@@ -40,6 +42,17 @@ export function pendingBatch(rows: readonly JournalRow[], limit: number = JOURNA
   return { rows: pending.slice(0, limit), truncated: pending.length > limit };
 }
 
+/**
+ * Per-message keys WhatsApp puts beside the text (messageContextInfo). Nothing here reads them, and they are not
+ * kept on disk, as with the `message-secret` records (core/auth-store.ts).
+ */
+const UNSTORED_MESSAGE_FIELDS: ReadonlySet<string> = new Set(["messageSecret", "botMessageSecret"]);
+
+/** The one way a row becomes a line of the journal file: the fields above are left out at any depth. */
+export function journalLine(row: JournalRow): string {
+  return `${JSON.stringify(row, (key, value) => (UNSTORED_MESSAGE_FIELDS.has(key) ? undefined : value))}\n`;
+}
+
 export const journalKey = (remoteJid: string, id: string): string => `${remoteJid}\u0000${id}`;
 
 /** True when this message is already in the journal (Baileys can redeliver an upsert). */
@@ -57,7 +70,7 @@ export function parseJournal(text: string): { rows: JournalRow[]; skipped: numbe
     try {
       const value = JSON.parse(line) as Partial<JournalRow>;
       if (value && typeof value.seq === "number" && Number.isInteger(value.seq) && typeof value.id === "string" && typeof value.remoteJid === "string" && typeof value.receivedAt === "number") {
-        rows.push({ seq: value.seq, receivedAt: value.receivedAt, remoteJid: value.remoteJid, id: value.id, done: value.done === true, ...(typeof value.doneAt === "number" ? { doneAt: value.doneAt } : {}), ...(value.payload !== undefined ? { payload: value.payload } : {}) });
+        rows.push({ seq: value.seq, receivedAt: value.receivedAt, remoteJid: value.remoteJid, id: value.id, done: value.done === true, ...(typeof value.doneAt === "number" ? { doneAt: value.doneAt } : {}), ...(typeof value.provenFor === "string" ? { provenFor: value.provenFor } : {}), ...(value.payload !== undefined ? { payload: value.payload } : {}) });
       } else skipped++;
     } catch {
       skipped++;

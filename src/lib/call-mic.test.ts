@@ -402,7 +402,7 @@ describe("Capture on native frames", () => {
     await mic.start({ endpointMs: 300 });
     for (let i = 0; i < 4; i += 1) bridge.emit({ type: "mic", session: "s1", pcm: loud() });
     await settle();
-    expect(lines).toEqual([{ text: "…", partial: true }]);
+    expect(lines).toEqual([{ text: "…", partial: true, beganAt: expect.any(Number) }]);
 
     mic.resetDetection();
     expect(vadReset).toHaveBeenCalled();
@@ -583,7 +583,7 @@ describe("Capture on native frames", () => {
       await vi.waitFor(() => expect(lines.at(-1)).toMatchObject({ text: "Blues Brothers,", partial: false }));
       // the call opens the next turn: the utterance under way is its start
       await mic.start({ endpointMs: 300 });
-      expect(lines.at(-1)).toEqual({ text: "…", partial: true });
+      expect(lines.at(-1)).toEqual({ text: "…", partial: true, beganAt: expect.any(Number) });
       frames(bridge, loud, 2);
       frames(bridge, quiet, 5);
       await settle();
@@ -889,5 +889,183 @@ describe("capture times from the native source (Astra 3 I3)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// When a line's speech began: a spoken answer to a request is timed by it.
+describe("beganAt", () => {
+  class HandSource {
+    opened = false;
+    onFrame: ((frame: Float32Array) => void) | null = null;
+    async open(onFrame: (frame: Float32Array) => void) {
+      this.opened = true;
+      this.onFrame = onFrame;
+    }
+    close() {}
+  }
+  let source: HandSource;
+  const pass = async (frames: number, level = 0) => {
+    for (let i = 0; i < frames; i += 1) {
+      await vi.advanceTimersByTimeAsync(64);
+      source.onFrame!(new Float32Array(FRAME).fill(level));
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  };
+  let bridge: { line: (line: unknown) => void };
+  const ready = async (kind: "apple" | "flux") => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    source = new HandSource();
+    bridge = { line: () => {} };
+    vi.stubGlobal("window", { muragebox: { speechStart: async () => {}, speechStop: async () => {}, speechFeed: () => {}, onSpeechTranscript: (fn: (line: unknown) => void) => ((bridge.line = fn), () => {}), onSpeechEnd: () => () => {} } });
+    const mic = createCallMic(kind, { source });
+    const lines: Array<{ text?: string; partial?: boolean; beganAt?: number }> = [];
+    mic.onLine((line) => lines.push(line));
+    await openWithSilero(mic);
+    await mic.start({ endpointMs: 640 });
+    return { mic, lines };
+  };
+  afterEach(() => vi.useRealTimers());
+
+  it("Flux: the start of the speech, on the first sign and on the final that lands 3 s later", async () => {
+    vi.stubGlobal("fetch", async () => new Promise((resolve) => setTimeout(() => resolve(new Response(JSON.stringify({ text: "yes" }))), 3_000)));
+    const { lines } = await ready("flux");
+    await pass(20);
+    // the clip begins three frames before the speech, and its words can too
+    const began = performance.now() - 192;
+    await pass(6, 0.3);
+    await pass(70);
+    expect(lines).toEqual([{ text: "…", partial: true, beganAt: began }, expect.objectContaining({ text: "yes", partial: false, beganAt: began })]);
+  });
+
+  it("Flux: a second utterance said while the first was out keeps its own start", async () => {
+    vi.stubGlobal("fetch", async () => new Promise((resolve) => setTimeout(() => resolve(new Response(JSON.stringify({ text: "yes" }))), 3_000)));
+    const { mic, lines } = await ready("flux");
+    const first = performance.now();
+    await pass(6, 0.3);
+    await pass(12);
+    const second = performance.now();
+    await pass(6, 0.3);
+    await pass(40);
+    await mic.start({ endpointMs: 640 });
+    await pass(60);
+    // its clip begins with the two quiet frames kept since the first one ended
+    expect(lines.filter((l) => l.partial === false).map((l) => l.beganAt)).toEqual([first, second - 128]);
+  });
+
+  it("Apple: the first speech of the recognition, partial and final; without any, not known", async () => {
+    const { mic, lines } = await ready("apple");
+    bridge.line({ text: "hm", partial: true });
+    expect(lines.at(-1)).not.toHaveProperty("beganAt");
+    await mic.start({ endpointMs: 640 });
+    await pass(20);
+    const began = performance.now();
+    await pass(6, 0.3);
+    bridge.line({ text: "oui", partial: true });
+    await pass(20);
+    await pass(6, 0.3);
+    bridge.line({ text: "oui", partial: false });
+    expect(lines.slice(1).map((l) => l.beganAt)).toEqual([began, began]);
+  });
+
+  it("Apple: a cough that gave no words does not date what is said much later", async () => {
+    const { lines } = await ready("apple");
+    await pass(2, 0.3);
+    await pass(100);
+    const began = performance.now();
+    await pass(6, 0.3);
+    bridge.line({ text: "yes", partial: true });
+    expect(lines.at(-1)?.beganAt).toBe(began);
+  });
+
+  it("Flux: after a stall the start is not known, and once the sound comes in step again it is", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ text: "yes" })));
+    const { mic, lines } = await ready("flux");
+    await pass(20);
+    await vi.advanceTimersByTimeAsync(1_000); // nothing handed over: what was said meanwhile is lost
+    await pass(6, 0.3);
+    await pass(20);
+    expect(lines.at(-1)).toMatchObject({ text: "yes", partial: false });
+    expect(lines.at(-1)).not.toHaveProperty("beganAt");
+    await mic.start({ endpointMs: 640 });
+    await pass(10);
+    const began = performance.now() - 192;
+    await pass(6, 0.3);
+    await pass(20);
+    expect(lines.at(-1)).toMatchObject({ text: "yes", partial: false, beganAt: began });
+  });
+
+  it("iPhone: sound that waited for a busy page is dated by when it was heard", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ text: "yes" })));
+    vi.useFakeTimers({ now: 1_000_000 });
+    const bridge = fakeNative();
+    const mic = createCallMic("flux", { source: new NativeFrameSource() });
+    const lines: Array<{ text?: string; partial?: boolean; beganAt?: number }> = [];
+    mic.onLine((line) => lines.push(line));
+    await openWithSilero(mic);
+    await mic.start({ endpointMs: 640 });
+    const send = async (...events: string[]) => {
+      for (const event of events) bridge.emit({ type: "mic", session: "s1", pcm: event });
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    for (let i = 0; i < 20; i += 1) { await vi.advanceTimersByTimeAsync(64); await send(quiet()); }
+    const began = performance.now() + 4 * 64;
+    await vi.advanceTimersByTimeAsync(10 * 64);
+    await send(quiet(), quiet(), quiet(), quiet(), loud(), loud(), loud(), loud(), loud(), loud());
+    for (let i = 0; i < 20; i += 1) { await vi.advanceTimersByTimeAsync(64); await send(quiet()); }
+    expect(lines.at(-1)).toMatchObject({ text: "yes", partial: false, beganAt: began - 192 });
+    mic.close();
+  });
+
+  it.each(["flux", "apple"] as const)("%s: a gap in the sound of a line leaves its start not known", async (kind) => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ text: "do it" })));
+    const { lines } = await ready(kind);
+    await pass(20);
+    await pass(6, 0.3); // a cough
+    await pass(2);
+    await vi.advanceTimersByTimeAsync(400); // "don't" is lost
+    await pass(6, 0.3);
+    if (kind === "apple") bridge.line({ text: "do it", partial: false });
+    await pass(20);
+    expect(lines.at(-1)).toMatchObject({ text: "do it", partial: false });
+    expect(lines.at(-1)).not.toHaveProperty("beganAt");
+  });
+
+  it("Apple: an older start of the recognizer that settles late does not say the newer one listens", async () => {
+    const { mic, lines } = await ready("apple");
+    const settle: Array<() => void> = [];
+    (window as unknown as { muragebox: { speechStart: unknown } }).muragebox.speechStart = () => new Promise<void>((resolve) => settle.push(resolve));
+    void mic.start({ endpointMs: 640 });
+    void mic.start({ endpointMs: 640 });
+    settle[0]();
+    await pass(20);
+    await pass(3, 0.3); // "don't", before the newer one listens
+    settle[1]();
+    await pass(3, 0.3);
+    bridge.line({ text: "do it", partial: false });
+    expect(lines.at(-1)).not.toHaveProperty("beganAt");
+  });
+
+  it("Flux: speech begun while muted has no known start", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ text: "do it" })));
+    const { mic, lines } = await ready("flux");
+    await pass(20);
+    mic.setMuted(true);
+    await pass(3, 0.01); // "don't", softly
+    mic.setMuted(false);
+    await pass(6, 0.3);
+    await pass(20);
+    expect(lines.at(-1)).toMatchObject({ text: "do it", partial: false });
+    expect(lines.at(-1)).not.toHaveProperty("beganAt");
+  });
+
+  it("the helper's own microphone: not known, the page never hears it", async () => {
+    let line: (line: unknown) => void = () => {};
+    vi.stubGlobal("window", { muragebox: { speechStart: async () => {}, speechStop: async () => {}, onSpeechTranscript: (fn: (line: unknown) => void) => ((line = fn), () => {}), onSpeechEnd: () => () => {} } });
+    const mic = createFallbackMic();
+    const lines: unknown[] = [];
+    mic.onLine((l) => lines.push(l));
+    await mic.start({ endpointMs: 640 });
+    line({ text: "yes", partial: false });
+    expect(lines).toEqual([{ text: "yes", partial: false }]);
   });
 });

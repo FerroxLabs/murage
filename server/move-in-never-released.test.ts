@@ -54,11 +54,15 @@ describe("a first Downloads listing that is never released", () => {
       return bots.body.bots.find((bot: { id: string }) => bot.id === chiefId).messages
         .flatMap((message: { card?: { setup?: { key: string } } }) => message.card?.setup ? [message.card.setup.key] : []);
     };
+    expect(existsSync(marker())).toBe(false);
+    const press = call("POST", "/api/move-in/grok", {}, 10_000);
+    await vi.waitFor(() => expect(existsSync(marker())).toBe(true), { timeout: 5000 });
     const hello = await call("POST", "/api/setup/skip", { step: "hello" });
     expect(hello.status).toBe(200);
     if (hello.body.next === "detect") await call("POST", "/api/setup/answer", { step: "detect", answer: "Seen it" });
     await vi.waitFor(() => expect(existsSync(marker())).toBe(true), { timeout: 5000 });
     expect(await cards()).not.toContain("flux:key");
+    expect((await press).status).toBe(503);
     // The release file is never written. The setup view is polled, as the first-run chrome does.
     await vi.waitFor(async () => {
       expect((await call("GET", "/api/setup")).status).toBe(200);

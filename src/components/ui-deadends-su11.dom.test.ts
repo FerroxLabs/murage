@@ -36,6 +36,7 @@ vi.mock("@/state/store", async (original) => {
 vi.mock("@/components/today/use-engine-health", () => ({ useEngineHealthAnswer: () => null }));
 vi.mock("@/lib/use-surface", async (original) => ({ ...(await original<typeof import("@/lib/use-surface")>()), useDesktopSurface: () => true }));
 
+import "@/lib/settings-copy";
 import { EnginesSettings } from "./EnginesSettings";
 import { McpOwnAppForm } from "./McpOwnAppForm";
 import { BotEmailAccountCard, BotEmailSection, BotEmailStub } from "./BotEmailSettings";
@@ -117,4 +118,15 @@ describe("SU11 every site has its one action or line", () => {
     expect(container.querySelector('[data-testid="project-reopen-needs-app"]')).toBeNull();
     expect(buttons().map((node) => node.textContent)).toContain(t("projects.lifecycle.reopen"));
   });
+});
+
+it("local evidence keeps sign-in available without claiming an account", async () => {
+  fixture.instances = [{
+    instanceId: "fixture", driverKind: "copilotAgent", displayName: "Copilot", enabled: true,
+    snapshot: { state: "available", signInAnswerIsLocalHint: true, authUnverified: true }, models: { default: "m", options: [] },
+    install: { signInCommand: "copilot login", docsUrl: "https://docs.invalid" },
+  } as unknown as InstanceInfo];
+  await render(createElement(EnginesSettings));
+  expect(container.textContent).not.toContain("Signed in.");
+  expect(container.querySelector("[data-engine-signin-button]")?.textContent ?? "").toContain(t("engineSignIn.button", { name: "Copilot" }));
 });

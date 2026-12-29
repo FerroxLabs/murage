@@ -11,6 +11,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { closePhonePairingOutcome, closePhonePairingIfOwned } from "@/lib/phone-setup";
+import { PAIRING_STILL_OPEN, PhoneSetupFlowView } from "./PhoneSetupFlow";
 import { DISMISS_FAILED } from "@/lib/announcements";
 import { saveHelloAnswer, SIGNUP_FAILED_NOTE, type HelloAnswerDeps } from "./FirstRunHelloCard";
 import { DeletionNoteBanner } from "./DeletionNoteBanner";
@@ -56,7 +57,7 @@ describe("High: Composer, Send while an intake question is open", () => {
   it("says so when the message could not be recorded as the answer, without calling the send failed", () => {
     noSwallow(source);
     // PHONE-INTAKE-NOTICE: replyAlongside reports "refused" for a failed POST; the door (surface remote) never posts
-    expect(source).toContain("void replyAlongside(bot.id, question, requestText, api, surface).then((outcome) => {");
+    expect(source).toContain("void replyAlongside(bot.id, question, requestText, (path, init) => api(path, init, undefined, undefined, active), surface).then((outcome) => {");
     expect(source).toContain('else if (outcome === "refused") setIntakeNotice(INTAKE_NOT_RECORDED);');
     expect(source).toContain('data-testid="intake-reply-notice"');
     expect(source).toMatch(/INTAKE_NOT_RECORDED = "Your message was sent\./);
@@ -214,8 +215,12 @@ describe("High: Cancel on phone pairing", () => {
     const source = read("./PhoneSetupFlow.tsx");
     expect(source).not.toMatch(/void closePhonePairingIfOwned\(/);
     expect(source.match(/closeOwnedPairing\(/g)!.length).toBeGreaterThanOrEqual(3);
-    expect(source).toContain("Retry closing the code");
-    expect(source).toContain("The pairing code is still open.");
+    const view = renderToStaticMarkup(createElement(PhoneSetupFlowView, {
+      controller: { phase: "intro", email: "", remoteAccess: { state: "off" }, error: PAIRING_STILL_OPEN, pairingCloseFailed: true } as never,
+      variant: "settings",
+    }));
+    expect(view).toContain("Retry closing the code");
+    expect(view).toContain("The pairing code is still open.");
   });
 });
 

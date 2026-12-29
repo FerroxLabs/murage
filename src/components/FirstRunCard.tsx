@@ -14,6 +14,7 @@
 // is still there tomorrow, every action happens where the person is
 // standing, and nothing sends anybody to Settings.
 
+import FluxWordmark from "./FluxWordmark";
 import { LazyFirstRunPhoneCard } from "./FirstRunPhoneCardLazy";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 
@@ -37,7 +38,6 @@ import {
   FIRST_RUN_FOCUS,
   FIRST_RUN_PRIMARY,
   FIRST_RUN_STACK,
-  FIRST_RUN_QUIET,
   FirstRunBubble,
   FirstRunFailure,
   FirstRunLine,
@@ -47,6 +47,7 @@ import {
   forgetSetupView,
   useSetupReadGaveUp,
   useSetupView,
+  useChatSetupView,
 } from "./FirstRunChrome";
 import { FirstRunFluxCard, FirstRunNoKeyCard } from "./FirstRunFluxCard";
 import { FirstRunHelloCard } from "./FirstRunHelloCard";
@@ -81,12 +82,12 @@ export function FirstRunCard({ bot, message }: { bot: Bot; message: Message }) {
   // steps are passed over by themselves so the flow goes straight on to the jobs.
   if (isCloudHome()) {
     const passed = CLOUD_PASSED_CARDS[card.variant];
-    if (passed !== undefined) return passed === "none" ? null : <CloudPassedStep step={passed} settled={settled} />;
+    if (passed !== undefined) return passed === "none" ? null : <PassedStep step={passed} settled={settled} />;
   }
   const heading = stepHeadingFor(card.variant);
   const body = firstRunCardBody(bot, message, card.variant, settled);
   if (!body) return null;
-  if (!heading) return body;
+  if (!heading || card.variant === "key") return body;
   return (
     <div className="w-full min-w-0">
       <FirstRunStepHeading>{heading}</FirstRunStepHeading>
@@ -131,7 +132,7 @@ export function cloudPassState(input: { settled: boolean; view: unknown; readGav
   return "passing";
 }
 
-/** The one call that passes a step over: `detect` is answered the way its own button answers it, `flux` is skipped. */
+/** The one call that passes a step over: `detect` is answered once the report is shown, `flux` is skipped. */
 export function passCloudStep(
   step: "detect" | "flux",
   deps: { answer: typeof answerSetupStep; skip: typeof skipSetupStep } = { answer: answerSetupStep, skip: skipSetupStep },
@@ -140,11 +141,11 @@ export function passCloudStep(
 }
 
 /**
- * Passes a step over for a Cloud home and draws nothing, unless that fails: then one plain line and a way to try again.
- * `detect` is answered the way its own button answers it. `flux` is skipped only while no Flux key is saved; with a key the
+ * Records the detection report or passes a Cloud step and draws nothing, unless that fails: then one plain line and a way to try again.
+ * `detect` is answered once the report is shown. `flux` is skipped only while no Flux key is saved; with a key the
  * step finishes by itself.
  */
-function CloudPassedStep({ step, settled }: { step: "detect" | "flux"; settled: boolean }) {
+function PassedStep({ step, settled }: { step: "detect" | "flux"; settled: boolean }) {
   const { view } = useSetupView();
   const readGaveUp = useSetupReadGaveUp();
   const [failure, setFailure] = useState("");
@@ -190,7 +191,7 @@ function CloudPassedStep({ step, settled }: { step: "detect" | "flux"; settled: 
 function FirstRunStepHeading({ children }: { children: ReactNode }) {
   return (
     <div className="mb-2 mt-4 flex items-center gap-3 first:mt-0" role="separator" aria-label={String(children)}>
-      <span className="text-[11px] font-semibold uppercase tracking-[0.16em] text-ink-secondary">{children}</span>
+      <span className="text-[11px] font-semibold uppercase tracking-[0.16em] text-ink-secondary">{children === FIRST_RUN_COPY.flux.key.cardTitle ? <FluxWordmark /> : children}</span>
       <span className="h-px flex-1 bg-hairline/50" aria-hidden="true" />
     </div>
   );
@@ -214,7 +215,7 @@ function firstRunCardBody(bot: Bot, message: Message, variant: SetupCardVariant,
       return (
         <div className={FIRST_RUN_STACK}>
           <FirstRunSampleBriefCard hook />
-          <FirstRunFluxCard settled={settled} />
+          <FirstRunFluxCard settled={settled} bot={bot} />
         </div>
       );
     case "no-key":
@@ -291,7 +292,7 @@ function firstRunCardBody(bot: Bot, message: Message, variant: SetupCardVariant,
  * is the exact small lie this variant exists to avoid.
  */
 function FirstRunAgentsCard({ bot, settled }: { bot: Bot; settled: boolean }) {
-  const { view } = useSetupView();
+  const view = useChatSetupView(bot);
   const detect = FIRST_RUN_COPY.agents.detect;
   const detection = firstRunDetection(view);
   if (!view) return null;
@@ -304,7 +305,7 @@ function FirstRunAgentsCard({ bot, settled }: { bot: Bot; settled: boolean }) {
   // its engine being one that can answer here. Never the engine's default
   // model and never just a registered host: unsure is the Variant A line.
   const chiefEngineHere = !!view.chiefInstanceId && found.some((agent) => agent.id === view.chiefInstanceId);
-  const onLocal = chiefEngineHere ? view.chiefLocalModel : undefined;
+  const onLocal = chiefEngineHere && view.chiefLocalModel?.place === "here" ? view.chiefLocalModel : undefined;
   // The level, said once as an example, and only while it is true.
   const onAsk = permissionModeOf(bot) === "ask";
 
@@ -324,59 +325,8 @@ function FirstRunAgentsCard({ bot, settled }: { bot: Bot; settled: boolean }) {
 
       <FirstRunLine quiet>{detect.closing}</FirstRunLine>
       {onAsk && <FirstRunLine quiet>{detect.askLevel}</FirstRunLine>}
-      <FirstRunDetectOnward settled={settled} />
+      <PassedStep step="detect" settled={settled} />
     </FirstRunBubble>
-  );
-}
-
-/**
- * THE WAY OUT OF THE DETECTION REPORT, AND WITHOUT IT THE FLOW STOPS HERE.
- *
- * `detect` is settled by `nothingToThinkWith(live) || setupStepAnswered`. On
- * a machine that has anything at all the first half is false, so the only
- * road out is a recorded answer — and until this control existed, nothing in
- * `src/` ever recorded one. `nextSetupStep` therefore returned `detect` for
- * ever and THE FLUX SCREEN WAS NEVER SHOWN to anybody with an engine, which
- * is most installs. The copy for this button had been written and was sitting
- * unused in `FIRST_RUN_COPY.agents.detect.action`.
- *
- * It rides on all three detection variants, because all three are the same
- * step and any of them can be the last card a person is looking at: what was
- * found, what came in the box, and the one nobody is signed in to.
- *
- * `settled` hides it rather than disabling it. A report that has been read is
- * history, and history does not carry a live button.
- */
-function FirstRunDetectOnward({ settled, label, ghost = false }: { settled: boolean; label?: string; ghost?: boolean }) {
-  const [acted, setActed] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState("");
-  const detect = FIRST_RUN_COPY.agents.detect;
-
-  const onward = async () => {
-    if (busy) return;
-    setBusy(true);
-    setFailure("");
-    try {
-      await answerSetupStep("detect", SETUP_DETECT_ANSWER);
-      setActed(true);
-    } catch (cause) {
-      // Said where it happened, and the button stays. A step that could not
-      // be recorded is a step to press again, not a dead end with a toast.
-      setFailure(failureText(cause, detect.failure));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  if (acted || settled) return null;
-  return (
-    <div className="mt-3 flex flex-col items-end">
-      <button type="button" disabled={busy} onClick={() => void onward()} className={`${ghost ? FIRST_RUN_QUIET : FIRST_RUN_PRIMARY} ${FIRST_RUN_FOCUS}`}>
-        {label ?? detect.action}
-      </button>
-      <FirstRunFailure message={failure} />
-    </div>
   );
 }
 
@@ -394,7 +344,7 @@ function FirstRunEngineRowView({ row }: { row: FirstRunEngineRow }) {
   return (
     <li className="flex items-start gap-2.5 rounded-lg border border-hairline/40 bg-inset px-3 py-2">
       <span aria-hidden="true" className="mt-0.5 shrink-0 text-ink-secondary">
-        {row.icon === "local" ? "▢" : "☁"}
+        {row.icon && (row.icon === "local" ? "▢" : "☁")}
       </span>
       <span className="min-w-0 flex-1">
         <span className="block text-[14px] font-medium text-ink">{row.title}</span>
@@ -546,10 +496,8 @@ function FirstRunBareAgentsCard({
     <FirstRunBubble>
       <FirstRunLine>{copy.body}</FirstRunLine>
       <FirstRunLine>{copy.second}</FirstRunLine>
-      {/* This card answers the DETECTION step when it is detection's own
-          report, and the Flux step when it is that step's opening. Only the
-          first is a question with a way on. */}
-      {onward && <FirstRunDetectOnward settled={settled} />}
+      {/* Only the detection report advances this step. The Flux opening has its own controls. */}
+      {onward && <PassedStep step="detect" settled={settled} />}
     </FirstRunBubble>
   );
 }

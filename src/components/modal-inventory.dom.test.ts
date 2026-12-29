@@ -18,7 +18,7 @@ import { SectionContextDialog } from './SectionContextDialog';
 import { createUndoHost } from '../lib/undo';
 import { UndoToastHost } from './ui/UndoToast';
 const fixture = vi.hoisted(() => ({ dispatch: vi.fn(), state: { bots: [], groups: [], routineRuns: [], config: null } }));
-vi.mock('../state/store', () => ({ useStore: () => ({ state: fixture.state, dispatch: fixture.dispatch }), api: vi.fn(async () => ({ text: '', maxBytes: 24000, updatedAt: null })) }));
+vi.mock('../state/store', () => ({ useStoreIfAny: () => ({ state: fixture.state }), useStore: () => ({ state: fixture.state, dispatch: fixture.dispatch }), api: vi.fn(async () => ({ text: '', maxBytes: 24000, updatedAt: null })) }));
 let restore: () => void;
 beforeAll(() => { restore = installDOMHarness(); });
 afterAll(() => restore());

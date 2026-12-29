@@ -34,7 +34,7 @@ import { ARTIFACT_PREVIEW_MAX_BYTES, ARTIFACT_TEXT_EXTENSIONS, ArtifactError, ar
 import { GENERATED_IMAGE_MAX_BYTES, IMAGE_MAX_BYTES, saveReceiptImage, writeNewReceiptImage, type SavedAttachment } from "./attachments.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import type { Store } from "./store.ts";
-import { turnSucceeded } from "./turn-outcome.ts";
+import { turnWorkWhole } from "./turn-outcome.ts";
 import { murageLine } from "./murage-line.ts";
 
 export type TerminalTurnEvent = Extract<RuntimeEvent, { type: "turn.completed" }>;
@@ -307,7 +307,7 @@ export function createOutputPublisher(deps: OutputPublicationDeps): OutputPublis
   };
 
   const sweep = async (snapshot: OutputSnapshot, event: TerminalTurnEvent) => {
-    const succeeded = turnSucceeded(event);
+    const succeeded = turnWorkWhole(event);
     const after = listOutputs(snapshot.root);
     if (!after || after.directory.dev !== snapshot.directory.dev || after.directory.ino !== snapshot.directory.ino) { log("output folder was replaced during the turn; nothing was published automatically"); return; }
     if (snapshot.incomplete) { log("output folder exceeded the sweep budget before the turn; nothing was published automatically"); return; }

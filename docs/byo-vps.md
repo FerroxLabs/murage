@@ -13,7 +13,7 @@ passphrase, and never runs an agent remotely.
 - Explicit **Cloud** with the **Self-hosted VPS** backend provisions or starts the container. **Auto** reuses
   a ready container by default; an off-by-default **Start hosted computer automatically** switch lets that bot prepare
   or wake its managed container when needed.
-- Interactive **Take control** through a temporary SSH tunnel. The app binds noVNC only to a random
+- Interactive **Take over** through a temporary SSH tunnel. The app binds noVNC only to a random
   `127.0.0.1` port on your computer, closes the tunnel with the viewer, and never publishes VNC on the VPS.
 
 ## Prerequisites

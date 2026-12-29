@@ -34,13 +34,20 @@ const REMOVERS: ReadonlyArray<[engine: string, remove: Remover]> = [
   ["fuigoAgent", removeFuigoLocalHost],
 ];
 
-export function removeLocalHostInjections(host: LocalHost, env: Env = process.env): LocalServerCleanupReport[] {
+export function removeLocalHostInjections(host: LocalHost, env: Env = process.env,
+  engines: readonly { driver: string; environment?: Env }[] = []): LocalServerCleanupReport[] {
   // Built-in loopback hosts are shared with every other app on this machine
   // and are never "removed"; only a server the user added owns its entries.
   if (host.source !== "added") return [];
   return REMOVERS.map(([engine, remove]) => {
     try {
-      return { engine, status: remove(host, env) };
+      let status = remove(host, env);
+      if (engine === "droidAgent" || engine === "grokAgent" || engine === "opencodeGo") {
+        for (const { driver, environment } of engines) {
+          if (driver === engine && environment && remove(host, { ...env, ...environment }) === "removed") status = "removed";
+        }
+      }
+      return { engine, status };
     } catch (error) {
       // NativeConfigRefusal messages carry only a display path and repair
       // guidance; anything else is summarized so no file content leaks.

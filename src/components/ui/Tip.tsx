@@ -18,11 +18,15 @@ const EDGE = 8;
 export type TipSide = "above" | "below";
 
 /** Where the tip goes: above unless it would leave the window, then below; its left edge kept inside the window. */
-export function placeTip(anchor: { top: number; bottom: number; left: number; width: number }, tip: { width: number; height: number }, viewportWidth: number): { side: TipSide; top: number; left: number } {
+export function placeTip(anchor: { top: number; bottom: number; left: number; width: number }, tip: { width: number; height: number }, viewportWidth: number, card?: { left: number; right: number }): { side: TipSide; top: number; left: number } {
   const side: TipSide = anchor.top - tip.height - EDGE >= 0 ? "above" : "below";
   const top = side === "above" ? anchor.top - tip.height - 6 : anchor.bottom + 6;
   const centred = anchor.left + anchor.width / 2 - tip.width / 2;
-  const left = Math.max(EDGE, Math.min(centred, viewportWidth - tip.width - EDGE));
+  // Cards clip their contents. Prefer the visible part of the card when the whole tip fits there.
+  const start = Math.max(0, card?.left ?? 0);
+  const end = Math.min(viewportWidth, card?.right ?? viewportWidth);
+  const fits = end - start >= tip.width + 2 * EDGE;
+  const left = Math.max((fits ? start : 0) + EDGE, Math.min(centred, (fits ? end : viewportWidth) - tip.width - EDGE));
   return { side, top, left };
 }
 
@@ -74,7 +78,8 @@ export function Tip({ text, keys, children, initialOpen = false }: TipProps) {
     if (!open || !anchorRef.current || !tipRef.current) return;
     const a = anchorRef.current.getBoundingClientRect();
     const t = tipRef.current.getBoundingClientRect();
-    setPlace(placeTip(a, t, window.innerWidth));
+    const card = anchorRef.current.closest(".lk-card")?.getBoundingClientRect();
+    setPlace(placeTip(a, t, window.innerWidth, card));
   }, [open]);
 
   const own = children.props;

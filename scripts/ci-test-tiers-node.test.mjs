@@ -1,11 +1,12 @@
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from 'yaml';
 import { tmpdir } from 'node:os';
-import { it, expect } from 'vitest';
-import { check, select, expandNodeTests, nodeGateFiles, readLists, configOwnedFiles } from './ci-test-tiers.mjs';
+import { it, expect, vi } from 'vitest';
+import { check, checkRepository, select, expandNodeTests, nodeGateFiles, readLists, configOwnedFiles } from './ci-test-tiers.mjs';
 import { removeTempDirSync } from '../server/testing/cleanup.ts';
 
 it.each(['linux', 'mac', 'windows'])('notification HTTP answers block the %s gate', os => {
@@ -134,13 +135,13 @@ it('registered probe Node tests stay out of Vitest and require their blocking ru
  }finally{removeTempDirSync(root);}
 });
 
-it('No limits release rulings are blocking Node gates outside every Vitest shard',()=>{
+it('No limits release rulings are blocking Node gates outside every Vitest shard',async ()=>{
  for(const path of ['scripts/no-limits-live/ruling-1019.node-test.mjs','scripts/no-limits-live/ruling.node-test.mjs']) {
   expect(nodeGateFiles()).toContain(path);
   expect(readLists().gate.has(path)).toBe(true);
   expect(select({tier:'gate'}).files).not.toContain(path);
  }
- expect(check().problems).toEqual([]);
+ expect((await checkRepository()).problems).toEqual([]);
 });
 
 it('all 30 added release Vitest files and the Node ruling have blocking tiers',()=>{
@@ -207,7 +208,7 @@ it('a gate file owned by its own vitest config runs only through that config, fr
   expect(check(root).problems).toEqual([]);
 }));
 
-it.each(['linux', 'mac', 'windows'])('the WAL suites that need the runner git-HEAD copies leave the plain %s shards for their own config', os => {
+it.each(['linux', 'mac', 'windows'])('the WAL suites that need the runner git-HEAD copies leave the plain %s shards for their own config', async os => {
   const plain = select({ tier: 'gate', os }).files;
   const owned = configOwnedFiles();
   for (const file of ['server/wal-transform.test.ts', 'server/wal-d13.test.ts', 'server/wal-seam-eval-behaviour.test.ts']) {
@@ -215,7 +216,7 @@ it.each(['linux', 'mac', 'windows'])('the WAL suites that need the runner git-HE
     expect(owned.get(file)?.length).toBeGreaterThan(0);
     expect(owned.get(file).flatMap(config => select({ tier: 'gate', os, config }).files)).toContain(file);
   }
-  expect(check().problems).toEqual([]);
+  expect((await checkRepository()).problems).toEqual([]);
 });
 
 it('the own-config GATE step hands the tag filter only to configs that define those tags', async () => {
@@ -286,14 +287,14 @@ it('a public snapshot that drops a private-only directory whole passes the list 
   expect(() => check(root)).toThrow(/ci\/private-only\.txt:1: need/);
 }));
 
-it('this repository keeps its private-only tests in private CI and names every directory the public snapshot drops whole', () => {
+it('this repository keeps its private-only tests in private CI and names every directory the public snapshot drops whole', async () => {
   const { extended, gate } = readLists();
   const rows = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../ci/private-only.txt'), 'utf8').split('\n').filter(line => line.trim() && !line.startsWith('#'));
   expect(rows.map(line => line.split('\t')[0])).toEqual(['scripts/memgate']);
   const pick = 'scripts/memgate/memgate-pick-old.test.mjs';
   expect(extended.has(pick) || gate.has(pick)).toBe(true);
   // Private trees run it; the public snapshot (no scripts/memgate at all) leaves exactly it out and still passes the check.
-  const result = check();
+  const result = await checkRepository();
   expect(result.problems).toEqual([]);
   if (existsSync(join(dirname(fileURLToPath(import.meta.url)), 'memgate'))) {
     expect(result.leftOut).toEqual([]);
@@ -349,6 +350,24 @@ it.each([
   expect(check(root).problems).toEqual([]);
 }));
 
+it('reads an imported platform flag only when a test guard can use it', () => fixture((root, write) => {
+  write('shared/flags.ts', 'export const local = process.platform === "linux";');
+  const header = 'import { local } from "./flags.ts";\n';
+  const read = vi.spyOn(fs, 'readFileSync');
+  try {
+    syncBuiltinESMExports();
+    write('shared/example.test.ts', header + 'it("runs", () => use(local));');
+    expect(check(root).problems).toEqual([]);
+    expect(read.mock.calls.map(([path]) => path)).not.toContain(join(root, 'shared/flags.ts'));
+    write('shared/example.test.ts', header + 'it.runIf(local)("runs", () => {});');
+    expect(check(root).problems).toEqual([expect.stringContaining('a platform guard decides')]);
+    expect(read.mock.calls.map(([path]) => path)).toContain(join(root, 'shared/flags.ts'));
+  } finally {
+    read.mockRestore();
+    syncBuiltinESMExports();
+  }
+}));
+
 // A platform guard the checker cannot read (a compound, or a constant set from the platform) must not pass as all:
 // 26 gate rows marked all skipped an OS that way (Linux-only mounts, no restic, bash or raw age on Windows, Windows-only addons).
 it.each([
@@ -390,9 +409,9 @@ it('a guard on something other than the platform still reads as all', () => fixt
   expect(check(root).problems).toEqual([]);
 }));
 
-it.each(['server/room-delegation-wait-api.test.ts', 'server/room-turn-engine-api.test.ts', 'server/folder-trust-api.test.ts'])('%s runs on the Windows gate (SC11)', file => {
+it.each(['server/room-delegation-wait-api.test.ts', 'server/room-turn-engine-api.test.ts', 'server/folder-trust-api.test.ts'])('%s runs on the Windows gate (SC11)', async file => {
   expect(select({ tier: 'gate', os: 'windows' }).files).toContain(file);
-  expect(check().problems.filter(problem => problem.includes(file))).toEqual([]);
+  expect((await checkRepository()).problems.filter(problem => problem.includes(file))).toEqual([]);
 });
 
 // SC13: a human spec that can never run passes its CI job as "skipped" (setup-first-run and setup-blocked were file-wide
@@ -413,12 +432,12 @@ it.each([
   expect(check(root).problems).toEqual([]);
 }));
 
-it('no gate row in this repository claims an OS its file skips (SC11)', () => {
-  expect(check().problems.filter(problem => problem.startsWith('gate file '))).toEqual([]);
+it('no gate row in this repository claims an OS its file skips (SC11)', async () => {
+  expect((await checkRepository()).problems.filter(problem => problem.startsWith('gate file '))).toEqual([]);
 });
 
-it('no human spec in this repository is dead (SC13)', () => {
-  expect(check().problems.filter(problem => problem.startsWith('human spec '))).toEqual([]);
+it('no human spec in this repository is dead (SC13)', async () => {
+  expect((await checkRepository()).problems.filter(problem => problem.startsWith('human spec '))).toEqual([]);
 });
 
 // SC11b: a gate file whose every test reported skipped passed its shard with nothing tested, whatever guard skipped it (here a

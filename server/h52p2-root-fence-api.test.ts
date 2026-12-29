@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, realpathSync, readFileSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { expectedInventoryRoot } from './testing/platform-fixtures.ts';
 import { launchVerificationServer } from '../scripts/control-murage.ts';
 
 type Probe = { seq:number; protected:boolean; ready:boolean; generation:string; listed:boolean; armed?:boolean };
@@ -24,7 +25,7 @@ it('H52 part 2 root fence: a project created with a work folder protects that fo
    if(input.arm){database().exec("CREATE TEMP TRIGGER IF NOT EXISTS rootfence_abort BEFORE INSERT ON main.project_activity WHEN NEW.group_id='"+input.arm+"' BEGIN SELECT RAISE(ABORT,'rootfence rollback fixture'); END;");armed=true;}
    let text='';try{text=fs.readFileSync(inventoryPath(),'utf8');}catch{}
    const header=text.split('\\n',1)[0].split(' '),body=text.slice(text.indexOf('\\n')+1);
-   let listed=false;try{listed=header[2]==='R'&&JSON.parse(body).includes(input.target);}catch{}
+   let listed=false;try{listed=header[2]==='R'&&JSON.parse(body).includes(input.inventoryRoot);}catch{}
    fs.writeFileSync(result+'.next',JSON.stringify({seq:seen,protected:registeredWipeProjects.containsRoot(input.target),ready:header[2]==='R',generation:header[3]??'',listed,...(armed?{armed}:{})}));fs.renameSync(result+'.next',result);},10).unref();
  `}).catch(error=>{
   const destination=process.env.WIPE_FIXTURE_EVIDENCE;
@@ -42,7 +43,7 @@ it('H52 part 2 root fence: a project created with a work folder protects that fo
   };
   const api=async(method:string,path:string,body?:unknown)=>{const {response,result}=await send(method,path,body);expect(response.ok,`${method} ${path} ${response.status} ${JSON.stringify(result)}`).toBe(true);return result;};
   const probe=async(target:string,arm?:string):Promise<Probe>=>{
-   const current=++seq;writeFileSync(join(fixture.info.dataDir,'root-query.next'),JSON.stringify({seq:current,target,...(arm?{arm}:{})}));
+   const current=++seq;writeFileSync(join(fixture.info.dataDir,'root-query.next'),JSON.stringify({seq:current,target,inventoryRoot:expectedInventoryRoot(target),...(arm?{arm}:{})}));
    renameSync(join(fixture.info.dataDir,'root-query.next'),join(fixture.info.dataDir,'root-query.json'));
    let seen:Probe|null=null;
    await expect.poll(()=>{const file=join(fixture.info.dataDir,'root-result.json');seen=existsSync(file)?JSON.parse(readFileSync(file,'utf8')):null;return seen?.seq;},{timeout:10000,interval:25}).toBe(current);

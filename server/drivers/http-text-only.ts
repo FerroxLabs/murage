@@ -103,13 +103,13 @@ export async function httpTextOnlyTurn(turn: TextOnlyTurnInput, o: HttpTextOnlyO
   } catch (error) {
     // a moved read is not a provider failure: it reaches the caller as itself, never as a transient refusal
     if (isReadMoved(error) || isMemorySendBusy(error) || isMemorySendFenced(error)) throw error;
-    if (toFlux && gate.released > releasedBefore) reportUsage({});
+    if (toFlux && gate.released > releasedBefore) reportUsage({ atReserve: true });
     if (turn.signal.aborted) throw cancelled();
     return settled({ state: "refused", reason: "transient", detail: "request-failed", counted: false });
   }
   const fluxResponse = await inspectFluxResponse(response, toFlux, signal, true);
   if (turn.signal.aborted) {
-    if (toFlux) reportUsage({});
+    if (toFlux) reportUsage({ atReserve: true });
     await response.body?.cancel().catch(() => {});
     throw cancelled();
   }
@@ -142,7 +142,7 @@ export async function httpTextOnlyTurn(turn: TextOnlyTurnInput, o: HttpTextOnlyO
     return settled({ state: "refused", reason: "bad-output", detail: "over-byte-cap", counted: true });
   }
   const reader = response.body.getReader(), parts: Uint8Array[] = [];
-  let bytes = 0;
+  let bytes = 0, interrupted = false;
   const receivedBodyUsage = () => readUsage(Buffer.concat(parts).toString("utf8"));
   const receivedUsage = () => {
     const { inputTokens, outputTokens } = receivedBodyUsage();
@@ -162,12 +162,13 @@ export async function httpTextOnlyTurn(turn: TextOnlyTurnInput, o: HttpTextOnlyO
       parts.push(chunk.value);
     }
   } catch {
+    interrupted = true;
     if (turn.signal.aborted) throw cancelled();
     return settled({ state: "refused", reason: "transient", detail: "body-failed", counted: false });
   } finally {
     reader.releaseLock?.();
     const usage = receivedBodyUsage();
-    reportUsage({ prompt_tokens: usage.inputTokens, completion_tokens: usage.outputTokens, replyBytes: bytes });
+    reportUsage({ prompt_tokens: usage.inputTokens, completion_tokens: usage.outputTokens, replyBytes: bytes, atReserve: interrupted && usage.inputTokens === undefined && usage.outputTokens === undefined });
   }
 
   let json: { choices?: Array<{ finish_reason?: unknown; message?: { content?: unknown; tool_calls?: unknown[] } }>; usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } };

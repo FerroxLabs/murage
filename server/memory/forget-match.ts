@@ -59,7 +59,7 @@ export const wordSpans = (text: string, words: readonly string[]): Array<[number
 // ASTRA q1026-prod3 r4 pass 3: Chinese, Japanese, Korean, Thai and the other scripts written with no space between words, so a code
 // inside such text ("您的验证码是Q7ZX4K。") has no word boundary at all. Script extensions, not scripts: the Japanese prolonged sound mark
 // "ー" and "々" are script Common (OPUS rv on 5d15d11690).
-const NO_SPACE = /[\p{scx=Han}\p{scx=Hira}\p{scx=Kana}\p{scx=Hang}\p{scx=Bopo}\p{scx=Yiii}\p{scx=Thai}\p{scx=Laoo}\p{scx=Khmr}\p{scx=Mymr}\p{scx=Tibt}\p{scx=Lana}\p{scx=Talu}\p{scx=Tale}\p{scx=Tavt}\p{scx=Java}\p{scx=Bali}]/u;
+export const NO_SPACE = /[\p{scx=Han}\p{scx=Hira}\p{scx=Kana}\p{scx=Hang}\p{scx=Bopo}\p{scx=Yiii}\p{scx=Thai}\p{scx=Laoo}\p{scx=Khmr}\p{scx=Mymr}\p{scx=Tibt}\p{scx=Lana}\p{scx=Talu}\p{scx=Tale}\p{scx=Tavt}\p{scx=Java}\p{scx=Bali}]/u;
 const DIGIT = /\p{N}/u, LETTER = /[\p{L}\p{M}]/u;
 const charAt = (text: string, at: number): string => at >= 0 && at < text.length ? String.fromCodePoint(text.codePointAt(at)!) : "";
 const charBefore = (text: string, at: number): string => {
@@ -88,3 +88,11 @@ export function maskSpans(text: string, spans: ReadonlyArray<readonly [number, n
   return masked + bytes.subarray(at).toString("utf8");
 }
 export const maskWords = (text: string, words: readonly string[]): string => maskSpans(text, wordSpans(text, words));
+
+/** Only a distinctive record line can name part of another line. Count the words without list marks or padding. */
+export function matchesInsideLine(line: string): boolean {
+  const text = line.trim().replace(/^(?:[-*+]|\d+[.)])\s+/, "").replace(/\s+/g, " ");
+  const chars = [...text];
+  return chars.filter(c => NO_SPACE.test(c) && LETTER.test(c)).length >= 12 ||
+    (chars.length >= 20 && text.split(" ").filter(word => WORD.test(word)).length >= 4);
+}

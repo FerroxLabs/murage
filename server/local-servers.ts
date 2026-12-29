@@ -25,6 +25,7 @@ import {
   isLocalToolTestResult,
   isValidLocalServerKey,
   isValidLocalServerName,
+  LOCAL_SERVER_NAME_MAX,
   LOCAL_SERVERS_MAX,
   normalizeLocalServerAddress,
   USER_LOCAL_SERVER_ID,
@@ -81,6 +82,12 @@ function readJson(path: string): unknown {
   }
 }
 
+/** The name of a saved server. One nobody named goes by its present address, made here on every read. The file still carries a name,
+ *  because 1.0.26 drops a row without one; a name that is an address is never taken from it. */
+export function localServerName(name: string, apiBase: string): string {
+  return !name || /^(?:\[[\da-f:.]+\]|[^\s/:[\]]+):\d{1,5}$/i.test(name) ? new URL(apiBase).host.slice(0, LOCAL_SERVER_NAME_MAX) : name;
+}
+
 /** One entry off disk, or null when it no longer passes the add-time rules. */
 function validStoredServer(value: unknown): StoredLocalServer | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -96,7 +103,7 @@ function validStoredServer(value: unknown): StoredLocalServer | null {
   const updatedAt = typeof row.updatedAt === "number" && Number.isFinite(row.updatedAt) ? row.updatedAt : createdAt;
   return {
     id: row.id,
-    name: row.name.trim(),
+    name: localServerName(row.name.trim(), address.apiBase),
     kind: row.kind,
     apiBase: address.apiBase,
     ...(typeof row.apiKey === "string" ? { apiKey: row.apiKey } : {}),
@@ -107,12 +114,15 @@ function validStoredServer(value: unknown): StoredLocalServer | null {
 
 // Address generations (M10, Astra 49db4e1188 High): one counter per server
 // address and kind, bumped whenever the server list changes at it (add, edit of
-// address or kind, delete, an outside edit of the file). The context cache
+// address, key or kind, delete, an outside edit of the file). The context cache
 // stamps every reading with the generation its read started under, so a reply
 // that lands after the list changed is never served for that address. Memory
 // only: a restart starts every address over with an empty cache.
-let seenOwners = new Map<string, string>();
+let seenOwners = new Map<string, { owner: string; apiKey?: string }>();
 const addressGenerations = new Map<string, number>();
+/** Servers whose address or kind the owner changed while Murage runs: their name says nothing of the new one until it has answered. */
+const moved = new Set<string>();
+export const localServerMoved = (id: string): boolean => moved.has(id);
 
 /** The cache owner of a server address: kind plus API base, no trailing slash. */
 export function localAddressOwner(kind: string, apiBase: string): string {
@@ -120,10 +130,14 @@ export function localAddressOwner(kind: string, apiBase: string): string {
 }
 
 function noteServers(servers: readonly StoredLocalServer[]): StoredLocalServer[] {
-  const owners = new Map(servers.map((server) => [server.id, localAddressOwner(server.kind, server.apiBase)]));
+  const owners = new Map(servers.map((server) => [server.id, { owner: localAddressOwner(server.kind, server.apiBase), apiKey: server.apiKey }]));
   const bump = (owner: string) => addressGenerations.set(owner, (addressGenerations.get(owner) ?? 0) + 1);
-  for (const [id, owner] of seenOwners) if (owners.get(id) !== owner) bump(owner);
-  for (const [id, owner] of owners) if (seenOwners.get(id) !== owner) bump(owner);
+  for (const [id, { owner, apiKey }] of seenOwners) {
+    const next = owners.get(id);
+    if (next?.owner !== owner || next.apiKey !== apiKey) bump(owner);
+    if (next && next.owner !== owner) moved.add(id);
+  }
+  for (const [id, { owner }] of owners) if (seenOwners.get(id)?.owner !== owner) bump(owner);
   seenOwners = owners;
   return servers as StoredLocalServer[];
 }

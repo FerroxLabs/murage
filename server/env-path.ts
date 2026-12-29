@@ -1,3 +1,4 @@
+import { pinEngineAccount } from "./engine-account-env.ts";
 import "../shared/win-hide-child-process.mjs";
 import { isReadOnly } from "./read-only-start.ts";
 import { stripWorkspaceCredentialEnv, WORKSPACE_CREDENTIAL_ENV } from "./workspace-credential-env.ts";
@@ -609,7 +610,7 @@ export function findCliCandidates(name: string): string[] {
     if (!dir) continue;
     for (const ext of exts) {
       const p = join(dir, name + ext);
-      if (existsSync(p)) {
+      if (isCliExecutable(p)) {
         out.push(p);
         break;
       }
@@ -662,6 +663,13 @@ export function splitCliString(cli: string): string[] {
   }
   if (cur) out.push(cur);
   return out;
+}
+
+export function isCliExecutable(file: string): boolean {
+  try {
+    accessSync(file, process.platform === "win32" ? constants.F_OK : constants.X_OK);
+    return statSync(file).isFile();
+  } catch { return false; }
 }
 
 function isFile(p: string): boolean {
@@ -959,6 +967,15 @@ export function bundledFuigoPath(
   return join(directory, fuigoExecutableName(platform));
 }
 
+/** A mounted Murage resource belongs to one AppImage launch, including mounts saved by older releases. */
+export function isAppImageFuigo(cli: string, bundled: string | null | undefined): boolean {
+  if (process.platform !== "linux" || !bundled || !isAbsolute(cli)) return false;
+  const mount = dirname(dirname(dirname(cli)));
+  if (cli !== join(mount, "resources", "fuigo", "fuigo")) return false;
+  if (cli === bundled) return mount === process.env.APPDIR || basename(mount).startsWith(".mount_");
+  return /^\.mount_Murage/i.test(basename(mount)) && !existsSync(cli);
+}
+
 export interface ResolvedEngineBinary {
   /** Absolute path to spawn. */
   command: string;
@@ -980,6 +997,7 @@ function fuigoVersion(binary: string): number[] | null {
     if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
     // An engine probe (Rule 74c launch clause): posix, a session of its own, so neither the binary nor a descendant has
     // a controlling terminal; win32, a hidden console, never detached. stdin is a pipe closed at once.
+    pinEngineAccount(env);
     const result = spawnSync(absolute, ["--version"], withHideInherit({
       env, encoding: "utf8", timeout: 3000, windowsHide: true, maxBuffer: 16 * 1024, input: "", stdio: ["pipe", "pipe", "pipe"], ...(process.platform === "win32" ? {} : { detached: true }),
     }));

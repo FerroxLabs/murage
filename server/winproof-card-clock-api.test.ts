@@ -181,3 +181,18 @@ it("the owner's answer to a key card a room goal routine waits on resumes the ro
   // still the owner's turn at the end: not stopped by anything else either
   expect(await botBusy(lead.id)).toBe(true);
 }, 90_000);
+
+// up2-1225 #8081: the owner's own message in the room is the answer a parked goal waits for, so its run ends.
+it("a message in the room ends the run of a room goal that waits on the owner", async () => {
+  const lead = await botOn("Answer lead", "keyEngine"), worker = await botOn("Answer worker", "silentEngine");
+  const created = await api("POST", "/api/groups", { name: "Answer room", memberIds: [lead.id, worker.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: lead.id } } });
+  expect(created.status).toBe(201);
+  const room = created.body.group as { id: string; threadId: string };
+  const runId = await runRoutine({ name: "Room answer", prompt: "Set up the box", target: "room-goal", groupId: room.id, botId: lead.id });
+  await expect.poll(async () => (await runOf(runId))?.status, { timeout: 30_000 }).toBe("waiting");
+  const threadId = (await runOf(runId)).threadId as string;
+  await expect.poll(() => botBusy(lead.id), { timeout: 20_000 }).toBe(false);
+  const sent = await api("POST", `/api/groups/${room.id}/messages`, { text: "Use the blue one.", threadId });
+  expect(sent.status, JSON.stringify(sent.body)).toBeLessThan(300);
+  await expect.poll(async () => (await runOf(runId))?.status, { timeout: 20_000 }).toBe("completed");
+}, 90_000);

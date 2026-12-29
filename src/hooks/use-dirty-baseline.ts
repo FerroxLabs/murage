@@ -21,15 +21,16 @@ export function confirmDiscard(): boolean {
   return window.confirm(t("modal.discardChanges"));
 }
 
-export function useDirtyBaseline(snapshot: Record<string, unknown>): {
+export function useDirtyBaseline(snapshot: Record<string, unknown>, initial: Record<string, unknown> | null = null): {
   isDirty: () => boolean;
   /** Close through this: it asks first when there are unsaved edits. */
   closeWithAsk: (close: () => void) => void;
 } {
   const latest = useRef(snapshot);
   latest.current = snapshot;
-  const baseline = useRef<Record<string, unknown> | null>(null);
+  const baseline = useRef(initial);
   useEffect(() => {
+    if (baseline.current) return; // A restored draft already knows its unedited fields.
     const id = setTimeout(() => { baseline.current = latest.current; }, 0);
     return () => clearTimeout(id);
   }, []);

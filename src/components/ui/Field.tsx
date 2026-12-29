@@ -3,7 +3,7 @@
 //
 // Field: one line to type in. Select: the system's own list behind the one box, so the keyboard and a phone's picker
 // work as everywhere. Both take the element's own props; `label` is the spoken name.
-import type { ComponentPropsWithRef } from "react";
+import type { ComponentPropsWithRef, ReactNode } from "react";
 import { ChevronDown, type LucideIcon } from "lucide-react";
 import "./look.css";
 
@@ -20,4 +20,12 @@ export function Select({ label, icon: Icon, className = "", children, ...select 
       <ChevronDown aria-hidden="true" className="lk-ico" />
     </span>
   );
+}
+
+export function TextArea({ label, className = "", ...props }: ComponentPropsWithRef<"textarea"> & { label: string }) {
+  return <textarea className={`lk-field ${className}`} aria-label={label} dir="auto" {...props} />;
+}
+
+export function SearchMatch({ children }: { children: ReactNode }) {
+  return <mark className="lk-match">{children}</mark>;
 }

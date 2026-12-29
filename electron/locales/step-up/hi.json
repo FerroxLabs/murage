@@ -1,5 +1,5 @@
 {
-  "@source": "b2502cb0a3b2a6f69bb64a6f1dfa4e6f51e86e63",
+  "@source": "1876fba36f6f3582913cf636c617e04bafd7904a",
   "label.cloudPairing": "अपने Cloud होम में नया डिवाइस जोड़ना",
   "label.cloudDevicesAccount": "अपने Cloud होम के डिवाइस या खाते को बदलना",
   "label.modelSigninStart": "अपने Cloud होम पर मॉडल का साइन-इन शुरू करना",
@@ -141,7 +141,7 @@
   "label.backupRun": "अभी बैकअप शुरू करें",
   "label.backupBeforeUpdate": "Murage अपडेट करने से पहले बैकअप लें",
   "label.backupStop": "चल रहा बैकअप रोकें",
-  "label.automaticNotice": "स्वचालित मोड के बारे में अपनी पसंद की पुष्टि करें",
+  "label.automaticNotice": "पूरी पहुँच मोड के बारे में अपनी पसंद की पुष्टि करें",
   "label.connectorRecovery": "कनेक्ट किए गए ऐप का एक्सेस बहाल करने की कोशिश करें",
   "label.continueChat": "इस बातचीत को नई चैट में जारी रखें",
   "label.chiefTransfer": "Chief की भूमिका और उसके जुड़े चैनल सौंपें",

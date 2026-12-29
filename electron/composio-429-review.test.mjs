@@ -40,7 +40,7 @@ import { readFileSync } from "node:fs";
 import { claimLegacyComposioInstall, prepareLegacyComposioClaim } from "./testing/composio-fixture.mjs";
 import { readComposioLegacyClaim } from "./managed-composio.mjs";
 import { fluxKeyFingerprint } from "./flux-composio-token.mjs";
-import { check, readLists, select } from "../scripts/ci-test-tiers.mjs";
+import { checkRepository, readLists, select } from "../scripts/ci-test-tiers.mjs";
 
 function desktopFixture({ state = "none", refuse, status = 429, retryAfter = "7200" } = {}) {
   const powerMonitor = new EventEmitter();
@@ -130,10 +130,10 @@ it.each(["/composio/health", "/composio/v1/me", "/v1/claims", "/composio/v1/clai
     } finally { f.scheduler.stop(); }
   });
 
-it("R3 every Composio release regression is classified and selected by the blocking CI tier", () => {
+it("R3 every Composio release regression is classified and selected by the blocking CI tier", async () => {
   const files = ["server/composio-429-backoff.test.ts", "server/composio-429-workflow.test.ts", "electron/composio-429-review.test.mjs", "server/composio-429-final-review.test.ts"];
   const lists = readLists();
-  const classified = check();
+  const classified = await checkRepository();
   const selections = ["linux", "mac", "windows"].map(os => select({ tier: "gate", os }).files);
   for (const file of files) {
     expect(lists.gate.has(file), file).toBe(true);

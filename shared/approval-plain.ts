@@ -20,6 +20,7 @@
 import { approvalSummaryIsCut } from "./approval-summary.ts";
 import { connectedAppActions, connectedAppRows } from "./connected-app-calls.ts";
 import { plainConnectedAppText } from "./connected-app-tools.ts";
+import { PHONE_COPY } from "./phone-copy.ts";
 import { parseReadOnlyCommand } from "./readonly-shell.ts";
 
 export interface PlainApproval {
@@ -457,6 +458,10 @@ export function plainApproval(tool: string | undefined, detail: string | undefin
     action: plainConnectedAppText(plain.action),
     lines: [...plain.lines, ...(reason ? [`Its reason: ${shorten(reason, 200)}`] : [])].map(plainConnectedAppText),
   });
+  // A phone tool's own card (server/phones/jobs.ts): its text is the phone's name, never a tool's input.
+  if (Object.hasOwn(PHONE_COPY.say, tool) && !body.trim().startsWith("{")) {
+    return withReason({ action: PHONE_COPY.say[tool as keyof typeof PHONE_COPY.say], lines: text(body) ? [`On: ${shorten(body)}`] : [] });
+  }
   let input: Json | undefined;
   if (body.trim().startsWith("{")) {
     try { input = object(JSON.parse(body)); } catch { input = undefined; }

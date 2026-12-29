@@ -87,12 +87,12 @@ test("registered MCP task output appears once in Chat, Inbox and Files with a by
   // protected frame Files uses; the card offers no Preview that leaves the chat.
   await expect(card.frameLocator('iframe[title="Preview Registered task report"]').getByText("FILES_INTEGRATED_RESULT: three verified findings.", { exact: true })).toBeVisible();
   await expect(card.getByRole("button", { name: "Preview", exact: true })).toHaveCount(0);
-  // With a bot open, the folder chip opens the workspace pane beside the chat
-  // (40d9027d) and its saved copies are one click further, in the same pane.
-  await page.locator('[data-header-labelled="folder"]').click();
-  const dialog = page.getByRole("region", { name: "Workspace pane", exact: true });
-  await expect(dialog).toBeVisible();
-  await dialog.getByRole("button", { name: "Saved versions", exact: true }).click();
+  // With a bot open, the bar's Files button opens the workspace pane beside the
+  // chat (40d9027d) and its saved copies are one click further, in the same pane.
+  await page.locator("[data-chat-header-tools]").getByRole("button", { name: /^Open (files|this (bot|task)'s files)/ }).click();
+  const dialog = page.getByRole("region", { name: "Files", exact: true }).and(page.getByTestId("workspace-pane"));
+  await expect(dialog).toHaveCount(1); await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "All bots’ saved files", exact: true }).click();
   // The Files section's own preview is unchanged.
   await dialog.locator(`[data-artifact-id="${artifact.id}"]`).getByRole("button", { name: "Preview", exact: true }).click();
   await expect(dialog.frameLocator('iframe[title="Preview Registered task report"]').getByText("FILES_INTEGRATED_RESULT: three verified findings.", { exact: true })).toBeVisible();
@@ -109,13 +109,18 @@ test("registered MCP task output appears once in Chat, Inbox and Files with a by
   const download = page.waitForEvent("download"); await page.getByRole("button", { name: "Download saved copy", exact: true }).click();
   expect(createHash("sha256").update(readFileSync((await (await download).path())!)).digest("hex")).toBe(artifact.sha256);
   await dialog.getByTestId("workspace-pane-close").click();
-  // 0.1.57: the Inbox has a sidebar row of its own; Files stays one step
-  // away, a place in the strip (0.1.62).
   await expect(sidebarPlace(sidebar, "files")).toBeVisible();
   await sidebar.locator("[data-sidebar-needs-you]").click();
-  await page.getByRole("button", { name: "Results", exact: true }).click();
+  // The tabs appear before history. Wait for both so a duplicate action cannot escape the strict click.
+  await expect(page.getByRole("heading", { name: "Look back", exact: true })).toBeVisible();
+  const results = page.getByRole("button", { name: "Results", exact: true });
+  await expect(results).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Saved file.*Files proof bot/ })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("files-inbox-desktop-light.png") });
+  await results.click();
+  await expect(results).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "Open file", exact: true }).click();
-  await expect(page.getByRole("region", { name: "Workspace pane", exact: true }).frameLocator('iframe[title="Preview Registered task report"]').getByRole("heading", { name: "Registered task report", exact: true })).toBeVisible();
+  await expect(dialog.frameLocator('iframe[title="Preview Registered task report"]').getByRole("heading", { name: "Registered task report", exact: true })).toBeVisible();
 });
 
 test("saved copy survives a real fixture restart and task deletion; narrow Files remains scoped", async ({ page }, testInfo) => {
@@ -134,7 +139,8 @@ test("saved copy survives a real fixture restart and task deletion; narrow Files
   // Files opens in the workspace pane beside a selected bot, and as its own
   // dialog when nothing is selected (Sidebar.tsx murage:open-files), as here
   // on a fresh narrow load. Either is the same scoped Files surface.
-  const dialog = page.getByRole("region", { name: "Workspace pane", exact: true }).or(page.getByRole("dialog", { name: "Files", exact: true })); await expect(dialog).toBeVisible();
+  const dialog = page.getByRole("region", { name: "Files", exact: true }).and(page.getByTestId("workspace-pane")).or(page.getByRole("dialog", { name: "Files", exact: true }));
+  await expect(dialog).toHaveCount(1); await expect(dialog).toBeVisible();
   await dialog.getByRole("button", { name: "Preview", exact: true }).click();
   await expect(dialog.frameLocator('iframe[title="Preview Registered task report"]').getByRole("heading", { name: "Registered task report", exact: true })).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Open in app", exact: true })).toHaveCount(0);

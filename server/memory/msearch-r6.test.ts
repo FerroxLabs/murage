@@ -475,3 +475,23 @@ async function seedRows(index: MemoryIndex, rows: Parameters<MemoryIndex["applyB
     at += count;
   }
 }
+
+// M02p: a search with a time range reads on until its range is met. Reading on ranks more records, and those the wider read adds may stand first.
+it.each(["early-", "prior-"])("a search with a time range finds the oldest matches the first time, wherever their names sort (%s)", async prefix => {
+  const scope = ensureScope("bot", "a");
+  const rows = Array.from({ length: 10 }, (_, n) => entry(prefix + n, scope, QUERY));
+  const ids = rows.map(row => row.id);
+  bulk(() => {
+    for (const row of rows) readable(row.id, scope, QUERY);
+    for (let n = 0; n < 990; n++) { const row = entry(`late-${n}`, scope, QUERY); readable(row.id, scope, QUERY); rows.push(row); }
+    expect(database().prepare("UPDATE memory_records SET created_at=100 WHERE id LIKE 'late-%'").run().changes).toBe(990);
+  });
+  const index = await inheritedWorld(rows);
+  try {
+    const search = () => searchMemory(QUERY, accessOf(), emptyBridge, { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", historical: true, limit: 20, keep: hit => hit.recordedAt < 100 });
+    const first = await search(), again = await search();
+    expect(first.partial).toBeUndefined();
+    expect(first.hits.map(hit => hit.id).sort()).toEqual(ids);
+    expect(again.hits.map(hit => hit.id)).toEqual(first.hits.map(hit => hit.id));
+  } finally { await index.close(); }
+}, 60_000);

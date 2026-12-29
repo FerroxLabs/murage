@@ -143,3 +143,9 @@ describe("finishing the first run leaves the window open and backups on", () => 
     expect(backupSetupVerified(after)).toBe(true);
   });
 });
+
+it("first run distinguishes setup from a scheduled copy",async()=>{
+ const {FirstRunBackupsRow}=await vi.importActual<typeof import("./FirstRunBackupsRow")>("./FirstRunBackupsRow");
+ const row=(result:"working"|"scheduled")=>renderToStaticMarkup(createElement(FirstRunBackupsRow,{backup:{result,keyName:"",why:"",run:()=>{},keepOff:null}}));
+ expect([row("working").includes("taking the first one"),/idle|quiet|not using|away|take a break/i.test(row("scheduled"))]).toEqual([false,true]);
+});

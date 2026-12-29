@@ -118,7 +118,7 @@ describe("terms screen wiring (source contract)", () => {
   const app = read("../App.tsx");
 
   it("wraps the whole shell, so nothing behind it mounts until accepted", () => {
-    expect(app).toMatch(/<TermsGate>\s*<Shell \/>\s*<\/TermsGate>/);
+    expect(app).toMatch(/<TermsGate>\s*<MemoryDrafts\.Provider value=\{memoryDrafts\}><Shell \/><\/MemoryDrafts\.Provider>\s*<\/TermsGate>/);
   });
 
   it("starts unticked, disables Accept through canAccept, and links open the system browser", () => {

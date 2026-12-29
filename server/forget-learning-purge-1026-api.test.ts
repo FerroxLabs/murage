@@ -85,11 +85,12 @@ const placesWith = (word: string) => {
   return found;
 };
 /** memory-index.db read-only, no recall filter: the entries rows of these records and the lexical rows matching each word (no file yet: none). */
-const indexHolds = (ids: readonly string[], words: readonly string[]) => {
+const indexHolds = (records: ReadonlyArray<{ id: string; version: number }>, words: readonly string[]) => {
   if (!existsSync(join(fixture.info.dataDir, "memory-index.db"))) return { entries: 0, lexical: words.map(() => 0) };
   const handle = new DatabaseSync(join(fixture.info.dataDir, "memory-index.db"), { readOnly: true, timeout: 15_000 });
   try {
-    const entries = ids.reduce((n, id) => n + Number((handle.prepare("SELECT count(*) AS n FROM entries WHERE id=?").get(id) as { n: number }).n), 0);
+    const entries = records.reduce((n, { id, version }) => n + Number((handle.prepare("SELECT count(*) AS n FROM entries WHERE id=? AND version=?").get(id, version) as { n: number }).n), 0)
+      + words.reduce((n, word) => n + Number((handle.prepare("SELECT count(*) AS n FROM entries WHERE instr(lower(text),?)").get(word.toLowerCase()) as { n: number }).n), 0);
     return { entries, lexical: words.map(word => Number((handle.prepare("SELECT count(*) AS n FROM lexical WHERE lexical MATCH ?").get(`"${word.toLowerCase()}"`) as { n: number }).n)) };
   } finally { handle.close(); }
 };
@@ -150,12 +151,14 @@ posixOnly("R22-1: once a Forget of a word has finished, nothing learned from the
     const noted = placesWith(noteWord).includes("memory_outcomes");
     await switchCoreOn();
     // the old store's records holding either word are in memory-index.db before the Forget (the core indexes them once it is on)
-    const oldIds = (() => { const handle = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true }); try {
-      return (handle.prepare("SELECT DISTINCT id FROM memory_records WHERE instr(lower(text),?) OR instr(lower(text),?) ORDER BY id").all(lessonWord.toLowerCase(), noteWord.toLowerCase()) as Array<{ id: string }>).map(row => row.id);
+    // f3a8cd8adb9 (1.0.28): a chat working note without the forgotten line keeps its place as the next version and stays searchable, so the
+    // versions that held the words are counted, and any entry of any version that still holds one
+    const oldRecords = (() => { const handle = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true }); try {
+      return (handle.prepare("SELECT DISTINCT id, version FROM memory_records WHERE instr(lower(text),?) OR instr(lower(text),?) ORDER BY id").all(lessonWord.toLowerCase(), noteWord.toLowerCase()) as Array<{ id: string; version: number }>);
     } finally { handle.close(); } })();
-    await expect.poll(() => { const held = indexHolds(oldIds, [lessonWord, noteWord]); return held.entries > 0 && held.lexical.every(n => n > 0); }, { timeout: 60_000 }).toBe(true).catch(() => undefined);
-    const indexed = indexHolds(oldIds, [lessonWord, noteWord]);
-    expect({ records: oldIds.length > 0, entries: indexed.entries > 0, lexical: indexed.lexical.every(n => n > 0) }, `setup: the old store's records holding the words are in memory-index.db before the Forget (${JSON.stringify(indexed)})`).toEqual({ records: true, entries: true, lexical: true });
+    await expect.poll(() => { const held = indexHolds(oldRecords, [lessonWord, noteWord]); return held.entries > 0 && held.lexical.every(n => n > 0); }, { timeout: 60_000 }).toBe(true).catch(() => undefined);
+    const indexed = indexHolds(oldRecords, [lessonWord, noteWord]);
+    expect({ records: oldRecords.length > 0, entries: indexed.entries > 0, lexical: indexed.lexical.every(n => n > 0) }, `setup: the old store's records holding the words are in memory-index.db before the Forget (${JSON.stringify(indexed)})`).toEqual({ records: true, entries: true, lexical: true });
     const forgotLesson = await forget(lessonWord), forgotNote = await forget(noteWord);
     await forgetFinished();
     // memory_records is the old memory store's copy from before the core was switched on: not a place the learning purge writes (MAIN
@@ -168,7 +171,7 @@ posixOnly("R22-1: once a Forget of a word has finished, nothing learned from the
     expect(afterNote, "(c) no learning place holds the word of the owner's outcome note once the Forget has finished").toEqual([]);
     expect.soft(oldStore, "R23-OPEN-1: the old memory store keeps neither word once the Forget has finished").toEqual({ lesson: false, note: false });
     // r28 (r25-r27 NEXT, unindex unproven): the ended old-store records also leave the search index, read from memory-index.db itself (no recall filter)
-    await expect.poll(() => indexHolds(oldIds, [lessonWord, noteWord]), { timeout: 60_000, message: "R23-OPEN-1: memory-index.db still holds an ended old-store record or a forgotten word" }).toEqual({ entries: 0, lexical: [0, 0] });
+    await expect.poll(() => indexHolds(oldRecords, [lessonWord, noteWord]), { timeout: 60_000, message: "R23-OPEN-1: memory-index.db still holds an ended old-store record or a forgotten word" }).toEqual({ entries: 0, lexical: [0, 0] });
   }, 180_000);
 
   it("(a) a correction the owner said holding the word: the feedback correction and the suggested lesson lose it", async () => {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // U22 C24, adapted from OpenMausBot 404a36b37. The owner's installed dsh uses
 // ACP session config options and session/resume, rather than session/load.
+import { DEEPSEEK_KEY_NOTE } from "../../../shared/provider-service.ts";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +14,7 @@ import { resolveDeepseekDestination } from "./deepseek-destination.ts";
 
 // deepseek-flash names no build: DeepSeek moves it to a newer one (1214 since 2026-12-14, api-docs.deepseek.com/quick_start/pricing).
 export const DEEPSEEK_MODELS: ModelCatalog = {
-  default: "deepseek-official/deepseek-v4-flash",
+  default: "deepseek-official/deepseek-flash",
   options: [
     { id: "deepseek-official/deepseek-v4-flash", label: "DeepSeek-V4-Flash" },
     { id: "deepseek-official/deepseek-flash", label: "DeepSeek-V4.1-Flash" },
@@ -71,7 +72,7 @@ export function hasDeepSeekKey(env: Record<string, string | undefined>): boolean
 export const deepseekSupport: AcpSupport = {
   driverKind: "deepseekAgent", displayName: "DeepSeek Harness", nativeSource: "deepseek.acp",
   defaultCli: "dsh", models: DEEPSEEK_MODELS,
-  loginNote: "DeepSeek Harness needs a DeepSeek API key. Configure it in dsh or set DEEPSEEK_API_KEY, then check again.",
+  loginNote: DEEPSEEK_KEY_NOTE,
   install: { command: { darwin: "npm install -g @deepseek-ai/dsh", linux: "npm install -g @deepseek-ai/dsh", win32: "npm install -g @deepseek-ai/dsh" }, docsUrl: "https://github.com/deepseek-ai/deepseek-harness", needsNode: true, nodeMinimum: "24.9" },
   spawnArgs: () => ["--profile", "acp"], credentialEnv: ["DEEPSEEK_API_KEY"],
   pickAuthMethod: () => null, authFailure: "continue", isAuthenticated: env => hasDeepSeekKey(env),

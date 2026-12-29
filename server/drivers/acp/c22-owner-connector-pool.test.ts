@@ -138,6 +138,7 @@ describe.skipIf(process.platform === "win32")("c22 owner connector turns pass th
 
   // C22-W1 (the cut's named witness): the owner's second connector turn takes the parked engine; no cold start.
   it("C22-W1 an owner turn with a connector is served from the pooled engine (one spawn for two turns)", async () => {
+    process.env.FAKE_ACP_MCP_READY_AFTER_LIST = "1";
     await create();
     const first = await turn({ text: "one", integrations: connector(), warmIdentity: owner });
     const second = await turn({ text: "two", integrations: connector(), warmIdentity: owner, resumeCursor: SESSION });

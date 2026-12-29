@@ -7,12 +7,12 @@ import { launchMemoryVerificationServer as launchVerificationServer } from "./te
 import { raiseLevel } from "./testing/raise-level.ts";
 
 async function scheduledWorkflow(noLimits: boolean) {
-  let lapsed = true, account = "buffer-a", probes = 0, failedCalls = 0, completedCalls = 0;
+  let lapsed = true, status = "ACTIVE", account = "buffer-a", probes = 0, failedCalls = 0, completedCalls = 0;
   const broker = createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.url?.endsWith("/health")) return void res.end(JSON.stringify({ ready: true }));
     if (req.url?.endsWith("/v1/connectors/connected")) return void res.end(JSON.stringify({ services: { buffer: {
-      connected: true, status: "ACTIVE", accounts: [{ id: account, alias: "work", status: "ACTIVE" }],
+      connected: true, status, accounts: [{ id: account, alias: "work", status }],
     } } }));
     if (req.url?.endsWith("/authorize")) return void res.end(JSON.stringify({ url: "https://backend.composio.dev/auth/fixture" }));
     if (req.method === "DELETE") return void res.end(JSON.stringify({ removed: 1 }));
@@ -71,10 +71,14 @@ async function scheduledWorkflow(noLimits: boolean) {
       expect((await api("PATCH", `/api/bots/${bot.id}`, { settingsScope: "defaults", ...ask })).status).toBe(200);
       expect((await api("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, ask)).status).toBe(200);
     }
-    // Approved DESIGN-CONN-r3.md:69-79: no background provider reads before a
-    // routine has learned toolkits. A first scheduled run preflights at dispatch.
     expect((await api("GET", "/api/connectors/needs-reconnect")).body.apps).toEqual([]);
     expect(probes).toBe(0);
+    // A known lapse comes from inventory. With ACTIVE inventory the first real call discovers it.
+    if (noLimits) {
+      status = "EXPIRED";
+      expect((await api("GET", "/api/connectors/connected?force=1")).status).toBe(200);
+      expect((await api("GET", "/api/connectors/needs-reconnect")).body.apps[0].accounts).toEqual([{ id: "buffer-a", alias: "work" }]);
+    }
     const scheduled = await api("POST", "/api/routines", { name: "Check Buffer queue", botId: bot.id, prompt: "Check the Buffer queue without publishing anything.",
       schedule: { type: "once", at: Date.now() - 1000 }, runNow: true, permissionMode: noLimits ? "unlimited" : "ask" });
     expect(scheduled.status).toBe(201); const routine = scheduled.body.routine;
@@ -83,7 +87,7 @@ async function scheduledWorkflow(noLimits: boolean) {
     const failed = (await runs())[0];
     if (noLimits) {
       expect(failed.status).toBe("completed");
-      expect(probes).toBe(1); expect(failedCalls).toBe(0); expect(completedCalls).toBe(0);
+      expect(probes).toBe(0); expect(failedCalls).toBe(0); expect(completedCalls).toBe(0);
       const messages = await waitFixtureToolReply(() => api("GET", `/api/threads/${failed.threadId}/messages?limit=100`));
       // MAIN RULING INT-CONFLICT-DEFAULT 0122d6cc014 4bf46fd662f: a known lapsed account names its alias and the reconnect path.
       expect(JSON.stringify(messages.body)).toContain("Reconnect Buffer (work) in App Settings → Connections → Connected apps.");
@@ -96,12 +100,11 @@ async function scheduledWorkflow(noLimits: boolean) {
     expect(failed.status).toBe("failed");
     await expect.poll(async () => (await api("GET", "/api/connectors/needs-reconnect")).body.apps.length, { timeout: 35000 }).toBe(1);
     const incident = (await api("GET", "/api/connectors/needs-reconnect")).body.apps[0];
-    expect(probes).toBeGreaterThan(0);
-    expect(probes).toBe(1);
+    expect(probes).toBe(0);
     expect(incident.accounts).toEqual([{ id: "buffer-a", alias: "work" }]);
     expect(failed.error).toMatch(/Buffer.*Reconnect/s);
-    evidence.push({ preflightIncident: incident, probes });
-    expect(failedCalls).toBe(0); expect(completedCalls).toBe(0);
+    evidence.push({ incident: incident, probes });
+    expect(failedCalls).toBe(1); expect(completedCalls).toBe(0);
     const messages = await waitFixtureToolReply(() => api("GET", `/api/threads/${failed.threadId}/messages?limit=100`));
     expect(JSON.stringify(messages.body)).toMatch(/Buffer sign-in expired|sign in again/i);
     expect(JSON.stringify(messages.body)).toMatch(/failed/);
@@ -114,7 +117,7 @@ async function scheduledWorkflow(noLimits: boolean) {
     const next = await api("PATCH", `/api/routines/${routine.id}`, { enabled: true, schedule: { type: "once", at: Date.now() - 1000 } });
     expect(next.status).toBe(200);
     await expect.poll(async () => (await runs()).filter((r: any) => r.status === "completed").length, { timeout: 80000 }).toBe(1);
-    expect(completedCalls).toBe(1); expect(failedCalls).toBe(0);
+    expect(probes).toBe(0); expect(completedCalls).toBe(1); expect(failedCalls).toBe(1);
     const finalRuns = await runs();
     const recovered = finalRuns.find((r: any) => r.status === "completed");
     expect(recovered.triggerSource).toBe("schedule");

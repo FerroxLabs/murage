@@ -12,7 +12,7 @@ import { seedRevokeBacklog } from "./memory/testing/revoke-catchup-backlog.ts";
 import { WritetimeFixture } from "./memory/testing/writetime-fixture.ts";
 import {
   fencePendingTurnHooks, fixture, currentRoute, api, login, rows, messages, scenario, make, finished, LEDGER_REFUSAL_LINE, busy,
-  ids, MESSAGE_ONLY_NOTE, memoryNotes, recoveryTiers, noticeFiles, leaveNotice, leaveLegacyMessageOnlyNotice, savedCursor, directIdle,
+  ids, MESSAGE_ONLY_NOTE, memoryNotes, recoveryTiers, noticeFiles, leaveNotice, leaveLegacyMessageOnlyNotice, savedCursor, finishedIdle,
   resets,
 } from "./testing/fence-pending-turn-fixture.ts";
 const pendingTurnWork = new Map<number, number>();
@@ -244,8 +244,7 @@ describe("pending fence turns in an isolated server", () => {
     const f = await make();
     scenario(f.thread, { outside: true });
     await api("POST", f.route, { threadId: f.thread, text: "Keep the earlier fixture report" });
-    await finished(f.thread);
-    await expect.poll(async () => (await api("GET", `/api/bots/${f.bot.id}/tasks/${f.thread}`)).task?.busy).not.toBe(true);
+    await finishedIdle(f);
     scenario(f.thread, { refusals: 1, pendingDelay: 6000 });
     await sendHandoff(f.bot.id, "Re-sending the fixture report");
     await finished(f.thread, 2);
@@ -259,10 +258,9 @@ describe("pending fence turns in an isolated server", () => {
   it("production capture creates and refreshes a derived checkpoint before a fenced continuation", async () => {
     const f = await make();
     await api("POST", f.route, { threadId: f.thread, text: "First checkpoint owner evidence" });
-    await finished(f.thread);
+    await finishedIdle(f);
     await expect.poll(() => rows("checkpoints").filter(row => row.status === "updated").length, { timeout: 60000 }).toBeGreaterThan(0);
     const first = rows("checkpoints").filter(row => row.status === "updated").at(-1);
-    await expect.poll(async () => (await api("GET", `/api/bots/${f.bot.id}/tasks/${f.thread}`)).task?.busy).not.toBe(true);
     await api("POST", f.route, { threadId: f.thread, text: "Second checkpoint owner evidence" });
     await finished(f.thread, 2);
     // consolidate.ts publishes each refresh as the family's next head record: same family, sequence + 1, version 1.
@@ -289,8 +287,7 @@ describe("pending fence turns in an isolated server", () => {
     const f = await make(); scenario(f.thread, { fixedGraph: true });
     writeFileSync(holdFile, "");
     if (hold === "hold-capture") await expect.poll(() => rows("capture-hold").at(-1)?.held, { timeout: 60000 }).toBe(true);
-    await api("POST", f.route, { threadId: f.thread, text: "earlier human input" }); await finished(f.thread);
-    await expect.poll(async () => (await api("GET", `/api/bots/${f.bot.id}/tasks/${f.thread}`)).task?.busy).not.toBe(true);
+    await api("POST", f.route, { threadId: f.thread, text: "earlier human input" }); await finishedIdle(f);
     if (hold === "hold-checkpoint") {
       // The capture completes and its checkpoint is deferred: the counter the
       // old gate sampled reads zero while the debt row is still owed.
@@ -317,8 +314,7 @@ describe("pending fence turns in an isolated server", () => {
   it.each([10, 1000])("R10 direct owner turn with %i active jobs releases once without walking the queue", async backlog => {
     await api("POST", "/api/memory/action", { action: "configure", mode: "capture" });
     const f = await make(); scenario(f.thread, { fixedGraph: true });
-    await api("POST", f.route, { threadId: f.thread, text: "earlier human input" }); await finished(f.thread);
-    await expect.poll(async () => (await api("GET", `/api/bots/${f.bot.id}/tasks/${f.thread}`)).task?.busy).not.toBe(true);
+    await api("POST", f.route, { threadId: f.thread, text: "earlier human input" }); await finishedIdle(f);
     await api("POST", "/api/memory/action", { action: "configure", mode: "active" });
     await expect.poll(() => rows("capture-stability").at(-1)?.pending, { timeout: 60000 }).toBe(0);
     writeFileSync(join(fixture.info.dataDir, "freeze-memory"), "");
@@ -448,8 +444,13 @@ describe("pending fence turns in an isolated server", () => {
   }, 90000);
   it("B4 M8 retained unlisted history cannot cross the prompt fence", async () => {
     const f = await make();
-    await api("POST", f.route, { threadId: f.thread, text: "earlier human input" }); await finished(f.thread);
-    await expect.poll(async () => (await api("GET", `/api/bots/${f.bot.id}/tasks/${f.thread}`)).task?.busy).not.toBe(true);
+    await api("POST", f.route, { threadId: f.thread, text: "earlier human input" }); await finishedIdle(f);
+    // The transcript is empty on this resume. The reply must already be in the checkpoint when the next prompt is built.
+    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
+    try {
+      const checkpoint = db.prepare("SELECT r.text FROM memory_checkpoint_heads h JOIN memory_records r ON r.id=h.record_id AND r.version=h.record_version WHERE h.thread_id=? AND h.state='active' AND r.state='active'");
+      await expect.poll(() => checkpoint.get(f.thread)?.text, { timeout: 30000 }).toContain("REVOKED_SENTINEL-" + f.thread);
+    } finally { db.close(); }
     scenario(f.thread, { backlog: 10, retainedOnly: true });
     await api("POST", f.route, { threadId: f.thread, text: "RAW_HUMAN_INPUT" }); await finished(f.thread, 2);
     const first = rows("attempts").find(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT"));
@@ -459,6 +460,7 @@ describe("pending fence turns in an isolated server", () => {
     expect(JSON.stringify(rows("retained-fence-writes"))).not.toContain("REVOKED_SENTINEL-" + f.thread);
     const writes = rows("writes").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT"));
     expect(writes).toHaveLength(1);
+    expect(writes[0].text).toBe(first.text);
     // ALIGNED to the shipped owner-turn removal (MAIN-RULING 2026-11-27T02:36:43Z REMOVAL, 07:45:34Z (4)): the owner's own direct turn is sent as
     // built; a forget committed mid-turn applies from the next turn (shared rooms keep the strict fence, see the R10 native replay rows).
     expect(JSON.stringify(writes), "the owner turn is sent as built").toContain("REVOKED_SENTINEL-" + f.thread);
@@ -589,8 +591,7 @@ describe("pending fence turns in an isolated server", () => {
   it.each([{ site: "reset-commit", mode: "active" }, { site: "first-write", mode: "active" }, { site: "reset-commit", mode: "off" }, { site: "first-write", mode: "off" }])("R12 $mode tier-one reset survives a $site crash without resuming old history", async ({ site, mode }) => {
     if (mode === "off") await api("POST", "/api/memory/action", { action: "configure", mode });
     const f = await make();
-    await api("POST", f.route, { threadId: f.thread, text: "first human input" }); await finished(f.thread);
-    await expect.poll(async () => (await api("GET", `/api/bots/${f.bot.id}/tasks/${f.thread}`)).task?.busy).not.toBe(true);
+    await api("POST", f.route, { threadId: f.thread, text: "first human input" }); await finishedIdle(f);
     scenario(f.thread, { refusals: 1, crashAtRecovery: site === "reset-commit", crashAtWrite: site === "first-write" });
     await api("POST", f.route, { threadId: f.thread, text: "RAW_HUMAN_INPUT" });
     await expect.poll(() => existsSync(join(fixture.info.dataDir, "crashed")), { timeout: 60000 }).toBe(true);
@@ -615,8 +616,7 @@ describe("pending fence turns in an isolated server", () => {
   // row also asserts that the restart finds no notice file.
   it.each(["before-reset", "before-note", "after-note", "after-output"])("R12 crash at %s preserves privacy and idempotent note obligations", async site => {
     const f = await make();
-    await api("POST", f.route, { threadId: f.thread, text: "first human input" }); await finished(f.thread);
-    await expect.poll(async () => (await api("GET", `/api/bots/${f.bot.id}/tasks/${f.thread}`)).task?.busy).not.toBe(true);
+    await api("POST", f.route, { threadId: f.thread, text: "first human input" }); await finishedIdle(f);
     const priorNotes = new Set((await messages(f.thread)).filter(m => m.memoryNote === "without-memory").map(m => m.id));
     scenario(f.thread, { refusals: site === "before-reset" ? 0 : 1, permanentMark: true, unchangedGeneration: true, crashSite: site });
     await api("POST", f.route, { threadId: f.thread, text: "RAW_HUMAN_INPUT" });
@@ -1044,7 +1044,7 @@ describe("pending fence turns in an isolated server", () => {
   it.each(["active", "off"])("CTX-H1 a tier-one rebuild of a warm direct chat with memory %s replays the earlier conversation", async mode => {
     if (mode === "off") await api("POST", "/api/memory/action", { action: "configure", mode });
     const f = await make();
-    await api("POST", f.route, { threadId: f.thread, text: "EARLIER_CONVERSATION_LINE" }); await finished(f.thread); await directIdle(f);
+    await api("POST", f.route, { threadId: f.thread, text: "EARLIER_CONVERSATION_LINE" }); await finishedIdle(f);
     scenario(f.thread, { refusals: 1 });
     await api("POST", f.route, { threadId: f.thread, text: "RAW_HUMAN_INPUT" }); await finished(f.thread, 2);
     const attempts = rows("attempts").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT"));
@@ -1063,9 +1063,9 @@ describe("pending fence turns in an isolated server", () => {
   it.each([{ tier: 2, mode: "active", input: { refusals: 2 } }, { tier: 2, mode: "off", input: { refusals: 2 } }, { tier: 1, mode: "active", input: { refusals: 1, dropContext: true } }])("CTX-H2 the turn after a tier-$tier message-only recovery with memory $mode replays the conversation on a fresh session", async ({ mode, input }) => {
     await api("POST", "/api/memory/action", { action: "configure", mode });
     const f = await make();
-    await api("POST", f.route, { threadId: f.thread, text: "EARLIER_CONVERSATION_LINE" }); await finished(f.thread); await directIdle(f);
+    await api("POST", f.route, { threadId: f.thread, text: "EARLIER_CONVERSATION_LINE" }); await finishedIdle(f);
     scenario(f.thread, input);
-    await api("POST", f.route, { threadId: f.thread, text: "RAW_HUMAN_INPUT" }); await finished(f.thread, 2); await directIdle(f);
+    await api("POST", f.route, { threadId: f.thread, text: "RAW_HUMAN_INPUT" }); await finishedIdle(f, 2);
     const recovery = rows("writes").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT"));
     expect(recovery).toHaveLength(1);
     if ("dropContext" in input) {
@@ -1106,10 +1106,10 @@ describe("pending fence turns in an isolated server", () => {
   it.each(["off", "paused", "capture"])("CTX-HEAL a persisted tier-two cursor heals once after restart with memory %s", async mode => {
     await api("POST", "/api/memory/action", { action: "configure", mode });
     const f = await make();
-    await api("POST", f.route, { threadId: f.thread, text: "EARLIER_CONVERSATION_LINE" }); await finished(f.thread); await directIdle(f);
+    await api("POST", f.route, { threadId: f.thread, text: "EARLIER_CONVERSATION_LINE" }); await finishedIdle(f);
     // Simulate the old saveCursor at the real fold, preserving its real session lineage and recovery note on disk.
     scenario(f.thread, { refusals: 2, legacyCursor: true });
-    await api("POST", f.route, { threadId: f.thread, text: "RAW_HUMAN_INPUT" }); await finished(f.thread, 2); await directIdle(f);
+    await api("POST", f.route, { threadId: f.thread, text: "RAW_HUMAN_INPUT" }); await finishedIdle(f, 2);
     await expect.poll(() => savedCursor(f)).toBeTruthy();
     const saved = savedCursor(f);
     expect(saved).toBeTruthy();
@@ -1122,7 +1122,7 @@ describe("pending fence turns in an isolated server", () => {
     await expect.poll(() => noticeFiles(), { timeout: 10000 }).toEqual([]);
     expect((await memoryNotes(f.thread)).map(m => [m.id, m.tool?.name]), "boot wrote the released legacy message-only note once").toEqual([[legacyNote, MESSAGE_ONLY_NOTE]]);
     expect(savedCursor(f)).toEqual(saved);
-    await api("POST", f.route, { threadId: f.thread, text: "HEALED_ORDINARY_TURN" }); await finished(f.thread, 3); await directIdle(f);
+    await api("POST", f.route, { threadId: f.thread, text: "HEALED_ORDINARY_TURN" }); await finishedIdle(f, 3);
     const next = rows("attempts").filter(r => r.thread === f.thread && r.text.includes("HEALED_ORDINARY_TURN"));
     expect(next).toHaveLength(1);
     expect(next[0].resumed, "legacy message-only cursor must heal on first use").toBe(false);

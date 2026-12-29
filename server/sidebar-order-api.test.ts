@@ -135,3 +135,50 @@ it("refuses a malformed order and leaves the filing body alone", async () => {
   // A filing request without `order` still answers as before.
   expect((await call("POST", "/api/sidebar-sections", { name: "Ops", botIds: [] })).status).toBe(400);
 });
+
+it("keeps the projects' own order for every device, and a move to a team changes nothing but the heading", async () => {
+  const bot = (await call("POST", "/api/bots", { name: "Wren" })).body.bot;
+  const ids: string[] = [];
+  for (const name of ["One", "Two", "Three"]) {
+    const made = await call("POST", "/api/groups", { name, memberIds: [bot.id] });
+    ids.push(made.body.group.id);
+    expect((await call("PATCH", `/api/groups/${made.body.group.id}`, { channelProject: { goal: name } })).status).toBe(200);
+  }
+  const [one, two, three] = ids as [string, string, string];
+  const read = async (headers = owner) => (await call("GET", "/api/bots?messages=1", undefined, headers)).body;
+  expect((await read()).sidebarProjectOrder).toEqual([]);
+  const stream = await fetch(`${fixture.info.url}/api/events`);
+  expect(await call("POST", "/api/sidebar-sections", { projects: [three, one, two, "gone"] })).toEqual({ status: 200, body: { projects: [three, one, two] } });
+  expect((await frames(stream, "sidebar.order", 1)).map((frame) => frame.projects)).toEqual([[three, one, two]]);
+  expect((await read()).sidebarProjectOrder).toEqual([three, one, two]);
+
+  // An archived project is not a phone's to see: its place stays through a phone's save.
+  expect((await call("PATCH", `/api/groups/${one}`, { hidden: true })).status).toBe(200);
+  expect((await call("POST", "/api/sidebar-sections", { projects: [two, three] }, phone)).body).toEqual({ projects: [two, three] });
+  expect((await read()).sidebarProjectOrder).toEqual([two, three, one]);
+
+  // The move: the record before and after differs in its heading alone (and in the numbers every change counts up).
+  const record = async () => {
+    const { section, recordSeq, ...rest } = (await read()).groups.find((group: { id: string }) => group.id === three);
+    return { section, rest, settings: (await call("GET", `/api/groups/${three}/project`)).body.settings };
+  };
+  const before = await record();
+  expect((await call("PATCH", `/api/groups/${three}`, { section: "Studio" })).status).toBe(200);
+  const after = await record();
+  expect([before.section, after.section]).toEqual([undefined, "Studio"]);
+  expect(after.rest).toEqual(before.rest);
+  expect(after.settings).toEqual(before.settings);
+  // Under its new heading it has no place yet; a rename or the same heading again keeps the others' places.
+  expect((await read()).sidebarProjectOrder).toEqual([two, one]);
+  expect((await call("PATCH", `/api/groups/${two}`, { name: "Second" })).status).toBe(200);
+  expect((await read()).sidebarProjectOrder).toEqual([two, one]);
+  for (const body of [{ projects: "x" }, { projects: ["../x"] }, { projects: [two], order: [] }, { projects: [two], from: "x" }]) expect((await call("POST", "/api/sidebar-sections", body)).status).toBe(400);
+  // Undo names the order it was made from: another order by now, and neither the order nor the heading changes.
+  const undo = (section: string, projects: string[], more = {}) => call("PATCH", `/api/groups/${three}`, { section: null, undo: { section, projects, back: [three, two, one] }, ...more });
+  expect((await call("POST", "/api/sidebar-sections", { projects: [one, two], from: [one, two] })).status).toBe(409);
+  expect([(await undo("Studio", [one, two])).status, (await undo("Sales", [two, one])).status, (await undo("Studio", [two, one], { name: "x" })).status]).toEqual([409, 409, 400]);
+  expect([(await record()).section, (await read()).sidebarProjectOrder]).toEqual(["Studio", [two, one]]);
+  expect((await undo("Studio", [two, one])).status).toBe(200);
+  expect([(await record()).section, (await read()).sidebarProjectOrder]).toEqual([undefined, [three, two, one]]);
+  expect((await call("POST", "/api/sidebar-sections", { projects: [one, two, three], from: [three, two, one] })).body).toEqual({ projects: [one, two, three] });
+}, 30000);

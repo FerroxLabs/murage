@@ -3,6 +3,9 @@
 // against it (inbox.ts), and the live-events stream announces it so the
 // sidebar and tray stop asking every 5 s. Bumped by every writer in
 // message-db.ts and by the Inbox's own read/snooze/clear marks.
+import type { DatabaseSync } from "node:sqlite";
+import type { Message } from "./store.ts";
+
 let version = 0;
 const listeners = new Set<() => void>();
 
@@ -20,28 +23,43 @@ export function onMessagesChanged(listener: () => void): () => void {
 }
 
 const INBOX_KINDS = new Set(["options", "secret", "connector", "mcpSignIn", "routine.run", "goal.run", "activity"]);
-const record = (value: unknown): Record<string, unknown> | null => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+// A room summary has no sender. Its member and the provider turn together identify the reply.
+// Keep the indexed turn expression identical to messages_turn, including the partial predicate.
+const member = (alias: string) => `coalesce(json_extract(${alias}.json,'$.from.botId'),json_extract(${alias}.json,'$.roomReplyFailedBy'))`;
+export const SAME_REPLY = `c.thread_id=m.thread_id AND json_valid(c.json)
+    AND json_extract(c.json,'$.turnId')=json_extract(m.json,'$.turnId') AND ${member("c")} IS ${member("m")}`;
 
-/** An activity line is an Inbox row only as the daily digest or as a failed
- *  tool call that needs a sign-in, a setup or a provider error (inbox.ts raw).
- *  A tool call that worked, or failed for no such cause, is written many times
- *  a minute by a running server and is never read by the Inbox. */
-function activityIsInboxRow(message: Record<string, unknown>): boolean {
-  const murage = record(message.murage);
-  if (message.actorKind === "murage" && murage?.kind === "status" && typeof murage.digestDay === "string") return true;
-  const tool = record(message.tool);
-  if (!tool || tool.ok !== false) return false;
-  return tool.setup === true || tool.setup === 1 || tool.authRequired === true || tool.authRequired === 1 || record(tool.providerError) !== null;
-}
+// Seek user text in the covering index, then check the stored origin and turn markers by rowid.
+export const OWNER_SEND = `c.role='user' AND c.kind='text' AND EXISTS (
+  SELECT 1 FROM messages WHERE rowid=c.rowid AND json_valid(json)
+    AND json_extract(json,'$.origin') IN ('desktop','companion')
+    AND json_extract(json,'$.notTurnInput') IS NOT 1 AND json_extract(json,'$.automated') IS NOT 1
+    AND json_extract(json,'$.automation') IS NULL AND json_extract(json,'$.routineRunPrompt') IS NULL
+    AND json_extract(json,'$.calendarSeed') IS NOT 1 AND json_extract(json,'$.copyOf') IS NULL)`;
 
-/** Bump only for a message the Inbox projection can read (inbox.ts raw). A
- *  streaming assistant reply is rewritten many times a second and is never an
- *  Inbox row, so it must not invalidate the cache or wake the pollers; neither
- *  is an activity line of a tool call that worked. */
-export function bumpForMessage(message: { role?: unknown; kind?: unknown; artifactIds?: unknown }): void {
-  if (message.role !== "bot" || typeof message.kind !== "string") return;
-  if (message.kind === "activity") { if (activityIsInboxRow(message as Record<string, unknown>)) bumpMessagesVersion(); return; }
-  if (INBOX_KINDS.has(message.kind) || (message.kind === "text" && Array.isArray(message.artifactIds) && message.artifactIds.length > 0)) bumpMessagesVersion();
+/** A send starts a new round. Within it, compare original row order even when settlement patches earlier text. */
+export function bumpForMessage(db: DatabaseSync, threadId: string, message: Message): void {
+  const { role, kind, tool, turnId } = message;
+  const activity = role === "bot" && kind === "activity";
+  // The projection has already decided whether this was a failed reply, a duplicate or just a tool step.
+  const failed = activity && tool?.ok === false && db.prepare(
+    "SELECT 1 FROM inbox_raw WHERE thread_id=? AND message_id=? AND status='failed'"
+  ).get(threadId, message.id);
+  if (role === "user" || (role === "bot" && kind === "text" && message.turnSucceeded && turnId) || failed) {
+    const removed = db.prepare(`DELETE FROM inbox_raw WHERE source_key IN (
+      SELECT i.source_key FROM inbox_items i JOIN messages m ON m.rowid=i.source_row
+      JOIN messages c ON c.thread_id=i.thread_id AND c.id=?
+      WHERE i.thread_id=? AND i.kind='activity' AND i.status='failed' AND m.rowid<c.rowid
+      AND ${role === "user" ? OWNER_SEND : SAME_REPLY}
+    )`).run(message.id, threadId);
+    if (removed.changes || failed) return bumpMessagesVersion();
+  }
+  if (role !== "bot") return;
+  if (activity) {
+    if (message.actorKind === "murage" && message.murage?.kind === "status" && typeof message.murage.digestDay === "string") bumpMessagesVersion();
+    return;
+  }
+  if (INBOX_KINDS.has(kind) || (kind === "text" && message.artifactIds?.length)) bumpMessagesVersion();
 }
 
 /** Frames whose change moves an Inbox number without touching a message.

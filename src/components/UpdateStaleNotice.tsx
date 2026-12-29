@@ -5,7 +5,9 @@
 // `staleCheckSince`; electron/updater-health.mjs). Dismissal is remembered per streak in this browser only.
 import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { X } from "lucide-react";
+import { Band, useBandOutlet } from "./ui/Band";
+import { Button } from "./ui/Button";
+import { Download, X } from "lucide-react";
 import { useClearOfComposer, useNoticeTurn } from "@/lib/notice-lane";
 import { composerNoticeSlot } from "@/lib/slot";
 import { useUpdaterState } from "@/lib/updater";
@@ -26,6 +28,7 @@ function readDismissed(): string | null {
 }
 
 export function UpdateStaleNotice() {
+  const band = useBandOutlet();
   const s = useUpdaterState();
   const [dismissed, setDismissed] = useState<string | null>(readDismissed);
   const since = s?.staleCheckSince;
@@ -39,6 +42,12 @@ export function UpdateStaleNotice() {
   const clear = useClearOfComposer(frame, wants && turn && !above);
   if (!s || !since || !wants || !turn) return null;
   const updater = window.muragebox!.updater!;
+  const dismiss = () => {
+    setDismissed(since);
+    try { window.localStorage.setItem(DISMISSED_KEY, since); } catch { /* remembered for this session only */ }
+  };
+  if (band) return <Band priority="update" icon={Download} data-testid="update-stale-notice" title={staleNoticeText(since)}
+    action={<Button onClick={() => void updater.check()}>Check now</Button>} onClose={dismiss} />;
   const notice = (
     <div
       ref={frame}
@@ -53,10 +62,7 @@ export function UpdateStaleNotice() {
       </button>
       <button
         aria-label="Dismiss"
-        onClick={() => {
-          setDismissed(since);
-          try { window.localStorage.setItem(DISMISSED_KEY, since); } catch { /* remembered for this session only */ }
-        }}
+        onClick={dismiss}
         className="shrink-0 rounded p-0.5 text-ink-secondary hover:text-ink"
       >
         <X size={12} />

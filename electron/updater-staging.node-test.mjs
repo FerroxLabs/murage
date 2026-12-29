@@ -25,7 +25,7 @@ function initialize(platform,env={},startOptions,profile={}){
   updater.quitAndInstall=()=>installs++;
   let state={},options,timeouts=0,intervals=0;
   const context=vm.createContext({
-    queueMicrotask,
+    queueMicrotask, meteredConnection:async()=>false,
     updateNotificationsEnabled,
     updaterCoordinator:null,launchPause:null,checksScheduled:false,autoUpdater:null,join,app:{isPackaged:profile.packaged ?? true,getPath:()=>profile.userData ?? "/unused-fixture"},process:{platform,env,mas:profile.mas,windowsStore:profile.windowsStore},
     require:()=>({autoUpdater:updater}),updaterLogger:()=>({}),startUpdatedApp,

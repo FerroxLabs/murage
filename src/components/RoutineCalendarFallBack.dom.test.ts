@@ -77,7 +77,7 @@ const sent = (path: string, method: string) => {
 it("SP12 fall-back hour: Save left untouched keeps a daily 06:30 UTC routine at 06:30 (computer in New York)", async () => {
   const { harness, field, click } = await open({ routine });
   const shown = field<HTMLInputElement>("input[aria-label='Start time']").value;
-  await click("Save");
+  await click("Save routine");
   expect(sent("/api/routines/early", "PATCH")?.schedule).toEqual({ type: "daily", time: "06:30", weekdays: [0, 1, 2, 3, 4, 5, 6] });
   expect(shown).toBe("01:30"); // the owner's 06:30 on this computer's clock
   harness.cleanup();
@@ -89,7 +89,7 @@ it("SP12 fall-back hour: a new every-15-minutes routine starts 15 minutes from n
   set(field<HTMLInputElement>("input[placeholder='Add title']"), "Check the inbox");
   set(field<HTMLTextAreaElement>("textarea[placeholder='Add instructions for the bot']"), "Look for new mail");
   set(field<HTMLSelectElement>("select[aria-label='Repeat']"), "interval");
-  await click("Schedule routine");
+  await click("Save routine");
   expect(sent("/api/routines", "POST")?.schedule).toEqual({ type: "interval", everyMinutes: 15, anchorAt: Date.UTC(2026, 10, 1, 6, 20) });
   harness.cleanup();
 });
@@ -100,7 +100,7 @@ it("SP12 spring-forward night on the owner's clock: Save left untouched keeps a 
   const nightly = { ...routine, schedule: { type: "daily" as const, time: "02:30", weekdays: [0, 1, 2, 3, 4, 5, 6] } };
   fixture.state.routines = [nightly];
   const { harness, click } = await open({ routine: nightly });
-  await click("Save");
+  await click("Save routine");
   expect(sent("/api/routines/early", "PATCH")?.schedule).toEqual({ type: "daily", time: "02:30", weekdays: [0, 1, 2, 3, 4, 5, 6] });
   harness.cleanup();
 });
@@ -111,7 +111,7 @@ it("SP12 spring-forward night on the owner's clock: a weekly Sunday 02:30 Chicag
   const weekly = { ...routine, schedule: { type: "daily" as const, time: "02:30", weekdays: [0] } };
   fixture.state.routines = [weekly];
   const { harness, click } = await open({ routine: weekly });
-  await click("Save");
+  await click("Save routine");
   expect(sent("/api/routines/early", "PATCH")?.schedule).toEqual({ type: "daily", time: "02:30", weekdays: [0] });
   harness.cleanup();
 });
@@ -120,7 +120,7 @@ it("SP12 fall-back hour: Save left untouched keeps a one-time routine at the sec
   const once = { ...routine, schedule: { type: "once" as const, at: Date.UTC(2026, 10, 1, 6, 30) } };
   fixture.state.routines = [once];
   const { harness, click } = await open({ routine: once });
-  await click("Save");
+  await click("Save routine");
   expect(sent("/api/routines/early", "PATCH")?.schedule).toEqual({ type: "once", at: Date.UTC(2026, 10, 1, 6, 30) });
   harness.cleanup();
 });

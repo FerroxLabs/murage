@@ -140,3 +140,18 @@ describe("channel lines follow the owner's app language", () => {
     expect(hi["channelReply.paired"]).not.toMatch(/Settings|Memory/);
   });
 });
+
+it.each(["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"])("Telegram pending buttons have no invented deadline in %s", async language => {
+  setChannelReplyLanguage(() => language);
+  const pending = [{ desktopOnly: true }, {}, { taskAllow: true }].map((flags, index) =>
+    channelApproval({ id: `pending-${index}`, fingerprint: `action-${index}`, summary: "Review", ...flags }));
+  const sent: string[] = [];
+  const approvals = new TelegramApprovals({ pending: () => pending, resolve: async () => true }, {
+    sendMessage: async input => { sent.push(input.text); return { chatId: "1", messageId: sent.length }; },
+    answerCallbackQuery: async () => {},
+  });
+  await approvals.publish({ senderId: "1", chatId: "1" }, () => true, new AbortController().signal);
+  expect(sent).toHaveLength(3);
+  for (const text of sent) expect(text).toMatch(/^Review\n\n(?!.*10|channelReply\.).{8,}$/u);
+  expect(new Set(sent).size).toBe(3);
+});

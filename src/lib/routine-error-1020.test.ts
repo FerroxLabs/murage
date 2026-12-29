@@ -35,3 +35,17 @@ describe("1.0.20: a routine run that failed on 1.0.19 with a delete-check code",
     expect(needsLines(input([run("")])).all[0]?.detail).toEqual({ key: "ux.l2a.today.look.failedGeneric" });
   });
 });
+
+it("DAYFIX1 Today names the signed-out engine and leaves unrelated errors alone", () => {
+  const error = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses";
+  expect([error, "Gmail API 401 Unauthorized"].map(text => needsLines(input([run(text)])).all[0]?.detail))
+    .toEqual([{ raw: "Codex needs you to sign in again" }, { raw: "Gmail API 401 Unauthorized" }]);
+});
+
+it("Today explains an unnamed engine sign-in without changing app errors", () => {
+  const failed = run("auth_required");
+  const line = { raw: "The engine needs you to sign in again" };
+  expect(needsLines(input([failed])).all[0]?.detail).toEqual(line);
+  expect(doneToday([failed], { nova: "Nova" }, new Date(at(12)))[0]?.line).toEqual(line);
+  expect(routineErrorText("Calendar: auth_required")).toBe("Calendar: auth_required");
+});

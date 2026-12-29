@@ -74,8 +74,9 @@ function samples(path: string | RegExp): string[] {
  * here as found, not as decided, and reported to MAIN. Removing a line once its route is opened is the expected edit; adding one is not. */
 const BASELINE_1210 = "not opened by SC01/SC02; this door's decision for the route is open (BASELINE-1210)";
 const baseline = (keys: string[]) => Object.fromEntries(keys.map(key => [key, BASELINE_1210]));
+const phoneOffer = { "GET /api/phones/offered": "The page reads phoneJobs from /healthz instead. The host's settings stay private." };
 const KEPT_OFF: Record<Surface, Record<string, string>> = {
-  device: baseline([
+  device: { ...phoneOffer, ...baseline([
     "GET /api/inbox", "POST /api/inbox/state", "POST /api/bots/abcd1/call-note", "GET /api/mcp-grants", "POST /api/mcp-grants",
     "DELETE /api/mcp-grants/abcd1", "POST /api/feedback", "GET /api/help/search", "GET /api/engine-health",
     "POST /api/engine-health/recheck", "* /api/bots/abcd1/browser/frame", "* /api/bots/abcd1/browser", "GET /api/browser-choice/setup-list",
@@ -88,11 +89,11 @@ const KEPT_OFF: Record<Surface, Record<string, string>> = {
     "GET /api/calls/00000000-0000-4000-8000-000000000000/opener", "GET /api/calls/00000000-0000-4000-8000-000000000000",
     "GET /api/bots/abcd1/calls/rules", "PUT /api/bots/abcd1/calls/rules", "* /api/calls/sessions/abcd1/live",
     "PATCH /api/phone/bindings/abcd1", "POST /api/presence", "POST /api/phones/revoke", "POST /api/phones/ask-revoke",
-    "POST /api/phones/minted", "GET /api/phones/offered", "* /api/email/abcd1", "* /api/email", "* /api/mobile/push/abcd1",
+    "POST /api/phones/minted", "* /api/email/abcd1", "* /api/email", "* /api/mobile/push/abcd1",
     "* /api/threads/abcd1/browser-setup/abcd1", "* /api/bots/abcd1/browser-extension", "* /api/bots/abcd1/browser-extension/activity",
     "* /api/bots/abcd1/browser-extension/mode", "* /api/bots/abcd1/browser-extension/sites", "* /api/delegation-packs/abcd1",
     "POST /api/bots/abcd1/warm", "POST /api/bots/abcd1/typing", "GET /api/bots/abcd1/postable-venues", "GET /api/bots/abcd1/skills",
-    "POST /api/groups/abcd1/interrupt", "GET /api/sends/abcd1/abcd1", "GET /api/threads/abcd1/open-cards",
+    "GET /api/sends/abcd1/abcd1", "GET /api/threads/abcd1/open-cards",
     "GET /api/threads/abcd1/messages/abcd1/original", "POST /api/threads/abcd1/messages/abcd1/resend-used", "POST /api/bots/abcd1/respond",
     "GET /api/owner/first-run-jobs", "POST /api/owner/first-run-jobs", "GET /api/owner-prefs/today-view",
     "POST /api/owner-prefs/today-view", "GET /api/attachments/abcd1", "POST /api/tts/call/heard", "POST /api/tts/prepare",
@@ -101,8 +102,8 @@ const KEPT_OFF: Record<Surface, Record<string, string>> = {
     "POST /api/connector-incidents/00000000-0000-4000-8000-000000000000", "GET /api/library/suggest", "GET /api/library/search",
     "GET /api/library/browse", "GET /api/team-library/catalog", "GET /api/team-library/teams/aabcd1", "POST /api/terms", "PUT /api/terms",
     "PATCH /api/terms", "DELETE /api/terms", "GET /api/bots/abcd1/review", "POST /api/bots/abcd1/review",
-  ]),
-  browser: baseline([
+  ]) },
+  browser: { ...phoneOffer, ...baseline([
     "POST /api/feedback", "GET /api/help/search", "GET /api/engine-health", "POST /api/engine-health/recheck",
     "GET /api/browser-choice/setup-list", "* /api/bots/abcd1/browser-choice/preview", "* /api/bots/abcd1/browser-choice/preflight",
     "* /api/bots/abcd1/browser-choice/retry", "* /api/bots/abcd1/browser-choice/cancel", "* /api/bots/abcd1/browser-choice/switch-now",
@@ -113,11 +114,11 @@ const KEPT_OFF: Record<Surface, Record<string, string>> = {
     "POST /api/calls/00000000-0000-4000-8000-000000000000/seen", "GET /api/calls/00000000-0000-4000-8000-000000000000/opener",
     "GET /api/calls/00000000-0000-4000-8000-000000000000", "GET /api/bots/abcd1/calls/rules", "PUT /api/bots/abcd1/calls/rules",
     "* /api/calls/sessions/abcd1/live", "PATCH /api/phone/bindings/abcd1", "POST /api/phones/revoke", "POST /api/phones/ask-revoke",
-    "POST /api/phones/minted", "GET /api/phones/offered", "* /api/email/abcd1", "* /api/email", "* /api/mobile/push/abcd1",
+    "POST /api/phones/minted", "* /api/email/abcd1", "* /api/email", "* /api/mobile/push/abcd1",
     "GET /api/threads/abcd1/skill-switch-review/abcd1", "* /api/threads/abcd1/browser-setup/abcd1", "* /api/bots/abcd1/browser-extension",
     "* /api/bots/abcd1/browser-extension/activity", "* /api/bots/abcd1/browser-extension/mode", "* /api/bots/abcd1/browser-extension/sites",
     "* /api/delegation-packs/abcd1", "POST /api/bots/abcd1/warm", "POST /api/bots/abcd1/typing", "GET /api/bots/abcd1/postable-venues",
-    "GET /api/bots/abcd1/mcp-servers", "POST /api/groups/abcd1/interrupt", "GET /api/sends/abcd1/abcd1",
+    "GET /api/bots/abcd1/mcp-servers", "GET /api/sends/abcd1/abcd1",
     "GET /api/threads/abcd1/open-cards", "GET /api/threads/abcd1/messages/abcd1/original",
     "POST /api/threads/abcd1/messages/abcd1/resend-used", "POST /api/bots/abcd1/respond", "POST /api/inbox/approve-all/preview",
     "POST /api/inbox/approve-all/surface", "POST /api/inbox/approve-all/caution", "GET /api/owner/first-run-jobs",
@@ -130,7 +131,7 @@ const KEPT_OFF: Record<Surface, Record<string, string>> = {
     "DELETE /api/terms", "POST /api/routines/abcd1/always-allow/remove", "POST /api/routines/abcd1/always-allow",
     "POST /api/bots/abcd1/task-allow/remove", "POST /api/bots/abcd1/task-allow/clear", "GET /api/bots/abcd1/review",
     "POST /api/bots/abcd1/review",
-  ]),
+  ]) },
 };
 
 type Row = { method: string; path: string; entry: RoutePolicyEntry; star: boolean };
@@ -187,9 +188,11 @@ const BEARER = "murage_test_token";
 const SC_ROWS: { row: string; method: string; path: string; proof: "x-murage-companion-token" | "x-murage-door-token" }[] = [
   // D9 paired owner read, board :28103.
   { row: "D9", method: "GET", path: "/api/threads/thread_1/suggested-next", proof: "x-murage-companion-token" },
+  { row: "STEP", method: "GET", path: "/api/threads/thread_1/steps/m_1/detail", proof: "x-murage-companion-token" },
   { row: "SC01", method: "GET", path: "/api/room-shares/share_1", proof: "x-murage-companion-token" },
   { row: "SC01", method: "POST", path: "/api/room-shares/share_1/share", proof: "x-murage-companion-token" },
   { row: "SC01", method: "POST", path: "/api/room-shares/share_1/decline", proof: "x-murage-companion-token" },
+  { row: "SC01", method: "GET", path: "/api/groups/room_1/room-shares", proof: "x-murage-companion-token" },
   { row: "SC01", method: "POST", path: "/api/groups/room_1/room-shares", proof: "x-murage-companion-token" },
   { row: "SC01", method: "PATCH", path: "/api/bots/bot_1/cards/card_1", proof: "x-murage-companion-token" },
   { row: "SC01", method: "PATCH", path: "/api/bots/bot_1/message-allow", proof: "x-murage-companion-token" },
@@ -200,21 +203,23 @@ const SC_ROWS: { row: string; method: string; path: string; proof: "x-murage-com
 ];
 const servers: Server[] = [];
 const listen = async (server: Server) => { servers.push(server); await new Promise<void>(r => server.listen(0, "127.0.0.1", r)); return (server.address() as { port: number }).port; };
-let seen: { method: string; url: string; headers: IncomingMessage["headers"] }[] = [];
+let seen: { method: string; url: string; headers: IncomingMessage["headers"]; body: string }[] = [];
 let devicePort = 0, browserPort = 0, cookie = "", demoCookie = "";
+const registry = new DeviceRegistry();
+const browser = (harnessPort: number) => listen(createServer(createBrowserHandler({ harnessPort, companionToken: DOOR_TOKEN, devices: registry, identity: () => ({ scheme: "http", hosts: new Set(["127.0.0.1"]) }) })));
 beforeAll(async () => {
   const harnessPort = await listen(createServer((req, res) => {
-    req.resume();
-    req.on("end", () => { seen.push({ method: req.method!, url: req.url!, headers: req.headers }); res.writeHead(200, { "content-type": "application/json" }); res.end("{}"); });
+    let body = "";
+    req.setEncoding("utf8").on("data", chunk => { body += chunk; });
+    req.on("end", () => { seen.push({ method: req.method!, url: req.url!, headers: req.headers, body }); res.writeHead(200, { "content-type": "application/json" }); res.end("{}"); });
   }));
-  devicePort = await listen(createServer(createProxyHandler({ harnessPort, companionToken: DOOR_TOKEN, authenticate: t => t === BEARER ? { cloudDesktopAccess: false } : t === `${BEARER}_demo` ? { cloudDesktopAccess: false, demo: true } : null, redeem: () => ({ error: "not used here" }), serverName: () => "Test computer" })));
-  const registry = new DeviceRegistry();
+  devicePort = await listen(createServer(createProxyHandler({ harnessPort, companionToken: DOOR_TOKEN, authenticate: t => t === BEARER ? { id: "phone", cloudDesktopAccess: false } : t === `${BEARER}_demo` ? { cloudDesktopAccess: false, demo: true } : null, redeem: () => ({ error: "not used here" }), serverName: () => "Test computer" })));
   const resolveSession = registry.resolveSession.bind(registry);
   registry.resolveSession = value => {
     const result = resolveSession(value);
     return result && `murage_session=${value}` === demoCookie ? { ...result, device: { ...result.device, demo: true } } : result;
   };
-  browserPort = await listen(createServer(createBrowserHandler({ harnessPort, companionToken: DOOR_TOKEN, devices: registry, identity: () => ({ scheme: "http", hosts: new Set(["127.0.0.1"]) }) })));
+  browserPort = await browser(harnessPort);
   const paired = registry.redeem(registry.openPairing().code, "Laptop");
   if ("error" in paired) throw new Error(paired.error);
   cookie = `murage_session=${registry.openSession(paired.device.id, "Fixture")!.value}`;
@@ -224,7 +229,68 @@ afterAll(async () => { for (const s of servers.splice(0).reverse()) { s.closeAll
 beforeEach(() => { seen = []; });
 
 describe("SC01/SC02 through the real doors", () => {
+  it.each([true, false])("a paired phone sees only the public offer through /healthz (offered: %s)", async offered => {
+    const harnessPort = await listen(createServer((req, res) => {
+      if (req.url !== "/api/phones/offered") return res.writeHead(404).end();
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ offered, flag: true, shareAskFlag: true, blocked: !offered }));
+    }));
+    const base = `http://127.0.0.1:${await browser(harnessPort)}`;
+    const headers = { cookie, origin: base, "sec-fetch-site": "same-origin" };
+    const hello = await (await fetch(base + "/healthz", { headers })).json() as { ok: boolean; phoneJobs?: number };
+    expect(hello.ok).toBe(true);
+    if (offered) expect(hello.phoneJobs).toBe(1);
+    else expect(hello).not.toHaveProperty("phoneJobs");
+    for (const key of ["flag", "shareAskFlag", "blocked"]) expect(hello).not.toHaveProperty(key);
+    expect((await fetch(base + "/api/phones/offered", { headers })).status).toBe(404);
+  });
   for (const door of ["device", "browser"] as const) {
+    it.each(["GET", "POST"])(`Check and continue through the ${door} door preserves the thread and sender on %s`, async method => {
+      const base = `http://127.0.0.1:${door === "device" ? devicePort : browserPort}`;
+      const path = "/api/bots/bot_1/earlier-run";
+      const url = method === "GET" ? path + "?threadId=t1" : path;
+      const body = method === "GET" ? undefined : JSON.stringify({ threadId: "t1" });
+      const paired: Record<string, string> = door === "device" ? { authorization: `Bearer ${BEARER}` } : { cookie };
+      const demo: Record<string, string> = door === "device" ? { authorization: `Bearer ${BEARER}_demo` } : { cookie: demoCookie };
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (door === "browser") Object.assign(headers, { origin: base, "sec-fetch-site": "same-origin" });
+      const request = (auth: Record<string, string>, target = url, verb = method) => fetch(base + target, {
+        method: verb, body, headers: { ...headers, ...auth },
+      });
+      expect((await request({})).status).toBe(401);
+      expect((await request(demo)).status).toBe(404);
+      expect((await request(paired, path + "/extra")).status).toBe(404);
+      expect((await request(paired, path, "PUT")).status).toBe(404);
+      expect(seen).toEqual([]);
+      expect((await request(paired)).status).toBe(200);
+      expect(seen.map(s => [s.method, s.url, s.body])).toEqual([[method, url, body ?? ""]]);
+      expect(seen[0]!.headers["x-murage-door-token"]).toBe(DOOR_TOKEN);
+      expect(seen[0]!.headers["x-murage-paired-profile"]).toBe(DOOR_TOKEN);
+      expect(seen[0]!.headers["x-murage-companion-token"]).toBeUndefined();
+    });
+    it(`room Stop through the ${door} door preserves current and older requests with bot Stop proof`, async () => {
+      const base = `http://127.0.0.1:${door === "device" ? devicePort : browserPort}`;
+      const path = "/api/groups/room_1/interrupt";
+      const paired: Record<string, string> = door === "device" ? { authorization: `Bearer ${BEARER}` } : { cookie };
+      const demo: Record<string, string> = door === "device" ? { authorization: `Bearer ${BEARER}_demo` } : { cookie: demoCookie };
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (door === "browser") Object.assign(headers, { origin: base, "sec-fetch-site": "same-origin" });
+      const post = (auth: Record<string, string>, body?: string, suffix = "") =>
+        fetch(base + path + suffix, { method: "POST", headers: { ...headers, ...auth }, body });
+      expect((await post({})).status).toBe(401);
+      expect((await post(demo)).status).toBe(404);
+      expect((await post(paired, "{}", "/extra")).status).toBe(404);
+      expect((await fetch(base + path, { headers: paired })).status).toBe(404);
+      expect(seen).toEqual([]);
+
+      const bodies = [{ threadId: "t1" }, { threadId: "t1", queueIds: ["q1"] }, undefined, { queueIds: ["q1"] }];
+      for (const body of bodies) expect((await post(paired, JSON.stringify(body))).status).toBe(200);
+      expect(seen.map(s => [s.method, s.url, s.body])).toEqual(bodies.map(body => ["POST", path, JSON.stringify(body) ?? ""]));
+      for (const request of seen) {
+        expect(request.headers["x-murage-door-token"]).toBe(DOOR_TOKEN);
+        expect(request.headers["x-murage-companion-token"]).toBeUndefined();
+      }
+    });
     it(`H211 ${door} door: the Forget stamp stays closed to an unpaired caller and to other verbs and paths`, async () => {
       const base = `http://127.0.0.1:${door === "device" ? devicePort : browserPort}`;
       const paired: Record<string, string> = door === "device" ? { authorization: `Bearer ${BEARER}` } : { cookie, origin: base, "sec-fetch-site": "same-origin" };

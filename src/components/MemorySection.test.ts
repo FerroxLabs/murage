@@ -56,6 +56,33 @@ describe("the Memory page, first screen", () => {
     expect(out).not.toMatch(/allowance/i);
   });
 
+  it.each(["connection", "switches", "limit"])("keeps 58 saved memories distinct from paused learning (%s)", reason => {
+    const p = props();
+    p.status.records.active = 58;
+    p.events = [];
+    p.cursor = null;
+    p.waiting = 0;
+    if (reason === "connection") p.status.learning = { ...learning, connection: { instanceId: null, source: "none", label: "No connection" } };
+    if (reason === "switches") p.status.learning = { ...learning, settings: { ...learning.settings, automaticFacts: false, automaticProcedures: false } };
+    if (reason === "limit") p.status.learning = { ...learning, ceiling: { ...ceilingRow, paused: true } };
+    const out = html(p);
+    expect(out).toContain("58 saved memories");
+    expect(out).toContain(reason === "limit" ? "Learning paused" : "Learning is paused");
+    expect(out).not.toMatch(/Smart search ready|Learning is on|Nothing learned yet/);
+    expect(out).toContain("No activity recorded");
+  });
+
+  it.each(["saved", "filtered"])("describes empty history only within the visible list (%s)", scope => {
+    const p = props();
+    p.events = [];
+    p.cursor = null;
+    if (scope === "filtered") { p.filter = "bot"; p.status.records.active = 0; }
+    expect(html(p)).toContain("No activity recorded");
+    expect(html(p)).not.toContain("Nothing learned yet");
+    p.historyBusy = true;
+    expect(html(p)).not.toContain("No activity recorded");
+  });
+
   it("says Indexing for smart search while the bundled model catches up, and Keyword memory without it", () => {
     const p = props(); p.status.semantic = { state: "indexing", done: 10, total: 25 };
     expect(html(p)).toContain("Indexing for smart search, 10 of 25.");
@@ -75,6 +102,19 @@ describe("the Memory page, first screen", () => {
     expect(off).toContain("Learning is off. The learning limit is set to 0.");
     expect(off).toContain("Open Advanced");
     expect(off).not.toContain("Raise it");
+  });
+
+  it("shows capture only as on and pauses it without enabling recall", () => {
+    const p = props();
+    const capture = { ...p, status: { ...p.status, mode: "capture" as const } };
+    const out = renderToStaticMarkup(createElement(MemorySectionContent, capture));
+    expect(out).toMatch(/aria-labelledby="memory-on-label"[^>]*aria-checked="true"/);
+    const toggle = find(nodes(MemorySectionContent(capture)), "Memory on");
+    expect(toggle.hint).toBe("Capture only keeps saving what happens, and bots do not use memory yet.");
+    expect(p.onAction).not.toHaveBeenCalled();
+    (toggle.run as () => void)();
+    expect(p.onAction.mock.calls).toEqual([[{ action: "configure", mode: "paused" }]]);
+    expect(toggle.success).toBe("Memory is paused for new messages. What is saved stays saved.");
   });
 
   it("writes nothing on load", () => {

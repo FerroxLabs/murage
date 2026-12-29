@@ -24,7 +24,7 @@ import { codeFileName, codeLanguageLabel, codeLineLabel, parseFenceInfo, saveCod
 import { localeVersion, t } from "@/lib/i18n";
 import { createMarkdownRenderCache } from "@/lib/markdown-render-cache";
 import { isRasterDataUrl, MarkdownImage } from "./ImageMedia";
-import { LocalMedia } from "./MediaPlayer";
+import { LocalMedia } from "./LocalMedia";
 import { remarkWindowsPathDestinations } from "@/lib/markdown-windows-paths";
 import { remarkLoneListNumbers } from "@/lib/markdown-lone-number";
 import { repairMarkdownTables } from "@/lib/markdown-tables";
@@ -399,7 +399,8 @@ export function clearChatMarkdownCache(): void {
   markdownCache.clear();
 }
 
-function ChatMarkdownComponent({ text: written, streaming = false, scope, questionCards }: {
+function ChatMarkdownComponent({ text: written, streaming = false, scope, questionCards, summary }: {
+  summary?: boolean;
   text: string;
   streaming?: boolean;
   /** QW Q2: this message's ```murage-question fences that became question cards ("0,2"): only those are hidden. */
@@ -413,14 +414,18 @@ function ChatMarkdownComponent({ text: written, streaming = false, scope, questi
   // single $ never does (lib/chat-math.ts). Each span comes back as a
   // <span data-chat-math="n"> that the span renderer below hands to KaTeX.
   const { text, preparing } = useMemo(() => questionFenceDisplay(written, streaming, questionCards), [written, streaming, questionCards]);
-  const { text: source, spans } = useMemo(() => extractMath(repairMarkdownTables(text)), [text]);
+  const { text: source, spans } = useMemo(() => summary ? { text, spans: [] } : extractMath(repairMarkdownTables(text)), [text, summary]);
   const rehypePlugins = useMemo(() => [rehypeChatMath(spans)], [spans]);
   const element = (
       <Markdown
         remarkPlugins={[[remarkGfm, GFM_OPTIONS], remarkWindowsPathDestinations, remarkLoneListNumbers, remarkSoftBreaks]}
         rehypePlugins={rehypePlugins}
         urlTransform={urlTransform}
-        components={{
+        components={summary ? {
+          img: ({ alt, src }) => alt || src || written,
+          a: ({ children, href }) => children || href || written,
+          code: ({ children, node }) => <code>{children || written.slice(node?.position?.start.offset, node?.position?.end.offset)}</code>,
+        } : {
           span({ node: _node, ...props }: ComponentProps<"span"> & { node?: unknown }) {
             const index = (props as Record<string, unknown>)["data-chat-math"];
             const span = typeof index === "string" ? spans[Number(index)] : undefined;
@@ -500,12 +505,13 @@ function ChatMarkdownComponent({ text: written, streaming = false, scope, questi
           p({ children }: { children?: ReactNode }) {
             return <p dir="auto">{children}</p>;
           },
+          // The gap between blocks is their container's (chat-md below), so a list item or a quotation that holds paragraphs needs one too.
           ul({ children }: { children?: ReactNode }) {
-            return <ul dir="auto" className="list-disc space-y-1 ps-5">{children}</ul>;
+            return <ul dir="auto" className="list-disc space-y-1 ps-5 [&>li>p+*]:mt-2">{children}</ul>;
           },
           ol({ children, start }: { children?: ReactNode; start?: number }) {
             // a list that begins at 3 must count from 3, not 1
-            return <ol dir="auto" start={start} className="list-decimal space-y-1 ps-5">{children}</ol>;
+            return <ol dir="auto" start={start} className="list-decimal space-y-1 ps-5 [&>li>p+*]:mt-2">{children}</ol>;
           },
           h1({ children }: { children?: ReactNode }) {
             return <div dir="auto" className="mt-2 text-[16px] font-semibold">{children}</div>;
@@ -527,7 +533,7 @@ function ChatMarkdownComponent({ text: written, streaming = false, scope, questi
           },
           blockquote({ children }: { children?: ReactNode }) {
             return (
-              <blockquote dir="auto" style={{ borderInlineStartWidth: 2 }} className="border-hairline ps-3 text-ink-secondary">{children}</blockquote>
+              <blockquote dir="auto" style={{ borderInlineStartWidth: 2 }} className="border-hairline ps-3 text-ink-secondary [&>*+*]:mt-2">{children}</blockquote>
             );
           },
           del({ children }: { children?: ReactNode }) {
@@ -541,6 +547,11 @@ function ChatMarkdownComponent({ text: written, streaming = false, scope, questi
         {source}
       </Markdown>
   );
+  // A file head can end at an opening fence or contain only a reference definition. Keep it inert and out of the reply cache.
+  if (summary) {
+    const { children } = Markdown(element.props as Options).props as { children?: ReactNode };
+    return <div className="file-head">{children ?? written}</div>;
+  }
   // G27 (upstream #4171): a finished message drawn again reuses its first rendering. react-markdown's `Markdown` is a
   // plain function of its options (no hooks; MarkdownHooks is the async one), so calling it gives the element tree
   // React would get. The tree reads the text (math spans come from it), this bubble's conversation, its question cards,

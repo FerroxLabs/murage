@@ -251,7 +251,11 @@ export function InlineArtifactCard({ artifact, start, busy, onDownload, onNative
     case "player": content = <div data-artifact-inline={inline.asset.kind}><MediaPlayerCard key={`${inline.asset.id}:${inline.asset.revision ?? ""}`} asset={inline.asset} url={inline.url} expiresAt={inline.expiresAt} refresh={refresh} /></div>; break;
     case "unplayable": content = <div data-artifact-inline={inline.asset.kind}><MediaUnplayableCard asset={inline.asset} reason={unplayableMessage(inline.reason)} /></div>; break;
     case "summary": content = <>
-      {inline.lines.length > 0 && <div data-artifact-inline="summary" className="rounded-lg bg-panel px-2 py-1 text-[13px]">{inline.lines.map((line, index) => <div key={index} className="truncate whitespace-pre">{line}</div>)}</div>}
+      {inline.lines.length > 0 && <div data-artifact-inline="summary" className="rounded-lg bg-panel px-2 py-1 text-[13px]">
+        {kind === "markdown"
+          ? <ChatMarkdown text={inline.lines.join("\n")} summary />
+          : inline.lines.map((line, index) => <div key={index} className="truncate whitespace-pre">{line}</div>)}
+      </div>}
       {inline.more && <button type="button" className={link} onClick={() => changeLevel("full")}>{t("artifactCard.showMore")}</button>}
     </>; break;
     case "text": content = <BoundedText artifact={artifact} content={inline.content} kind={kind === "markdown" ? "markdown" : "code"} onShowLess={start === "summary" ? () => changeLevel(start) : undefined} />; break;

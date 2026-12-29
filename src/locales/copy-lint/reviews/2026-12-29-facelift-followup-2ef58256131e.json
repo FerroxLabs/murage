@@ -1,0 +1,610 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "facelift-copy-reader",
+    "account": "Independent review of the facelift screens and language packs, excluding recorder corrections"
+  },
+  "author": "Murage translation authors",
+  "date": "2026-12-29",
+  "base": "9f049a6b47073df38223a9ae4222c2aad0bf7566",
+  "scope": "Additional setup, memory and restore wording",
+  "strings": {
+    "de:ux.face-last1.stepFailed": {
+      "text": "Die Details konnten nicht geladen werden.",
+      "en": "The details could not be loaded.",
+      "verdict": "pass"
+    },
+    "de:ux.face-last1.diagnostics": {
+      "text": "Diagnose öffnen",
+      "en": "Open diagnostics",
+      "verdict": "pass"
+    },
+    "de:ux.face-last1.setup": {
+      "text": "KI-Engine einrichten",
+      "en": "Set up an AI engine",
+      "verdict": "pass"
+    },
+    "de:ux.face-last1.included": {
+      "text": "Fuigo ist schon da. Verbinde Flux Router oder installiere eine andere Engine.",
+      "en": "Fuigo is already here. Connect Flux Router or install another engine.",
+      "verdict": "pass"
+    },
+    "de:ux.face-last1.range": {
+      "text": "Zum Koppeln über WLAN müssen beide Geräte im selben WLAN sein. Von woanders aus kannst du einen sicheren Link nutzen.",
+      "en": "Wi-Fi pairing works only on the same Wi-Fi. To connect from elsewhere, use a secure link.",
+      "verdict": "pass"
+    },
+    "de:ux.face-last1.awake": {
+      "text": "Diesen Computer wach halten, solange ein Gerät gekoppelt ist",
+      "en": "Keep this computer awake while a device is paired",
+      "verdict": "pass"
+    },
+    "de:ux.face-last1.wakeHelp": {
+      "text": "Lass Murage für die Routine geöffnet und diesen Computer wach. Lass den Laptop aufgeklappt.",
+      "en": "Leave Murage open and this computer awake for the routine. Keep the laptop lid open.",
+      "verdict": "pass"
+    },
+    "de:ux.face-last3.similar": {
+      "text": "Diese auch vergessen?",
+      "en": "Forget these too?",
+      "verdict": "pass"
+    },
+    "de:ux.face-last3.choose": {
+      "text": "Markiere nur die Zeilen, die du vergessen möchtest.",
+      "en": "Tick only the lines you want to forget.",
+      "verdict": "pass"
+    },
+    "de:ux.face-last3.caution": {
+      "text": "Es kann weitere Treffer geben. Vergessen lässt sich nicht rückgängig machen. Deine Chats bleiben unverändert.",
+      "en": "There may be other matches. Forgetting can’t be undone. Your chats stay as they are.",
+      "verdict": "pass"
+    },
+    "de:ux.face-last3.keep": {
+      "text": "Behalten",
+      "en": "Keep them",
+      "verdict": "pass"
+    },
+    "de:ux.face-last3.selected": {
+      "text": "{selected} von {total} markiert",
+      "en": "{selected} of {total} ticked",
+      "verdict": "pass"
+    },
+    "de:ux.face-last3.clear": {
+      "text": "Alle abwählen",
+      "en": "Untick all",
+      "verdict": "pass"
+    },
+    "de:ux.face-last3.restore": {
+      "text": "Wiederherstellen",
+      "en": "Restore",
+      "verdict": "pass"
+    },
+    "de:ux.face-last3.kept": {
+      "text": "Murage speichert zuerst die aktuelle Version.",
+      "en": "Murage keeps the current version first.",
+      "verdict": "pass"
+    },
+    "de:ux.face-last3.restored": {
+      "text": "Gespeicherte Kopie wiederhergestellt.",
+      "en": "Saved copy restored.",
+      "verdict": "pass"
+    },
+    "de:ux.face-last3.check": {
+      "text": "Prüfe die Arbeitsdatei. Murage konnte die Wiederherstellung nicht bestätigen.",
+      "en": "Check the working file. Murage couldn’t confirm the restore.",
+      "verdict": "pass"
+    },
+    "es:ux.face-last1.stepFailed": {
+      "text": "No se pudieron cargar los detalles.",
+      "en": "The details could not be loaded.",
+      "verdict": "pass"
+    },
+    "es:ux.face-last1.diagnostics": {
+      "text": "Abrir diagnóstico",
+      "en": "Open diagnostics",
+      "verdict": "pass"
+    },
+    "es:ux.face-last1.setup": {
+      "text": "Configurar un motor de IA",
+      "en": "Set up an AI engine",
+      "verdict": "pass"
+    },
+    "es:ux.face-last1.included": {
+      "text": "Fuigo ya está aquí. Conecta Flux Router o instala otro motor.",
+      "en": "Fuigo is already here. Connect Flux Router or install another engine.",
+      "verdict": "pass"
+    },
+    "es:ux.face-last1.range": {
+      "text": "Para vincular por Wi-Fi, ambos dispositivos deben estar en la misma red Wi-Fi. Desde otro lugar, usa un enlace seguro.",
+      "en": "Wi-Fi pairing works only on the same Wi-Fi. To connect from elsewhere, use a secure link.",
+      "verdict": "pass"
+    },
+    "es:ux.face-last1.awake": {
+      "text": "Mantener este ordenador activo mientras haya un dispositivo vinculado",
+      "en": "Keep this computer awake while a device is paired",
+      "verdict": "pass"
+    },
+    "es:ux.face-last1.wakeHelp": {
+      "text": "Para que se ejecute la rutina, deja Murage abierto y el ordenador activo. No cierres la tapa del portátil.",
+      "en": "Leave Murage open and this computer awake for the routine. Keep the laptop lid open.",
+      "verdict": "pass"
+    },
+    "es:ux.face-last3.similar": {
+      "text": "¿Olvidar también estas líneas?",
+      "en": "Forget these too?",
+      "verdict": "pass"
+    },
+    "es:ux.face-last3.choose": {
+      "text": "Marca solo las líneas que quieras olvidar.",
+      "en": "Tick only the lines you want to forget.",
+      "verdict": "pass"
+    },
+    "es:ux.face-last3.caution": {
+      "text": "Puede haber más coincidencias. No puedes deshacer la acción de olvidar. Tus chats no cambian.",
+      "en": "There may be other matches. Forgetting can’t be undone. Your chats stay as they are.",
+      "verdict": "pass"
+    },
+    "es:ux.face-last3.keep": {
+      "text": "Conservarlas",
+      "en": "Keep them",
+      "verdict": "pass"
+    },
+    "es:ux.face-last3.selected": {
+      "text": "Marcadas: {selected} de {total}",
+      "en": "{selected} of {total} ticked",
+      "verdict": "pass"
+    },
+    "es:ux.face-last3.clear": {
+      "text": "Desmarcar todo",
+      "en": "Untick all",
+      "verdict": "pass"
+    },
+    "es:ux.face-last3.restore": {
+      "text": "Restaurar",
+      "en": "Restore",
+      "verdict": "pass"
+    },
+    "es:ux.face-last3.kept": {
+      "text": "Murage guarda primero la versión actual.",
+      "en": "Murage keeps the current version first.",
+      "verdict": "pass"
+    },
+    "es:ux.face-last3.restored": {
+      "text": "Se ha restaurado la copia guardada.",
+      "en": "Saved copy restored.",
+      "verdict": "pass"
+    },
+    "es:ux.face-last3.check": {
+      "text": "Revisa el archivo de trabajo. Murage no pudo confirmar la restauración.",
+      "en": "Check the working file. Murage couldn’t confirm the restore.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last1.stepFailed": {
+      "text": "Impossible de charger les détails.",
+      "en": "The details could not be loaded.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last1.diagnostics": {
+      "text": "Ouvrir le diagnostic",
+      "en": "Open diagnostics",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last1.setup": {
+      "text": "Configurer un moteur d’IA",
+      "en": "Set up an AI engine",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last1.included": {
+      "text": "Fuigo est déjà là. Connecte Flux Router ou installe un autre moteur.",
+      "en": "Fuigo is already here. Connect Flux Router or install another engine.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last1.range": {
+      "text": "Pour le jumelage Wi-Fi, les deux appareils doivent être sur le même réseau Wi-Fi. Pour te connecter d’ailleurs, utilise un lien sécurisé.",
+      "en": "Wi-Fi pairing works only on the same Wi-Fi. To connect from elsewhere, use a secure link.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last1.awake": {
+      "text": "Garder cet ordinateur éveillé tant qu’un appareil est jumelé",
+      "en": "Keep this computer awake while a device is paired",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last1.wakeHelp": {
+      "text": "Pour que la routine s’exécute, laisse Murage ouvert et cet ordinateur éveillé. Garde le capot du portable ouvert.",
+      "en": "Leave Murage open and this computer awake for the routine. Keep the laptop lid open.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last3.similar": {
+      "text": "Oublier aussi ces lignes ?",
+      "en": "Forget these too?",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last3.choose": {
+      "text": "Coche seulement les lignes que tu veux oublier.",
+      "en": "Tick only the lines you want to forget.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last3.caution": {
+      "text": "Il peut y avoir d’autres résultats. Tu ne peux pas annuler l’oubli. Tes chats restent tels quels.",
+      "en": "There may be other matches. Forgetting can’t be undone. Your chats stay as they are.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last3.keep": {
+      "text": "Les garder",
+      "en": "Keep them",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last3.selected": {
+      "text": "Lignes cochées : {selected} sur {total}",
+      "en": "{selected} of {total} ticked",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last3.clear": {
+      "text": "Tout décocher",
+      "en": "Untick all",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last3.restore": {
+      "text": "Restaurer",
+      "en": "Restore",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last3.kept": {
+      "text": "Murage garde d’abord la version actuelle.",
+      "en": "Murage keeps the current version first.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last3.restored": {
+      "text": "Copie enregistrée restaurée.",
+      "en": "Saved copy restored.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last3.check": {
+      "text": "Vérifie le fichier de travail. Murage n’a pas pu confirmer la restauration.",
+      "en": "Check the working file. Murage couldn’t confirm the restore.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last1.stepFailed": {
+      "text": "विवरण लोड नहीं हो सका।",
+      "en": "The details could not be loaded.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last1.diagnostics": {
+      "text": "डायग्नोस्टिक्स खोलें",
+      "en": "Open diagnostics",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last1.setup": {
+      "text": "AI इंजन सेट अप करें",
+      "en": "Set up an AI engine",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last1.included": {
+      "text": "Fuigo पहले से मौजूद है। Flux Router कनेक्ट करें या कोई दूसरा इंजन इंस्टॉल करें।",
+      "en": "Fuigo is already here. Connect Flux Router or install another engine.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last1.range": {
+      "text": "Wi-Fi पर पेयर करने के लिए दोनों डिवाइस एक ही Wi-Fi से जुड़े होने चाहिए। कहीं और से जुड़ने के लिए एन्क्रिप्टेड लिंक इस्तेमाल करें।",
+      "en": "Wi-Fi pairing works only on the same Wi-Fi. To connect from elsewhere, use a secure link.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last1.awake": {
+      "text": "जब तक कोई डिवाइस पेयर है, तब तक इस कंप्यूटर को जगाए रखें",
+      "en": "Keep this computer awake while a device is paired",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last1.wakeHelp": {
+      "text": "रूटीन चलाने के लिए Murage खुला रखें और इस कंप्यूटर को स्लीप में न जाने दें। लैपटॉप का ढक्कन खुला रखें।",
+      "en": "Leave Murage open and this computer awake for the routine. Keep the laptop lid open.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last3.similar": {
+      "text": "इन्हें भी भूल जाएँ?",
+      "en": "Forget these too?",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last3.choose": {
+      "text": "सिर्फ़ वे पंक्तियाँ चुनें जिन्हें आप भुलाना चाहते हैं।",
+      "en": "Tick only the lines you want to forget.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last3.caution": {
+      "text": "और भी मेल खाती पंक्तियाँ हो सकती हैं। भूलने की कार्रवाई पूर्ववत नहीं की जा सकती। आपकी चैट जैसी हैं वैसी ही रहेंगी।",
+      "en": "There may be other matches. Forgetting can’t be undone. Your chats stay as they are.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last3.keep": {
+      "text": "रखें",
+      "en": "Keep them",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last3.selected": {
+      "text": "{total} में से {selected} चुनी गईं",
+      "en": "{selected} of {total} ticked",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last3.clear": {
+      "text": "सभी का चयन हटाएँ",
+      "en": "Untick all",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last3.restore": {
+      "text": "बहाल करें",
+      "en": "Restore",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last3.kept": {
+      "text": "Murage पहले मौजूदा संस्करण सहेजता है।",
+      "en": "Murage keeps the current version first.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last3.restored": {
+      "text": "सहेजी गई कॉपी बहाल हो गई।",
+      "en": "Saved copy restored.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last3.check": {
+      "text": "जिस फ़ाइल पर काम कर रहे हैं, उसे जाँचें। Murage पुष्टि नहीं कर सका कि फ़ाइल बहाल हुई है।",
+      "en": "Check the working file. Murage couldn’t confirm the restore.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last1.stepFailed": {
+      "text": "詳細を読み込めませんでした。",
+      "en": "The details could not be loaded.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last1.diagnostics": {
+      "text": "診断を開く",
+      "en": "Open diagnostics",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last1.setup": {
+      "text": "AI エンジンを設定",
+      "en": "Set up an AI engine",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last1.included": {
+      "text": "Fuigo はすでに入っています。Flux Router に接続するか、別のエンジンをインストールしてください。",
+      "en": "Fuigo is already here. Connect Flux Router or install another engine.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last1.range": {
+      "text": "Wi-Fi でペアリングするには、両方の端末を同じ Wi-Fi に接続してください。別の場所から接続するには、安全なリンクを使ってください。",
+      "en": "Wi-Fi pairing works only on the same Wi-Fi. To connect from elsewhere, use a secure link.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last1.awake": {
+      "text": "端末のペアリング中はこのコンピューターをスリープさせない",
+      "en": "Keep this computer awake while a device is paired",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last1.wakeHelp": {
+      "text": "ルーティンを実行するには、Murage を開いたまま、このコンピューターをスリープさせないでください。ノートパソコンのふたは開けておいてください。",
+      "en": "Leave Murage open and this computer awake for the routine. Keep the laptop lid open.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last3.similar": {
+      "text": "これらも忘れますか？",
+      "en": "Forget these too?",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last3.choose": {
+      "text": "忘れたい行だけにチェックを入れてください。",
+      "en": "Tick only the lines you want to forget.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last3.caution": {
+      "text": "ほかにも一致するものがあるかもしれません。忘れると元に戻せません。チャットはそのまま残ります。",
+      "en": "There may be other matches. Forgetting can’t be undone. Your chats stay as they are.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last3.keep": {
+      "text": "そのまま残す",
+      "en": "Keep them",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last3.selected": {
+      "text": "{total} 件中 {selected} 件選択",
+      "en": "{selected} of {total} ticked",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last3.clear": {
+      "text": "すべて解除",
+      "en": "Untick all",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last3.restore": {
+      "text": "復元",
+      "en": "Restore",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last3.kept": {
+      "text": "Murage は先に現在のバージョンを保存します。",
+      "en": "Murage keeps the current version first.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last3.restored": {
+      "text": "保存したコピーを復元しました。",
+      "en": "Saved copy restored.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last3.check": {
+      "text": "作業中のファイルを確認してください。Murage は復元できたか確認できませんでした。",
+      "en": "Check the working file. Murage couldn’t confirm the restore.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last1.stepFailed": {
+      "text": "Não foi possível carregar os detalhes.",
+      "en": "The details could not be loaded.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last1.diagnostics": {
+      "text": "Abrir diagnóstico",
+      "en": "Open diagnostics",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last1.setup": {
+      "text": "Configurar um motor de IA",
+      "en": "Set up an AI engine",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last1.included": {
+      "text": "O Fuigo já está aqui. Conecte o Flux Router ou instale outro motor.",
+      "en": "Fuigo is already here. Connect Flux Router or install another engine.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last1.range": {
+      "text": "Para parear por Wi-Fi, os dois dispositivos precisam estar na mesma rede Wi-Fi. Para se conectar de outro lugar, use um link seguro.",
+      "en": "Wi-Fi pairing works only on the same Wi-Fi. To connect from elsewhere, use a secure link.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last1.awake": {
+      "text": "Manter este computador ativo enquanto houver um dispositivo pareado",
+      "en": "Keep this computer awake while a device is paired",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last1.wakeHelp": {
+      "text": "Para a rotina funcionar, deixe o Murage aberto e este computador ativo. Mantenha a tampa do notebook aberta.",
+      "en": "Leave Murage open and this computer awake for the routine. Keep the laptop lid open.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last3.similar": {
+      "text": "Esquecer estas linhas também?",
+      "en": "Forget these too?",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last3.choose": {
+      "text": "Marque só as linhas que você quer esquecer.",
+      "en": "Tick only the lines you want to forget.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last3.caution": {
+      "text": "Pode haver outros resultados. Não dá para desfazer a ação de esquecer. Seus chats ficam como estão.",
+      "en": "There may be other matches. Forgetting can’t be undone. Your chats stay as they are.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last3.keep": {
+      "text": "Manter",
+      "en": "Keep them",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last3.selected": {
+      "text": "Seleção: {selected} de {total}",
+      "en": "{selected} of {total} ticked",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last3.clear": {
+      "text": "Desmarcar tudo",
+      "en": "Untick all",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last3.restore": {
+      "text": "Restaurar",
+      "en": "Restore",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last3.kept": {
+      "text": "O Murage guarda primeiro a versão atual.",
+      "en": "Murage keeps the current version first.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last3.restored": {
+      "text": "Cópia salva restaurada.",
+      "en": "Saved copy restored.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last3.check": {
+      "text": "Confira o arquivo de trabalho. O Murage não conseguiu confirmar a restauração.",
+      "en": "Check the working file. Murage couldn’t confirm the restore.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last1.stepFailed": {
+      "text": "无法加载详细信息。",
+      "en": "The details could not be loaded.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last1.diagnostics": {
+      "text": "打开诊断",
+      "en": "Open diagnostics",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last1.setup": {
+      "text": "设置 AI 引擎",
+      "en": "Set up an AI engine",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last1.included": {
+      "text": "已内置 Fuigo。请连接 Flux Router 或安装其他引擎。",
+      "en": "Fuigo is already here. Connect Flux Router or install another engine.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last1.range": {
+      "text": "通过 Wi-Fi 配对时，两台设备必须连到同一 Wi-Fi。从其他地方连接时，请使用安全链接。",
+      "en": "Wi-Fi pairing works only on the same Wi-Fi. To connect from elsewhere, use a secure link.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last1.awake": {
+      "text": "有设备配对时，让此电脑保持唤醒",
+      "en": "Keep this computer awake while a device is paired",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last1.wakeHelp": {
+      "text": "要运行例行任务，请让 Murage 保持打开，别让这台电脑休眠。笔记本电脑请保持开盖。",
+      "en": "Leave Murage open and this computer awake for the routine. Keep the laptop lid open.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last3.similar": {
+      "text": "也忘记这些内容？",
+      "en": "Forget these too?",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last3.choose": {
+      "text": "只勾选你想忘记的内容。",
+      "en": "Tick only the lines you want to forget.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last3.caution": {
+      "text": "可能还有其他匹配项。忘记后无法撤销。你的聊天会保持原样。",
+      "en": "There may be other matches. Forgetting can’t be undone. Your chats stay as they are.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last3.keep": {
+      "text": "保留",
+      "en": "Keep them",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last3.selected": {
+      "text": "已选 {selected} 项，共 {total} 项",
+      "en": "{selected} of {total} ticked",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last3.clear": {
+      "text": "取消全选",
+      "en": "Untick all",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last3.restore": {
+      "text": "恢复",
+      "en": "Restore",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last3.kept": {
+      "text": "Murage 会先保留当前版本。",
+      "en": "Murage keeps the current version first.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last3.restored": {
+      "text": "已恢复保存的副本。",
+      "en": "Saved copy restored.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last3.check": {
+      "text": "请检查正在使用的文件。Murage 无法确认是否已恢复。",
+      "en": "Check the working file. Murage couldn’t confirm the restore.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

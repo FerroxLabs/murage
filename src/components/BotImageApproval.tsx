@@ -5,6 +5,7 @@ import type { Bot } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { IMAGE_ASK_AFTER_MAX, type ImageApprovalSetting } from "../../shared/image-approval-setting";
+import { enterSaves } from "@/lib/composer-enter";
 
 const CHOICES: ReadonlyArray<{ value: ImageApprovalSetting; label: Parameters<typeof t>[0]; tip: Parameters<typeof t>[0] }> = [
   { value: "follow", label: "botImages.follow", tip: "botImages.followTip" },
@@ -46,7 +47,7 @@ function AskAfterField({ value, disabled, onCommit }: { value: number | undefine
         aria-describedby={`${id}-hint`}
         onChange={(event) => { setDraft(event.target.value); setInvalid(false); }}
         onBlur={commit}
-        onKeyDown={(event) => { if (event.key === "Enter") commit(); }}
+        onKeyDown={(event) => { if (enterSaves(event)) commit(); }}
         className="mt-1.5 block min-h-11 w-28 rounded-md bg-card px-3 text-[14px] text-ink disabled:opacity-40"
       />
       <div id={`${id}-hint`} className={cn("mt-1.5 text-[11.5px]", invalid ? "text-warning" : "text-ink-secondary")}>

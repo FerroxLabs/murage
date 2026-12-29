@@ -1,3 +1,4 @@
+import { pinEngineAccount } from "./engine-account-env.ts";
 import { probeFolder } from "./probe-folder.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -15,8 +16,10 @@ import { probeFolder } from "./probe-folder.ts";
 
 import { createHash, randomBytes } from "node:crypto";
 import { noteEngineEnv } from "./outside-scan.ts";
-import { existsSync, realpathSync } from "node:fs";
-import { delimiter, win32 } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { readTomlFuigoLimits } from "./engine-setup-readers/toml.ts";
+import { delimiter, join, resolve, win32 } from "node:path";
 import { ABSENT_PINS, ENV_PINS, isPowerShellProgram, resolvePins, valuePins, type PinRun, type SshResolution } from "../shared/arg-vocabulary.ts";
 import type { PromptFacts } from "../shared/prompt-capable.ts";
 import { CHECK_BYTES, CHECK_MS, CHECK_RETRY_MS, CHECK_WINDOWS_MS, CHECK_WINDOWS_RETRY_MS } from "../shared/scan-limits.ts";
@@ -65,6 +68,45 @@ export function envValueOf(env: Readonly<NodeJS.ProcessEnv>, name: string, platf
   const hit = Object.keys(env).sort().find(key => key.toUpperCase() === upper);
   return hit === undefined ? undefined : env[hit];
 }
+/** Read the owner's settings before a private turn home replaces them. A routed model has no native pick. */
+export function fuigoMcpOutputBytes(
+  { model, contextWindow, cwd }: { model?: string | null; contextWindow?: number; cwd?: string },
+  ...sources: NodeJS.ProcessEnv[]
+): string {
+  const owner = (name: string) => {
+    for (let i = sources.length - 1; i >= 0; i--) {
+      const value = envValueOf(sources[i]!, name);
+      if (value !== undefined) return value;
+    }
+    return envValueOf(process.env, name);
+  };
+  for (const name of ["FUIGO_MAX_MCP_OUTPUT_BYTES", "MAX_MCP_OUTPUT_BYTES"]) {
+    let bytes = 0n;
+    for (const env of [process.env, ...sources]) {
+      const raw = envValueOf(env, name)?.trim();
+      if (!raw || !/^\+?\d+$/.test(raw)) continue;
+      const value = BigInt(raw);
+      if (value > bytes && value <= 0xffffffffffffffffn) bytes = value;
+    }
+    if (bytes) return String(bytes);
+  }
+  if (process.env.MURAGE_CLOUD_ROLE !== "home") {
+    const home = owner("HOME") || owner("USERPROFILE") || homedir();
+    const dir = owner("FUIGO_HOME") || join(home, ".fuigo");
+    try {
+      const limits = readTomlFuigoLimits(readFileSync(resolve(cwd ?? process.cwd(), dir, "config.toml"), "utf8"),
+        model === undefined ? owner("FUIGO_DEFAULT_MODEL") : model);
+      if (limits.bytes) return String(limits.bytes);
+      if (limits.window) contextWindow = Math.min(contextWindow ?? Infinity, limits.window);
+    } catch { /* Missing or unreadable settings leave the known model and environment in charge. */ }
+    const debug = owner("FUIGO_DEBUG_CONTEXT_WINDOW");
+    if (debug && /^\+?\d+$/.test(debug) && Number.isSafeInteger(Number(debug)) && Number(debug) > 0) contextWindow = Number(debug);
+  }
+  // Reserve 16K tokens for the prompt, schemas and reply. Split the rest across two results at three bytes/token.
+  const budget = contextWindow ? Math.floor((contextWindow - 16_384) * 3 / 2) : 131_072;
+  return String(Math.max(20_000, Math.min(131_072, budget)));
+}
+
 /** Writes one name; on win32 every other spelling of it is removed first. */
 function setEnvNameOn(env: Record<string, string>, name: string, value: string, platform: NodeJS.Platform): void {
   if (platform === "win32") deleteEnvNameOn(env, name, platform);
@@ -150,6 +192,7 @@ export async function handEnv(
   if (tail.length) set(env, "PATH", [ownerPath, ...tail].filter(Boolean).join(delimiter));
   if (options.strip) env = { ...options.strip(env) };
   for (const [name, value] of Object.entries(options.extra ?? {})) set(env, name, value);
+  pinEngineAccount(env, process.env, platform);
   // the probes run with the handed env as it stands with the fixed pins; the source is read from the PRE-pin owner map
   const probeEnv: Record<string, string> = { ...env };
   for (const [name, value] of valuePins(platform)) set(probeEnv, name, value);

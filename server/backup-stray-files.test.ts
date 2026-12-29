@@ -77,7 +77,7 @@ it("a name that is not an exact inventory row never reaches stored files, covera
       const text = lines.join(" ");
       for (const name of STRAY) expect(text, name).toContain(`${name} (not recognised by Murage, so the backup leaves it out; it stays where it is, so move it somewhere you keep your files if it matters)`);
       expect(lines[0]).toMatch(new RegExp(`^Skipped ${STRAY.length} items in Murage's data folder: `));
-      expect(lines.at(-1)).toBe("Everything else was backed up.");
+      expect(lines.at(-1)).toBe("Backups exclude documents saved only inside a Local VM.");
       expect(text).not.toMatch(/current file is backed up|[Kk]ept in the backup|—|\b(?:un)?safe(?:ty)?\b/);
     });
     for (const name of STRAY) expect(existsSync(join(f.data, name)), name).toBe(true); // never deleted or touched

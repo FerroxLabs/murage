@@ -107,47 +107,42 @@ test("A11 CSP is exactly default-src 'none'; style-src 'unsafe-inline'; script-s
   }
 });
 
-test("A12 the picture is embedded only as an img data URI, never as markup", () => {
+test("A12 no picture content enters the page, even as image data", () => {
   const html = page({ mode: "tip", picture: picture() });
   const uriA = `data:image/svg+xml;base64,${Buffer.from(FACE_A).toString("base64")}`;
   const uriB = `data:image/svg+xml;base64,${Buffer.from(FACE_B).toString("base64")}`;
-  assert.ok(html.includes(`href="${uriA}"`), "face A is an image source");
-  assert.ok(html.includes(`href="${uriB}"`), "face B is an image source");
+  assert.ok(!html.includes(`href="${uriA}"`), "face A is absent");
+  assert.ok(!html.includes(`href="${uriB}"`), "face B is absent");
   assert.ok(!html.includes("FACE-A-MARKER") && !html.includes("FACE-B-MARKER"), "no part of a face is page markup");
   assert.ok(!html.includes(FACE_A) && !html.includes(FACE_B));
-  assert.equal([...html.matchAll(/<image /g)].length, 2, "exactly the two faces, as images");
+  assert.equal([...html.matchAll(/<image /g)].length, 0, "no faces, even as images");
   assert.doesNotMatch(html, /<script(?![^>]*>\(\(\) =>)/, "the only script is the page's own");
 });
 
-test("the tip screen: two stacked lockups, the glyph and TIP, the tip in the person's words, and the strip", () => {
-  const html = page({ mode: "tip", picture: picture(), language: "en-US", platform: "darwin" });
-  assert.match(html, /data-layout="tip"/);
-  assert.equal([...html.matchAll(/xmlns="http:\/\/www.w3.org\/2000\/svg" width="[0-9.]+" height="[0-9.]+" viewBox="[^"]*" role="img" aria-label="Murage"/g)].length, 2, "image A and image B");
-  assert.match(html, /<div class="eb"><svg class="gl"[^>]*>.*?<\/svg>TIP<\/div>/);
-  assert.match(html, /<h3>Find anything in a second<\/h3><p>Every chat is one search away\.<\/p><div class="try">Try it: Press Cmd\+K and type a name<\/div>/);
-  assert.match(html, /id="pb"/);
-  assert.match(html, /id="p">Starting Murage</);
-  assert.match(html, /body\[data-fade\] \.lkb\{opacity:1;transition:opacity 800ms/);
-  assert.match(html, /prefers-reduced-motion:reduce[^}]*\}[^<]*\.lkb\{transition:none!important\}/);
+test("the daily screen uses one plain lockup, four parts and no tip with or without a picture", () => {
+  for (const saved of [picture(), null]) for (const platform of ["darwin", "win32", "linux"]) {
+    const html = page({ mode: "tip", picture: saved, language: "en-US", platform });
+    assert.match(html, /data-layout="tip"/);
+    assert.equal([...html.matchAll(/role="img" aria-label="Murage"/g)].length, 1);
+    assert.doesNotMatch(html, /ember-default|Find anything|TIP|Cmd\+K|Ctrl\+K|class="team"/);
+    assert.match(html, /Opening Murage/);
+    assert.equal([...html.matchAll(/class="sg[ "]/g)].length, 4);
+    assert.equal([...html.matchAll(/role="progressbar"/g)].length, 1);
+    const still = "{animation:none!important;transition:none!important}";
+    assert.ok(html.includes(`[data-reduce][data-start] *${still}`));
+    assert.ok(html.includes(`@media (prefers-reduced-motion:reduce){[data-start] *${still}}`));
+  }
+  const de = page({ mode: "tip", language: "de-DE" });
+  assert.match(de, /Murage wird geöffnet/);
+  assert.doesNotMatch(de, /TIPP|Ctrl\+K|Alles in einer Sekunde/);
 });
 
-test("no picture yet: the tip still shows, with the bundled lockup and a tip that names nobody, in the system language", () => {
-  const mac = page({ mode: "tip", picture: null, platform: "darwin" });
-  assert.match(mac, /<h3>Find anything in a second<\/h3>/);
-  assert.match(mac, /Press Cmd\+K and type a name/);
-  assert.match(page({ mode: "tip", picture: null, platform: "win32" }), /Press Ctrl\+K and type a name/);
-  const de = page({ mode: "tip", picture: null, language: "de-DE", platform: "linux" });
-  assert.match(de, /<h3>Alles in einer Sekunde finden<\/h3>/);
-  assert.match(de, /TIPP/);
-  assert.match(de, /Drücke Ctrl\+K und tippe einen Namen/);
-});
-
-test("the update screen: the Chief's face, Finishing the update, the one true line, the version and one What's new button", () => {
+test("the update screen: the plain logo, Finishing the update, the one true line, the version and one What's new button", () => {
   const html = page({ mode: "update", picture: picture(), version: "1.0.19", language: "en" });
   assert.match(html, /data-layout="update"/);
-  assert.match(html, /<h1 id="t">Finishing the update<\/h1>/);
+  assert.match(html, /id="t">Finishing the update<\//);
   assert.ok(html.includes(`<div class="n" id="n">${STARTUP_TEXT.en.note}</div>`));
-  assert.match(html, /Murage 1\.0\.19 · <\/span><span id="p">Starting Murage</);
+  assert.match(html, /Murage 1\.0\.19</);
   assert.equal([...html.matchAll(/id="wn"/g)].length, 1);
   assert.match(html, /<button type="button" id="wn" class="pill">What&#39;s new<\/button>/);
   assert.equal([...html.matchAll(/xmlns="http:\/\/www.w3.org\/2000\/svg" width="[0-9.]+" height="[0-9.]+" viewBox="[^"]*" role="img" aria-label="Murage"/g)].length, 1);
@@ -174,10 +169,11 @@ test("the shipped page keeps its markup when there is no mode (the memory-upgrad
 test("the text tables carry the new labels in every language, plainly", () => {
   const BANNED = /[—–]|\b(safe|free|forge)\b/i;
   for (const [code, table] of Object.entries(STARTUP_TEXT)) {
-    for (const key of ["tip", "tryIt", "updating", "whatsNew"]) assert.ok(typeof table[key] === "string" && table[key].length > 0, `${code}.${key}`);
-    for (const key of ["head", "line", "try"]) assert.ok(typeof table.defaultTip[key] === "string" && table.defaultTip[key].length > 0, `${code}.defaultTip.${key}`);
-    assert.ok(table.defaultTip.try.includes("{key}"), `${code}: the shortcut is a placeholder`);
-    for (const text of [table.tip, table.tryIt, table.updating, table.whatsNew, ...Object.values(table.defaultTip)]) assert.doesNotMatch(text, BANNED, `${code}: ${text}`);
+    for (const key of ["updating", "whatsNew", "failed", "kept", "code", "retry", "more", "STARTUP_FAILED", "DISK_FULL", "PORT_CONFLICT", "STARTUP_SLOW"]) {
+      assert.ok(typeof table[key] === "string" && table[key].length > 0, `${code}.${key}`);
+      assert.doesNotMatch(table[key], /[<>]/);
+      assert.doesNotMatch(code === "en" && key === "DISK_FULL" ? table[key].replace("Free some space", "") : table[key], BANNED);
+    }
   }
 });
 
@@ -215,15 +211,15 @@ test("A13 title channel: minimize always minimizes, quit acts only while upgradi
   assert.deepEqual(f.counts(), before, "anything else is ignored and not even prevented");
 });
 
-test("A13b a tip, Chief name or glyph carrying markup or a title-channel string renders as text and sends nothing", () => {
+test("A13b a tip, Chief name or glyph carrying markup or a title-channel string never reaches the page", () => {
   const hostile = `<img src=x onerror=alert(1)> murage-splash:quit:1`;
   const html = page({ mode: "tip", picture: picture({ tip: { id: "search", head: hostile, line: `</p><script>1</script>`, try: `"><b onmouseover=1>` } }) });
   assert.ok(!html.includes("<img src=x"), "the tag is escaped");
-  assert.ok(html.includes("&lt;img src=x onerror=alert(1)&gt; murage-splash:quit:1"));
-  assert.ok(html.includes("&lt;/p&gt;&lt;script&gt;1&lt;/script&gt;"));
-  assert.ok(html.includes("&quot;&gt;&lt;b onmouseover=1&gt;"));
+  assert.ok(!html.includes("&lt;img src=x onerror=alert(1)&gt; murage-splash:quit:1"));
+  assert.ok(!html.includes("&lt;/p&gt;&lt;script&gt;1&lt;/script&gt;"));
+  assert.ok(!html.includes("&quot;&gt;&lt;b onmouseover=1&gt;"));
   assert.match(html, /<title>Murage<\/title>/, "the page title (the channel) is never data");
-  assert.equal([...html.matchAll(/murage-splash:/g)].length, 1 + [...html.matchAll(/document\.title = "murage-splash:/g)].length, "the one string in the tip text is inert text, not a title assignment");
+  assert.equal([...html.matchAll(/murage-splash:/g)].length, [...html.matchAll(/document\.title = "murage-splash:/g)].length, "only the page script sets the title");
   // a glyph id that is not a known word never reaches markup (the glyph is keyed, not interpolated)
   const odd = page({ mode: "tip", picture: picture({ tip: { id: "constructor", head: "a", line: "b", try: "c" } }) });
   assert.doesNotMatch(odd, /function Object/);
@@ -280,19 +276,19 @@ test("What's new pressed before the main window can hear it is kept and delivere
   assert.deepEqual(sent, ["startup:whats-new"]);
 });
 
-test("A15 every page string is escaped (a Chief named <img src=x onerror=1> renders as text)", () => {
+test("A15 every page string is escaped (a Chief named <img src=x onerror=1> is never included)", () => {
   const name = "<img src=x onerror=1>";
   const html = page({
     mode: "tip", language: `en"><img src=x onerror=1>`, version: name,
     picture: picture({ tip: { id: "search", head: `${name} is ready`, line: `${name} reads your mail`, try: `Ask @${name}` } }),
   });
   assert.ok(!html.includes("<img src=x"), "no raw tag anywhere in the page");
-  assert.ok(html.includes("&lt;img src=x onerror=1&gt; is ready"));
-  assert.ok(html.includes("&lt;img src=x onerror=1&gt; reads your mail"));
-  assert.ok(html.includes("Ask @&lt;img src=x onerror=1&gt;"));
+  assert.ok(!html.includes("&lt;img src=x onerror=1&gt; is ready"));
+  assert.ok(!html.includes("&lt;img src=x onerror=1&gt; reads your mail"));
+  assert.ok(!html.includes("Ask @&lt;img src=x onerror=1&gt;"));
   const update = page({ mode: "update", version: name });
   assert.ok(!update.includes("<img src=x"));
-  assert.ok(update.includes(`Murage ${"&lt;img src=x onerror=1&gt;"} · `));
+  assert.ok(update.includes(`Murage ${"&lt;img src=x onerror=1&gt;"}<`));
 });
 
 async function withDirAsync(fn) {

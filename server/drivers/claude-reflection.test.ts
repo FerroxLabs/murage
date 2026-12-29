@@ -16,7 +16,9 @@ vi.mock("./local-inject.ts", async original => ({
 it("14/22: Claude reflection freezes its ordinary injected model in the route and transport", async () => {
   vi.spyOn(transport, "preflightRoute").mockReturnValue({ ok: true, identity: "fixture" });
   vi.spyOn(transport, "binaryIdentity").mockResolvedValue("fixture-binary");
-  const instance = await ClaudeDriver.create({ instanceId: "fixture", displayName: "Fixture", environment: {}, enabled: true, config: { cli: "fixture-cli", permissionMode: "default" } });
+  const account = process.platform === "win32" ? "USERNAME" : "USER";
+  vi.stubEnv(account, "Ü fixture");
+  const instance = await ClaudeDriver.create({ instanceId: "fixture", displayName: "Fixture", environment: { [account]: "other" }, enabled: true, config: { cli: "fixture-cli", permissionMode: "default" } });
   try {
     const route = await createResolveRoute({ modelSelectionOf: () => ({ instanceId: "fixture", model: "local::fixture" }), turnRouting: () => ({ instance, providerRoute: undefined }), binaryPath: () => "wrong-cli", connectionRevision: () => null })({ id: "bot", continuity: true, threadIds: ["thread"], options: { reflect: true } }, "thread");
     expect(route.model).toBe("fixture-model");
@@ -25,5 +27,6 @@ it("14/22: Claude reflection freezes its ordinary injected model in the route an
     expect(vi.mocked(claudeTextOnlyTurn).mock.calls[0][1]).toMatchObject({ cli: "fixture-cli", env: { ANTHROPIC_MODEL: "fixture-model" } });
     await instance.adapter.textOnlyTurn!({ model: "local::fixture" } as transport.TextOnlyTurnInput);
     expect(vi.mocked(claudeTextOnlyTurn).mock.calls[1][0].model).toBe("fixture-model");
-  } finally { await instance.dispose(); vi.restoreAllMocks(); }
+    expect(vi.mocked(claudeTextOnlyTurn).mock.calls[0][1].env[account]).toBe("Ü fixture");
+  } finally { await instance.dispose(); vi.restoreAllMocks(); vi.unstubAllEnvs(); }
 });

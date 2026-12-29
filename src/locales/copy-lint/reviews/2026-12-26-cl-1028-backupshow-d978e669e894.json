@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1028-backupshow-copyrev",
+    "account": "claude subagent, fresh read-only copy seat for cl-1028-backupshow-r2: the waiting line for a backup folder that is not there, in eight languages; wrote none of the first texts; proposed the corrections in de, es, hi and ja, then passed the corrected text"
+  },
+  "author": "cl-1028-backupshow-r2",
+  "date": "2026-12-26",
+  "base": "86b46ffb69",
+  "scope": "the waiting line for a backup folder that is not there",
+  "strings": {
+    "en:backup.waiting.drive": {
+      "text": "Murage can't find your backup folder. If it is on a drive, connect it. If it was moved or renamed, put it back. The backup then starts by itself.",
+      "en": "Murage can't find your backup folder. If it is on a drive, connect it. If it was moved or renamed, put it back. The backup then starts by itself.",
+      "verdict": "pass"
+    },
+    "de:backup.waiting.drive": {
+      "text": "Murage findet deinen Backup-Ordner nicht. Liegt er auf einem Laufwerk, schließ es an. Wurde er verschoben oder umbenannt, mach das rückgängig. Das Backup startet dann von selbst.",
+      "en": "Murage can't find your backup folder. If it is on a drive, connect it. If it was moved or renamed, put it back. The backup then starts by itself.",
+      "verdict": "pass"
+    },
+    "es:backup.waiting.drive": {
+      "text": "Murage no encuentra tu carpeta de copias. Si está en una unidad, conéctala. Si la carpeta se movió o cambió de nombre, déjala como estaba. Después, la copia empezará sola.",
+      "en": "Murage can't find your backup folder. If it is on a drive, connect it. If it was moved or renamed, put it back. The backup then starts by itself.",
+      "verdict": "pass"
+    },
+    "fr:backup.waiting.drive": {
+      "text": "Murage ne trouve pas ton dossier de sauvegarde. S’il est sur un disque, connecte-le. S’il a été déplacé ou renommé, remets-le comme avant. La sauvegarde démarre ensuite toute seule.",
+      "en": "Murage can't find your backup folder. If it is on a drive, connect it. If it was moved or renamed, put it back. The backup then starts by itself.",
+      "verdict": "pass"
+    },
+    "hi:backup.waiting.drive": {
+      "text": "Murage को आपका बैकअप फ़ोल्डर नहीं मिल रहा है। अगर वह किसी ड्राइव पर है, तो उस ड्राइव को जोड़ें। अगर फ़ोल्डर को कहीं और ले जाया गया है या उसका नाम बदला गया है, तो उसे पहले जैसा कर दें। फिर बैकअप अपने आप शुरू हो जाएगा।",
+      "en": "Murage can't find your backup folder. If it is on a drive, connect it. If it was moved or renamed, put it back. The backup then starts by itself.",
+      "verdict": "pass"
+    },
+    "ja:backup.waiting.drive": {
+      "text": "Murageがバックアップフォルダーを見つけられません。ドライブ上にある場合は、ドライブを接続してください。移動したり名前を変えたりした場合は、元に戻してください。その後、バックアップは自動で始まります。",
+      "en": "Murage can't find your backup folder. If it is on a drive, connect it. If it was moved or renamed, put it back. The backup then starts by itself.",
+      "verdict": "pass"
+    },
+    "pt-br:backup.waiting.drive": {
+      "text": "O Murage não encontra sua pasta de backup. Se ela estiver em uma unidade, conecte-a. Se foi movida ou renomeada, deixe-a como estava. Depois disso, o backup começa sozinho.",
+      "en": "Murage can't find your backup folder. If it is on a drive, connect it. If it was moved or renamed, put it back. The backup then starts by itself.",
+      "verdict": "pass"
+    },
+    "zh:backup.waiting.drive": {
+      "text": "Murage 找不到你的备份文件夹。如果它在某个驱动器上，请连接该驱动器。如果它被移动或重命名了，请恢复原样。之后备份会自动开始。",
+      "en": "Murage can't find your backup folder. If it is on a drive, connect it. If it was moved or renamed, put it back. The backup then starts by itself.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

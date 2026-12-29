@@ -14,6 +14,7 @@ export interface EngineNeed { key: string; title: string; detail: string; label:
 export function engineNeed(reading: { engine: EngineHealthRow | null; flux: FluxHealthState }, signedOutRows: ReadonlyArray<{ id: string }>, firstRun: boolean): EngineNeed | null {
   if (firstRun) return null;
   const { engine, flux } = reading;
+  if (flux === "key-blocked") return { key: "flux-key", title: t("connectedApps.flux.tokenBlocked"), detail: t("ux.l2b.health.doc.fluxStops.matters"), label: "", section: "models" };
   if (flux === "allowance-used-up") return { key: "flux-used-up", title: t("ux.l2a.tag.fluxUsedUp"), detail: t("ux.l2b.health.need.fluxUsedUp"), label: t("ux.l2b.health.go.flux"), section: "models" };
   // Cloud: we deliver the key, so no key to check and no Models page to open (an empty label hides the button).
   if (flux === "key-problem" && isCloudHome()) return { key: "flux-key", title: FLUX_NOT_READY_COPY, detail: t("ux.l2b.health.doc.fluxStops.matters"), label: "", section: "models" };

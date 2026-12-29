@@ -69,6 +69,8 @@ it("H41 DOM a connected mailbox shows its own card (no Flux address lists) and D
 it("H41 DOM the connect form posts host, port, TLS/STARTTLS, password and the read switch", async () => {
   current = null;
   await open();
+  expect(card()?.querySelector('input[type="password"]')?.closest("label")?.previousElementSibling?.textContent)
+    .toBe("For Outlook.com or Microsoft 365 mail, sign in to Flux Router first, then open Connected apps and search for Outlook.");
   const imap = card()?.querySelector('[data-testid="bot-mailbox-imap"]') ?? null, smtp = card()?.querySelector('[data-testid="bot-mailbox-smtp"]') ?? null;
   await type(input(card(), "Email address"), "desk@example.test");
   await type(input(card(), "Password or app password"), "fixture pass word");

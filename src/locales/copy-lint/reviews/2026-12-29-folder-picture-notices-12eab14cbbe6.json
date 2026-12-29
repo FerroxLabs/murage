@@ -1,0 +1,415 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "facelift-wording-reader",
+    "account": "Independent read-only review of the joined facelift wording corrections and reviewer list"
+  },
+  "author": "cl-1028-lastwords",
+  "date": "2026-12-29",
+  "base": "71b00ae9a518687b1643def5af1c50e89cc268da",
+  "scope": "strings and lint files without a valid review",
+  "strings": {
+    "en:missingFolder.title": {
+      "text": "{bot} can't find its folder",
+      "en": "{bot} can't find its folder",
+      "verdict": "pass"
+    },
+    "en:missingFolder.message": {
+      "text": "The folder {path} can't be found. Restore it. To use a new folder, start a new task.",
+      "en": "The folder {path} can't be found. Restore it. To use a new folder, start a new task.",
+      "verdict": "pass"
+    },
+    "en:missingFolder.retry": {
+      "text": "The folder {path} can't be found. Restore it, then press Send again. To use a new folder, start a new task.",
+      "en": "The folder {path} can't be found. Restore it, then press Send again. To use a new folder, start a new task.",
+      "verdict": "pass"
+    },
+    "en:missingFolder.noPath": {
+      "text": "The folder can't be found. The owner can restore it or choose a new folder for new tasks.",
+      "en": "The folder can't be found. The owner can restore it or choose a new folder for new tasks.",
+      "verdict": "pass"
+    },
+    "en:settings.images.ends": {
+      "text": "Flux ends {model} on {date}. From then on, pictures use {next}.",
+      "en": "Flux ends {model} on {date}. From then on, pictures use {next}.",
+      "verdict": "pass"
+    },
+    "en:settings.images.ended": {
+      "text": "Flux has ended {model}. Pictures now use {next}.",
+      "en": "Flux has ended {model}. Pictures now use {next}.",
+      "verdict": "pass"
+    },
+    "en:settings.images.more": {
+      "text": "It costs more per picture.",
+      "en": "It costs more per picture.",
+      "verdict": "pass"
+    },
+    "en:settings.images.mayDiffer": {
+      "text": "The price may differ.",
+      "en": "The price may differ.",
+      "verdict": "pass"
+    },
+    "en:settings.images.chooseHere": {
+      "text": "You can choose another model here.",
+      "en": "You can choose another model here.",
+      "verdict": "pass"
+    },
+    "en:settings.images.chooseInSettings": {
+      "text": "Choose another model",
+      "en": "Choose another model",
+      "verdict": "pass"
+    },
+    "de:missingFolder.title": {
+      "text": "{bot} findet den Arbeitsordner nicht",
+      "en": "{bot} can't find its folder",
+      "verdict": "pass"
+    },
+    "de:missingFolder.message": {
+      "text": "Der Ordner {path} wurde nicht gefunden. Stelle ihn wieder her. Für einen neuen Ordner starte eine neue Aufgabe.",
+      "en": "The folder {path} can't be found. Restore it. To use a new folder, start a new task.",
+      "verdict": "pass"
+    },
+    "de:missingFolder.retry": {
+      "text": "Der Ordner {path} wurde nicht gefunden. Stelle ihn wieder her und drücke dann auf „Erneut senden“. Für einen neuen Ordner starte eine neue Aufgabe.",
+      "en": "The folder {path} can't be found. Restore it, then press Send again. To use a new folder, start a new task.",
+      "verdict": "pass"
+    },
+    "de:missingFolder.noPath": {
+      "text": "Der Ordner wurde nicht gefunden. Der Eigentümer kann ihn wiederherstellen oder für neue Aufgaben einen neuen Ordner wählen.",
+      "en": "The folder can't be found. The owner can restore it or choose a new folder for new tasks.",
+      "verdict": "pass"
+    },
+    "de:settings.images.ends": {
+      "text": "Flux stellt {model} am {date} ein. Ab dann werden Bilder mit {next} erstellt.",
+      "en": "Flux ends {model} on {date}. From then on, pictures use {next}.",
+      "verdict": "pass"
+    },
+    "de:settings.images.ended": {
+      "text": "Flux hat {model} eingestellt. Bilder werden jetzt mit {next} erstellt.",
+      "en": "Flux has ended {model}. Pictures now use {next}.",
+      "verdict": "pass"
+    },
+    "de:settings.images.more": {
+      "text": "Das kostet mehr pro Bild.",
+      "en": "It costs more per picture.",
+      "verdict": "pass"
+    },
+    "de:settings.images.mayDiffer": {
+      "text": "Der Preis kann abweichen.",
+      "en": "The price may differ.",
+      "verdict": "pass"
+    },
+    "de:settings.images.chooseHere": {
+      "text": "Du kannst hier ein anderes Modell wählen.",
+      "en": "You can choose another model here.",
+      "verdict": "pass"
+    },
+    "de:settings.images.chooseInSettings": {
+      "text": "Anderes Modell wählen",
+      "en": "Choose another model",
+      "verdict": "pass"
+    },
+    "es:missingFolder.title": {
+      "text": "{bot} no encuentra su carpeta",
+      "en": "{bot} can't find its folder",
+      "verdict": "pass"
+    },
+    "es:missingFolder.message": {
+      "text": "No se encuentra la carpeta {path}. Restáurala. Para usar otra carpeta, inicia una tarea nueva.",
+      "en": "The folder {path} can't be found. Restore it. To use a new folder, start a new task.",
+      "verdict": "pass"
+    },
+    "es:missingFolder.retry": {
+      "text": "No se encuentra la carpeta {path}. Restáurala y pulsa «Enviar de nuevo». Para usar otra carpeta, inicia una tarea nueva.",
+      "en": "The folder {path} can't be found. Restore it, then press Send again. To use a new folder, start a new task.",
+      "verdict": "pass"
+    },
+    "es:missingFolder.noPath": {
+      "text": "No se encuentra la carpeta. El propietario puede restaurarla o elegir otra carpeta para las tareas nuevas.",
+      "en": "The folder can't be found. The owner can restore it or choose a new folder for new tasks.",
+      "verdict": "pass"
+    },
+    "es:settings.images.ends": {
+      "text": "Flux retira {model} el {date}. A partir de ese día, las imágenes se crearán con {next}.",
+      "en": "Flux ends {model} on {date}. From then on, pictures use {next}.",
+      "verdict": "pass"
+    },
+    "es:settings.images.ended": {
+      "text": "Flux ha retirado {model}. Ahora las imágenes se crean con {next}.",
+      "en": "Flux has ended {model}. Pictures now use {next}.",
+      "verdict": "pass"
+    },
+    "es:settings.images.more": {
+      "text": "Cada imagen cuesta más.",
+      "en": "It costs more per picture.",
+      "verdict": "pass"
+    },
+    "es:settings.images.mayDiffer": {
+      "text": "El precio puede variar.",
+      "en": "The price may differ.",
+      "verdict": "pass"
+    },
+    "es:settings.images.chooseHere": {
+      "text": "Aquí puedes elegir otro modelo.",
+      "en": "You can choose another model here.",
+      "verdict": "pass"
+    },
+    "es:settings.images.chooseInSettings": {
+      "text": "Elegir otro modelo",
+      "en": "Choose another model",
+      "verdict": "pass"
+    },
+    "fr:missingFolder.title": {
+      "text": "{bot} ne trouve pas son dossier",
+      "en": "{bot} can't find its folder",
+      "verdict": "pass"
+    },
+    "fr:missingFolder.message": {
+      "text": "Le dossier {path} est introuvable. Restaure-le. Pour utiliser un autre dossier, démarre une nouvelle tâche.",
+      "en": "The folder {path} can't be found. Restore it. To use a new folder, start a new task.",
+      "verdict": "pass"
+    },
+    "fr:missingFolder.retry": {
+      "text": "Le dossier {path} est introuvable. Restaure-le, puis appuie sur « Renvoyer ». Pour utiliser un autre dossier, démarre une nouvelle tâche.",
+      "en": "The folder {path} can't be found. Restore it, then press Send again. To use a new folder, start a new task.",
+      "verdict": "pass"
+    },
+    "fr:missingFolder.noPath": {
+      "text": "Le dossier est introuvable. Le propriétaire peut le restaurer ou choisir un autre dossier pour les nouvelles tâches.",
+      "en": "The folder can't be found. The owner can restore it or choose a new folder for new tasks.",
+      "verdict": "pass"
+    },
+    "fr:settings.images.ends": {
+      "text": "Flux arrête {model} le {date}. À partir de cette date, les images seront créées avec {next}.",
+      "en": "Flux ends {model} on {date}. From then on, pictures use {next}.",
+      "verdict": "pass"
+    },
+    "fr:settings.images.ended": {
+      "text": "Flux a arrêté {model}. Les images sont maintenant créées avec {next}.",
+      "en": "Flux has ended {model}. Pictures now use {next}.",
+      "verdict": "pass"
+    },
+    "fr:settings.images.more": {
+      "text": "Chaque image coûte plus cher.",
+      "en": "It costs more per picture.",
+      "verdict": "pass"
+    },
+    "fr:settings.images.mayDiffer": {
+      "text": "Le prix peut varier.",
+      "en": "The price may differ.",
+      "verdict": "pass"
+    },
+    "fr:settings.images.chooseHere": {
+      "text": "Tu peux choisir un autre modèle ici.",
+      "en": "You can choose another model here.",
+      "verdict": "pass"
+    },
+    "fr:settings.images.chooseInSettings": {
+      "text": "Choisir un autre modèle",
+      "en": "Choose another model",
+      "verdict": "pass"
+    },
+    "hi:missingFolder.title": {
+      "text": "{bot} को अपना फ़ोल्डर नहीं मिल रहा है",
+      "en": "{bot} can't find its folder",
+      "verdict": "pass"
+    },
+    "hi:missingFolder.message": {
+      "text": "फ़ोल्डर {path} नहीं मिल रहा है। इसे वापस लाएँ। नए फ़ोल्डर के लिए नया कार्य शुरू करें।",
+      "en": "The folder {path} can't be found. Restore it. To use a new folder, start a new task.",
+      "verdict": "pass"
+    },
+    "hi:missingFolder.retry": {
+      "text": "फ़ोल्डर {path} नहीं मिल रहा है। इसे वापस लाएँ, फिर “फिर से भेजें” दबाएँ। नए फ़ोल्डर के लिए नया कार्य शुरू करें।",
+      "en": "The folder {path} can't be found. Restore it, then press Send again. To use a new folder, start a new task.",
+      "verdict": "pass"
+    },
+    "hi:missingFolder.noPath": {
+      "text": "फ़ोल्डर नहीं मिल रहा है। मालिक इसे वापस ला सकते हैं या नए कार्यों के लिए नया फ़ोल्डर चुन सकते हैं।",
+      "en": "The folder can't be found. The owner can restore it or choose a new folder for new tasks.",
+      "verdict": "pass"
+    },
+    "hi:settings.images.ends": {
+      "text": "Flux {date} को {model} बंद कर देगा। तब से चित्र बनाने के लिए {next} का इस्तेमाल होगा।",
+      "en": "Flux ends {model} on {date}. From then on, pictures use {next}.",
+      "verdict": "pass"
+    },
+    "hi:settings.images.ended": {
+      "text": "Flux ने {model} बंद कर दिया है। अब चित्र बनाने के लिए {next} का इस्तेमाल होता है।",
+      "en": "Flux has ended {model}. Pictures now use {next}.",
+      "verdict": "pass"
+    },
+    "hi:settings.images.more": {
+      "text": "हर चित्र की कीमत ज़्यादा है।",
+      "en": "It costs more per picture.",
+      "verdict": "pass"
+    },
+    "hi:settings.images.mayDiffer": {
+      "text": "कीमत अलग हो सकती है।",
+      "en": "The price may differ.",
+      "verdict": "pass"
+    },
+    "hi:settings.images.chooseHere": {
+      "text": "आप यहाँ दूसरा मॉडल चुन सकते हैं।",
+      "en": "You can choose another model here.",
+      "verdict": "pass"
+    },
+    "hi:settings.images.chooseInSettings": {
+      "text": "दूसरा मॉडल चुनें",
+      "en": "Choose another model",
+      "verdict": "pass"
+    },
+    "ja:missingFolder.title": {
+      "text": "{bot} の作業フォルダーが見つかりません",
+      "en": "{bot} can't find its folder",
+      "verdict": "pass"
+    },
+    "ja:missingFolder.message": {
+      "text": "フォルダー {path} が見つかりません。元に戻してください。別のフォルダーを使うには、新しいタスクを開始してください。",
+      "en": "The folder {path} can't be found. Restore it. To use a new folder, start a new task.",
+      "verdict": "pass"
+    },
+    "ja:missingFolder.retry": {
+      "text": "フォルダー {path} が見つかりません。元に戻してから「もう一度送信」を押してください。別のフォルダーを使うには、新しいタスクを開始してください。",
+      "en": "The folder {path} can't be found. Restore it, then press Send again. To use a new folder, start a new task.",
+      "verdict": "pass"
+    },
+    "ja:missingFolder.noPath": {
+      "text": "フォルダーが見つかりません。所有者は元に戻すか、新しいタスク用に別のフォルダーを選べます。",
+      "en": "The folder can't be found. The owner can restore it or choose a new folder for new tasks.",
+      "verdict": "pass"
+    },
+    "ja:settings.images.ends": {
+      "text": "Flux は {date} に {model} の提供を終了します。以降は {next} で画像を作成します。",
+      "en": "Flux ends {model} on {date}. From then on, pictures use {next}.",
+      "verdict": "pass"
+    },
+    "ja:settings.images.ended": {
+      "text": "Flux は {model} の提供を終了しました。現在は {next} で画像を作成しています。",
+      "en": "Flux has ended {model}. Pictures now use {next}.",
+      "verdict": "pass"
+    },
+    "ja:settings.images.more": {
+      "text": "画像1枚あたりの料金が上がります。",
+      "en": "It costs more per picture.",
+      "verdict": "pass"
+    },
+    "ja:settings.images.mayDiffer": {
+      "text": "料金が異なる場合があります。",
+      "en": "The price may differ.",
+      "verdict": "pass"
+    },
+    "ja:settings.images.chooseHere": {
+      "text": "ここで別のモデルを選べます。",
+      "en": "You can choose another model here.",
+      "verdict": "pass"
+    },
+    "ja:settings.images.chooseInSettings": {
+      "text": "別のモデルを選ぶ",
+      "en": "Choose another model",
+      "verdict": "pass"
+    },
+    "pt-br:missingFolder.title": {
+      "text": "{bot} não encontra a pasta de trabalho",
+      "en": "{bot} can't find its folder",
+      "verdict": "pass"
+    },
+    "pt-br:missingFolder.message": {
+      "text": "Não foi possível encontrar a pasta {path}. Restaure a pasta. Para usar outra pasta, inicie uma nova tarefa.",
+      "en": "The folder {path} can't be found. Restore it. To use a new folder, start a new task.",
+      "verdict": "pass"
+    },
+    "pt-br:missingFolder.retry": {
+      "text": "Não foi possível encontrar a pasta {path}. Restaure a pasta e pressione “Enviar de novo”. Para usar outra pasta, inicie uma nova tarefa.",
+      "en": "The folder {path} can't be found. Restore it, then press Send again. To use a new folder, start a new task.",
+      "verdict": "pass"
+    },
+    "pt-br:missingFolder.noPath": {
+      "text": "Não foi possível encontrar a pasta. O proprietário pode restaurá-la ou escolher outra pasta para as novas tarefas.",
+      "en": "The folder can't be found. The owner can restore it or choose a new folder for new tasks.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.images.ends": {
+      "text": "A Flux encerra o suporte a {model} em {date}. A partir dessa data, as imagens serão criadas com {next}.",
+      "en": "Flux ends {model} on {date}. From then on, pictures use {next}.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.images.ended": {
+      "text": "A Flux encerrou o suporte a {model}. Agora as imagens são criadas com {next}.",
+      "en": "Flux has ended {model}. Pictures now use {next}.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.images.more": {
+      "text": "Cada imagem custa mais.",
+      "en": "It costs more per picture.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.images.mayDiffer": {
+      "text": "O preço pode variar.",
+      "en": "The price may differ.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.images.chooseHere": {
+      "text": "Você pode escolher outro modelo aqui.",
+      "en": "You can choose another model here.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.images.chooseInSettings": {
+      "text": "Escolher outro modelo",
+      "en": "Choose another model",
+      "verdict": "pass"
+    },
+    "zh:missingFolder.title": {
+      "text": "{bot} 找不到工作文件夹",
+      "en": "{bot} can't find its folder",
+      "verdict": "pass"
+    },
+    "zh:missingFolder.message": {
+      "text": "找不到文件夹 {path}。请恢复该文件夹。如需使用其他文件夹，请新建任务。",
+      "en": "The folder {path} can't be found. Restore it. To use a new folder, start a new task.",
+      "verdict": "pass"
+    },
+    "zh:missingFolder.retry": {
+      "text": "找不到文件夹 {path}。请恢复该文件夹，然后点按“重新发送”。如需使用其他文件夹，请新建任务。",
+      "en": "The folder {path} can't be found. Restore it, then press Send again. To use a new folder, start a new task.",
+      "verdict": "pass"
+    },
+    "zh:missingFolder.noPath": {
+      "text": "找不到文件夹。所有者可以恢复该文件夹，也可以为新任务选择其他文件夹。",
+      "en": "The folder can't be found. The owner can restore it or choose a new folder for new tasks.",
+      "verdict": "pass"
+    },
+    "zh:settings.images.ends": {
+      "text": "Flux 将于 {date} 停止提供 {model}。届时将改用 {next} 生成图片。",
+      "en": "Flux ends {model} on {date}. From then on, pictures use {next}.",
+      "verdict": "pass"
+    },
+    "zh:settings.images.ended": {
+      "text": "Flux 已停止提供 {model}。现在改用 {next} 生成图片。",
+      "en": "Flux has ended {model}. Pictures now use {next}.",
+      "verdict": "pass"
+    },
+    "zh:settings.images.more": {
+      "text": "每张图片的费用更高。",
+      "en": "It costs more per picture.",
+      "verdict": "pass"
+    },
+    "zh:settings.images.mayDiffer": {
+      "text": "价格可能有所不同。",
+      "en": "The price may differ.",
+      "verdict": "pass"
+    },
+    "zh:settings.images.chooseHere": {
+      "text": "你可以在这里选择其他模型。",
+      "en": "You can choose another model here.",
+      "verdict": "pass"
+    },
+    "zh:settings.images.chooseInSettings": {
+      "text": "选择其他模型",
+      "en": "Choose another model",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

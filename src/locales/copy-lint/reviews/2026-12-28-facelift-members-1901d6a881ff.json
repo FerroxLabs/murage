@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "facelift-copy-reader",
+    "account": "Independent review of the facelift screens and language packs, excluding recorder corrections"
+  },
+  "author": "Murage project authors",
+  "date": "2026-12-28",
+  "base": "8de713aee5518c2b6f133fe53454f335a1f67896",
+  "scope": "Project membership and default responder status",
+  "strings": {
+    "en:ux.face-g3.afterSave": {
+      "text": "Lead changes after Save",
+      "en": "Lead changes after Save",
+      "verdict": "pass"
+    },
+    "en:ux.face-g3.saving": {
+      "text": "Saving…",
+      "en": "Saving…",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

@@ -24,7 +24,7 @@ import { SETTINGS_CARDS, cardLabel, cardNameWords } from "./settings-card-regist
 import { SETTINGS_EXPLAINERS, SETTINGS_INDEX, type ExplainerIndexEntry, type SettingsIndexEntry } from "./settings-index";
 import { findStem, findTokens, queryTokens, withinOneEdit } from "./palette-rank";
 import { t } from "./i18n";
-import { BOT_SETTINGS_SECTIONS, botSettingsSectionLabel } from "@/components/bot-settings-sections";
+import { BOT_SETTINGS_SECTIONS, botSettingsSectionLabel, botSettingsSectionWords } from "@/components/bot-settings-sections";
 import {
   SETTINGS_SECTIONS,
   settingsGroupLabel,
@@ -51,10 +51,11 @@ function wordsFor(id: AppSettingsSection): readonly string[] {
 
 export const SETTINGS_KEYWORDS = Object.fromEntries(SETTINGS_SECTIONS.map((entry) => [entry.id, wordsFor(entry.id)])) as Readonly<Record<AppSettingsSection, readonly string[]>>;
 
-/** A page's heading and the heading it sat under before the approved names (decision 5: the old names stay as search
+/** A page's heading, the approved heading the full Settings page renamed, and the heading it sat under before the approved names (decision 5: the old names stay as search
  *  aliases), in this language. */
 function groupWords(page: SettingsPage): string[] {
-  return [settingsGroupLabel(settingsPageGroup(page)), ...OLD_GROUP_NAMES[page].map((key) => t(key as LocaleKey))];
+  const group = settingsPageGroup(page), names = new Set([settingsGroupLabel(group), t(`settings.menu.${group}` as LocaleKey)]);
+  return [...names, ...OLD_GROUP_NAMES[page].map((key) => t(key as LocaleKey))];
 }
 
 /** True when `query` (already trimmed and lower-cased) finds this section. */
@@ -358,7 +359,7 @@ function searchTokens(queried: readonly string[], context: SettingsFindContext, 
     const section = sectionEntry(entry.section);
     for (const bot of bots) {
       // The bot's name is a page match only for a query that is nothing but a name (R1); a mixed query never scores it.
-      const score = findScore(tokens, tokenFields({ label, nameWords: cardNameWords(entry.id), words, synonyms, section: section.label, page: scope.nameOnly ? bot.name : "", group: [BOTS_GROUP(), t("settings.group.bots"), ...gate] }));
+      const score = findScore(tokens, tokenFields({ label, nameWords: cardNameWords(entry.id), words, synonyms, section: botSettingsSectionWords(section), page: scope.nameOnly ? bot.name : "", group: [BOTS_GROUP(), t("settings.group.bots"), ...gate] }));
       if (!score) continue;
       const named = botSettingsSectionLabel(section, bot.name);
       const path = label === named ? [bot.name, label] : [bot.name, named, label];

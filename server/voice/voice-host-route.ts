@@ -347,7 +347,7 @@ export async function handleVoiceHostRoute(
     ...(message.text === undefined ? {} : { text: message.role === "user" ? project(message.text) : presentation.resolve(message.id) ?? CONTEXT_UNAVAILABLE }),
     ...(message.from ? { from: { ...message.from, name: project(message.from.name) } } : {}),
     ...(message.tool ? { tool: { ...message.tool, name: /^error:/i.test(message.tool.name) ? "error: " + CONTEXT_UNAVAILABLE : CONTEXT_UNAVAILABLE,
-      spoken: message.tool.spoken ? CONTEXT_UNAVAILABLE : undefined, summary: message.tool.summary ? CONTEXT_UNAVAILABLE : undefined, errorDetails: message.tool.errorDetails ? CONTEXT_UNAVAILABLE : undefined, notRunFile: message.tool.notRunFile ? CONTEXT_UNAVAILABLE : undefined } } : {}),
+      spoken: message.tool.spoken ? CONTEXT_UNAVAILABLE : undefined, summary: message.tool.summary ? CONTEXT_UNAVAILABLE : undefined, errorDetails: message.tool.errorDetails ? CONTEXT_UNAVAILABLE : undefined, notRunFile: message.tool.notRunFile ? CONTEXT_UNAVAILABLE : undefined, ...(message.tool.step ? { step: undefined } : {}) } } : {}),
   }));
   const protectedDeps = { ...deps, activePath: projectedPath, bot: (id: string) => { const value = deps.bot(id); return value ? projectedBot(value) : null; },
     needsYou: (id: string) => deps.needsYou(id).map(item => ({ ...item, title: CONTEXT_UNAVAILABLE, summary: CONTEXT_UNAVAILABLE })) };

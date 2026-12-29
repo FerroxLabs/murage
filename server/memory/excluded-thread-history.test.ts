@@ -46,3 +46,9 @@ it("a thread excluded from memory is not readable through historical search eith
   await memoryOwnerRoute("/api/memory/action", { action: "configure", excludedThreadIds: [] }, ownerMemoryTicket(), roster);
   expect((await historical()).hits.map(hit => hit.id)).toEqual([record.id]);
 });
+
+it("private reply text never becomes a source", async () => {
+  await memoryOwnerRoute("/api/memory/action", { action: "configure", excludedThreadIds: [threadId] }, ownerMemoryTicket(), roster);
+  captureSource(database(), { id: "private-message", threadId, messageId: "reply", kind: "text", speaker: "owner", outcome: "recorded", text: "Friday" });
+  expect(database().prepare("SELECT count(*) n FROM memory_sources WHERE thread_id=?").get(threadId)?.n).toBe(0);
+});

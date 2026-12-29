@@ -6,7 +6,7 @@
 // The plan sign-in arrives the way the desktop sends it (a murage:model-signin message on the server's parent port); the saved
 // refusal is the file the server itself writes (chatgpt-refused-models.json), with the time of the refusal: it holds for 12 hours (SR06). A sign-in of a new revision lifts the refusal.
 // Synthetic fixture text only; loopback server, no network or credentials.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -45,6 +45,9 @@ posixOnly("a ChatGPT plan-refused model through the real server", () => {
       const configPath = join(process.env.MURAGE_DATA_DIR, "config.json");
       const config = JSON.parse((await import("node:fs")).readFileSync(configPath, "utf8"));
       config.instances["plan-engine"] = { driver: "codex", displayName: "Plan engine fixture", config: { ...config.instances.verification.config } };
+      config.instances.plan = { driver: "fuigoAgent", config: { cli: join(process.cwd(), "server/testing/fake-acp-cli.ts") } };
+      config.instances.sample = { driver: "codex", config: { cli: join(process.cwd(), "server/testing/fake-codex-app-server.ts") },
+        environment: { FAKE_CODEX_MODE: "api-key-configured", FAKE_CODEX_MODE_FILE: join(process.env.MURAGE_DATA_DIR, "answer") } };
       writeFileSync(configPath, JSON.stringify(config));
       // The gateway learns a plan refusal from the upstream's 400 for a model; the same recordPlanModelRefusal call is made here on the
       // server's own ModelSignIns (captured from its first sign-in message) when the test asks, since the gateway key is engine-private.
@@ -104,5 +107,38 @@ posixOnly("a ChatGPT plan-refused model through the real server", () => {
     expect(send.body.error).toBe(PLAN_MODEL_UNAVAILABLE);
     const thread = await call("GET", `/api/threads/${bot.threadId}/messages`);
     expect(JSON.stringify(thread.body)).not.toContain("Fixture question");
+  });
+
+  it("a rejected Codex key stays separate from another bot's ChatGPT limit without naming a payer", async () => {
+    signIn("r3");
+    await expect.poll(connectionRevision).toBe("r3");
+    await call("POST", "/api/provider-connections/signin-chatgpt/refresh");
+    await expect.poll(async () => JSON.stringify((await call("GET", "/api/provider-connections/signin-chatgpt/catalog")).body)).toContain(MODEL);
+    const selection = { instanceId: "sample", model: "fake-model" };
+    const plan = await call("POST", "/api/bots", { name: "Plan", modelSelection: { instanceId: "plan", connectionId: "signin-chatgpt", model: MODEL } });
+    const direct = await call("POST", "/api/bots", { name: "Direct", modelSelection: selection });
+    expect([plan.status, direct.status]).toEqual([201, 201]);
+    const save = (routines: boolean) => call("PUT", `/api/bots/${plan.body.bot.id}/limit-backup`, { selection, routines });
+    const refresh = async () => (await call("GET", "/api/instances?fresh=1")).body.instances.find((row: any) => row.instanceId === "sample").snapshot;
+    expect(await refresh()).toMatchObject({ authenticated: true, billing: "metered" });
+    expect(await save(true)).toMatchObject({ status: 200, body: { bot: { limitBackup: { selection, routines: true } } } });
+
+    const answer = join(fixture.info.dataDir, "answer");
+    writeFileSync(answer, "unauthorized");
+    const { id, threadId } = direct.body.bot;
+    expect((await call("POST", `/api/bots/${id}/messages`, { threadId, text: "Fixture question" })).status).toBe(202);
+    await expect.poll(async () => (await call("GET", "/api/bots?messages=0")).body.bots.find((bot: any) => bot.id === id).busy, { timeout: 30_000 }).toBe(false);
+    expect((await call("GET", `/api/threads/${threadId}/messages`)).body.messages.some((row: any) => row.tool?.authRequired)).toBe(true);
+    writeFileSync(answer, "api-key-configured");
+    const rejected = await refresh();
+    expect(rejected.authenticated).toBe(false);
+    expect(rejected.billing).toBeUndefined();
+    const update = await save(false);
+    expect({ status: update.status, code: update.body.code }).toEqual({ status: 200, code: undefined });
+    expect(update.body.bot.limitBackup).toMatchObject({ selection, routines: false });
+
+    writeFileSync(answer, "happy");
+    expect((await refresh()).billing).toBeUndefined();
+    expect(await save(true)).toMatchObject({ status: 409, body: { code: "billing" } });
   });
 });

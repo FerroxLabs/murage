@@ -34,6 +34,10 @@ export const isHomePartition = (p: Partition) => p.kind === "home" || p.kind ===
 function identity(label: string) { return label ? database().prepare("SELECT * FROM team_identities WHERE label=? AND retired_at IS NULL").get(label) : undefined; }
 function liveTeam(id: string) { return database().prepare("SELECT * FROM team_identities WHERE team_id=? AND retired_at IS NULL").get(id); }
 function isHomeTeam(bot: BotRecord, id: string) { return liveTeam(id)?.label === sectionKey(bot.section); }
+/** Boot can infer partitioning from the hand-off's own pair channel. Only team sharing leaves sharedWith behind when turned off. */
+export function hasTeamSharingHistory(bot: BotRecord): boolean {
+  return bot.sharedWith !== undefined && (bot.sharedWith.mode !== "none" || bot.partitionedAt !== undefined);
+}
 export function sharedWithTeam(bot: BotRecord, id: string): boolean {
   const team = liveTeam(id);
   if (!team || team.label === sectionKey(bot.section) || isIndividualAssistant(bot) || isWorkspaceChief(bot)) return false;
@@ -420,7 +424,19 @@ export function authorizeWork(input: WorkEdge, continuing = false): WorkResult {
   // A card or review row from before lane X carries no tag: it binds as its own project's (C4).
   const bindTag: ExecutionAudience | null = !tag && input.edge === "dispatch" && input.kind === "card" && row?.work_item_id && row.group_id && projectExists(String(row.group_id))
     ? { v: 1, kind: "project", human: "owner", projectId: String(row.group_id), rootRequestId: String(row.root_id ?? row.id) } : tag;
-  if ((input.edge === "dispatch" || input.edge === "resume") && !bindingFits(target, threadId!, bindTag)) return refuse("binding_mismatch", "This request no longer fits this conversation. Ask again.");
+  if (input.edge === "dispatch" || input.edge === "resume") {
+    const thread = input.edge === "dispatch" ? input.targetThreadId : input.threadId;
+    // Recovery resets phase before dispatch but keeps start_attempts when the saved prompt is reused.
+    const fresh = row?.verb === "ask" && row.target_thread_id === thread && thread.startsWith("ho-")
+      && database().prepare(`SELECT 1 FROM pending_delegations WHERE id=? AND to_bot_id=? AND target_thread_id=? AND origin='room'
+        AND (phase='started' OR (?='dispatch' AND phase IN ('fresh','busy') AND start_attempts>0
+          AND submitted_at IS NULL AND accepted_turn_id IS NULL
+          AND EXISTS (SELECT 1 FROM messages WHERE thread_id=pending_delegations.target_thread_id AND id=pending_delegations.turn_key)))
+        AND json_extract(item,'$.destination')='new' AND json_extract(item,'$.freshRooted')=1`).get(row.id, target.id, thread, input.edge);
+    if (fresh && hasTeamSharingHistory(target)) return refuse("binding_mismatch");
+    const projectChat = fresh && tag?.kind === "project" && threadPartition(target, thread).kind === "home";
+    if (!projectChat && !bindingFits(target, thread, bindTag)) return refuse("binding_mismatch", "This request no longer fits this conversation. Ask again.");
+  }
   const flagOn = loadConfig().features?.botsSharedAcrossTeams !== false;
   const running = input.edge === "resume" || input.edge === "deliver" || row?.state === "running" || row?.state === "waiting_owner" || row?.state === "waiting_bot";
   if (input.edge !== "peer") {

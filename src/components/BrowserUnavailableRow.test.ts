@@ -53,9 +53,9 @@ describe("browser unavailable note", () => {
   });
 });
 
-it("SABLE-LIVE: a paused browser names the bot and the Resume step, with no details or couldn't start", () => {
+it("SABLE-LIVE: a paused browser speaks for the bot and names the Resume step, with no details or couldn't start", () => {
   const markup = renderToStaticMarkup(createElement(BrowserUnavailableRow, { reason: BROWSER_EXTENSION_PAUSED_REASON, botName: "Sable" }));
-  expect(markup).toContain("Sable paused your browser. Open Murage for Chrome and press Resume, then ask again.");
+  expect(markup).toContain("I&#x27;m paused in your Chrome. Press Resume in the Murage side panel in Chrome, then ask again.");
   expect(markup).not.toContain("couldn");
   expect(markup).not.toContain("<details");
 });

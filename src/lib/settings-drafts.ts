@@ -1,4 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { createContext, useContext, useLayoutEffect } from "react";
+
+// A mounted editor can protect local values (including credentials) without copying them into the shared text store.
+export const FrameDrafts = createContext<Set<() => boolean> | null>(null);
+
+export function useFrameDraft(dirty: boolean | (() => boolean)) {
+  const checks = useContext(FrameDrafts);
+  useLayoutEffect(() => {
+    if (!checks || !dirty) return;
+    const check = typeof dirty === "function" ? dirty : () => true;
+    checks.add(check);
+    return () => { checks.delete(check); };
+  }, [checks, dirty]);
+}
+
 /** Unsaved words in the app settings editors (house rules, About me), kept for the life of the window rather than of the editor.
  *  The settings window unmounts an editor whenever its page changes or a search replaces the page, and the person's typing used to go with
  *  it. An entry exists only while its words differ from the saved ones; `recall` hands them back only if the saved text is still the text

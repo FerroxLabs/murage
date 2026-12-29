@@ -140,3 +140,14 @@ describe("R3 setup-check display boundary", () => {
     } finally { spy.mockRestore(); }
   });
 });
+
+it("a login cannot use a reply started before that login", async () => {
+  const instance = engine();
+  const previous = checkEngineReply(instance);
+  const login = checkEngineReply(instance, undefined, undefined, true);
+  expect(await previous).toEqual({ result: "ready" });
+  expect(await login).toEqual({ result: "refused", line: "A model check is already running. Wait for it to finish." });
+  expect(instance.checkReply).toHaveBeenCalledOnce();
+  expect(await checkEngineReply(instance, undefined, undefined, true)).toEqual({ result: "ready" });
+  expect(instance.checkReply).toHaveBeenCalledTimes(2);
+});

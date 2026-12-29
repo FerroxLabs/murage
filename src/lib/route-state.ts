@@ -5,12 +5,14 @@
 // one line and at most one fix. One function, so Settings, the picker, Needs you, first run and the chat cards all say
 // the same thing. `selectable` and `tone` are independent: a warning never blocks a route that still runs.
 // First match wins, in the table's order. The words live in the Settings lazy pack (settings.route.*) and are read with sw().
+import { localPickerModel } from "../../shared/local-models";
+import { t } from "./i18n";
 import { sw } from "./settings-words";
 import { homeSetUpLine } from "./cloud-signin-status";
 import { opensPurchasePages } from "./native-shell";
 import type { InstanceInfo, ModelSelection } from "@/state/store";
 
-export type RouteStateName = "off" | "install" | "repair" | "renew" | "signIn" | "checking" | "creditUnknown" | "noKey" | "keyProblem" | "addCredit" | "lowCredit" | "ready";
+export type RouteStateName = "off" | "install" | "repair" | "renew" | "signIn" | "checking" | "creditUnknown" | "noKey" | "keyBlocked" | "keyProblem" | "addCredit" | "lowCredit" | "ready";
 export type RouteTone = "muted" | "blocked" | "warning" | "ready";
 export type RouteFixAction = "turnOn" | "install" | "repair" | "renew" | "signIn" | "addCredit" | "addKey";
 
@@ -25,7 +27,7 @@ export interface RouteConnection {
 
 /** Flux credit (4.2). `unknown` is its own state and is never shown as $0. */
 export interface RouteCredit {
-  state: "ok" | "low" | "out" | "unknown" | "failed" | "noKey" | "keyProblem";
+  state: "ok" | "low" | "out" | "unknown" | "failed" | "noKey" | "keyBlocked" | "keyProblem";
   /** "included" when the credit that ran out is the included allowance rather than a paid balance. */
   kind?: "included" | "paid";
   /** A balance exactly as read, already formatted. Shown only when the server gave one. */
@@ -43,6 +45,12 @@ export interface RouteState {
   line: string;
   /** The one button that gets this route working, or null. `name` is what a screen reader hears. */
   fix: { action: RouteFixAction; label: string; name: string } | null;
+}
+
+export function unverifiedSignInLine(driverKind: string, engine: string, localHint?: boolean): string {
+  if (localHint) return t("noLimits.v1.source.notChecked");
+  if (driverKind === "copilotAgent" || driverKind === "museCode") return t("connectorHealth.unverified", { app: engine });
+  return sw("settings.route.checkingSignIn", { engine });
 }
 
 /** A credit reading older than this is not trusted (4.2). */
@@ -76,12 +84,12 @@ export function routeState(
 ): RouteState {
   const engine = instance.displayName;
   const snap = instance.snapshot;
-  // The selection names the route being read. Today a route's state depends on its engine, its connection and its credit alone,
-  // so the selection is carried for callers (the picker, a bot's Model card) and for a later per-model reading.
-  void selection;
 
   if (instance.enabled === false) {
     return { state: "off", selectable: false, tone: "muted", line: sw("settings.route.off", { engine }), fix: fixFor("turnOn", engine) };
+  }
+  if (snap.state === "unavailable" && snap.authUnverified) {
+    return { state: "checking", selectable: false, tone: "muted", line: t("connectorHealth.unverified", { app: engine }), fix: null };
   }
   if (snap.state === "unavailable" && snap.setupAction !== "repair" && isNetworkOnly(instance)) {
     // A Models connection that serves this engine is its key: the route is ready on it (`connection` kind "key").
@@ -93,6 +101,10 @@ export function routeState(
   }
   if (snap.setupAction === "repair") {
     return { state: "repair", selectable: false, tone: "blocked", line: sw("settings.route.repair", { engine }), fix: fixFor("repair", engine) };
+  }
+  // Fuigo's login and credit belong to Flux. A model served on this computer uses neither.
+  if (instance.driverKind === "fuigoAgent" && selection?.instanceId === instance.instanceId && !selection.connectionId && localPickerModel(selection.model)) {
+    return { state: "ready", selectable: true, tone: "ready", line: sw("settings.route.ready.plain"), fix: null };
   }
   if (snap.renewSignIn === true) {
     return { state: "renew", selectable: true, tone: "warning", line: sw("settings.route.renew", { engine }), fix: fixFor("renew", engine) };
@@ -108,11 +120,14 @@ export function routeState(
   const creditState = credit && fresh && credit.state !== "failed" ? credit.state : "unknown";
 
   if (snap.authUnverified === true) {
-    return { state: "checking", selectable: true, tone: "muted", line: sw("settings.route.checkingSignIn", { engine }), fix: null };
+    return { state: "checking", selectable: true, tone: "muted", line: unverifiedSignInLine(instance.driverKind, engine, snap.signInAnswerIsLocalHint), fix: null };
   }
   // No reading is said plainly, never an endless Checking: a missing, stale or failed reading is not available right now.
   if (flux && creditState === "noKey") {
     return { state: "noKey", selectable: true, tone: "warning", line: sw("settings.route.noFluxKey", { engine }), fix: null };
+  }
+  if (flux && creditState === "keyBlocked") {
+    return { state: "keyBlocked", selectable: false, tone: "blocked", line: t("connectedApps.flux.tokenBlocked"), fix: null };
   }
   if (flux && creditState === "keyProblem") {
     return { state: "keyProblem", selectable: true, tone: "warning", line: sw("settings.route.fluxKeyProblem"), fix: null };

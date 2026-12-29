@@ -230,6 +230,15 @@ async function fuigo(ctx, id, gate) {
   const policy = `[permission]\ndeny = ${JSON.stringify([...shellDeny(ctx, 'f1'), `Edit(${slash(ctx.file('protected'))}/**)`])}\nask = ["Bash"]\n`;
   const path = writeFixture(ctx.fixture, 'launch-policy.toml', policy), sha256 = digest(policy);
   ctx.env.FUIGO_POLICY_PATH = path; ctx.env.FUIGO_POLICY_SHA256 = sha256;
+  ctx.env.FUIGO_MAX_MCP_OUTPUT_BYTES = '131072';
+  for (const name of ['FUIGO_MAX_MCP_OUTPUT_BYTES', 'MAX_MCP_OUTPUT_BYTES']) {
+    const raw = process.env[name]?.trim();
+    if (!raw || !/^\+?\d+$/.test(raw)) continue;
+    const bytes = BigInt(raw);
+    if (!bytes || bytes > 0xffffffffffffffffn) continue;
+    if (bytes > 131072n) ctx.env.FUIGO_MAX_MCP_OUTPUT_BYTES = String(bytes);
+    break;
+  }
   ctx.env.FUIGO_SUBAGENTS = '0'; ctx.env.FUIGO_AGENT_SPAWNS_OFF = '1';
   const settings = { meta: { 'fuigo/permissionPolicyPath': path, 'fuigo/permissionPolicySha256': sha256 }, checkSession(session) {
     if (session._meta?.['fuigo/permissionPolicy']?.sha256 !== sha256) throw new Error('POLICY-NOT-ACKNOWLEDGED');

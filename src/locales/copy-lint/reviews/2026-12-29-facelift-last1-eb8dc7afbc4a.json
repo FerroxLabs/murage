@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "facelift-copy-reader",
+    "account": "Independent review of the facelift screens and language packs, excluding recorder corrections"
+  },
+  "author": "Murage desktop authors",
+  "date": "2026-12-29",
+  "base": "0e2dde71661773dc738866da57aa20a7731eac42",
+  "scope": "Project and settings follow-up",
+  "strings": {
+    "en:ux.face-last1.stepFailed": {
+      "text": "The details could not be loaded.",
+      "en": "The details could not be loaded.",
+      "verdict": "pass"
+    },
+    "en:ux.face-last1.diagnostics": {
+      "text": "Open diagnostics",
+      "en": "Open diagnostics",
+      "verdict": "pass"
+    },
+    "en:ux.face-last1.setup": {
+      "text": "Set up an AI engine",
+      "en": "Set up an AI engine",
+      "verdict": "pass"
+    },
+    "en:ux.face-last1.included": {
+      "text": "Fuigo is already here. Connect Flux Router or install another engine.",
+      "en": "Fuigo is already here. Connect Flux Router or install another engine.",
+      "verdict": "pass"
+    },
+    "en:ux.face-last1.range": {
+      "text": "Wi-Fi pairing works only on the same Wi-Fi. To connect from elsewhere, use a secure link.",
+      "en": "Wi-Fi pairing works only on the same Wi-Fi. To connect from elsewhere, use a secure link.",
+      "verdict": "pass"
+    },
+    "en:ux.face-last1.awake": {
+      "text": "Keep this computer awake while a device is paired",
+      "en": "Keep this computer awake while a device is paired",
+      "verdict": "pass"
+    },
+    "en:ux.face-last1.wakeHelp": {
+      "text": "Leave Murage open and this computer awake for the routine. Keep the laptop lid open.",
+      "en": "Leave Murage open and this computer awake for the routine. Keep the laptop lid open.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}
