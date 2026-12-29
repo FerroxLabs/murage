@@ -9,6 +9,7 @@
 //   headless  it opens the owner's browser by itself, so electron/engine-login-local.mjs runs it with all stdio on ignore.
 //   terminal  it needs a real terminal (a picker, or it refuses without a TTY). One button opens the recipe in a terminal.
 //   none      no sign-in to run: an API key, an engine with no account, or a command that could not be resolved.
+import { ENGINE_ACCOUNT_NAMES, pinEngineAccount } from "./engine-account-env.ts";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 
@@ -142,6 +143,7 @@ export function buildSigninEnv({ row, source, instanceEnvironment, searchPath, p
     const value = clean(session(name));
     if (value) env[name] = value;
   }
+  pinEngineAccount(env, source, platform);
   const kept = new Set(Object.keys(env).map(lower));
   const unsetKeys = [...new Set(Object.keys(source).filter((name) => !kept.has(lower(name))))].sort();
   return { env, unsetKeys };
@@ -175,12 +177,13 @@ export function resolveSigninArgv({ cli, args, platform, resolve, candidates, re
 }
 
 export interface EngineSigninRecipe {
+  driverKind?: string;
   kind: EngineSigninKind;
   argv: string[];
   env: Record<string, string>;
   unsetKeys: string[];
   accountRoot: string;
-  /** The account-root keys alone: a terminal runs on the owner's own environment plus these. */
+  /** A terminal runs on the owner's own environment with the account name and roots pinned. */
   accountEnv: Record<string, string>;
   label: string;
 }
@@ -223,7 +226,8 @@ export function buildEngineSigninRecipe(input: EngineSigninRecipeInput): EngineS
     : null;
   if (!argv) return { kind: "none", argv: [], env: {}, unsetKeys: [], accountRoot, accountEnv: {}, label: input.label };
   const accountEnv = Object.fromEntries(row.accountKeys.flatMap((name) => ACCOUNT_ROOT_KEY_SET.has(name) && env[name] ? [[name, env[name]]] : []));
-  return { kind: row.kind, argv, env, unsetKeys, accountRoot, accountEnv, label: input.label };
+  for (const name of ENGINE_ACCOUNT_NAMES) if (env[name]) accountEnv[name] = env[name];
+  return { kind: row.kind, driverKind: input.driverKind, argv, env, unsetKeys, accountRoot, accountEnv, label: input.label };
 }
 
 /** SWEEP-1210 SE27: an engine Murage signs in itself (a row here) is never sent to a terminal command; the owner reads the

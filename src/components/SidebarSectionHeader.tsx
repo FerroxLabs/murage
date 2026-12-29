@@ -1,5 +1,5 @@
 import { BookOpen, ChevronDown, GripVertical, Loader2, MoreHorizontal } from "lucide-react";
-import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
 import type { TeamSettingsFocus } from "@/lib/team-manage";
@@ -11,6 +11,7 @@ import {
 export function SidebarSectionHeader({
   name,
   collapsed,
+  count,
   attention,
   onToggle,
   reorderable,
@@ -21,14 +22,22 @@ export function SidebarSectionHeader({
   onEditInstructions,
   onManage,
   moveHere,
-  count,
+  refuses,
+  aside,
+  here,
 }: {
   name: string;
   collapsed: boolean;
-  /** How many rows the section holds; drawn as a chip only while it is folded (UI-SIDEBAR-PILLS-1222 §4.1). */
+  /** How many rows a folded section holds: in its tooltip, not drawn (1.0.28 design lock). */
   count?: number;
+  /** The View button: this is the list's own heading, "Your bots" (1.0.28). */
+  aside?: ReactNode;
+  /** Folded over the chat that is on screen. */
+  here?: boolean;
   /** A dragged bot would land in this team: the header says so (UI-SIDEBAR-PILLS-1222 §4.1.5). */
   moveHere?: boolean;
+  /** What is being dragged cannot go here, in words: dimming alone says it to nobody who cannot see it. */
+  refuses?: string;
   attention?: SidebarSectionAttention;
   onToggle?: () => void;
   reorderable: boolean;
@@ -53,29 +62,24 @@ export function SidebarSectionHeader({
     }
   };
 
+  // Part of the heading's name: read with it, wherever the reader stands.
+  const refusal = refuses && <span className="sr-only">{refuses}</span>;
   return (
     // UI-SIDEBAR-PILLS-1222 §4.1: one 28px header, no rule; the chevron turns instead of swapping icons.
-    <div className="sb-head" data-section={name}>
+    <div className="sb-head" data-section={name} data-list-head={aside ? "" : undefined} data-here={here ? "" : undefined}>
       {onToggle ? (
         <button
           type="button"
+          data-sb-stop=""
           onClick={onToggle}
           onKeyDown={onHeaderKeyDown}
           aria-expanded={!collapsed}
           aria-keyshortcuts={reorderable ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
-          title={
-            reorderable
-              ? `${collapsed ? "Expand" : "Collapse"} ${name}. Alt+Up/Down reorders it.`
-              : `${collapsed ? "Expand" : "Collapse"} ${name}`
-          }
+          title={`${collapsed ? "Expand" : "Collapse"} ${name}${collapsed && count ? ` (${count})` : ""}${reorderable ? ". Alt+Up/Down reorders it." : ""}`}
           className="sb-head__toggle text-left"
         >
           <ChevronDown aria-hidden="true" className="sb-head__chev" />
           <span className="sb-head__label">{name}</span>
-          {/* Folded only: the number of rows it holds. Decoration: the toggle's name stays "Expand <name>". */}
-          {collapsed && count !== undefined && count > 0 && (
-            <span aria-hidden="true" className="sb-count">{count}</span>
-          )}
           {/* A closed section follows the same rule its rows do: a count, in
               colour, for the one thing waiting on you. Unread loses its badge
               and working turns a ring instead of holding a coloured dot —
@@ -83,7 +87,7 @@ export function SidebarSectionHeader({
           {attention && attention.waiting > 0 && (
             <span
               aria-hidden="true"
-              className="sb-waiting bg-warning/15 text-warning"
+              className="sb-need"
             >
               {attention.waiting}
             </span>
@@ -96,10 +100,12 @@ export function SidebarSectionHeader({
             />
           )}
           {attentionLabel && <span className="sr-only">{attentionLabel}</span>}
+          {refusal}
         </button>
       ) : (
         <div className="sb-head__toggle cursor-default">
           <span className="sb-head__label">{name}</span>
+          {refusal}
         </div>
       )}
       {moveHere && <span className="sb-movehere">Move here</span>}
@@ -115,7 +121,7 @@ export function SidebarSectionHeader({
         </button>
       )}
       {onManage && <TeamSectionMenu name={name} onManage={onManage} />}
-      {reorderable && (
+      {reorderable && onDragStart && (
         <span
           aria-hidden="true"
           draggable
@@ -127,6 +133,7 @@ export function SidebarSectionHeader({
           <GripVertical size={13} />
         </span>
       )}
+      {aside}
     </div>
   );
 }

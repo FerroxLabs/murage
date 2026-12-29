@@ -55,6 +55,7 @@ test.beforeAll(async () => {
           import React from 'react';
           import { createRoot } from 'react-dom/client';
           import { StoreProvider, useStore } from '/src/state/store.tsx';
+          import { NewFromTemplateDialog } from '/src/components/NewFromTemplateDialog.tsx';
           import { Composer } from '/src/components/Composer.tsx';
           function Probe() {
             const { state, dispatch } = useStore();
@@ -62,7 +63,11 @@ test.beforeAll(async () => {
             const bot = state.bots[0], savedGroup = state.groups[0];
             const group = savedGroup && {...savedGroup, threadId: task === 'A' ? savedGroup.threadId : 'thread-room-b'};
             if (!bot || !group) return React.createElement('output', {}, 'loading');
-            const room = new URL(location.href).searchParams.get('target') === 'room';
+            const target = new URL(location.href).searchParams.get('target');
+            if (target === 'team') return task === 'closed' ? null : React.createElement(NewFromTemplateDialog, {
+              kind: 'team', onClose: () => setTask('closed'), onBlank() {}, onOpenFile() {}, onCreated() {},
+            });
+            const room = target === 'room';
             return React.createElement(React.Fragment, {},
               React.createElement('output', {}, 'ready'),
               React.createElement('button', {onClick:()=>setTask('A')}, 'Task A'),
@@ -134,6 +139,47 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => { await server?.close(); if (cache) safeWipeSync(cache); });
 test.beforeEach(() => { requests.length = 0; rejectFirst = false; });
+
+for (const outcome of ["close", "failed", "cancelled"]) {
+  test(`New team after a lost connection: ${outcome}`, async ({ page }) => {
+    await page.route(url => url.pathname === "/api/bots", route => route.fulfill({ json: {
+      bots: [{ ...bot, chiefOfStaff: true, chiefScope: "workspace" }], groups: [group],
+    } }));
+    await page.route("**/api/team-library/catalog", route => route.fulfill({ json: { teams: [] } }));
+    await page.route("**/api/library/search?*", route => route.fulfill({ json: { teams: [] } }));
+    const messages = `**/api/bots/${bot.id}/messages**`;
+    if (outcome !== "close") await page.route(messages, route => route.fulfill({ json: outcome === "cancelled"
+      ? { cancelled: true } : { existing: true, ok: false, receipt: { state: "failed" } } }));
+    await page.route(messages, route => route.abort("connectionreset"), { times: 1 });
+    await page.goto(`${origin}/__send?target=team`);
+    const job = page.getByLabel("What should the team do?");
+    await job.fill("Organise a workshop");
+    const build = page.getByRole("button", { name: "Build this team" });
+    await expect(build).toBeEnabled();
+    const first = page.waitForRequest(messages);
+    const retry = page.waitForResponse(messages);
+    await build.click();
+    const sent = (await first).postDataJSON();
+    expect(sent).toMatchObject({ text: expect.stringContaining("Organise a workshop"), threadId: bot.threadId, sendId: expect.stringMatching(UUID_V4) });
+    const dialog = page.getByRole("dialog");
+    if (outcome === "close") {
+      const warning = await dialog.innerText();
+      const dismiss = dialog.getByRole("button", { name: /^(Cancel|Close)$/ }).filter({ hasText: /Cancel|Close/ });
+      const label = await dismiss.innerText();
+      await dismiss.click();
+      await expect(dialog).toBeHidden();
+      expect((await retry).request().postDataJSON()).toEqual(sent);
+      expect(requests).toContainEqual(expect.objectContaining(sent));
+      expect({ label, warning }).toEqual({ label: "Close", warning: expect.stringContaining("Closing this window won’t stop your request") });
+    } else {
+      expect((await retry).request().postDataJSON()).toEqual(sent);
+      await expect(job).toBeEditable();
+      await expect(job).toHaveValue("Organise a workshop");
+      await expect(dialog.getByRole("alert")).toBeVisible();
+      await expect(build).toBeEnabled();
+    }
+  });
+}
 
 test("room goal intent follows its draft through task switching and reload", async ({ page }) => {
   await page.goto(`${origin}/__send?target=room`);

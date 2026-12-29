@@ -245,3 +245,13 @@ describe("W5 a Cloud home window draws Messaging apps as their real cards, which
     expect(document.querySelector('input[data-setting-control="telegram-settings-title"]'), `live Telegram token box (cloud=${cloud})`).not.toBeNull();
   });
 });
+
+it("DAYFIX10 Overview opens the settings pages available in this window", async () => {
+  await open("overview");
+  const pages = [...document.querySelectorAll<HTMLButtonElement>('[data-settings-page="overview"] button')];
+  const models = pages.find(button => button.textContent?.includes(settingsPageLabel("models")));
+  expect(models).toBeTruthy();
+  await act(async () => { models!.click(); });
+  await redraw();
+  expect(current()).toBe("models");
+});

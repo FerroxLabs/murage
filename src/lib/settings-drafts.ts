@@ -1,4 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { createContext, useContext, useLayoutEffect } from "react";
+
+/** Run a chat action only after Settings has let go of its drafts and the chat is mounted. */
+export const SettingsChat = createContext<((operation: () => void) => void) | null>(null);
+
+// A mounted editor can protect local values (including credentials) without copying them into the shared text store.
+// Outside Settings, the same checks belong to the view that a switch to chat would replace.
+export const FrameDrafts = createContext(new Set<() => boolean>());
+
+export function useFrameDraft(dirty: boolean | (() => boolean)) {
+  const checks = useContext(FrameDrafts);
+  useLayoutEffect(() => {
+    if (!dirty) return;
+    const check = typeof dirty === "function" ? dirty : () => true;
+    checks.add(check);
+    return () => { checks.delete(check); };
+  }, [checks, dirty]);
+}
+
 /** Unsaved words in the app settings editors (house rules, About me), kept for the life of the window rather than of the editor.
  *  The settings window unmounts an editor whenever its page changes or a search replaces the page, and the person's typing used to go with
  *  it. An entry exists only while its words differ from the saved ones; `recall` hands them back only if the saved text is still the text

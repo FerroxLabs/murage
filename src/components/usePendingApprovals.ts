@@ -1,3 +1,4 @@
+import { waitingCount } from "../../shared/inbox";
 import { useEffect, useState } from "react";
 import { api } from "@/state/store";
 import { signedOutEngineIds, signedOutEngineRows } from "@/lib/signed-out-engines";
@@ -12,6 +13,7 @@ import { FALLBACK_POLL_MS, onInboxChanged, serialRefresh } from "@/lib/inbox-cha
 /** A snapshot of canonical cards, never notification history. Failed reads retain
  * the last count; reconnect and foregrounding request a fresh snapshot. */
 export function usePendingApprovals(enabled: boolean, connected: boolean) {
+  const [hiddenFailures, setHiddenFailures] = useState<Record<string, string>>();
   const [count, setCount] = useState<number>();
   // Everything waiting on the person, not only tool approvals: the sidebar's
   // "Needs you" row counts the same items its Inbox view lists, so the number
@@ -31,7 +33,7 @@ export function usePendingApprovals(enabled: boolean, connected: boolean) {
         const result = await api("/api/inbox?view=decisions&pageSize=1", { signal: controller.signal });
         // Still getting ready (once, after an upgrade): its zeros are not the answer, so the last badge stays, marked stale.
         if (!disposed && result.preparing) setStale(true);
-        else if (!disposed) { setCount(result.total); setDecisions(result.decisions + (result.snoozedOwed ?? 0)); setHealthLevel(result.health?.level); setStale(false); setQuestionThreads(result.questionThreads); }
+        else if (!disposed) { setCount(result.total); setDecisions(waitingCount(result)); setHealthLevel(result.health?.level); setStale(false); setQuestionThreads(result.questionThreads); setHiddenFailures(result.hiddenFailures); }
         // The same beat reads conversation snoozes, and that read is what
         // wakes a snooze whose time has come (server/thread-snooze.ts).
         if (!disposed) await refreshThreadSnoozes(api, controller.signal).catch(() => undefined);
@@ -67,6 +69,6 @@ export function usePendingApprovals(enabled: boolean, connected: boolean) {
     count,
     decisions: decisions === undefined ? decisions : decisions + owed,
     stale: stale || !connected,
-    healthLevel,
+    healthLevel, hiddenFailures,
   };
 }

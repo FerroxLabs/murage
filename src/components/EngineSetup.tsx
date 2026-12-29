@@ -9,8 +9,11 @@ import { probeInstances } from "@/lib/instances-probe";
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy, Download, ExternalLink, LogIn, TerminalSquare } from "lucide-react";
 import { api, useStore, type EngineInstall, type InstanceInfo } from "@/state/store";
+import type { ListOrder } from "@/state/hydrate-bodies";
 import { cn } from "@/lib/cn";
-import { EngineManagement } from "./EngineManagement";
+import { EngineChoice } from "./LazyChatCards";
+import type { FuigoWall } from "./engine/SignInWall";
+import { Loaded, retryableLazy } from "./LazyBoundary";
 import { FluxKeyCard } from "./FluxKeyCard";
 import { LOCAL_MODELS_TITLE, OPEN_LOCAL_MODELS_EVENT } from "@/lib/local-models-view";
 import { localEngineSupport } from "../../shared/local-models";
@@ -20,9 +23,13 @@ import { EngineSignInButton } from "./EngineSignInButton";
 import { isCloudHome } from "@/lib/cloud-workspace";
 import { InboxEngineSignIn } from "./cloud/InboxEngineSignIn";
 import { setSettingsMode, useSettingsMode } from "@/lib/settings-mode";
+import { sw } from "@/lib/settings-words";
+import { DEEPSEEK_KEY_NOTE, serviceIdentity } from "../../shared/provider-service";
 import { isNetworkOnly, routeState } from "@/lib/route-state";
 import { EngineRow } from "./EngineRow";
 import { routeConnectionFor, useModelsKeyConnections } from "./use-models-key";
+
+const Management = retryableLazy(() => import("./EngineManagement").then(module => ({ default: module.EngineManagement })));
 
 type Platform = "darwin" | "win32" | "linux";
 
@@ -189,6 +196,7 @@ function CommandRow({ command, actionLabel, instanceId, action, onTerminalOpened
 }
 
 export function EngineSetup({
+  choiceBot, messageId, onPickFlux,
   instance,
   className,
   intent = "cloud",
@@ -199,6 +207,9 @@ export function EngineSetup({
   onReady,
 }: {
   instance: InstanceInfo;
+  choiceBot?: FuigoWall["bot"];
+  onPickFlux?: (instanceId: string) => void;
+  messageId?: string;
   className?: string;
   /** `inject` installs the CLI but deliberately skips cloud sign-in. */
   intent?: "cloud" | "inject";
@@ -230,11 +241,11 @@ export function EngineSetup({
     checkGate.current = true;
     setChecking(true); setCheckError(null); setCheckMessage(null);
     try {
-      const { instances }: { instances: InstanceInfo[] } = await probeInstances("/api/instances?fresh=1", api);
+      const { instances, listed }: { instances: InstanceInfo[]; listed?: ListOrder } = await probeInstances("/api/instances?fresh=1", api);
       const current = instances.find((item) => item.instanceId === instance.instanceId);
       if (!current) throw new Error("This engine was not returned. Refresh Settings and try again.");
-      dispatch({ type: "instances", instances });
-      if (current.snapshot.state === "available" && (!authRequired || current.snapshot.authenticated === true)) onReady?.();
+      dispatch({ type: "instances", instances, listed });
+      if (current.snapshot.state === "available" && !current.snapshot.authUnverified && (!authRequired || current.snapshot.authenticated === true)) onReady?.();
       setCheckMessage(checkAgainMessage(current, { signInOnly: current.snapshot.state === "available" && needsSignIn(current), installStarted: installStarted.current, cloudIntent: intent === "cloud" }));
     } catch (error) {
       setCheckError(error instanceof Error ? error.message : "Could not check this engine. Try again.");
@@ -252,13 +263,14 @@ export function EngineSetup({
   // The route line's words are in the lazy Settings pack (lib/settings-copy.ts), and this card also draws on first-paint
   // screens (No Engines, a chat's error card, the set-up link), so it loads the pack before it draws that line.
   const routeLine = isNetworkOnly(instance) && instance.snapshot.state === "unavailable";
-  const [routeWords, setRouteWords] = useState(false);
+  const repair = instance.snapshot.setupAction === "repair" && instance.driverKind !== "fuigoAgent";
+  const [routeWords, setRouteWords] = useState(() => repair && Boolean(sw("settings.route.fixName.repair")));
   useEffect(() => {
-    if (!routeLine || routeWords) return;
+    if ((!routeLine && !repair) || routeWords) return;
     let live = true;
     void import("@/lib/settings-copy").then(() => { if (live) setRouteWords(true); });
     return () => { live = false; };
-  }, [routeLine, routeWords]);
+  }, [routeLine, repair, routeWords]);
   const install = instance.install;
   const installCommand = installCommandFor(install);
   const runtime = install?.nodeRuntime;
@@ -266,17 +278,27 @@ export function EngineSetup({
     && (!runtime?.nodeVersion || runtime.nodeProblem !== null || !runtime.npmVersion);
   const signInCommand = install?.signInCommand;
   const signInOnly = intent === "cloud" && (needsSignIn(instance) || (authRequired && instance.snapshot.state === "available"));
-  // Pi below the version Murage can run: it is installed, and the install command updates it.
-  const outdated = instance.driverKind === "piAgent" && !signInOnly && Boolean(instance.snapshot.version) && instance.snapshot.state === "unavailable";
-  const title = signInOnly ? `Sign in to ${instance.displayName}` : outdated ? `Update ${instance.displayName}` : `Install ${instance.displayName}`;
+  const outdated = !signInOnly && !repair && Boolean(instance.snapshot.version) && instance.snapshot.state === "unavailable";
+  const title = repair ? (routeWords ? sw("settings.route.fixName.repair", { engine: instance.displayName }) : instance.displayName)
+    : signInOnly ? `Sign in to ${instance.displayName}` : outdated ? `Update ${instance.displayName}` : `Install ${instance.displayName}`;
   const recommendedModel = orderModels(instance.models?.options ?? []).find(option => option.id === instance.models?.default)?.label;
-  const description = outdated
+  const description = repair ? instance.snapshot.reason : outdated
     ? `${instance.snapshot.reason} Run this once, then check again.`
     : signInOnly
     ? t("engineSignIn.setupLine")
     : intent === "inject"
       ? "Install the engine once, then you can run it with local models; no cloud sign-in required."
       : `Install the command-line app once. Models will appear here as soon as it’s ready${signInCommand ? "; sign-in may follow" : ""}.`;
+
+  if (instance.snapshot.state === "unavailable" && instance.snapshot.authUnverified) {
+    return <div className={cn("rounded-xl border border-hairline/40 bg-control/30 p-3", className)}>
+      <p role="status">{checkMessage ?? t("connectorHealth.unverified", { app: instance.displayName })}</p>
+      {checkError && <p role="alert" className="mt-2 text-danger">{checkError}</p>}
+      <button type="button" disabled={checking} onClick={() => void checkAgain()} className="mt-2 rounded-lg border border-hairline/40 px-3 py-2 text-[12px] text-ink">
+        {checking ? t("setup.checkingEngine") : t("common.checkAgain")}
+      </button>
+    </div>;
+  }
 
   if (instance.driverKind === "fuigoAgent" && signInOnly) {
     return <div className={cn("rounded-xl border border-hairline/40 bg-control/30 p-3", className)}>
@@ -290,6 +312,26 @@ export function EngineSetup({
     </div>;
   }
 
+  const desktop = canOpenSetupTerminal(window.muragebox, typeof document === "undefined" ? undefined : document);
+  if (choiceBot && instance.driverKind !== "fuigoAgent" && (signInOnly || needsCli(instance) || authRequired)) {
+    const installHere = !isCloudHome() && needsCli(instance) && !routeLine && install !== undefined;
+    return <EngineChoice bot={choiceBot} onPickFlux={onPickFlux} messageId={messageId} instance={instance} onDone={() => void checkAgain()}>
+      {onPickFlux && !isCloudHome() && (isNetworkOnly(instance) || serviceIdentity({ engine: instance.driverKind })?.account === "own-key") && <>
+        <p>{instance.driverKind === "deepseekAgent" ? DEEPSEEK_KEY_NOTE : instance.install?.signInCommand ?? t("providerError.authentication.resolution")}</p>
+        <button type="button" disabled={checking} onClick={() => void checkAgain()} className="min-h-11 rounded-lg border border-hairline/40 px-3">
+          {checking ? t("setup.checkingEngine") : t("common.checkAgain")}
+        </button>
+        {checkMessage && <p role="status">{checkMessage}</p>}
+        {checkError && <p role="alert">{checkError}</p>}
+      </>}
+      {installHere && <>
+        {!install.native && installCommand && <p>{t("engineChoice.terminal")}</p>}
+        <EngineSetup instance={instance} intent={intent} onReady={onReady} />
+      </>}
+      {desktop && instance.snapshot.signInAnswerIsLocalHint && instance.snapshot.reason && <SetUpCheck instance={instance} onReady={onReady} replyCheckOnly />}
+    </EngineChoice>;
+  }
+
   // A Cloud customer has no terminal and nothing to install: the home brings its engines. A signed-out one gets the same
   // button as the Inbox row; an install or a repair is not theirs to do, so nothing is drawn for it.
   if (isCloudHome()) {
@@ -300,7 +342,7 @@ export function EngineSetup({
     </div>;
   }
 
-  if (instance.snapshot.state === "unavailable" && instance.snapshot.setupAction === "repair") {
+  if (instance.driverKind === "fuigoAgent" && instance.snapshot.state === "unavailable" && instance.snapshot.setupAction === "repair") {
     return <div className={cn("rounded-xl border border-hairline/40 bg-control/30 p-3", className)}>
       <div className="text-[13px] font-semibold text-ink">Repair bundled {instance.displayName}</div>
       <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">This engine is included with Murage but could not start. You do not need Node.js, npm or a separate engine installation.</p>
@@ -327,7 +369,6 @@ export function EngineSetup({
     </div>;
   }
 
-  const desktop = canOpenSetupTerminal(window.muragebox, typeof document === "undefined" ? undefined : document);
   if (setUp && desktop && intent === "cloud" && setupStep(instance, { authRequired }) === "check") return <SetUpCheck instance={instance} className={className} onReady={onReady} />;
 
   // A local hint leaves a rejection in place. Offer the existing real-reply
@@ -375,7 +416,7 @@ export function EngineSetup({
       {signInOnly ? (
         <EngineSignInButton className="mt-3" quiet={signInSecondary} instanceId={instance.instanceId} name={instance.displayName} command={signInCommand} onDone={() => void checkAgain()} />
       ) : install.native ? (
-        desktop ? <EngineManagement instance={instance} /> : <p className="mt-3 rounded-lg bg-inset px-2.5 py-2 text-[12px] leading-relaxed text-ink-secondary">{t("projects.work.needsApp")}</p>
+        desktop ? <Loaded part={Management}><Management.Component instance={instance} /></Loaded> : <p className="mt-3 rounded-lg bg-inset px-2.5 py-2 text-[12px] leading-relaxed text-ink-secondary">{t("projects.work.needsApp")}</p>
       ) : installCommand && !showCommand ? (
         <button type="button" data-show-install-command onClick={() => setSettingsMode("advanced")} className="mt-3 rounded-lg border border-hairline/40 px-3 py-2 text-[12px] text-ink hover:bg-raised-hover">Show how to install it</button>
       ) : nodeBlocked ? (

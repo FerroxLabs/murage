@@ -164,6 +164,12 @@ describe("attention panel", () => {
     await enter(input(), "yes."); await click(t("trayPanel.send"));
     expect(ids).toHaveLength(4); expect(ids[1]).toBe(ids[0]); expect(new Set(ids).size).toBe(3);
   });
+  it.each([["taken-back", "Taken back. Anything already done stays done."], ["held", "This message is on hold or was taken back. Open the chat to see it."], ["gone", "The bot or chat this was for no longer exists. Your words are still here."]])("a send answered %s says so and keeps the words", async (reason, words) => {
+    bridge.sendToChief = vi.fn(async () => ({ ok: false, reason }));
+    await mount(); await enter(container.querySelector("input")!, "yes"); await click(t("trayPanel.send"));
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(words);
+    expect(container.querySelector("input")!.value).toBe("yes");
+  });
   it("Chief send, Open Murage and Pause use only their bridge methods; Escape does nothing", async () => {
     await mount(); await enter(container.querySelector("input")!, " hello "); await click(t("trayPanel.send"));
     expect(bridge.sendToChief).toHaveBeenCalledTimes(1); expect(bridge.sendToChief).toHaveBeenCalledWith("hello", expect.any(String)); expect(bridge.sendToPinned).not.toHaveBeenCalled();

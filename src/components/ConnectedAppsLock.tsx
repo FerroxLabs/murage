@@ -17,7 +17,8 @@
 //     carries (`flux.configured`, `composio.configured`), so the moment a
 //     key is saved the config frame flips the panel to the normal one
 //     without a reopen.
-import { t } from "@/lib/i18n";
+import FluxWordmark from "./FluxWordmark";
+import { t } from "@/lib/apps-words-pack";
 import { cn } from "@/lib/cn";
 
 /** The facts the lock reads, as GET /api/config reports them. Presence only:
@@ -52,35 +53,12 @@ export function connectedAppsLockState(
   return "locked";
 }
 
-/** The apps behind the glass. Static on purpose: a name and a brand hue
- * each, so the showcase needs no catalog and no image request. The initials
- * stand in for logos the way the panel's own monogram fallback does. */
-export const SHOWCASE_APPS: ReadonlyArray<{ label: string; hue: string }> = [
-  { label: "Gmail", hue: "#ea4335" },
-  { label: "Google Calendar", hue: "#4285f4" },
-  { label: "Google Drive", hue: "#fbbc04" },
-  { label: "Slack", hue: "#4a154b" },
-  { label: "Notion", hue: "#37352f" },
-  { label: "GitHub", hue: "#24292f" },
-  { label: "Linear", hue: "#5e6ad2" },
-  { label: "Jira", hue: "#0052cc" },
-  { label: "Trello", hue: "#0079bf" },
-  { label: "HubSpot", hue: "#ff7a59" },
-  { label: "Salesforce", hue: "#00a1e0" },
-  { label: "Stripe", hue: "#635bff" },
-  { label: "Shopify", hue: "#96bf48" },
-  { label: "Airtable", hue: "#fcb400" },
-  { label: "Discord", hue: "#5865f2" },
-  { label: "Telegram", hue: "#26a5e4" },
-  { label: "X", hue: "#0f1419" },
-  { label: "LinkedIn", hue: "#0a66c2" },
-  { label: "YouTube", hue: "#ff0000" },
-  { label: "Dropbox", hue: "#0061ff" },
-  { label: "Zoom", hue: "#0b5cff" },
-  { label: "Calendly", hue: "#006bff" },
-  { label: "Asana", hue: "#f06a6a" },
-  { label: "Todoist", hue: "#e44332" },
-];
+// The locked showcase never requests a catalogue or logos.
+export const SHOWCASE_APPS = [
+  "Gmail", "Google Calendar", "Google Drive", "Slack", "Notion", "GitHub", "Linear", "Jira",
+  "Trello", "HubSpot", "Salesforce", "Stripe", "Shopify", "Airtable", "Discord", "Telegram",
+  "X", "LinkedIn", "YouTube", "Dropbox", "Zoom", "Calendly", "Asana", "Todoist",
+] as const;
 
 /** What the catalog is called, in the one wording the product uses for it.
  *
@@ -169,15 +147,10 @@ export function ConnectedAppsLock({ onAddFluxKey, retired = false }: { onAddFlux
         <div className="mb-3 text-[12px] font-medium text-ink-secondary">Available apps</div>
         <div className="grid grid-cols-1 gap-x-10 md:grid-cols-2">
           {SHOWCASE_APPS.map((app) => (
-            <div key={app.label} className="flex min-h-[72px] items-center gap-3 border-b border-hairline/35 px-1 py-3.5">
-              <div
-                className="flex size-11 shrink-0 items-center justify-center rounded-xl text-[15px] font-semibold text-white"
-                style={{ background: app.hue }}
-              >
-                {app.label.slice(0, 1).toUpperCase()}
-              </div>
+            <div key={app} className="flex min-h-[72px] items-center gap-3 border-b border-hairline/35 px-1 py-3.5">
+              <div className="size-11 shrink-0 rounded-xl bg-hairline" />
               <div className="min-w-0 flex-1">
-                <div className="truncate text-[14px] font-medium text-ink">{app.label}</div>
+                <div className="truncate text-[14px] font-medium text-ink">{app}</div>
                 <div className="mt-0.5 h-3 w-2/3 rounded bg-raised" />
               </div>
               <div className="min-w-[88px] rounded-full bg-raised px-3 py-2 text-center text-[12.5px] text-ink">Connect</div>
@@ -194,12 +167,7 @@ export function ConnectedAppsLock({ onAddFluxKey, retired = false }: { onAddFlux
             "w-full max-w-[440px] rounded-2xl border border-hairline/60 bg-panel/95 px-6 py-6 text-center shadow-2xl shadow-black/30 backdrop-blur-md sm:px-8 sm:py-7",
           )}
         >
-          <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-2xl bg-accent/12 text-accent" aria-hidden="true">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="4" y="10" width="16" height="11" rx="2.5" />
-              <path d="M8 10V7a4 4 0 0 1 8 0v3" />
-            </svg>
-          </div>
+          <div className="mb-4"><FluxWordmark height={26} /></div>
           <h3 id="connected-apps-lock-title" className="text-[19px] font-semibold tracking-[-0.01em] text-ink">
             {t(retired ? "connectedApps.lock.retiredTitle" : "connectedApps.lock.title")}
           </h3>

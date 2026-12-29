@@ -14,7 +14,7 @@ import { fakeHostDescriptorSource } from "./testing/fake-host-descriptor.ts";
 // The warm engine carries per-turn tokens in a credential file; put them back inline as a proxy reads them.
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { raiseLevel } from "./testing/raise-level.ts";
-import { autoHostFacts, autoHostFactsHookSource } from "./testing/auto-host-facts.ts";
+import { computerFixtureFields, autoHostFacts, autoHostFactsHookSource } from "./testing/auto-host-facts.ts";
 
 /** Auto reaches this computer on macOS, Linux and Windows (MAIN-RULING n4:13486 B). Spelled out, never read from server/local-routing.ts:
  *  a guard derived from the rule under test skips these rows exactly where the rule is wrong (the Linux container). */
@@ -84,7 +84,7 @@ const makeBot = async (name: string, patch: Record<string, unknown> = {}) => {
   const created = await api("POST", "/api/bots", { name, modelSelection: { instanceId: "verification", model } });
   expect(created.status).toBe(201);
   const bot = created.body.bot;
-  expect((await api("PATCH", `/api/bots/${bot.id}`, { browser: false, composio: false, computer: null, ...patch })).status).toBe(200);
+  expect((await api("PATCH", `/api/bots/${bot.id}`, computerFixtureFields({ browser: false, composio: false, computer: null, ...patch }))).status).toBe(200);
   return bot;
 };
 /** Start a held turn and return the host computer the engine was handed. */

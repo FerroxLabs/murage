@@ -59,7 +59,7 @@ it("publishes every image of one approved n > 1 render as its own conversation i
   const f = fixture("openai", fetcher);
   const job = f.run("two", { connectionId: "openai", prompt: "Two versions", n: 2 });
   const card = await f.approve();
-  expect(card.card!.subtitle).toContain("2 images · openai · gpt-image-2");
+  expect(card.card!.subtitle).toContain("2 images · openai · gpt-image-2.6-flare");
   const result = await job as { artifacts: unknown[] };
   expect(result.artifacts).toHaveLength(2); expect(f.images()).toHaveLength(2);
   expect(f.images()[1]!.text).toContain("(image 2 of 2)");

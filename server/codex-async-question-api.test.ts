@@ -129,9 +129,11 @@ posixOnly("Codex asks while it keeps working (QW Q3, 173)", () => {
     });
     expect(answered.status).toBe(200);
     expect(answered.body.outcome).toBe("answered");
-    // Codex cannot be steered: the answer waits as the owner's queued send while the turn runs on
+    expect(answered.body.queued).toBe(true);
+    // Codex cannot be steered: the answer waits while the turn runs on. It stands on its card, never among the owner's waiting messages
+    // (1.0.29: an answer in that list read as a stuck message)
     const pending = (await request("GET", "/api/bots")).body.pendingSends?.[bot.threadId] ?? [];
-    expect(pending.map((item: any) => item.sendId)).toContain(`ask-${card.id}`);
+    expect(pending).toEqual([]);
     expect(await userLines(bot.threadId, "The docs")).toHaveLength(0);
     expect(await busy(bot.id)).toBe(true);
 

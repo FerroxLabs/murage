@@ -15,6 +15,7 @@
 // Fuigo's exit code is no signal: Fuigo 1.0.20 falls back to its bundled
 // models and exits 0 on a 401.
 import { createHash } from "node:crypto";
+import { blockedFluxKey } from "./drivers/flux-busyloop-readers.ts";
 import { fluxUsageHeaders } from "./flux-usage-tags.ts";
 import { noteInstanceAuthFailure, noteKeyAccepted, noteKeyRejected } from "./key-rejections.ts";
 
@@ -145,6 +146,19 @@ export function reportEngineAuthFailure(ticket: { seq: number; generation: numbe
   return true;
 }
 
+/** Turns that go through Flux on a key noted as refused, by thread. If one finishes well, Flux takes the key again and the note ends;
+ *  a refusal that arrives while it runs is newer and stays. */
+const retryingTurns = new Map<string, { key: string; ticket: FluxKeyTicket }>();
+export function noteFluxTurnStart(threadId: string, key: string | null | undefined): void {
+  retryingTurns.delete(threadId);
+  if (key && fluxKeyRefused(key)) retryingTurns.set(threadId, { key, ticket: beginFluxKeyEvidence(key) });
+}
+export function noteFluxTurnEnd(threadId: string, succeeded: boolean): void {
+  const turn = retryingTurns.get(threadId);
+  retryingTurns.delete(threadId);
+  if (turn && succeeded) reportFluxKeyEvidence(turn.ticket, turn.key, "accepted");
+}
+
 /** LOW LEVEL (see the rule above): Flux answered 401 to this key. */
 export function noteFluxKeyRefused(key: string): void {
   const id = fingerprint(key);
@@ -217,7 +231,14 @@ export const KEY_REFUSED_RETRY_MS: readonly number[] = [60_000, 5 * 60_000, 15 *
 const refusedRetryMs = (refusals: number): number => KEY_REFUSED_RETRY_MS[Math.min(Math.max(refusals, 1), KEY_REFUSED_RETRY_MS.length) - 1];
 
 const keyInfo = new Map<string, { check: FluxKeyCheck; at: number; failures: number; nextAt: number; refusals: number }>();
-let keyInfoInFlight = new Map<string, { generation: number; promise: Promise<FluxKeyCheck> }>();
+type KeyInfoProbe = { generation: number; promise: Promise<FluxKeyCheck>; askers: number; dropped: AbortController };
+let keyInfoInFlight = new Map<string, KeyInfoProbe>();
+/** One more waits for this probe. It is dropped when the last asker has ended; one without a signal waits to the end. */
+function waitFor(probe: KeyInfoProbe, signal?: AbortSignal): Promise<FluxKeyCheck> {
+  probe.askers++;
+  signal?.addEventListener("abort", () => { if (--probe.askers === 0) probe.dropped.abort(); }, { once: true });
+  return probe.promise;
+}
 
 function parseKeyInfo(body: unknown): FluxKeyInfo | null {
   const raw = body && typeof body === "object" ? (body as { info?: unknown }).info : undefined;
@@ -234,8 +255,9 @@ function parseKeyInfo(body: unknown): FluxKeyInfo | null {
 
 /** Is this key valid? At most one request in flight per key, and none at all
  *  while an answer is fresh, the key is known invalid, or a failure is backing
- *  off. `unknown` means "could not tell; do not treat the key as bad". */
-export async function checkFluxKey(key: string, options: { fetchImpl?: typeof fetch; now?: number; manual?: boolean } = {}): Promise<FluxKeyCheck> {
+ *  off. `unknown` means "could not tell; do not treat the key as bad". `signal` ends one asker's wait: the request
+ *  is dropped once nobody waits for it, and a dropped one is no failure. */
+export async function checkFluxKey(key: string, options: { fetchImpl?: typeof fetch; now?: number; manual?: boolean; signal?: AbortSignal } = {}): Promise<FluxKeyCheck> {
   // A Cloud home holds only the key Flux issued for that one home, and Flux refuses /key/info for it (403): never ask.
   // The home's own check is flux-home-gate.ts (GET /v1/cloud-home/status); no answer here never blocks or pauses a run.
   if (process.env.MURAGE_CLOUD_ROLE === "home") return { state: "unknown" };
@@ -247,9 +269,10 @@ export async function checkFluxKey(key: string, options: { fetchImpl?: typeof fe
   if (held && held.check.state === "unknown" && now < held.nextAt && !options.manual) return held.check;
   const running = keyInfoInFlight.get(id);
   // A probe that began before the latest recheck is not joined: it may carry a refusal from before the person acted.
-  if (running && running.generation === recheckGeneration) return running.promise;
+  if (running && running.generation === recheckGeneration && !running.dropped.signal.aborted) return waitFor(running, options.signal);
   const generation = recheckGeneration;
   const ticket = beginFluxKeyEvidence(key);
+  const dropped = new AbortController();
   const run = (async (): Promise<FluxKeyCheck> => {
     // Queued after the stale probe, so two requests for one key are never in flight together.
     if (running) await running.promise.catch(() => {});
@@ -258,6 +281,7 @@ export async function checkFluxKey(key: string, options: { fetchImpl?: typeof fe
     const current = (): boolean => generation === recheckGeneration;
     const failures = base?.failures ?? 0;
     const fail = (): FluxKeyCheck => {
+      if (dropped.signal.aborted) return { state: "unknown" };
       const count = failures + 1;
       const check: FluxKeyCheck = { state: "unknown" };
       if (current()) keyInfo.set(id, { check, at: now, failures: count, nextAt: now + fluxRetryDelayMs(count), refusals: base?.refusals ?? 0 });
@@ -267,9 +291,10 @@ export async function checkFluxKey(key: string, options: { fetchImpl?: typeof fe
       const response = await (options.fetchImpl ?? fetch)(FLUX_KEY_INFO_URL, {
         headers: { authorization: `Bearer ${key.trim()}`, accept: "application/json", ...fluxUsageHeaders({ feature: "other" }) },
         redirect: "error",
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.any([AbortSignal.timeout(10_000), dropped.signal]),
       });
-      if (response.status === 401) {
+      const blocked = await blockedFluxKey(response);
+      if (response.status === 401 && !blocked) {
         void response.body?.cancel().catch(() => {});
         const check: FluxKeyCheck = { state: "invalid" };
         if (!current()) return check;
@@ -279,8 +304,9 @@ export async function checkFluxKey(key: string, options: { fetchImpl?: typeof fe
         keyInfo.set(id, { check, at: now, failures: 0, nextAt: now + refusedRetryMs(refusals), refusals });
         return check;
       }
-      if (!response.ok) { void response.body?.cancel().catch(() => {}); return fail(); }
-      const info = parseKeyInfo(await response.json().catch(() => null));
+      if (!response.ok) void response.body?.cancel().catch(() => {});
+      if (!response.ok && !blocked) return fail();
+      const info = blocked ? { blocked: true, expires: null, maxBudget: null, spend: null } : parseKeyInfo(await response.json().catch(() => null));
       if (!info) return fail();
       const check: FluxKeyCheck = { state: "valid", info };
       if (!current()) return check;
@@ -292,8 +318,9 @@ export async function checkFluxKey(key: string, options: { fetchImpl?: typeof fe
       return fail();
     }
   })().finally(() => { if (keyInfoInFlight.get(id)?.promise === run) keyInfoInFlight.delete(id); });
-  keyInfoInFlight.set(id, { generation, promise: run });
-  return run;
+  const probe: KeyInfoProbe = { generation, promise: run, askers: 0, dropped };
+  keyInfoInFlight.set(id, probe);
+  return waitFor(probe, options.signal);
 }
 
 /** A person acted on the key (pressed Test, saved or re-entered it): drop every
@@ -315,4 +342,5 @@ export function resetFluxKeyHealthForTests(): void {
   failures.clear();
   keyInfo.clear();
   keyInfoInFlight = new Map();
+  retryingTurns.clear();
 }

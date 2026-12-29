@@ -6,7 +6,7 @@ import { budgetUsageTotals } from "./usage-ledger.ts";
 import { budgetPeriodStart } from "./project-budget-period.ts";
 import { pauseProjectGoal } from "./project-goals.ts";
 import { setProjectRunState } from "./project-settings.ts";
-import { insertProjectActivity } from "./project-records.ts";
+import { insertProjectActivity, projectSettingsFor } from "./project-records.ts";
 import type { BudgetGate } from "./work-admission.ts";
 export { budgetPeriodStart } from "./project-budget-period.ts";
 export interface RunningBudgetWork { groupId: string; goalId?: string | null; workMs: number; startedAt?: number }
@@ -33,7 +33,23 @@ export function projectBudgetUsage(db: DatabaseSync, budget: ProjectBudget, now:
   }
   return { workMs, tokens: settled.input + settled.output + other.input + other.output };
 }
-export function createProjectBudgetGate(db: DatabaseSync, hooks: { running?: () => RunningBudgetWork[]; line?: (groupId: string, line: string) => void; changed?: (groupId: string) => void; enabled?: () => boolean;
+export function budgetRatio(budget: ProjectBudget, used: { workMs: number; tokens: number }) {
+  return Math.max(used.workMs / (budget.maxWorkMinutes * 60000), budget.maxTokens === null ? 0 : used.tokens / budget.maxTokens);
+}
+function advanceBudgetPeriod(db: DatabaseSync, budget: ProjectBudget, now: number): ProjectBudget {
+  if (budget.period === "goal") return budget;
+  const periodStart = budgetPeriodStart(budget.period, budget.tz, now);
+  if (periodStart === budget.periodStart) return budget;
+  db.prepare("UPDATE project_budgets SET period_start=?,state='ok',revision=revision+1 WHERE id=?").run(periodStart, budget.id);
+  return { ...budget, periodStart, state: "ok", revision: budget.revision + 1 };
+}
+
+export function checkBudgetEdit(db: DatabaseSync, budget: ProjectBudget, seen: { expectedRevision: number; periodStart: number }, now: number) {
+  const current = advanceBudgetPeriod(db, budget, now);
+  return { ok: current.periodStart === seen.periodStart && current.revision === seen.expectedRevision, budget: current };
+}
+
+export function createProjectBudgetGate(db: DatabaseSync, hooks: { running?: () => RunningBudgetWork[]; line?: (groupId: string, line: string, mark: { crossing: "warned" | "paused"; budgetId: string; periodStart: number; budgetRevision: number; usedPercent: number; tokenBound: boolean }) => void; changed?: (groupId: string) => void; enabled?: () => boolean;
   /** The budget is used up: stop the card work running in its scope (a goal's and the project's card work with no goal, or the whole project's for a period budget). Called on every evaluation while over, so work that slipped in is stopped too. */
   stop?: (groupId: string, goalId: string | null) => void } = {}): ProjectBudgetGate {
   const goalOpen = (goalId: string) => goalStillOpen(db, goalId);
@@ -42,15 +58,11 @@ export function createProjectBudgetGate(db: DatabaseSync, hooks: { running?: () 
     if (hooks.enabled?.() === false) return;
     for (let budget of liveProjectBudgetsForGroup(db, groupId)) {
       if(budget.goalId && db.prepare("SELECT 1 FROM project_goals WHERE id=? AND state IN ('done','stopped','failed')").get(budget.goalId))continue;
-      if (budget.period !== "goal") {
-        const start = budgetPeriodStart(budget.period, budget.tz, now);
-        if (start !== budget.periodStart) {
-          db.prepare("UPDATE project_budgets SET period_start=?,state='ok',revision=revision+1 WHERE id=?").run(start, budget.id);
-          budget = { ...budget, periodStart: start, state: "ok", revision: budget.revision + 1 };
-        }
-      }
+      const current = advanceBudgetPeriod(db, budget, now);
+      if (current !== budget) hooks.changed?.(groupId);
+      budget = current;
       const used = usage(budget, now);
-      const ratio = Math.max(used.workMs / (budget.maxWorkMinutes * 60000), budget.maxTokens === null ? 0 : used.tokens / budget.maxTokens);
+      const ratio = budgetRatio(budget, used);
       const state = ratio >= 1 ? "paused" : ratio >= budget.warnAt ? "warned" : "ok";
       // The budget, not a clock, is what ends long card work (SPEC-P 5.4, 2026-09-29).
       // Deferred: evaluate() also runs inside an admission check, which must not
@@ -62,10 +74,12 @@ export function createProjectBudgetGate(db: DatabaseSync, hooks: { running?: () 
       const line = state === "paused" ? budgetReachedLine(budget, used) : `This ${budget.goalId ? "goal" : "project"} has used ${Math.floor(ratio * 100)}% of its budget: ${minutes(used.workMs)} of ${minutes(budget.maxWorkMinutes * 60000)}.`;
       if (state === "paused") {
         if (budget.goalId) pauseProjectGoal(db, { goalId: budget.goalId, reason: line, actor: { kind: "server" }, now });
-        else setProjectRunState(db, { groupId, runState: "paused", reason: line, actor: { kind: "server" }, now });
+        else if (projectSettingsFor(db, groupId)?.runState === "running") setProjectRunState(db, { groupId, runState: "paused", reason: line, actor: { kind: "server" }, now });
       }
       insertProjectActivity(db, { groupId, goalId: budget.goalId, kind: state === "paused" ? "budget_paused" : "budget_warned", actor: "server", at: now, detail: { budgetId: budget.id, line } });
-      hooks.line?.(groupId, line); hooks.changed?.(groupId);
+      hooks.line?.(groupId, line, { crossing: state, budgetId: budget.id, periodStart: budget.periodStart,
+        budgetRevision: budget.revision + 1, usedPercent: Math.floor(ratio * 100),
+        tokenBound: budget.maxTokens !== null && used.tokens / budget.maxTokens > used.workMs / (budget.maxWorkMinutes * 60000) }); hooks.changed?.(groupId);
     }
   };
   const checkLearning:ProjectBudgetGate["checkLearning"]=input=>{
@@ -91,15 +105,26 @@ export function createProjectBudgetGate(db: DatabaseSync, hooks: { running?: () 
     return { ok: true };
   } };
 }
-export function patchProjectBudget(db: DatabaseSync, input: { budgetId: string; expectedRevision: number; maxWorkMinutes?: number; maxTokens?: number; warnAt?: number; tz?: string; now: number }, gate: ProjectBudgetGate): { ok: true; budget: ProjectBudget } | { ok: false; budget?: ProjectBudget } {
+/** Only release the project pause set by its own period limit. A goal or an owner pause stays put. */
+export function removeProjectBudget(db: DatabaseSync, groupId: string, id: string, now: number) {
+  const budget = db.prepare("DELETE FROM project_budgets WHERE group_id=? AND id=? RETURNING id,period").get(groupId, id);
+  if (!budget) return;
+  insertProjectActivity(db, { groupId, kind: "settings", actor: "owner", at: now, detail: { budgetRemoved: budget.id } });
+  const settings = projectSettingsFor(db, groupId);
+  if (budget.period !== "goal" && settings?.runState === "paused" && settings.runStateReason?.startsWith("Budget reached:")) {
+    setProjectRunState(db, { groupId, runState: "running", reason: null, actor: { kind: "server" }, now });
+  }
+}
+export function patchProjectBudget(db: DatabaseSync, input: { budgetId: string; expectedRevision: number; periodStart: number; maxWorkMinutes?: number; maxTokens?: number; warnAt?: number; tz?: string; now: number }, gate: ProjectBudgetGate): { ok: true; budget: ProjectBudget } | { ok: false; budget?: ProjectBudget } {
   const row = db.prepare("SELECT group_id FROM project_budgets WHERE id=?").get(input.budgetId);
   if (!row) return { ok: false };
-  const budget = projectBudgetsForGroup(db, String(row.group_id)).find(b => b.id === input.budgetId)!;
-  if (budget.revision !== input.expectedRevision) return { ok: false, budget };
+  const stored = projectBudgetsForGroup(db, String(row.group_id)).find(b => b.id === input.budgetId)!;
+  const { ok, budget } = checkBudgetEdit(db, stored, input, input.now);
+  if (!ok) return { ok: false, budget };
   const next = { ...budget, maxWorkMinutes: input.maxWorkMinutes ?? budget.maxWorkMinutes, maxTokens: input.maxTokens ?? budget.maxTokens, warnAt: input.warnAt ?? budget.warnAt, tz: input.tz ?? budget.tz };
-  if (next.period !== "goal") next.periodStart = budgetPeriodStart(next.period, next.tz, input.now);
+  if (next.period !== "goal" && next.tz !== budget.tz) next.periodStart = budgetPeriodStart(next.period, next.tz, input.now);
   const used = gate.usage(next, input.now);
-  const ratio = Math.max(used.workMs / (next.maxWorkMinutes * 60000), next.maxTokens === null ? 0 : used.tokens / next.maxTokens);
+  const ratio = budgetRatio(next, used);
   // Leave crossing to evaluate so it produces the pause effects exactly once.
   const state = ratio >= 1 ? (budget.state === "paused" ? "paused" : "ok") : ratio >= next.warnAt ? "warned" : "ok";
   db.prepare("UPDATE project_budgets SET max_work_minutes=?,max_tokens=?,warn_at=?,tz=?,period_start=?,state=?,revision=revision+1,raised_at=?,raised_by='owner' WHERE id=?").run(next.maxWorkMinutes,next.maxTokens,next.warnAt,next.tz,next.periodStart,state,input.now,budget.id);

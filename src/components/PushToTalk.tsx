@@ -1,7 +1,8 @@
 import { Loader2, Mic } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";
+import { t } from "@/lib/i18n";
 import { desktopCallerHeaders } from "@/lib/live-events";
 import { cleanupEnabled, type CleanupTarget } from "@/lib/dictation-cleanup";
 import { useStoreIfAny } from "@/state/store";
@@ -87,6 +88,7 @@ export const MIN_HOLD_MS = 350;
  *  step with the route's own floor (server/voice/transcribe-route.ts). */
 export const MIN_CLIP_BYTES = 1024;
 export const TOO_SHORT_NOTE = "That was too short to hear. Hold the button and try again.";
+const MIC_START_NOTE = "The microphone couldn’t start. Allow microphone access for this site and try again.";
 const UNREADABLE_NOTE = "That recording couldn’t be read. Hold the button a little longer and try again.";
 
 const appleWebKit = () => typeof navigator !== "undefined" && isAppleWebKit(navigator.userAgent ?? "");
@@ -407,6 +409,7 @@ export async function postClip(
 export function PushToTalk({ onTranscript, onNote, facts, transcribe, cleanup, onCleanupStart }: PushToTalkProps) {
   const store = useStoreIfAny();
   const [phase, setPhase] = useState<Phase>("idle");
+  const pending = useRef<{ held: boolean } | null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
   const startedAt = useRef(0);
   const stream = useRef<MediaStream | null>(null);
@@ -446,7 +449,21 @@ export function PushToTalk({ onTranscript, onNote, facts, transcribe, cleanup, o
     };
   }, [release]);
 
+  const endHold = useCallback(() => {
+    if (pending.current) pending.current.held = false;
+  }, []);
+
+  useLayoutEffect(() => {
+    if (gate !== "ready") return;
+    window.addEventListener("blur", endHold);
+    return () => {
+      window.removeEventListener("blur", endHold);
+      endHold();
+    };
+  }, [gate, endHold]);
+
   const stop = useCallback(() => {
+    endHold();
     const active = recorder.current;
     if (!active || active.state === "inactive") return;
     // Moving to "transcribing" HERE, on release rather than on the response,
@@ -455,28 +472,45 @@ export function PushToTalk({ onTranscript, onNote, facts, transcribe, cleanup, o
     // thing happening.
     setPhase("transcribing");
     active.stop();
-  }, []);
+  }, [endHold]);
 
   const start = useCallback(async () => {
-    if (gate !== "ready" || phase !== "idle") return;
+    if (gate !== "ready" || phase !== "idle" || pending.current?.held || recorder.current) return;
+    // Permission requests can finish out of order across successive holds.
+    const press = { held: true };
+    pending.current = press;
     onNote?.(null);
     let mic: MediaStream;
     try {
       mic = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
     } catch {
+      if (pending.current !== press) return;
+      pending.current = null;
       // Matches the sentence the call view already uses for the same refusal,
       // minus the Speech Recognition half, which is a macOS-only permission.
-      onNote?.("The microphone couldn’t start. Allow microphone access for this site and try again.");
+      onNote?.(MIC_START_NOTE);
       return;
     }
-    if (!alive.current) {
+    const current = pending.current === press;
+    if (current) pending.current = null;
+    if (!current || !press.held || !alive.current) {
       mic.getTracks().forEach((track) => track.stop());
+      if (current) latest.current.onNote?.(t("voice.microphoneReady"));
       return;
     }
     const mimeType = pickMimeType((type) => MediaRecorder.isTypeSupported(type), { appleWebKit: appleWebKit() });
     stream.current = mic;
     chunks.current = [];
-    const active = new MediaRecorder(mic, mimeType ? { mimeType } : undefined);
+    let active: MediaRecorder;
+    try {
+      active = new MediaRecorder(mic, mimeType ? { mimeType } : undefined);
+      startedAt.current = Date.now();
+      active.start();
+    } catch {
+      release();
+      latest.current.onNote?.(MIC_START_NOTE);
+      return;
+    }
     recorder.current = active;
     active.ondataavailable = (event) => {
       if (event.data.size) chunks.current.push(event.data);
@@ -499,8 +533,6 @@ export function PushToTalk({ onTranscript, onNote, facts, transcribe, cleanup, o
         heldMs: Date.now() - startedAt.current,
       });
     };
-    startedAt.current = Date.now();
-    active.start();
     setPhase("listening");
     // A held button can be forgotten. Stopping ourselves keeps a pocket from
     // uploading two minutes of nothing, and keeps the round trip inside the

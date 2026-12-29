@@ -6,11 +6,11 @@
 /** What the owner sees when the bot's browser engine fails. The engine's own
  * reason goes to the server log only: it can name local paths and pages. */
 export const BROWSER_ENGINE_COPY = {
-  start: "Murage's browser could not start. Take control, then choose Reopen blank page to try again.",
-  failed: "Murage's browser stopped working. Take control, then choose Reopen blank page to restart it.",
-  timeout: "Murage's browser stopped responding. Take control, then choose Reopen blank page to restart it.",
-  overflow: "Murage's browser sent back more than it can read. Take control, then choose Reopen blank page to restart it.",
-  refused: "Murage's browser could not finish that step. Try it again, or take control and choose Reopen blank page.",
+  start: "Murage's browser could not start. Press Take over, then choose Reopen blank page to try again.",
+  failed: "Murage's browser stopped working. Press Take over, then choose Reopen blank page to restart it.",
+  timeout: "Murage's browser stopped responding. Press Take over, then choose Reopen blank page to restart it.",
+  overflow: "Murage's browser sent back more than it can read. Press Take over, then choose Reopen blank page to restart it.",
+  refused: "Murage's browser could not finish that step. Try it again, or press Take over and choose Reopen blank page.",
 } as const;
 /** The engine's refusal of a command that needs Chrome when it has not started it (`get cdp-url` since 0.45). The vendor
  * smoke holds every engine build to it (scripts/check-engine-launch-contract.mjs). */

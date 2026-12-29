@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { plainError } from "./plain-error";
+import { localizedEngineClose, plainError } from "./plain-error";
 
 describe("plainError", () => {
   it("turns each machine shape into one plain line and keeps the original", () => {
@@ -38,4 +38,12 @@ describe("plain error wording", () => {
   it("does not promise an automatic retry", () => {
     expect(plainError("429").line).not.toMatch(/Murage can try again|will retry|retrying/i);
   });
+});
+
+it("an engine that closed for a fixed reason is said in plain words, and its own last words are left as they are (CRASHTEXT c)", async () => {
+  const { engineClosedLine } = await import("../../server/drivers/stop-copy.ts");
+  const { ENGINE_EXIT_DISK, ENGINE_EXIT_MEMORY } = await import("../../shared/engine-exit-reason.ts");
+  expect(localizedEngineClose(`error: ${engineClosedLine("Fixture engine", 134, undefined, ENGINE_EXIT_MEMORY)}`)).toBe("Fixture engine closed before it finished its reply, because it ran out of memory. Close some other apps, then send your message again.");
+  expect(localizedEngineClose(engineClosedLine("Fixture engine", null, "SIGABRT", ENGINE_EXIT_DISK))).toBe("Fixture engine closed before it finished its reply, because the disk is full. Free up some space, then send your message again.");
+  expect(localizedEngineClose(engineClosedLine("Fixture engine", 1, undefined, "some other words"))).toBeUndefined();
 });

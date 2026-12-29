@@ -55,11 +55,11 @@ describe("honesty: a chip only when something was stored", () => {
 });
 
 describe("the words", () => {
-  it("a lesson chip uses a shipped template with the bot's name and the lesson", () => {
+  it("a reply uses stable wording across stored templates", () => {
     const model = buildChip([lesson()], NOW)!;
-    expect(chipHeadline(model, "Ember")).toBe("Ember will do this differently: lead with the decision");
-    expect(chipHeadline(buildChip([lesson({ template: 2, text: "no emojis in client emails" })], NOW)!, "Ember")).toBe("Changed: no emojis in client emails");
-    expect(chipHeadline(buildChip([remembered({ template: 2 })], NOW)!, "Ember")).toBe("Kept in memory: your board meets on the first Tuesday");
+    expect(chipHeadline(model, "Ember")).toBe("Next time: lead with the decision");
+    expect(chipHeadline(buildChip([lesson({ template: 2, text: "no emojis in client emails" })], NOW)!, "Ember")).toBe("Next time: no emojis in client emails");
+    expect(chipHeadline(buildChip([remembered({ template: 2 })], NOW)!, "Ember")).toBe("Remembered: your board meets on the first Tuesday");
     expect(chipHeadline(buildChip([kept()], NOW)!, "Ember")).toBe("Ember learned from that. Keeping: short openers");
     expect(chipHeadline(buildChip([kept({ group: "win", template: 2, text: "the follow-up timing" })], NOW)!, "Dax")).toBe("Dax learned from this win: the follow-up timing");
   });
@@ -72,9 +72,9 @@ describe("the words", () => {
   });
   it("several things merge into one chip with counts", () => {
     const model = buildChip([remembered(), remembered({ eventId: "e4" }), lesson()], NOW)!;
-    expect(chipHeadline(model, "Ember")).toBe("Ember will remember 2 things and learned 1 thing");
-    expect(chipHeadline(buildChip([lesson(), lesson({ eventId: "e5" })], NOW)!, "Ember")).toBe("Ember learned 2 things");
-    expect(chipHeadline(buildChip([remembered(), lesson()], NOW)!, "Ember")).toBe("Ember will remember 1 thing and learned 1 thing");
+    expect(chipHeadline(model, "Ember")).toBe("Remembered 3 things");
+    expect(chipHeadline(buildChip([lesson(), lesson({ eventId: "e5" })], NOW)!, "Ember")).toBe("Remembered 2 things");
+    expect(chipHeadline(buildChip([remembered(), lesson()], NOW)!, "Ember")).toBe("Remembered 2 things");
   });
   it("at most one chip per reply", () => {
     const grouped = chipsByReply([lesson(), remembered(), lesson({ eventId: "e6", replyMessageId: "r2" })], NOW);
@@ -137,26 +137,26 @@ describe("what a tap shows", () => {
     expect(html).toContain('<button type="button"');
     expect(html).toContain('aria-expanded="false"');
     expect(html).toContain("aria-controls=");
-    expect(html).toContain('aria-label="Ember kept something from that reply. Details"');
+    expect(html).toContain('aria-label="Kept from this reply. Details"');
     expect(html).toContain("focus-visible:outline-2");
     expect(html).not.toContain("aria-modal");
     expect(html).not.toContain("role=\"dialog\"");
     expect(html).not.toContain("tabindex=\"-1\"");
   });
-  it("a lesson offers Edit, Undo and Not quite, and says Undo leaves what was sent alone", () => {
+  it("a lesson offers Change, Undo and Open Memory, and says Undo leaves what was sent alone", () => {
     const html = render([lesson({ first: true })], { defaultOpen: true });
-    for (const label of ["Edit", "Undo", "Not quite"]) expect(html).toContain(`>${label}</button>`);
+    for (const label of ["Change", "Undo", "Open Memory"]) expect(html).toContain(`>${label}</button>`);
     expect(html).toContain("lead with the decision");
     expect(html).toContain("Undo does not change what was already sent.");
     expect(html).toContain("Lessons like this live in Settings &gt; Learning, where you can edit or undo them.");
     expect(html).not.toContain("aria-modal");
     expect(render([lesson({ first: false })], { defaultOpen: true })).not.toContain("live in Settings");
   });
-  it("a memory entry offers Edit and Forget; a praised example offers Not an example", () => {
+  it("a memory entry offers Change and Undo; a praised example offers Not an example", () => {
     const memory = render([remembered()], { defaultOpen: true });
-    expect(memory).toContain(">Edit</button>"); expect(memory).toContain(">Forget</button>"); expect(memory).not.toContain(">Undo</button>");
+    expect(memory).toContain(">Change</button>"); expect(memory).toContain(">Undo</button>"); expect(memory).not.toContain(">Forget</button>");
     const example = render([kept()], { defaultOpen: true });
-    expect(example).toContain(">Not an example</button>"); expect(example).not.toContain(">Edit</button>");
+    expect(example).toContain(">Not an example</button>"); expect(example).not.toContain(">Change</button>");
   });
   it("after Undo the chip reads Undone with Keep, and nothing else", () => {
     const item = lesson({ state: "undone", undoneAt: NOW - 5000 });
@@ -164,23 +164,23 @@ describe("what a tap shows", () => {
     const html = render([item]);
     expect(html).toContain(">Undone<");
     const open = render([item], { defaultOpen: true });
-    expect(open).toContain(">Keep</button>");
-    expect(open).not.toContain(">Edit</button>");
+    expect(open).toContain(">Put back</button>");
+    expect(open).not.toContain(">Change</button>");
     expect(sheetActions(lesson({ state: "undone", undoneAt: NOW - KEEP_WINDOW_MS - 1 }), NOW)).toEqual([]);
   });
   it("action order follows what the item allows", () => {
-    expect(sheetActions(lesson(), NOW)).toEqual(["edit", "undo", "notQuite"]);
-    expect(sheetActions(remembered(), NOW)).toEqual(["edit", "forget"]);
+    expect(sheetActions(lesson(), NOW)).toEqual(["edit", "undo"]);
+    expect(sheetActions(remembered(), NOW)).toEqual(["edit", "undo"]);
     expect(sheetActions(kept(), NOW)).toEqual(["notExample"]);
   });
 });
 
 describe("the taps", () => {
-  it("Undo, Forget and Keep go through the same two learning actions the lists use; Edit patches the lesson at its version", async () => {
+  it("Undo targets the displayed lesson version and Keep uses its event; Edit patches the lesson at its version", async () => {
     const request = vi.fn(async () => ({}));
     const taps = chipHandlers(request, "ember");
     await taps.undo(lesson()); await taps.keep(lesson());
-    expect(request).toHaveBeenNthCalledWith(1, "/api/memory/action", { method: "POST", body: JSON.stringify({ action: "learning-undo", eventId: "e1" }) });
+    expect(request).toHaveBeenNthCalledWith(1, "/api/bots/ember/lessons/l1", { method: "DELETE", headers: { "Idempotency-Key": expect.any(String) }, body: JSON.stringify({ expectedRevision: 1 }) });
     expect(request).toHaveBeenNthCalledWith(2, "/api/memory/action", { method: "POST", body: JSON.stringify({ action: "learning-keep", eventId: "e1" }) });
     await taps.edit(lesson({ lessonVersion: 3 }), "No emojis");
     const [path, init] = request.mock.calls[2] as unknown as [string, RequestInit & { headers: Record<string, string> }];
@@ -197,15 +197,16 @@ describe("the component source", () => {
   it("has no modal, no toast and no timer that hides a change", () => {
     expect(source).not.toMatch(/role="(?:alert)?dialog"|aria-modal|createPortal|<dialog|window\.confirm|alert\(/);
     expect(source).toContain("onKeyDown");
-    expect(source).toContain("Escape");
+    // The sheet and the edit box each leave on Escape; ImeGuard.dom.test.ts presses it.
+    expect(source.match(/onKeyDown=\{event => \{ if \(escapeCancels\(event\)/g)).toHaveLength(2);
   });
 });
 
 describe("the memory chip from the live event (B5m)", () => {
-  it("offers only Forget: no Edit, Undo or Keep", () => {
+  it("offers only Undo on a legacy frame", () => {
     const item = remembered({ actions: { edit: false, undo: false, forget: true, notQuite: false, notExample: false, restorable: false } });
-    expect(sheetActions(item, NOW)).toEqual(["forget"]);
-    expect(chipHeadline(buildChip([item], NOW)!, "Ember")).toBe("Ember will remember that: your board meets on the first Tuesday");
+    expect(sheetActions(item, NOW)).toEqual(["undo"]);
+    expect(chipHeadline(buildChip([item], NOW)!, "Ember")).toBe("Remembered: your board meets on the first Tuesday");
   });
   it("Forget is the existing memory undo on the activation event", async () => {
     const request = vi.fn(async () => ({}));
@@ -217,7 +218,7 @@ describe("the memory chip from the live event (B5m)", () => {
   it("a memory and a lesson under one reply make one chip", () => {
     const model = buildChip([remembered(), lesson({ eventId: "e5" })], NOW)!;
     expect(model.mode).toBe("merged");
-    expect(chipHeadline(model, "Ember")).toBe("Ember will remember 1 thing and learned 1 thing");
+    expect(chipHeadline(model, "Ember")).toBe("Remembered 2 things");
     expect((render([remembered(), lesson({ eventId: "e5" })]).match(/data-testid="learned-chip"/g) ?? []).length).toBe(1);
   });
 });
@@ -289,4 +290,12 @@ describe("a waiting suggestion: Learned ... Keep it? (Tier 1 allowlist)", () => 
     expect(calls).toEqual([item]);
     expect(chipHandlers(async () => ({}), "ember").keepSuggestion).toBeTypeOf("function");
   });
+});
+
+it("opens inline with a single count, facts first and a Next time label", () => {
+  const html = render([lesson(), remembered()], { defaultOpen: true });
+  expect(html).toContain("Remembered 2 things");
+  expect(html.indexOf("your board")).toBeLessThan(html.indexOf(">Next time<"));
+  expect(html).not.toMatch(/>Not quite<|>Forget</);
+  expect(render([remembered()], { defaultOpen: true })).toContain("Remembered 1 thing");
 });

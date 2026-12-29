@@ -40,7 +40,7 @@ export interface LimitApplication {
 }
 interface Ticket {
   snapshot: OwnerLimitSnapshot; phase: 'captured' | 'transferred' | 'selected' | 'claimed' | 'cancelled';
-  provider?: string; source?: object; turnId?: string; application?: string;
+  provider?: string; source?: object; turnId?: string; application?: string; planOnly?: true;
 }
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 export class OwnerLimitContinuations {
@@ -83,6 +83,9 @@ export class OwnerLimitContinuations {
     if (!t || t.phase !== 'transferred' || !same(t.snapshot, application.snapshot) || !this.current(t.snapshot)) return false;
     t.application = JSON.stringify(application); t.phase = 'selected'; return true;
   }
+  /** Murage chose the engine by itself because it is on a plan: who pays is asked again when the message is submitted. */
+  requirePlan(ticket: object): void { const t = this.tickets.get(ticket); if (t) t.planOnly = true; }
+  planOnly(ticket: object): boolean { return this.tickets.get(ticket)?.planOnly === true; }
   validate(ticket: object, application: LimitApplication): boolean {
     const t = this.tickets.get(ticket);
     return Boolean(t && (t.phase === 'selected' || t.phase === 'claimed') && t.application === JSON.stringify(application) && this.current(t.snapshot));

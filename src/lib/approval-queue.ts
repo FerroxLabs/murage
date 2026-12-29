@@ -91,10 +91,3 @@ export function queueCommand(said: string): QueueCommand | null {
   }
   return null;
 }
-
-/** An answer that reaches past the one presented request ("yes to all", "both",
- * "allow everything"): with more than one waiting it answers nothing and the
- * call asks which (Rule 83c, no implicit approve-all). */
-export function reachesPastOneRequest(said: string): boolean {
-  return /\b(all|both|every|everything|everyone|each|them)\b/i.test(said);
-}

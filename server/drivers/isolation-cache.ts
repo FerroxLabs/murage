@@ -12,7 +12,7 @@
 // version). `isolationStats` counts builds and hits per cache, for the tests.
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
-import { splitCliString, windowsCommandFile } from "../env-path.ts";
+import { isCliExecutable, splitCliString, windowsCommandFile } from "../env-path.ts";
 
 export type DependencyMode = "legacy" | "source" | "identity" | "type";
 type Recorder = (path: string, mode?: DependencyMode) => void;
@@ -114,8 +114,10 @@ export function memoDeps<T>(name: string, key: string, build: () => T, options?:
 function cliFileSig(cli: string, env: Record<string, string | undefined>): { path: string; sig: string } | null {
   const candidates = isAbsolute(cli) || /[\\/]/.test(cli)
     ? [cli]
-    : (env.PATH ?? "").split(delimiter).filter(Boolean).flatMap((dir) => process.platform === "win32" ? [".exe", ".cmd", ""].map((ext) => join(dir, cli + ext)) : [join(dir, cli)]);
+    : process.platform === "win32" ? [windowsCommandFile(cli, env.PATH ?? env.Path)]
+    : (env.PATH ?? "").split(delimiter).filter(Boolean).map(dir => join(dir, cli));
   for (const path of candidates) {
+    if (!path || (path !== cli && !isCliExecutable(path))) continue;
     const sig = pathSig(path);
     if (sig !== "missing") return { path, sig };
   }

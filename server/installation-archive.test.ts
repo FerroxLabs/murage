@@ -10,6 +10,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { inspectInstallationArchive, portableArchivePath, writeInstallationArchive } from "./installation-archive.ts";
 import { prepareInstallationRestore, RESTORE_UNRECOGNISED } from "./installation-restore-preparation.ts";
+import { encodeRow, ensureThreadKey } from "./branch-index.ts";
+import { openFixtureApproval, settleFixtureApproval } from "./testing/approval-card.ts";
 import { initializeMessageTables } from "./message-tables.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
@@ -40,6 +42,75 @@ async function crafted(f: ReturnType<typeof fixture>, files: Array<{ path: strin
   zip.end({ forceZip64Format: zip64, comment: "" });
   await output;
 }
+
+it.each([
+  ["legacy approval", { held: null, approvalScope: null }, true],
+  ["missing title", { title: null }, false],
+  ["invalid choice", { options: [null] }, false],
+  ["invalid hold", { held: false }, false],
+  ["unknown scope", { approvalScope: "remote" }, false],
+  ["nested null", { publish: { action: "publish", host: "netlify", url: "", siteName: null } }, false],
+] as const)("restores a raw card only with valid fields (%s)", async (_, fields, valid) => {
+  const f = fixture(), path = join(f.parent, "external.db");
+  const db = new DatabaseSync(path);
+  const card = { title: "Review", options: ["Allow", "Deny"], requestId: "ask", answered: "Allowed", ...fields };
+  try {
+    initializeMessageTables(db);
+    db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,json) VALUES('t','m',1,'bot','options',?)")
+      .run(JSON.stringify({ id: "m", at: 1, role: "bot", kind: "options", card }));
+    db.exec("INSERT INTO thread_state VALUES('t','m')");
+  } finally { db.close(); }
+  const bytes = readFileSync(path);
+  await crafted(f, [{ path: "messages.db", text: bytes }], manifest => {
+    manifest.database = { status: "copied", messages: 1, threads: 1, bytes: bytes.length, sha256: sha(bytes) };
+  });
+  const result = await prepareInstallationRestore(f.archive, f.parent).catch(error => error.code as string);
+  if (!valid) return expect(result).toBe("INVALID_RESTORE_MESSAGE");
+  expect(typeof result === "string" ? result : "restored").toBe("restored");
+  if (typeof result !== "string") {
+    const restored = new DatabaseSync(join(result.stateDirectory, "messages.db"), { readOnly: true });
+    try { expect(JSON.parse(String(restored.prepare("SELECT json FROM messages WHERE id='m'").get()?.json)).card).toMatchObject({ title: "Review", answered: "Allowed" }); }
+    finally { restored.close(); }
+  }
+});
+
+it("restores the recorded branch over an approval omitted by an older backup", async () => {
+  const f = fixture(), path = join(f.parent, "external.db");
+  const db = new DatabaseSync(path);
+  try {
+    initializeMessageTables(db);
+    const key = ensureThreadKey(db, "t", () => false);
+    const insert = db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,json,seq) VALUES('t',?,?,'bot',?,?,?)");
+    const add = (id: string, at: number, parentId: string | null, parent: number | null, approval = false) => {
+      const row = { id, at, role: "bot", parentId, kind: approval ? "options" : "text" };
+      const message = approval ? openFixtureApproval(db, "t", { ...row, card: { requestId: id, title: "Check", options: ["Allow", "Deny"], held: null, approvalScope: null } }) : row;
+      const mrow = Number(insert.run(id, at, row.kind, JSON.stringify(message), at).lastInsertRowid);
+      encodeRow(db, key, mrow, parent);
+      if (approval) settleFixtureApproval(db, "t", id);
+      return mrow;
+    };
+    const first = add("first", 1, null, null);
+    const old = add("old", 2, "first", first, true);
+    add("reply", 3, "old", old);
+    const other = add("other", 4, "first", first);
+    const unlisted = add("unlisted", 5, "other", other, true);
+    add("unlinked", 6, "unlisted", unlisted);
+    db.exec("INSERT INTO thread_state VALUES('t','reply'); DELETE FROM messages WHERE id IN ('old','unlisted')");
+  } finally { db.close(); }
+  const bytes = readFileSync(path);
+  await crafted(f, [{ path: "messages.db", text: bytes }], manifest => {
+    manifest.database = { status: "copied", messages: 4, threads: 1, bytes: bytes.length, sha256: sha(bytes) };
+    manifest.skipped = [{ path: "messages.db/conversation t/message old", reason: "unreadable" }];
+    manifest.skippedCount = 1;
+  });
+  const result = await prepareInstallationRestore(f.archive, f.parent);
+  const restored = new DatabaseSync(join(result.stateDirectory, "messages.db"), { readOnly: true });
+  try {
+    const parent = restored.prepare("SELECT json_extract(json,'$.parentId') AS id FROM messages WHERE id=?");
+    expect(parent.get("unlinked")?.id).toBe("unlisted");
+    expect(parent.get("reply")?.id).toBe("first");
+  } finally { restored.close(); }
+});
 
 it.each(["trigger", "counts", "cycle"])("rejects a hash-valid external database archive with invalid %s before restore publication", async kind => {
   const f = fixture(), path = join(f.parent, "external.db");

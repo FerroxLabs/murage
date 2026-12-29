@@ -15,7 +15,7 @@ import { BOT_SETTINGS_SECTIONS, DESKTOP_ONLY_BOT_SETTINGS, type BotSettingsSecti
 import { SETTINGS_STUB_COPY } from "@/components/SettingsStub";
 import { t } from "./i18n";
 import { PEER_CONTACT_LABEL } from "./permission-mode";
-import { SETTINGS_CARD_ALIASES, SETTINGS_CARDS, cardLabel, resolveSettingsCard } from "./settings-card-registry";
+import { MERGED_ROW_WORDS, SETTINGS_CARD_ALIASES, SETTINGS_CARDS, cardLabel, resolveSettingsCard } from "./settings-card-registry";
 import { isAdvancedOnlyCard } from "./settings-simple-cards";
 import type { SettingsCard, SettingsCardSurface } from "./settings-cards";
 import type { SettingsPage } from "./settings-pages";
@@ -134,7 +134,7 @@ export const BOT_SETTINGS_CARDS: readonly BotIndexEntry[] = [
 /** Merged rows remain searchable at their published addresses without becoming standalone page cards again. */
 export const MERGED_SETTINGS_ROWS: readonly SettingsCard[] = Object.entries(SETTINGS_CARD_ALIASES).map(([id, anchor]) => {
   const owner = resolveSettingsCard(anchor)!;
-  return { ...owner, id, advanced: isAdvancedOnlyCard(owner.section, owner.id), words: [id.slice(id.indexOf(".") + 1).replaceAll("-", " ")] };
+  return { ...owner, id, advanced: MERGED_ROW_WORDS[id]?.advanced ?? isAdvancedOnlyCard(owner.section, owner.id), words: [id.slice(id.indexOf(".") + 1).replaceAll("-", " "), ...(MERGED_ROW_WORDS[id]?.keywords ?? [])] };
 });
 
 /** The app cards and retained rows as index entries, including their target for openers that take a SettingsCard. */

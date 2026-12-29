@@ -1,11 +1,13 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
+// @vitest-environment jsdom
 // D11: "clicking a bot's name does not toggle it; only the round check does".
 // Every member list (New team, Manage members and lead) makes the WHOLE row
 // one checkbox control, so the name, the avatar, the second line and the
 // check all sit inside the element that toggles.
-import { createElement, isValidElement, type ReactNode } from "react";
+import { cleanup, installDOMHarness, mount } from "../testing/dom-harness";
+import { act, createElement, isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
@@ -71,10 +73,21 @@ describe("bot member rows toggle from anywhere on the row", () => {
       onName: () => {}, onSaveName: () => {}, onToggle: (id: string) => toggled.push(id), onLead: () => {}, onSaveMembers: () => {},
       onAskDelete: () => {}, onDeleteChoice: () => {}, onConfirmDelete: () => {}, onCancelDelete: () => {}, onClose: () => {},
     } as unknown as TeamSettingsDialogBodyProps;
-    const rows = rowsOf(TeamSettingsDialogBody(props) as ReactNode);
-    expect(rows.map((row) => row.type)).toEqual(["button", "button"]);
-    expect(rows.map((row) => textOf(row.props.children as ReactNode))).toEqual(["Miso", "Poppy"]);
-    for (const row of rows) { expect(row.props.type).toBe("button"); (row.props.onClick as () => void)(); }
+    const restore = installDOMHarness();
+    try {
+      const { container } = mount(createElement(TeamSettingsDialogBody, { ...props, focus: "members" }));
+      const list = container.querySelector('[role="group"][aria-label="Bots on this team"]')!;
+      for (const [name, checked] of [["Miso", true], ["Poppy", false]] as const) {
+        const input = list.querySelector<HTMLInputElement>(`input[type="checkbox"][aria-label="${name}"]`)!;
+        expect(input.checked).toBe(checked);
+        const row = input.closest("label")!;
+        expect(row.control).toBe(input);
+        expect([...row.querySelectorAll("button,input")]).toEqual([input]);
+        const text = [...row.querySelectorAll("span")].find(node => node.firstChild?.nodeValue === name);
+        expect(text).toBeDefined();
+        act(() => text!.click());
+      }
+    } finally { cleanup(); restore(); }
     expect(toggled).toEqual(["miso", "poppy"]);
   });
 });

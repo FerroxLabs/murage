@@ -2,6 +2,7 @@ import { readSwitchFile, parseSwitchMetadata, checkSwitchDepth, SWITCH_LIMITS, S
 import { skillVerdictHash } from './skill-switch.ts';
 import { prefixRebaseLinks, removeLink } from "./link-removal.ts";
 import { boundEmailAddress, scrubEmailBytes } from "./email/export-scrub.ts";
+import { joinWrappedLines } from "./skill-guard/rules.ts";
 import { scanSkill } from "./skill-guard/scan.ts";
 import { skillContentHash } from "./skill-guard/content-hash.ts";
 import { SKILL_SCANNER_VERSION, type SkillScan } from "./skill-guard/types.ts";
@@ -170,6 +171,8 @@ export interface ParsedSkill {
   description: string;
   license?: string;
   compatibility?: string;
+  /** `disable-model-invocation: true`: only the owner starts it (`/name`); the bot is never offered it. */
+  manualOnly?: true;
   body: string;
 }
 
@@ -323,8 +326,16 @@ export function parseSkillMd(raw: string): ParsedSkill | { error: string } {
     description,
     license: singleLine(fields.license ?? "") || undefined,
     compatibility: singleLine(fields.compatibility ?? "") || undefined,
+    // a comment behind the value, quoted or not, is not part of it
+    ...(/^["']?true["']?(?:\s+#.*)?$/i.test(singleLine(fields["disable-model-invocation"] ?? "")) ? { manualOnly: true as const } : {}),
     body: match[2] ?? "",
   };
+}
+
+/** Whether a SKILL.md is marked "only when I ask" (ParsedSkill.manualOnly). */
+export function manualOnlySkill(skillMd: string): boolean {
+  const parsed = parseSkillMd(skillMd);
+  return !("error" in parsed) && parsed.manualOnly === true;
 }
 
 /** Length of an unbroken base64-alphabet run that reads as a blob rather than
@@ -375,7 +386,7 @@ export function scanSkillText(raw: string): string[] {
   if (hasLongBase64Run(raw)) {
     warnings.push("contains a long base64-looking blob: a common wrapper for hidden instructions or payloads");
   }
-  if (/\b(curl|wget)\b[^\n]{0,200}\|\s*(ba|z|da)?sh\b/.test(raw)) {
+  if (/\b(curl|wget)\b[^\n]{0,200}\|\s*(ba|z|da)?sh\b/.test(joinWrappedLines(raw))) {
     warnings.push("pipes a download straight into a shell (curl|sh): never enable without understanding why");
   }
   // zero-width and bidi-control characters hide text from the reviewer while
@@ -761,7 +772,11 @@ export function syncSkillLinks(botId: string): void {
   }
   const manifest = readManifest(botId);
   const enabled = Object.entries(manifest).filter(
-    ([name, entry]) => entry.enabled && skillContentMatches(botId, name, entry),
+    ([name, entry]) => {
+      // An engine starts what it finds in these folders on its own, so a skill marked "only when I ask" gets no link.
+      const text = entry.enabled ? reviewedSkillText(botId, name, entry) : null;
+      return text !== null && !manualOnlySkill(text);
+    },
   );
   const desired = new Map(enabled.map(([name, entry]) => [name, skillTarget(root, name, entry)]));
   const managed = new Set<string>();
@@ -839,26 +854,35 @@ export interface SkillListing {
   skippedFiles: string[];
   /** Skill Guard's verdict; absent only for a skill not yet rescanned. */
   scan?: SkillScan;
+  /** Marked "only when I ask": the owner's `/name` runs it, the bot is never offered it. */
+  manualOnly?: true;
 }
 
 function skillContentMatches(botId: string, name: string, entry: SkillManifestEntry): boolean {
+  return reviewedSkillText(botId, name, entry) !== null;
+}
+
+/** The skill's SKILL.md when it is still the reviewed one, else null. */
+function reviewedSkillText(botId: string, name: string, entry: SkillManifestEntry): string | null {
   try {
     const directory = skillDirectory(botId, name, entry);
-    if (!directory) return false;
+    if (!directory) return null;
     const file = join(directory, "SKILL.md");
-    if (!lstatSync(file).isFile()) return false;
-    return createHash("sha256").update(readFileSync(file)).digest("hex") === entry.sha256;
+    if (!lstatSync(file).isFile()) return null;
+    const bytes = readFileSync(file);
+    return createHash("sha256").update(bytes).digest("hex") === entry.sha256 ? bytes.toString("utf8") : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
 function skillListing(botId: string, name: string, entry: SkillManifestEntry): SkillListing {
   const { appliedStageId, storageRevision: _storageRevision, scopedRevisions: _scopedRevisions, privateRevision: _privateRevision, origin: _origin, rollbackOf: _rollbackOf, everyTeamRevision: _everyTeamRevision, ...visible } = entry;
-  const intact = skillContentMatches(botId, name, entry);
+  const text = reviewedSkillText(botId, name, entry), intact = text !== null;
   return {
     name,
     ...visible,
+    ...(intact && manualOnlySkill(text) ? { manualOnly: true as const } : {}),
     enabled: entry.enabled && intact,
     editable: entry.source.startsWith(LEARN_SOURCE_PREFIX) && Boolean(appliedStageId),
     warnings: intact
@@ -919,7 +943,7 @@ export function prepareSkillSwitch(target:SkillSwitchTarget,action:'turn_on'|'tu
   const walk=(path:string,depth:number)=>{
     if(depth>SWITCH_LIMITS.deleteDepth||plan.length>=SWITCH_LIMITS.deleteFiles)throw new SkillSwitchLimit();
     const stat=lstatSync(path);
-    if(stat.isSymbolicLink()||!stat.isDirectory()&&!stat.isFile())throw new Error('Unsafe skill removal plan. Nothing was changed.');
+    if(stat.isSymbolicLink()||!stat.isDirectory()&&!stat.isFile())throw new Error('This skill folder holds a link or a special file. Nothing was changed.');
     total+=stat.isFile()?stat.size:0;if(total>SWITCH_LIMITS.deleteBytes)throw new SkillSwitchLimit();
     // Reserve the directory slot before enumeration; fetch at most one entry beyond capacity.
     plan.push({path,directory:stat.isDirectory(),dev:stat.dev,ino:stat.ino});
@@ -957,9 +981,9 @@ export function applySkillSwitchTarget(target:SkillSwitchTarget,action:'turn_on'
       const link=join(linkDir,name);
       if(action!=='turn_on'){
         if(nativeLinkPointsToSkill(link,state.directory)||nativeLinkDirectlyTargetsOwnedSkill(link,root,name,state.managed.includes(name)))removeLink(link);
-      }else if(!nativeLinkPointsToSkill(link,state.directory)&&!entryExistsWithoutFollowing(link))symlinkSync(state.directory,link,process.platform==='win32'?'junction':'dir');
+      }else if(!manualOnlySkill(target.text)&&!nativeLinkPointsToSkill(link,state.directory)&&!entryExistsWithoutFollowing(link))symlinkSync(state.directory,link,process.platform==='win32'?'junction':'dir');
     }
-    const names=new Set(state.managed);if(action==='turn_on')names.add(name);else names.delete(name);
+    const names=new Set(state.managed);if(action==='turn_on'&&!manualOnlySkill(target.text))names.add(name);else names.delete(name);
     writeManagedLinks(botId,[...names]);
   }
   if(state.deletion)for(const item of state.deletion){if(item.directory)rmdirSync(item.path);else unlinkSync(item.path);}
@@ -2359,7 +2383,7 @@ function skillsIndex(botId: string): { text: string; listed: SkillListing[] } {
  * them into the prompt; skillIndexPreview reads them for Settings. Both call
  * this and so the same fitSkillIndex run. It writes nothing. */
 function skillIndexPlan(botId: string): { text: string; lines: string[]; enabled: SkillListing[]; omitted: number } {
-  const enabled = listSkills(botId).filter((skill) => skill.enabled);
+  const enabled = listSkills(botId).filter((skill) => skill.enabled && !skill.manualOnly);
   if (!enabled.length) return { text: "", lines: [], enabled: [], omitted: 0 };
   const root = workspaceDir(botId);
   const manifest = readManifest(botId);

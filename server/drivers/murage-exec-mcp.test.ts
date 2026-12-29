@@ -87,6 +87,14 @@ describe.skipIf(!BASH)(`murage-exec in front of MCP servers${BASH ? "" : " (skip
 
   const hostile = `it's "here" $(touch /nonexistent) \`x\`\nsecond line`;
 
+  it("preserves only the MCP server's diagnostic and exit status", () => {
+    const out = runWrapper('printf "%s" "$NEEDED" >&2; exit 23', {
+      NEEDED: "server diagnostic", [EXEC_NONCE]: NONCE, [EXEC_KEEP]: `${HEAD}NEEDED`,
+    });
+    expect(out.stderr).toBe("server diagnostic");
+    expect(out.status).toBe(23);
+  });
+
   it.skipIf(process.platform !== "linux")("reaps the environment writer instead of leaving it as an MCP server child", () => {
     const script = join(proj, "children.cjs");
     writeFileSync(script, `
@@ -95,7 +103,7 @@ describe.skipIf(!BASH)(`murage-exec in front of MCP servers${BASH ? "" : " (skip
       process.stdout.write(JSON.stringify({ children }) + '\\n');
     `);
     const command = `'${process.execPath.replace(/'/g, "'\\''")}' '${script.replace(/'/g, "'\\''")}'`;
-    const out = runWrapper(command, { NEEDED: "server", [EXEC_KEEP]: "NEEDED" });
+    const out = runWrapper(command, { NEEDED: "server", [EXEC_NONCE]: NONCE, [EXEC_KEEP]: `${HEAD}NEEDED` });
     expect(out.status, out.stderr).toBe(0);
     expect(JSON.parse(out.stdout).children, "the MCP server cannot reap an inherited shell writer").toBe("");
   });

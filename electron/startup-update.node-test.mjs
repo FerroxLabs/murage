@@ -32,7 +32,10 @@ test("E2 the note is in all 8 shipped languages and never on a brand-new install
 test("E4 every word of the upgrade view comes from upgrade-screen.mjs, and the page has the approved layout (UPDATESCREEN-1027)", () => {
   // every word on the memory-upgrade screen stays in upgrade-screen.mjs; the splash page defines none of them
   const html = page({ mode: "update", picture: null, version: "1.0.19", language: "en" });
-  for (const key of ["title", "left.many", "minimize", "quit", "quit.note", "quit.note.indexing", "working.title", "finishing.title"]) {
+  for (const key of ["working.title", "finishing.title", "quit"]) {
+    assert.ok(UPGRADE_TEXT.en[key] && html.includes(UPGRADE_TEXT.en[key]), `the startup view reuses ${key}`);
+  }
+  for (const key of ["title", "left.many", "minimize", "quit.note", "quit.note.indexing"]) {
     assert.ok(typeof UPGRADE_TEXT.en[key] === "string" && UPGRADE_TEXT.en[key].length > 0, `UPGRADE_TEXT.en.${key} is still there`);
     assert.ok(!html.includes(UPGRADE_TEXT.en[key]), `the splash page does not restate "${key}"`);
   }
@@ -51,12 +54,13 @@ test("E5 finishing mode hides the controls (pinned)", () => {
 
 test("E7 default lockup when no picture exists (the 1.0.18 to 1.0.19 update)", () => {
   const html = page({ mode: "update", picture: null, version: "1.0.19", language: "en" });
-  assert.ok(html.includes("ember-default-0"), "the bundled Ember, not a saved face");
+  assert.ok(html.includes(lockupSvg({ size: 30, light: true, ember: "none" })));
+  assert.ok(!html.includes("ember-default-0"));
   assert.ok(EMBER_DEFAULT_SVG.includes("ember-default-0"));
   assert.ok(!html.includes("<image "), "no saved face is drawn");
 });
 
-test("a saved photo face (an svg holding one inline raster image) is drawn, and a refused face falls back to the bundled Ember", () => {
+test("the lockup accepts a saved photo face but the splash never draws a face", () => {
   const photo = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><defs><clipPath id="c"><circle cx="48" cy="48" r="48"/></clipPath></defs><g clip-path="url(#c)"><image href="data:image/png;base64,AAAA" x="0" y="0" width="96" height="96" preserveAspectRatio="none"/></g></svg>`;
   const uri = `data:image/svg+xml;base64,${Buffer.from(photo).toString("base64")}`;
   assert.doesNotThrow(() => lockupSvg({ size: 30, face: uri, ember: "static" }));
@@ -65,7 +69,7 @@ test("a saved photo face (an svg holding one inline raster image) is drawn, and 
   assert.throws(() => lockupSvg({ size: 30, face: `data:image/svg+xml;base64,${Buffer.from(external).toString("base64")}`, ember: "static" }));
   const bad = { v: 1, tipNext: 1, faceA: external, faceB: external, at: 1, tip: { id: "search", head: "H", line: "l", try: "t" } };
   const html = page({ mode: "tip", picture: bad, language: "en" });
-  assert.ok(html.includes("ember-default-0"), "the bundled Ember is drawn instead");
+  assert.doesNotMatch(html, /ember-default|<image |example.com/);
 });
 
 // Execute main's actual creation branch, with the real splash and upgrade reducer.
@@ -106,12 +110,12 @@ for (const launch of ["login", "unpackaged"]) {
     assert.equal(windows.length, 1);
     assert.equal(windows[0].options.show, true, "no grace before the memory window appears");
     assert.match(windows[0].html, /<svg class="big"/);
-    assert.match(windows[0].html, /ember-default-0/);
+    assert.doesNotMatch(windows[0].html, /ember-default-0/);
     assert.deepEqual(windows[0].size, [480, launch === "login" ? 432 : 470]);
     assert.deepEqual(asked, [{ x: 0, y: 0, width: 480, height: 270 }]);
     assert.equal(main.match(/createStartupSplash\(\{ [^\n]*workArea: \(w\) => screen\.getDisplayMatching\(w\.getBounds\(\)\)\.workArea/g).length, main.match(/createStartupSplash\(\{/g).length, "every start-up window knows its screen");
     assert.match(windows[0].code, /"kind":"upgrade"/);
-    assert.deepEqual(scheduled, [], "no daily fade or grace timer");
+    assert.deepEqual(scheduled, [], "no startup timers during an upgrade");
     context.showMemoryUpgradeProgress({ state: "upgrading", total: 10, done: 2 }, 20);
     assert.equal(windows.length, 1, "later progress reuses the same window");
   });

@@ -1488,7 +1488,7 @@ exports[`Round 4 write positions: owner > read position $'rm\\0x' -rf /usr > Ful
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -1505,7 +1505,7 @@ exports[`Round 4 write positions: owner > read position $'rm\\c@' -rf ~ > Full a
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -1522,7 +1522,7 @@ exports[`Round 4 write positions: owner > read position $'rm\\x00' -rf ~ > Full 
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -2385,7 +2385,7 @@ exports[`Round 4 write positions: routine > fallback writer Remove-Item > Full a
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -2402,7 +2402,7 @@ exports[`Round 4 write positions: routine > fallback writer Remove-Item > Full a
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -2635,7 +2635,7 @@ exports[`Round 4 write positions: routine > fallback writer dd of= > Full access
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -2652,7 +2652,7 @@ exports[`Round 4 write positions: routine > fallback writer dd of= > Full access
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -2858,7 +2858,7 @@ exports[`Round 4 write positions: routine > fallback writer ri > Full access sna
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -2875,7 +2875,7 @@ exports[`Round 4 write positions: routine > fallback writer ri > Full access sna
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -2892,7 +2892,7 @@ exports[`Round 4 write positions: routine > fallback writer rm > Full access sna
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -2909,7 +2909,7 @@ exports[`Round 4 write positions: routine > fallback writer rm > Full access sna
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -2926,7 +2926,7 @@ exports[`Round 4 write positions: routine > fallback writer rmdir > Full access 
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -2943,7 +2943,7 @@ exports[`Round 4 write positions: routine > fallback writer rmdir > Full access 
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -3122,7 +3122,7 @@ exports[`Round 4 write positions: routine > fallback writer truncate -s 0 > Full
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -3139,7 +3139,7 @@ exports[`Round 4 write positions: routine > fallback writer truncate -s 0 > Full
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -3156,7 +3156,7 @@ exports[`Round 4 write positions: routine > fallback writer unlink > Full access
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -3173,7 +3173,7 @@ exports[`Round 4 write positions: routine > fallback writer unlink > Full access
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -3298,7 +3298,7 @@ exports[`Round 4 write positions: routine > opaque ANSI redirect > Full access s
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -3315,7 +3315,7 @@ exports[`Round 4 write positions: routine > opaque ANSI redirect > Full access s
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -3440,7 +3440,7 @@ exports[`Round 4 write positions: routine > read position $'\\u0000rm' -rf ~ > F
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -3457,7 +3457,7 @@ exports[`Round 4 write positions: routine > read position $'rm\\0x' -rf /usr > F
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -3474,7 +3474,7 @@ exports[`Round 4 write positions: routine > read position $'rm\\c@' -rf ~ > Full
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -3491,7 +3491,7 @@ exports[`Round 4 write positions: routine > read position $'rm\\x00' -rf ~ > Ful
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -3654,7 +3654,7 @@ exports[`Round 4 write positions: routine > read position if; dd if=/etc/hosts o
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -3803,7 +3803,7 @@ exports[`Round 4 write positions: routine > read position if; truncate -r /etc/h
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -3873,7 +3873,7 @@ exports[`Round 4 write positions: routine > segment after opaque > Full access s
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",
@@ -3890,7 +3890,7 @@ exports[`Round 4 write positions: routine > segment after opaque > Full access s
   },
   "verdict": {
     "approve": null,
-    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+    "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
     "reader": "held",
     "reason": "tokenizer",
     "rule": "unreadable",

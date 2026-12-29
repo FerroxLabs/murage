@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ChatCard } from "./ChatCard";
 import { PencilLine } from "lucide-react";
 import { api, type Message } from "@/state/store";
 import { respondWithFreshAuth } from "@/lib/fresh-auth";
@@ -28,10 +29,10 @@ export function OwnWriteCard({ threadId, message, onSettled }: { threadId: strin
     } catch (caught) { setError(caught instanceof Error ? caught.message : t("ownWrite.unavailable")); }
     finally { setBusy(false); }
   };
-  return <section className="w-full max-w-[840px] rounded-2xl border border-hairline/50 bg-card p-4" data-testid="own-write-card">
-    <h3 className="flex items-center gap-2 text-[15px] font-semibold text-ink"><PencilLine size={16} aria-hidden />{t("ownWrite.title")}</h3>
+  return <ChatCard icon={PencilLine} title={t("ownWrite.title")} data-testid="own-write-card"
+    settled={writer.state !== "waiting" && t(`ownWrite.${writer.state}` as "ownWrite.waiting")}>
     {writer.state === "waiting" && !writer.restored && <p className="mt-1 text-[13px] text-ink">{t("ownWrite.effect")}</p>}
-    <p className="mt-1 text-[13px] text-ink-secondary">{t(`ownWrite.${writer.state}` as "ownWrite.waiting")}</p>
+    {writer.state === "waiting" && <p className="lk-meta">{t("ownWrite.waiting")}</p>}
     <p className="mt-1 text-[12px] text-ink-secondary">{writer.ref}</p>
     <dl className="mt-3 max-h-72 overflow-auto rounded-lg bg-inset p-3 text-[13px] text-ink" data-testid="own-write-fields">
       {ownWriteFields(writer.detail).map((field, index) => <div key={index} className={index ? "mt-2" : undefined}>
@@ -41,9 +42,9 @@ export function OwnWriteCard({ threadId, message, onSettled }: { threadId: strin
     </dl>
     {writer.restored && <p className="mt-2 text-[13px] text-ink-secondary">{t("ownWrite.restored")}</p>}
     {error && <p role="alert" className="mt-2 text-[13px] text-warning">{error}</p>}
-    {writer.state === "waiting" && <div className="mt-3 flex flex-wrap gap-2">
-      {!writer.restored && <button type="button" disabled={busy} onClick={() => void answer("allow")} className="min-h-11 rounded-lg bg-accent px-4 py-2 text-[13px] font-medium text-white disabled:opacity-50">{t("ownWrite.allow")}</button>}
-      <button type="button" disabled={busy} onClick={() => void answer("deny")} className="min-h-11 rounded-lg border border-hairline/50 px-4 py-2 text-[13px] text-ink disabled:opacity-50">{t("ownWrite.deny")}</button>
+    {writer.state === "waiting" && <div className="mt-3 flex flex-wrap justify-end gap-2">
+      {!writer.restored && <button type="button" disabled={busy} onClick={() => void answer("allow")} className="lk-btn min-h-11 order-last" data-kind="primary">{t("ownWrite.allow")}</button>}
+      <button type="button" disabled={busy} onClick={() => void answer("deny")} className="lk-btn min-h-11" data-kind="quiet">{t("ownWrite.deny")}</button>
     </div>}
-  </section>;
+  </ChatCard>;
 }

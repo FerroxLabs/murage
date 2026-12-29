@@ -1,3 +1,11 @@
+import { Button, IconButton } from "./ui/Button";
+import { Checkbox } from "./ui/Checkbox";
+import { X } from "lucide-react";
+import "./ui/look-more.css";
+import { t } from "@/lib/i18n";
+import { Segmented } from "./ui/Segmented";
+import { Field } from "./ui/Field";
+import { BotAvatar } from "./Avatar";
 import { useNativeDialogLayer } from "@/lib/native-dialog-layer";
 import type { LoadedLayerProps } from "@/components/LazyOverlay";
 import { useEffect, useRef, useState } from "react";
@@ -76,10 +84,9 @@ export function TeamExportDialog({ layerLifecycle, onClose: requestedClose, onEx
       setError(`${error instanceof Error ? error.message : "Download failed."} Preview the selection again before downloading.`);
     } finally { gate.current = false; setBusy(null); }
   };
-  const check = (field: keyof ZipExportSelection, id: string, label: string, disabled = false) => <label key={id} className="flex items-start gap-2 py-1.5 text-[13px] text-ink">
-    <input type="checkbox" checked={selection[field].includes(id)} disabled={Boolean(busy) || disabled} onChange={() => toggle(field, id)} className="mt-0.5" />
-    <span className="min-w-0 break-words">{label}</span>
-  </label>;
+  const check = (field: keyof ZipExportSelection, id: string, label: string, disabled = false) => (
+    <Checkbox key={id} label={label} checked={selection[field].includes(id)} disabled={Boolean(busy) || disabled} onChange={() => toggle(field, id)} />
+  );
   const selectedBots = options?.bots.filter(bot => selection.botIds.includes(bot.id)) ?? [];
   const selectedPlaybooks = options?.playbooks.filter(playbook => selectedBots.some(bot => bot.playbookKeys.includes(playbook.key))) ?? [];
   const selectedRoutines = options?.routines.filter(routine => selection.botIds.includes(routine.botId)) ?? [];
@@ -87,34 +94,39 @@ export function TeamExportDialog({ layerLifecycle, onClose: requestedClose, onEx
   const teams = [...new Set(visibleBots.map(bot => bot.team || "General"))];
   const roleLabel = (role: Options["bots"][number]["role"]) => role === "chief" ? "Chief of Staff" : role === "leader" ? "Team leader" : role === "individual" ? "Individual bot" : "Team member";
   return <dialog ref={dialog} onCancel={event => { event.preventDefault(); if (!busy) onClose(); }} aria-labelledby="team-export-title"
-    className={`${BOX_DIALOG} m-auto w-[calc(100%-2rem)] max-w-[680px] rounded-xl border border-hairline/50 bg-panel p-0 text-ink backdrop:bg-black/60`}>
-    <BoxHead className="block border-b border-hairline/40 px-5 pb-3 pt-5">
-    <h2 id="team-export-title" className="text-[18px] font-semibold">Export bots and teams</h2>
-    <p className="mt-1 text-[12px] text-ink-secondary">{selection.botIds.length} bots selected. Choose the instructions and assets to share.</p>
+    aria-modal="true" data-size="560" className={`${BOX_DIALOG} lk-dialog`}>
+    <BoxHead className="lk-dialog-head">
+      <h2 id="team-export-title" className="lk-dialog-title">{t("ux.face-g2.export.title")}</h2>
+      <IconButton icon={X} name={t("projects.dialog.close")} disabled={!!busy} onClick={onClose} />
     </BoxHead>
-    <BoxBody className="px-5 pb-5">
-    <fieldset className="mt-3 flex flex-wrap gap-4 text-[13px]"><legend className="mb-1 text-[12px] font-medium text-ink-secondary">File format</legend>
-      <label className="flex items-center gap-2"><input type="radio" name="export-format" checked={format === "zip"} disabled={Boolean(busy)} onChange={() => changeFormat("zip")} />ZIP package (.zip)</label>
-      <label className="flex items-center gap-2"><input type="radio" name="export-format" checked={format === "markdown"} disabled={Boolean(busy)} onChange={() => changeFormat("markdown")} />Markdown (.md)</label>
+    <BoxBody className="lk-dialog-body">
+    <fieldset disabled={!!busy}>
+      <legend className="mb-1.5 text-[12.5px] font-medium">{t("ux.face-g2.export.format")}</legend>
+      <Segmented label={t("ux.face-g2.export.format")} value={format} onPick={changeFormat} options={[
+        { value: "zip", label: t("ux.face-g2.export.zip") }, { value: "markdown", label: t("ux.face-g2.export.markdown") },
+      ]} />
     </fieldset>
     <p className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{format === "zip"
       ? "Importable package with selected bot definitions, team relationships, skill instructions, routines and skill files. Skills are never selected automatically."
       : "Readable, importable bot definitions, skill instructions and routines. Skill files are excluded; switching formats clears skill selections. External systems must interpret the text themselves."}</p>
-    <p className="mt-2 text-[12px] leading-relaxed text-ink-secondary">Credentials, conversations, private memory and permissions are excluded. Routines import paused and skills disabled. Roles are retained as intended setup; Chief and leader authority require explicit assignment after import.</p>
+    {!preview && <p className="text-[12.5px] text-ink-secondary">{t("ux.face-g2.export.exclusions")}</p>}
     {busy === "loading" && <p role="status" className="mt-3">Loading export options…</p>}
     {options && <div className="mt-4 space-y-3">
       <section aria-label="Choose bots">
-        <label className="block text-[12px] font-medium" htmlFor="export-bot-search">Find a bot or team</label>
-        <input id="export-bot-search" type="search" value={search} onChange={event => setSearch(event.target.value)} className="mt-1 w-full rounded-lg border border-hairline bg-inset px-3 py-2 text-[13px]" />
-        <div className="mt-2 space-y-3 rounded-lg border border-hairline p-3">
-          {teams.map(team => <fieldset key={team}><legend className="text-[13px] font-semibold">{team}</legend>
-            <button type="button" disabled={Boolean(busy)} onClick={() => {
+        <Field id="export-bot-search" type="search" label={t("ux.face-g2.export.search")} placeholder={t("ux.face-g2.export.search")}
+          value={search} onChange={event => setSearch(event.target.value)} />
+        <div className="mt-2 space-y-3">
+          {teams.map(team => <fieldset key={team}>
+            <legend className="flex w-full items-center justify-between text-[12px] font-semibold text-ink-secondary">{team}
+            <Button kind="quiet" disabled={Boolean(busy)} onClick={() => {
               setSelection(current => ({ ...current, botIds: [...new Set([...current.botIds, ...options.bots.filter(bot => (bot.team || "General") === team).map(bot => bot.id)])] }));
               setPreview(null); setAcknowledged(false);
-            }} className="my-1 text-[12px] text-accent underline disabled:opacity-50">Select team</button>
-            {visibleBots.filter(bot => (bot.team || "General") === team).map(bot => <div key={bot.id} className="py-1">
-              {check("botIds", bot.id, bot.name)}<p className="ml-6 text-[12px] text-ink-secondary">{roleLabel(bot.role)}{bot.title ? ` · ${bot.title}` : ""}</p>
-            </div>)}
+            }}>{t("ux.face-g2.export.team")}</Button></legend>
+            {visibleBots.filter(bot => (bot.team || "General") === team).map(bot => (
+              <Checkbox key={bot.id} label={bot.name} meta={[roleLabel(bot.role), bot.title].filter(Boolean).join(" · ")}
+                lead={<BotAvatar bot={{ name: bot.name, color: "cyan" }} size={28} animated={false} />}
+                checked={selection.botIds.includes(bot.id)} disabled={!!busy} onChange={() => toggle("botIds", bot.id)} />
+            ))}
           </fieldset>)}
           {!visibleBots.length && <p className="text-[12px] text-ink-secondary">No matching bots.</p>}
         </div>
@@ -145,6 +157,8 @@ export function TeamExportDialog({ layerLifecycle, onClose: requestedClose, onEx
       </div>) : <p className="text-[12px] text-ink-secondary">No routines for the selected bots.</p>}</fieldset>
     </div>}
     {preview && <section className="mt-4 rounded-lg bg-inset p-3" aria-label="Export review">
+    <p className="mt-2 text-[12px] leading-relaxed text-ink-secondary">Credentials, conversations, private memory and permissions are excluded. Routines import paused and skills disabled. Roles are retained as intended setup; Chief and leader authority require explicit assignment after import.</p>
+
       <p className="text-[13px] font-medium">{preview.members} bots selected for export</p>
       <p className="mt-1 text-[12px] text-ink-secondary">Included: bot instructions, {selection.playbookKeys.length} skill instructions, {selection.routineIds.length} paused routines{format === "zip" ? `, ${selection.skillIds.length} selected skills` : "; no skill files"}. Channels include selected members only.</p>
       {options?.groups?.filter(group => group.memberIds.some(id => selection.botIds.includes(id))).map(group => <p key={group.id} className="mt-1 text-[12px] text-ink-secondary">Channel {group.name}: {group.memberIds.filter(id => selection.botIds.includes(id)).length} selected members{group.memberIds.some(id => !selection.botIds.includes(id)) ? "; other members omitted" : ""}.</p>)}
@@ -166,17 +180,18 @@ export function TeamExportDialog({ layerLifecycle, onClose: requestedClose, onEx
         </li>)}</ul>
       </details>}
       {!preview.scan.blocked && Boolean(preview.reviewWarnings?.length) && <ul aria-label="Dependency review warnings" className="mt-3 space-y-1 text-[12px] text-ink-secondary">{preview.reviewWarnings!.map((warning, index) => <li key={index} className="break-words">{warning}</li>)}</ul>}
-      {(preview.scan.reviewRequired || Boolean(preview.reviewWarnings?.length)) && !preview.scan.blocked && <label className="mt-3 flex items-start gap-2 text-[12px]"><input type="checkbox" checked={acknowledged} disabled={Boolean(busy)} onChange={event => setAcknowledged(event.target.checked)} />I reviewed the warnings and want to export this selection.</label>}
+      {(preview.scan.reviewRequired || Boolean(preview.reviewWarnings?.length)) && !preview.scan.blocked && <Checkbox label={t("ux.face-g2.export.review")} checked={acknowledged} disabled={!!busy} onChange={setAcknowledged} />}
     </section>}
     </BoxBody>
     {/* The error sits by the buttons that raise it: the body may be scrolled far from here. */}
-    <BoxFoot className="block border-t border-hairline/40 px-5 py-3">
+    <BoxFoot className="lk-dialog-foot">
     {error && <p role="alert" className="mb-2 text-[12px] text-danger">{error}</p>}
-    <div className="flex flex-wrap justify-end gap-2">
-      <button type="button" disabled={Boolean(busy)} onClick={onClose} className="rounded-lg px-3 py-2 text-[13px] text-ink-secondary disabled:opacity-50">Cancel</button>
-      {!options && !busy && <button type="button" onClick={() => void load()} className="rounded-lg bg-control px-3 py-2 text-[13px]">Retry</button>}
-      {options && <button type="button" disabled={Boolean(busy) || !selection.botIds.length} onClick={() => void inspect()} className="rounded-lg bg-control px-3 py-2 text-[13px] disabled:opacity-50">{busy === "preview" ? "Checking contents…" : "Preview selection"}</button>}
-      {preview && <button type="button" disabled={Boolean(busy) || preview.scan.blocked || ((preview.scan.reviewRequired || Boolean(preview.reviewWarnings?.length)) && !acknowledged)} onClick={() => void download()} className="rounded-lg bg-accent px-3 py-2 text-[13px] font-medium text-accent-ink disabled:opacity-50">{busy === "download" ? "Downloading…" : format === "zip" ? "Download ZIP package" : "Download package"}</button>}
+    <div className="flex w-full flex-wrap items-center justify-end gap-2">
+      <span className="mr-auto text-ink-secondary">{t("ux.face-g2.new.selected", { n: selection.botIds.length })}</span>
+      <Button disabled={Boolean(busy)} onClick={onClose} kind="quiet">{t("ux.face-g2.cancel")}</Button>
+      {!options && !busy && <Button onClick={() => void load()}>Retry</Button>}
+      {options && <Button disabled={Boolean(busy) || !selection.botIds.length} kind={preview ? "secondary" : "primary"} onClick={() => void inspect()}>{busy === "preview" ? "Checking contents…" : t("ux.face-g2.export.preview")}</Button>}
+      {preview && <Button disabled={Boolean(busy) || preview.scan.blocked || ((preview.scan.reviewRequired || Boolean(preview.reviewWarnings?.length)) && !acknowledged)} onClick={() => void download()} kind="primary">{busy === "download" ? "Downloading…" : format === "zip" ? "Download ZIP package" : "Download package"}</Button>}
     </div>
     </BoxFoot>
   </dialog>;

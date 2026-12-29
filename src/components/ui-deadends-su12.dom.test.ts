@@ -80,6 +80,24 @@ describe("SU12 a failed press gives the button back", () => {
     expect(document.querySelector('[data-testid="resend-note-used"]')?.textContent ?? "").toContain("send the message again from the message box");
   });
 
+  it("Retry sends the failed run id and shows the server's receipt", async () => {
+    stubFetch(() => Response.json({ run: { id: "existing", routineName: "Report", status: "queued" } }));
+    function Row() {
+      const { dispatch } = useStoreActions();
+      return h(RunAgainRow.RoutineRunAgainRow, {
+        renderError: (retry?: () => void) => h("button", { onClick: retry }, "Retry"),
+        onRunAgain: () => RunAgainRow.runRoutineAgain(dispatch, "report", "failed-run"),
+      });
+    }
+    mount(h(StoreProvider, null, h(Row)));
+    await until(() => Boolean(document.querySelector("button")));
+    act(() => { document.querySelector("button")!.click(); });
+    await until(() => posts.length > 0);
+    const urls = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "POST").map(([url]) => String(url));
+    expect(urls).toEqual([expect.stringContaining("/api/routines/report/run?retryOf=failed-run")]);
+    expect(document.body.textContent).toContain("Report is queued");
+  });
+
   it("(b2) Run again: a lost answer (5xx) may have started the run, so the button stays off and the row says to check Routines", async () => {
     stubFetch(() => Response.json({ error: "bad gateway" }, { status: 502 }));
     function Row() {

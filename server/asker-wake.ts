@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { randomUUID } from "node:crypto";
 import { coordinationTraceSchema, type CoordinationTrace } from "./coordination-budget.ts";
+import { readLevel } from "./automation-ancestry.ts";
 import type { HeldContinuation } from "./external-context-delivery.ts";
 import { ROUTINE_PERMISSION_MODES, type RoutinePeerSource, type RoutinePermissionMode } from "./routine-permissions.ts";
+import type { CardLevel } from "./store.ts";
 
 // Lane 0163-delegate-wake. In a room, a teammate's late reply to an ask_bot
 // wakes the asker through the durable request tree. A direct (1:1) chat has
@@ -57,6 +59,8 @@ export interface AskerWakeIntent {
   askingMode?: RoutinePermissionMode;
   /** whether the asking turn did the owner's own work (index.ts workLevelAt): so does the turn this wakes. Absent: written by 1.0.26. */
   ownWork?: boolean;
+  /** the asking turn's own level (index.ts workLevelAt), taken when it asked. */
+  sourceLevel?: CardLevel;
 }
 
 export interface AskerWakeResult {
@@ -89,7 +93,7 @@ const sameAuthority = (a: AskerWakeIntent, b: AskerWakeIntent): boolean =>
   a.botId === b.botId && Boolean(a.routineRun) === Boolean(b.routineRun) && Boolean(a.ownRoutine) === Boolean(b.ownRoutine) && a.depth === b.depth && a.notOwnerAudience === b.notOwnerAudience && a.unattended === b.unattended
   && a.eventId === b.eventId && a.coordination?.rootId === b.coordination?.rootId
   && a.routineAuthority?.permissionMode === b.routineAuthority?.permissionMode && a.routineAuthority?.triggerSource === b.routineAuthority?.triggerSource
-  && a.askingMode === b.askingMode && a.ownWork === b.ownWork
+  && a.askingMode === b.askingMode && a.ownWork === b.ownWork && JSON.stringify(a.sourceLevel) === JSON.stringify(b.sourceLevel)
   && JSON.stringify(a.coordination?.path) === JSON.stringify(b.coordination?.path);
 
 export const MAX_ASKER_INTENTS = 256;
@@ -141,6 +145,8 @@ function restoredIntent(value: unknown, threadId: string): AskerWakeIntent | und
     intent.askingMode = v.askingMode as RoutinePermissionMode;
   }
   if (typeof v.ownWork === "boolean") intent.ownWork = v.ownWork;
+  const sourceLevel = readLevel(v.sourceLevel);
+  if (sourceLevel) intent.sourceLevel = sourceLevel;
   return intent;
 }
 function restoredResult(value: unknown): AskerWakeResult | undefined {
@@ -513,13 +519,14 @@ export function askerWakeHeldIds(items: readonly HeldContinuation[] | undefined)
  * as the owner's. */
 export function askerWakeTurnOptions(intent: AskerWakeIntent): {
   askerWake: true; commsDepth?: number; coordination?: CoordinationTrace; notOwnerAudience?: true; chainNotOwner?: true; unattended?: true; eventId?: string;
-  routineAuthority?: RoutinePeerSource; askerWakeCeiling?: RoutinePermissionMode; routineWake?: true; ownWork?: boolean;
+  routineAuthority?: RoutinePeerSource; askerWakeCeiling?: RoutinePermissionMode; routineWake?: true; ownWork?: boolean; sourceLevel?: CardLevel;
 } {
   return {
     // marks the turn as a wake: it never reads the thread's live routine record, and Stop finds it if it is held
     askerWake: true,
     ...(intent.askingMode ? { askerWakeCeiling: intent.askingMode } : {}),
     ...(intent.ownWork === undefined ? {} : { ownWork: intent.ownWork }),
+    ...(intent.sourceLevel ? { sourceLevel: intent.sourceLevel } : {}),
     ...(intent.depth > 0 ? { commsDepth: intent.depth } : {}),
     ...(intent.coordination ? { coordination: intent.coordination } : {}),
     ...(intent.notOwnerAudience ? { notOwnerAudience: true as const, chainNotOwner: true as const } : {}),

@@ -22,12 +22,14 @@ export const phraseLineKey=(line:string)=>`pline:${createHash("sha256").update(l
 /** Whether a stored key names `line`: a `line:` key of its words, or a phrase Forget's `pline:` key of its exact text (Astra r9 High). */
 export const lineKeyed=(line:string,keyed:ReadonlySet<string>)=>keyed.has(phraseLineKey(line))||forgottenLineKeys(line).some(key=>keyed.has(key));
 export function forgottenLineKeys(text:string):string[]{return [...new Set(text.split(/\r?\n/).map(forgottenLineKey).filter((key):key is string=>Boolean(key)))];}
-/** A notebook source version's stored payload with each keyed line blanked to spaces of its byte length, never cut (the chunks' evidence
+/** A notebook source version's stored payload with each keyed span blanked to spaces of its byte length, never cut (the chunks' evidence
  * offsets into this text stay true for a later Forget); undefined when nothing changes. */
-export function blankKeyedLines(payload:unknown,keyed:ReadonlySet<string>):string|undefined{
+export function blankKeyedLines(payload:unknown,ranges:Array<[number,number]>):string|undefined{
   let stored:{text?:unknown};try{stored=JSON.parse(String(payload));}catch{return undefined;}
   if(typeof stored.text!=="string")return undefined;
-  const text=stored.text.split("\n").map(line=>lineKeyed(line,keyed)?" ".repeat(Buffer.byteLength(line)):line).join("\n");
+  const bytes=Buffer.from(stored.text);
+  for(const [start,end] of ranges)bytes.fill(0x20,start,end);
+  const text=bytes.toString();
   return text===stored.text?undefined:JSON.stringify({...stored,text});
 }
 /** A bring-in copy's stored payload losing the lines its record lost (FORGET-DESIGN-1222 C2): every worded line that is keyed, or that `kept`

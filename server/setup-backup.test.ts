@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { SETUP_STEPS, emptySetupState, setupView, type SetupLiveState, type SetupState } from "../shared/setup.ts";
 import { BackupCoordinator } from "./backup-coordinator.ts";
-import { deriveSetupBackup, initializeSetupBackup, setupBackupRequest, type SetupBackupSources } from "./setup-backup.ts";
+import { deriveSetupBackup, peekSetupBackup, initializeSetupBackup, setupBackupRequest, type SetupBackupSources } from "./setup-backup.ts";
 import { SetupChecklist } from "./setup.ts";
 import { safeWipeSync } from "./testing/safe-wipe.mjs";
 
@@ -238,4 +238,12 @@ describe("1.0.2 data folders", () => {
     const again = new BackupCoordinator({ stateDirectory: bare.controlDirectory!, acquire: () => ({ release() {} }) });
     expect(again.configure(2, schedule()).lastVerified).toBeUndefined();
   });
+});
+
+it("the checklist reads an enabled schedule ahead of both off records",()=>{
+  const s=sources();initializeSetupBackup(true,s);
+  setupBackupRequest({choice:"off"},s);
+  firstRun(s,{version:1,state:"off",at:1});
+  hostState(s,{lastVerified:undefined});
+  expect([peekSetupBackup(s),deriveSetupBackup(s)]).toEqual(["pending","pending"]);
 });

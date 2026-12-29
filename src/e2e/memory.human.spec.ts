@@ -144,7 +144,8 @@ async function clickAction(page:Page,label:string,action:string,within?:Locator)
 async function inspectActive(page:Page,id:string) {
   await openWorkspaceMemoryBrowser(page);
   await page.getByRole("combobox",{name:"Audience",exact:true}).selectOption(botScope);
-  await page.getByRole("combobox",{name:"Show",exact:true}).selectOption("active");
+  // 1.0.28: what is remembered now is the list's plain state.
+  await page.getByRole("combobox",{name:"Show",exact:true}).selectOption({label:"Current"});
   await clickAction(page,"Search","list");
   await page.locator(`[data-memory-id="${id}"]`).getByRole("button",{name:"Inspect memory",exact:true}).click();
   await expect(page.getByRole("region",{name:"Memory details",exact:true})).toHaveAttribute("data-memory-detail-id",id);
@@ -233,24 +234,30 @@ test("bot memory keeps workspace settings out of the narrow profile panel", asyn
   await sidebar.getByText("Memory browser fixture",{exact:true}).click();
   await openBotProfile(page,"Memory browser fixture");
   // The profile is Bot settings now (51786fe3); its Memory section holds the launcher.
-  const settings=page.getByRole("dialog",{name:"Bot settings"});
+  const settings=page.locator("[data-settings-frame] [data-settings-bot-body]");
   const sectionSelect=settings.getByRole("combobox",{name:"Section",exact:true});
   await expect(settings).toBeVisible();
-  if(await sectionSelect.isVisible())await sectionSelect.selectOption({label:"Memory"});
+  await expect(settings.getByRole("navigation",{name:"Bot settings sections"})).toBeVisible();
+  if(await phoneLayout(page)){
+    await expect(sectionSelect).toBeVisible();
+    await sectionSelect.selectOption({label:"Memory"});
+    await expect(sectionSelect).toHaveValue("memory");
+  }
   else await settings.getByRole("navigation",{name:"Bot settings sections"}).getByRole("button",{name:"Memory",exact:true}).click();
   await settings.getByRole("button",{name:"Open memory for Memory browser fixture",exact:true}).click();
-  const memory=page.getByRole("region",{name:"Bot memory",exact:true});
+  const memory=page.getByTestId("memory-panel");
   await expect(memory).toBeVisible();
-  // Bot launchers expose the compact browser directly, without the workspace fold.
-  // The compact bot panel folds its filters away and states the workspace mode in a sentence.
-  await memory.getByText("Filters",{exact:true}).click();
-  await expect(memory.getByRole("combobox",{name:"Audience",exact:true})).toBeVisible();
+  await memory.getByTestId("memory-filter").click();
+  await memory.getByRole("menuitemcheckbox",{name:/^All details/}).click();
+  await expect(memory.getByRole("combobox",{name:"From",exact:true})).toBeVisible();
   await expect(memory.getByRole("combobox",{name:"Memory mode",exact:true})).toHaveCount(0);
-  await expect(memory.getByText("Memory is off. Capture and recall are off.",{exact:false})).toBeVisible();
+  await expect(memory.getByTestId("memory-panel-body").getByText("Memory is off",{exact:true})).toBeVisible();
+  await expect(memory).toContainText("Memory browser fixture isn't learning or using what it knows.");
   expect(await memory.evaluate(element=>element.scrollWidth<=element.clientWidth)).toBe(true);
   await memory.scrollIntoViewIfNeeded();
   await page.screenshot({path:info.outputPath("bot-memory-profile.png")});
-  await memory.getByRole("button",{name:"Open workspace memory settings",exact:true}).click();
+  await memory.getByTestId("memory-panel-more").click();
+  await memory.getByRole("menuitem",{name:"Open workspace memory settings",exact:true}).click();
   await expect(page.locator("#memory-status-heading")).toBeVisible();
   const open=page.getByRole("button",{name:"Open memory",exact:true});
   await expect(open).toHaveAttribute("aria-expanded","false");
@@ -286,13 +293,16 @@ test("owner imports full notebooks, tracks changes, and selects existing Flux ex
   const sidebar=await openSidebar(page);
   // Connection selection moved to the visible Learning card in Settings > Memory.
   await sidebar.getByRole("button",{name:"App settings",exact:true}).click();
-  const appSettings=page.getByRole("dialog",{name:"Settings",exact:true});
+  const appSettings=page.locator("[data-settings-frame]");
   const sectionSelect=appSettings.getByRole("combobox",{name:"Settings page",exact:true});
   if(await phoneLayout(page)){
     await expect(sectionSelect).toBeVisible();
     await sectionSelect.selectOption("memory");
     await expect(sectionSelect).toHaveValue("memory");
-  }else await appSettings.getByRole("navigation").getByRole("button",{name:"Memory",exact:true}).click();
+  } else {
+    await appSettings.locator('[data-settings-section="memory"]').click();
+    await expect(appSettings.locator('[data-settings-section="memory"]')).toHaveAttribute("aria-current","page");
+  }
   await openWorkspaceMemoryBrowser(page);
   // Memory upkeep is visible on the Memory page; it has no separate Advanced fold.
   await expect(appSettings.getByRole("combobox",{name:"Connection",exact:true})).toBeVisible();
@@ -340,6 +350,9 @@ test("owner imports full notebooks, tracks changes, and selects existing Flux ex
   // The owner finds the changed notebook text on the Memory page's own search.
   await appSettings.getByRole("textbox",{name:"Search memory",exact:true}).fill("CHANGED_NOTEBOOK_CANARY");
   await clickAction(page,"Search","list",appSettings);
+  // 1.0.28: plain memories come first; words from a notebook are one press away, and the page offers that press.
+  await expect(appSettings.getByText("No memories match these filters.",{exact:true})).toBeVisible();
+  await clickAction(page,"Search everything","list",appSettings);
   await expect(appSettings.getByText("CHANGED_NOTEBOOK_CANARY").first()).toBeVisible();
   await clickAction(page,"Find existing notebooks","import-inventory");
   const tracked=page.getByRole("group",{name:"Tracked notebook: Memory browser fixture · MEMORY.md",exact:true});
@@ -364,27 +377,30 @@ test("paged bot memory handles 3000 records in both skins without accumulating c
   if(await invitation.count())await invitation.getByRole("button",{name:"Not now",exact:true}).last().click();
   const sidebar=await openSidebar(page);
   await sidebar.getByText("Memory browser fixture",{exact:true}).click();
-  // The header's memory button; a phone keeps it in the "..." menu.
-  if(await phoneLayout(page))await chooseFromHeaderMenu(page,"Memory");
-  else await page.getByRole("button",{name:"Open memory for Memory browser fixture",exact:true}).first().click();
-  const panel=page.getByRole("region",{name:"Bot memory",exact:true});
+  await chooseFromHeaderMenu(page,"Memory");
+  const panel=page.getByTestId("memory-panel");
   await expect(panel).toBeVisible();
-  // The bot-specific launcher above opens these records directly, including paging and review.
-  await panel.getByRole("textbox",{name:"Search memory",exact:true}).fill("PAGEDMEMORY");
-  await panel.getByRole("button",{name:"Search",exact:true}).click();
-  await expect(panel.locator("[data-memory-id]")).toHaveCount(50);
-  await expect(panel.locator("[data-memory-id]").first()).toHaveAttribute("data-memory-id","paged-2999");
+  const choose=async(name:string)=>{
+    await panel.getByTestId("memory-filter").click();
+    await panel.getByRole("menuitemradio",{name,exact:true}).click();
+  };
+  await panel.getByRole("searchbox",{name:"Search what Memory browser fixture knows",exact:true}).fill("PAGEDMEMORY");
+  await choose("Recent");
+  const rows=panel.locator("[data-memory-row]");
+  await expect(rows).toHaveCount(50);
+  await expect(rows.first()).toHaveAttribute("data-memory-row","paged-2999:1");
   await panel.getByRole("button",{name:"Next page",exact:true}).click();
   await expect(panel.getByText("Page 2",{exact:true})).toBeVisible();
-  await expect(panel.locator("[data-memory-id]")).toHaveCount(50);
-  await expect(panel.locator("[data-memory-id]").first()).toHaveAttribute("data-memory-id","paged-2949");
+  await expect(rows).toHaveCount(50);
+  await expect(rows.first()).toHaveAttribute("data-memory-row","paged-2949:1");
   await panel.getByRole("button",{name:"Previous page",exact:true}).click();
-  await expect(panel.locator("[data-memory-id]").first()).toHaveAttribute("data-memory-id","paged-2999");
-  await panel.getByRole("button",{name:"Important",exact:true}).click();
-  await expect(panel.locator("[data-memory-id]")).toHaveCount(1);
-  await panel.getByRole("button",{name:"Waiting",exact:true}).click();
-  await expect(panel.locator("[data-memory-id]")).toHaveCount(1);
-  await expect(panel.locator("[data-memory-id]").first()).toHaveAttribute("data-memory-id","paged-candidate");
+  await expect(rows.first()).toHaveAttribute("data-memory-row","paged-2999:1");
+  await choose("Important");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-memory-row","paged-2999:1");
+  await choose("Waiting for you");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-memory-row","paged-candidate:1");
   for(const skin of ["light","dark"]){
     await page.evaluate(skin=>{document.documentElement.dataset.skin=skin;},skin);
     await panel.scrollIntoViewIfNeeded();

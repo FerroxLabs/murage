@@ -1,0 +1,376 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1028-memfiles-copyrev",
+    "account": "claude subagent, fresh read-only copy seat for cl-1028-memfiles: the file state lines, file row kind words and memory list words in eight languages; wrote none of the drafts; proposed the fixes"
+  },
+  "author": "cl-1028-memfiles",
+  "date": "2026-12-26",
+  "base": "8f20cb9d04",
+  "scope": "MEMFILESSMALL-1028 F4: file state words",
+  "strings": {
+    "en:filesWorkspace.state.legacy": {
+      "text": "This older chat has no folder of its own, so Murage has nothing to list for it. Its saved copies are listed under Saved versions. A new task has a folder Murage can list.",
+      "en": "This older chat has no folder of its own, so Murage has nothing to list for it. Its saved copies are listed under Saved versions. A new task has a folder Murage can list.",
+      "verdict": "pass"
+    },
+    "en:filesWorkspace.state.remote": {
+      "text": "These files are on another computer and can't be read from here. Copies already brought back are listed under Saved versions.",
+      "en": "These files are on another computer and can't be read from here. Copies already brought back are listed under Saved versions.",
+      "verdict": "pass"
+    },
+    "en:filesWorkspace.state.unavailable": {
+      "text": "Murage can't find this chat's folder right now. It may have been moved or renamed, or its drive unplugged. Copies saved earlier are listed under Saved versions.",
+      "en": "Murage can't find this chat's folder right now. It may have been moved or renamed, or its drive unplugged. Copies saved earlier are listed under Saved versions.",
+      "verdict": "pass"
+    },
+    "en:workspacePane.rootEmpty": {
+      "text": "Nothing here yet. After a bot writes a file into this folder, press Refresh to see it.",
+      "en": "Nothing here yet. After a bot writes a file into this folder, press Refresh to see it.",
+      "verdict": "pass"
+    },
+    "en:workspacePane.searchPartial": {
+      "text": "Searched {scanned} names so far. There may be more.",
+      "en": "Searched {scanned} names so far. There may be more.",
+      "verdict": "pass"
+    },
+    "en:workspacePane.searchSkipped": {
+      "text": "The search did not check every folder and file. Browsing the folders may find what it missed.",
+      "en": "The search did not check every folder and file. Browsing the folders may find what it missed.",
+      "verdict": "pass"
+    },
+    "en:workspacePane.folderTruncated": {
+      "text": "This folder holds more than Murage can list, so some items here are not shown or searched.",
+      "en": "This folder holds more than Murage can list, so some items here are not shown or searched.",
+      "verdict": "pass"
+    },
+    "en:workspacePane.binary": {
+      "text": "Murage can't show this kind of file here. Open it in its app or show it in its folder.",
+      "en": "Murage can't show this kind of file here. Open it in its app or show it in its folder.",
+      "verdict": "pass"
+    },
+    "en:workspacePane.missingOnDisk": {
+      "text": "This file was removed or renamed. What you see here is what Murage last read. For a Markdown file, Save a copy keeps the text.",
+      "en": "This file was removed or renamed. What you see here is what Murage last read. For a Markdown file, Save a copy keeps the text.",
+      "verdict": "pass"
+    },
+    "de:filesWorkspace.state.legacy": {
+      "text": "Dieser ältere Chat hat keinen eigenen Ordner, deshalb gibt es für Murage nichts aufzulisten. Seine gespeicherten Kopien stehen unter „Gespeicherte Versionen“. Eine neue Aufgabe hat einen Ordner, den Murage auflisten kann.",
+      "en": "This older chat has no folder of its own, so Murage has nothing to list for it. Its saved copies are listed under Saved versions. A new task has a folder Murage can list.",
+      "verdict": "pass"
+    },
+    "de:filesWorkspace.state.remote": {
+      "text": "Diese Dateien liegen auf einem anderen Computer und können von hier aus nicht gelesen werden. Bereits zurückgeholte Kopien stehen unter „Gespeicherte Versionen“.",
+      "en": "These files are on another computer and can't be read from here. Copies already brought back are listed under Saved versions.",
+      "verdict": "pass"
+    },
+    "de:filesWorkspace.state.unavailable": {
+      "text": "Murage findet den Ordner dieses Chats gerade nicht. Vielleicht wurde er verschoben oder umbenannt, oder das Laufwerk ist nicht angeschlossen. Früher gespeicherte Kopien stehen unter „Gespeicherte Versionen“.",
+      "en": "Murage can't find this chat's folder right now. It may have been moved or renamed, or its drive unplugged. Copies saved earlier are listed under Saved versions.",
+      "verdict": "pass"
+    },
+    "de:workspacePane.rootEmpty": {
+      "text": "Noch nichts da. Wenn ein Bot eine Datei in diesen Ordner geschrieben hat, drück auf „Aktualisieren“, um sie zu sehen.",
+      "en": "Nothing here yet. After a bot writes a file into this folder, press Refresh to see it.",
+      "verdict": "pass"
+    },
+    "de:workspacePane.searchPartial": {
+      "text": "Bisher {scanned} Namen durchsucht. Möglicherweise gibt es weitere.",
+      "en": "Searched {scanned} names so far. There may be more.",
+      "verdict": "pass"
+    },
+    "de:workspacePane.searchSkipped": {
+      "text": "Die Suche hat nicht alle Ordner und Dateien geprüft. Beim Stöbern in den Ordnern findest du vielleicht, was fehlt.",
+      "en": "The search did not check every folder and file. Browsing the folders may find what it missed.",
+      "verdict": "pass"
+    },
+    "de:workspacePane.folderTruncated": {
+      "text": "Dieser Ordner enthält mehr, als Murage auflisten kann. Einige Einträge hier werden weder angezeigt noch durchsucht.",
+      "en": "This folder holds more than Murage can list, so some items here are not shown or searched.",
+      "verdict": "pass"
+    },
+    "de:workspacePane.binary": {
+      "text": "Murage kann diese Art von Datei hier nicht anzeigen. Öffne sie in der zugehörigen App oder zeige sie im Ordner an.",
+      "en": "Murage can't show this kind of file here. Open it in its app or show it in its folder.",
+      "verdict": "pass"
+    },
+    "de:workspacePane.missingOnDisk": {
+      "text": "Diese Datei wurde entfernt oder umbenannt. Was du hier siehst, hat Murage zuletzt gelesen. Bei einer Markdown-Datei bewahrt „Kopie speichern“ den Text auf.",
+      "en": "This file was removed or renamed. What you see here is what Murage last read. For a Markdown file, Save a copy keeps the text.",
+      "verdict": "pass"
+    },
+    "es:filesWorkspace.state.legacy": {
+      "text": "Este chat antiguo no tiene carpeta propia, así que Murage no tiene nada que mostrar de él. Sus copias guardadas están en Versiones guardadas. Una tarea nueva tiene una carpeta que Murage puede mostrar.",
+      "en": "This older chat has no folder of its own, so Murage has nothing to list for it. Its saved copies are listed under Saved versions. A new task has a folder Murage can list.",
+      "verdict": "pass"
+    },
+    "es:filesWorkspace.state.remote": {
+      "text": "Estos archivos están en otro equipo y no se pueden leer desde aquí. Las copias ya traídas están en Versiones guardadas.",
+      "en": "These files are on another computer and can't be read from here. Copies already brought back are listed under Saved versions.",
+      "verdict": "pass"
+    },
+    "es:filesWorkspace.state.unavailable": {
+      "text": "Murage no encuentra ahora la carpeta de este chat. Puede que se haya movido o renombrado, o que su unidad esté desconectada. Las copias guardadas antes están en Versiones guardadas.",
+      "en": "Murage can't find this chat's folder right now. It may have been moved or renamed, or its drive unplugged. Copies saved earlier are listed under Saved versions.",
+      "verdict": "pass"
+    },
+    "es:workspacePane.rootEmpty": {
+      "text": "Aún no hay nada aquí. Cuando un bot escriba un archivo en esta carpeta, pulsa Actualizar para verlo.",
+      "en": "Nothing here yet. After a bot writes a file into this folder, press Refresh to see it.",
+      "verdict": "pass"
+    },
+    "es:workspacePane.searchPartial": {
+      "text": "Se han revisado {scanned} nombres hasta ahora. Puede haber más.",
+      "en": "Searched {scanned} names so far. There may be more.",
+      "verdict": "pass"
+    },
+    "es:workspacePane.searchSkipped": {
+      "text": "La búsqueda no revisó todas las carpetas y archivos. Al recorrer las carpetas quizá encuentres lo que falta.",
+      "en": "The search did not check every folder and file. Browsing the folders may find what it missed.",
+      "verdict": "pass"
+    },
+    "es:workspacePane.folderTruncated": {
+      "text": "Esta carpeta tiene más de lo que Murage puede mostrar, así que algunos elementos no se muestran ni se buscan.",
+      "en": "This folder holds more than Murage can list, so some items here are not shown or searched.",
+      "verdict": "pass"
+    },
+    "es:workspacePane.binary": {
+      "text": "Murage no puede mostrar este tipo de archivo aquí. Ábrelo en su app o muéstralo en su carpeta.",
+      "en": "Murage can't show this kind of file here. Open it in its app or show it in its folder.",
+      "verdict": "pass"
+    },
+    "es:workspacePane.missingOnDisk": {
+      "text": "Este archivo se eliminó o se renombró. Lo que ves aquí es lo último que leyó Murage. En un archivo Markdown, Guardar una copia conserva el texto.",
+      "en": "This file was removed or renamed. What you see here is what Murage last read. For a Markdown file, Save a copy keeps the text.",
+      "verdict": "pass"
+    },
+    "fr:filesWorkspace.state.legacy": {
+      "text": "Cette ancienne conversation n'a pas de dossier à elle ; Murage n'a donc rien à afficher. Ses copies enregistrées se trouvent dans Versions enregistrées. Une nouvelle tâche a un dossier que Murage peut afficher.",
+      "en": "This older chat has no folder of its own, so Murage has nothing to list for it. Its saved copies are listed under Saved versions. A new task has a folder Murage can list.",
+      "verdict": "pass"
+    },
+    "fr:filesWorkspace.state.remote": {
+      "text": "Ces fichiers sont sur un autre ordinateur et ne peuvent pas être lus d'ici. Les copies déjà rapatriées se trouvent dans Versions enregistrées.",
+      "en": "These files are on another computer and can't be read from here. Copies already brought back are listed under Saved versions.",
+      "verdict": "pass"
+    },
+    "fr:filesWorkspace.state.unavailable": {
+      "text": "Murage ne trouve pas le dossier de cette conversation pour le moment. Il a peut-être été déplacé ou renommé, ou son disque est débranché. Les copies enregistrées auparavant se trouvent dans Versions enregistrées.",
+      "en": "Murage can't find this chat's folder right now. It may have been moved or renamed, or its drive unplugged. Copies saved earlier are listed under Saved versions.",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.rootEmpty": {
+      "text": "Rien ici pour l'instant. Une fois qu'un bot a écrit un fichier dans ce dossier, appuie sur Actualiser pour le voir.",
+      "en": "Nothing here yet. After a bot writes a file into this folder, press Refresh to see it.",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.searchPartial": {
+      "text": "{scanned} noms parcourus jusqu'ici. Il peut y en avoir d'autres.",
+      "en": "Searched {scanned} names so far. There may be more.",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.searchSkipped": {
+      "text": "La recherche n'a pas vérifié tous les dossiers et fichiers. En parcourant les dossiers, tu trouveras peut-être ce qui manque.",
+      "en": "The search did not check every folder and file. Browsing the folders may find what it missed.",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.folderTruncated": {
+      "text": "Ce dossier contient plus que ce que Murage peut afficher. Certains éléments ne sont ni affichés ni recherchés.",
+      "en": "This folder holds more than Murage can list, so some items here are not shown or searched.",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.binary": {
+      "text": "Murage ne peut pas afficher ce type de fichier ici. Ouvre-le dans son application ou affiche-le dans son dossier.",
+      "en": "Murage can't show this kind of file here. Open it in its app or show it in its folder.",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.missingOnDisk": {
+      "text": "Ce fichier a été supprimé ou renommé. Ce que tu vois ici est ce que Murage a lu en dernier. Pour un fichier Markdown, Enregistrer une copie conserve le texte.",
+      "en": "This file was removed or renamed. What you see here is what Murage last read. For a Markdown file, Save a copy keeps the text.",
+      "verdict": "pass"
+    },
+    "hi:filesWorkspace.state.legacy": {
+      "text": "इस पुरानी चैट का अपना कोई फ़ोल्डर नहीं है, इसलिए Murage के पास इसकी कोई सूची दिखाने को नहीं है। इसकी सहेजी गई प्रतियाँ “सहेजे गए संस्करण” में हैं। नए कार्य का ऐसा फ़ोल्डर होता है जिसे Murage दिखा सकता है।",
+      "en": "This older chat has no folder of its own, so Murage has nothing to list for it. Its saved copies are listed under Saved versions. A new task has a folder Murage can list.",
+      "verdict": "pass"
+    },
+    "hi:filesWorkspace.state.remote": {
+      "text": "ये फ़ाइलें किसी दूसरे कंप्यूटर पर हैं और यहाँ से पढ़ी नहीं जा सकतीं। पहले से वापस लाई गई प्रतियाँ “सहेजे गए संस्करण” में हैं।",
+      "en": "These files are on another computer and can't be read from here. Copies already brought back are listed under Saved versions.",
+      "verdict": "pass"
+    },
+    "hi:filesWorkspace.state.unavailable": {
+      "text": "Murage को अभी इस चैट का फ़ोल्डर नहीं मिल रहा। हो सकता है उसे हटाकर कहीं और रखा गया हो या उसका नाम बदला गया हो, या उसकी ड्राइव निकली हुई हो। पहले सहेजी गई प्रतियाँ “सहेजे गए संस्करण” में हैं।",
+      "en": "Murage can't find this chat's folder right now. It may have been moved or renamed, or its drive unplugged. Copies saved earlier are listed under Saved versions.",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.rootEmpty": {
+      "text": "यहाँ अभी कुछ नहीं है। जब कोई बॉट इस फ़ोल्डर में फ़ाइल लिख दे, तो उसे देखने के लिए “रीफ़्रेश करें” दबाएँ।",
+      "en": "Nothing here yet. After a bot writes a file into this folder, press Refresh to see it.",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.searchPartial": {
+      "text": "अब तक {scanned} नाम खोजे गए। और भी हो सकते हैं।",
+      "en": "Searched {scanned} names so far. There may be more.",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.searchSkipped": {
+      "text": "खोज ने हर फ़ोल्डर और फ़ाइल नहीं जाँची। फ़ोल्डर खोलकर देखने पर छूटी हुई चीज़ें मिल सकती हैं।",
+      "en": "The search did not check every folder and file. Browsing the folders may find what it missed.",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.folderTruncated": {
+      "text": "इस फ़ोल्डर में उससे ज़्यादा है जितना Murage दिखा सकता है। यहाँ की कुछ चीज़ें न दिखाई जाती हैं, न खोजी जाती हैं।",
+      "en": "This folder holds more than Murage can list, so some items here are not shown or searched.",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.binary": {
+      "text": "Murage इस तरह की फ़ाइल यहाँ नहीं दिखा सकता। इसे इसके ऐप में खोलें या इसके फ़ोल्डर में दिखाएँ।",
+      "en": "Murage can't show this kind of file here. Open it in its app or show it in its folder.",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.missingOnDisk": {
+      "text": "यह फ़ाइल हटा दी गई या उसका नाम बदल दिया गया। यहाँ वही दिख रहा है जो Murage ने आख़िरी बार पढ़ा था। Markdown फ़ाइल के लिए “प्रति सहेजें” से टेक्स्ट रखा जाता है।",
+      "en": "This file was removed or renamed. What you see here is what Murage last read. For a Markdown file, Save a copy keeps the text.",
+      "verdict": "pass"
+    },
+    "ja:filesWorkspace.state.legacy": {
+      "text": "この古いチャットには専用のフォルダがないため、Murage が一覧に表示するものはありません。保存済みのコピーは「保存済みバージョン」にあります。新しいタスクには、Murage が一覧表示できるフォルダがあります。",
+      "en": "This older chat has no folder of its own, so Murage has nothing to list for it. Its saved copies are listed under Saved versions. A new task has a folder Murage can list.",
+      "verdict": "pass"
+    },
+    "ja:filesWorkspace.state.remote": {
+      "text": "これらのファイルは別のコンピュータにあり、ここからは読み込めません。すでに取得したコピーは「保存済みバージョン」にあります。",
+      "en": "These files are on another computer and can't be read from here. Copies already brought back are listed under Saved versions.",
+      "verdict": "pass"
+    },
+    "ja:filesWorkspace.state.unavailable": {
+      "text": "このチャットのフォルダが今は見つかりません。移動または名前変更されたか、ドライブが取り外されている可能性があります。以前に保存したコピーは「保存済みバージョン」にあります。",
+      "en": "Murage can't find this chat's folder right now. It may have been moved or renamed, or its drive unplugged. Copies saved earlier are listed under Saved versions.",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.rootEmpty": {
+      "text": "ここにはまだ何もありません。ボットがこのフォルダにファイルを書き込んだら、「更新」を押すと表示されます。",
+      "en": "Nothing here yet. After a bot writes a file into this folder, press Refresh to see it.",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.searchPartial": {
+      "text": "これまでに {scanned} 件の名前を検索しました。さらにある可能性があります。",
+      "en": "Searched {scanned} names so far. There may be more.",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.searchSkipped": {
+      "text": "この検索では、一部のフォルダやファイルを調べていません。フォルダをたどると、検索で漏れたものが見つかるかもしれません。",
+      "en": "The search did not check every folder and file. Browsing the folders may find what it missed.",
+      "verdict": "pass",
+      "note": "the reviewer's own replacement text"
+    },
+    "ja:workspacePane.folderTruncated": {
+      "text": "このフォルダには Murage が一覧表示できる以上の項目があります。一部の項目は表示も検索もされません。",
+      "en": "This folder holds more than Murage can list, so some items here are not shown or searched.",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.binary": {
+      "text": "Murage はこの種類のファイルをここに表示できません。対応アプリで開くか、フォルダに表示してください。",
+      "en": "Murage can't show this kind of file here. Open it in its app or show it in its folder.",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.missingOnDisk": {
+      "text": "このファイルは削除または名前変更されました。ここに表示されているのは、Murage が最後に読み込んだ内容です。Markdown ファイルは「コピーを保存」で本文を残せます。",
+      "en": "This file was removed or renamed. What you see here is what Murage last read. For a Markdown file, Save a copy keeps the text.",
+      "verdict": "pass"
+    },
+    "pt-br:filesWorkspace.state.legacy": {
+      "text": "Este chat mais antigo não tem pasta própria, então o Murage não tem nada para listar. As cópias salvas dele estão em Versões salvas. Uma nova tarefa tem uma pasta que o Murage pode listar.",
+      "en": "This older chat has no folder of its own, so Murage has nothing to list for it. Its saved copies are listed under Saved versions. A new task has a folder Murage can list.",
+      "verdict": "pass"
+    },
+    "pt-br:filesWorkspace.state.remote": {
+      "text": "Estes arquivos estão em outro computador e não podem ser lidos daqui. As cópias já trazidas de volta estão em Versões salvas.",
+      "en": "These files are on another computer and can't be read from here. Copies already brought back are listed under Saved versions.",
+      "verdict": "pass"
+    },
+    "pt-br:filesWorkspace.state.unavailable": {
+      "text": "O Murage não está encontrando a pasta deste chat agora. Ela pode ter sido movida ou renomeada, ou a unidade pode estar desconectada. As cópias salvas antes estão em Versões salvas.",
+      "en": "Murage can't find this chat's folder right now. It may have been moved or renamed, or its drive unplugged. Copies saved earlier are listed under Saved versions.",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.rootEmpty": {
+      "text": "Ainda não há nada aqui. Depois que um bot gravar um arquivo nesta pasta, pressione Atualizar para vê-lo.",
+      "en": "Nothing here yet. After a bot writes a file into this folder, press Refresh to see it.",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.searchPartial": {
+      "text": "{scanned} nomes pesquisados até agora. Pode haver mais.",
+      "en": "Searched {scanned} names so far. There may be more.",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.searchSkipped": {
+      "text": "A busca não verificou todas as pastas e arquivos. Navegando pelas pastas, talvez você encontre o que faltou.",
+      "en": "The search did not check every folder and file. Browsing the folders may find what it missed.",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.folderTruncated": {
+      "text": "Esta pasta tem mais do que o Murage consegue listar. Alguns itens daqui não aparecem na lista nem na busca.",
+      "en": "This folder holds more than Murage can list, so some items here are not shown or searched.",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.binary": {
+      "text": "O Murage não consegue mostrar este tipo de arquivo aqui. Abra-o no app dele ou mostre-o na pasta.",
+      "en": "Murage can't show this kind of file here. Open it in its app or show it in its folder.",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.missingOnDisk": {
+      "text": "Este arquivo foi removido ou renomeado. O que você vê aqui é o que o Murage leu por último. Em um arquivo Markdown, Salvar uma cópia preserva o texto.",
+      "en": "This file was removed or renamed. What you see here is what Murage last read. For a Markdown file, Save a copy keeps the text.",
+      "verdict": "pass"
+    },
+    "zh:filesWorkspace.state.legacy": {
+      "text": "这个较早的聊天没有自己的文件夹，因此 Murage 没有可列出的内容。它的已保存副本列在“已保存版本”中。新任务会有一个 Murage 可以列出的文件夹。",
+      "en": "This older chat has no folder of its own, so Murage has nothing to list for it. Its saved copies are listed under Saved versions. A new task has a folder Murage can list.",
+      "verdict": "pass"
+    },
+    "zh:filesWorkspace.state.remote": {
+      "text": "这些文件在另一台计算机上，无法从这里读取。已带回的副本列在“已保存版本”中。",
+      "en": "These files are on another computer and can't be read from here. Copies already brought back are listed under Saved versions.",
+      "verdict": "pass"
+    },
+    "zh:filesWorkspace.state.unavailable": {
+      "text": "Murage 现在找不到此聊天的文件夹。它可能已被移动或重命名，或所在磁盘已拔出。之前保存的副本列在“已保存版本”中。",
+      "en": "Murage can't find this chat's folder right now. It may have been moved or renamed, or its drive unplugged. Copies saved earlier are listed under Saved versions.",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.rootEmpty": {
+      "text": "这里还没有内容。机器人把文件写入此文件夹后，按“刷新”即可看到。",
+      "en": "Nothing here yet. After a bot writes a file into this folder, press Refresh to see it.",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.searchPartial": {
+      "text": "目前已搜索 {scanned} 个名称。可能还有更多。",
+      "en": "Searched {scanned} names so far. There may be more.",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.searchSkipped": {
+      "text": "搜索没有检查所有文件夹和文件。浏览文件夹也许能找到遗漏的内容。",
+      "en": "The search did not check every folder and file. Browsing the folders may find what it missed.",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.folderTruncated": {
+      "text": "此文件夹中的内容超出了 Murage 能列出的数量。部分内容既不会显示，也不会被搜索到。",
+      "en": "This folder holds more than Murage can list, so some items here are not shown or searched.",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.binary": {
+      "text": "Murage 无法在这里显示这类文件。请在对应应用中打开，或在所在文件夹中显示。",
+      "en": "Murage can't show this kind of file here. Open it in its app or show it in its folder.",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.missingOnDisk": {
+      "text": "此文件已被删除或重命名。这里显示的是 Murage 最后读取的内容。对于 Markdown 文件，“保存副本”可保留文本。",
+      "en": "This file was removed or renamed. What you see here is what Murage last read. For a Markdown file, Save a copy keeps the text.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

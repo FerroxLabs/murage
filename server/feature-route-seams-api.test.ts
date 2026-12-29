@@ -80,13 +80,16 @@ it("discovers a nested file in a conversation's managed workspace without regist
   }, { timeout: 15000 }).toBe(false);
   const root = await call("GET", `/api/workspace-files/root?${scope}`, desktop);
   const taskWorkspace = realpathSync.native(join(fixture.info.dataDir, "workspaces", bot.id, "threads", bot.threadId));
-  expect(root.body).toEqual({ scope: { botId: bot.id, threadId: bot.threadId }, state: "ready", label: "Discovery fixture", displayPath: taskWorkspace, managed: true });
+  expect(root.body).toEqual({ scope: { botId: bot.id, threadId: bot.threadId }, state: "ready", label: "Discovery fixture", displayPath: taskWorkspace, managed: true, folderId: expect.stringMatching(/^[\w-]{43}$/) });
   // What a shell tool would leave behind: a nested report and no register call.
   mkdirSync(join(taskWorkspace, "reports", "weekly"), { recursive: true });
   writeFileSync(join(taskWorkspace, "reports", "weekly", "result.html"), "<h1>Weekly</h1>");
   const listed = await call("GET", `/api/workspace-files/list?${scope}`, desktop);
   expect(listed.status).toBe(200);
+  expect(listed.body.folderId).toBe(root.body.folderId);
   expect(listed.body.entries).toContainEqual(expect.objectContaining({ name: "reports", relativePath: "reports", kind: "directory", state: "local" }));
+  const pinned = await call("GET", `/api/workspace-files/list?${scope}`, { ...desktop, "x-murage-folder": root.body.folderId });
+  expect(pinned.body.entries).toEqual(listed.body.entries);
   const found = await call("GET", `/api/workspace-files/search?${scope}&query=RESULT`, desktop);
   expect(found.status).toBe(200);
   expect(found.body).toMatchObject({ incomplete: false, entries: [{ name: "result.html", relativePath: "reports/weekly/result.html", kind: "file", state: "local", bytes: 15 }] });

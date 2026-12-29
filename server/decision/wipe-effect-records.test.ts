@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Owners: producer contract MAIN; consumer and inert regressions wfp-b.
+import { approvalOutcome } from "../../shared/approval-outcome.ts";
 import {afterEach,expect,it} from 'vitest';
 import {mkdtempSync,mkdirSync,symlinkSync,unlinkSync,renameSync,realpathSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
 import {fork} from 'node:child_process';
@@ -455,18 +456,20 @@ async function bootedDiskCard(label:string){
  const control=async(command:string,...args:string[])=>await runControlMurage([command,...args,'--url',server.info.url],{env:{MURAGE_DATA_DIR:server.info.dataDir}}) as any;
  const call=async(method:string,path:string,body?:unknown)=>{const response=await fetch(server.info.url+path,{method,headers:{...headers,'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});return {status:response.status,body:await response.json() as any};};
  const api=async(method:string,path:string,body?:unknown)=>{const reply=await call(method,path,body);expect(reply.status>=200&&reply.status<300,`${method} ${path} ${reply.status}`).toBe(true);return reply.body;};
- headers={'x-murage-surface':'desktop','x-murage-surface-secret':(await api('GET','/api/desktop-secret')).secret};
- const created=await control('new-bot','--name',label),bot={...created.bot,threadId:created.bot.activeTaskId};
- await api('PATCH',`/api/bots/${bot.id}`,{computer:'off',browser:false,composio:false,autoReview:'off'});
- const {raiseLevel}=await import('../testing/raise-level.ts');
- expect(await raiseLevel(async(method,path,body)=>({status:200,body:await api(method,path,body)}),bot.id,{noLimits:true,acknowledgeNoLimits:true})).toMatchObject({status:200});
- await api('POST',`/api/bots/${bot.id}/messages`,{text:'__fixture_permission_tool__ inert nested disk',threadId:bot.threadId});
- expect(await control('wait','--bot',bot.id,'--timeout','10')).toMatchObject({status:'needs-user'});
- const pending=async()=>(await api('GET',`/api/threads/${bot.threadId}/messages?limit=40`)).messages.filter((message:any)=>message.card?.requestHandle&&!message.card.answered);
- const native=async()=>(await api('GET',`/api/threads/${bot.threadId}/messages?limit=40`)).messages.filter((message:any)=>message.text==='permission: allowed').length;
- const retarget=(to:string)=>{unlinkSync(join(cwd,'link'));symlinkSync(to,join(cwd,'link'),process.platform==='win32'?'junction':'dir');};
- const failureRows=async()=>(await api('GET',`/api/threads/${bot.threadId}/messages?limit=40`)).messages.filter((message:any)=>String(message.tool?.name??'').startsWith("Couldn't deliver that answer")).length;
- return {server,cwd,bot,call,api,control,pending,native,retarget,failureRows,lost};
+ try{
+  headers={'x-murage-surface':'desktop','x-murage-surface-secret':(await api('GET','/api/desktop-secret')).secret};
+  const created=await control('new-bot','--name',label),bot={...created.bot,threadId:created.bot.activeTaskId};
+  await api('PATCH',`/api/bots/${bot.id}`,{computer:'off',browser:false,composio:false,autoReview:'off'});
+  const {raiseLevel}=await import('../testing/raise-level.ts');
+  expect(await raiseLevel(async(method,path,body)=>({status:200,body:await api(method,path,body)}),bot.id,{noLimits:true,acknowledgeNoLimits:true})).toMatchObject({status:200});
+  await api('POST',`/api/bots/${bot.id}/messages`,{text:'__fixture_permission_tool__ inert nested disk',threadId:bot.threadId});
+  expect(await control('wait','--bot',bot.id,'--timeout','10')).toMatchObject({status:'needs-user'});
+  const pending=async()=>(await api('GET',`/api/threads/${bot.threadId}/messages?limit=40`)).messages.filter((message:any)=>message.card?.requestHandle&&!message.card.answered);
+  const native=async()=>(await api('GET',`/api/threads/${bot.threadId}/messages?limit=40`)).messages.filter((message:any)=>message.text==='permission: allowed').length;
+  const retarget=(to:string)=>{unlinkSync(join(cwd,'link'));symlinkSync(to,join(cwd,'link'),process.platform==='win32'?'junction':'dir');};
+  const failureRows=async()=>(await api('GET',`/api/threads/${bot.threadId}/messages?limit=40`)).messages.filter((message:any)=>String(message.tool?.name??'').startsWith("Couldn't deliver that answer")).length;
+  return {server,cwd,bot,call,api,control,pending,native,retarget,failureRows,lost};
+ }catch(error){await server.close();throw error;}
 }
 
 it('H206 a second renewal whose destination no longer resolves does not keep showing the earlier New target',async()=>{
@@ -520,7 +523,9 @@ it('H206 a renewal is not reported as a failed delivery: no "Couldn\'t deliver" 
  try{
   const first=await t.pending();expect(first).toHaveLength(1);
   t.retarget(join(t.cwd,'B'));
-  expect(await t.call('POST',`/api/threads/${t.bot.threadId}/respond`,{requestHandle:first[0].card.requestHandle,action:'allow'})).toEqual({status:200,body:{ok:true,outcome:'unavailable'}});
+  const reply=await t.call('POST',`/api/threads/${t.bot.threadId}/respond`,{requestHandle:first[0].card.requestHandle,action:'allow'});
+  expect(reply).toEqual({status:200,body:{ok:true,outcome:'unavailable'}});
+  expect(approvalOutcome(reply.body.outcome)).toBe('waiting');
   const renewed=await t.pending();expect(renewed).toHaveLength(1);
   expect(renewed[0].card.requestHandle).not.toBe(first[0].card.requestHandle);
   expect(await t.failureRows()).toBe(0);

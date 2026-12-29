@@ -142,6 +142,16 @@ it("historical.bounded-known-fields-and-unknown-subtrees", () => {
   expect(serialized).toContain("«redacted»");
   expect(getters).toBe(0);
 });
+it("a Flux budget row carries only a recognised stop through the transcript", () => {
+  const page = (reason: string) => sanitizeBotDisplayMessage({ id: "row", at: 1, role: "bot", kind: "activity", tool: {
+    name: "error: Spending limit", ok: false, providerError: { provider: "flux-router", fluxBudget: true,
+      fluxDecision: { action: "STOP", wait: "-", reason, message: "extra prose" } },
+  } }, { authorship: "bot" });
+  expect(page("keyBudget").tool).toMatchObject({ providerError: { fluxDecision: { reason: "keyBudget", action: "STOP", wait: "-" } } });
+  expect(JSON.stringify(page("keyBudget"))).not.toContain("extra prose");
+  expect(page("extra prose").tool).not.toHaveProperty("providerError.fluxDecision");
+});
+
 it("historical.approval-control-and-original-record", () => {
   const row = { id: "host-row", at: 1, role: "bot", kind: "options", card: { requestId: "provider-request", title: ("api_key=OLDSECR" + "ET123456"), subtitle: "SIBLINGSECRET", options: ["Allow once", "Deny"], exactAllowKey: "PRIVATE-EXECUTION-KEY" } };
   const original = JSON.stringify(row);

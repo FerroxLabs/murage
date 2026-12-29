@@ -1,3 +1,4 @@
+import { selfKillArgs, wasSelfKilled } from "../testing/platform-fixtures.ts";
 import { createMemoryEmailRuntime } from "../testing/email-store-fixture.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -53,9 +54,9 @@ const setup = async (state: string, noBinding = false) => {
 const crash = (scenario: string, at: string) => {
   const env: NodeJS.ProcessEnv = { HOME: tmpdir(), EMAIL_CRASH_DIR: dir, EMAIL_CRASH_CHILD: "1", EMAIL_CRASH_NOW: String(CLOCK) };
   if (process.env.PATH) env.PATH = process.env.PATH;
-  const child = spawnSync(process.execPath, [CHILD, scenario, at], { cwd: join(dirname(CHILD), "..", ".."), env, encoding: "utf8", timeout: 60_000 });
+  const child = spawnSync(process.execPath, [...selfKillArgs, CHILD, scenario, at], { cwd: join(dirname(CHILD), "..", ".."), env, encoding: "utf8", timeout: 60_000 });
   expect(child.stdout.includes("NOT_REACHED") ? `${scenario}@${at} never reached its checkpoint:\n${child.stdout}\n${child.stderr}` : "").toBe("");
-  expect({ signal: child.signal, stderr: child.stderr }).toMatchObject({ signal: "SIGKILL" });
+  expect(wasSelfKilled(child), child.stderr).toBe(true);
 };
 const childCalls = () => (existsSync(join(dir, "calls.log")) ? readFileSync(join(dir, "calls.log"), "utf8").split("\n").filter(Boolean) : []);
 const childDeletes = () => childCalls().filter(line => /^DELETE \/v1\/email\/inboxes\//.test(line)).length;

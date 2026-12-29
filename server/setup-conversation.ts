@@ -16,6 +16,7 @@
 //      state on every read. Nothing here measures anything.
 
 import {
+  HIRE_FULL_CLAUSE,
   type SetupCardVariant,
   setupCardKey,
 } from "../shared/setup-card.ts";
@@ -202,12 +203,12 @@ export const SETUP_CARD_COPY: Record<SetupCardVariant, { title: string; subtitle
       + "or keep an eye on one thing and speak up when it changes.",
   },
   notify: {
-    title: "How would you like to be notified?",
-    subtitle: "Pick how your team reaches you when a job finishes or needs a word.",
+    title: "Notifications",
+    subtitle: "Notifications stay as they are. You can change them any time under Notify me.",
   },
   hire: {
     title: "Hire your first teammates",
-    subtitle: "These three cover what most people ask for first, and each one starts in Automatic.",
+    subtitle: `These three cover what most people ask for first${HIRE_FULL_CLAUSE}.`,
   },
   "move-grok": {
     title: "Move from Grok Bot",
@@ -401,7 +402,7 @@ export function setupConversationPlan(
     wanted.push(plan("detect", variantForCurrentStep("detect", view)));
   }
 
-  // MOVE FROM GROK BOT, only when Grok Bot data was found, once, right after
+  // MOVE FROM GROK BOT, once, without probing Downloads for a count, after
   // the detect card (after hello on a blank machine, which has no detect
   // card). Leave room for the initial result before posting the Flux card.
   const fluxKey = setupCardKey("flux", "key");
@@ -410,7 +411,7 @@ export function setupConversationPlan(
   if (
     newCardsOwed
     && (hello?.done === true || hello?.skipped === true)
-    && view.moveIn.grok > 0
+    && (view.moveIn.grok === null || view.moveIn.grok > 0)
     // A reading that outlived the bounded hold lands after the Flux card: the offer still comes while Flux is open.
     && (!present.has(fluxKey) || (stepView(view, "flux")?.done !== true && stepView(view, "flux")?.skipped !== true))
   ) {

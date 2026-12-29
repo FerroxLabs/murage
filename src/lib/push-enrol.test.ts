@@ -185,6 +185,13 @@ describe("syncPush", () => {
 });
 
 describe("reportBadge", () => {
+  it("reports only live answers to the phone when the page also has notices", async () => {
+    const d = deps({ setBadgeCount: true }, { "/api/inbox?view=decisions&page=0&pageSize=1": { status: 200, body: {
+      decisions: 5, approvals: 1, questions: 1, connections: 1, snoozedOwed: 2, health: { needs: [{}, {}] },
+    } } });
+    await reportBadge(d);
+    expect(d.calls).toContain("setBadgeCount:3");
+  });
   it("sends the Inbox's decision count to native", async () => {
     const d = deps({ setBadgeCount: true }, { "/api/inbox?view=decisions&page=0&pageSize=1": { status: 200, body: { decisions: 4 } } });
     await reportBadge(d);

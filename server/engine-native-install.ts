@@ -13,6 +13,7 @@
 // codex-<target>.tar.gz holds no rg and no bwrap, so it is not used. The package stays in place as it was built.
 // A temporary download lives in a folder only the owner can read, inside Murage's own data folder, and leaves on every path.
 // Nothing runs until its checksum has passed, and a file gets its execute bit only then.
+import { pinEngineAccount } from "./engine-account-env.ts";
 import { createHash } from "node:crypto";
 import { createWriteStream } from "./counted-fs.ts";
 import { createReadStream, existsSync } from "node:fs";
@@ -56,6 +57,7 @@ const PASSED_ENV = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SystemRoo
 export function nativeInstallEnv(options: { path?: string; temp: string; source?: NodeJS.ProcessEnv }): NodeJS.ProcessEnv {
   const source = options.source ?? process.env;
   const env: NodeJS.ProcessEnv = { PATH: options.path ?? "", TMPDIR: options.temp, TMP: options.temp, TEMP: options.temp };
+  pinEngineAccount(env);
   for (const name of PASSED_ENV) { const value = source[name]; if (value) env[name] = value; }
   return env;
 }

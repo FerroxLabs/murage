@@ -15,6 +15,8 @@
 // connection this page already had (REMOTE_OFFLINE_GRACE_MS) — otherwise
 // ordinary startup reads as "your computer is unreachable".
 import { useEffect, useRef, useState } from "react";
+import { Band, splitBand } from "./ui/Band";
+import { t } from "@/lib/i18n";
 import { WifiOff } from "lucide-react";
 
 import { uxCloud } from "@/lib/cloud-ux-copy";
@@ -42,7 +44,7 @@ export function remoteConnectionNotice(input: {
   // browser, retried with the same id for up to ten minutes, then handed back to the box) and the live stream reopens by
   // itself (src/lib/live-events.ts: backoff, and at once on the browser's "online" event, once the tab is showing).
   if (input.cloud === true) return uxCloud("ux.cloud.firstRun.unreachable");
-  return "Can't reach your Murage right now. Anything you type is kept, and this reconnects by itself once your computer is awake and online.";
+  return t("ux.face-g6c.band.remote");
 }
 
 /** The banner's own words, or null while it is not showing (the grace, connected, signed out). App calls it once, for this banner and for the slow-band gate. */
@@ -82,15 +84,5 @@ export function useRemoteConnectionNotice(connected: boolean, signedOut: boolean
 /** Presentational: the shell calls useRemoteConnectionNotice once and hands the result here AND to the slow-band gate, so the two never disagree. */
 export function RemoteConnectionBanner({ notice: text }: { notice: string | null }) {
   if (!text) return null;
-  return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="flex items-center justify-center gap-2 bg-raised px-4 py-2 text-[13px] font-medium text-ink"
-      style={{ paddingTop: "calc(env(safe-area-inset-top, 0px) + 0.5rem)" }}
-    >
-      <WifiOff size={14} className="shrink-0" aria-hidden="true" />
-      <span>{text}</span>
-    </div>
-  );
+  return <Band priority="remote" icon={WifiOff} tone="warn" {...splitBand(text)} />;
 }

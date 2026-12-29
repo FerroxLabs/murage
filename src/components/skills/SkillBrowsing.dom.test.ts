@@ -60,7 +60,13 @@ for (const surface of ["templates", "settings", "new bot"] as const) {
       // MAIN RULING 2026-11-14 Skills v2 (Sean lock 11-13): templates = SkillsBrowser, 100-row Show more + cross-topic search; reachability and stale-response proofs kept
       typeTemplateSearch("Unique"); await flush();
       expect(container.textContent).toContain("Skill 599");
-      await click("Teams"); await click("Skills");
+      for (const label of ["Teams", "Skills"]) {
+        const tab = [...container.querySelectorAll<HTMLButtonElement>('[role=tab]')].find(row => row.textContent?.startsWith(label));
+        expect(tab, label).toBeDefined();
+        await act(async () => { tab!.focus(); tab!.click(); });
+        await flush();
+        expect(tab?.getAttribute("aria-selected")).toBe("true");
+      }
       typeTemplateSearch("Unique"); await flush();
       expect(container.textContent).toContain("Skill 599");
       typeTemplateSearch(""); await flush();

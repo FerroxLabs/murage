@@ -291,6 +291,19 @@ test("a new request that sorts before the rows on the page is shown below them, 
   expect(await topOf(fetched)).toBeCloseTo(fetchedAt, 0);
 });
 
+test("with a mouse left below the list, a finger's tap on Approve answers that request (TODAYROWHEIGHT)", async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 442, height: 1400 }, hasTouch: true }), page = await context.newPage();
+  await page.goto(fx.origin + "/__today");
+  // the mouse opens the rest and stays where that button was; from here on a finger is used
+  await page.getByRole("button", { name: "and 3 more" }).click();
+  await expect(rows(page)).toHaveCount(6);
+  const push = row(page, "git push origin main");
+  await push.getByRole("button", { name: "Approve", exact: true }).tap();
+  await expectAnswered(push);
+  expect(answers()).toEqual(["req-push allow"]);
+  await context.close();
+});
+
 test("the next request never comes in under a pointer that waits on 'and 3 more'", async ({ page }) => {
   await page.goto(fx.origin + "/__today");
   const push = row(page, "git push origin main");

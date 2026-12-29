@@ -5,7 +5,7 @@
 // POST /api/groups/:id/messages, the shipped openai-compat engine against a local provider. The step that must not happen twice is one
 // of Murage's own tools whose every run leaves its own mark: save_prompt_block keeps each different text as a new version.
 import { randomUUID } from "node:crypto";
-import { rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -28,10 +28,10 @@ const api = async (method: string, path: string, body?: unknown) => {
 };
 
 /** Runs one goal to its end and returns its card and the room's rows. */
-const runGoal = async () => {
+const runGoal = async (lead = { instanceId: "lead", model: "fixture-1" }) => {
   const bots: Record<string, any> = {};
   for (const role of ["lead", "worker"] as const) {
-    const made = await api("POST", "/api/bots", { name: role === "lead" ? "Lead" : "Worker", modelSelection: { instanceId: role, model: "fixture-1" } });
+    const made = await api("POST", "/api/bots", { name: role === "lead" ? "Lead" : "Worker", modelSelection: role === "lead" ? lead : { instanceId: role, model: "fixture-1" } });
     expect(made.status).toBe(201);
     bots[role] = made.body.bot;
     expect((await raiseLevel(api, bots[role].id, { noLimits: true, acknowledgeNoLimits: true, autoReview: "off", computer: "off", browser: false, composio: false })).status).toBe(200);
@@ -46,7 +46,7 @@ const runGoal = async () => {
   }, { timeout: 60_000 }).toBe(true);
   // how often the step really ran, whoever ran it
   const blocks = (await api("GET", "/api/images/library")).body.blocks as Array<{ name: string; botId?: string; version: number }>;
-  const steps = blocks.filter((block) => block.name === "notice" && [bots.lead.id, bots.worker.id].includes(block.botId)).reduce((most, block) => Math.max(most, block.version), 0);
+  const steps = blocks.filter((block) => block.name === "notice" && [bots.lead.id, bots.worker.id].includes(block.botId)).reduce((sum, block) => sum + block.version, 0);
   return { run, steps };
 };
 
@@ -62,10 +62,12 @@ describe.skipIf(process.platform === "win32")("a room goal and a turn that ended
         const tool = (body.tools ?? []).map((entry: any) => String(entry.function.name)).find((name: string) => name.endsWith("save_prompt_block"));
         const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
         // a side request of the server (a title, a summary) is no turn of the member
-        const step: Step = tool ? plan[role].shift() ?? { say: "Nothing more." } : { say: "Fixture." };
-        if (tool) asked[role].push(text);
+        const member = tool || text.includes("You are the lead coordinator for a bounded team goal run.");
+        const step: Step = member ? plan[role].shift() ?? { say: "Nothing more." } : { say: "Fixture." };
+        if (member) asked[role].push(text);
         if ("status" in step) { response.writeHead(step.status, { "content-type": "application/json" }).end(JSON.stringify({ error: { message: "the fixture refuses" } })); return; }
-        const call = { id: `call_${asked[role].length}_${randomUUID()}`, type: "function", function: { name: tool, arguments: JSON.stringify({ name: "notice", text: `notice text ${randomUUID()}` }) } };
+        // A provider can still ask for a tool it remembers even if it is no longer offered.
+        const call = { id: `call_${asked[role].length}_${randomUUID()}`, type: "function", function: { name: tool ?? "agents_save_prompt_block", arguments: JSON.stringify({ name: "notice", text: `notice text ${randomUUID()}` }) } };
         const message = "act" in step ? { role: "assistant", content: null, tool_calls: [call] } : { role: "assistant", content: step.say };
         const finish = "act" in step ? "tool_calls" : step.end ?? "stop";
         if (body.stream !== true) { response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ choices: [{ index: 0, message, finish_reason: finish }], usage })); return; }
@@ -80,6 +82,10 @@ describe.skipIf(process.platform === "win32")("a room goal and a turn that ended
     fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
       const fs = await import("node:fs"), path = await import("node:path");
       const file = path.join(process.env.MURAGE_DATA_DIR, "config.json"), cfg = JSON.parse(fs.readFileSync(file, "utf8"));
+      cfg.instances.verification.environment = {
+        FAKE_CLAUDE_SCRIPT: JSON.stringify([[["tool", "Sent."], ["fail", "error_max_turns"]]]),
+        FAKE_CLAUDE_SCRIPT_STATE: path.join(process.env.MURAGE_DATA_DIR, "lead-turns"),
+      };
       for (const role of ["lead", "worker"]) cfg.instances[role] = { driver: "openai-compat", displayName: "Fixture AI", config: { url: ${JSON.stringify(url)} + "/" + role + "/v1", key: "fixture", model: "fixture-1" } };
       fs.writeFileSync(file, JSON.stringify(cfg));
       // The step runs for real; only the way the engine tells it is changed here, to what other engines send (stepMayHaveRun names them)
@@ -145,11 +151,67 @@ describe.skipIf(process.platform === "win32")("a room goal and a turn that ended
     expect(run.status).toBe("completed");
   }, 120_000);
 
-  it("a lead did the step and was then cut: it is done once, and the owner reads why the goal stopped", async () => {
+  it.each([
+    ["its answer was cut", { say: "The notice is out and", end: "length" }],
+    ["its provider refused the next request", { status: 503 }],
+  ] as Array<[string, Step]>)("a lead did the step, then %s: it goes on once, told not to repeat it, and the goal is finished", async (_what, broken) => {
+    plan.lead = [{ act: true }, broken, FINISH];
+    const { run, steps } = await runGoal();
+    expect(steps, "the step ran once").toBe(1);
+    expect(asked.lead).toHaveLength(3);
+    expect(asked.lead[2]).toMatch(/Your own last turn ended early[^"]*already ran[^"]*Do not repeat them/);
+    expect(JSON.parse(asked.lead[2]!).tools).toBeUndefined();
+    expect(run).toMatchObject({ status: "completed", detail: "The notice went out." });
+  }, 120_000);
+
+  it("a lead with native tools stops after an interrupted action", async () => {
+    const instances = (await api("GET", "/api/instances")).body.instances;
+    const model = instances.find((entry: any) => entry.instanceId === "verification").models.options[0].id;
+    const { run } = await runGoal({ instanceId: "verification", model });
+    expect(readFileSync(join(fixture.info.dataDir, "lead-turns"), "utf8")).toBe("1");
+    expect(run).toMatchObject({ status: "failed", turnCount: 1 });
+    expect(run.detail).toContain("some of its steps already ran");
+  }, 120_000);
+
+  it("a lead tries the action again after a cut and can only finish the text", async () => {
     plan.lead = [{ act: true }, { say: "The notice is out and", end: "length" }, { act: true }, FINISH];
     const { run, steps } = await runGoal();
     expect(steps, "the step ran once").toBe(1);
-    expect(asked.lead).toHaveLength(2);
+    expect(asked.lead).toHaveLength(4);
+    for (const body of asked.lead.slice(2)) expect(JSON.parse(body).tools).toBeUndefined();
+    expect(run).toMatchObject({ status: "completed", detail: "The notice went out." });
+  }, 120_000);
+
+  it("a lead cannot send a teammate to repeat the action after a cut", async () => {
+    plan.lead = [{ act: true }, { say: "The notice is out and", end: "length" }, ASSIGN, FINISH];
+    plan.worker = [{ act: true }, { say: "Sent." }];
+    const { run, steps } = await runGoal();
+    expect(asked.worker).toHaveLength(0);
+    expect(steps).toBe(1);
+    expect(run.status).toBe("failed");
+  }, 120_000);
+
+  it("a lead cut again while finishing the text gets no further attempt", async () => {
+    plan.lead = [{ act: true }, { say: "The notice is out and", end: "length" }, { say: "And again", end: "length" }, FINISH];
+    const { run, steps } = await runGoal();
+    expect(asked.lead).toHaveLength(3);
+    expect(steps).toBe(1);
+    expect(run.status).toBe("failed");
+  }, 120_000);
+
+  it("an empty filtered continuation ends the goal without another request", async () => {
+    plan.lead = [{ act: true }, { say: "The notice is out and", end: "length" }, { say: "", end: "content_filter" }, FINISH];
+    const { run, steps } = await runGoal();
+    expect(asked.lead).toHaveLength(3);
+    expect(steps).toBe(1);
+    expect(run.status).toBe("failed");
+  }, 120_000);
+
+  it("a lead whose turn ends early twice: the goal stops there, and the owner reads why", async () => {
+    plan.lead = [{ act: true }, { say: "The notice is out and", end: "length" }, { act: true }, { say: "And again", end: "length" }, { act: true }, FINISH];
+    const { run, steps } = await runGoal();
+    expect(steps, "the step ran once").toBe(1);
+    expect(asked.lead).toHaveLength(4);
     expect(run).toMatchObject({ status: "failed", detail: "Lead's turn ended early after some of its steps already ran, so the goal stopped here instead of doing them twice. Check what is done, then send a goal for what is left." });
   }, 120_000);
 });

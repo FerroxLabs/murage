@@ -15,7 +15,7 @@ import { basename, isAbsolute, join } from "node:path";
 
 import type { ModelCatalog } from "../contracts.ts";
 import { mergeFluxCatalog } from "../flux-surface.ts";
-import { execCli, killCliTree, spawnCli } from "../procs.ts";
+import { cliVersionReader, execCli, killCliTree, spawnCli } from "../procs.ts";
 import "./codex-scope-spec.ts"; // registers how a scope this process did not build is rebuilt
 import { currentScopeHome, scopedCliHomeRoot, withScopeRetry } from "./scoped-cli-home.ts";
 import { mergeLocalInject } from "./local-inject.ts";
@@ -421,8 +421,18 @@ async function probeProviderModels(
   }
 }
 
-export class CodexCatalogUpdateRequired extends Error {
-  constructor() { super("Update Codex to 0.169.1 or newer: model support could not be established from the installed engine."); }
+export class CodexCatalogUnavailable extends Error {
+  readonly setupAction?: "repair";
+  readonly version?: string;
+  constructor(message: string, setupAction?: "repair", version?: string) {
+    super(message);
+    this.setupAction = setupAction;
+    this.version = version;
+  }
+}
+
+export class CodexCatalogUpdateRequired extends CodexCatalogUnavailable {
+  constructor(version: string) { super("Update Codex to 0.169.1 or newer: model support could not be established from the installed engine.", undefined, version); }
 }
 
 /** Local slugs Codex already knows, plus the authoritative visible CLI rows. */
@@ -436,10 +446,14 @@ export async function readCodexModelCatalog(
   if (!official && !officialFallback && cli) {
     // The pinned cloud binary establishes this support floor. A successful live
     // list or a previously qualified catalog needs no static fallback assumption.
-    const version = await new Promise<string | undefined>(resolve => {
-      execCli(cli, ["--version"], { timeout: 8000, env }, (error, stdout) => resolve(error ? undefined : stdout));
+    const read = cliVersionReader("codex");
+    const probe = await new Promise<ReturnType<typeof read>>(resolve => {
+      execCli(cli, ["--version"], { timeout: 8000, env }, (error, stdout) => resolve(read(error, stdout)));
     });
-    if (!versionAtLeast(version, [0, 169, 1])) throw new CodexCatalogUpdateRequired();
+    if ("reason" in probe) throw new CodexCatalogUnavailable(probe.reason, probe.setupAction);
+    const { version } = probe;
+    if (!versionAtLeast(version, [0, 0, 0])) throw new CodexCatalogUnavailable("Murage could not check this version. Update Codex to a supported version.", "repair");
+    if (!versionAtLeast(version, [0, 169, 1])) throw new CodexCatalogUpdateRequired(version);
     if (!versionAtLeast(version, [0, 177, 3])) official = { ...STATIC_CODEX_MODELS, options: STATIC_CODEX_MODELS.options.filter(option => option.id !== CODEX_ASTRA_6_3) };
   }
   official ??= officialFallback ?? STATIC_CODEX_MODELS;

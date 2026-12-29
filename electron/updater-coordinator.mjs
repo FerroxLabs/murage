@@ -44,7 +44,7 @@ export function createInstallWitness(events) {
 //   stallMs              how long Squirrel may stay silent after quitAndInstall
 // `launchPause` (electron/update-launch-pause.mjs) takes down the OS jobs that start the executable on a timer just
 // before quitAndInstall, and puts them back if the install stalls or fails (the next start puts them back otherwise).
-export function createUpdaterCoordinator(updater, setState, { handOffInstall = null, nativeUpdater = null, beforeInstall = null, launchPause = null, verifyDownload = null, fallbackFeed = null, ringFeed = null, installerFallback = null, returnAuthority = null, windowsStageFile = null, windowsProcessOutput, setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now, staleAfterMs } = {}) {
+export function createUpdaterCoordinator(updater, setState, { isMetered = null, handOffInstall = null, nativeUpdater = null, beforeInstall = null, launchPause = null, verifyDownload = null, fallbackFeed = null, ringFeed = null, installerFallback = null, returnAuthority = null, windowsStageFile = null, windowsProcessOutput, setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now, staleAfterMs } = {}) {
   let checkOperation = null;
   // The version the staged download carries; the installer offer names it.
   let downloadedVersion = null;
@@ -66,6 +66,7 @@ export function createUpdaterCoordinator(updater, setState, { handOffInstall = n
   let downloadOperation = null;
   let installOperation = null;
   let downloadedCandidate = null;
+  let failedBackup = null;
   // An opted-in verifier returns a recheck of the same signed digests. It
   // runs again at each install boundary, including cached continuation.
   let verifiedDownload = null;
@@ -268,6 +269,7 @@ export function createUpdaterCoordinator(updater, setState, { handOffInstall = n
       return;
     }
     if (checkOwnsState()) {
+      if (checkOperation) checkOperation.offer = info?.version;
       setState({ status: "available", version: info?.version, message: undefined, ...notesPatch(info) });
     }
   });
@@ -363,6 +365,11 @@ export function createUpdaterCoordinator(updater, setState, { handOffInstall = n
     checkOperation = operation;
     try {
       operation.promise = runCheck(operation)
+        .then(async result => {
+          if (isMetered && operation.offer && operation.offer === result?.updateInfo?.version && result.isUpdateAvailable === true
+              && !operation.failed && checkOwnsState() && !returnAuthority?.userQuitRequested) await download(true);
+          return result;
+        })
         .catch((error) => {
           if (!operation.supersededByDownload) handleRejectedOperation(operation.manual, error);
         })
@@ -377,7 +384,7 @@ export function createUpdaterCoordinator(updater, setState, { handOffInstall = n
     return operation.promise;
   }
 
-  function download() {
+  function download(automatic = false) {
     if (installOperation) return Promise.resolve();
     if (ringRefusedOffer) return Promise.resolve();
     // Admission in flight vouches for the staged files: nothing may replace them until it settles.
@@ -388,9 +395,10 @@ export function createUpdaterCoordinator(updater, setState, { handOffInstall = n
 
     const operation = { downloadedInfo: null, failed: false, promise: null };
     downloadOperation = operation;
+    failedBackup = null;
+    downloadedFiles = null;
+    downloadedCandidate = null;
     if (verifyDownload) {
-      downloadedFiles = null;
-      downloadedCandidate = null;
       verifiedDownload = null;
       verificationRefusal = null;
     }
@@ -428,13 +436,24 @@ export function createUpdaterCoordinator(updater, setState, { handOffInstall = n
     // — the UI reads a missing percent as "starting".
     setState({ status: "downloading" });
     try {
-      operation.promise = Promise.resolve(windowsStageFile ? requireStageClear().then(() => updater.downloadUpdate()) : updater.downloadUpdate())
+      const transfer = () => windowsStageFile ? requireStageClear().then(() => updater.downloadUpdate()) : updater.downloadUpdate();
+      operation.promise = Promise.resolve(automatic && isMetered ? Promise.resolve().then(isMetered).catch(() => false).then(metered => {
+        if (metered || returnAuthority?.userQuitRequested) {
+          operation.failed = true;
+          actionOwnsState = false;
+          setState({ status: "available", action: "metered" });
+          return;
+        }
+        return transfer();
+      }) : transfer())
         .then(async (result) => {
           if (operation.failed) return result;
           startNativeStageTimeout?.();
           if (!(await nativeStage)) return result;
           if (!operation.failed) {
-            downloadedFiles = Array.isArray(result) ? result.filter((file) => typeof file === "string") : null;
+            if (!operation.downloadedInfo || !Array.isArray(result) || !result.length || result.some(file => typeof file !== "string" || !file))
+              throw new Error("Update download incomplete.");
+            downloadedFiles = result;
             downloadedCandidate = null;
             if (verifyDownload) verifiedDownload = await verifyDownloadedFiles(downloadedFiles, operation.downloadedInfo?.version);
             if (operation.failed) return result;
@@ -487,8 +506,8 @@ export function createUpdaterCoordinator(updater, setState, { handOffInstall = n
     throw Object.assign(new Error(RING_UNCONFIRMED), { ringRetry: "install" });
   }
   let ringAdmission = null;
-  function install() {
-    if (!ringFeed || installOperation || downloadOperation || !downloadedFiles?.length || returnAuthority?.userQuitRequested) return installAdmitted();
+  function install(proceed = false) {
+    if (!ringFeed || installOperation || downloadOperation || !downloadedFiles?.length || returnAuthority?.userQuitRequested) return installAdmitted(proceed);
     if (ringAdmission) return ringAdmission;
     const admittedFiles = downloadedFiles;
     ringAdmission = admitRing(downloadedVersion)
@@ -496,13 +515,13 @@ export function createUpdaterCoordinator(updater, setState, { handOffInstall = n
         ringAdmission = null;
         // Only the exact staged download that was admitted may launch.
         if (downloadedFiles !== admittedFiles) throw Object.assign(new Error(RING_UNCONFIRMED), { ringRetry: "install" });
-        return installAdmitted();
+        return installAdmitted(proceed);
       })
       .catch((error) => { ringAdmission = null; actionOwnsState = true; routeError(true, error); retryAction = error?.ringRetry ?? "install"; });
     return ringAdmission;
   }
 
-  function installAdmitted() {
+  function installAdmitted(proceed) {
     if (returnAuthority?.userQuitRequested) return Promise.resolve({status:"stopped"});
     if (installOperation) return installOperation.promise;
     if (downloadOperation) return downloadOperation.promise;
@@ -575,7 +594,16 @@ export function createUpdaterCoordinator(updater, setState, { handOffInstall = n
           await checkWindowsInstallPublisher(downloadedFiles);
           if (installOperation !== operation || revoked(operation)) return { status: "stopped" };
         }
-        return beforeInstall?.(candidate);
+        const withoutBackup = candidate && failedBackup?.candidateId === candidate.candidateId
+          ? { ...failedBackup, proceed: proceed === true } : undefined;
+        failedBackup = null;
+        const decision = await beforeInstall?.(candidate, withoutBackup);
+        if (decision?.status === "backup-failed" && candidate && installOperation === operation && !revoked(operation)) {
+          failedBackup = { candidateId: candidate.candidateId, revision: decision.revision, jobId: decision.jobId };
+          setState({ status: "downloaded", version: downloadedVersion, action: "backup-failed" });
+          return { status: "stopped" };
+        }
+        return decision;
       }).then(verifyDownload ? async (decision) => {
         if (decision?.status === "stopped") return stop(operation);
         if (decision?.status !== "deferred") await recheckDownload();
@@ -626,6 +654,7 @@ export function createUpdaterCoordinator(updater, setState, { handOffInstall = n
       assertCandidateManifest(candidate, checked.updateInfo);
       // The normal verifier may reuse its cache or transfer the same candidate
       // once. No private state seeding, arbitrary path install or retry loop.
+      active();
       const files = await updater.downloadUpdate();
       active();
       if (verifyDownload) {

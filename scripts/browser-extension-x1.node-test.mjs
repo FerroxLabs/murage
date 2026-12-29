@@ -183,7 +183,7 @@ test('RES-007: Stop, Pause and unshare disarm the page guard through the dispose
 test('SEC-008: an incognito tab is refused before anything about it is stored', async () => {
   const f = fixture(); await f.init();
   f.tabs.set(50, { id: 50, url: 'https://allowed.test/private-window-page', incognito: true });
-  const r = await f.runtime.handlePanel({ action: 'share', bindingId: 'bot_a', tabId: 50 }).catch(e => ({ error: e.code }));
+  const r = await f.runtime.handlePanel({ action: 'share', bindingId: 'bot_a', tabId: 50, generation: 1 }).catch(e => ({ error: e.code }));
   assert.equal(r.error ?? r.code, 'incognito_denied');
   assert.ok(!JSON.stringify(f.stored).includes('private-window-page'), 'no address from a private window is persisted');
   assert.ok(!JSON.stringify(await f.status()).includes('private-window-page'));

@@ -294,7 +294,13 @@ export class IndependentThreadRuns<T> {
 
   /** Re-examine every waiter: a holder may have become one worth not waiting
    * behind (it started waiting for the person) without releasing anything. */
-  recheck(): void { if (this.waiters.length) this.pump(); }
+  recheck(routineBotId?: string): void {
+    // An approval changes the owner's wait message even when the same routine still holds the screen.
+    if (routineBotId) for (const waiter of this.waiters) {
+      if (this.ownerSends.has(waiter.owner.generation) && this.get(waiter.owner.threadId)?.botId === routineBotId) waiter.shown = undefined;
+    }
+    if (this.waiters.length) this.pump();
+  }
 
   /** Whether this generation is waiting for a shared resource. */
   waiting(owner: TurnOwner): boolean { return this.waiters.some(waiter => sameOwner(waiter.owner, owner)); }
@@ -513,7 +519,7 @@ export class IndependentThreadRuns<T> {
     return Boolean(run && this.current(owner) && run.phase !== "stopping" && run.phase !== "settling" && run.phase !== "rebuilding");
   }
 
-  private blockersFor(resources: readonly string[], owner: TurnOwner, before: number): ResourceBlocker[] {
+  blockersFor(resources: readonly string[], owner: TurnOwner, before = this.waiters.length): ResourceBlocker[] {
     return [
       ...this.resources.conflicts(resources, owner).map(blocker => ({ ...blocker, queued: false })),
       ...this.queuedAhead(resources, owner, before),

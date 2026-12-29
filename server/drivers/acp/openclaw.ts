@@ -37,6 +37,7 @@ import { registerBusyloopPayloadSite } from "../../../shared/flux-route.ts";
 // argv is built; a future `config.url` / `config.tokenFile` extends it there
 // (the token goes in a file, never in argv), and `decodeExtra` below is where
 // the new fields would be validated.
+import en from "../../../src/locales/en.json" with { type: "json" };
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { writeFileAtomic } from "../../atomic.ts";
@@ -226,6 +227,8 @@ export async function applyOpenclawAskStop(ctx: { env: Record<string, string | u
   } catch { throw new AskStopRefusal(OPENCLAW_DENY_REFUSAL); }
 }
 
+class OpenclawCoverageRefusal extends AskStopRefusal {}
+
 /** These independent boundaries require proof beyond permissionMode or a tool catalog.
  * No installed-package verifier is available yet. Production therefore refuses by default.
  * The injected verifier is an internal seam for isolated fixtures, never a user configuration flag
@@ -238,14 +241,14 @@ export function createOpenclawPrePromptGuard(deps: {
 } = {}): NonNullable<AcpSupport["prePrompt"]> {
   return {
     notice: (turn) => (turn.permissionNow?.() ?? turn).noLimits === true ? undefined : OPENCLAW_READ_ONLY_NOTICE,
-    refusal: OPENCLAW_DENY_REFUSAL,
+    refusal: error => error instanceof OpenclawCoverageRefusal ? en["openclaw.guidance"] : OPENCLAW_DENY_REFUSAL,
     async apply(ctx) {
       await applyOpenclawAskStop(ctx, deps.call, deps.dataDir, deps.probeVersion);
       if ((ctx.turn.permissionNow?.() ?? ctx.turn).noLimits === true) return; // exec approvals remain on: OPENCLAW_NO_LIMITS_DIRECTIVE
       const coverage = await deps.verifyCoverage?.(ctx);
       if (!coverage || coverage.refusedReads !== true || coverage.skillRoots !== true || coverage.extraTools !== true
         || coverage.nativeHarnesses !== true || coverage.delegation !== true || coverage.readBoundary !== true) {
-        throw new AskStopRefusal(OPENCLAW_DENY_REFUSAL);
+        throw new OpenclawCoverageRefusal(OPENCLAW_DENY_REFUSAL);
       }
     },
   };

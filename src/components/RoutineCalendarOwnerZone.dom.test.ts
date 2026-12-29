@@ -68,7 +68,7 @@ function card(container: HTMLElement, name: string): HTMLElement {
   if (!found) throw new Error(`no ${name} card on 9 December`);
   return found;
 }
-const hourDrawn = (element: HTMLElement) => parseFloat(element.style.top) / 64;
+const hourDrawn = (element: HTMLElement) => parseFloat(element.style.top) / 52;
 function dragTo(element: HTMLElement, hour: number) {
   const data = new Map<string, string>();
   const transfer = { types: [] as string[], effectAllowed: "", dropEffect: "", setData: (k: string, v: string) => { data.set(k, v); transfer.types.push(k); }, getData: (k: string) => data.get(k) ?? "" };
@@ -78,7 +78,7 @@ function dragTo(element: HTMLElement, hour: number) {
     act(() => { target.dispatchEvent(event); });
   };
   fire(element, "dragstart");
-  fire(element.closest("[role=gridcell]")!, "drop", hour * 64);
+  fire(element.closest("[role=gridcell]")!, "drop", hour * 52);
 }
 const patchBody = (path: string) => {
   const sent = fixture.api.mock.calls.find(([p, init]) => p === path && init?.method === "PATCH");

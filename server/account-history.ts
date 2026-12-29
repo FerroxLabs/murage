@@ -3,6 +3,7 @@
 import { localEngineLabel, LOCAL_ENGINE_LABELS } from "../shared/local-models.ts";
 import { engineChangedLine } from "../shared/chat-engine-notes.ts";
 import { backupRefusalLine } from "./limit-backup-gate.ts";
+import { billingLabel, limitBillingRead } from "./limit-backup.ts";
 import { channelReplyPacks } from "./channels/reply-text.ts";
 import { TEAM_INCIDENT_REPORT_HEADER } from "./team-incidents.ts";
 import type { RoutineRun } from "./routines.ts";
@@ -36,7 +37,7 @@ function neutralLine(line: string, engine: string): string {
     const end = afterTime === undefined ? text.length - afterEngine.length : text.lastIndexOf(afterEngine);
     if (end > beforeEngine.length) return prefix + beforeEngine + engine + text.slice(end);
   }
-  const match = /^(.{1,160})( (?:is (?:still )?at its (?:own )?limit\b|finished without a reply, an image or a tool result|closed(?: \([^)]*\))? before it finished its reply|stopped because (?:a connected app|this conversation's memory|Murage closed)|is hidden in Settings, so it did not take over|is no longer set up, so it did not take over|cannot run right now, so it did not take over|is busy right now\. Your message is kept|keeps turning this request down\. Your message is kept).*)$/s.exec(text);
+  const match = /^(.{1,160})( (?:is (?:still )?at its (?:own )?limit\b|finished without a reply, an image or a tool result|closed(?: \([^)]*\))? before it (?:finished its reply|got your message)|stopped because (?:a connected app|this conversation's memory|Murage closed)|is hidden in Settings, so it did not take over|is no longer set up, so it did not take over|cannot run right now, so it did not take over|is busy right now\. Your message is kept|keeps turning this request down\. Your message is kept).*)$/s.exec(text);
   return match && !Object.values(LOCAL_ENGINE_LABELS).includes(match[1]) ? prefix + engine + match[2] : line;
 }
 
@@ -109,7 +110,10 @@ export function neutralAccountHistory(row: Message): Message {
   const card = row.card;
   if (card?.outsideEngine) result = { ...result, card: { ...card, outsideEngine: { ...card.outsideEngine, name: localEngineLabel(card.outsideEngine.driver) } } };
   if (card?.tool === "murage_limit_offer" && Array.isArray(card.limitOffer?.choices) && Array.isArray(card.options)) {
+    const read = limitBillingRead.get(row.id);
     const choices = card.limitOffer.choices.map((choice, index) => {
+      const now = read?.[index];
+      if (now) return { ...choice, billing: now, label: `Account ${index + 1} (${billingLabel(now)})` };
       const suffix = typeof choice?.label === "string" && / \((?:your plan|your key|Flux credit|billing unknown)\)$/.exec(choice.label);
       return { ...choice, label: `Account ${index + 1}${suffix ? suffix[0] : ""}` };
     });

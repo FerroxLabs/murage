@@ -89,6 +89,7 @@ async function firstTurn(row: Row, engine: Record<string, string> = { FAKE_ACP_M
     letGo: warned.mock.calls.map(call => /mount unavailable mount="([^"]+)"/.exec(String(call[0]))?.[1]).filter(Boolean),
     engines: readFileSync(spawns, "utf8").split("\n").filter(Boolean).length,
     startLimits: readFileSync(rpc, "utf8").match(/startupTimeoutMs/g) ?? [],
+    told: /\[Murage: the tools for [^\]]*? are missing from this turn/.exec(readFileSync(rpc, "utf8"))?.[0],
     prompted: readFileSync(rpc, "utf8").includes('"session/prompt"'),
     calls: readFileSync(tools, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line).text),
     notices: events.filter(e => e.type === "item.started" && String(e.title).startsWith("Murage couldn't use")).map(e => e.title),
@@ -98,7 +99,7 @@ async function firstTurn(row: Row, engine: Record<string, string> = { FAKE_ACP_M
 
 it("the owner's first message has Murage's tools beside an added server that never lists its own, and the notice names that one", async () => {
   const r = await firstTurn({ agents: LISTS, memory: LISTS, custom: { added: HANGS } });
-  expect(r).toMatchObject({ ok: true, calls: ["ECHO"], notices: ["Murage couldn't use the added for this reply."], letGo: ["added"], chip: false });
+  expect(r).toMatchObject({ ok: true, calls: ["ECHO"], notices: ["Murage couldn't use the added (it did not answer) for this reply."], letGo: ["added"], chip: false, told: "[Murage: the tools for added (it did not answer) are missing from this turn" });
   expect(r.tookMs).toBeLessThan(19_000);
 }, 60_000);
 it("a delegated turn beside that server starts, with Murage's tools", async () => {
@@ -106,7 +107,7 @@ it("a delegated turn beside that server starts, with Murage's tools", async () =
 }, 60_000);
 it("an added server that did answer is kept; only the one that did not is let go", async () => {
   expect(await firstTurn({ agents: LISTS, custom: { good: LISTS, stuck: HANGS } }))
-    .toMatchObject({ ok: true, calls: ["ECHO"], notices: ["Murage couldn't use the stuck for this reply."] });
+    .toMatchObject({ ok: true, calls: ["ECHO"], notices: ["Murage couldn't use the stuck (it did not answer) for this reply."] });
 }, 60_000);
 it("a browser that never lists its tools does not cost the owner Murage's tools", async () => {
   expect(await firstTurn({ agents: LISTS, memory: LISTS, browser: HANGS })).toMatchObject({ ok: true, calls: ["ECHO"], notices: ["Murage couldn't use the browser for this reply."] });
@@ -149,7 +150,7 @@ it.skipIf(process.platform === "win32")("a server let go for one reply is tried 
   vi.stubEnv("MURAGE_ACP_POOL", "1"); setWarmAcpReuseSource(() => ({ warmAcpReuse: true })); setWarmS2rSource(() => ({ warmS2r: true }));
   const r = await firstTurn({ agents: LISTS, custom: { added: SWITCH }, hungFirst: true }, { FAKE_ACP_MCP_BATCH: "1", FAKE_ACP_PSCOPE_MCP_CALL: "added:proof_echo" });
   expect(r).toMatchObject({ ok: true, calls: ["ECHO"], notices: [] });
-  expect((recorder!.events as unknown as Array<Record<string, any>>).filter(e => String(e.title).startsWith("Murage couldn't use")).map(e => e.title)).toContain("Murage couldn't use the added for this reply.");
+  expect((recorder!.events as unknown as Array<Record<string, any>>).filter(e => String(e.title).startsWith("Murage couldn't use")).map(e => e.title)).toContain("Murage couldn't use the added (it did not answer) for this reply.");
 }, 90_000);
 it.skipIf(process.platform === "win32")("a kept engine whose memory stops answering is replaced, and the new one still has bot messaging", async () => {
   // As in the product (4 s of 20 s), the check of the kept tools ends before the message's own window does.
@@ -158,7 +159,7 @@ it.skipIf(process.platform === "win32")("a kept engine whose memory stops answer
   expect(await firstTurn({ agents: LISTS, memory: SWITCH, keptFirst: true })).toMatchObject({ ok: true, engines: 2, calls: ["ECHO"], notices: ["Murage couldn't use the memory for this reply."] });
 }, 90_000);
 it("a server that answers tools/list with an error does not keep the silent one connected, and is not let go itself", async () => {
-  expect(await firstTurn({ agents: LISTS, custom: { toolless: ERRORS, stuck: HANGS } })).toMatchObject({ ok: true, calls: ["ECHO"], letGo: ["stuck"], notices: ["Murage couldn't use the stuck for this reply."] });
+  expect(await firstTurn({ agents: LISTS, custom: { toolless: ERRORS, stuck: HANGS } })).toMatchObject({ ok: true, calls: ["ECHO"], letGo: ["stuck"], notices: ["Murage couldn't use the stuck (it did not answer) for this reply."] });
 }, 60_000);
 it.skipIf(process.platform === "win32")("Murage's own check of a kept engine's tools is not Fuigo asking: a memory the new engine never got to ask is treated as in 1.0.26", async () => {
   vi.stubEnv("MURAGE_MCP_RECOVERY_MS", "9000");

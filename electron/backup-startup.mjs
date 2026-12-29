@@ -1,11 +1,19 @@
+import { newer } from "./mac-install-guard.mjs";
+
 /** Startup routing uses the durable reconciliation decision, never an error sentence. */
-export function backupStartupDispatch({host, backupMode=false, closed=false, publish=()=>{}}) {
+export function backupStartupDispatch({host, runningVersion, backupMode=false, closed=false, publish=()=>{}}) {
   const decision=host?.reconcileStartup()??{blocked:false};
   if(decision.blocked)return {...decision,route:closed?'closed-blocked':'recovery',consumeBackupMode:false};
   try{publish();}catch{/* Health publication cannot change backup authority. */}
   if(closed)return {...decision,route:'closed',consumeBackupMode:false};
   const status=host?.internalStatus();
   if(status?.phase==='handoff-armed')return {...decision,route:'offline',consumeBackupMode:false};
+  if(status?.phase==="needs-review"&&status.job?.handoff?.upgrade&&status.enabled&&status.schedule.preUpgrade&&!status.restoreDeferred){
+    if(newer(status.job.handoff.upgrade.version,runningVersion))
+      return {...decision,route:'upgrade-failed',consumeBackupMode:true};
+    host.dismissFailedUpgrade(status);
+    return {...decision,route:'workspace',consumeBackupMode:true};
+  }
   if(host?.pendingUpgrade())return {...decision,route:'upgrade',consumeBackupMode:false};
   const consumeBackupMode=status?.phase==='waiting'||(status?.phase==='needs-review'&&decision.consumedNonUpgradeHandoff===true);
   return {...decision,route:backupMode&&!consumeBackupMode?'recovery':'workspace',consumeBackupMode};

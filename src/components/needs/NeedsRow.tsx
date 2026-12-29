@@ -19,7 +19,7 @@
 // carries the name Show details, and the whole row takes a mouse press or a tap. Kit exceptions, both on purpose: the
 // line never gets the kit's cut (R1-04: nobody answers words they could not see), and the <li> is this file's own,
 // because the door's key model, hold and swipe live on it.
-import { useCallback, useRef, type MouseEvent, type ReactNode, type Ref, type TouchEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode, type Ref, type TouchEvent } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { t } from "@/lib/i18n";
 import { useNarrowViewport } from "@/lib/media-query";
@@ -35,6 +35,8 @@ export interface NeedsRowProps {
   meta: string;
   avatar?: ReactNode;
   open: boolean;
+  preview?: boolean;
+  current?: boolean;
   /** "came back" after a snooze ran out */
   cameBack?: boolean;
   onToggle: () => void;
@@ -58,10 +60,18 @@ export function isSwipeLeft(dx: number, dy: number): boolean {
   return dx <= -SWIPE_MIN && Math.abs(dy) * 2 < Math.abs(dx);
 }
 
-export function NeedsRow({ id, line, meta, avatar, open, cameBack, onToggle, children, headRef, actions, details = false, onNotNow, onNext }: NeedsRowProps) {
+export function NeedsRow({ id, line, meta, avatar, open, preview, current, cameBack, onToggle, children, headRef, actions, details = false, onNotNow, onNext }: NeedsRowProps) {
   const bodyId = `needs-row-body-${id}`;
   const phone = useNarrowViewport();
-  const inline = open && !phone;
+  const [previewClosed, setPreviewClosed] = useState(false);
+  // A desktop preview starts expanded. Once opened explicitly, closing the card must also hide the preview.
+  useEffect(() => { if (open && preview && !phone) setPreviewClosed(true); }, [open, preview, phone]);
+  const expanded = open || Boolean(preview && !phone && !previewClosed);
+  const inline = phone ? preview && !open : expanded;
+  const toggle = () => {
+    if (expanded && !open) setPreviewClosed(true);
+    else onToggle();
+  };
   const sheet = open && phone;
   const start = useRef<{ x: number; y: number } | null>(null);
   const swipes = phone && !open && onNotNow;
@@ -81,13 +91,13 @@ export function NeedsRow({ id, line, meta, avatar, open, cameBack, onToggle, chi
   // The row takes the press too. Its buttons keep their own, and marking the words to copy them opens nothing.
   const pressRow = (event: MouseEvent<HTMLDivElement>) => {
     if ((event.target as HTMLElement).closest("button, a, input, [data-needs-actions]") || window.getSelection()?.toString()) return;
-    onToggle();
+    toggle();
   };
-  const toggleName = details ? (open ? t("ux.l2b.door.hideDetails") : t("ux.l2b.door.details")) : open ? t("ux.l2b.door.close") : t("ux.l2b.door.open");
+  const toggleName = details ? (expanded ? t("ux.l2b.door.hideDetails") : t("ux.l2b.door.details")) : open ? t("ux.l2b.door.close") : t("ux.l2b.door.open");
   // One element names the entry at a time: the row, or on a phone the open sheet (portalled to the end of the body, it carries
   // data-needs-row so the door's key model finds its row). Two elements with the same marker made the entry ambiguous.
   return (
-    <li data-needs-row={sheet ? undefined : id} data-open={open ? "true" : "false"} data-swipe={swipes ? "not-now" : undefined} data-lead={avatar ? "" : undefined} {...touch} className="lk-item">
+    <li data-needs-row={sheet ? undefined : id} data-open={open ? "true" : "false"} data-swipe={swipes ? "not-now" : undefined} data-lead={avatar ? "" : undefined} {...touch} className={current ? "lk-item rounded-xl bg-accent/5" : "lk-item"}>
       <div className="lk-row cursor-pointer" data-press="" data-acts="answer" onClick={pressRow}>
         {avatar && <span aria-hidden className="lk-row-lead">{avatar}</span>}
         <div className="lk-row-main">
@@ -102,7 +112,7 @@ export function NeedsRow({ id, line, meta, avatar, open, cameBack, onToggle, chi
         <div className="lk-row-acts" data-needs-actions="">
           <div className="lk-answers">{!open && actions}</div>
           <span ref={headSlot} className="ms-auto flex">
-            <IconButton icon={open ? ChevronUp : ChevronDown} name={toggleName} data-needs-open={id} aria-expanded={open} aria-controls={open ? bodyId : undefined} onClick={onToggle} />
+            <IconButton icon={expanded ? ChevronUp : ChevronDown} name={toggleName} data-needs-open={id} aria-expanded={expanded} aria-controls={expanded ? bodyId : undefined} onClick={toggle} />
           </span>
         </div>
       </div>

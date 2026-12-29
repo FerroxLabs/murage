@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { sw } from "@/lib/settings-words";
@@ -19,7 +20,7 @@ export interface WhatsAppPairingRequest { id: string; name: string | null; numbe
 export interface WhatsAppStatus {
   state: WhatsAppLinkState; linked: boolean; enabled: boolean; busy: boolean; error: string | null; blockedReason: string | null;
   nextRetryAt: number | null; pending: number; uncertain: number; rejected: number; needsReview: number;
-  ingressWriteFailed: boolean; catchUpTruncated: boolean; number: string | null; targetBotId?: string;
+  ingressWriteFailed: boolean; catchUpTruncated: boolean; setAside: boolean; number: string | null; targetBotId?: string;
   canUnlink?: true;
   qr?: { text: string; version: number }; pairingCode?: { code: string; phone: string };
   /** Set by a Cloud home's server: the lines that say "this computer" take their Cloud words. */
@@ -51,7 +52,7 @@ export function whatsappStatusFrom(value: unknown): WhatsAppStatus {
     blockedReason: v.blockedReason === null || v.blockedReason === undefined ? null : short(v.blockedReason, 60),
     nextRetryAt: typeof v.nextRetryAt === "number" ? v.nextRetryAt : null,
     pending: count(v.pending), uncertain: count(v.uncertain), rejected: count(v.rejected), needsReview: count(v.needsReview),
-    ingressWriteFailed: v.ingressWriteFailed === true, catchUpTruncated: v.catchUpTruncated === true,
+    ingressWriteFailed: v.ingressWriteFailed === true, catchUpTruncated: v.catchUpTruncated === true, setAside: v.setAside === true,
     number: v.number === null || v.number === undefined ? null : short(v.number, 40),
     pairing: v.pairing.map(p => {
       const r = p as Record<string, unknown>;
@@ -94,6 +95,8 @@ export function whatsappMessage(status: WhatsAppStatus | null): string {
         case "forbidden": return sw("whatsapp.state.blocked.forbidden");
         case "multidevice-mismatch": return sw("whatsapp.state.blocked.update");
         case "retry-limit": return sw("whatsapp.state.blocked.retryLimit");
+        case "identity-mismatch": return sw("whatsapp.state.blocked.otherPhone");
+        case "wipe-failed": return sw("whatsapp.state.blocked.wipeFailed");
         case "credential-store": return sw("whatsapp.state.blocked.credentialStore");
         case "key-missing": case "auth-unreadable": case "auth-dir": return whatsappCloud(status) ? WHATSAPP_CLOUD_COPY.unreadable : sw("whatsapp.state.blocked.unreadable");
         default: return sw("whatsapp.state.blocked.other");
@@ -144,6 +147,7 @@ export function WhatsAppSettings({ mode, arrivalAnchor }: { mode?: SettingsMode;
   const [busy, setBusy] = useState<string | null>(null), [error, setError] = useState<string | null>(null), [notice, setNotice] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState(false), [method, setMethod] = useState<"qr" | "code">("qr"), [phone, setPhone] = useState("");
   const [confirmUnlink, setConfirmUnlink] = useState(false), [allowInput, setAllowInput] = useState(""), [allowError, setAllowError] = useState(false);
+  useFrameDraft(allowInput.length > 0);
   const [codes, setCodes] = useState<Record<string, string>>({}), [personFor, setPersonFor] = useState<Record<string, string>>({});
   const [people, setPeople] = useState<PersonChoice[]>([]), [groups, setGroups] = useState<Groups[] | null>(null);
   const gate = useRef(false), version = useRef(0), mounted = useRef(true);
@@ -234,6 +238,7 @@ export function WhatsAppSettings({ mode, arrivalAnchor }: { mode?: SettingsMode;
       <p className="mt-2">{sw("whatsapp.risk.official")}</p>
     </div>}
     <p role="status" className="mt-3 text-[12px] font-medium text-ink">{whatsappMessage(status)}</p>
+    {status?.setAside && <p className="mt-1 text-[12px] text-ink-secondary">{sw("whatsapp.setAside")}</p>}
     {status?.state === "connected" && <p className="mt-1 text-[12px] text-ink-secondary">{sw("whatsapp.status.chief")}</p>}
     <SetupArea id="whatsapp-setup-area" mode={mode ?? "advanced"} label={status?.linked || status?.canUnlink ? sw("whatsapp.simple.manage") : sw("whatsapp.simple.setUp")} forceOpen={linkState === "linking" || confirmUnlink} controlAnchor="whatsapp-settings-title" arrivalAnchor={arrivalAnchor} focusFirst={false}>
     {piped && <p className="mt-3 text-[12px] text-ink-secondary">{sw("whatsapp.risk.short")}</p>}

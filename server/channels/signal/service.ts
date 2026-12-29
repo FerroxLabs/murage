@@ -339,14 +339,15 @@ export class SignalService implements ServiceContract {
     const transport = this.transport = this.options.transport({ binding, host: fencedHost, isCurrent: current });
     const recipient = recipientFor(binding.ownAci);
     const runs = formatSignalRuns(this.options.runs({ binding, channelOrigin: { platform: "signal", connectionId: binding.connectionId },
-      owner: { platform: "signal", authorityId: binding.ownAci, userId: binding.ownAci, connectionId: binding.connectionId }, notOwnerAudience: false }));
+      owner: { platform: "signal", authorityId: binding.ownAci, userId: binding.ownAci, connectionId: binding.connectionId }, notOwnerAudience: false }), true);
+    const reservation = (input: { deliveryId: string; part?: number }) => input.part ? `${input.deliveryId}:${input.part}` : input.deliveryId;
     const ledger = new DurableDelivery({ writeFile: writeSignalFileAtomic, file: this.ledgerFile(), bindingKey: binding.connectionId, recipient, runs,
-      now: this.options.now, isCurrent: current, maxResponse: SIGNAL_MAX_RESPONSE, noticeAtMostOnce: true,
-      reserve: input => transport.reserve(input as DeliveryAttempt & { text: string }),
+      now: this.options.now, isCurrent: current, maxResponse: SIGNAL_MAX_RESPONSE, replyPartSize: 2000, noticeAtMostOnce: true,
+      reserve: input => transport.reserve({ ...input, deliveryId: reservation(input) } as DeliveryAttempt & { text: string }),
       send: async input => {
         if (!current()) throw new ChannelSendError("offline", false);
         try {
-          const result = await transport.sendNoteToSelf({ ...input, isRedacted: () => !current() || this.deliveryRedacted(input.deliveryId) } as Parameters<Transport["sendNoteToSelf"]>[0]);
+          const result = await transport.sendNoteToSelf({ ...input, deliveryId: reservation(input), isRedacted: () => !current() || this.deliveryRedacted(input.deliveryId) } as Parameters<Transport["sendNoteToSelf"]>[0]);
           return { recipient, messageId: String(result.timestamps.at(-1) ?? "") };
         } finally {
           // Even a failed final chunk may settle after its source has expired.

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Ferrox Labs
+import { connectionStatusFailureSentence } from "../../shared/connected-app-errors";
+import type { ConnectorPanelFields } from "@/components/PluginsPanel";
 import { api } from "@/state/store";
 import { forgetCachedInventory, readCachedInventory, writeCachedInventory } from "./connected-apps-cache";
 import type { AppCard as ToolkitCard } from "./app-catalog";
@@ -105,6 +107,8 @@ export function isRememberedUnconfirmed(): boolean {
   return cachedConnectorStatus === null && readCachedInventory() !== null;
 }
 export interface ConnectorInventory {
+  panel?: ConnectorPanelFields & { configured: boolean };
+  failure?: string;
   admission?: ConnectedAppsAdmission;
   services: Record<string, ConnectorStatus>;
   /** false when the server could not read the credential store: the list is
@@ -129,30 +133,35 @@ export interface ConnectorInventory {
 export function preloadConnectedApps(force = false, serverForce = force, ownerClick = false): Promise<ConnectorInventory> {
   // No time-based skip: the renderer has no signal that the owner changed, so only the server's scope can say whether the
   // remembered list is still this owner's. Every ask goes out; the server answers from its held snapshot.
-  if (connectorStatusRequest) return connectorStatusRequest;
+  if (connectorStatusRequest) {
+    // An automatic read cannot carry the owner's request to bypass a transient hold.
+    if (ownerClick) return connectorStatusRequest.then(() => preloadConnectedApps(true, true, true));
+    return connectorStatusRequest;
+  }
   connectorStatusRequest = api(serverForce ? `/api/connectors/connected?force=1${ownerClick ? "&click=1" : ""}` : "/api/connectors/connected")
     .then((response) => {
       rememberConnectedAppsAdmission(response.admission);
       noteInventoryScope(response.inventoryScope);
+      const panel = response.migration ? response : undefined;
       const services: Record<string, ConnectorStatus> = response.services ?? {};
       // An unreadable credential store tells us nothing about what is
       // connected. Keep the last inventory we were sure about instead.
       if (response.credentialStore === "unavailable") {
         credentialStoreUnreadable = true;
         credentialStoreCauseWord = typeof response.credentialStoreCause === "string" ? response.credentialStoreCause : "";
-        return { admission: cachedConnectedAppsAdmission, services: rememberedServices(), authoritative: false, confirmed: false };
+        return { panel, admission: cachedConnectedAppsAdmission, services: rememberedServices(), authoritative: false, confirmed: false };
       }
       credentialStoreUnreadable = false;
       credentialStoreCauseWord = "";
       // Not ready yet: remembered accounts, if any, stand; nothing is cached
       // on the strength of an answer that does not know.
       if (response.configured === false) {
-        return { admission: cachedConnectedAppsAdmission, services: rememberedServices(), authoritative: false, backendReady: false, confirmed: false };
+        return { panel, admission: cachedConnectedAppsAdmission, services: rememberedServices(), authoritative: false, backendReady: false, confirmed: false };
       }
       // The server has nothing remembered and its first answer has not come
       // back yet: an empty list here is "not yet", never "nothing connected".
       if (response.known === false) {
-        return { admission: cachedConnectedAppsAdmission, services: rememberedServices(), authoritative: false, revalidating: true, confirmed: false };
+        return { panel, admission: cachedConnectedAppsAdmission, services: rememberedServices(), authoritative: false, revalidating: true, confirmed: false };
       }
       const revalidating = response.revalidating === true;
       cachedConnectorStatus = services;
@@ -161,9 +170,9 @@ export function preloadConnectedApps(force = false, serverForce = force, ownerCl
       cachedConnectorStatusAuthoritative = true;
       if (response.apps && typeof response.apps === "object") inventoryApps = { ...inventoryApps, ...response.apps };
       writeCachedInventory(services, Date.now(), undefined, typeof response.inventoryScope === "string" ? response.inventoryScope : null);
-      return { admission: cachedConnectedAppsAdmission, services, authoritative: true, confirmed: true, apps: inventoryApps, ...(revalidating ? { revalidating } : { revalidating: false }) };
+      return { panel, admission: cachedConnectedAppsAdmission, services, authoritative: true, confirmed: true, apps: inventoryApps, ...(revalidating ? { revalidating } : { revalidating: false }) };
     })
-    .catch(() => ({ admission: cachedConnectedAppsAdmission, services: rememberedServices(), authoritative: false, confirmed: false }))
+    .catch(error => ({ admission: cachedConnectedAppsAdmission, services: rememberedServices(), authoritative: false, confirmed: false, failure: connectionStatusFailureSentence(error?.status) }))
     .finally(() => {
       connectorStatusRequest = null;
     });

@@ -6,6 +6,10 @@
 // Remembers, Suggestions, Results, and a More fold for the rest. It shows only
 // what the harness stored; every change reads the lists again; nothing here
 // interrupts the task. The words all come from t(), never from the harness.
+import { useFrameDraft } from "@/lib/settings-drafts";
+import { flushSync } from "react-dom";
+import { DraftConflict } from "./DraftConflict";
+import { editConflict, shownDraft, startDraft, useMemoryDrafts, useMemoryRows } from "@/lib/memory-rows";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api, useStore, type Bot } from "@/state/store";
@@ -23,6 +27,7 @@ import { learningEventLabel } from "@/lib/memory-learning-text";
 import { Switch } from "./SettingsPrimitives";
 import { Disclosure } from "./MemoryLearningControls";
 import { allHeldTasks } from "@/lib/task-window";
+import { escapeCancels } from "@/lib/composer-enter";
 
 const FOCUS = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 const ACTION = `min-h-11 rounded-lg px-3 text-[13px] text-ink hover:bg-raised disabled:opacity-50 ${FOCUS}`;
@@ -76,13 +81,13 @@ export interface LearningHandlers {
   openPermissions(): void;
   retry(): void;
   /** Re-read the screen after a write the harness refused as stale (409 REVISION_CONFLICT); true once every read landed. */
-  reload?(): Promise<boolean>;
+  reload?(entry?: MemoryEntry): Promise<boolean>;
 }
 
 type Notice = { tone: "ok" | "error"; text: string } | null;
-type Editing = { kind: "lesson" | "memory" | "suggestion"; id: string } | null;
 
 export interface LearningViewProps {
+  botId?: string;
   botName: string;
   data: LearningData;
   tasks: ReadonlyArray<{ threadId: string; title: string }>;
@@ -95,14 +100,15 @@ export interface LearningViewProps {
   defaultConfirmRestore?: boolean;
 }
 
-export function LearningView({ botName, data, handlers, now: fixedNow, defaultMoreOpen = false, defaultExpanded = false, defaultConfirmRestore = false }: LearningViewProps) {
+export function LearningView({ botId, botName, data, handlers, now: fixedNow, defaultMoreOpen = false, defaultExpanded = false, defaultConfirmRestore = false }: LearningViewProps) {
   const [clock, setClock] = useState(() => Date.now());
   const now = fixedNow ?? clock;
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
-  const [editing, setEditing] = useState<Editing>(null);
-  const [draft, setDraft] = useState("");
+  const [drafts, write, copies] = useMemoryDrafts(`learning:${botId}`);
+  const entries = memoryEntries(data.history?.events ?? []);
   const [tell, setTell] = useState("");
+  useFrameDraft(Boolean(tell));
   const [tellNote, setTellNote] = useState<string | null>(null);
   /** Bots the owner switched off on a share suggestion, by suggestion id. */
   const [skipped, setSkipped] = useState<Record<string, string[]>>({});
@@ -111,7 +117,6 @@ export function LearningView({ botName, data, handlers, now: fixedNow, defaultMo
   const [confirmForget, setConfirmForget] = useState(false);
   const [focusNext, setFocusNext] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
-  const field = useRef<HTMLInputElement>(null);
 
   const rows = lessonRows(data.lessons?.lessons ?? [], data.undone, now);
   // An undone lesson leaves when its Keep window ends.
@@ -122,7 +127,6 @@ export function LearningView({ botName, data, handlers, now: fixedNow, defaultMo
     const timer = setTimeout(() => setClock(Date.now()), Math.max(0, Math.min(...waits)) + 50);
     return () => clearTimeout(timer);
   });
-  useEffect(() => { if (editing) { field.current?.focus(); field.current?.select(); } }, [editing]);
   useEffect(() => {
     if (!focusNext) return;
     const find = (name: string) => root.current?.querySelector<HTMLElement>(`[data-learning-focus="${CSS.escape(name)}"]`);
@@ -131,8 +135,9 @@ export function LearningView({ botName, data, handlers, now: fixedNow, defaultMo
   }, [focusNext, data]);
 
   // A stale write (409 REVISION_CONFLICT, "changed elsewhere"; never another 409 such as MEMORY_MOVED_TO_CORE): the screen re-reads itself and says so only once that read landed (SE33).
+  const revisionConflict = (error: unknown) => (error as { body?: { code?: unknown } } | null)?.body?.code === "REVISION_CONFLICT";
   const failText = async (error: unknown, errorOf: (error: unknown) => string = plainError) =>
-    (error as { body?: { code?: unknown } } | null)?.body?.code === "REVISION_CONFLICT" && handlers.reload && await handlers.reload() ? s("error.changed") : errorOf(error);
+    revisionConflict(error) && handlers.reload && await handlers.reload() ? s("error.changed") : errorOf(error);
   const run = async (work: () => Promise<unknown>, focusAfter: string, ok?: string, errorOf: (error: unknown) => string = plainError) => {
     setBusy(true); setNotice(null);
     try { await work(); if (ok) setNotice({ tone: "ok", text: ok }); setFocusNext(focusAfter); }
@@ -156,7 +161,6 @@ export function LearningView({ botName, data, handlers, now: fixedNow, defaultMo
   const shown = shownRows(rows, expanded);
   const learnedCount = activeCount(rows);
   const nextSuggestion = (id: string) => data.suggestions.find(item => item.id !== id);
-  const entries = memoryEntries(data.history?.events ?? []);
   const shownEntries = entries.slice(0, MEMORIES_SHOWN);
   const exactCount = data.history !== null && data.history.nextCursor === null;
   const changes = recentChanges(data.history?.events ?? [], learningEventLabel, CHANGES_SHOWN);
@@ -165,16 +169,34 @@ export function LearningView({ botName, data, handlers, now: fixedNow, defaultMo
   const usage = usageLine(data.memory);
   const month = data.counts ? monthWithUndone(monthLine(data.counts.counts), data.counts.counts.undone) : null;
 
-  const editForm = (max: number, label: string, onSave: (text: string) => Promise<unknown>, focusAfter: string, saveLabel = s("save")) => (
-    <form className="flex min-w-0 flex-1 basis-full flex-wrap items-center gap-2" onSubmit={event => { event.preventDefault(); const text = draft.trim(); if (!text) return; void run(async () => { await onSave(text); setEditing(null); }, focusAfter); }}>
-      <input ref={field} value={draft} maxLength={max} disabled={busy} aria-label={label} onChange={event => setDraft(event.target.value)}
-        onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setEditing(null); setFocusNext(focusAfter); } }} className={FIELD} />
-      <button type="submit" disabled={busy || !draft.trim()} className={ACTION}>{saveLabel}</button>
-      <button type="button" disabled={busy} className={ACTION} onClick={() => { setEditing(null); setFocusNext(focusAfter); }}>{s("cancel")}</button>
-    </form>
-  );
-  const startEdit = (kind: "lesson" | "memory" | "suggestion", id: string, text: string) => { setDraft(text); setEditing({ kind, id }); };
-  const isEditing = (kind: string, id: string) => editing?.kind === kind && editing.id === id;
+  const editForm = (max: number, label: string, onSave: (text: string, version: number) => Promise<unknown>, key: string, current: { version: number; text: string }, entry?: MemoryEntry) => {
+    const draft = shownDraft(drafts.get(key)!, current);
+    if (draft.conflict) return <DraftConflict copies={copies(key)} text={draft.text} current={current.text} onReload={() => write(key, startDraft(current))} />;
+    const type = (text: string) => write(key, { ...draft, text });
+    const cancel = () => { write(key); setFocusNext(key); };
+    const save = async () => {
+      try { await onSave(draft.text.trim(), draft.version); }
+      catch (error) {
+        if (entry ? !editConflict(error) : !revisionConflict(error)) throw error;
+        if (!await handlers.reload?.(entry && { ...entry, recordVersion: draft.version })) {
+          setNotice({ tone: "error", text: plainError(error) });
+          return;
+        }
+        write(key, { ...draft, conflict: true });
+        return;
+      }
+      if (!entry) return write(key);
+      flushSync(() => write(key));
+      await handlers.reload?.();
+    };
+    return <form className="flex min-w-0 flex-1 basis-full flex-wrap items-center gap-2" onSubmit={event => { event.preventDefault(); if (draft.text.trim()) void run(save, key); }}>
+      {(current.text !== draft.original || draft.version !== current.version) && <p className="basis-full break-words">{current.text}</p>}
+      <input autoFocus onFocus={event => event.target.select()} value={draft.text} maxLength={max} disabled={busy} aria-label={label} onChange={event => type(event.target.value)}
+        onKeyDown={event => { if (escapeCancels(event)) { event.stopPropagation(); cancel(); } }} className={FIELD} />
+      <button type="submit" disabled={busy || !draft.text.trim()} className={ACTION}>{s("save")}</button>
+      <button type="button" disabled={busy} className={ACTION} onClick={cancel}>{s("cancel")}</button>
+    </form>;
+  };
 
   return (
     <div ref={root} data-testid="learning-settings" className="min-w-0 space-y-6">
@@ -213,7 +235,7 @@ export function LearningView({ botName, data, handlers, now: fixedNow, defaultMo
         <ul className="divide-y divide-hairline/40">
           {shown.map(({ lesson, undone }) => (
             <li key={lesson.id} className="flex flex-wrap items-start gap-x-3 gap-y-1 py-2" data-learning-row={lesson.id}>
-              {isEditing("lesson", lesson.id) ? editForm(LESSON_MAX, s("edit.lessonLabel"), text => handlers.editLesson(lesson, text), `edit:${lesson.id}`) : undone ? (
+              {drafts.has(`edit:${lesson.id}`) ? editForm(LESSON_MAX, s("edit.lessonLabel"), (text, version) => handlers.editLesson({ ...lesson, version }, text), `edit:${lesson.id}`, lesson) : undone ? (
                 <>
                   <p className="min-w-0 flex-1 basis-48 break-words text-[13.5px] text-ink-secondary">{s("undone")}</p>
                   <div className="flex flex-wrap gap-1"><button type="button" disabled={busy} data-learning-focus={`keep:${lesson.id}`} className={ACTION} onClick={() => void run(() => handlers.keepLesson(lesson), `edit:${lesson.id}`)}>{s("keep")}</button></div>
@@ -222,12 +244,13 @@ export function LearningView({ botName, data, handlers, now: fixedNow, defaultMo
                 <>
                   <div className="min-w-0 flex-1 basis-48"><p className="break-words text-[13.5px] text-ink">{lesson.text}</p><p className={MUTED}>{lessonSource(lesson, now)}</p>{conflictLine(lesson) && <p className={MUTED} data-learning-conflict={lesson.id}>{conflictLine(lesson)}</p>}</div>
                   <div className="flex flex-wrap gap-1">
-                    {canEditLesson(lesson) && <button type="button" disabled={busy} data-learning-focus={`edit:${lesson.id}`} className={ACTION} onClick={() => startEdit("lesson", lesson.id, lesson.text)}>{s("edit")}</button>}
+                    {canEditLesson(lesson) && <button type="button" disabled={busy} data-learning-focus={`edit:${lesson.id}`} className={ACTION} onClick={() => write(`edit:${lesson.id}`, startDraft(lesson))}>{s("edit")}</button>}
                     {canWiden(lesson) && <button type="button" disabled={busy} data-learning-focus={`widen:${lesson.id}`} className={ACTION} onClick={() => void run(() => handlers.widenLesson(lesson), `widen:${lesson.id}`)}>{s("widen")}</button>}
                     <button type="button" disabled={busy} className={ACTION} onClick={() => void run(() => handlers.undoLesson(lesson), `keep:${lesson.id}`)}>{s("undo")}</button>
                   </div>
                 </>
               )}
+              {!drafts.get(`edit:${lesson.id}`)?.conflict && <DraftConflict copies={copies(`edit:${lesson.id}`)} />}
             </li>
           ))}
         </ul>
@@ -269,15 +292,16 @@ export function LearningView({ botName, data, handlers, now: fixedNow, defaultMo
             const after = shownEntries[index + 1] ?? shownEntries[index - 1];
             return (
               <li key={entry.recordId} className="flex flex-wrap items-start gap-x-3 gap-y-1 py-2" data-learning-row={entry.recordId}>
-                {isEditing("memory", entry.recordId) ? editForm(MEMORY_MAX, s("edit.memoryLabel"), text => handlers.editMemory(entry, text), `medit:${entry.recordId}`) : (
+                {drafts.has(`medit:${entry.recordId}`) ? editForm(MEMORY_MAX, s("edit.memoryLabel"), (text, recordVersion) => handlers.editMemory({ ...entry, recordVersion }, text), `medit:${entry.recordId}`, { version: entry.recordVersion, text: entry.text }, entry) : (
                   <>
                     <div className="min-w-0 flex-1 basis-48"><p className="break-words text-[13.5px] text-ink">{entry.text}</p><p className={MUTED}>{lessonFrom("feedback", entry.createdAt, now)}</p></div>
                     <div className="flex flex-wrap gap-1">
-                      <button type="button" disabled={busy} data-learning-focus={`medit:${entry.recordId}`} className={ACTION} onClick={() => startEdit("memory", entry.recordId, entry.text)}>{s("edit")}</button>
+                      <button type="button" disabled={busy} data-learning-focus={`medit:${entry.recordId}`} className={ACTION} onClick={() => write(`medit:${entry.recordId}`, startDraft({ version: entry.recordVersion, text: entry.text }))}>{s("edit")}</button>
                       <button type="button" disabled={busy} className={ACTION} onClick={() => void run(() => handlers.forgetMemory(entry), after ? `medit:${after.recordId}` : "heading:remembers")}>{s("forget")}</button>
                     </div>
                   </>
                 )}
+                {!drafts.get(`medit:${entry.recordId}`)?.conflict && <DraftConflict copies={copies(`medit:${entry.recordId}`)} />}
               </li>
             );
           })}
@@ -295,10 +319,10 @@ export function LearningView({ botName, data, handlers, now: fixedNow, defaultMo
               const focusAfter = after ? `apply:${after.id}` : "heading:learned";
               return (
                 <li key={item.id} className="flex flex-wrap items-start gap-x-3 gap-y-1 py-2" data-learning-row={item.id}>
-                  {isEditing("suggestion", item.id) ? (
+                  {drafts.has(`sedit:${item.id}`) ? (
                     <>
                       <p className={`basis-full ${MUTED}`}>{s("edit.notChecked")}</p>
-                      {editForm(suggestionEditMax(item), s("edit.suggestionLabel"), text => handlers.editSuggestion(item, text), `sedit:${item.id}`)}
+                      {editForm(suggestionEditMax(item), s("edit.suggestionLabel"), (text, version) => handlers.editSuggestion({ ...item, version }, text), `sedit:${item.id}`, item)}
                     </>
                   ) : (
                     <>
@@ -318,11 +342,12 @@ export function LearningView({ botName, data, handlers, now: fixedNow, defaultMo
                             <button type="button" data-learning-focus={`apply:${item.id}`} className={ACTION} onClick={handlers.openPermissions}>{s("approvals.open")}</button>
                           </>
                         ) : <button type="button" data-learning-focus={`apply:${item.id}`} className={ACTION} disabled={busy || (item.scope === "bots" && sharePicked(item, skipped[item.id]).length === 0)} onClick={() => void run(() => handlers.applySuggestion(item, item.scope === "bots" ? sharePicked(item, skipped[item.id]) : undefined), focusAfter)}>{s("apply")}</button>}
-                        {!(item.kind === "lesson" && (item.lessonKind === "style" || item.aboutApprovals)) && <button type="button" disabled={busy} data-learning-focus={`sedit:${item.id}`} className={ACTION} onClick={() => startEdit("suggestion", item.id, item.text)}>{s("edit")}</button>}
+                        {!(item.kind === "lesson" && (item.lessonKind === "style" || item.aboutApprovals)) && <button type="button" disabled={busy} data-learning-focus={`sedit:${item.id}`} className={ACTION} onClick={() => write(`sedit:${item.id}`, startDraft(item))}>{s("edit")}</button>}
                         <button type="button" disabled={busy} className={ACTION} onClick={() => void run(() => handlers.notNow(item), focusAfter)}>{s("notNow")}</button>
                       </div>
                     </>
                   )}
+                  {!drafts.get(`sedit:${item.id}`)?.conflict && <DraftConflict copies={copies(`sedit:${item.id}`)} />}
                 </li>
               );
             })}
@@ -407,14 +432,14 @@ export function LearningView({ botName, data, handlers, now: fixedNow, defaultMo
 // ── the live screen ─────────────────────────────────────────────────────
 export function LearningSettings({ bot }: { bot: Bot }) {
   const { dispatch } = useStore();
-  const [data, setData] = useState<LearningData>(emptyLearningData);
+  const [data, setData] = useMemoryRows<LearningData>(emptyLearningData);
   const live = useRef(data);
   live.current = data;
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const botId = bot.id;
 
-  const load = useCallback(async (): Promise<boolean> => {
+  const load = useCallback(async (entry?: MemoryEntry): Promise<boolean> => {
     const [state, lessons, suggestions, feedback, outcomes, history, memory, counts] = await Promise.allSettled([
       fetchLearning(api, botId), fetchLessons(api, botId), fetchSuggestions(api, botId), fetchFeedback(api, botId), fetchOutcomes(api, botId),
       fetchHistory(api, botId), fetchMemoryStatus(api), fetchLearningCounts(api, botId),
@@ -427,8 +452,9 @@ export function LearningSettings({ bot }: { bot: Bot }) {
       outcomes: keep(outcomes, prev.outcomes), history: keep(history, prev.history), memory: keep(memory, prev.memory), counts: keep(counts, prev.counts),
       loading: false, loadFailed: state.status === "rejected" && prev.state === null,
     }));
+    if (entry) return history.status === "fulfilled" && memoryEntries(history.value.events).some(row => row.recordId === entry.recordId && row.recordVersion !== entry.recordVersion);
     return [state, lessons, suggestions, feedback, outcomes, history, memory, counts].every(result => result.status === "fulfilled");
-  }, [botId]);
+  }, [botId, setData]);
   useEffect(() => { void load(); }, [load]);
 
   const handlers: LearningHandlers = {
@@ -458,7 +484,7 @@ export function LearningSettings({ bot }: { bot: Bot }) {
     async editSuggestion(item, text) { await editSuggestion(api, botId, item, text); await load(); },
     async notNow(item) { await notNowSuggestion(api, botId, item); await load(); },
     async answerFeedback(row, answer) { await answerFeedback(api, botId, row, answer); await load(); },
-    async editMemory(entry, text) { await editMemory(api, entry, text); await load(); },
+    async editMemory(entry, text) { await editMemory(api, entry, text); },
     async forgetMemory(entry) { await forgetMemory(api, entry); await load(); },
     async undoEvent(eventId) { await undoEvent(api, eventId); await load(); },
     async check() { await startRun(api, botId); await load(); },
@@ -484,5 +510,5 @@ export function LearningSettings({ bot }: { bot: Bot }) {
     await load();
   }
 
-  return <LearningView botName={bot.name} data={data} tasks={allHeldTasks(bot)} handlers={handlers} />;
+  return <LearningView botId={bot.id} botName={bot.name} data={data} tasks={allHeldTasks(bot)} handlers={handlers} />;
 }

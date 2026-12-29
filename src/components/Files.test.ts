@@ -30,7 +30,7 @@ describe("both halves are on the same page", () => {
   it("names the workspace half and the saved half, and says Refresh reloads both", () => {
     const markup = render({ bots, initialBotId: "research" });
     expect(markup).toContain("Workspace</h2>");
-    expect(markup).toContain("Saved versions</h2>");
+    expect(markup).toContain("Older versions</h2>");
     expect(markup).toContain("The files in this conversation&#x27;s folder right now. Not saved copies.");
     expect(markup).toContain("Verified copies Murage keeps.");
     expect(markup).toContain("Refresh reloads both.");

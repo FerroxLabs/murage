@@ -6,6 +6,7 @@
 // Real path: the owner's POST /api/bots/:id/messages on a booted server starts a held turn with this computer (a fake descriptor, so
 // readCuaConnection really mounts it) and the bot's own browser (a stub engine spec) mounted; the computer call goes to the host route
 // with the turn's own control token, exactly as the bot's proxy sends it; the line is read back from GET /api/bots.
+import { computerFixtureFields } from "./testing/auto-host-facts.ts";
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -93,7 +94,7 @@ const createBot = async (name: string, patch: Record<string, unknown>) => {
   const created = await api("POST", "/api/bots", { name, modelSelection: { instanceId: "verification", model } });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   const bot = created.body.bot;
-  const patched = await api("PATCH", `/api/bots/${bot.id}`, { composio: false, ...patch });
+  const patched = await api("PATCH", `/api/bots/${bot.id}`, computerFixtureFields({ composio: false, ...patch }));
   expect(patched.status, JSON.stringify(patched.body)).toBe(200);
   return bot;
 };

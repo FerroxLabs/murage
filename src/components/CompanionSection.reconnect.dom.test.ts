@@ -5,6 +5,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { createRequire } from "node:module";
+import { installDOMHarness } from "../testing/dom-harness";
 import { CompanionSection } from "./CompanionSection";
 
 const { createCompanionAccountService, DEFAULT_COMPANION_CONTROL_PLANE_URL } = createRequire(import.meta.url)("../../electron/companion-account-service.mjs");
@@ -40,7 +41,7 @@ it.each(["simple", "advanced"] as const)("H184-A an upgraded account can sign in
   });
   await account.restore();
   const localPairing = vi.fn();
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const restore = installDOMHarness();
   vi.stubGlobal("muragebox", {
     companion: {
       state: async () => ({ enabled: true, keepAwake: false, devices: [], port: 8810, pairing: null }),
@@ -57,10 +58,10 @@ it.each(["simple", "advanced"] as const)("H184-A an upgraded account can sign in
     expect(button("Sign in to pair securely"), "hosted recovery action in the real Settings page").toBeDefined();
     expect(saved).toEqual(legacy);
     await act(async () => button("Sign in to pair securely")!.click());
-    expect(panel.querySelector<HTMLInputElement>("input[autocomplete=email]")?.value).toBe(email);
+    expect(panel.querySelector<HTMLInputElement>("dialog[open] input[autocomplete=email]")?.value).toBe(email);
     await act(async () => button("Email me a code")!.click());
     expect(requestOTP).toHaveBeenCalledExactlyOnceWith(email);
-    const code = panel.querySelector<HTMLInputElement>("input[autocomplete=one-time-code]");
+    const code = panel.querySelector<HTMLInputElement>("dialog[open] input[autocomplete=one-time-code]");
     expect(code).not.toBeNull();
     expect(localPairing).not.toHaveBeenCalled();
     await act(async () => {
@@ -75,6 +76,7 @@ it.each(["simple", "advanced"] as const)("H184-A an upgraded account can sign in
   } finally {
     await act(async () => root.unmount());
     panel.remove();
+    restore();
     vi.unstubAllGlobals();
   }
 });

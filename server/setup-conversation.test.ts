@@ -216,6 +216,7 @@ describe("what the Chief says on a machine with nothing to think with", () => {
       expect(keys(after.append), variant).not.toContain(setupCardKey("detect", variant));
     }
     expect(keys(after.append)).toEqual([setupCardKey("flux", "notify")]);
+    expect(after.append[0]!.subtitle).toBe("Notifications stay as they are. You can change them any time under Notify me.");
   });
 
   // THE PEOPLE WHO ARE ALREADY STUCK IN IT.

@@ -649,3 +649,19 @@ it.each([false, true])("Q3 checks a linked desk before any pin read (native=%s)"
     expect(read).not.toHaveBeenCalled();
   } finally { read.mockRestore(); syncBuiltinESMExports(); }
 });
+
+// up2-1225 #9284
+it("a skill marked only when I ask is pinned but neither listed nor linked for the engine",()=>{
+  const id=bot(),manual=md("Ask first").replace("name: checked-method","name: ask-first\ndisable-model-invocation: true");
+  for(const [name,content] of [["checked-method",md("Open")],["ask-first",manual]] as const){
+    expect(installSkill(id,"fixture",[{path:"SKILL.md",content}])).not.toHaveProperty("error");setSkillEnabled(id,name,true);
+  }
+  const pin=createProcedurePin(id,"task",[],[],undefined,undefined,{ownerTurn:true,shipped:()=>true});
+  migrateSkillDiscoveryToTasks(id);
+  const prepared=preparePinnedProcedures(id,"task",pin,true),links=join(taskWorkspacePath(DATA_DIR,id,"task"),".agents","skills");
+  expect(prepared.importedPrompt).toContain("- checked-method:");
+  expect(prepared.importedPrompt).not.toContain("ask-first");
+  expect(existsSync(join(links,"checked-method"))).toBe(true);
+  expect(existsSync(join(links,"ask-first"))).toBe(false);
+  expect(readProcedureBundle(id,"task",pin).imported.map(skill=>skill.name).sort()).toEqual(["ask-first","checked-method"]);
+});

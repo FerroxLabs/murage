@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { beginFluxKeyEvidence, reportFluxKeyEvidence, FLUX_KEY_INFO_URL, KEY_INFO_TTL_MS, KEY_REFUSED_RETRY_MS, checkFluxKey, fluxKeyRefused, fluxRetryDelayMs, noteFluxKeyRefused, requestFluxKeyRecheck, resetFluxKeyHealthForTests } from "./flux-key-health.ts";
+import { beginFluxKeyEvidence, reportFluxKeyEvidence, FLUX_KEY_INFO_URL, KEY_INFO_TTL_MS, KEY_REFUSED_RETRY_MS, checkFluxKey, fluxKeyRefused, fluxRetryDelayMs, noteFluxKeyRefused, noteFluxTurnEnd, noteFluxTurnStart, requestFluxKeyRecheck, resetFluxKeyHealthForTests } from "./flux-key-health.ts";
 
 const KEY = "sk-flux-" + "a".repeat(40);
 const ok = () => new Response(JSON.stringify({ info: { blocked: false, expires: "2027-01-01T00:00:00Z", max_budget: 10, spend: 1.5 } }), { status: 200 });
@@ -49,6 +49,55 @@ describe("Flux key validity through GET /key/info", () => {
     const fine = vi.fn<typeof fetch>(async () => ok());
     expect((await checkFluxKey(other, { fetchImpl: fine, now: 0 })).state).toBe("valid");
     expect(fluxKeyRefused(other)).toBe(false);
+  });
+
+  it("a look-up whose turn ended is dropped and counts as no answer, unless someone else waits for it", async () => {
+    const signals: AbortSignal[] = [], answers: Array<(r: Response) => void> = [];
+    const fetchImpl = vi.fn<typeof fetch>((_url, init) => new Promise((done, fail) => { const s = init!.signal!; signals.push(s); answers.push(done); s.addEventListener("abort", () => fail(s.reason)); }));
+    const alone = new AbortController(), first = checkFluxKey(KEY, { fetchImpl, now: 0, manual: true, signal: alone.signal });
+    alone.abort();
+    expect(await first).toEqual({ state: "unknown" });
+    expect(signals[0]!.aborted).toBe(true);
+    // no failure was recorded: an automatic check asks at once
+    const joined = new AbortController(), turn = checkFluxKey(KEY, { fetchImpl, now: 0, signal: joined.signal }), settings = checkFluxKey(KEY, { fetchImpl, now: 0 });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    joined.abort();
+    expect(signals[1]!.aborted).toBe(false);
+    answers[1]!(ok());
+    expect((await settings).state).toBe("valid");
+    await turn;
+  });
+  it("a Flux turn that finished well ends the refused note, unless the refusal is newer than the turn or the turn did not finish well", () => {
+    const refuse = () => { reportFluxKeyEvidence(beginFluxKeyEvidence(KEY), KEY, "refused"); expect(fluxKeyRefused(KEY)).toBe(true); };
+    refuse();
+    noteFluxTurnStart("t", KEY); noteFluxTurnEnd("t", false);
+    expect(fluxKeyRefused(KEY)).toBe(true);
+    noteFluxTurnStart("t", KEY); refuse(); noteFluxTurnEnd("t", true);
+    expect(fluxKeyRefused(KEY)).toBe(true);
+    noteFluxTurnStart("t", KEY); noteFluxTurnStart("t", null); noteFluxTurnEnd("t", true);
+    expect(fluxKeyRefused(KEY)).toBe(true);
+    noteFluxTurnStart("t", KEY); noteFluxTurnEnd("t", true);
+    expect(fluxKeyRefused(KEY)).toBe(false);
+  });
+  it("a look-up two turns share is dropped once both have ended, and records nothing", async () => {
+    let signal: AbortSignal | undefined;
+    const fetchImpl = vi.fn<typeof fetch>((_url, init) => new Promise((_done, fail) => { signal = init!.signal!; signal.addEventListener("abort", () => fail(signal!.reason)); }));
+    const one = new AbortController(), two = new AbortController();
+    const asked = [one, two].map(turn => checkFluxKey(KEY, { fetchImpl, now: 0, manual: true, signal: turn.signal }));
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    one.abort();
+    expect(signal!.aborted).toBe(false);
+    two.abort();
+    expect(signal!.aborted).toBe(true);
+    expect(await Promise.all(asked)).toEqual([{ state: "unknown" }, { state: "unknown" }]);
+    expect(fluxKeyRefused(KEY)).toBe(false);
+  });
+  it("January's 401 for a blocked key reads as today's blocked answer: the key is not refused", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("no", { status: 401, headers: { "X-Flux-Error": "key_blocked" } }));
+    expect(await checkFluxKey(KEY, { fetchImpl, now: 0 })).toMatchObject({ state: "valid", info: { blocked: true } });
+    expect(fluxKeyRefused(KEY)).toBe(false);
+    const expired = vi.fn<typeof fetch>(async () => new Response("no", { status: 401, headers: { "X-Flux-Error": "key_expired" } }));
+    expect((await checkFluxKey(KEY, { fetchImpl: expired, now: KEY_INFO_TTL_MS + 1 })).state).toBe("invalid");
   });
 
   it("a person's Test or key save forces one fresh check past the 401 latch, so a re-enabled key recovers", async () => {
@@ -263,4 +312,13 @@ describe("evidence order for /key/info", () => {
       expect(fluxKeyRefused(KEY)).toBe(false);
     } finally { vi.unstubAllEnvs(); }
   });
+});
+
+import { FLUX_KEY_ANSWERS } from "./testing/flux-key-refusals.ts";
+it("a blocked answer to the key check is remembered without invalidating the key", async () => {
+  resetFluxKeyHealthForTests();
+  const fetchImpl = vi.fn(async () => Response.json(FLUX_KEY_ANSWERS.blocked.body, { status: 500 }));
+  for (const now of [0, 61_000]) expect(await checkFluxKey(KEY, { fetchImpl, now })).toMatchObject({ state: "valid", info: { blocked: true } });
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+  expect(fluxKeyRefused(KEY)).toBe(false);
 });

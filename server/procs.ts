@@ -33,7 +33,7 @@ import {
 import type { Readable, Writable } from "node:stream";
 import { delimiter, isAbsolute, join, resolve as resolvePath, win32 as windowsPath } from "node:path";
 import { tmpdir } from "node:os";
-import { accessSync, constants as fsConstants, existsSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { SPAWNED_PROXIES } from "./proxy-paths.ts";
@@ -44,7 +44,7 @@ import {
   reprobeHostPowerEnvironment, type ProbeResult, usernsDenied, wrapperRefusalText, wrapperEngineMissingText, bwrapEngineStarted, bwrapEarlyExitMessage, BWRAP_ARGS_FD, BWRAP_SECCOMP_FD, BWRAP_STATUS_FD,
 } from "./host-power.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { findCliCandidates, resolveCliSpawn, type ResolvedSpawn } from "./env-path.ts";
+import { findCliCandidates, isCliExecutable, resolveCliSpawn, type ResolvedSpawn } from "./env-path.ts";
 import { platformConfirmStopped, recordProcessHandle } from "./platform-process-hooks.ts";
 import { groupMembers, hostGroupOwned, hostProcessExited, hostProcessGone, hostProcessIdentity, hostProcessIsChild, resolveBwrapProcesses, trackCliGroups, type HostProcessIdentity } from "./bwrap-process.ts";
 
@@ -66,10 +66,7 @@ export function envSearchPath(env: NodeJS.ProcessEnv | Record<string, string | u
  * explicit picker/Settings refreshes may re-check sooner. Successful paths are pinned before wrapping. */
 export const ENGINE_PRESENCE_RECHECK_MS = 10 * 60_000;
 export const engineExecutableDeps = {
-  executable: (file: string): boolean => {
-    try { accessSync(file, process.platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK); return statSync(file).isFile(); }
-    catch { return false; }
-  },
+  executable: isCliExecutable,
 };
 const engineExecutables = new Map<string, { at: number; resolved: ResolvedSpawn | null; candidates?: string[] }>();
 function engineSearchPath(env: NodeJS.ProcessEnv | undefined): string {
@@ -965,7 +962,7 @@ hostPowerProbeDeps.runSync = (command: string, args: string[]): ProbeResult => {
  * exits with a number; a missing CLI is ENOENT; an overflow is
  * ERR_CHILD_PROCESS_STDIO_MAXBUFFER). Ported from OpenMausBot upstream PR #3433
  * (2da9ee214) and its follow-up 1a6f071b8, Apache-2.0. */
-export function cliVersionReader(cli: string): (err: Error | null, stdout: string) => { version: string } | { reason: string } {
+export function cliVersionReader(cli: string): (err: Error | null, stdout: string) => { version: string } | { reason: string; setupAction?: "repair" } {
   let last: string | null = null;
   return (err, stdout) => {
     const version = err ? "" : String(stdout ?? "").trim();
@@ -973,6 +970,9 @@ export function cliVersionReader(cli: string): (err: Error | null, stdout: strin
     const failure = err as (NodeJS.ErrnoException & { killed?: boolean }) | null;
     const timedOut = failure?.killed === true && typeof failure.code !== "string";
     if (timedOut && last) return { version: last };
+    if (!timedOut && failure?.code !== "ENOENT" && failure?.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+      return { reason: `\`${cli}\` did not start when Murage checked its version; check the engine installation`, setupAction: "repair" };
+    }
     return { reason: timedOut ? `\`${cli}\` took longer than 8 seconds to answer --version. The machine may be busy; check again.` : `\`${cli}\` CLI not found` };
   };
 }

@@ -103,6 +103,17 @@ describe("safe provider error details", () => {
     expect(classifyProviderError({ data: { http_status: 402, message: "unknown failure" } })!.kind).toBe("payment");
     expect(classifyProviderError({ data: { http_status: 500, message: "monthly spend ceiling" } })).toBeUndefined();
   });
+  it.each([
+    ["the engine's own code", { code: "credit_exhausted" }],
+    ["error.code in the body", { body: { error: { code: "credit_exhausted" } } }],
+    ["error.state in the body", { body: { error: { state: "credit_exhausted" } } }],
+    ["provider_specific_fields.code in the body", { body: { error: { code: "402", provider_specific_fields: { code: "credit_exhausted" } } } }],
+    ["error.code beside the status", { error: { code: "credit_exhausted" } }],
+    ["the typed upstream", { upstream: { http_status: 402, code: "credit_exhausted" } }],
+  ])("reads an exhausted balance from Flux's code word when the sentence is a new one (%s)", (_where, fields) => {
+    expect(classifyProviderError({ data: { http_status: 402, message: "This account needs a top-up.", ...fields } })!.kind).toBe("credits");
+    expect(classifyProviderError({ data: { http_status: 429, message: "This account needs a top-up.", ...fields } })!.kind).toBe("rate-limit");
+  });
   it("does not trust lookalike or embedded provider URLs", () => {
     for (const url of ["https://fluxrouter.ai.evil.invalid/", "https://fluxrouter.ai@evil.invalid/", "https://evil.invalid/https://fluxrouter.ai/home/billing"]) {
       const info = classifyProviderError({ data: { http_status: 402, message: `Your credit balance is exhausted. ${url}` } })!;

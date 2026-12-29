@@ -1,5 +1,7 @@
+import { t } from "@/lib/i18n";
+import { chatCard, cardIcon, cardActions } from "./ChatCard";
 import { useCallback, useEffect, useState } from "react";
-import { Check, Loader2, PlugZap, RefreshCw, X } from "lucide-react";
+import { Check, Loader2, PlugZap, RefreshCw } from "lucide-react";
 
 import { api, type Message } from "@/state/store";
 import { openExternalPage } from "@/lib/open-external";
@@ -144,16 +146,20 @@ export function ConnectorCard({ botId, threadId, message }: { botId: string; thr
   const failed = connector.status === "failed" || timedOut;
   const error = localError ?? connector.error;
 
+  if (connected && connector.resumed && !error) return <details className={`${chatCard} p-3`}>
+    <summary className="cursor-pointer">{connector.label} · Connected</summary>
+    Connected securely. Your bot is continuing the task.
+  </details>;
   return (
     <div className="flex w-full justify-start">
-      <div className="w-full max-w-[520px] overflow-hidden rounded-2xl border border-hairline/50 bg-card shadow-sm">
+      <div className={`${chatCard} max-w-[520px]`}>
         <div className="flex items-start gap-3 p-4">
-          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-control text-[16px] font-semibold text-ink">
+          <div className={cardIcon}>
             {connector.label.slice(0, 1).toUpperCase() || <PlugZap size={19} />}
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <span className="truncate text-[14px] font-semibold text-ink">{connector.label}</span>
+              <span className="break-words text-[14.5px] font-semibold text-ink">{connector.label}</span>
               {connected && (
                 <span className="flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-medium text-success">
                   <Check size={11} /> Connected
@@ -175,11 +181,6 @@ export function ConnectorCard({ botId, threadId, message }: { botId: string; thr
             {error && <p className="mt-2 text-[12px] text-danger">{error}</p>}
             <ActionStatus action={dismissAction} className="mt-2" />
           </div>
-          {!connected && (
-            <button onClick={() => void dismissAction.run()} disabled={dismissAction.pending} aria-busy={dismissAction.pending} aria-label={dismissAction.pending ? "Dismissing" : "Not now"} title="Not now" className="rounded-md p-1 text-ink-secondary hover:bg-control hover:text-ink disabled:opacity-50">
-              {dismissAction.pending ? <Loader2 size={15} className="animate-spin" /> : <X size={15} />}
-            </button>
-          )}
         </div>
         {!connected && labelForm && (
           <div className="border-t border-hairline/40 px-4 pb-3">
@@ -195,16 +196,21 @@ export function ConnectorCard({ botId, threadId, message }: { botId: string; thr
             />
           </div>
         )}
-        <div className="flex items-center justify-between border-t border-hairline/40 bg-panel/40 px-4 py-2.5">
+        <div className={cardActions}>
           <div className="flex items-center gap-1.5 text-[11.5px] text-ink-secondary">
             {authorizing ? <Loader2 size={12} className="animate-spin" /> : <PlugZap size={12} />}
             {authorizing ? "Waiting for sign-in…" : connected ? "Ready to use" : "Requested by your bot"}
           </div>
+          {!connected && (
+            <button onClick={() => void dismissAction.run()} disabled={dismissAction.pending} aria-busy={dismissAction.pending} aria-label={dismissAction.pending ? "Dismissing" : "Not now"} title="Not now" className="lk-btn" data-kind="quiet">
+              {dismissAction.pending ? <Loader2 size={15} className="animate-spin" /> : t("ux.face-g4.notNow")}
+            </button>
+          )}
           {!connected ? (
             <button
               onClick={() => void askLabel()}
               disabled={busy || Boolean(labelForm)}
-              className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12.5px] font-medium text-white hover:opacity-90 disabled:opacity-50"
+              className="lk-btn gap-1.5" data-kind="primary"
             >
               {busy || authorizing ? <Loader2 size={13} className="animate-spin" /> : <PlugZap size={13} />}
               {authorizing ? "Open again" : failed ? "Try again" : "Connect securely"}
@@ -213,7 +219,7 @@ export function ConnectorCard({ botId, threadId, message }: { botId: string; thr
             <button
               onClick={() => void resume()}
               disabled={busy}
-              className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12.5px] font-medium text-white hover:opacity-90 disabled:opacity-50"
+              className="lk-btn gap-1.5" data-kind="primary"
             >
               {busy ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />} Continue task
             </button>

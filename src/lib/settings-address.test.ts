@@ -56,12 +56,11 @@ describe("Settings addresses", () => {
     }
   });
 
-  it("a named bot is selected first, and only a bot that is here", () => {
+  it("a named bot opens by its id without its chat being selected, and only a bot that is here", () => {
     const folder = SETTINGS_INDEX.find((entry) => entry.id === "bot.access.folder")!;
     const href = settingsAddressFor(folder, "nova");
     expect(href).toBe("murage://settings/bot/nova/access/folder");
     expect(settingsAddressActions(parseSettingsAddress(href)!, context)).toEqual([
-      { type: "select", id: "nova" },
       { type: "toggleSettings", open: true, botId: "nova", intent: { section: "access", anchor: "bot-setting-folder" } },
     ]);
     expect(settingsAddressActions(parseSettingsAddress("murage://settings/bot/ghost/access/folder")!, context)).toBeNull();

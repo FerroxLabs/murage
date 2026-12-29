@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Crash fixture producer owner: recall-qual-h. Controller recovery consumer owner: recall-prod-x; MAIN integrates.
+import { selfKillExit } from "../testing/self-kill.ts";
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
@@ -27,7 +28,7 @@ async function crash(cut:string){
  let stderr='';child.stderr!.on('data',chunk=>{stderr+=String(chunk);});
  const deadline=setTimeout(()=>child.kill('SIGKILL'),30_000);
  const [code,signal]=await once(child,'exit').finally(()=>clearTimeout(deadline));
- expect({code,signal},stderr).toEqual({code:null,signal:'SIGKILL'});
+ expect({code,signal},stderr).toEqual(selfKillExit);
  const trace=JSON.parse(readFileSync(reached,'utf8'));expect(trace.cut).toBe(cut);
  expect(new InternalCapabilities().resolve(`Bearer ${trace.token}`)).toBeNull();return trace as {jobId:string};
 }

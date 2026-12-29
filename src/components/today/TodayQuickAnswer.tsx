@@ -6,12 +6,16 @@
 // It reads the row's live card through the Inbox's own helper, says WHAT is asked (requestSummary, so nobody
 // approves a blind "Approval requested"), and answers through the Needs you door's own InboxQuickAnswer: one hook,
 // one POST /respond, the open card's own bodies. A card that keeps Open only draws nothing.
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import type { Message, OptionCardData } from "@/state/store";
 import { InboxQuickAnswer, isOwnWriteCard, readRequestCard, requestSummary } from "@/components/InboxRequest";
 import { OwnWriteCard } from "@/components/LazyChatCards";
 import type { NeedsRequest } from "@/lib/today-needs";
-import { rowLine } from "@/lib/approval-row";
+import { rowLine, wantsOf } from "@/lib/approval-row";
+import { approvalFoldKey, approvalReason, approvalTitle, isSpecialApproval, pendingOf } from "@/lib/pending-approval";
+import { usePlainApprovalReady } from "@/lib/plain-approval";
+import { ApprovalDetailBody } from "../ApprovalDetailBody";
+import { coverRequests } from "./board-hold";
 
 export interface TodayQuickAnswerProps {
   request: NeedsRequest;
@@ -21,6 +25,23 @@ export interface TodayQuickAnswerProps {
   onSettled: () => void;
   /** the card was read: the row's line says what it asks */
   onSaid: (text: string) => void;
+}
+
+function ApprovalDetails({ request, card, onSaid }: Pick<TodayQuickAnswerProps, "request" | "onSaid"> & { card: OptionCardData }) {
+  usePlainApprovalReady();
+  const { threadId, messageId, botName } = request;
+  const p = pendingOf({ id: messageId, role: "bot", kind: "options", at: 0, card } as Message);
+  const title = approvalTitle(p, botName);
+  const wants = wantsOf(card);
+  const line = wants && !title.toLowerCase().endsWith(wants.toLowerCase()) ? `${title} · ${wants}` : title;
+  useLayoutEffect(() => { onSaid(line); }, [line]);
+  useLayoutEffect(() => coverRequests([`${threadId}:${messageId}`]), [threadId, messageId]);
+  const reason = approvalReason(p);
+  return <div className="t-approval lk-meta">
+    {(reason.why ?? reason.held) && <p>{reason.why ?? reason.held}</p>}
+    {p.detail && <ApprovalDetailBody tool={isSpecialApproval(p) ? undefined : p.tool} detail={p.detail} label={title}
+      collapsed summaryKey={approvalFoldKey(p)} className="mt-0" preClassName="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[12px]" />}
+  </div>;
 }
 
 export function TodayQuickAnswer({ request, labelledBy, onSettled, onSaid }: TodayQuickAnswerProps) {
@@ -39,8 +60,10 @@ export function TodayQuickAnswer({ request, labelledBy, onSettled, onSaid }: Tod
     return () => controller.abort();
     // `version` changes when the card does; onSaid is a fresh closure each render, so it is not a dependency.
   }, [threadId, messageId, version]);
-  if (!card) return null;
+  // The row's own Review opens the whole request; here it only says what is asked.
+  if (!card || request.review) return null;
   // q1026-carried-b H58: a bot's own-settings change shows its writer card (fields, Allow / Don't allow), never a one-click answer.
   if (isOwnWriteCard(card)) return <OwnWriteCard threadId={threadId} message={{ id: messageId, card } as Message} onSettled={onSettled} />;
-  return <InboxQuickAnswer threadId={threadId} card={card} botName={request.botName} labelledBy={labelledBy} onSettled={onSettled} />;
+  return <InboxQuickAnswer threadId={threadId} card={card} botName={request.botName} labelledBy={labelledBy} onSettled={onSettled}
+    approvalDetails={<ApprovalDetails request={request} card={card} onSaid={onSaid} />} />;
 }

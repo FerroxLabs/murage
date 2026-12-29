@@ -24,7 +24,7 @@ export function installRequestIngress(_bus: RequestIngress): () => void { return
 export function installClaimVerifier(_verifier: ClaimVerifier): (proof: unknown) => ExecutionClaim | undefined { return implementation.installClaimVerifier(_verifier); }
 export function describeAction(_input: RequestSnapshot | ServiceCall): ActionEvidence { return implementation.describeAction(_input); }
 export function recover(): Promise<void> { return implementation.recover(); }
-export function settle(_ref: ApprovalRef, _state: Exclude<ApprovalState, 'open'>, _answer?: ApprovalAnswer): Promise<void> { return implementation.settle(_ref, _state, _answer); }
+export function settle(_ref: ApprovalRef, _state: Exclude<ApprovalState, 'open'>, _answer?: ApprovalAnswer, closedLine?: string): Promise<void> { return implementation.settle(_ref, _state, _answer, closedLine); }
 /** Read only from authoritative durable records, including open and terminal records.
  * Missing records return undefined. Return a frozen view with a registry-issued
  * opaque ref; never mint a record or authority from a caller-supplied id.

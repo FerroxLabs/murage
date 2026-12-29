@@ -11,6 +11,7 @@ import { PushStore } from "../mobile-push-store.ts";
 import { Presence } from "../mobile-presence.ts";
 import { AskerWakes } from "../asker-wake.ts";
 import { PendingTurnCancellations, RetiredTurnRegistry } from "../turn-dispatch-guard.ts";
+import { TurnFailures } from "../turn-failure.ts";
 import { PendingTurnKeys } from "../fold-steps.ts";
 import { TurnImages } from "../turn-images.ts";
 import { loadShrink } from "../image-thumbnail.ts";
@@ -34,7 +35,7 @@ import { registerPortConstructor } from "./port-integrity.ts";
 import { safeWipeSync } from "./safe-wipe.mjs";
 
 // Capture imported constructor and ancestor methods before any case hook.
-for (const Constructor of [TurnWatchdog, ReplyState, EventBus, PushStore, Presence, AskerWakes, PendingTurnCancellations, RetiredTurnRegistry, PendingTurnKeys, TurnImages, LimitTurns, MemoryRefusalCauses, RoomTurnStallRegistry, PooledSessionAudiences, LimitFailoverStore, EngineCommandCache, LocalVmLeasePool, FolderTrustStore, LimitStateStore, UserChromeBinds]) if (typeof Constructor === "function") registerPortConstructor(Constructor);
+for (const Constructor of [TurnWatchdog, ReplyState, EventBus, PushStore, Presence, AskerWakes, PendingTurnCancellations, RetiredTurnRegistry, TurnFailures, PendingTurnKeys, TurnImages, LimitTurns, MemoryRefusalCauses, RoomTurnStallRegistry, PooledSessionAudiences, LimitFailoverStore, EngineCommandCache, LocalVmLeasePool, FolderTrustStore, LimitStateStore, UserChromeBinds]) if (typeof Constructor === "function") registerPortConstructor(Constructor);
 
 /** Named external effects only. None of these hooks can grant admission. */
 export interface AncillaryFixtureIo {
@@ -115,6 +116,9 @@ export function ancillaryFixturePorts(context: InternalPortContext, io: Ancillar
       "Real asker wake state with its actual Store persistence writer.", value => value.closing()),
     port("pendingCancelledProviderHandshakes", () => new PendingTurnCancellations(), "Real bounded pending-cancellation registry."),
     port("retiredProviderTurns", () => new RetiredTurnRegistry(), "Real bounded retired-turn registry."),
+    port("turnFailures", () => new TurnFailures(), "Real bounded turn-failure registry, empty as at module load."),
+    port("bulkAnsweredCards", () => new Set<string>(), "Fresh per-case Set, empty as at module load; the real answer writer owns all entries."),
+    port("POST_PICK_MUST_WAIT", () => indexSourceData("POST_PICK_MUST_WAIT"), "Production's literal line for a Post in pick that cannot wait, read from the source."),
     port("releasedStoppedTurns", () => new PendingTurnKeys(), "Real bounded stopped-turn settlement registry."),
     port("turnImages", () => new TurnImages(context.store, dataDir(context), Date.now, loadShrink), "Real turn-image collector with real shrink loader and an isolated image directory."),
     port("limitTurns", () => new LimitTurns(), "Real per-thread prompt and limit admission state machine."),

@@ -36,7 +36,7 @@ import type { SetupAgentReading, SetupView } from "../../shared/setup";
  *
  * `cloud` is a remote engine that can answer right now.
  */
-export type FirstRunEngineIcon = "local" | "cloud";
+export type FirstRunEngineIcon = "local" | "cloud" | null;
 
 export interface FirstRunEngineRow {
   /** The instance id, as `/api/instances` reports it. Keys the row. */
@@ -51,7 +51,7 @@ export interface FirstRunEngineRow {
 }
 
 export interface FirstRunDetection {
-  /** Everything this machine can think with, one detailed row each. */
+  /** One row per remote engine or local model and host. */
   rows: FirstRunEngineRow[];
 }
 
@@ -88,7 +88,9 @@ function runnableRow(agent: SetupAgentReading, chiefInstanceId: string): FirstRu
   // runnable row is ready when wanted.
   const tag = chiefInstanceId && agent.id === chiefInstanceId ? copy.usingTag : copy.readyTag;
   if (agent.localModel) {
-    return { id: agent.id, icon: "local", title: engineRowTitle(agent), detail: copy.localDetail, tag };
+    const { place } = agent.localModel;
+    const icon = place === "here" ? "local" : place === "elsewhere" ? "cloud" : null;
+    return { id: agent.id, icon, title: engineRowTitle(agent), detail: place === "here" ? copy.localDetail : "", tag };
   }
   return {
     id: agent.id,
@@ -113,5 +115,22 @@ function runnableRow(agent: SetupAgentReading, chiefInstanceId: string): FirstRu
  */
 export function firstRunDetection(view: SetupView | null | undefined): FirstRunDetection {
   const chief = view?.chiefInstanceId ?? "";
-  return { rows: (view?.agents ?? []).map((agent) => runnableRow(agent, chief)) };
+  const rows: FirstRunEngineRow[] = [];
+  const localRows = new Map<string, number>();
+  for (const agent of view?.agents ?? []) {
+    const local = agent.id === chief ? view?.chiefLocalModel : agent.localModel;
+    const row = runnableRow({ ...agent, localModel: local }, chief);
+    if (local) {
+      // Two engines can expose the same local model. Keep the Chief's tag regardless of discovery order.
+      const key = JSON.stringify([local.host.trim(), local.model.trim()]);
+      const index = localRows.get(key);
+      if (index !== undefined) {
+        if (row.id === chief) rows[index] = row;
+        continue;
+      }
+      localRows.set(key, rows.length);
+    }
+    rows.push(row);
+  }
+  return { rows };
 }

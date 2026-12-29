@@ -16,6 +16,7 @@
 // docs/plans/0152-LOCAL-MODELS-PROOF.md; this spec is what keeps the screens
 // honest after that machine is switched off.
 import { test, expect, type Locator, type Page } from "./page-error-guard";
+import { modelPickerDialog } from "./chat-controls";
 import { createServer, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "./scoped-tailwind";
@@ -90,11 +91,11 @@ test.beforeAll(async () => {
     vite = await createServer({ configFile: false, root, envFile: false, cacheDir: join(fixture.info.dataDir, "local-models-vite-cache"), resolve: { alias: { "@": join(root, "src") } },
       server: { host: "127.0.0.1", watch: null, hmr: false, proxy: { "/api": { target: fixture.info.url } } }, plugins: [react(), tailwindcss(), {
         name: "local-models-fixture", resolveId(id) { if (id === "/__local-models.js") return "\0local-models-fixture"; },
-        load(id) { if (id !== "\0local-models-fixture") return; return `import React from 'react';import {createRoot} from 'react-dom/client';import {StoreProvider,useStore} from '/src/state/store.tsx';import {DesktopCapabilitiesProvider} from '/src/components/DesktopCapabilities.tsx';import {SettingsModal} from '/src/components/SettingsModal.tsx';import {ModelPicker} from '/src/components/ModelPicker.tsx';import '/src/styles.css';
+        load(id) { if (id !== "\0local-models-fixture") return; return `import React from 'react';import {createRoot} from 'react-dom/client';import {StoreProvider,useStore,viewedTaskBot} from '/src/state/store.tsx';import {DesktopCapabilitiesProvider} from '/src/components/DesktopCapabilities.tsx';import {SettingsModal} from '/src/components/SettingsModal.tsx';import {ModelPicker} from '/src/components/ModelPicker.tsx';import '/src/styles.css';
 function Surface(){const {state,dispatch}=useStore();const bot=state.bots.find(bot=>bot.id==='${botId}');return React.createElement(React.Fragment,null,
   React.createElement('div',{style:{padding:16,maxWidth:520}},
     React.createElement('button',{type:'button',onClick:()=>dispatch({type:'toggleAppSettings',open:true})},'Open settings'),
-    bot&&React.createElement('div',{style:{marginTop:16}},React.createElement(ModelPicker,{bot,contained:true,label:React.createElement('span',{className:'text-[13px] text-ink-secondary'},'Model')}))),
+    bot&&React.createElement('div',{style:{marginTop:16}},React.createElement(ModelPicker,location.hash==="#chat"?{bot:viewedTaskBot(bot),threadId:bot.threadId}:{bot,contained:true,label:React.createElement('span',{className:'text-[13px] text-ink-secondary'},'Model')}))),
   state.appSettingsOpen&&React.createElement(SettingsModal));}
 createRoot(document.getElementById('root')).render(React.createElement(StoreProvider,null,React.createElement(DesktopCapabilitiesProvider,null,React.createElement(Surface))));`; },
         configureServer(server) { server.middlewares.use((req, res, next) => { if (req.url !== "/__local-models") return next(); res.setHeader("content-type", "text/html"); res.end('<meta name="viewport" content="width=device-width,initial-scale=1"><title>Local models fixture</title><div id="root"></div><script type="module" src="/__local-models.js"></script>'); }); },
@@ -107,12 +108,12 @@ test.afterAll(async () => { try { await vite?.close(); } finally { try { await f
 const skins = ["light", "dark"] as const;
 const widths = [390, 1440] as const;
 
-async function open(page: Page, skin: string, width: number) {
+async function open(page: Page, skin: string, width: number, route = "") {
   await page.setViewportSize({ width, height: 960 });
   // The verification server has an existing config. Start in Simple so each route must reveal the Advanced-only card.
   await page.addInitScript(() => localStorage.setItem("murage.settings.mode", "simple"));
   await page.addInitScript((skin) => { localStorage.setItem("murage-skin", skin); localStorage.setItem("murage-email-gate", "skipped"); localStorage.setItem("murage-flux-invite-dismissed", "1"); localStorage.setItem("help.seen.chat.level-chip", "1"); }, skin);
-  await page.goto(origin);
+  await page.goto(origin + route);
   await page.evaluate((skin) => { document.documentElement.dataset.skin = skin; }, skin);
 }
 
@@ -185,9 +186,10 @@ async function removeEveryServer(section: Locator) {
 }
 
 for (const skin of skins) for (const width of widths) test(`Local models: found nothing → add by keyboard → test → use, at ${width}px ${skin}`, async ({ page }, testInfo) => {
-  await open(page, skin, width);
+  await open(page, skin, width, "#chat");
   const dialog = await openModels(page);
   await setInAdvanced(dialog).click();
+  await dialog.getByRole("button", { name: "Local model servers", exact: true }).click();
   const section = await localModels(dialog);
 
   // V1 — the section is there with nothing detected, and it says where it looked.
@@ -255,7 +257,21 @@ for (const skin of skins) for (const width of widths) test(`Local models: found 
 
   // "Use with a bot" sends the person to the one place a model is chosen.
   await card.getByRole("button", { name: "Use with a bot", exact: true }).click();
-  await expect(card.getByRole("status")).toHaveText(`The model menu of every open bot now shows ${TOOL_MODEL}. Close Settings and choose it in the bot you want.`);
+  await expect(dialog).toHaveCount(0);
+  const picker = modelPickerDialog(page);
+  const menu = width === 390 ? page.locator("[data-phone-sheet]") : picker;
+  await expect(menu).toBeVisible();
+  await expect(menu.locator(":focus")).toHaveCount(1);
+  await expect(picker.getByRole("searchbox")).toHaveValue(new RegExp(TOOL_MODEL));
+  const rows = picker.locator("[data-model-choice]");
+  await expect(rows.filter({ hasText: PROSE_MODEL })).toHaveCount(0);
+  await expect(rows).toHaveCount(1);
+  await rows.filter({ hasText: TOOL_MODEL }).click();
+  await expect(picker).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Thread model:/ })).toContainText(TOOL_MODEL);
+
+  await openModels(page);
+  await dialog.getByRole("button", { name: `http://${llamaAddress}`, exact: true }).click();
 
   // A3 — removing says what it takes with it before it happens.
   await card.getByRole("button", { name: `Remove ${SERVER_NAME}`, exact: true }).click();
@@ -276,13 +292,15 @@ for (const skin of skins) for (const width of widths) test(`Picker: the Local ra
   await expect(dialog).toHaveCount(0);
   // Start from nothing: the rail's single row is the way in, and it lands on
   // the section with "Add a server" focused — not on the pane to hunt through.
-  const picker = page.getByRole("dialog", { name: "Choose model", exact: true });
+  const picker = modelPickerDialog(page);
   const trigger = page.locator('button[aria-haspopup="dialog"]').first();
   await trigger.click();
   await expect(picker).toBeVisible();
-  const emptyRow = picker.getByRole("button", { name: "No local server detected. Add one in Settings → Models", exact: true });
+  // With nothing there, "Add another" holds the way in.
+  await expect(picker.locator('[data-account="local"]')).toHaveCount(0);
+  await picker.locator("[data-add-account]").click();
+  const emptyRow = picker.getByRole("button", { name: /^Use a model on this computer/ });
   await expect(emptyRow).toBeVisible();
-  await expect(picker.getByText("Local models", { exact: true })).toBeVisible();
   await shoot(page, picker, testInfo.outputPath(`picker-1-no-local-server-${width}-${skin}.png`));
   await emptyRow.focus(); await page.keyboard.press("Enter");
   await expect(dialog).toBeVisible();
@@ -307,18 +325,21 @@ for (const skin of skins) for (const width of widths) test(`Picker: the Local ra
   // V3 — "model · server" on every local row; the failed one is marked.
   await trigger.click();
   await expect(picker).toBeVisible();
-  await picker.getByRole("button", { name: "Refresh models", exact: true }).click();
-  const toolRow = picker.getByRole("button", { name: new RegExp(`^${TOOL_MODEL} · llama\\.cpp on ${SERVER_NAME}`) });
+  const local = picker.locator('[data-account="local"] > button.mp-section');
+  await expect(local).toContainText("On this computer");
+  if (await local.getAttribute("aria-expanded") === "false") await local.click();
+  const toolRow = picker.locator("[data-model-choice]").filter({ hasText: TOOL_MODEL });
   await expect(toolRow).toBeVisible();
+  await expect(toolRow).toHaveAccessibleName(new RegExp(`^${TOOL_MODEL} llama\\.cpp on ${SERVER_NAME}`));
   await expect(toolRow).toContainText("Tools work");
   await expect(toolRow).toContainText("64K context");
   await expect(toolRow).not.toContainText("Tools test failed");
   // the server is named once, on the row's first line, not repeated under it
   expect(((await toolRow.textContent()) ?? "").split(`llama.cpp on ${SERVER_NAME}`).length).toBe(2);
-  const proseRow = picker.getByRole("button", { name: new RegExp(`^${PROSE_MODEL} · llama\\.cpp on ${SERVER_NAME}`) });
+  const proseRow = picker.locator("[data-model-choice]").filter({ hasText: PROSE_MODEL });
   await expect(proseRow).toBeVisible();
+  await expect(proseRow).toHaveAccessibleName(new RegExp(`^${PROSE_MODEL} llama\\.cpp on ${SERVER_NAME}`));
   await expect(proseRow).toContainText("Tools test failed: chat only, not usable for bot work");
-  await expect(picker.locator("[data-local-rail-empty]")).toHaveCount(0);
   await toolRow.scrollIntoViewIfNeeded();
   await shoot(page, picker, testInfo.outputPath(`picker-2-local-rail-${width}-${skin}.png`));
 
@@ -333,22 +354,27 @@ for (const skin of skins) for (const width of widths) test(`Picker: the Local ra
   // model and the fact, not a raw `srv_…::` id — the removal copy promised
   // the bot "will need another model", and this is how it says so.
   await openModels(page);
+  await dialog.getByRole("button", { name: `http://${llamaAddress}`, exact: true }).click();
   await removeEveryServer(await localModels(dialog));
   await dialog.getByRole("button", { name: "Close settings", exact: true }).click();
   await trigger.click();
   await expect(picker).toBeVisible();
   // A catalog refresh already in flight when the server was removed is
-  // joined, not restarted (registry.refreshCatalog), so the first refresh
+  // joined, not restarted (registry.refreshCatalog), so the first opening
   // after a removal can still carry the old rows; the next one does not.
   await expect.poll(async () => {
-    await picker.getByRole("button", { name: "Refresh models", exact: true }).click();
-    await expect(picker.getByRole("button", { name: "Refresh models", exact: true })).toBeEnabled();
-    return picker.getByText(`Current choice: ${TOOL_MODEL} · local server unavailable. It is unavailable in this catalog; your selection is preserved.`, { exact: true }).count();
+    await page.keyboard.press("Escape");
+    await expect(picker).toHaveCount(0);
+    await trigger.click();
+    await expect(picker).toBeVisible();
+    await page.waitForTimeout(500);
+    return picker.locator("[data-current-unavailable]").filter({ hasText: `still uses ${TOOL_MODEL} · local server unavailable, which is not in this list now.` }).count();
   }, { timeout: 20_000 }).toBe(1);
-  await expect(picker.locator("[data-local-rail-empty]")).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath(`picker-4-server-removed-${width}-${skin}.png`) });
   // and leave the bot as it was found for the next run
-  await picker.getByRole("button", { name: /^Claude Sonnet/ }).first().click();
+  const native = picker.locator('[data-section^="engine:"] > button.mp-section');
+  if (await native.getAttribute("aria-expanded") === "false") await native.click();
+  await picker.getByRole("radio", { name: /^Sonnet/ }).first().click();
   await expect(picker).toHaveCount(0);
 });
 
@@ -356,6 +382,7 @@ for (const skin of skins) test(`Engines: each engine says where it stands on loc
   await open(page, skin, 1440);
   const dialog = await openModels(page);
   await expect(setInAdvanced(dialog)).toBeVisible();
+  await dialog.getByRole("button", { name: "Verification fixture", exact: true }).click();
   // V4 — the fixture's engine is a Claude-driver instance, a tools engine.
   const line = dialog.getByText("Works with local models. Manage them under Models → Local models", { exact: false }).first();
   await expect(line).toBeVisible();

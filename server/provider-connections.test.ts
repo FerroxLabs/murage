@@ -267,3 +267,21 @@ it("checks the trimmed key against its provider at every door, and never takes a
  for(const patch of [{imageGen:{key:google}},{imageGen:{key:"xai-fixture-key-private-000"}},{xai:{key:"sk-proj-fixture-key-private"}},{xai:{key:` ${google}`}}] as Parameters<typeof parseConfigPatch>[0][])expect(()=>parseConfigPatch(patch)).toThrow("does not match the AI service");
  expect(parseConfigPatch({imageGen:{key:"sk-proj-fixture-key-private"},xai:{key:"xai-fixture-key-private-000"}})).toBeTruthy();
 });
+it.each([["key_blocked","forbidden"],["key_expired","unauthorized"]])("a Flux model list refused with %s is %s: only an expired key counts as signed out",async(code,expected)=>{
+ const f=fixture("flux");f.fetcher.mockResolvedValueOnce(new Response("no",{status:401,headers:{"X-Flux-Error":code}}));
+ expect((await f.service.refresh(f.id)).error?.code).toBe(expected);
+});
+it("another provider's X-Flux-Error header is not read",async()=>{
+ const f=fixture("openai");f.fetcher.mockResolvedValueOnce(new Response("no",{status:401,headers:{"X-Flux-Error":"key_blocked"}}));
+ expect((await f.service.refresh(f.id)).error?.code).toBe("unauthorized");
+});
+
+import { FLUX_KEY_ANSWERS } from "./testing/flux-key-refusals.ts";
+it.each([["flux","forbidden"],["openai","unavailable"]] as const)("a blocked answer on a %s catalog",async(preset,code)=>{
+ const f=fixture(preset);f.fetcher.mockResolvedValueOnce(Response.json(FLUX_KEY_ANSWERS.blocked.body,{status:500}));
+ const onCatalogOutcome=vi.fn();
+ const service=new ProviderConnectionsService({readBank:f.bank,cacheDir:f.cacheDir,fetch:f.fetcher,onCatalogOutcome});
+ expect((await service.refresh(f.id)).error?.code).toBe(code);
+ expect(onCatalogOutcome).not.toHaveBeenCalled();
+ expect(service.resolve(f.id)?.enabled).toBe(true);
+});

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
-import { claudeMcpStartupEnv, createPermissionBroker } from "./drivers/claude.ts";
+import { claudeMcpStartupEnv, createPermissionBroker, permissionSocketPath } from "./drivers/claude.ts";
 import { consumePermissionResult } from "./testing/claude-permission-consumer.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
@@ -16,7 +16,7 @@ type Result = { content: Array<{ type: string; text: string }> };
 async function roundTrip(input: unknown, source: "user" | "auto", options: { updatedInput?: Record<string, unknown>; deny?: boolean; tool?: string; limit?: string } = {}): Promise<Result> {
   const dir = mkdtempSync(join(tmpdir(), "murage-result-"));
   const broker = await createPermissionBroker({
-    socketPaths: [join(dir, "p.sock")],
+    socketPaths: [process.platform === "win32" ? permissionSocketPath(dir) : join(dir, "p.sock")],
     onAsk: (ask) => {
       expect(ask.input).toEqual(input);
       if (source === "user") broker.answer(ask.id, options.deny ? "deny" : "allow", "Owner decision", undefined, options.updatedInput);

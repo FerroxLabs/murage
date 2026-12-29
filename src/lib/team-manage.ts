@@ -8,7 +8,7 @@
 import { botRole, type RoleBot } from "./bot-role";
 import { RESERVED_TEAM_NAMES, TEAM_NAME_MAX } from "./new-team";
 import { userSectionId } from "./sidebar-layout";
-import { carryAnswerTag } from "@/state/answer-tag";
+import type { RoomRecord } from "@/state/store";
 
 /** A member's saved app choices as the owner reviews them before a team delete. */
 export interface TeamMemberChoices { saved: boolean; mode: "unrestricted" | "restricted"; allowWrites: boolean; apps: string[] }
@@ -26,12 +26,10 @@ export interface TeamView {
   sharedIn?: Array<{ botId: string; name: string; from: string; load: string }>;
 }
 
-/** What a change touched, every field spelled out (null = none). A group row carries the room's number (`recordSeq`,
- * `recordEpoch`, CI-OVERLAY-DESIGN I-H2): the store orders it against the copy it holds, so a delayed answer never lands over a
- * later change. */
+/** Team writes return the changed bot fields and the complete affected rooms. */
 export interface TeamChanges {
   bots: Array<{ id: string; section: string | null; chiefOfStaff: boolean; chiefScope: "workspace" | null; individual: boolean | null; hidden: boolean | null }>;
-  groups: Array<{ id: string; name: string; section: string | null; hidden: boolean | null; recordSeq?: number; recordEpoch?: string }>;
+  groups: RoomRecord[];
 }
 
 /** The bot fields a team change writes (server/team-sections.ts changesFor). The team dialog has each changed bot's whole
@@ -41,8 +39,7 @@ export interface TeamChanges {
 export const TEAM_CHANGE_FIELDS: ReadonlyArray<"section" | "chiefOfStaff" | "chiefScope" | "individual" | "hidden"> =
   ["section", "chiefOfStaff", "chiefScope", "individual", "hidden"];
 
-/** Patches to fold into the store: the groups' are applied as they are, under the room's number;
- * the bots' name which records changed (see TEAM_CHANGE_FIELDS). */
+/** Keep the same room objects so their HTTP origin survives. */
 export function teamChangePatches(changed: TeamChanges) {
   const none = <T>(value: T | null) => (value === null ? undefined : value);
   return {
@@ -50,14 +47,7 @@ export function teamChangePatches(changed: TeamChanges) {
       id,
       patch: { section: none(section), chiefOfStaff, chiefScope: none(chiefScope), individual: none(individual), hidden: none(hidden) },
     })),
-    // each patch keeps the answer tag of the row it was made from, so the dialog can name its origin (`fromAnswer(entry)`)
-    groups: changed.groups.map((row) => {
-      const { id, name, section, hidden, recordSeq, recordEpoch } = row;
-      return carryAnswerTag(row, {
-        id,
-        patch: { name, section: none(section), hidden: none(hidden), ...(recordSeq !== undefined && recordEpoch !== undefined ? { recordSeq, recordEpoch } : {}) },
-      });
-    }),
+    groups: changed.groups,
   };
 }
 

@@ -48,7 +48,8 @@ async function served(botId: string): Promise<Bot> {
   const bot = (await setup("GET", "/api/bots?messages=0")).bots.find((entry: Bot) => entry.id === botId) as Bot;
   return { ...bot, messages: (await setup("GET", `/api/threads/${bot.threadId}/messages?limit=50`)).messages };
 }
-const row = (container: HTMLElement) => container.querySelector(".turn-presence")?.textContent ?? "";
+// 1.0.28: a turn that ran a step says it on its steps line; one that ran none yet keeps the working row
+const row = (container: HTMLElement) => [...container.querySelectorAll('.turn-presence, [data-testid="steps"]')].map((node) => node.textContent).join(" ");
 
 beforeAll(async () => {
   restore = installDOMHarness();
@@ -72,7 +73,7 @@ it("GH02 a direct chat held on an approval card says Waiting for you, and stops 
   fixture.state = { ...initialState, bots: [held], instances: [] };
   const chat = mount(h(ChatView, { bot: held }));
   await settle();
-  expect(row(chat.container), "the held chat says it waits on the owner").toContain("Waiting for you");
+  await expect.poll(async () => { await settle(); return row(chat.container); }, { message: "the held chat says it waits on the owner", timeout: 10_000 }).toContain("Waiting for you");
 
   expect((await call("POST", `/api/threads/${held.threadId}/respond`, { requestHandle: card.card.requestHandle, action: "allow" })).status).toBeLessThan(300);
   await expect.poll(async () => (await served(made.id)).activity, { timeout: 30_000 }).not.toBe("waiting-on-you");

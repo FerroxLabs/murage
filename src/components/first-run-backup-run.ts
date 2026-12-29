@@ -8,7 +8,7 @@
 // firstrunbackup). The closing card turns daily backups on, but takes no
 // backup itself: every in-app backup closes the window and reopens it, and a
 // new user saw the app vanish right after setup, with no press and no
-// warning. The first backup runs on its normal schedule, like every later one.
+// warning. The desktop waits for setup to finish and the owner to be idle.
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { FIRST_RUN_BACKUP_COPY, ensureFirstRunBackup, type BackupScheduleBridge, type FirstRunBackupResult } from "./backups-section-ui";
@@ -36,15 +36,17 @@ export interface FirstRunBackupRun {
   keepOff: (() => void) | null;
 }
 
-export function useFirstRunBackupRun(): FirstRunBackupRun {
+export function useFirstRunBackupRun(settingsOpen = false): FirstRunBackupRun {
   const [result, setResult] = useState<FirstRunBackupRowResult>("idle");
   const [keyName, setKeyName] = useState("");
   const [why, setWhy] = useState("");
   const mounted = useRef(true);
+  const generation = useRef(0);
 
   const run = useCallback(() => {
     const host = firstRunBackupBridge();
     if (!host) return;
+    const current = ++generation.current;
     setResult("working");
     setWhy("");
     void (async () => {
@@ -54,20 +56,20 @@ export function useFirstRunBackupRun(): FirstRunBackupRun {
           applyStatus: () => {},
           createdKey: (note) => { if (mounted.current) setKeyName(note.label); },
         }, { reason: (text) => { reason = text; } });
-        if (!mounted.current) return;
+        if (!mounted.current || generation.current !== current) return;
         setWhy(outcome === "unverified" ? reason : "");
         setResult(outcome);
       } catch {
-        if (mounted.current) { setWhy(FIRST_RUN_BACKUP_COPY.failed); setResult("unverified"); }
+        if (mounted.current && generation.current === current) { setWhy(FIRST_RUN_BACKUP_COPY.failed); setResult("unverified"); }
       }
     })();
   }, []);
 
   useEffect(() => {
     mounted.current = true;
-    run();
+    if (!settingsOpen) run();
     return () => { mounted.current = false; };
-  }, [run]);
+  }, [run, settingsOpen]);
 
   // The person's own choice, recorded by the desktop, so setup ends saying so.
   const keepOffNow = useCallback(() => {

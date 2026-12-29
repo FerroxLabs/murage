@@ -5,6 +5,7 @@
 // and "Don't call me about this again" in the overflow. The live stream's kind "call" frames (call.ring, call.answered,
 // call.ended) are hints only: each one re-reads GET /api/calls/active, the one source of what is ringing. A hidden window
 // gets the closed OS notification ("Murage is calling" / "Answer to hear what it is.") and nothing more.
+import { leaveSettingsPage } from "@/lib/settings-leave";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { MoreHorizontal, Phone, PhoneOff } from "lucide-react";
 
@@ -77,9 +78,11 @@ export function BotCallRing() {
   useEffect(() => { if (!note) return; const t = setTimeout(() => { setNote(""); setMissed(null); }, 6000); return () => clearTimeout(t); }, [note]);
   const callBack = () => {
     if (!missed) return;
-    setNote(""); setMissed(null);
-    dispatch({ type: "select", id: missed.botId, threadId: missed.threadId });
-    startCall(missed.botId);
+    leaveSettingsPage(() => {
+      setNote(""); setMissed(null);
+      dispatch({ type: "select", id: missed.botId, threadId: missed.threadId });
+      startCall(missed.botId);
+    });
   };
 
   if (!ring && !note) return null;
@@ -120,7 +123,7 @@ export function BotCallRing() {
         <>
           <Phone size={16} aria-hidden="true" className="shrink-0 animate-pulse text-accent" />
           <span className="min-w-0 truncate font-medium">{BOT_CALL_WORDS.ringing(botName)}</span>
-          <button type="button" disabled={busy} onClick={() => void act("answer")} className="min-h-9 rounded-lg bg-accent px-3 font-medium text-white disabled:opacity-50">{BOT_CALL_WORDS.answer}</button>
+          <button type="button" disabled={busy} onClick={() => leaveSettingsPage(() => void act("answer"))} className="min-h-9 rounded-lg bg-accent px-3 font-medium text-white disabled:opacity-50">{BOT_CALL_WORDS.answer}</button>
           <button type="button" disabled={busy} onClick={() => void act("decline")} className="flex min-h-9 items-center gap-1 rounded-lg bg-control px-3 disabled:opacity-50">
             <PhoneOff size={14} aria-hidden="true" />{BOT_CALL_WORDS.notNow}
           </button>

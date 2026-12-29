@@ -103,6 +103,45 @@ describe("sidebar virtual sections", () => {
     expect(bot.section).toBe("Work");
   });
 
+  const teamChief = { id: "chief", chiefOfStaff: true, chiefScope: "workspace" as const, section: "Work" };
+  const lead = { id: "lead", chiefOfStaff: true };
+
+  it("gives a workspace Chief in a team only the card", () => {
+    expect(partitionSidebarBots([teamChief])).toEqual({
+      unsectionedChief: teamChief, sectionChiefs: [], sectionedBots: [], unsectionedBots: [], pinnedBots: [],
+    });
+    expect(teamChief.section).toBe("Work");
+  });
+
+  it("keeps a pinned workspace Chief first and the other leader in the same team", () => {
+    const chief = { ...teamChief, pinned: true };
+    const teamLead = { ...lead, section: "Work" };
+    const pin = { id: "pin", pinned: true };
+    const bots = [teamLead, pin, chief];
+    const parts = partitionSidebarBots(bots);
+    expect(parts.unsectionedChief).toBe(chief);
+    expect(parts.sectionChiefs).toEqual([teamLead]);
+    expect(parts.pinnedBots).toEqual([pin]);
+    expect(sidebarBotOrder(bots, [], [PINNED_SECTION_ID, userSectionId("Work")])).toEqual([chief, pin, teamLead]);
+    expect(chief).toMatchObject({ section: "Work", pinned: true });
+  });
+
+  it("falls back to the first unsectioned leader while the workspace Chief is hidden", () => {
+    const hidden = { ...teamChief, sidebarHidden: true };
+    expect(partitionSidebarBots([{ ...teamChief, hidden: true }, lead]).unsectionedChief).toBe(lead);
+    expect(sidebarBotOrder([lead, hidden], [], [])).toEqual([lead]);
+    expect(sidebarBotOrder([lead, hidden], [], [], true)).toEqual([hidden, lead]);
+  });
+
+  it("keeps the team Chief's card during search and lists a matching unsectioned leader", () => {
+    const card = partitionSidebarBots([lead, teamChief]).unsectionedChief;
+    expect(card).toBe(teamChief);
+    const match = partitionSidebarBots([lead], card?.id);
+    expect(match.unsectionedChief).toBeNull();
+    expect(match.unsectionedBots).toEqual([lead]);
+    expect(partitionSidebarBots([teamChief], card?.id).sectionChiefs).toEqual([]);
+  });
+
   // A workspace with no sections is the default one, and in it the Chief of
   // Staff and a team leader BOTH have `chiefOfStaff: true` and no section.
   // Every bucket below the top slot excluded the flag outright, so the second

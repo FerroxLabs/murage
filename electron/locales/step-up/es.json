@@ -1,5 +1,5 @@
 {
-  "@source": "b2502cb0a3b2a6f69bb64a6f1dfa4e6f51e86e63",
+  "@source": "1876fba36f6f3582913cf636c617e04bafd7904a",
   "label.cloudPairing": "Añadir un dispositivo nuevo a tu hogar en Cloud",
   "label.cloudDevicesAccount": "Cambiar los dispositivos o la cuenta de tu hogar en Cloud",
   "label.modelSigninStart": "Comenzar el proceso de inicio de sesión de un modelo en tu hogar en Cloud",
@@ -141,7 +141,7 @@
   "label.backupRun": "Iniciar una copia de seguridad ahora",
   "label.backupBeforeUpdate": "Hacer una copia de seguridad antes de actualizar Murage",
   "label.backupStop": "Detener la copia de seguridad en curso",
-  "label.automaticNotice": "Confirmar tu elección sobre el modo Automático",
+  "label.automaticNotice": "Confirmar tu elección sobre el modo Acceso total",
   "label.connectorRecovery": "Intentar recuperar el acceso a tus apps conectadas",
   "label.continueChat": "Continuar esta conversación en un chat nuevo",
   "label.chiefTransfer": "Transferir la función de Chief y sus canales conectados",

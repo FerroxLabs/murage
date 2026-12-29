@@ -1,6 +1,6 @@
 // F4-T4: the Markdown editor surface. Named `.test.ts` like every component
 // test here (node environment, no jsdom): the controller is driven with a
-// real headless Tiptap 3.31.3 editor, and markup goes through
+// real headless Tiptap 3.35.3 editor, and markup goes through
 // `renderToStaticMarkup`. Assertions observe the bytes a save would write,
 // the draft store contents and editor update events, not labels alone.
 import { readFileSync } from "node:fs";
@@ -11,7 +11,7 @@ import { Editor } from "@tiptap/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FileRevision, SaveReceipt, WorkspaceReadResult, WorkspaceWriteRequest } from "../../shared/workspace-files";
 import { WorkspaceFileRequestError, createDocumentSessionStore, documentKey, editDocument, openDocumentSession } from "@/lib/document-session";
-import { createMarkdownDraftStore, createMemoryDraftBackend, type MarkdownDraftStore } from "@/lib/markdown-drafts";
+import { createMarkdownDraftStore, createMemoryDraftBackend, draftRecord, nestDrafts, type MarkdownDraftStore } from "@/lib/markdown-drafts";
 import { EMPTY_MARKDOWN_DOC, createMarkdownExtensions } from "@/lib/markdown-fidelity";
 import {
   MarkdownEditor,
@@ -618,6 +618,162 @@ describe("recovered drafts and closing (fix round 1)", () => {
     expect(editor.getMarkdown()).toBe("CRASHED WORK");
     await controller.dispose();
     expect(memory.records()).toMatchObject([{ content: "CRASHED WORK\n" }]);
+  });
+
+  it("keeps a stored draft when the document is closed while it is still being read (UI-08)", async () => {
+    const read = readCorpus("rich-basic.md");
+    const memory = createMemoryDraftBackend();
+    await createMarkdownDraftStore(memory).preserve({ scope: read.scope, relativePath: read.relativePath },
+      { baseRevision: rev("r0"), content: "CRASHED WORK\n", draftRevision: 1, writer: "crashed-session" });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const drafts = createMarkdownDraftStore({
+      async transact(plan, options) {
+        if (!options.write) await gate;
+        return memory.transact(plan, options);
+      },
+    });
+    const { controller } = setup(read, { drafts });
+    void controller.restoreDraft();
+    const { editor } = attachHeadlessEditor(controller);
+    typeAtEndOfFirstBlock(editor, " new typing");
+    const closing = controller.dispose();
+    release();
+    await closing;
+    await settle();
+    expect(memory.records()).toMatchObject([{ content: "CRASHED WORK\n" }]);
+  });
+
+  it.each([["while the stored draft is still being read", true], ["before choosing between the two", false]] as const)("closing %s keeps what was typed too, and the next open asks again (UI-08)", async (_when, early) => {
+    const read = readCorpus("rich-basic.md");
+    const memory = createMemoryDraftBackend();
+    await createMarkdownDraftStore(memory).preserve({ scope: read.scope, relativePath: read.relativePath },
+      { baseRevision: rev("r0"), content: "CRASHED WORK\n", draftRevision: 1, writer: "crashed-session" });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const drafts = createMarkdownDraftStore({
+      async transact(plan, options) {
+        if (!options.write) await gate;
+        return memory.transact(plan, options);
+      },
+    });
+    const { controller, scheduler } = setup(read, { drafts });
+    const restoring = controller.restoreDraft();
+    const { editor } = attachHeadlessEditor(controller);
+    typeAtEndOfFirstBlock(editor, " new typing");
+    if (!early) { release(); await restoring; scheduler.flush(); await settle(); }
+    const closing = controller.dispose();
+    release();
+    await closing;
+    await settle();
+    const open = async () => {
+      const session = createDocumentSessionStore(openDocumentSession(read));
+      const next = new MarkdownEditorController({ session, save: async request => receiptFor(request, rev("w9")), drafts, schedule: scheduler.schedule, initialMode: "source" });
+      controllers.push(next);
+      await next.restoreDraft();
+      return { next, session };
+    };
+    const again = await open();
+    expect(again.session.getState().draft).toContain("# Quarterly report new typing");
+    expect(again.next.getSnapshot().view.heldDraftAt).toEqual(expect.any(Number));
+    // Closed again unanswered: nothing is lost, and nothing nests.
+    await again.next.dispose();
+    const third = await open();
+    expect(third.session.getState().draft).toContain("# Quarterly report new typing");
+    expect(third.next.restoreHeldDraft()).toBe(true);
+    expect(third.session.getState().draft).toBe("CRASHED WORK\n");
+    expect(third.next.getSnapshot().view.heldDraftAt).toBeNull();
+    scheduler.flush();
+    await settle();
+    expect(memory.records()).toHaveLength(1);
+    expect(memory.records()[0]).toMatchObject({ content: "CRASHED WORK\n" });
+    expect(memory.records()[0]).not.toHaveProperty("typing");
+  });
+
+  /** Two windows open the same kept drafts; `open` is one of them. */
+  async function twoWindows(stored: [string, string][]) {
+    const read = readCorpus("rich-basic.md"), memory = createMemoryDraftBackend();
+    let now = 1_000;
+    const identity = { scope: read.scope, relativePath: read.relativePath };
+    const at = (content: string, writer: string) => ({ ...draftRecord(identity, { baseRevision: rev("r0"), content, draftRevision: 1, writer }, now++) });
+    await memory.transact(() => ({ put: [nestDrafts(stored.map(([content, writer]) => at(content, writer)))!], result: null }), { write: true });
+    const scheduler = manualScheduler();
+    const open = async (useDefaultTimer = false) => {
+      const session = createDocumentSessionStore(openDocumentSession(read));
+      const controller = new MarkdownEditorController({ session, save: async request => receiptFor(request, rev("w9")), drafts: createMarkdownDraftStore(memory), schedule: useDefaultTimer ? undefined : scheduler.schedule, initialMode: "source" });
+      controllers.push(controller);
+      await controller.restoreDraft();
+      return { controller, text: () => session.getState().draft };
+    };
+    /** Every text a fresh window can still reach. */
+    const reachable = async () => {
+      const next = await open(), texts = [next.text()];
+      while (next.controller.getSnapshot().view.heldDraftAt) { next.controller.restoreHeldDraft(); texts.push(next.text()); }
+      return texts;
+    };
+    return { open, reachable, scheduler, memory };
+  }
+
+  it("the last of two choices among three kept texts is still there after closing and reopening (UI-08)", async () => {
+    vi.useFakeTimers();
+    try {
+      const { open } = await twoWindows([["OLDEST\n", "one"], ["MIDDLE\n", "two"], ["NEWEST\n", "three"]]);
+      const first = await open(true);
+      const chosen: string[] = [first.text()];
+      for (let choice = 0; choice < 2; choice++) {
+        expect(first.controller.restoreHeldDraft()).toBe(true);
+        chosen.push(first.text());
+        await vi.advanceTimersByTimeAsync(801);
+      }
+      expect([...chosen].sort()).toEqual(["MIDDLE\n", "NEWEST\n", "OLDEST\n"]);
+      await first.controller.dispose();
+      const again = await open(true);
+      expect([again.text(), again.controller.getSnapshot().view.heldDraftAt]).toEqual([chosen.at(-1), null]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("UI-08 reopening two stored drafts offers a choice without assuming typing", async () => {
+    const { open } = await twoWindows([["FOUND\n", "one"], ["TYPED\n", "two"]]);
+    const { controller } = await open();
+    const html = renderToStaticMarkup(createElement(MarkdownEditor, { controller }));
+    expect(html).toContain("Choose which version to keep.");
+    expect(html).not.toMatch(/You started typing|Keep what I typed/);
+  });
+
+  it("a window that typed nothing never puts its older copy over what another window stored (UI-08)", async () => {
+    const { open, reachable } = await twoWindows([["FOUND\n", "crashed"], ["TYPED\n", "earlier"]]);
+    const first = await open(), second = await open();
+    expect([first.text(), second.text()]).toEqual(["TYPED\n", "TYPED\n"]);
+    first.controller.editSource("TYPED, newer\n");
+    await first.controller.dispose();
+    await second.controller.dispose();
+    expect(await reachable()).toEqual(["TYPED, newer\n", "FOUND\n"]);
+  });
+
+  it.each([["a pair", [["FOUND\n", "crashed"], ["TYPED\n", "earlier"]], ["FOUND\n"]], ["one draft", [["TYPED\n", "earlier"]], []]] as [string, [string, string][], string[]][])(
+    "two windows that both typed over %s keep both texts, the newest shown (UI-08)", async (_what, stored, rest) => {
+      const { open, reachable, scheduler } = await twoWindows(stored);
+      const first = await open(), second = await open();
+      first.controller.editSource("window one\n");
+      if (!rest.length) { scheduler.flush(); await settle(); }
+      await first.controller.dispose();
+      await new Promise(resolve => setTimeout(resolve, 5));
+      second.controller.editSource("window two\n");
+      if (!rest.length) { scheduler.flush(); await settle(); }
+      await second.controller.dispose();
+      const texts = await reachable();
+      expect(texts[0]).toBe("window two\n");
+      expect([...texts].sort()).toEqual(["window two\n", "window one\n", ...rest].sort());
+    });
+
+  it("a save in one window clears only its own text, never the other window's (UI-08)", async () => {
+    const { open, reachable, scheduler } = await twoWindows([["TYPED\n", "earlier"]]);
+    const first = await open(), second = await open();
+    first.controller.editSource("window one\n"); scheduler.flush(); await settle();
+    second.controller.editSource("window two\n"); scheduler.flush(); await settle();
+    expect(await second.controller.save()).toEqual({ status: "saved", stillDirty: false });
+    await settle();
+    expect(await reachable()).toEqual(["window one\n"]);
   });
 
   it("replaces a held crash draft with the current typing only when the user keeps it", async () => {

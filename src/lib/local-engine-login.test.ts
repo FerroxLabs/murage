@@ -99,12 +99,12 @@ describe("a dialog", () => {
     await pressed;
     expect(last()).toMatchObject({ phase: "closed", result: "not-finished" });
   });
-  it("a refused start says main's line", async () => {
+  it("a refused start gives the renderer the busy code", async () => {
     const rig = mock({ start: { ok: false, code: "busy", message: "Another sign-in is already open." } });
     const { session, last } = run(rig);
     await settle();
     await session.open();
-    expect(last()).toMatchObject({ phase: "refused", message: "Another sign-in is already open." });
+    expect(last()).toMatchObject({ phase: "refused", code: "busy" });
   });
   it("closing while it runs stops that session, and a start still on its way when it lands", async () => {
     const rig = mock();
@@ -126,6 +126,15 @@ describe("a dialog", () => {
 });
 
 describe("Terminal", () => {
+  it("keeps a Terminal result that arrives before the launch answer", async () => {
+    const rig = mock();
+    const { session, last } = run(rig);
+    await settle();
+    const pressed = session.openTerminal();
+    rig.close({ id: "s2", result: "signed-in" });
+    await pressed;
+    expect(last()).toMatchObject({ phase: "closed", result: "signed-in" });
+  });
   it("takes over from a running sign-in and follows the new session", async () => {
     const rig = mock();
     const { session, last } = run(rig);
@@ -153,6 +162,52 @@ describe("Terminal", () => {
     await settle();
     await session.open();
     await session.openTerminal();
-    expect(last()).toMatchObject({ phase: "closed", result: "not-finished", terminal: "failed", message: "The terminal didn't open." });
+    expect(last()).toMatchObject({ phase: "closed", result: "not-finished", terminal: "failed", code: "terminal-failed" });
   });
+});
+
+it("no browser goes directly to a working Terminal handoff", async () => {
+  const rig = mock({ start: { ok: false, code: "no-browser", message: "" } });
+  const { session, last } = run(rig);
+  await settle();
+  await session.open();
+  expect(last()).toMatchObject({ phase: "refused", code: "no-browser" });
+  await session.openTerminal();
+  expect(last().terminal).toBe("opened");
+});
+
+it("a replacement waits for stop and cancellation wins during that wait", async () => {
+  const rig = mock();
+  const { session } = run(rig);
+  await settle();
+  await session.open();
+  let release!: () => void;
+  rig.bridge.stop.mockReturnValueOnce(new Promise(resolve => { release = () => resolve({ ok: true }); }));
+  const opening = session.openTerminal();
+  await settle();
+  expect(rig.bridge.openTerminal).not.toHaveBeenCalled();
+  expect(rig.bridge.stop).toHaveBeenCalledWith({ id: "s1" });
+  session.stop();
+  release();
+  await opening;
+  expect(rig.bridge.openTerminal).not.toHaveBeenCalled();
+});
+
+it("an early second-window exit is never overwritten by the launch answer", async () => {
+  const rig = mock();
+  const { session, last } = run(rig);
+  await settle();
+  const opening = session.openTerminal();
+  rig.close({ id: "s2", result: "signed-in" });
+  await opening;
+  expect(last()).toMatchObject({ phase: "closed", result: "signed-in" });
+});
+
+it("a scoped sign-in from a second window keeps the card's scope", async () => {
+  const rig = mock();
+  const session = openLocalLogin({ bridge: rig.bridge, instanceId: "grok", scoped: true, onState() {} });
+  await settle();
+  await session.openTerminal();
+  expect(rig.bridge.openTerminal).toHaveBeenCalledWith({ instanceId: "grok", scoped: true });
+  session.stop();
 });

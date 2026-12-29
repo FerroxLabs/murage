@@ -65,11 +65,12 @@ async function start(page: Page, width: number, height: number, skin = "dark") {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width, height });
   // The email gate key makes this an install that has run before, which keeps
-  // the density it showed (Roomy); the 0.1.62 default is Standard, set here.
+  // the density it showed; the 0.1.62 default (Names and last message at 280px) is set here.
   await page.addInitScript((value) => { localStorage.setItem("murage-email-gate", "skipped"); localStorage.setItem("help.seen.chat.level-chip", "1"); localStorage.setItem("murage-flux-invite-dismissed", "1"); localStorage.setItem("murage-skin", value); localStorage.setItem("murage.settings.mode", "advanced"); if (!localStorage.getItem("murage.sidebarDensity")) localStorage.setItem("murage.sidebarDensity", "compact"); }, skin);
   await page.goto(origin);
   await expect(page.getByRole("complementary", { name: "Bots and navigation" })).toBeAttached({ timeout: 60_000 });
-  await expect(page.getByText("Iris", { exact: true }).first()).toBeAttached({ timeout: 30_000 });
+  // Juno is in no team, so every layout shows this bot (on Pictures only a team is behind Groups)
+  await expect(page.getByText("Juno", { exact: true }).first()).toBeAttached({ timeout: 30_000 });
 }
 
 /** The list and the page scroll on their own; the dialog itself never does. */
@@ -96,14 +97,15 @@ for (const [width, height] of [[1440, 900], [1280, 720], [1280, 560]] as const) 
   const dir = shotDir(info.outputPath("shots"));
   await start(page, width, height);
   const sidebar = await openSidebar(page);
-  // UX 1.0.13: the four doors are on screen, labelled, one under the other at the top of the rail
+  // 1.0.28: the four doors are on screen, labelled, side by side above the foot
   for (const [door, label] of DOORS) {
     await expect(sidebarDoor(sidebar, door)).toBeVisible();
     await expect(sidebarDoor(sidebar, door)).toContainText(label);
   }
-  const lefts = await sidebar.locator("[data-door]").evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().left)));
-  expect(lefts).toHaveLength(4);
-  expect(new Set(lefts).size).toBe(1);
+  const places = await sidebar.locator("[data-door]").evaluateAll((els) => els.map((el) => { const box = el.getBoundingClientRect(); return { left: Math.round(box.left), top: Math.round(box.top) }; }));
+  expect(places).toHaveLength(4);
+  expect(new Set(places.map((place) => place.top)).size).toBe(1);
+  expect(places.map((place) => place.left)).toEqual([...places.map((place) => place.left)].sort((a, b) => a - b));
   await expect(sidebar.locator("[data-sidebar-place]")).toHaveCount(0);
   await expect(sidebar).toHaveCSS("width", "280px");
   await expect(sidebar.getByRole("button", { name: "Tools", exact: true })).toHaveCount(0);
@@ -193,11 +195,13 @@ test("Settings > General > Appearance picks the sidebar density", async ({ page 
   // The composed General page keeps density with Appearance, including in Simple mode.
   await expect(settings(page).locator("#sidebar-density-heading")).toBeVisible();
   const density = settings(page).getByRole("radiogroup", { name: "Sidebar" });
-  await expect(density.getByRole("radio", { name: "Standard" })).toHaveAttribute("aria-checked", "true");
-  await density.getByRole("radio", { name: "Roomy" }).click();
-  await expect(sidebar).toHaveCSS("width", "320px");
+  await expect(density.getByRole("radio", { name: "Names and last message" })).toHaveAttribute("aria-checked", "true");
+  await density.getByRole("radio", { name: "Pictures only" }).click();
+  await expect(sidebar).toHaveCSS("width", "72px");
+  await density.getByRole("radio", { name: "Names", exact: true }).click();
+  await expect(sidebar).toHaveCSS("width", "280px");
   await page.screenshot({ path: join(dir, "settings-appearance-1440x900.png") });
-  await density.getByRole("radio", { name: "Standard" }).click();
+  await density.getByRole("radio", { name: "Names and last message" }).click();
   await expect(sidebar).toHaveCSS("width", "280px");
 });
 
@@ -205,7 +209,7 @@ test("a narrow desktop window folds the sidebar to the rail, and one click opens
   const dir = shotDir(info.outputPath("shots"));
   await start(page, 900, 600);
   const sidebar = page.getByRole("complementary", { name: "Bots and navigation" });
-  await expect(sidebar).toHaveCSS("width", "64px");
+  await expect(sidebar).toHaveCSS("width", "72px");
   // the doors stay on the rail as icons, named and with their tooltip
   for (const [door] of DOORS) await expect(sidebarDoor(sidebar, door)).toBeVisible();
   await expect(sidebarDoor(sidebar, "routines")).toHaveAttribute("title", "What your bots do on a schedule");
@@ -231,10 +235,10 @@ for (const skin of ["dark", "light"]) test(`phone: drawer, strip and Settings sh
   const sidebar = await openSidebar(page);
   const box = (await sidebar.boundingBox())!;
   expect(box.width).toBeLessThanOrEqual(Math.min(300, 390 * 0.86) + 1);
-  // the four doors, one under the other, all inside the drawer and at least 44px tall
+  // the four doors, side by side, all inside the drawer and at least 44px tall
   const doors = await sidebar.locator("[data-door]").evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map((r) => ({ top: Math.round(r.top), left: r.left, right: r.right, height: r.height })));
   expect(doors).toHaveLength(4);
-  expect(new Set(doors.map((d) => d.top)).size).toBe(4);
+  expect(new Set(doors.map((d) => d.top)).size).toBe(1);
   for (const door of doors) { expect(door.left).toBeGreaterThanOrEqual(box.x); expect(door.right).toBeLessThanOrEqual(box.x + box.width + 1); expect(door.height).toBeGreaterThanOrEqual(44); }
   expect(await noSideScroll(page)).toBe(true);
   await page.screenshot({ path: join(dir, `sidebar-390x844-${skin}.png`) });

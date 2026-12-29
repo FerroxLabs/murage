@@ -13,8 +13,7 @@ export function creditFromHealth(answer: EngineHealthAnswer | null | undefined, 
   if (!answer) return null;
   const asOf = Number.isFinite(answer.checkedAt) ? answer.checkedAt : now;
   switch (answer.flux) {
-    // The health answer says the allowance is used up (spent past its budget, or the key is blocked), never whether it was an
-    // included or a paid one, so the words stay neutral.
+    case "key-blocked": return { state: "keyBlocked", asOf };
     case "allowance-used-up": return { state: "out", asOf };
     case "none": return { state: "noKey", asOf };
     case "key-problem": return { state: "keyProblem", asOf };

@@ -2,7 +2,7 @@
 // q1026-proj-ui P09 Move (design r4 :145, 6.7 b :279; prototype threadMenu moveT; MAIN-RULING :22499). Owners: the menu entry, its
 // refusal line and this witness = q1026-proj-ui; the move route and its own witness (server/project-thread-move-1026-api.test.ts) =
 // q1026-proj-core. The real StoreProvider and GroupView run against a booted Murage server through the app's own api() and event
-// stream; the owner opens a thread, presses ⋯ > "→ Move to <project>", and the server's lists are read back.
+// stream; the owner opens a thread, presses ⋯ > "Move to <project>", and the server's lists are read back.
 // M1 the thread is listed under the other project and gone from this one, same thread id; the page says "Moved to <project>" and is
 //    back on Main (not on the project's newest other thread), whose own menu offers no Move (the server's "Main stays in its project").
 // M2 the move is undone the same way (MAIN-RULING :22586, :22650): quay > docks through the menu, then on docks the same thread's
@@ -150,49 +150,49 @@ posixOnly("q1026-proj-ui P09 Move to <project> through the real store and the bo
     await remote("POST", "/api/groups/quay/tasks", { title: "Tide chart", botId: lead });
     const thread = await openThreadMenu("Pier log", lead);
     const offered = moveEntries().sort();
-    await press(button("→ Move to docks"));
+    await press(button("Move to docks"));
     let listed: string[] = [];
     await settle(async () => (listed = await listedIn(thread)).join() === "docks");
-    await settle(() => !panelRow("Pier log") && Boolean(document.querySelector('nav [role="status"]')), 8000);
-    const status = document.querySelector('nav [role="status"]')?.textContent ?? null;
+    await settle(() => !panelRow("Pier log") && Boolean(document.querySelector('.lk-toast[role="status"]')), 8000);
+    const status = document.querySelector('.lk-toast[role="status"]')?.textContent ?? null;
     let open = "";
     await settle(async () => (open = (await rooms()).find((room) => room.id === "quay")!.threadId) === main, 8000);
     await settle(() => !button("← Main"), 5000);
     await press(button("Thread menu"));
     expect({ offered, listed, panel: panelRow("Pier log"), status, open: open === main ? "Main" : open, mainOffers: moveEntries() }, "the move, read from the server and the page").toEqual({
-      offered: ["→ Move to docks", "→ Move to shut"], listed: ["docks"], panel: false, status: "Moved to docks", open: "Main", mainOffers: [],
+      offered: ["Move to docks", "Move to shut"], listed: ["docks"], panel: false, status: "Moved to docks", open: "Main", mainOffers: [],
     });
   }, 60000);
 
   it("M2 ⋯ > Move to docks, then on docks the same thread's ⋯ > Move to quay: listed under quay again and gone from docks, same id; Moved to quay", async () => {
     const thread = await openThreadMenu("Ferry times", lead);
-    await press(button("→ Move to docks"));
+    await press(button("Move to docks"));
     let there: string[] = [];
     await settle(async () => (there = await listedIn(thread)).join() === "docks");
     leave();
     // the way back, from the other project's page, the same way: its Threads panel row, then ⋯
     await openRowMenu("docks", "Ferry times", thread);
     const offered = moveEntries().sort();
-    await press(button("→ Move to quay"));
+    await press(button("Move to quay"));
     let back: string[] = [];
     await settle(async () => (back = await listedIn(thread)).join() === "quay");
-    await settle(() => !panelRow("Ferry times") && Boolean(document.querySelector('nav [role="status"]')), 8000);
+    await settle(() => !panelRow("Ferry times") && Boolean(document.querySelector('.lk-toast[role="status"]')), 8000);
     // a server refusal of the way back stays in the menu in the server's words (a finding for q1026-proj-core, not worked around here)
     const refusal = document.querySelector('[role="menu"] [role="alert"]')?.textContent ?? null;
-    const status = document.querySelector('nav [role="status"]')?.textContent ?? null, panel = panelRow("Ferry times");
+    const status = document.querySelector('.lk-toast[role="status"]')?.textContent ?? null, panel = panelRow("Ferry times");
     leave();
     await openPage("quay");
     await settle(() => panelRow("Ferry times"), 8000);
     expect({ there, offered, refusal, back, panel, status, quay: panelRow("Ferry times") }, "there and back, read from the server and both pages").toEqual({
-      there: ["docks"], offered: ["→ Move to quay", "→ Move to shut"], refusal: null, back: ["quay"], panel: false, status: "Moved to quay", quay: true,
+      there: ["docks"], offered: ["Move to quay", "Move to shut"], refusal: null, back: ["quay"], panel: false, status: "Moved to quay", quay: true,
     });
   }, 150000);
 
   // one row per refusal reason the menu reaches (server/index.ts move route); Main is M1's mainOffers. R2 runs last: its live ask stays
   const refusals: Array<[string, string, () => string, string, (thread: string) => void]> = [
-    ["R1 the other project is closed", "Survey copy", () => lead, "→ Move to shut", () => {}],
-    ["R3 the thread's bot is not in the other project", "Second's draft", () => second, "→ Move to docks", () => {}],
-    ["R2 the thread is owed an answer (a live ask returns to it)", "Owed reply", () => lead, "→ Move to docks", (thread) => {
+    ["R1 the other project is closed", "Survey copy", () => lead, "Move to shut", () => {}],
+    ["R3 the thread's bot is not in the other project", "Second's draft", () => second, "Move to docks", () => {}],
+    ["R2 the thread is owed an answer (a live ask returns to it)", "Owed reply", () => lead, "Move to docks", (thread) => {
       const db = new DatabaseSync(join(server.info.dataDir, "messages.db"));
       try {
         db.prepare(`INSERT INTO room_requests (id, root_id, group_id, target_thread_id, verb, from_kind, from_bot_id, to_bot_id, origin, root_thread_id, audience_fingerprint,

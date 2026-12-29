@@ -7,7 +7,7 @@
 // after its findings are shown and the owner says "Use it anyway"; a
 // Blocked skill has no switch and no Add button at all.
 import { ChevronDown, ChevronLeft, ChevronRight, Copy, Pencil, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -254,21 +254,30 @@ export function SkillReader({ skillRef, mode, onBack, onChanged }: { skillRef: s
   const [notice, setNotice] = useState("");
 
   useEffect(() => setRef(skillRef), [skillRef]);
+  // Only the latest question about the skill now on the page may answer: a slower answer never replaces it.
+  const shown = useRef({ ref, asked: 0 });
   const load = useCallback(async () => {
+    if (shown.current.ref !== ref) return;
+    const asked = ++shown.current.asked;
+    const stale = () => shown.current.ref !== ref || shown.current.asked !== asked;
     try {
-      setSkill(await readSkill(ref));
+      const read = await readSkill(ref);
+      if (stale()) return;
+      setSkill(read);
       setLoadError("");
     } catch (cause) {
+      if (stale()) return;
       setLoadError(refusalOf(cause).message || "This skill couldn't be read.");
     }
   }, [ref]);
   useEffect(() => {
+    shown.current.ref = ref;
     setSkill(null);
     setPending(null);
     setError("");
     setShowAll(false);
     void load();
-  }, [load]);
+  }, [load, ref]);
 
   /** `leaving`: the work ends on another screen (a delete), so nothing here
    *  is reloaded. */

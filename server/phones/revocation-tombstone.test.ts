@@ -29,7 +29,7 @@ function open(dir: string) {
   initializePhones(db);
   const registry = new PhoneRegistry(db, () => 1000);
   const revocations = new PhoneRevocations(db, () => 1000);
-  const jobs = new PhoneJobs({ now: () => 1000, setTimer: () => () => {}, push: { park: () => {}, withdraw: () => {} }, ids: () => "00000000-0000-4000-8000-000000000001", leaseToken: () => "x".repeat(43) });
+  const jobs = new PhoneJobs({ marked: () => false, now: () => 1000, setTimer: () => () => {}, push: { park: () => {}, withdraw: () => {} }, ids: () => "00000000-0000-4000-8000-000000000001", leaseToken: () => "x".repeat(43) });
   const deps = { registry, revocations, jobs, authorities: new PhoneAuthorities(), grant: () => ({}) as never, askOffered: () => true, activity: () => {} };
   const call = (method: string, path: string, o: { device?: string | null; companion?: boolean; body?: unknown } = {}) => phoneRoute({
     method, path, query: new URLSearchParams(), deviceId: o.device === undefined ? "dev-a" : o.device, companion: o.companion === true, desktop: false,

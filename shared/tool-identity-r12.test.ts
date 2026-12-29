@@ -9,7 +9,7 @@ import { HERMES_ASK_FREE_TOOLS } from "../server/drivers/acp/hermes.ts";
 
 const fixture = (name: string) => readFileSync(new URL(`../server/testing/fixtures/tool-identity-r1.2/${name}`, import.meta.url));
 const traces = fixture("hermes_traces.jsonl").toString().trim().split("\n").map(line => JSON.parse(line));
-const reference = spawnSync("python3", ["-I", "-B", fileURLToPath(new URL("../server/testing/fixtures/tool-identity-r1.2/reference.py", import.meta.url))], { encoding: "utf8" });
+const reference = spawnSync("python3", ["-I", "-B", "-X", "utf8", fileURLToPath(new URL("../server/testing/fixtures/tool-identity-r1.2/reference.py", import.meta.url))], { encoding: "utf8" });
 // An unavailable oracle fails an assertion, never silently skips parity.
 const outcomes = new Map<string, any>(reference.status === 0 ? reference.stdout.trim().split("\n").map(line => { const row = JSON.parse(line); return [row.id, row.outcome]; }) : []);
 const port = identity as unknown as Record<string, (...args: any[]) => any>;

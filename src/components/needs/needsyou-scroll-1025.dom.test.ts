@@ -18,7 +18,7 @@ vi.mock("@/state/store", async (original) => ({ ...(await original<Record<string
     paused: { telegram: false, slack: false, discord: false }, paired: { telegram: true, slack: false, discord: false },
     actions: Array.from({ length: 30 }, (_, i) => ({ runId: `run-${i}`, channel: "telegram", botId: "chief", botName: "Chief",
       what: `task ${i}`, status: "completed", at: 1_000 + i, actions: ["step one", "step two"] })) }; } }));
-vi.mock("@/components/Inbox", async () => { const { createElement: h } = await import("react"); return { Inbox: () => h("section", { "data-inbox-stub": "" }) }; });
+vi.mock("@/components/Inbox", async () => { const { createElement: h } = await import("react"); return { Inbox: ({ foot }: { foot: React.ReactNode }) => h("section", { "data-inbox-stub": "" }, foot) }; });
 vi.mock("@/components/Files", () => ({ openFiles: () => {} }));
 vi.mock("@/components/OpenBotListButton", () => ({ OpenBotListButton: () => null }));
 vi.mock("@/components/shell/lane-slots", () => ({ OtherWorkspacesStrip: () => null }));

@@ -35,7 +35,7 @@ it.each(['none', 'commit-fault'] as const)('Windows receipt commits need no dire
   expect(sent).toEqual(['x'.repeat(20000)]);
   expect((await recovered.sweepPages()).failed).toBe(0);
   expect(win.calls).toBe(0);
-  recovered.stop(); ledger.stop();
+  await Promise.all([recovered.stop(), ledger.stop()]);
 });
 
 it('the Windows native directory handle requests write access, backup semantics and refuses reparse points', () => {

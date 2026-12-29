@@ -28,7 +28,7 @@ vi.mock("@/state/store", async (original) => ({ ...(await original<Record<string
   return { paused: { ...route.paused }, paired: route.paired, actions: route.actions };
 } }));
 // The notice renders inside its real parents (Needs you, a bot's Overview); their unrelated children are stubbed.
-vi.mock("@/components/Inbox", () => ({ Inbox: () => null }));
+vi.mock("@/components/Inbox", () => ({ Inbox: ({ foot }: { foot: React.ReactNode }) => foot }));
 vi.mock("@/components/Files", () => ({ openFiles: () => {} }));
 vi.mock("@/components/OpenBotListButton", () => ({ OpenBotListButton: () => null }));
 vi.mock("@/components/shell/lane-slots", () => ({ OtherWorkspacesStrip: () => null }));
@@ -79,6 +79,10 @@ it("one tap pauses all apps, one app, and resumes; the button says what it will 
   expect(all().textContent).toBe("Resume remote control");
   expect(host.textContent).toContain("Remote control is paused");
   await act(async () => all().click()); await flush();
+  const picker = host.querySelector("details")!;
+  expect(picker.open).toBe(false);
+  await act(async () => picker.querySelector("summary")!.click());
+  expect(picker.open).toBe(true);
   const slack = host.querySelector<HTMLButtonElement>('[data-remote-pause="slack"]')!;
   expect(slack.textContent).toBe("Pause Slack");
   await act(async () => slack.click()); await flush();

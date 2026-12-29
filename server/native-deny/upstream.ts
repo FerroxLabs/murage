@@ -7,6 +7,7 @@ import { HOME, normalizePath, resolveFrom } from "../shell/walk.ts";
 import { noLimitsCode, readCode } from "../no-limits-code.ts";
 export { ALWAYS_ASK_NO_LIMITS, HOME, normalizePath, resolveFrom };
 export type { AlwaysAskRule, AlwaysAskHit, ProtectedClass } from "../always-ask.ts";
+export { resolveNoLimitsPath } from "../no-limits-fs.ts";
 export { GATE_MESSAGE_BYTES } from "../../shared/scan-limits.ts";
 export { hookSocketPath, newHookToken, parseApplyPatch, placeEditPaths } from "../drivers/codex-hook.ts";
 export { noLimitsInitiator } from "../auto-approve.ts";

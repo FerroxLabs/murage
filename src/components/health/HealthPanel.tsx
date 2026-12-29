@@ -4,14 +4,16 @@
 // "What was checked" (designs/HEALTH-DOCTOR.md section 5): Fuigo and Flux Router first, the engines bots use, routines,
 // backups, the background checks, and the engines no bot uses folded away. Tiles over the whole page while there is
 // nothing else to say, one list beside the things to fix. A tick is drawn only for what was just read and is known.
+import { FluxMark, FuigoMark } from "../ProviderIcons";
 import { useId, useState, type ReactNode } from "react";
-import { Activity, Brain, CalendarDays, Check, Cpu, DatabaseBackup, HardDrive, Zap, type LucideIcon } from "lucide-react";
+import { Activity, Brain, CalendarDays, Check, Cpu, DatabaseBackup, HardDrive, type LucideIcon } from "lucide-react";
 import { useStore } from "@/state/store";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { useDesktopSurface } from "@/lib/use-surface";
 import { Badge, type Tone } from "@/components/ui/Badge";
 import { Card, CardSubhead } from "@/components/ui/Card";
+import { Button } from "@/components/ui/Button";
 import { Lead, Row, Rows } from "@/components/ui/Row";
 import type { EngineHealthAnswer, EngineHealthRow } from "@/components/shell/shell-contract";
 import { strongestHealthLevel, type HealthFold } from "../../../shared/health-levels";
@@ -91,9 +93,9 @@ export function HealthPanel({ answer, folds, backup, fresh, covered, checksOff, 
   };
   const areaBadge = (area: number): ReactNode => {
     const open = openBadge(area);
-    if (open || lastRead) return open;
+    if (open || lastRead || checksOff) return open;
     if (covered) return folds.some((fold) => checkArea(fold.titleKey) === area) ? undefined : word("ok", t("ux.l2a.health.word.normal"));
-    return checksOff ? word(undefined, t("ux.l2a.health.notHere")) : undefined;
+    return undefined;
   };
   const backupRow = (): ReactNode => {
     const open = openBadge(4);
@@ -103,12 +105,13 @@ export function HealthPanel({ answer, folds, backup, fresh, covered, checksOff, 
     const hold = backup?.state === "look" || backup?.state === "paused";
     const known = open ? hold ? backup.line : undefined : backup?.state === "look" ? undefined : backup?.line;
     const badge = open ?? (backup?.state === "look" ? word("warn", t("ux.l2a.health.area.watch")) : backup?.state === "onTime" ? word("ok", t("ux.l2a.health.word.onTime")) : undefined);
-    return <Row key="backups" wrap lead={<Lead icon={DatabaseBackup} />} title={t("ux.l2a.health.area.backups")} meta={known} trail={badge} />;
+    return <Row key="backups" wrap lead={<Lead icon={DatabaseBackup} />} title={t("ux.l2a.health.area.backups")} meta={known} trail={badge}
+      actions={backup?.state === "off" && settingsPagesHere(desktop) && <Button className="lk-small" onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "backups" })}>{t("ux.face-g6c.health.turnOn")}</Button>} />;
   };
   const problems = state.routineRuns.filter(isUnseenRoutineProblem).length;
 
   const rows = <>
-    {(answer || !lastRead) && <Row key="fuigo" wrap lead={<Lead icon={Zap} />} title={fuigoCardTitle(answer?.fuigoVersion)} meta={answer ? fluxPanelLine(answer.flux, answer.fluxInfo) : t("ux.l2a.health.flux.checking")} trail={fluxBadge()} />}
+    {(answer || !lastRead) && <Row key="fuigo" wrap lead={<FuigoMark size={20} />} title={<>{fuigoCardTitle(answer?.fuigoVersion)} <FluxMark className="inline-block align-middle" /></>} meta={answer ? fluxPanelLine(answer.flux, answer.fluxInfo) : t("ux.l2a.health.flux.checking")} trail={fluxBadge()} />}
     {usedEngines(engines, primaryId).map((row) => <Row key={`engine:${row.id}`} wrap lead={<Lead icon={Cpu} />} title={row.label} meta={botsOf(row.usedBy)} trail={engineBadge(row)} />)}
     {state.routinesLoaded === true && <Row key="routines" wrap lead={<Lead icon={CalendarDays} />} title={t("ux.l2a.door.routines")}
       meta={problems ? t("ux.l2a.health.routinesLook", { n: problems }) : t("ux.l2a.health.routinesOk")} trail={problems ? word("warn", t("ux.l2a.health.area.watch")) : undefined} />}

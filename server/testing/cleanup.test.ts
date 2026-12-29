@@ -7,7 +7,7 @@
 // attempt, so the wipe waits for the owner to go the way it already waits
 // for its files to close (FOLLOW7, SAFEWIPE1 verifier).
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -46,6 +46,24 @@ afterAll(async () => {
 });
 
 describe("removeTempDir", () => {
+  it("clears the fixture without replacing the directory the ACL check pinned", () => {
+    const { dir } = fixture("same-root");
+    const identity = lstatSync(dir, { bigint: true }).ino;
+    mkdirSync(join(dir, "nested"));
+    removeTempDirSync(dir, { keepRoot: true });
+    expect(existsSync(dir)).toBe(true);
+    expect(lstatSync(dir, { bigint: true }).ino).toBe(identity);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+  it("resets a fixture without replacing its protected data root", () => {
+    const { dir } = fixture("reset");
+    mkdirSync(join(dir, "nested"));
+    const before = lstatSync(dir, { bigint: true });
+    removeTempDirSync(dir, { keepRoot: true });
+    expect(readdirSync(dir)).toEqual([]);
+    expect(lstatSync(dir, { bigint: true }).ino).toBe(before.ino);
+  });
+
   it("re-judges the lease on every attempt, so an owner that dies mid-teardown no longer refuses the wipe", async () => {
     const holder = spawnHolder();
     const { dir, marker } = fixture("dies-between-attempts");
@@ -65,6 +83,7 @@ describe("removeTempDir", () => {
     const holder = spawnHolder();
     const { dir, marker } = fixture("outlives");
     writeLease(dir, holder.pid!);
+    expect(() => removeTempDirSync(dir, { keepRoot: true, budgetMs: 0 })).toThrow(SafeWipeRefused);
     await expect(removeTempDir(dir, { budgetMs: 1_500 })).rejects.toBeInstanceOf(SafeWipeRefused);
     expect(existsSync(marker)).toBe(true);
   }, 10_000);

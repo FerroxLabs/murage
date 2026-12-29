@@ -77,6 +77,13 @@ export async function mobilePushRoute(
   // The clock is read after the wait, so an expiry is counted from when it is written.
   if (route !== "GET preferences") await awaitWriterGate();
   const now = (deps.now ?? Date.now)();
+  // The door says how the phone was paired. A door that does not say (an earlier companion) changes nothing.
+  const paired = header(req.headers, "x-murage-push-paired");
+  const keepPairing = (bindingId: string | undefined) => {
+    if (!bindingId || paired !== "demo" && paired !== "own") return;
+    try { deps.store.setDemoPhone(bindingId, paired === "demo"); } catch { /* the phone's next request says it again */ }
+  };
+  if (route !== "GET preferences") keepPairing(deps.store.bindingForDevice(device)?.bindingId);
 
   if (route === "GET preferences" || route === "POST preferences") {
     // Only the cookie-authenticated door may change consent. Notification
@@ -111,6 +118,7 @@ export async function mobilePushRoute(
       removeNow(deps, redeemed);
       return NOT_SAVED;
     }
+    keepPairing(redeemed.bindingId);
     // The door mints the token pair right after this answer.
     try { deps.store.setTokenExpiry(redeemed.bindingId, now + PUSH_TOKEN_TTL_MS); } catch { /* no record: the binding keeps publishing */ }
     if (previous) removeNow(deps, previous);

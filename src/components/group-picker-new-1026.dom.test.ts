@@ -62,8 +62,20 @@ describe('1.0.26 P01bs: the channel chat list starts a new thread while another 
 
   it('W-PICKER-DELETE-OPEN: while the room works, the open thread keeps its delete hold', async () => {
     await openList();
-    const rowOf = (b: HTMLElement) => { let at: HTMLElement | null = b; while (at && !/Open main|Other B/.test(at.textContent ?? '')) at = at.parentElement; return at?.textContent?.match(/Open main|Other B/)?.[0]; };
-    const del = Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label^="Delete"]')).map((b) => [rowOf(b), b.disabled] as const);
+    fixture.api.mockResolvedValue({ savedFiles: 0, messages: 0 });
+    const del = new Map<string, boolean>();
+    for (const title of ['Open main', 'Other B']) {
+      const row = document.querySelector<HTMLButtonElement>(`[aria-label="Actions for ${title}"]`)!;
+      await act(async () => row.click());
+      const remove = document.querySelector<HTMLButtonElement>('button[aria-label^="Delete"]')!;
+      del.set(title, remove.getAttribute('aria-disabled') === 'true');
+      await act(async () => remove.click());
+      const confirm = document.querySelector(`[role="group"][aria-label="Delete ${title}?"]`);
+      if (title === 'Open main') expect(confirm).toBeNull();
+      else expect(confirm).not.toBeNull();
+      press('Escape', remove);
+      await settle();
+    }
     expect(Object.fromEntries(del), 'delete per row').toEqual({ 'Open main': true, 'Other B': false });
   });
 });

@@ -207,8 +207,7 @@ describe("the layers that sit under others use the one rule", () => {
   });
 
   it("closes New Channel and New Project from any control in the panel, and uses the key up", () => {
-    const sidebar = read("../components/Sidebar.tsx");
-    const panel = sidebar.slice(sidebar.indexOf("function NewRoomPanel("), sidebar.indexOf("/** Move-to-section popover"));
+    const panel = read("../components/NewRoomPanel.tsx");
     expect(panel).toContain('useFocusTrap(dialogRef, true, { name: project ? "new-project-form" : "new-channel-form"');
     expect(panel).toContain('onEscape: onClose');
     expect(panel).toContain('ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true"');

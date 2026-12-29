@@ -3,13 +3,15 @@
 // else the paperclip stays a direct file picker in one click. A real menu, like the team menu (SidebarSectionHeader.tsx):
 // Enter, Space or ArrowDown opens it on the first item, arrows and Home/End move, Escape closes it and gives focus back.
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { MessageSquareLock, Paperclip } from "lucide-react";
+import { MessageSquareLock, Paperclip, Plus } from "lucide-react";
 
+import { t } from "@/lib/i18n";
+import "./ui/look-more.css";
 import { cn } from "@/lib/cn";
 
 const ITEMS = [
-  { key: "file", icon: Paperclip, label: "Add a file", help: "From this computer" },
-  { key: "chat", icon: MessageSquareLock, label: "Add from a private chat", help: "Pick parts of a private chat to share here" },
+  { key: "file", icon: Paperclip, label: "ux.face-g4.file", help: "ux.face-g4.from" },
+  { key: "chat", icon: MessageSquareLock, label: "ux.face-g4.private", help: "ux.face-g4.pick" },
 ] as const;
 
 export function ComposerAttachMenu({ disabled, onFile, onPrivateChat }: { disabled: boolean; onFile: () => void; onPrivateChat: () => void }) {
@@ -61,16 +63,16 @@ export function ComposerAttachMenu({ disabled, onFile, onPrivateChat }: { disabl
           }
         }}
         disabled={disabled}
-        aria-label="Attach a file"
-        title="Attach a file"
+        aria-label={t("ux.face-g4.attach")}
+        title={t("ux.face-g4.attach")}
         aria-haspopup="menu"
         aria-expanded={shown}
         className={cn(
           "flex size-8 shrink-0 items-center justify-center rounded-full text-ink-secondary hover:bg-control hover:text-ink",
-          shown && "bg-accent-soft text-accent-text hover:bg-accent-soft hover:text-accent-text",
+          shown && "bg-(--sel) text-ink",
         )}
       >
-        <Paperclip size={17} />
+        <Plus size={17} aria-hidden />
       </button>
       {shown && (
         <div
@@ -78,7 +80,7 @@ export function ComposerAttachMenu({ disabled, onFile, onPrivateChat }: { disabl
           role="menu"
           aria-label="Attach"
           onKeyDown={onMenuKeyDown}
-          className="absolute bottom-[calc(100%+8px)] left-0 z-40 w-[300px] max-w-[calc(100vw-24px)] rounded-xl border border-hairline/60 bg-raised p-1 shadow-xl [[data-skin=light]_&]:bg-card"
+          className="lk-menu absolute bottom-[calc(100%+8px)] left-0 z-40 w-[300px] max-w-[calc(100vw-32px)]"
         >
           {ITEMS.map(({ key, icon: Icon, label, help }) => (
             <button
@@ -92,14 +94,12 @@ export function ComposerAttachMenu({ disabled, onFile, onPrivateChat }: { disabl
                 if (key === "file") onFile();
                 else onPrivateChat();
               }}
-              className="group flex min-h-12 w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-ink outline-none hover:bg-raised-hover focus-visible:bg-raised-hover"
+              className="lk-menu-row" data-two=""
             >
-              <span className="grid size-[30px] flex-none place-items-center rounded-lg bg-control text-ink-secondary group-hover:text-accent-text">
-                <Icon size={15} aria-hidden />
-              </span>
-              <span className="min-w-0">
-                <span className="block text-[13.5px] font-medium">{label}</span>
-                <span className="block text-[12px] text-ink-secondary">{help}</span>
+              <Icon className="lk-ico" aria-hidden />
+              <span className="lk-pick-main">
+                <span className="lk-menu-label">{t(label)}</span>
+                <span className="lk-pick-meta">{t(help)}</span>
               </span>
             </button>
           ))}

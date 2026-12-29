@@ -12,7 +12,8 @@ import { describe, expect, it } from "vitest";
 import { archiveFlightKeyframes } from "@/lib/archive-flight";
 
 (globalThis as unknown as { window?: unknown }).window ??= {};
-const { TeamFeedbackToast, archiveFeedback, feedbackStays } = await import("./Sidebar");
+const { archiveFeedback, feedbackStays } = await import("./Sidebar");
+const { TeamFeedbackToast } = await import("./TeamFeedbackToast");
 const source = readFileSync(fileURLToPath(new URL("./Sidebar.tsx", import.meta.url)), "utf8");
 
 describe("archive a bot (G4)", () => {
@@ -34,7 +35,7 @@ describe("archive a bot (G4)", () => {
     const first = archiveFeedback({ id: "b1", name: "Dax" }, true);
     expect(first.text).toBe("Dax archived");
     expect(first.detail).toBe("Archiving keeps Dax's conversations, files and memory. Dax leaves the sidebar and waits in Archived bots, under + at the top of the sidebar. Restore brings Dax back.");
-    expect(archiveFeedback({ id: "b1", name: "Dax" }, false).detail).toBe("Find Dax in Archived bots, under +.");
+    expect(archiveFeedback({ id: "b1", name: "Dax" }, false).detail).toBe("find it under + › Archived bots");
     for (const note of [first.detail, archiveFeedback({ id: "b1", name: "Dax" }, false).detail]) expect(note).not.toMatch(/—|safe/i);
   });
 

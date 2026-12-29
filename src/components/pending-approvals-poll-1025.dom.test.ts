@@ -13,7 +13,7 @@ vi.mock("@/state/store", () => ({
   api: vi.fn(async (path: string) => {
     if (!path.startsWith("/api/inbox")) return {};
     mocks.reads++;
-    return { items: [], total: 0, page: 0, pageSize: 1, unread: 0, approvals: 0, questions: 0, connections: 0, decisions: mocks.owed };
+    return { items: [], total: 0, page: 0, pageSize: 1, unread: 0, approvals: mocks.owed, questions: 0, connections: 0, decisions: mocks.owed };
   }),
 }));
 
