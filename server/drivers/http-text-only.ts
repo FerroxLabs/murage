@@ -32,6 +32,7 @@ export interface HttpTextOnlyOptions {
   /** Raw body cap; defaults to max(64 KB, 4 x maxOutputBytes) to leave room for the envelope. */
   maxBodyBytes?: number;
   fetchImpl?: typeof fetch;
+  checkAccount?: () => void;
 }
 
 const TOOL_FIELDS = ["tools", "tool_choice", "functions", "function_call", "stream_options"];
@@ -94,12 +95,22 @@ export async function httpTextOnlyTurn(turn: TextOnlyTurnInput, o: HttpTextOnlyO
     // the last await is behind us: the request is checked and released under the write lock through the call's gate
     // (memory/learning-send.ts) and the fetch starts before COMMIT (r8 section 1, the aliased fetch)
     const fetcher = o.fetchImpl ?? fetch;
+    const check = o.checkAccount;
+    const transport = providerDispatcher(endpoint, check ? (_wire, write) => {
+      check();
+      return write();
+    } : undefined);
     const init = {
       method: "POST", redirect: "error", signal,
       headers: { "content-type": "application/json", authorization: `Bearer ${o.apiKey}`, ...(isFluxUrl(o.baseUrl) ? fluxCallHeaders("pip-reflection", { usage: { botId: turn.context?.botId } }) : {}) },
-      body: request, dispatcher: providerDispatcher(endpoint),
+      body: request, dispatcher: transport,
     } as RequestInit;
-    response = await gate.send(() => fetcher(fluxRouteFor(endpoint).requestUrl, init));
+    try {
+      response = await gate.send(() => {
+        check?.();
+        return fetcher(fluxRouteFor(endpoint).requestUrl, init);
+      });
+    } finally { if (check) void transport.close().catch(() => {}); }
   } catch (error) {
     // a moved read is not a provider failure: it reaches the caller as itself, never as a transient refusal
     if (isReadMoved(error) || isMemorySendBusy(error) || isMemorySendFenced(error)) throw error;

@@ -6,7 +6,7 @@
 // the REAL route (booted server, real fuigoAgent driver, the server's session.started bookkeeping in server/index.ts sessionStartOf) the
 // next message must resume it. Before: the server counted it as the resumed session, the send-replay pool never held its key, and the
 // next message failed closed ("send-replay-changed"), started over and re-ran the memory rebuild: messages 3, 5, 7 ... of every Cloud chat.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -36,7 +36,7 @@ beforeAll(async () => {
       const { customAcpSupport } = await import(${JSON.stringify(new URL("./drivers/acp/custom.ts", import.meta.url).href)});
       customAcpSupport.fluxReach = () => "elsewhere";
       const data = process.env.MURAGE_DATA_DIR;
-      const env = { FAKE_ACP_LOAD_NULL: '1', FAKE_ACP_UNIQUE_SESSIONS: '1', FAKE_ACP_MCP_READY: '1', FAKE_ACP_MCP_LIST: 'all:ready', FAKE_ACP_RPC_FULL_LOG: join(data, 'fallback-rpc.jsonl') };
+      const env = { FAKE_ACP_LEFT_OUT_FILE: join(data, 'omission'), FAKE_ACP_LOAD_NULL: '1', FAKE_ACP_UNIQUE_SESSIONS: '1', FAKE_ACP_MCP_READY: '1', FAKE_ACP_MCP_LIST: 'all:ready', FAKE_ACP_RPC_FULL_LOG: join(data, 'fallback-rpc.jsonl') };
       const cli = join(data, 'fallback-fuigo.mjs');
       writeFileSync(cli, [
         '#!/usr/bin/env -S node --experimental-strip-types',
@@ -97,7 +97,7 @@ async function newChat(instanceId: string, model: string) {
         .all(threadId, instanceId);
     } finally { db.close(); }
   };
-  return { select, send, births };
+  return { select, send, births, threadId };
 }
 
 describe("a fallback session the engine opened in place of a lost one is resumed by the next message", () => {
@@ -213,3 +213,45 @@ it("both room members load their own previous session and receive each line once
     }
   }
 }, 180_000);
+
+it("only Fuigo's unanswered message omission marks the final answer", async () => {
+  const chat = await newChat("fuigo", model);
+  const sample = join(fixture.info.dataDir, "omission");
+  const kinds = ["unansweredMessage", "questionImages", "history"];
+  for (const kind of kinds) {
+    writeFileSync(sample, kind);
+    await chat.send("Continue the explanation");
+  }
+  expect(readFileSync(sample + ".sent", "utf8").trim().split("\n")).toEqual(kinds);
+  const { messages } = await api("GET", `/api/threads/${chat.threadId}/messages?limit=200`);
+  const replies = messages.filter((row: any) => row.role === "bot" && row.kind === "text");
+  expect(replies.filter((row: any) => row.turnTerminal)).toHaveLength(3);
+  expect(replies.filter((row: any) => row.unansweredMessageLeftOut)).toEqual([replies.find((row: any) => row.turnTerminal)]);
+});
+
+it("reports Fuigo omissions only on the answer that carries them", async () => {
+  const chat = await newChat("fuigo", model);
+  const sample = join(fixture.info.dataDir, "omission");
+  const samples = [
+    // Fuigo 1.0.57 prompt results. A later successful turn reports the earlier unanswered message.
+    { totalTokens: 2001, modelId: "m", projectTrusted: false, leftOut: ["questionImages"] },
+    { totalTokens: 280, modelId: "m", projectTrusted: false, leftOut: ["history", "unansweredMessage"] },
+    { leftOut: ["unknown", "history", "history"] },
+    { leftOut: ["unknown"] },
+    {},
+  ];
+  writeFileSync(sample + ".sent", "");
+  for (const meta of samples) {
+    writeFileSync(sample, JSON.stringify(meta));
+    await chat.send("Continue the explanation");
+  }
+  expect(readFileSync(sample + ".sent", "utf8").trim().split("\n").map(line => JSON.parse(line))).toEqual(samples);
+  const { messages } = await api("GET", `/api/threads/${chat.threadId}/messages?limit=200`);
+  const replies = messages.filter((row: any) => row.role === "bot" && row.kind === "text");
+  const final = replies.filter((row: any) => row.turnTerminal);
+  expect(final.map((row: any) => [row.questionImagesLeftOut, row.historyLeftOut, row.unansweredMessageLeftOut])).toEqual([
+    [true, undefined, undefined], [undefined, true, true], [undefined, true, undefined],
+    [undefined, undefined, undefined], [undefined, undefined, undefined],
+  ]);
+  expect(replies.filter((row: any) => row.questionImagesLeftOut || row.historyLeftOut || row.unansweredMessageLeftOut)).toEqual(final.slice(0, 3));
+});

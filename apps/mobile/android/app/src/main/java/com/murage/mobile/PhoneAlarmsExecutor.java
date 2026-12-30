@@ -21,9 +21,20 @@ final class PhoneAlarmsExecutor implements PhoneExecutorSupport.Module {
             if (a.label != null) extras.put(AlarmClock.EXTRA_MESSAGE, a.label);
         } else throw new PhoneExecutorSupport.Failure("unsupported");
         if (!os.resolves(intent, null)) throw new PhoneExecutorSupport.Failure("unsupported");
-        extras.put(AlarmClock.EXTRA_SKIP_UI, false);
+        extras.put(AlarmClock.EXTRA_SKIP_UI, true);
         PhoneSystemIntents.Request request = new PhoneSystemIntents.Request(intent, null, null, extras, cancellation);
-        ledger.perform(operationId, () -> { cancellation.check(); os.open(request); return PhoneOperationLedger.key(operationId); });
+        boolean[] handedOff = {false};
+        try {
+            ledger.perform(operationId, () -> {
+                cancellation.check();
+                os.open(request);
+                handedOff[0] = true;
+                return PhoneOperationLedger.key(operationId);
+            });
+        } catch (Exception failure) {
+            // Clock already received the request if only the final ledger write failed.
+            if (!handedOff[0]) throw failure;
+        }
         done.accept(PhoneExecutorSupport.result(action, PhoneJobRunner.json("outcome", "clock_app_opened")));
     }
 }

@@ -13,6 +13,7 @@ const {
   sameDriverFileIdentity,
   validateDriverCandidate,
 } = require("./cua-linux.cjs");
+const { guardX11 } = require("./cua-x11.cjs");
 const messages = require("../shared/cua-host-messages.mjs");
 
 const CONNECTION_SCHEMA_VERSION = 1;
@@ -85,14 +86,14 @@ function cleanupStaleRuntimeDirectories(root, {
         continue;
       }
       const children = fileSystem.readdirSync(directory, { withFileTypes: true });
-      if (children.some((child) => !["driver.pid", "driver.sock"].includes(child.name))) continue;
+      if (children.some((child) => !["driver.pid", "driver.sock", "Xauthority"].includes(child.name))) continue;
       const removable = [];
       let safe = true;
       for (const child of children) {
         const childPath = path.join(directory, child.name);
         const childStat = fileSystem.lstatSync(childPath);
         const expectedType =
-          child.name === "driver.pid" ? childStat.isFile() : childStat.isSocket();
+          child.name === "driver.sock" ? childStat.isSocket() : childStat.isFile();
         if (childStat.isSymbolicLink() || childStat.uid !== currentUid || !expectedType) {
           safe = false;
           break;
@@ -528,7 +529,8 @@ function createLinuxCuaRuntime({
   clearRecurring = clearInterval,
   identifier = () => randomBytes(6).toString("hex"),
   processId = process.pid,
-  port = { postMessage() {} },
+  port,
+  getPort = () => port,
   onChange = () => {},
 } = {}) {
   let active = null;
@@ -552,7 +554,7 @@ function createLinuxCuaRuntime({
   // DESIGN CUARETIRE-1026 (b): main -> harness, fire-and-forget, so a gone harness never delays a stop.
   const post = (message) => {
     try {
-      port.postMessage(message);
+      getPort()?.postMessage(message);
     } catch {}
   };
 
@@ -644,7 +646,7 @@ function createLinuxCuaRuntime({
       clearRecurring(owned.healthTimer);
       owned.healthTimer = null;
     }
-    post(messages.withdrawnMessage(owned.generation, "restart"));
+    owned.release = messages.withdrawDriver(getPort(), owned.generation, "restart");
     unavailable(
       "error",
       error?.code ?? "wayland-health-lost",
@@ -667,6 +669,7 @@ function createLinuxCuaRuntime({
     return pending;
   };
   const stopAndConfirm = async (owned) => {
+    if (owned.release) await owned.release;
     const exited = await stopOwnedChild(owned.child);
     cleanupRuntimeFiles(owned);
     if (exited) {
@@ -791,14 +794,30 @@ function createLinuxCuaRuntime({
           "Cua Driver changed after validation. Check the installation and try again.",
         );
       }
-      const child = spawnProcess(inspected.path, [...args], withHideInherit({
-        env: childEnv,
-        shell: false,
-        stdio: ["pipe", "ignore", "pipe"],
-        windowsHide: true,
-      }));
+      let guard, child;
+      if (runtimeSession === "x11") {
+        try { guard = guardX11(childEnv, runtimeDirectory); } catch { /* a missing display must not delay Stop */ }
+      }
+      try {
+        child = spawnProcess(inspected.path, [...args], withHideInherit({
+          env: childEnv,
+          shell: false,
+          stdio: guard ? ["pipe", "ignore", "pipe", guard.fd] : ["pipe", "ignore", "pipe"],
+          windowsHide: true,
+        }));
+      } catch (error) {
+        guard?.close();
+        throw error;
+      } finally {
+        if (guard) fs.closeSync(guard.fd);
+      }
+      if (guard) {
+        child.once("exit", guard.close);
+        child.once("error", guard.close);
+      }
       const owned = {
         child,
+        guard,
         generation,
         runtimeDirectory,
         socketPath,
@@ -914,11 +933,12 @@ function createLinuxCuaRuntime({
   const stop = async ({ disable = false, quit = false } = {}) => {
     if (disable) {
       enabled = false;
+      post(messages.restartMessage(null));
       preferenceStore.write(false);
     }
     if (quit) quitting = true;
     if (active) {
-      post(messages.withdrawnMessage(active.generation, disable ? "disable" : quit ? "quit" : "restart"));
+      active.release = messages.withdrawDriver(getPort(), active.generation, disable ? "disable" : quit ? "quit" : "restart");
     }
     unavailable(
       disable ? "disabled" : "stopped",
@@ -943,8 +963,13 @@ function createLinuxCuaRuntime({
     if (startPromise) await startPromise;
     // A Retry still waiting on a start when quit began writes nothing over the quit's app-stopped.
     if (quitting) return connection;
-    await stop();
-    return start();
+    if (active) post(messages.restartMessage(active.generation));
+    try {
+      await stop();
+      return await start();
+    } finally {
+      post(messages.restartMessage(null));
+    }
   };
 
   return Object.freeze({
@@ -977,6 +1002,10 @@ function createLinuxCuaRuntime({
     /** main routes the harness's murage:cua-stuck {G} here; only the current ready G is stopped and started again. */
     onHarnessMessage(message) {
       const parsed = messages.parseHostMessage(message);
+      if (parsed?.type === messages.CUA_RELEASE) {
+        if (active?.generation === parsed.generation) active.guard?.stop();
+        return true;
+      }
       if (parsed?.type !== messages.CUA_STUCK) return false;
       if (active?.ready && !active.stopping && parsed.generation === active.generation) void retry();
       return true;

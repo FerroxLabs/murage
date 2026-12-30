@@ -103,7 +103,7 @@ export async function openThreadModel(page: Page): Promise<void> {
   else await page.getByRole("button", { name: /^Thread model:/ }).click();
 }
 
-/** The open model picker, in any of its shapes: "<bot> runs on". */
+/** The open model picker, in any of its shapes. */
 export const modelPickerDialog = (page: Page): Locator => page.locator("[data-model-picker-content]");
 export const modelSearch = (picker: Locator): Locator => picker.getByRole("searchbox", { name: "Find a model in any engine", exact: true });
 /** Look at one account's models. In one column a press on the open account folds it, so an open one is left alone. */

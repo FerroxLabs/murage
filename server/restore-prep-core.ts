@@ -1,3 +1,4 @@
+import { clearAlarmConsent } from "./phones/alarm-consent.ts";
 import { cancelOpenRecords } from "./decision/records.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -351,6 +352,7 @@ export function prepareRestoredDatabase(db: DatabaseSync, opts: RestoreDbOptions
     db.exec("DROP TABLE IF EXISTS restore_boot_wait; DROP TABLE IF EXISTS restore_job_marks");
     // Folder-trust activity is never restored (fuigo-trust Q36/Q44): an archive that still carries it loses it here.
     db.exec("DROP TABLE IF EXISTS thread_folder_trust_activity");
+    clearAlarmConsent(db);
     // A-M2: a home whose database has no messages table yet (a fresh or marker-only file) has nothing to expire.
     const hasMessages = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'").get());
     const update = hasMessages ? db.prepare("UPDATE messages SET json=? WHERE thread_id=? AND id=?") : undefined;

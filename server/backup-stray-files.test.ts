@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import * as encryption from "./installation-backup-encryption.ts";
 import { classifyDataDirEntry, classifyDataDirEntryForBackup, DATA_DIR_ENTRIES, DATA_DIR_PATTERNS } from "./data-dir-inventory.ts";
+import { LimitStateStore } from "./limit-state.ts";
 import { withOfflineInstallation } from "./installation-database-snapshot.ts";
 import { stageInstallationStateWhileOwned } from "./installation-state-snapshot.ts";
 import { inventoryFidelity } from "./installation-fidelity-snapshot.ts";
@@ -121,6 +122,18 @@ it("the skipped-item wording never says the current file is backed up and has on
   expect(text).not.toMatch(/current file is backed up|older copy of a settings file/);
 });
 
+it("does not list a local engine reset time as lost owner work", async () => {
+  const f = backupFixture();
+  try {
+    new LimitStateStore(() => f.data).record("engine", null, Date.now());
+    await withOfflineInstallation(f.data, async installation => {
+      const stage = await stageInstallationStateWhileOwned(installation, f.parent);
+      expect(stage.manifest.files.map(item => item.path)).not.toContain("limit-state.json");
+      expect(stage.manifest.skipped ?? []).toEqual([]);
+    });
+  } finally { f.db.close(); removeTempDirSync(f.parent); }
+});
+
 // 1.0.9 Sentinel: DATA_DIR/health holds rebuildable runtime metadata. A capture with it present completes, stores none of it,
 // reports it as an intentional exclusion with its own reason, and never lists it among the unrecognised items.
 it("a present health metadata root is left out intentionally: capture completes, nothing stored, not listed as unrecognised", async () => {
@@ -167,6 +180,7 @@ it("a VM workspace (vm-home, vm-homes) is left out and listed: the encrypted bac
     expect(refused).toBeNull();
     const coverage = (saved as unknown as { coverage?: { components: Array<{ path: string; status: string; reason: string }> } }).coverage;
     for (const name of ["vm-home", "vm-homes"]) expect(coverage?.components.find(item => item.path === name), name).toEqual({ path: name, status: "excluded", reason: DATA_DIR_ENTRIES[name]!.why });
+    expect.soft(backupSkippedLines(saved!.skipped).join(" ")).toContain("Local VM folders");
     const restored = join(f.parent, "restored");
     await restoreEncryptedInstallationNew(restored, archive, saved!.sha256, keys);
     expect(existsSync(join(restored, "bots.json"))).toBe(true);

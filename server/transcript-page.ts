@@ -1,3 +1,4 @@
+import { unstoredLineOf } from "./unstored-lines.ts";
 import { neutralAccountHistory } from "./account-history.ts";
 import { REFUSAL_REASONS, type Reason } from "../shared/flux-busyloop.ts";
 import { fluxTurnLine } from "../shared/flux-refusal-copy.ts";
@@ -148,7 +149,7 @@ export function sanitizeDisplayTextUnit(texts: readonly string[], redact: (text:
 
 // Fixed schema keys only. Unknown subtrees are never enumerated, stringified
 // or copied, even on exhaustion. This includes previews' arbitrary keys.
-const ROOT_DISPLAY_KEYS = ("text removedText removedSpeaker tool card emailDisplay connector mcpSignIn secret routineRun goalRun from reactions comm routineRunPrompt engine servedModel turnHelpers attachments widget actionCheck murage botCall automation handoffOf postedFrom sharedFrom copyOf routineRunAgain delegationWait delegationHeld folderPrompt intake resendOf triage startFailure").split(" ");
+const ROOT_DISPLAY_KEYS = ("text removedText removedSpeaker tool card emailDisplay connector mcpSignIn secret routineRun goalRun from reactions comm routineRunPrompt engine servedModel questionImagesLeftOut historyLeftOut unansweredMessageLeftOut turnHelpers attachments widget actionCheck murage botCall automation handoffOf postedFrom sharedFrom copyOf routineRunAgain delegationWait delegationHeld folderPrompt intake resendOf triage startFailure").split(" ");
 const ROOT_CONTROL_KEYS = ("id at seq parentId insertedBefore replyToId role kind externalContent inboundKind turnId turnTerminal sendId channelMode responderBotId queued queueId origin postTo quoteMessageId roomShareId via automated steered steerUnconfirmed steerId setupEcho imagesNotSent artifactIds withheldFromBots actorKind requestId to workItemId murageLine handoffFrom memoryNote resendUsed dispatchedIn speechGenerationId provenance").split(" ");
 const DISPLAY_KEYS = ("name title subtitle summary detail spoken text removedText label description question header options questions answers selected other tool wants held pushBody error errorDetails errorKind providerError providerSaid providerTeam engine connection preset kind httpStatus localFailure localFailureEngine localFailureEngineKind diagnostic imageRecord prompt doneWhen steps action ok notice setup authRequired claudeUpdate unrecorded stepCount busy reason resetsAt id handle requestHandle questionHandle optionHandles requestId status scope slug alias resumeKey failure authorizedAt dismissed resumed target placeholder helpUrl requestKey provided host bot botId origin phone body routineId runId routineName executionThreadId nextStep moreFiles goal goalStatus coordinatorBotId coordinatorName turnCount maxTurns startedAt finishedAt turnId sendId answered expired sentAsMessage answerAsSend fenceOf messageId index orphaned unattended multiSelect allowOther secret approvalScope cardClass lowRisk toolInputTruncated browserCardKind folderTrust folder sources v2 late grantRequest rows arguments subject operation operations changes routine webhook create update remove limitOffer outsideEngine why key params routineRequest undone routineProposalDigest skillRequest gist source warnings sha256 writer holdId stateRevision bodyHash ref restored publish emailSend emailTrustOffer mcpEnable browserSetup intake setup content preview caption alt mime path png color emoji by groupId withBotId withName withColor routed requested instanceId model capabilityHash toolCount durationMs at started ended state outcome tier minutes intentId version rev root children props type value values confirm cancel actionType settled fallback sourceId threadId messageIds trigger channel connectionId webhookId memberIds taskId projectId url href urlLabel enabled checked disabled required choices mode style size weight align icon data columns series x y progress total completed count severity digestDay desk result deliveryId met verdictHash").split(" ");
 // Scope facts and keys are host-built card display data. They are scanned with
@@ -240,9 +241,10 @@ function historicalCardControls(row: object): Record<string, unknown> | undefine
   const length = Array.isArray(questions) ? ownValue(questions, "length") : undefined;
   if (!Array.isArray(questions) && typeof ownValue(card, "requestId") !== "string" && typeof ownValue(card, "requestHandle") !== "string") return undefined;
   const out: Record<string, unknown> = { requestHandle: `${Array.isArray(questions) ? "q" : "p"}.${id}` };
-  for (const key of ["dismissed", "expired", "sentAsMessage", "answerAsSend", "orphaned", "unattended"]) {
+  for (const key of ["dismissed", "expired", "startFailed", "sentAsMessage", "answerAsSend", "orphaned", "unattended"]) {
     const value = ownValue(card, key); if (typeof value === "boolean") out[key] = value;
   }
+  if (ownValue(row, "startFailed") === true) out.startFailed = true;
   const answered = ownValue(card, "answered"), retry = ownValue(card, "deliveryRetry");
   if (retry === "offered" || retry === "sending") out.deliveryRetry = retry;
   if (typeof answered === "string") out.answered = answered ? DISPLAY_MARKER : "";
@@ -437,6 +439,7 @@ export function sanitizeBotDisplayMessage(row: unknown, trustedRowMetadata: Trus
     }
     for (const key of ROOT_DISPLAY_KEYS) {
       if (key === "turnHelpers" && !trustedRowMetadata.ownerOnly) continue;
+      if ((key === "questionImagesLeftOut" || key === "historyLeftOut" || key === "unansweredMessageLeftOut") && ownValue(row, key) !== true) continue;
       if (key === "startFailure" && ownValue(row, "murageLine") !== true) continue;
       const descriptor = Object.getOwnPropertyDescriptor(row, key);
       if (descriptor && !("value" in descriptor)) throw new Error("display accessor");
@@ -519,6 +522,7 @@ export function sanitizeBotDisplayMessage(row: unknown, trustedRowMetadata: Trus
         // projection. A masked description must not erase its action handle.
         card.requestHandle = `${questions ? "q" : "p"}.${out.id}`;
         // host state, never text: an answer that has not reached the bot is still waiting (pending-approval.ts), not approved
+        if (ownValue(row, "startFailed") === true || ownValue(storedCard, "startFailed") === true) card.startFailed = true;
         const retry = ownValue(storedCard, "deliveryRetry");
         if (retry === "offered" || retry === "sending") card.deliveryRetry = retry;
       }
@@ -578,7 +582,7 @@ function slimMessage(message: Message): Message | Record<string, unknown> {
 export const ROSTER_DESCRIPTION_CHARS = 240;
 
 /** What the delivery gate asks of the store: one probe, the newest number, one row's number. */
-export type SeqStore = Pick<Store, "threadNumbered" | "newestSeq" | "messageSeq"> & Partial<Pick<Store, "displayHostRequestId" | "messageById">>;
+export type SeqStore = Pick<Store, "threadNumbered" | "newestSeq" | "messageSeq"> & Partial<Pick<Store, "displayHostRequestId" | "displayCardOutcome" | "messageById">>;
 export type TranscriptStore = Pick<Store, "messagePage" | "newestPageSpan" | "branchHeadSpan" | "branchPage" | "openCardsOutside"> & Partial<Pick<Store, "openCardsOutsideStatus">> & SeqStore;
 
 type Row = Message | Record<string, unknown>;
@@ -617,14 +621,23 @@ function ownerOwnUnstampedRow(row: unknown): boolean {
 }
 
 /** CTXREV H2 A-2 (cause1 r6): whether a stored row is a kept reply hidden from bots (revoke-commit.ts replyHiddenFromBots), for a reader
- * that is not the owner's own surface (index.ts hiddenReplyGate). Undefined: the owner reads every row. */
-export type HiddenReply = (messageId: string) => boolean;
+ * that is not the owner's own surface (index.ts hiddenReplyGate). The owner reads every row, with Forget notes on screen only. */
+export type HiddenReply = ((messageId: string) => boolean) | { forgotten: (ids: string[]) => Set<string> };
+
+/** Only on outgoing owner copies. A stored note would itself change what bots read. */
+export function annotateForgottenReplies(page: Record<string, unknown>, lookup: (ids: string[]) => Set<string>) {
+  const rows = [page.message, ...((page.messages ?? []) as Row[])] as Row[];
+  const replies = rows.filter(row => row?.role === "bot" && row.kind === "text" && typeof row.id === "string");
+  if (!replies.length) return;
+  const forgotten = lookup(replies.map(row => String(row.id)));
+  for (const row of replies) if (forgotten.has(String(row.id))) row.withheldFromBots = "forgotten";
+}
 /** The fields a hidden reply keeps for a reader that is not the owner: where it sits and who wrote it, never its words or attachments. */
 const HIDDEN_REPLY_KEYS = "id at seq parentId insertedBefore replyToId role kind turnId turnTerminal sendId responderBotId from".split(" ");
 /** CTXREV H2 A-2: a reply whose held context an own privacy revoke withdrew mid-turn (Sean revokekeep: kept for the owner) reaches any other
  * reader (a script's grant, the MCP door, a bot's own shell, a shared export) as the withheld line only. A row with no hide mark passes. */
 export function withholdHiddenReply(row: unknown, hidden: HiddenReply | undefined): unknown {
-  if (!hidden || !row || typeof row !== "object") return row;
+  if (typeof hidden !== "function" || !row || typeof row !== "object") return row;
   const id = ownValue(row, "id");
   if (typeof id !== "string" || ownValue(row, "role") === "user" || !hidden(id)) return row;
   const out: Record<string, unknown> = {};
@@ -681,6 +694,10 @@ export function wireThread<B extends { message?: unknown; messages?: readonly un
   const wire = (stored: unknown): unknown => {
     const row = withholdHiddenReply(stored, options.hiddenReply);
     const safe = sanitizeBotDisplayMessage(row, storedRowReadMetadata(row, options.ownerOnly, store.displayHostRequestId?.(threadId, row), threadId, options.viewer));
+    if (safe.role === "bot" && safe.kind === "options" && safe.card && typeof safe.card === "object") {
+      const outcome = store.displayCardOutcome?.(threadId, row as Message);
+      if (outcome) (safe.card as Record<string, unknown>).settledOutcome = outcome;
+    }
     const report = options.ownerOnly ? ownerReportOf(store, row) : undefined;
     const shownCard = report === undefined ? undefined : (safe as { routineRun?: { summary?: string } }).routineRun;
     if (shownCard) shownCard.summary = report;
@@ -688,6 +705,7 @@ export function wireThread<B extends { message?: unknown; messages?: readonly un
     const { seq, senderSubject: _sender, ...rest } = shaped as Record<string, unknown>;
     if (!numbered) return rest;
     const number = typeof seq === "number" ? seq : typeof rest.id === "string" ? store.messageSeq(threadId, rest.id) : null;
+    if (number === null && stored === unstoredLineOf(threadId)) return { ...rest, unstored: true };
     return number === null ? rest : { ...rest, seq: number };
   };
   const { newestSeq: _stale, ...out } = body as B & { newestSeq?: unknown };
@@ -701,6 +719,7 @@ export function wireThread<B extends { message?: unknown; messages?: readonly un
   };
   if (body.message !== undefined) gated.message = shown(body.message) ? relink(wire(body.message)) : undefined;
   if (Array.isArray(body.messages)) gated.messages = body.messages.filter(shown).map(wire).map(relink);
+  if (typeof options.hiddenReply === "object") annotateForgottenReplies(gated, options.hiddenReply.forgotten);
   if (Array.isArray(body.openCards)) gated.openCards = body.openCards.filter(shown).map(wire).map(relink);
   if (options.viewer !== undefined) {
     const rows = (gated.messages ?? []) as unknown[];

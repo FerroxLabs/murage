@@ -134,7 +134,7 @@ beforeEach(() => {
       return new Response(`data: ${frame}\n\n`, { headers: { "content-type": "text/event-stream" } });
     }
     if (path.endsWith("/session/device")) return new Response(null, { status: 204 });
-    if ((route.endsWith("/messages") || route.endsWith("/send-actions") || route.endsWith("/edit")) && init?.method === "POST") {
+    if ((route.endsWith("/messages") || route.endsWith("/send-actions") || route.endsWith("/edit") || route.endsWith("/interrupt")) && init?.method === "POST") {
       posts.push({ path, body: JSON.parse(String(init.body)) });
       return post();
     }
@@ -179,7 +179,7 @@ async function restart(options: Parameters<typeof Probe>[0] = {}) {
   vi.clearAllTimers();
   await start(options);
 }
-async function speak(options: ViewOptions = {}, spoken = WORDS) {
+async function speak(options: ViewOptions = {}, spoken = WORDS, beforeSpeech?: () => void) {
   let transcript: ((line: { text: string; partial: false }) => void) | undefined;
   vi.stubGlobal("muragebox", {
     speechStart: async () => {},
@@ -197,6 +197,7 @@ async function speak(options: ViewOptions = {}, spoken = WORDS) {
   await flush(100);
   expect(currentCall()).toBe(target);
   expect(transcript).toBeTypeOf("function");
+  if (beforeSpeech) await act(async () => beforeSpeech());
   await act(async () => { transcript!({ text: spoken, partial: false }); });
   await flush(1_250);
   await act(async () => { endCall(target); });
@@ -2357,4 +2358,57 @@ it("DAYFIX2 every refused Retry gives a distinct result without claiming a draft
   expect({ presses: posts.map(p => p.path.split("?")[0]), answers, draft: view.container.querySelector("textarea")?.value })
     .toEqual({ presses: Array(2).fill(`/api/bots/${bot.id}/messages/original/edit`),
       answers: [1, 2].map(n => `Retry ${n}. ${en["sendNotice.sendAgainUsed"]}`), draft: "" });
+});
+
+it.each([
+  ["a message that just left the queue", false, { stopped: false }, "Inject now didn’t run. The message may have left the queue."],
+  ["a message that just left the queue", true, { stopped: false }, "Inject now didn’t run. The message may have left the queue."],
+  ["an unconfirmed interruption", false, { unconfirmed: true }, en["engineClose.stopUnconfirmed"]],
+  ["success without a Stop notice", true, {}, undefined],
+] as const)("Inject now reports %s (room %s)", async (_case, room, result, notice) => {
+  bot.busy = true;
+  group.working = true;
+  const threadId = room ? group.threadId : bot.threadId;
+  post = async () => Response.json({ ok: true, ...result });
+  await start({ room });
+  await act(async () => Stream.latest.send({ kind: "sends", threadId, pending: [
+    { queueId: "waiting", text: "Next message", state: "queued", at: Date.now() },
+  ] }));
+  await flush(50);
+  await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Inject queued message now"]')!.click());
+  await flush();
+  expect(posts).toEqual([{ path: room ? `/api/groups/${group.id}/interrupt` : `/api/bots/${bot.id}/interrupt`, body: { threadId, queueIds: ["waiting"] } }]);
+  expect(state.stopResult).toBe(notice);
+  await flush(6000);
+  expect(state.stopResult).toBeUndefined();
+});
+
+it("level delivery keeps spoken words when a save fails after hangup", async () => {
+  currentSubject = crypto.randomUUID();
+  bot.autoApprove = bot.fullAccess = true;
+  const inner = globalThis.fetch;
+  let fail!: (answer: Response) => void;
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+    init?.method === "PATCH" && String(input).endsWith("/tasks/" + bot.threadId)
+      ? new Promise<Response>(resolve => { fail = resolve; }) : inner(input, init));
+  await speak({}, WORDS, () => dispatch({ type: "updateTask", botId: bot.id, threadId: bot.threadId, patch: { autoApprove: false, fullAccess: false } }));
+  expect([posts, notes]).toEqual([[], []]);
+  fail(await refused());
+  await flush(500);
+  expect([posts, lines().map(row => row.text), retries().length]).toEqual([[], [WORDS], 1]);
+  await restart();
+  expect(retries()).toHaveLength(1);
+});
+
+it("level delivery recovers a spoken request after closing during the save", async () => {
+  currentSubject = crypto.randomUUID();
+  bot.autoApprove = bot.fullAccess = true;
+  const inner = globalThis.fetch;
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+    init?.method === "PATCH" && String(input).endsWith("/tasks/" + bot.threadId)
+      ? new Promise<Response>(() => {}) : inner(input, init));
+  await speak({}, WORDS, () => dispatch({ type: "updateTask", botId: bot.id, threadId: bot.threadId, patch: { autoApprove: false, fullAccess: false } }));
+  await restart();
+  await flush(500);
+  expect([posts, lines().map(row => row.text), retries().length]).toEqual([[], [WORDS], 1]);
 });

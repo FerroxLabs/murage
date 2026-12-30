@@ -4,6 +4,7 @@
 // The desktop sign-in through the real server, with the real runner from electron/ and a stand-in CLI: the routes answer
 // the desktop alone, the child gets the recipe's environment, and nothing the child prints reaches the window.
 import { POWER_BLOCK_UNWRAP_SOURCE, powerBlockTestEnv } from "./testing/power-block-test.ts";
+import { scopedShellCommand } from "./engine-signin-recipe.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
@@ -20,6 +21,7 @@ const CODE = "ZX9Q-48KT";
 let fixture: VerificationServer;
 let headers: Record<string, string> = {};
 const scratch = mkdtempSync(join(tmpdir(), "signin-api-"));
+mkdirSync(join(scratch, "named"));
 const seenEnv = join(scratch, "env.txt");
 const configuredKey = join(scratch, "api-key-configured");
 const accountFile = join(scratch, "account.cjs");
@@ -31,11 +33,16 @@ writeFileSync(accountFile, `
   if (process.argv[2] === "--version") console.log(own ? "2.1.358 (Claude Code)" : "wrong account");
   else console.log(JSON.stringify({ loggedIn: own }));
 `);
+const legacy = join(scratch, "legacy");
 const cliFile = join(scratch, "fake-codex.cjs");
 const cli = `"${process.execPath}" "${cliFile}"`;
 writeFileSync(cliFile, `
 const fs = require('node:fs');
 const command = process.argv.slice(2).join(' ');
+if (command === 'login --help') {
+  console.log(fs.existsSync(${JSON.stringify(legacy)}) ? "codex login --with-api-key" : "codex login --device-auth");
+  process.exit(0);
+}
 if (command === '--version') {
   process.stdout.write('codex-cli 0.169.1\\n');
   process.exit(0);
@@ -93,6 +100,8 @@ describe("desktop engine sign-in, real server", () => {
       cfg.instances.scoped={driver:'grokAgent',config:{cli:${JSON.stringify(cli)}},environment:{GROK_HOME:${JSON.stringify(scratch)}}};
       cfg.instances.text={driver:'fakeAsk',displayName:'Text only',environment:{FAKE_ASK_DIR:askDir}};
       cfg.instances.account={driver:'claudeAgent',displayName:'Fixture',config:{cli:${JSON.stringify(accountCli)}},environment:{USER:'other',Username:'other'}};
+      cfg.instances.named={driver:'claudeAgent',displayName:'Named',config:{cli:${JSON.stringify(accountCli)},configDir:${JSON.stringify(join(scratch, "named"))}}};
+      cfg.instances.plain={driver:'codex',displayName:'Codex',config:{cli:${JSON.stringify(cli)}}};
       cfg.instances.signin={driver:'codex',displayName:'Codex two',config:{cli:${JSON.stringify(cli)}},environment:{CODEX_HOME:${JSON.stringify(join(scratch, "codex-home"))},SSL_CERT_FILE:'/tmp/planted'}};
       fs.writeFileSync(file,JSON.stringify(cfg));
     ` });
@@ -120,6 +129,14 @@ describe("desktop engine sign-in, real server", () => {
     if (process.platform === "win32") expectedKeys.push("USERPROFILE", "SystemRoot", "PATHEXT", "ComSpec", "windir", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP");
     // The verification launcher supplies a deterministic environment; every allowed OS value is accounted for.
     expect(Object.keys(recipe.body.env).sort()).toEqual(expectedKeys.sort());
+  });
+
+  it("a named Claude account signs in to the folder its chats use, in the program and in the copied command", async () => {
+    const named = realpathSync.native(join(scratch, "named"));
+    const recipe = await api("POST", "/api/engine-signin-recipe", { instanceId: "named" });
+    expect(recipe.status).toBe(200);
+    expect([recipe.body.accountRoot, recipe.body.env.CLAUDE_CONFIG_DIR, recipe.body.accountEnv.CLAUDE_CONFIG_DIR].map(path => path && existsSync(path) ? realpathSync.native(path) : path)).toEqual([named, named, named]);
+    expect(recipe.body.accountCommand).toContain(named);
   });
 
   it("Grok cancellation leaves no usable login on Check again", async () => {
@@ -150,11 +167,69 @@ describe("desktop engine sign-in, real server", () => {
     if (driver === "copilotAgent") expect(models.options.some((model: { id: string }) => model.id === "glm-5.3")).toBe(true);
   });
 
-  it("uses the OS account for the CLI check and Claude update when the session has no name", async () => {
+  it("uses device auth in Terminal even when the browser callback port is occupied", async () => {
+    const { createServer } = await import("node:net");
+    const listener = createServer();
+    await new Promise<void>((resolve, reject) => {
+      listener.once("error", error => (error as NodeJS.ErrnoException).code === "EADDRINUSE" ? resolve() : reject(error));
+      listener.listen(1455, "127.0.0.1", resolve);
+    });
+    const launched: string[][] = [];
+    let stops = 0;
+    const runner = createLocalEngineLogin({
+      api: (path: string, body: unknown) => api("POST", path, body), spawn, killTree: () => {},
+      launchTerminal: async ({ argv }: { argv: string[] }) => {
+        launched.push(argv);
+        return { ok: true, supervisor: { alive: () => true, stop: async () => { stops++; } } };
+      },
+    });
+    try {
+      const sender = { send: () => {} };
+      const request = { sender, instanceId: "signin" };
+      const expected = [realpathSync.native(process.execPath), cliFile, "login", "--device-auth"];
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const started = await runner.openTerminal(request);
+        expect(started.ok).toBe(true);
+        expect(launched[attempt]).toEqual(expected);
+        if (started.ok) expect(await runner.stop({ sender, id: started.id })).toEqual({ ok: true });
+        expect(stops).toBe(attempt + 1);
+      }
+      expect(await runner.openRecipeTerminal({ instanceId: "signin" })).toBe(true);
+      expect(launched[2]).toEqual(expected);
+    } finally { listener.close(); await runner.shutdown(); }
+  });
+
+  it("keeps ordinary Terminal login if this Codex lacks device codes", async () => {
+    writeFileSync(legacy, "");
+    const launched: string[][] = [];
+    const runner = createLocalEngineLogin({
+      api: (path: string, body: unknown) => api("POST", path, body), spawn, killTree: () => {},
+      launchTerminal: async ({ argv }: { argv: string[] }) => {
+        launched.push(argv);
+        return { ok: true, supervisor: { alive: () => true, stop: async () => {} } };
+      },
+    });
+    try {
+      const command = await api("POST", "/api/engine-setup-command", { instanceId: "plain", action: "connect" });
+      expect(command.body.command).toBe("codex login");
+      const scoped = await api("POST", "/api/engine-setup-command", { instanceId: "signin", action: "connect" });
+      expect(scoped.body.command).toBe(scopedShellCommand("codex login", [], [["CODEX_HOME", join(scratch, "codex-home")]]));
+      expect(scoped.body.command).toContain("CODEX_HOME");
+      expect(scoped.body.command).not.toContain("--device-auth");
+      const list = await api("GET", "/api/instances");
+      const instance = list.body.instances.find((row: { instanceId: string }) => row.instanceId === "signin");
+      expect(instance.install.signInCommand).toBe("codex login");
+      expect(await runner.openRecipeTerminal({ instanceId: "signin" })).toBe(true);
+      expect(launched).toEqual([[realpathSync.native(process.execPath), cliFile, "login"]]);
+    } finally { unlinkSync(legacy); await runner.shutdown(); }
+  });
+
+  it("uses the OS account for the CLI check and protects the owner wrapper when the session has no name", async () => {
     const probe = await api("POST", "/api/cli-test", { cli: accountCli, driver: "claudeAgent" });
     const update = await api("POST", "/api/instances/account/claude-update", {});
     expect.soft(probe.body).toMatchObject({ ok: true, version: "2.1.358 (Claude Code)" });
-    expect(update.status).toBe(200);
+    expect(update.status).toBe(500);
+    expect(update.body.error).toContain("original installer");
   });
 
   it("the old hold route is gone", async () => {

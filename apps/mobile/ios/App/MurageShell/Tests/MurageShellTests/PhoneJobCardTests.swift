@@ -220,8 +220,8 @@ import UIKit
              ["Current item: Original", "Item ID: event", "Title: New title", "Start: " + start, "End: " + end, "Location: ", "Notes: New notes"]),
             ("reminders.add", ["title": "Buy milk", "due": start, "notes": "Two bottles"], ["Title: Buy milk", "Due: " + start, "Notes: Two bottles"]),
             ("reminders.complete", ["id": "reminder"], ["Current item: Original", "Item ID: reminder", "Completed: Yes"]),
-            ("alarms.set", ["hour": 7, "minute": 5, "label": "Wake"], ["Time: 07:05", "Label: Wake"]),
-            ("alarms.timer", ["seconds": 90, "label": "Tea"], ["Duration in seconds: 90", "Label: Tea"]),
+            ("alarms.set", ["hour": 7, "minute": 5, "label": "Wake"], ["Label: Wake"]),
+            ("alarms.timer", ["seconds": 90, "label": "Tea"], ["Label: Tea"]),
             ("messages.compose", ["to": ["+123"], "body": "Hello"], ["Message: Hello"])
         ]
         for (action, raw, expected) in cases {
@@ -239,4 +239,48 @@ import UIKit
         }
     }
 
+    func testClockOffersShowOneSentenceWithTheExactTimeAndSeparateLabel() throws {
+        for (seconds, duration) in [(1, "1 second"), (59, "59 seconds"), (60, "1 minute"), (90, "90 seconds"),
+                                    (300, "5 minutes"), (3600, "1 hour"), (5400, "1 hour, 30 minutes"), (86400, "24 hours")] {
+            let value = try offer(action: "alarms.timer", args: ["seconds": seconds, "label": "Tea"])
+            let card = PhoneJobCardModel(offer: value, args: try XCTUnwrap(value.decodedArgs), enabledWorkspaces: 1) { _ in }
+            XCTAssertEqual(card.say, "Start a timer for " + duration)
+            XCTAssertEqual(card.details, ["Label: Tea"])
+        }
+        let alarm = try offer(action: "alarms.set", args: ["hour": 7, "minute": 30, "label": "Wake"])
+        let card = PhoneJobCardModel(offer: alarm, enabledWorkspaces: 1) { _ in }
+        let time = DateFormatter()
+        time.timeStyle = .short
+        time.timeZone = TimeZone(secondsFromGMT: 0)
+        XCTAssertEqual(card.say, "Set an alarm for " + time.string(from: Date(timeIntervalSince1970: 27000)))
+        XCTAssertEqual(card.details, ["Label: Wake"])
+    }
+
+    func testNoticesKeepTheLocalOutcomeAndOnlyCloseOnce() {
+        for timer in [true, false] {
+            for reason in [PhoneAlarmCard.Notice.permission, .connection, .consent, .failed, .delivery, .handoff] {
+                let card = PhoneJobCardModel(bot: "Ember", capability: "alarms", say: "", workspace: "Studio",
+                                             enabledWorkspaces: 1) { _ in XCTFail("Notice answered") }
+                var closed = 0
+                card.alarmNotice(timer: timer, reason: reason) { closed += 1 }
+                let subject = timer ? "The timer" : "The alarm"
+                XCTAssertEqual(card.state, .notice)
+                XCTAssertEqual(card.settings, reason == .permission)
+                if reason == .handoff {
+                    XCTAssertEqual(card.say, subject + " was handed to the Clock app, but Murage could not reach your computer.")
+                    XCTAssertTrue(card.details.isEmpty)
+                } else if reason == .delivery {
+                    XCTAssertEqual(card.say, subject + " is set, but Murage could not reach your computer.")
+                    XCTAssertTrue(card.details.isEmpty)
+                } else {
+                    XCTAssertEqual(card.say, subject + " was not set")
+                    XCTAssertEqual(card.details.count, 2)
+                    if reason == .permission { XCTAssertEqual(card.details.last, "Allow it in Settings, then ask Ember again.") }
+                    if reason == .connection { XCTAssertEqual(card.details.last, "Check that it is on and connected, then ask Ember again.") }
+                }
+                card.choose(true); card.choose(false); card.close(); card.close()
+                XCTAssertEqual(closed, 1); XCTAssertEqual(card.state, .dismissed)
+            }
+        }
+    }
 }

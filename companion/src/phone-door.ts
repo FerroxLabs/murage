@@ -315,12 +315,14 @@ export async function handlePhoneBearer(
     } catch { return { status: 500, body: { error: "Could not switch phone tools off. Try again." } }; }
     return req.method === "DELETE" ? { status: 200, body: { ok: true } } : { status: 403, body: { error: "forbidden" } };
   }
-  // Only the job poll takes a query, and only a well-formed eventRef; nothing else is forwarded.
+  // Older apps require exact offer keys. Forward support per poll, including a notification lookup.
   let path = req.path;
   if (req.method === "GET" && route.long) {
     const refs = req.query?.getAll("eventRef") ?? [];
     if (refs.length > 1 || (refs.length === 1 && !EVENT_REF.test(refs[0]))) return { status: 400, body: { error: "bad request" } };
     if (refs.length === 1) path = `${path}?eventRef=${refs[0]}`;
+    const notice = req.query?.getAll("alarmNotice");
+    if (notice?.length === 1 && notice[0] === "1") path += (refs.length ? "&" : "?") + "alarmNotice=1";
   }
   const headers = phoneForwardHeaders(auth.deviceId, o.doorToken);
   const body = route.maxBody > 0 && req.body && req.body.byteLength > 0 ? req.body : null;

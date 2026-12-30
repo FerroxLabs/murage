@@ -11,7 +11,7 @@
 // - TS-HOSTED-INSERT: the ACP engine (the real fuigoAgent driver over fake-acp-cli.ts) streams text, a hosted web search row, more text;
 //   the text before the row is saved IN FRONT of the row (index.ts item.completed beforeItemId -> store.insertMessageBefore). The saved
 //   row answers the signed door's turn, so the unsigned door is not handed it; the signed door and the desktop are.
-import { chmodSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +19,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { bindOwnerText } from "./transcript-page.ts";
-import { SendStore } from "./send-store.ts";
+import { recordForgetRefs } from "./forget-refs.ts";
+import { neutralizeRestoredSends, SendStore } from "./send-store.ts";
 import { sendFingerprint } from "./send-idempotency.ts";
 import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 import { fixtureDisplayReply } from "./testing/display-fixture.ts";
@@ -49,12 +50,12 @@ const HELD_SCRIPT = [
   { gate: HOSTED_GATE, at: 300, result: { stopReason: "end_turn" } },
 ];
 
-// r14: a ```murage-question fence (index.ts materialiseQuestionFences -> openAnswerAsSendCard, answerAsSend) asked in the unsigned door's
-// turn, which then stays live (the wait) for the live answer. One shared turn counter (FAKE_CLAUDE_SCRIPT_STATE) keeps the order across CLIs.
+// A reply fence is released only at turn end. Ask through the live turn's ask_user route instead.
+const ASK_GATE = join(WS, "ask.gate");
 const ASK = { questions: [{ question: "Where should the launch note go?", options: [{ label: "Email" }, { label: "Slack" }], multiSelect: false }] };
-const askTurns = [[["text", `Before I post it:\n\n\`\`\`murage-question\n${JSON.stringify(ASK, null, 2)}\n\`\`\`\n`], ["wait", "", 40_000], ["text", "Posting to Email."]]];
+const askTurns = [[["gate", ASK_GATE], ["text", "Posting to Email."]]];
 // r14: a room member whose turn writes no text, so the owner line stays the room's newest words (what a restore fences)
-const quietTurns = Array.from({ length: 4 }, () => [["tool", "nothing to say"]]);
+const quietTurns = Array.from({ length: 16 }, () => [["tool", "nothing to say"]]);
 
 let fixture: VerificationServer;
 let desktop: Record<string, string> = {};
@@ -122,6 +123,11 @@ describe("q1026-h122-transcript r12: /original and the hosted-tool split answer 
     };
     fixture = await launchVerificationServer(process.env, undefined, { readyTimeoutMs: 60_000, instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
       const fs=await import('node:fs'); const path=await import('node:path');
+      const {DatabaseSync} = await import('node:sqlite'), prepare = DatabaseSync.prototype.prepare;
+      DatabaseSync.prototype.prepare = function(sql, ...rest) {
+        if (sql.startsWith("SELECT name FROM transcript_index_state WHERE name >=") && fs.existsSync(path.join(process.env.MURAGE_DATA_DIR, "read-fault"))) throw Error("fixture read failure");
+        return prepare.call(this, sql, ...rest);
+      };
       fs.mkdirSync(path.join(process.env.HOME,'.fuigo'),{recursive:true}); fs.writeFileSync(path.join(process.env.HOME,'.fuigo','auth.json'),'{}');
       const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
       Object.assign(cfg.instances, ${JSON.stringify(instances)});
@@ -269,6 +275,12 @@ describe("q1026-h122-transcript r12: /original and the hosted-tool split answer 
     const cardOf = (rows: any[]) => rows.find(m => m.kind === "options" && m.card?.answerAsSend === true);
     const asked = await api(unsigned(), "POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Unsigned door: where should the note go?", typedStop: false });
     expect(asked.status, JSON.stringify(asked.body)).toBeLessThan(300);
+    const log = join(WS, "asker-log");
+    await expect.poll(() => existsSync(log), { timeout: 60_000 }).toBe(true);
+    const turn = JSON.parse(readFileSync(log, "utf8").trim());
+    const question = await fetch(`${fixture.info.url}/api/internal/ask-user`, { method: "POST",
+      headers: { authorization: `Bearer ${turn.credFile.content.agents.MURAGE_COMMS_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify(ASK) });
+    expect(question.status).toBe(201);
     const card = await poll(async () => cardOf(await history(desktop, bot.threadId)) ?? null, 60_000);
     expect(card, "the question card while the turn is live").toBeTruthy();
     const { line: words, status: signedLine } = await callLeaf(bot, signed(), "Signed door: held note");
@@ -278,6 +290,7 @@ describe("q1026-h122-transcript r12: /original and the hosted-tool split answer 
     const signedText = "Signed door: and keep it short";
     const steer = await api(signed(), "POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: signedText, typedStop: false });
     expect(steer.status, JSON.stringify(steer.body)).toBeLessThan(300);
+    writeFileSync(ASK_GATE, "go");
     const wire = JSON.stringify(answered.body ?? null);
     // the signed door's rows: its line (withheld from the unsigned door: TS-DOORS), read on the desktop when the answer was written
     const withheld = [words.id, signedLine.id] as string[];
@@ -318,39 +331,87 @@ describe("q1026-h122-transcript r12: /original and the hosted-tool split answer 
   // never created (the restore fence: a done owner_send root marked restored_fanout, no child turn), comes back at the next start as one
   // restore-held chip; the owner's Send again on it (POST /api/groups/:id/send-actions, the desktop pressing) writes the replacement
   // line in the chip's context, the signed door's: withheld from the unsigned door.
-  it("TS-RESTORE-CHIP: Send again on the restore-held chip of the signed door's room line writes a line withheld from the unsigned door", async () => {
-    const member = await createBot("quiet", "claude-sonnet-5");
-    const created = await api(desktop, "POST", "/api/groups", { name: "Fixture restore room", memberIds: [member.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: member.id } } });
+  it.each(["clean", "before", "after", "request", "unreadable", "direct", "quote", "held", "failed"] as const)("TS-RESTORE-CHIP %s: Send again respects the original sender and Forget", async mode => {
+    const reply = mode === "quote" || mode === "held";
+    const direct = mode === "direct" || mode === "failed" || reply;
+    const member = await createBot(direct ? "keybare" : "quiet", "claude-sonnet-5");
+    const created = direct ? { status: 201, body: { group: member } } : await api(desktop, "POST", "/api/groups", { name: "Fixture restore room", memberIds: [member.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: member.id } } });
     expect(created.status, JSON.stringify(created.body)).toBeLessThan(300);
     const room = created.body.group as { id: string; threadId: string };
+    const path = `/api/${direct ? "bots" : "groups"}/${room.id}`;
     const text = "Signed door: words for the room";
-    const posted = await api(signed(), "POST", `/api/groups/${room.id}/messages`, { text, sendId: "sender-restore-room-send-01" });
+    const posted = await api(signed(), "POST", path + "/messages", { text, sendId: "sender-restore-room-send-01" });
     expect(posted.status, JSON.stringify(posted.body)).toBeLessThan(300);
     const line = await poll(async () => (await history(desktop, room.threadId)).find(m => m.role === "user" && m.text === text) ?? null, 60_000);
     expect(line, "the signed door's room line").toBeTruthy();
     const settled = await poll(async () => { const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { timeout: 5000 });
       try { return (db.prepare("SELECT COUNT(*) AS n FROM room_requests WHERE group_id=? AND state IN ('queued','running','waiting_owner','waiting_bot')").get(room.id) as { n: number }).n === 0 || null; } finally { db.close(); } }, 60_000);
     expect(settled, "room work settled").toBeTruthy();
+    if (direct) await expect.poll(async () => (await api(desktop, "GET", "/api/bots")).body.bots.find((bot: any) => bot.id === member.id)?.busy, { timeout: 30_000 }).toBe(false);
     const subject = storedSubject(room.threadId, line.id);
-    let rootId = "";
+    const fault = join(fixture.info.dataDir, "read-fault");
+    const ref = { kind: "message" as const, threadId: room.threadId, id: line.id };
+    await fixture.stop();
+    let rootId = "direct-retry-" + mode;
     const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { timeout: 5000 });
     try {
-      // the restore fence (room-requests.ts prepareProjectTablesForRestore on a childless done root): the root is marked restored_fanout
-      // and its member turns were never created
-      rootId = (db.prepare("SELECT id FROM room_requests WHERE group_id=? AND verb='owner_send' ORDER BY created_at DESC LIMIT 1").get(room.id) as { id: string }).id;
-      db.prepare("DELETE FROM room_requests WHERE root_id=? AND id<>?").run(rootId, rootId);
-      db.prepare("UPDATE room_requests SET state='done', outcome_note='restored_fanout', result_message_id=?, refusal=NULL WHERE id=?").run(line.id, rootId);
+      if (mode === "before" || direct) recordForgetRefs(db, [ref]);
+      if (mode === "held" || mode === "failed") recordForgetRefs(db, [{ kind: "send", threadId: room.threadId, id: "q:" + rootId }]);
+      if (mode === "unreadable") writeFileSync(fault, "");
+      if (direct) {
+        const sends = new SendStore(() => db);
+        const words = reply ? "Keep this reply" : text;
+        const { row } = sends.accept({ kind: "bot", ownerId: member.id, threadId: member.threadId, text: words, queueId: rootId,
+          ...(reply ? { replyToId: line.id, prompt: text + words } : { fromLine: line.id }), fingerprint: sendFingerprint(words, reply ? line.id : undefined), origin: "desktop" });
+        if (mode === "failed") sends.settle(row.seq, "failed");
+        if (mode === "held") sends.holdForgottenWaiting(row.seq);
+        neutralizeRestoredSends(db);
+      } else {
+        // the restore fence (room-requests.ts prepareProjectTablesForRestore on a childless done root): the root is marked restored_fanout
+        // and its member turns were never created
+        rootId = (db.prepare("SELECT id FROM room_requests WHERE group_id=? AND verb='owner_send' ORDER BY created_at DESC LIMIT 1").get(room.id) as { id: string }).id;
+        db.prepare("DELETE FROM room_requests WHERE root_id=? AND id<>?").run(rootId, rootId);
+        db.prepare("UPDATE room_requests SET state='done', outcome_note='restored_fanout', result_message_id=?, refusal=NULL WHERE id=?").run(line.id, rootId);
+      }
     } finally { db.close(); }
     await fixture.restart();
     await connectDesktop();
     const db2 = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { timeout: 5000 });
     let chip, receipt;
     try { const sends = new SendStore(() => db2); chip = sends.byQueueId(room.id, rootId); receipt = chip && sends.attemptFor(chip); } finally { db2.close(); }
-    expect({ restoreHeld: chip?.restoreHeld, status: chip?.status, receipt: Boolean(receipt) }, "the restore-held chip").toEqual({ restoreHeld: true, status: "refused", receipt: true });
-    const action = { contract: 1, kind: "resend", actionId: "sender-restore-press", replacementSendId: "sender-restore-replacement", threadId: room.threadId, sendId: chip!.sendId,
+    expect.soft({ restoreHeld: chip?.restoreHeld, status: chip?.status, receipt: Boolean(receipt) }, "the restore-held chip").toEqual({ restoreHeld: true, status: "refused", receipt: true });
+    const action = { contract: 1, kind: "resend", actionId: `sender-restore-press-${mode}`, replacementSendId: `sender-restore-replacement-${mode}`, threadId: room.threadId, sendId: chip!.sendId,
       attemptId: receipt!.attemptId, receiptRevision: receipt!.revision, bindingEpoch: receipt!.bindingEpoch, confirmDuplicate: false,
-      ...(receipt!.restoreGen ? { restoreGen: receipt!.restoreGen } : {}) }; // the chip presents the restore's token (ask-turn-state.ts)
-    const pressed = await api(desktop, "POST", `/api/groups/${room.id}/send-actions`, action);
+      ...(chip!.restoreGen ? { restoreGen: chip!.restoreGen } : {}) }; // the chip presents the restore's token (ask-turn-state.ts)
+    if (mode === "after" || mode === "request") {
+      const writer = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { timeout: 5000 });
+      try { recordForgetRefs(writer, [mode === "after" ? ref : { kind: "request", threadId: room.threadId, id: rootId }]); }
+      finally { writer.close(); }
+    }
+    const pending = (await api(desktop, "GET", "/api/bots?messages=0")).body?.pendingSends?.[room.threadId];
+    const pressed = await api(desktop, "POST", path + "/send-actions", action);
+    if (mode === "unreadable") {
+      const door = await api(signed(), "GET", "/api/bots?messages=0");
+      expect({ status: door.status, shown: door.body?.pendingSends?.[room.threadId]?.some((item: any) => item.text === text) ?? false })
+        .toEqual({ status: 200, shown: false });
+    }
+    if (mode !== "clean") {
+      rmSync(fault, { force: true });
+      const read = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
+      try {
+        const kept = reply ? "Keep this reply" : mode === "unreadable" ? text : "";
+        expect({ press: [pressed.status, pressed.body?.code], queued: !!read.prepare("SELECT 1 FROM owner_sends WHERE thread_id=? AND send_id=?").get(room.threadId, action.replacementSendId),
+          chips: pending?.map((row: any) => [row.state, row.text, row.noticeDetail, row.replyToId, row.forgetUnreadable]), source: chip!.existingMessageId,
+          saved: chip!.text, quote: chip!.replyToId, prompt: chip!.prompt }).toEqual({ press: [409, "forget_held"], queued: false,
+          chips: [["refused", kept, "forgotten", undefined, mode === "unreadable" ? true : undefined]],
+          source: reply ? null : line.id, saved: mode === "after" || mode === "request" ? text : kept, quote: null, prompt: null });
+        if (mode === "unreadable" || reply) {
+          const again = await api(desktop, "POST", path + "/send-actions", { ...action, actionId: action.actionId + "-later" });
+          expect([again.status, again.body?.code]).toEqual([409, "forget_held"]);
+        }
+      } finally { read.close(); }
+      return;
+    }
     expect(pressed.status, JSON.stringify(pressed.body)).toBe(202);
     const again = await poll(async () => (await history(desktop, room.threadId)).find(m => m.role === "user" && m.text === text && m.id !== line.id) ?? null, 60_000);
     expect(again, "the replacement line").toBeTruthy();

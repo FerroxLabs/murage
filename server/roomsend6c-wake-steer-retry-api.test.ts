@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { transcriptReaders } from "./testing/transcript-readers.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_ACP = join(SERVER_DIR, "testing", "fake-acp-cli.ts");
@@ -80,6 +81,7 @@ posixOnly("A1-R: a delivered steer is never sent again when a card continuation'
       const ready={FAKE_ACP_MCP_LIST:'all:ready',FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_READY_METHOD:'_x.ai/mcp_initialized'};
       const cli=${JSON.stringify(FAKE_ACP)};
       cfg.instances.lead={driver:'grokAgent',displayName:'Lead fixture',environment:{...ready,FAKE_ACP_MODE:'delegate-peer'},config:{cli,fullAuto:true}};
+      cfg.instances.reader={driver:'grokAgent',environment:{...ready,FAKE_ACP_SESSION_NEW_GATE:path.join(data,'session'),FAKE_ACP_PROMPT_DUMP:path.join(data,'prompt')},config:{cli,fullAuto:true}};
       cfg.instances.gated={driver:'grokAgent',displayName:'Gated fixture',environment:{...ready,FAKE_ACP_MODE:'echo-gated',FAKE_ACP_GATE_FILE:path.join(data,'teammate-gate')},config:{cli,fullAuto:true}};
       cfg.instances.steer={driver:'fuigoAgent',displayName:'Steering fixture',environment:{...ready,FAKE_ACP_MCP_READY_METHOD:'_fuigo/mcp_initialized',FAKE_ACP_MODE:'echo-gated',FAKE_ACP_GATE_FILE:path.join(data,'lead-gate'),FAKE_ACP_INTERJECT:'fallback',FAKE_ACP_RPC_FULL_LOG:path.join(data,'steer-rpc.jsonl')},config:{cli,fullAuto:false}};
       fs.writeFileSync(file,JSON.stringify(cfg));
@@ -156,4 +158,72 @@ posixOnly("A1-R: a delivered steer is never sent again when a card continuation'
         .toEqual({ statuses: ["delivered"], promptsBefore: 0, promptsAfter: 0, interjects: 1 });
     }, 240_000);
   }
+
+  const ask = async (label: string) => {
+    const lead = await createBot(`Lead${label}`, "lead"), helper = await createBot(`Helper${label}`, "gated");
+    await onlyThese(lead.id, helper.id);
+    expect((await api("POST", `/api/bots/${lead.id}/messages`, { text: "Check the blue notebook with a teammate" })).status).toBe(202);
+    await expect.poll(() => busy(helper.id), { timeout: 30_000 }).toBe(true);
+    await expect.poll(() => settled(lead.id), { timeout: 30_000 }).toBe(true);
+    return lead;
+  };
+
+  it("unsigned task reads omit the pending signed delegation snapshot", async () => {
+    try {
+      const { id, threadId } = await ask("Tasks");
+      const subject = JSON.parse(readFileSync(join(data(), "config.json"), "utf8")).profile.subject;
+      const tasks = `/api/bots/${id}/tasks`;
+      for (const path of [tasks, `${tasks}/${threadId}`, "/api/bots?messages=0"]) {
+        const response = await fetch(fixture.info.url + path);
+        expect(response.status).toBe(200);
+        const body = await response.json() as any;
+        const rows = body.bots?.find((bot: any) => bot.id === id)?.tasks ?? body.tasks ?? [body.task];
+        const task = rows.find((row: any) => row.threadId === threadId);
+        expect(task).toBeDefined();
+        expect.soft({ snapshot: "askerWakes" in task, profile: JSON.stringify(task).includes(subject) }, path)
+          .toEqual({ snapshot: false, profile: false });
+      }
+    } finally { writeFileSync(teammateGate(), "go"); }
+  }, 90_000);
+
+  it.each(["setup", "late"])("a direct wake rebuilt after a %s memory refusal replays only the asking sender", async stage => {
+    const session = join(data(), "session"), prompt = join(data(), "prompt");
+    const other = `The yellow notebook is private (${stage})`;
+    let gate = session;
+    try {
+      const { id, threadId } = await ask(stage);
+      writeFileSync(session, "go");
+      expect((await api("PATCH", `/api/bots/${id}`, { modelSelection: { instanceId: "reader", model: "fake-acp-model" } })).status).toBe(200);
+      const sent = await fetch(`${fixture.info.url}/api/bots/${id}/messages`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ threadId, text: other }),
+      });
+      expect(sent.status).toBe(202);
+      await expect.poll(() => settled(id), { timeout: 30_000 }).toBe(true);
+      expect(readFileSync(prompt, "utf8").includes(other)).toBe(true);
+      const { signed, unsigned } = await transcriptReaders(fixture.info.url, threadId);
+      expect(unsigned.some(row => row.text === other)).toBe(true);
+      expect(signed.some(row => row.text === other)).toBe(false);
+      // Change memory while the wake is preparing, or after ACP takes the turn but before the prompt write.
+      if (stage === "setup") {
+        gate = wakeGate(threadId);
+        writeFileSync(gate, "");
+      } else rmSync(session);
+      writeFileSync(teammateGate(), "go");
+      await expect.poll(() => existsSync(gate + ".waiting"), { timeout: 60_000 }).toBe(true);
+      expect((await api("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
+      writeFileSync(stage === "setup" ? gate + ".released" : session, "go");
+      await expect.poll(() => readFileSync(prompt, "utf8"), { timeout: 60_000 }).toContain("replied to the task you handed off");
+      await expect.poll(() => settled(id), { timeout: 30_000 }).toBe(true);
+      const where = stage === "setup" ? "during dispatch" : "at a late submission";
+      expect(readFileSync(fixture.info.logPath, "utf8").includes(`context revoked ${where} on thread ${threadId}; re-preparing`)).toBe(true);
+      const replay = readFileSync(prompt, "utf8");
+      expect(replay).toContain("blue notebook");
+      expect(replay.includes(other)).toBe(false);
+    } finally {
+      writeFileSync(teammateGate(), "go");
+      writeFileSync(session, "go");
+      if (gate !== session) writeFileSync(gate + ".released", "go");
+      await api("POST", "/api/memory/action", { action: "configure", mode: "active" });
+    }
+  }, 120_000);
 });

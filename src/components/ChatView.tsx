@@ -2,6 +2,7 @@ import { EarlierRunLine } from "./EarlierRunCard";
 import { cardAnswerLines } from "@/lib/card-answer-line";
 import { accountNotice, engineAccountLabel, privateAccountChat } from "../../shared/engine-account";
 import { EngineLimitRow } from "./EngineLimitRow";
+import { unavailableToolsNote } from "./UnavailableToolsNote";
 import { engineLimitNotice } from "../../shared/web-read-routing";
 import { failureRowText } from "../../shared/murage-start-failure";
 import { LazyOverlay } from "@/components/LazyOverlay";
@@ -174,6 +175,7 @@ import { TranscriptTail } from "./TranscriptTail";
 import { tailOf } from "@/lib/transcript-tail";
 import { VirtualTranscript } from "./VirtualTranscript";
 import { ApprovalWaitingRow, JumpToQuestion, LazyStepsLine } from "./LazyStepsLine";
+import { reloadForChunk } from "@/lib/chunk-reload";
 import { WEBHOOK_LOADING_TEXT, useWebhookDisplayText, useWebhookMessageView } from "@/lib/webhook-message-lazy";
 import { splitTranscriptAttachments } from "@/lib/composer-attachments";
 import { BOTTOM_FOLLOW_THRESHOLD, followTarget, shouldResumeBottomFollow, useBottomFollowResize } from "@/lib/bottom-follow";
@@ -843,7 +845,7 @@ function Bubble({
           )}
           {user && webhookHeld ? (
             webhook.status === "failed" ? (
-              <button type="button" onClick={() => window.location.reload()} className="min-h-11 text-[13px] text-ink underline-offset-2 hover:underline">
+              <button type="button" onClick={() => void reloadForChunk()} className="min-h-11 text-[13px] text-ink underline-offset-2 hover:underline">
                 {LAZY_RETRY_TEXT}
               </button>
             ) : (
@@ -867,7 +869,7 @@ function Bubble({
             <>
               {telegramView && <div className="mb-1 text-[11px] font-medium text-ink-secondary">Telegram</div>}
               {attachments && attachments.images.length > 0 && (
-                <AttachedImageGallery paths={attachments.images} />
+                <AttachedImageGallery paths={attachments.images} names={attachments.imageNames} />
               )}
               {attachments && attachments.files.length > 0 && (
                 <AttachedFileChips
@@ -922,7 +924,7 @@ function Bubble({
               ) : null}
               {text ? <ChatMarkdown text={message.role === "bot" ? localizePaymentRefusal(text) : text} questionCards={questionCards} scope={{ botId: bot.id, threadId: bot.threadId }} /> : null}
               {message.artifactIds?.length ? <ArtifactCards ids={message.artifactIds} voiceNote={message.role === "bot" ? { threadId: bot.threadId, messageId: message.id } : undefined} /> : null}
-              {message.kind === "text" && <ServedModelNote served={message.servedModel} />}
+              {message.kind === "text" && <ServedModelNote served={message.servedModel} omissions={message} />}
               {message.withheldFromBots && (
                 // the owner reads the words; this says what bots read of them (the same words as GroupView)
                 <div className="mt-1 text-[11px] text-ink-secondary/70">{withheldNote(message)}</div>
@@ -1289,11 +1291,13 @@ export const MessagesList = memo(function MessagesList({
         const divider = dividerText ? <div role="separator" data-testid="engine-divider" className="px-2 py-1 text-center text-[11.5px] text-ink-secondary">{dividerText}</div> : null;
         if (item.kind === "steps") {
           const live = item.id === liveSteps;
+          const review = live && !noComposer && item.turnId
+            ? transcript.find(message => message.turnId === item.turnId && heldAtComposer(message)) : undefined;
           return (
             <div key={item.id} data-row={item.id} className="transcript-row flex flex-col gap-3">
               {newDay && <DaySeparator at={first.at} />}
               {divider}
-              <LazyStepsLine item={item} threadId={bot.threadId} botName={bot.name} live={live} waiting={live && bot.activity === "waiting-on-you"} since={bot.turnStartedAt} narrow={narrow} toolCalls={showToolCalls} focusedId={focusedId} />
+              <LazyStepsLine item={item} reviewId={review?.card?.requestId} reviewMessageId={review?.id} threadId={bot.threadId} botName={bot.name} live={live} waiting={live && bot.activity === "waiting-on-you"} since={bot.turnStartedAt} narrow={narrow} toolCalls={showToolCalls} focusedId={focusedId} />
             </div>
           );
         }
@@ -1427,9 +1431,8 @@ export const MessagesList = memo(function MessagesList({
               // the one-time O12 note on a Hermes bot pinned to its profile:
               // a quiet sentence, visible with Tool calls off (audit, Kimi 1)
               if (m.tool?.notice && m.tool.name === en["openclaw.guidance"]) return <p role="status" className="text-sm text-ink-secondary">{t("openclaw.guidance")}</p>;
-              if (m.tool?.notice && m.tool.name.startsWith("Murage couldn't use the ")) {
-                return <p role="status" className="text-sm text-ink-secondary">{m.tool.name.replace("use the messaging other bots", "message other bots")}</p>;
-              }
+              const toolNote = unavailableToolsNote(m.tool);
+              if (toolNote) return toolNote;
               const limit = engineLimitNotice(m.tool?.name);
               if (limit) return <EngineLimitRow text={limit.text} />;
               const pinnedProfile = hermesPinNoteProfile(m.tool?.name);

@@ -21,14 +21,14 @@ import { notebookRoot } from "./workspace.ts";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) removeTempDirSync(root); });
-async function fixture(subject?: string) {
+async function fixture(subject?: string, settingsDefaultMode?: string) {
   const root = mkdtempSync(join(tmpdir(), "murage-restore-transaction-")); roots.push(root);
   const source = join(root, "source"), target = join(root, "target"), archive = join(root, "backup.zip");
   mkdirSync(source); mkdirSync(target);
   writeFileSync(join(source, "bots.json"), "[]");
   writeFileSync(join(source, "groups.json"), "[]");
   writeFileSync(join(target, "original.txt"), "original installation bytes");
-  if (subject) writeFileSync(join(source, "config.json"), JSON.stringify({ profile: { name: "Fixture", subject } }));
+  if (subject) writeFileSync(join(source, "config.json"), JSON.stringify({ profile: { name: "Fixture", subject }, settingsDefaultMode }));
   const backup = await writeInstallationArchive(source, archive);
   return { root, source, target, archive, sha: backup.sha256 };
 }
@@ -59,6 +59,12 @@ it("preserves the owner subject through a portable backup and restore", async ()
   await restoreInstallation(f.target, f.archive, f.sha);
   const restored = JSON.parse(readFileSync(join(f.target, "config.json"), "utf8"));
   expect(restored.profile?.subject === subject).toBe(true);
+});
+
+it.each(["simple", "advanced"])("restores the saved %s settings view", async mode => {
+  const f = await fixture(randomUUID(), mode);
+  await restoreInstallation(f.target, f.archive, f.sha);
+  expect(JSON.parse(readFileSync(join(f.target, "config.json"), "utf8")).settingsDefaultMode).toBe(mode);
 });
 
 it("requires a new target when requested, preserving default restore behavior", async () => {
@@ -381,4 +387,27 @@ it("restores an older backup without the longer line a bot's Forget took, and ke
     .toMatchObject({ status: "restored-review-required" });
   expect({ first: readFileSync(notebook(f.target, "first"), "utf8"), second: readFileSync(notebook(f.target, "second"), "utf8") })
     .toEqual({ first: rest, second: `${text}\n${held}\n${rest}` });
+});
+
+it("RESTOREFORGETSENDS a carried Forget reaches waiting words of its bot before publication", async () => {
+  const { initializeOwnerSends } = await import("./send-store.ts");
+  const { noteForgottenPhrases } = await import("./memory/forgotten-phrases.ts");
+  const f = await fixture(), archive = join(f.root, "waiting.zip");
+  const db = new DatabaseSync(join(f.source, "messages.db"));
+  try {
+    initializeMessageTables(db);
+    migrateMemorySchema(db);
+    initializeOwnerSends(db);
+    for (const id of ["one", "two"]) db.prepare("INSERT INTO owner_sends(kind,owner_id,thread_id,queue_id,fingerprint,text,status,created_at,updated_at) VALUES('bot',?,?,?,'before','please omit amber tulip','queued',1,1)").run(id, id, id);
+  } finally { db.close(); }
+  const backup = await writeInstallationArchive(f.source, archive);
+  const original = new DatabaseSync(join(f.source, "messages.db"));
+  try { noteForgottenPhrases(original, "one", ["amber tulip"]); } finally { original.close(); }
+  const module = new URL("./installation-restore.ts", import.meta.url).href;
+  execFileSync(process.execPath, ["--input-type=module", "-e", `import { restoreInstallation } from ${JSON.stringify(module)}; await restoreInstallation(...process.argv.slice(1));`, f.source, archive, backup.sha256], { windowsHide: true });
+  const restored = new DatabaseSync(join(f.source, "messages.db"), { readOnly: true });
+  try {
+    const rows = restored.prepare("SELECT text,status FROM owner_sends ORDER BY seq").all();
+    expect(rows).toEqual([{ text: "please omit [forgotten]", status: "refused" }, { text: "please omit amber tulip", status: "refused" }]);
+  } finally { restored.close(); }
 });

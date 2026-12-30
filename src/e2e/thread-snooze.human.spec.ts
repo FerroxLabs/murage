@@ -98,10 +98,10 @@ test("a snoozed conversation drops out of the sidebar's attention and comes back
   await page.locator(`[data-sidebar-bot-row="${botId}"]`).hover(); // the row shows its actions on hover; hidden ones take no pointer
   await sidebar.getByRole("button", { name: "More actions for Snooze proof bot" }).click();
   await page.getByRole("menuitem", { name: "Snooze…" }).click();
-  const choices = page.getByRole("dialog", { name: "Snooze Snooze proof bot" });
+  const choices = page.getByRole("menu", { name: "Snooze Snooze proof bot", exact: true });
   await expect(choices).toBeVisible();
   await shot(page, "02-snooze-choices-1440", testInfo);
-  await choices.getByRole("button", { name: /^Snooze for 1 hour/ }).click();
+  await choices.getByRole("menuitem", { name: /^Snooze for 1 hour/ }).click();
   await expect(choices).toHaveCount(0);
   await expect(row(page)).toHaveAttribute("aria-label", /Snoozed until/);
   await expect(row(page)).not.toHaveAttribute("aria-label", /Unread/);
@@ -128,7 +128,7 @@ test("a snoozed conversation drops out of the sidebar's attention and comes back
   await page.locator(`[data-sidebar-bot-row="${botId}"]`).hover(); // the row shows its actions on hover; hidden ones take no pointer
   await page.getByRole("button", { name: "More actions for Snooze proof bot" }).click();
   await page.getByRole("menuitem", { name: "Snooze…" }).click();
-  await page.getByRole("dialog", { name: "Snooze Snooze proof bot" }).getByRole("button", { name: "Unsnooze" }).click();
+  await page.getByRole("menu", { name: "Snooze Snooze proof bot", exact: true }).getByRole("button", { name: "Unsnooze" }).click();
   await expect(row(page)).toHaveAttribute("aria-label", /Unread/);
 
   // A short snooze set through the route: quiet, then back on its own.

@@ -46,7 +46,7 @@ const BUILDERS: Record<string, { globs: string[]; unalias: string[][] }> = {
   "2.1.358": { globs: [FAILGLOB, FAILGLOB_NO_RC], unalias: aliases },
 };
 
-type Row = { name: string; segs: string[]; stdin: boolean; group?: boolean; winPwd?: boolean };
+type Row = { name: string; segs: string[]; stdin: boolean; group?: boolean; winPwd?: boolean; snapshot?: string };
 function rows(extglob: string, unaliasSets: string[][], dirs: { p: string; q: string }): Row[] {
   const out: Row[] = [];
   const opt = (label: string, make: (v: string) => string) => [[label + "-", null], [label + "P", make(dirs.p)], [label + "Q", make(`'${dirs.q}'`)]] as const;
@@ -78,7 +78,7 @@ describe.skipIf(!BASH)("1.0.25 execshape: Claude Code builder forms run through 
     const file = writeExecEnvFile(`execshape-${process.pid}-${++n}`, { HOME: proj, PATH: "/usr/bin:/bin", [BUN]: "--no-install", ...env }, proj, BASH!, !noLimits);
     const evaluate = `eval '${commandText}'${row.stdin ? " < /dev/null" : ""}`;
     const pwd = `pwd -P >| ${join(proj, "cwd")}`;
-    const command = [`source ${join(proj, "snapshot.sh")} 2>/dev/null || true`, ...row.segs,
+    const command = [`source ${row.snapshot ?? join(proj, "snapshot.sh")} 2>/dev/null || true`, ...row.segs,
       row.group ? `{ ${evaluate}; }` : evaluate,
       row.winPwd ? `{ case \${PWD-} in /?|/?/*|//*) false;; esac && pwd -PW 2>/dev/null >| ${join(proj, "cwd")} || ${pwd}; }` : pwd].join(" && ");
     const out = spawnSync(BASH!, [noLimits ? installMurageExec(true) : wrapper, command], { env: { HOME: proj, PATH: "/usr/bin:/bin", MURAGE_EXEC_ENV_FILE: file, [EXEC_NONCE]: "a".repeat(32), ...inherited }, encoding: "utf8" });
@@ -111,6 +111,18 @@ describe.skipIf(!BASH)("1.0.25 execshape: Claude Code builder forms run through 
     const setup = name === "plain" ? seg : seg.replaceAll(dir + "/rm ", "'" + dir + "/rm' ").replace("PATH=" + dir, "PATH='" + dir + "'");
     const result = call({ name: "mac", segs: [FAILGLOB, ...aliases[1]!.map(SEG.unalias), setup], stdin: true }, { CLAUDE_CONFIG_DIR: join(proj, name) });
     expect(result).toEqual({ status: 0, stdout: proj, stderr: "", flag: "" });
+  });
+  it.each(["'\"'\"'", "'\\''"])("a settings folder with an apostrophe (%s) keeps the snapshot out and checks the guard", escape => {
+    const root = join(proj, "owner's settings");
+    mkdirSync(root, { recursive: true });
+    const snapshot = join(root, "snapshot.sh");
+    writeFileSync(snapshot, "exit 17\n");
+    const quote = (path: string) => "'" + path.replaceAll("'", escape) + "'";
+    const dir = join(root, "rm-guard", "a".repeat(32));
+    const setup = guard(dir).replaceAll(dir + "/rm ", quote(dir + "/rm") + " ").replace("PATH=" + dir, "PATH=" + quote(dir));
+    const row = { name: "mac", snapshot: quote(snapshot), segs: [FAILGLOB, ...aliases[1]!.map(SEG.unalias), setup], stdin: true };
+    expect(call(row, { CLAUDE_CONFIG_DIR: root })).toEqual({ status: 0, stdout: proj, stderr: "", flag: "" });
+    expect(call(row, { CLAUDE_CONFIG_DIR: proj }).status).toBe(126);
   });
   it("a different executable cannot take the place of the rm probe", () => {
     const setup = guard(join(proj, ".claude/rm-guard", "a".repeat(32))).replace(/ [^ ]+ -f >/, " /bin/true -f >");

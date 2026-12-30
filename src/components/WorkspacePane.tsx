@@ -75,7 +75,7 @@ import { AboutFile } from "./files/AboutFile";
 import { fileRestored } from "./files/RestoreVersion";
 import { OlderVersions } from "./files/OlderVersions";
 import { ADD_BOX_TALL, ADD_ROWS_SHOWN, AddBox, AddFoot, AddingRow, NameQuestion, filesWord, usePanelDrop } from "./files/AddFiles";
-import { useWorkspaceAdds, workspaceAdds, type AddRow, type Adds, type WorkspaceAdds } from "@/lib/workspace-adds";
+import { canRetry, useWorkspaceAdds, workspaceAdds, type AddRow, type Adds, type WorkspaceAdds } from "@/lib/workspace-adds";
 import type { DroppedFile } from "@/lib/project-drop";
 import { askAboutFiles } from "@/lib/files-to-chat";
 import { downloadWorkspaceFile } from "@/lib/workspace-download";
@@ -153,6 +153,11 @@ export function WorkspacePaneOpen({ bot, drafts }: { bot: Bot; drafts: MarkdownD
       drafts={drafts}
       canAdd
       onAskAbout={askAboutFiles}
+      onSource={(scope, messageId) => {
+        send({ type: "setOpen", open: false });
+        if (scope.botId === bot.id && scope.threadId === bot.threadId) dispatch({ type: "focusMessage", threadId: scope.threadId, messageId });
+        else void openInboxLink({ threadId: scope.threadId, messageId }, state, dispatch).catch(() => dispatch({ type: "error", message: t("source.openError") }));
+      }}
       sentMark={bot.messages?.filter(message => message.role === "user").at(-1)?.id}
       savedFiles={pane.filesRequest?.artifactId || pane.filesRequest?.library ? <Files key={JSON.stringify(pane.filesRequest)} bots={state.bots} initialBotId={pane.filesRequest.botId ?? bot.id} initialThreadId={pane.filesRequest.threadId ?? state.bots.find(item => item.id === pane.filesRequest?.botId)?.threadId ?? bot.threadId} initialArtifactId={pane.filesRequest.artifactId} initialSavedEveryBot={pane.filesRequest.library} onSource={artifact => openInboxLink({ threadId: artifact.threadId }, state, dispatch)} onOpenInPane={(scope, relativePath, mode) => send({ type: "open", scope, relativePath, mode })} onShowPane={scope => send({ type: "show", filesRequest: scope })} onNativeAction={artifactNativeAction()} /> : undefined}
       onOpenFiles={(scope, artifactId) => send({ type: "show", filesRequest: { ...scope, ...(artifactId ? { artifactId } : { library: true }) } })}
@@ -189,6 +194,7 @@ export interface WorkspacePaneSurfaceProps {
   drafts?: MarkdownDraftStore | null;
   nativeAction?: WorkspaceNativeAction;
   onOpenFiles?: (scope: WorkspaceScopeRef, artifactId?: string) => void;
+  onSource?: (scope: WorkspaceScopeRef, messageId: string) => void;
   onRevealFolder?: (scope: WorkspaceScopeRef) => Promise<void> | void;
   /** Files can be put into the listed folder from here. */
   canAdd?: boolean;
@@ -210,7 +216,7 @@ interface EditorEntry {
 
 export function WorkspacePaneSurface({
   memory, memoryLabel, savedFiles, away = false,
-  scope, pane, dispatch, labelForScope, botName = scope => scope.botId, api = workspaceApi, drafts = null, nativeAction = workspaceNativeAction(), onOpenFiles, onRevealFolder, canAdd = false, onAskAbout, sentMark, narrow: narrowOverride, probeMs = WORKSPACE_PANE_PROBE_MS,
+  scope, pane, dispatch, labelForScope, botName = scope => scope.botId, api = workspaceApi, drafts = null, nativeAction = workspaceNativeAction(), onOpenFiles, onSource, onRevealFolder, canAdd = false, onAskAbout, sentMark, narrow: narrowOverride, probeMs = WORKSPACE_PANE_PROBE_MS,
 }: WorkspacePaneSurfaceProps) {
   // With no measurement yet a narrow window stands in for a narrow column.
   const viewportNarrow = useNarrowViewport();
@@ -499,7 +505,7 @@ export function WorkspacePaneSurface({
           {fold && <button type="button" className="fl-fold" aria-expanded={aboveShown} aria-controls="workspace-pane-tree" onClick={() => setAboveShown(shown => !shown)}>{aboveShown ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}<span>{t("workspacePane.files")}</span></button>}
           <div id="workspace-pane-tree" hidden={fold && !aboveShown} className={cn("min-h-0 flex-1 flex-col", (!fold || aboveShown) && "flex")}>
             {addError && <p className="fl-strip" data-tone="bad" role="alert">{addError}</p>}
-            <WorkspaceTree onAddError={setAddError} key={scopeKeyOf(scope)} nativeAction={nativeAction} scope={scope} api={api} refreshToken={refreshToken} probeMs={probeMs} bot={scope ? botName(scope) : ""} canAdd={canAdd} resting={!files || saved || !listShown || fold} plain={fold} fromChat={fromChat.files} roomy={full || !active} sentMark={sentMark}
+            <WorkspaceTree onSource={onSource} onAddError={setAddError} key={scopeKeyOf(scope)} nativeAction={nativeAction} scope={scope} api={api} refreshToken={refreshToken} probeMs={probeMs} bot={scope ? botName(scope) : ""} canAdd={canAdd} resting={!files || saved || !listShown || fold} plain={fold} fromChat={fromChat.files} roomy={full || !active} sentMark={sentMark}
               kept={kept} active={active && scope && sameScope(active.scope, scope) ? active.relativePath : null}
               onAdded={onAskAbout && scope ? (files, folder, root) => onAskAbout(scope, files, folder, root) : undefined}
               onRetry={() => setRefreshToken(value => value + 1)} onOlder={showLibrary}
@@ -530,12 +536,13 @@ interface Listing { entries: WorkspaceEntry[]; cursor?: string; incomplete: bool
 interface Found extends Listing { query: string; scanned: number }
 interface Place { folderId?: string; key: string; directory: string; query: string }
 
-export function WorkspaceTree({ scope, onAddError, api, nativeAction, refreshToken, onOpen, onRevealFolder, onAdded, onRetry, onOlder, bot = scope?.botId ?? "", kept = NONE, active = null, canAdd = false, resting = false, plain = false, fromChat = NO_CHAT_FILES, roomy = false, sentMark, probeMs = WORKSPACE_PANE_PROBE_MS }: {
+export function WorkspaceTree({ scope, onAddError, api, nativeAction, refreshToken, onOpen, onSource, onRevealFolder, onAdded, onRetry, onOlder, bot = scope?.botId ?? "", kept = NONE, active = null, canAdd = false, resting = false, plain = false, fromChat = NO_CHAT_FILES, roomy = false, sentMark, probeMs = WORKSPACE_PANE_PROBE_MS }: {
   scope: WorkspaceScopeRef | null;
   api: ApiCall;
   nativeAction?: WorkspaceNativeAction;
   refreshToken: number;
   onOpen: (entry: WorkspaceEntry, mode: "preview" | "edit", pin?: boolean) => void;
+  onSource?: (scope: WorkspaceScopeRef, messageId: string) => void;
   onRevealFolder?: (scope: WorkspaceScopeRef) => Promise<void> | void;
   onAddError?: (message: string) => void;
   /** Hands files just added to the chat: "Ask Sable about these". */
@@ -611,31 +618,35 @@ export function WorkspaceTree({ scope, onAddError, api, nativeAction, refreshTok
         if (live()) { setFolderId(expected); setListing(null); setFound({ query: result.query, entries: result.entries, cursor: result.cursor, incomplete: result.incomplete, scanned: result.scanned }); }
       } else {
         const result = await api(workspaceUrl(WORKSPACE_FILES_ROUTES.list, scope, { directory: place.directory || undefined }), init) as WorkspaceListResponse;
-        if (live()) { setFolderId(result.folderId); setRoot(result.root ?? info); setFound(null); setListing({ entries: result.entries, cursor: result.cursor, incomplete: result.incomplete }); setOpened(count => count + 1); }
+        if (live()) { setFolderId(result.folderId); setRoot({ ...(result.root ?? info), sentFiles: info.sentFiles, moreSent: info.moreSent }); setFound(null); setListing({ entries: result.entries, cursor: result.cursor, incomplete: result.incomplete }); setOpened(count => count + 1); }
       }
     })().catch(reason => { if (live()) { setListing(null); setFound(null); listError(reason); } })
       .finally(() => { if (live()) setLoading(false); });
     return () => { controller.abort(); ++generation.current; };
     // `scope` is identified by scopeKey; a new object for the same scope must not reload.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scopeKey, place.directory, place.query, refreshToken]);
+  }, [scopeKey, place.directory, place.query, refreshToken, sentMark]);
 
   // A file the bot writes shows up by itself: the folder in view is asked again as often as an open document is. Not while a search
   // or a longer list than one answer is on screen; those are read again when opened.
   const pinned = folderId && folderId !== "pending" ? { headers: { "x-murage-folder": folderId } } : undefined;
   const readAgain = useRef<() => Promise<void>>(async () => {});
   readAgain.current = async () => {
-    if (!scope || loading || more || !listing || found) return;
+    if (!scope || loading || more || (!listing && !found)) return;
     const current = generation.current;
     try {
+      if (found) {
+        if (canAdd) await queue?.verify(place.directory);
+        return;
+      }
       const result = await api(workspaceUrl(WORKSPACE_FILES_ROUTES.list, scope, { directory: place.directory || undefined }), pinned) as WorkspaceListResponse;
       if (canAdd) await queue?.verify(place.directory);
       if (current !== generation.current) return;
-      if (folderId === "pending") { setFolderId(result.folderId); if (result.root) setRoot(result.root); }
+      if (folderId === "pending") { setFolderId(result.folderId); if (result.root) setRoot(previous => ({ ...result.root, sentFiles: previous?.sentFiles, moreSent: previous?.moreSent })); }
       setListing(previous => !previous || previous.entries.length > result.entries.length && result.cursor || previous.incomplete === result.incomplete && previous.cursor === result.cursor && JSON.stringify(previous.entries) === JSON.stringify(result.entries) ? previous : { entries: result.entries, cursor: result.cursor, incomplete: result.incomplete });
     } catch (reason) { if (current === generation.current) listError(reason, true); }
   };
-  const pageVisible = usePageVisible(), watching = pageVisible && Boolean(listing) && (!resting || plain);
+  const pageVisible = usePageVisible(), watching = pageVisible && Boolean(listing || found && canAdd) && (!resting || plain);
   useEffect(() => {
     if (!watching) return;
     const timer = setInterval(() => { void readAgain.current(); }, probeMs);
@@ -657,12 +668,15 @@ export function WorkspaceTree({ scope, onAddError, api, nativeAction, refreshTok
     setDraft("");
     setPlace({ key: scopeKey, directory, folderId: id ?? (directory === place.directory ? folderId : undefined), query: "" });
   };
-  const loadMore = async () => {
+  const loadMore = async (sentLimit?: number) => {
     if (!scope || more) return;
     const current = generation.current;
     setMore(true);
     try {
-      if (found?.cursor) {
+      if (sentLimit) {
+        const info = await api(workspaceUrl(WORKSPACE_FILES_ROUTES.root, scope, { sentLimit: String(sentLimit) }), pinned) as WorkspaceRootInfo;
+        if (current === generation.current && sameScope(info.scope, scope)) setRoot(previous => previous && { ...previous, sentFiles: info.sentFiles, moreSent: info.moreSent });
+      } else if (found?.cursor) {
         const result = await api(workspaceUrl(WORKSPACE_FILES_ROUTES.search, scope, { query: found.query, cursor: found.cursor, revisions: "0", directory: folderId && place.directory || undefined }), pinned) as WorkspaceSearchResponse;
         if (current === generation.current) setFound(previous => previous && { ...previous, entries: [...previous.entries, ...result.entries], cursor: result.cursor, incomplete: result.incomplete, scanned: previous.scanned + result.scanned });
       } else if (listing?.cursor) {
@@ -676,7 +690,7 @@ export function WorkspaceTree({ scope, onAddError, api, nativeAction, refreshTok
   // ── Files on their way in ──
   const ready = root?.state === "ready";
   const all = useWorkspaceAdds(canAdd ? scope : null), queue = scope ? workspaceAdds(scope) : null;
-  const rows = all.rows.filter(row => row.state !== "notice" && row.directory === place.directory && (row.problem === "no-folder" || row.batch.folderId === folderId || folderId === "pending"));
+  const rows = all.rows.filter(row => row.state !== "notice" && row.problem !== "unheard" && row.directory === place.directory && (row.problem === "no-folder" || row.batch.folderId === folderId || folderId === "pending"));
   const adds = { rows, busy: rows.some(row => row.state === "waiting" || row.state === "sending") };
   const box = useRef<HTMLDivElement>(null), scroll = useRef<HTMLDivElement>(null), content = useRef<HTMLDivElement>(null);
   const phone = useCoarsePointer() && useNarrowViewport();
@@ -737,9 +751,10 @@ export function WorkspaceTree({ scope, onAddError, api, nativeAction, refreshTok
   const group = !found && !listing ? [] : adds.rows.filter(row => row.state !== "failed" && row.state !== "clash");
   const inGroup = new Set(group.flatMap(row => (row.relativePath && row.state === "added" ? [row.relativePath] : [])));
   const chatFiles = found || place.directory || group.length || !listing ? NO_CHAT_FILES : fromChat;
+  const sent = listing && !place.directory && root?.sentFiles && sameScope(root.scope, scope) ? root.sentFiles : [];
   for (const file of chatFiles) inGroup.add(file.entry.relativePath);
   const entries = here.filter(entry => !inGroup.has(entry.relativePath));
-  const empty = !loading && !entries.length && !group.length && !problems.length && !chatFiles.length;
+  const empty = !loading && !entries.length && !group.length && !problems.length && !chatFiles.length && !sent.length;
   const showIn = t(showInFolderKey(globalThis.window?.muragebox?.platform));
   const reveal = onRevealFolder && root?.displayPath ? <button type="button" className="fl-link" onClick={() => void onRevealFolder(scope)}>{showIn}</button> : null;
   const fileAction = async (entry: WorkspaceEntry, action: "open" | "reveal" | "download") => {
@@ -788,9 +803,10 @@ export function WorkspaceTree({ scope, onAddError, api, nativeAction, refreshTok
           <span>Folders can’t be added yet. Left out {all.skipped.join(", ")}</span>
           <button type="button" className="fl-icon" aria-label={t("workspacePane.add.takeOff", { name: all.skipped.join(", ") })} onClick={() => queue?.dismissSkipped()}><X aria-hidden="true" /></button>
         </p>}
-        {all.rows.filter(row => row.state === "notice").map(row => <p key={row.id} className="fl-strip" data-tone="warn" role="alert">
-          <span>{row.warning === "unheard" ? `“${row.relativePath}” · ${t("workspacePane.add.problem.unheard")}`
+        {all.rows.filter(row => row.state === "notice" || row.problem === "unheard").map(row => <p key={row.id} className="fl-strip" data-tone="warn" role="alert">
+          <span>{row.warning === "unheard" || row.problem === "unheard" ? `“${row.relativePath}” · ${row.reason ?? t("workspacePane.add.problem.unheard")}`
             : <>{t("workspacePane.add.added")} “{row.relativePath}”. {row.warning === "folder-changed" ? "The folder moved or was replaced." : "Murage can’t confirm the file is still there."}</>}</span>
+          {row.state === "failed" && canRetry(row.problem, row.keepBoth) && <FlButton small aria-label={t("workspacePane.add.tryAgainNamed", { name: row.path })} onClick={() => queue?.retry(row.id)}>{t("workspacePane.add.tryAgain")}</FlButton>}
           <button type="button" className="fl-icon" aria-label={t("workspacePane.add.takeOff", { name: row.relativePath! })} onClick={() => queue?.remove(row.id)}><X aria-hidden="true" /></button>
         </p>)}
         {stopped.length > 0 && <p className="fl-strip" data-tone="bad" role="alert">{t("projects.sheet.folderGone")} · {stopped.join(", ")}</p>}
@@ -816,10 +832,22 @@ export function WorkspaceTree({ scope, onAddError, api, nativeAction, refreshTok
                   </ul>
                 </>}
                 {group.length > 0 && queue && <AddedGroup adds={adds} list={group} queue={queue} bot={bot} folder={folder} here={here} row={row} onAsk={onAdded && root ? files => onAdded(files, folder, root) : undefined} />}
-                {chatFiles.length > 0 && (
+                {(chatFiles.length > 0 || sent.length > 0) && (
                   <>
                     <div className="fl-group"><h4>{t("workspacePane.fromChat")}</h4></div>
-                    <ul aria-label={t("workspacePane.fromChat")} data-testid="workspace-from-chat" className="fl-rows">{chatFiles.map(file => row(file.entry, undefined, file))}</ul>
+                    <ul aria-label={t("workspacePane.fromChat")} data-testid="workspace-from-chat" className="fl-rows">
+                      {sent.map(({ name, messageId }, index) => {
+                        const Kind = kindIcon(name);
+                        return <li key={messageId + "/" + index} className="fl-row">
+                          <button type="button" className="fl-hit" onClick={() => onSource?.(scope, messageId)}>
+                            <span className="fl-kind"><Kind aria-hidden="true" /></span>
+                            <span className="fl-words"><FileName data-testid="workspace-row-name" name={name} /><small>{t("float.openChat")}</small></span>
+                          </button>
+                        </li>;
+                      })}
+                      {chatFiles.map(file => row(file.entry, undefined, file))}
+                    </ul>
+                    {sent.length > 0 && root?.moreSent && <FlButton small disabled={more} onClick={() => void loadMore(sent.length * 2)}>{t("workspacePane.showMore")}</FlButton>}
                   </>
                 )}
                 {found ? found.entries.length > 0 && <div className="fl-group"><h4>{found.entries.length === 1 ? t("workspacePane.namesMatchOne", { query: found.query }) : t("workspacePane.namesMatch", { count: found.entries.length.toLocaleString(), query: found.query })}</h4></div>
@@ -858,7 +886,8 @@ function AddedGroup({ adds, list, queue, bot, folder, here, row, onAsk }: {
   onAsk?: (files: ReadonlyArray<{ relativePath: string; bytes: number }>) => void;
 }) {
   const added = list.filter(item => item.state === "added");
-  const shown = list.slice(0, ADD_ROWS_SHOWN), rest = list.length - shown.length;
+  const [expanded, setExpanded] = useState(false);
+  const shown = expanded ? list : list.slice(0, ADD_ROWS_SHOWN), rest = list.length - shown.length;
   return (
     <>
       <div className="fl-group">
@@ -878,7 +907,7 @@ function AddedGroup({ adds, list, queue, bot, folder, here, row, onAsk }: {
           return row(here.find(entry => entry.relativePath === item.relativePath) ?? { name: fileName(item.relativePath!), relativePath: item.relativePath!, kind: "file", state: "local", bytes: item.file.size, modifiedAt: item.addedAt, revision: "added" as WorkspaceEntry["revision"] }, item.thumb);
         })}
       </ul>
-      {rest > 0 && <p className="fl-note">{t("workspacePane.add.andMore", { count: rest.toLocaleString() })}</p>}
+      {rest > 0 && <FlButton small onClick={() => setExpanded(true)}>{t("workspacePane.add.andMore", { count: rest.toLocaleString() })}</FlButton>}
     </>
   );
 }

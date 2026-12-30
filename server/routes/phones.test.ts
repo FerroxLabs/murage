@@ -17,7 +17,7 @@ import { Store } from '../store.ts';
 // The revocation barrier (Astra AS2) and the abrupt restart after LEASED (Astra AS8) are tested here against a real messages.db file.
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { PhoneAuthorities } from "../phones/authority.ts";
@@ -65,7 +65,7 @@ function makeRig(file: string, grant: Record<string, string> = { calendar: "read
   const parked: string[] = [];
   const world = { noLimits: false };
   const registry = new PhoneRegistry(db, () => t);
-  const jobs = new PhoneJobs({ marked: () => false, noLimits: () => world.noLimits, runsWithoutCard: (deviceId) => runsWithoutCard(registry.get(deviceId)),
+  const jobs = new PhoneJobs({ alarmDatabase: () => db, marked: () => false, noLimits: () => world.noLimits, runsWithoutCard: (deviceId) => runsWithoutCard(registry.get(deviceId)),
     authorityFor: (thread, bot) => fixture.authorityFor(thread, bot, policy),
     ...options,
     now: () => t,
@@ -709,7 +709,8 @@ describe("owner timers and alarms", () => {
         const body = { leaseToken: held.leaseToken, ...(denied ? { ok: false, code: "denied" } : { ok: true, result: { outcome } }) };
         const post = () => ok(call(rig, "POST", `/api/phones/self/jobs/${job.operationId}/result`, { device: deviceId, body }));
         expect((await post()).status).toBe(200);
-        expect((await post()).status).toBe(409);
+        // A replay ends consent, so exercise it after the follow-up requests.
+        onTestFinished(async () => { expect((await post()).status).toBe(409); });
         expect((await job.outcome).kind).toBe(denied ? "did_not_run" : "done");
       };
       return { offer, lease, read, finish };
@@ -723,6 +724,59 @@ describe("owner timers and alarms", () => {
       provider: { id: facts.providerId, name: "Service" } });
     return { facts, rig, grant, policy, threadId, request, enqueue, preview, mark: () => { marked = true; } };
   }
+
+  it.each(["desktop", "companion"] as const)("limits the data notice exception to the current %s offer", async origin => {
+    const { rig, facts, enqueue, policy } = await setup(false, origin);
+    const job = enqueue();
+    const ref = rig.jobs.eventRefFor(job.operationId);
+    const read = async (query = "alarmNotice=1") => {
+      const result = await ok(call(rig, "GET", "/api/phones/self/jobs?" + query));
+      expect(result.status).toBe(200);
+      return (result.body as any).jobs[0];
+    };
+    const first = await read();
+    expect.soft(first.noPhoneDataFor).toBe(first.offerId);
+    expect.soft((await read("eventRef=" + ref + "&alarmNotice=1")).noPhoneDataFor).toBe(first.offerId);
+    for (const query of ["", "eventRef=" + ref, "alarmNotice=0", "alarmNotice=1&alarmNotice=1"]) {
+      expect(await read(query)).not.toHaveProperty("noPhoneDataFor");
+    }
+    for (const change of [{ ownerTyped: false }, { audience: false }, { unattended: true }, { loaned: true },
+      { providerId: "other" }, { message: undefined }, { message: { ...facts.message, automated: true } },
+      { message: { ...facts.message, via: "share" } }, { message: { ...facts.message, id: "other" } },
+      { message: { ...facts.message, calendarSeed: true } }, { message: { ...facts.message, attachments: {} } },
+      { message: { ...facts.message, origin: undefined } }, { message: { ...facts.message, text: 4 } }]) {
+      const before = { ...facts };
+      Object.assign(facts, change);
+      expect(await read(), JSON.stringify(change)).not.toHaveProperty("noPhoneDataFor");
+      Object.assign(facts, before);
+    }
+    rig.privateChat.value = false;
+    expect(await read()).not.toHaveProperty("noPhoneDataFor");
+    rig.privateChat.value = true;
+    for (const k of ["guest", "other-human", "peer", "routine-run"] as const) {
+      policy.initiator = k === "peer" ? { k, fromBotId: "peer" } : k === "routine-run"
+        ? { k, trigger: "schedule", form: "run", sourceRunId: "run", sourceBotId: "bot", recipientGeneration: "routine" } : { k };
+      expect(await read(), k).not.toHaveProperty("noPhoneDataFor");
+    }
+  });
+
+  it.each([["ios", "1.0.1"], ["ios", "1.0.2"], ["android", "1.0.12"], ["android", "1.0.13"]])(
+    "keeps the previous offer format for %s %s", async (platform, appVersion) => {
+      const { rig, enqueue } = await setup();
+      expect((await register(rig, A, { ...REGISTRATION, platform, appVersion })).status).toBe(200);
+      const job = enqueue("alarms.set");
+      const offer = (await pollOnce(rig)).jobs[0]!;
+      expect(offer).not.toHaveProperty("noPhoneDataFor");
+      const lease = await ok(call(rig, "POST", `/api/phones/self/jobs/${job.operationId}/lease`, { body: { offerId: offer.offerId } }));
+      expect(lease.body).toMatchObject({ active: true });
+    });
+
+  it.each(["unknown", " "])("keeps the notice for an unnamed service (%s)", async id => {
+    const { rig, enqueue } = await setup(false, "desktop", id);
+    enqueue("alarms.set");
+    const answer = await ok(call(rig, "GET", "/api/phones/self/jobs?alarmNotice=1"));
+    expect((answer.body as any).jobs[0]).not.toHaveProperty("noPhoneDataFor");
+  });
 
   describe("quiet background", () => {
     const allowed = [
@@ -817,6 +871,7 @@ describe("owner timers and alarms", () => {
       folder(cwd);
       markTurnOutside(threadId, "downloaded file", undefined, undefined, "turn-start:cwd");
       const path = join(cwd, name);
+      mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, "Tea");
       expect(preview()).toBe(true);
       marks.downloadRegistry().add([{ path, kind: "file", since: 1 }]);

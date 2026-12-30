@@ -20,7 +20,9 @@ export function turnSecret(name: string, env: Record<string, string | undefined>
   if (!file) return env[name] ?? "";
   try {
     const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
-    const section = (parsed as Record<string, unknown> | null)?.[env[CRED_SERVER_ENV] ?? ""];
+    const server = env[CRED_SERVER_ENV] ?? "";
+    if (!parsed || !Object.hasOwn(parsed, server)) return "";
+    const section = (parsed as Record<string, unknown>)[server];
     const value = (section as Record<string, unknown> | undefined)?.[name];
     return typeof value === "string" ? value : "";
   } catch {

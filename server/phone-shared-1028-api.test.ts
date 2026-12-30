@@ -61,6 +61,118 @@ posixOnly("phone tools in the owner's private chats (PHONESHARED-1028)", () => {
     return (await call).body;
   };
 
+  const review = async (bot: Bot, token: string | undefined, request: { tool: string; args: unknown } = CAL) => {
+    const call = callWith(token, request);
+    let card: any;
+    await expect.poll(async () => {
+      card = (await messages(bot.threadId)).find(m => m.card?.writer?.state === "waiting")?.card;
+      return card?.writer.tool;
+    }, { timeout: 20000 }).toBe(request.tool);
+    const allow = () => api("POST", `/api/threads/${bot.threadId}/respond`, {
+      threadId: bot.threadId, requestId: card.requestId, behavior: "allow", stateRevision: card.writer.stateRevision,
+    });
+    return { call, allow };
+  };
+  const cardIds = async (bot: Bot) => (await messages(bot.threadId)).filter(m => m.card).map(m => m.id);
+  const promptReply = (call: ReturnType<typeof callWith>) =>
+    Promise.race([call, new Promise<null>(resolve => setTimeout(() => resolve(null), 3000))]);
+
+  it("at Ask, Not now ends the timer on both screens while an alarm and the next message still ask", async () => {
+    const bot = await createBot("Clock review", false);
+    await level(bot, { phoneApps: { alarms: "set" } });
+    const { env } = await holdTurn(bot, "Set a timer and an alarm", phoneDoor(PHONE_B));
+    const token = env?.MURAGE_CONTROL_TOKEN;
+    try {
+      const first = await review(bot, token, timer(120));
+      const allowed = first.allow();
+      const offer = await offerFor(bot);
+      expect(offer.action).toBe("alarms.timer");
+      expect((await phone("POST", `/${offer.operationId}/decline`, { offerId: offer.offerId })).status).toBe(200);
+      expect(await lease(offer)).toEqual({ active: false });
+      const result = await first.call;
+      const before = await cardIds(bot);
+      for (const seconds of [120, 180]) {
+        const reply = await promptReply(callWith(token, timer(seconds)));
+        expect(await cardIds(bot)).toEqual(before);
+        expect(reply).toMatchObject({ status: 200, body: declined });
+      }
+      expect(result.body).toEqual(declined);
+      expect((await allowed).body.writer.state).toBe("declined");
+      const alarm = await review(bot, token, { tool: "phone_alarm_set", args: { hour: 7, minute: 5 } });
+      const answer = alarm.allow();
+      expect(await decline(bot, alarm.call, "alarms.set")).toEqual(declined);
+      expect((await answer).body.writer.state).toBe("declined");
+    } finally { release(); await idle(bot.id); }
+    const next = await holdTurn(bot, "Set the timer again", phoneDoor(PHONE_B));
+    try {
+      const again = await review(bot, next.env?.MURAGE_CONTROL_TOKEN, timer(120));
+      const answer = again.allow();
+      expect(await decline(bot, again.call, "alarms.timer")).toEqual(declined);
+      expect((await answer).body.writer.state).toBe("declined");
+    } finally { release(); await idle(bot.id); }
+  }, 90000);
+
+  it("at Ask, Not now stays with the selected phone and the originating chat", async () => {
+    const bot = await createBot("Calendar choices", false);
+    const made = await api("POST", `/api/bots/${bot.id}/tasks`, { title: "Other calendar" });
+    expect(made.status).toBe(201);
+    const other = { id: bot.id, threadId: made.body.task.threadId };
+    const here = await holdTurn(bot, "Read my calendar", desktop);
+    const there = await holdTurn(other, "Read my calendar too", desktop);
+    const registration = JSON.parse(readFileSync(new URL("../apps/mobile/contract/phone-jobs.json", import.meta.url), "utf8")).registration.valid;
+    const select = async (device: string, name: string) => {
+      expect((await api("PUT", "/api/phones/self", { ...registration, name }, jobsEnv(device))).status).toBe(200);
+    };
+    const declineOn = async (chat: Bot, token: string | undefined, device: string) => {
+      const held = await review(chat, token);
+      const allowed = held.allow();
+      const [offer] = (await api("GET", "/api/phones/self/jobs", undefined, jobsEnv(device))).body.jobs;
+      expect(offer?.action).toBe("calendar.read");
+      expect((await api("POST", `/api/phones/self/jobs/${offer.operationId}/decline`, { offerId: offer.offerId }, jobsEnv(device))).status).toBe(200);
+      expect((await allowed).status).toBe(200);
+      return (await held.call).body;
+    };
+    try {
+      const token = here.env?.MURAGE_CONTROL_TOKEN;
+      await declineOn(bot, token, PHONE_B);
+      await declineOn(other, there.env?.MURAGE_CONTROL_TOKEN, PHONE_B);
+      await select(PHONE_A, "Phone A");
+      const result = await declineOn(bot, token, PHONE_A);
+      const before = await cardIds(bot);
+      const retry = await promptReply(callWith(token));
+      expect(await cardIds(bot)).toEqual(before);
+      expect(retry?.body).toEqual(declined);
+      expect(result).toEqual(declined);
+    } finally {
+      await select(PHONE_B, "Phone B");
+      hookFile("release", there.turn.turnId);
+      await expect.poll(() => existsSync(join(askDir(), "release"))).toBe(false);
+      release(); await idle(bot.id);
+    }
+  }, 90000);
+
+  it("at Ask, allowing a pending review after Not now leaves the phone idle", async () => {
+    const bot = await createBot("Calendar review", false);
+    const { env } = await holdTurn(bot, "Check my calendar", desktop);
+    const token = env?.MURAGE_CONTROL_TOKEN;
+    try {
+      const first = await review(bot, token);
+      const allowed = first.allow();
+      const offer = await offerFor(bot);
+      const second = await review(bot, token, { ...CAL, args: { ...CAL.args, end: "2026-10-26T18:00:00Z" } });
+      expect((await phone("POST", `/${offer.operationId}/decline`, { offerId: offer.offerId })).status).toBe(200);
+      expect((await allowed).status).toBe(200);
+      const before = await cardIds(bot);
+      const later = second.allow();
+      const reply = await promptReply(second.call);
+      expect(await cardIds(bot)).toEqual(before);
+      expect(reply).toMatchObject({ status: 200, body: declined });
+      expect((await later).body.writer.state).toBe("declined");
+      expect((await first.call).body).toEqual(declined);
+      expect(await phone("GET", "")).toMatchObject({ status: 200, body: { jobs: [] } });
+    } finally { await finish(bot); }
+  }, 90000);
+
   it("Not now on a timer blocks identical and changed lengths without another card or job on either phone", async () => {
     const bot = await createBot("Timer");
     await level(bot, { phoneApps: { alarms: "set" } });
@@ -155,7 +267,8 @@ posixOnly("phone tools in the owner's private chats (PHONESHARED-1028)", () => {
     expect((await lease(await offerFor(bot))).active).toBe(true);
     // the phone's real 45 s to report back
     expect((await silent).body).toMatchObject({ ok: false, text: PHONE_COPY.mayHaveRun });
-    await expect.poll(() => lineIn(bot.threadId, "Your phone started this but didn't report back. Check your phone before asking again.")).toBe(1);
+    expect((await messages(bot.threadId)).filter(m => m.kind === "text" && m.text === PHONE_COPY.mayHaveRun)).toHaveLength(1);
+    expect(await lineIn(bot.threadId, PHONE_COPY.ownerNoReport)).toBe(0);
     release(); await idle(bot.id);
   }, 180000);
 

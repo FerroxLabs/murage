@@ -53,7 +53,7 @@ final class PhoneJobServices {
             @Override public boolean needsProvider(WorkspaceOrigin w, String p) { return ui(() -> store.needsProviderSheet(w, p), true); }
             @Override public boolean recordProvider(WorkspaceOrigin w, String p) { return ui(() -> { store.recordProviderConsent(w, p); return true; }, false); }
             @Override public boolean consent(WorkspaceOrigin w, PhoneJobsContract.Offer offer) { return ui(() -> {
-                return store.readForCommit(w, offer.provider.id, offer.capability);
+                return store.readForCommit(w, offer);
             }, false); }
             @Override public boolean permission(PhoneJobsContract.Offer offer) { return ui(() -> {
                 PhonePermissions p = currentPermissions(); if (p == null) return false;
@@ -103,7 +103,9 @@ final class PhoneJobServices {
         modules.put("reminders", new PhoneRemindersExecutor());
         modules.put("contacts", new PhoneContactsExecutor(new PhoneContactsProvider(context)));
         modules.put("location", new PhoneLocationExecutor(new PhoneLocationProvider(context)));
-        modules.put("alarms", new PhoneAlarmsExecutor(intents, ledger));
+        // An automatic alarm has no card owner. Only use its own visible workspace.
+        PhoneSystemIntents clock = new PhoneIntentLauncher(() -> cards.host(workspace), operation -> ui(operation, false));
+        modules.put("alarms", new PhoneAlarmsExecutor(clock, ledger));
         modules.put("messages", new PhoneMessagesExecutor(intents));
         modules.put("calls", new PhoneCallsExecutor(intents));
         return new NativePhoneJobExecutors(modules);
@@ -214,6 +216,14 @@ final class PhoneJobServices {
                     gate.choose(allow); gate.dismiss();
                 }); } catch (RuntimeException unavailable) { clear(); failed.run(); }
             }, failed);
+        }
+        @Override public void alarmNotice(WorkspaceOrigin w, PhoneJobsContract.Offer offer, PhoneJobRunner.AlarmNotice reason, Runnable closed) {
+            post(() -> {
+                PhoneJobCardModel next = new PhoneJobCardModel(offer.bot.name, offer.capability, "", offer.workspace,
+                    enabledWorkspaceCount(), ignored -> {});
+                next.alarmNotice("alarms.timer".equals(offer.action), reason, closed);
+                if (!display(w, offer.operationId, next)) closed.run();
+            }, closed);
         }
         @Override public void used(WorkspaceOrigin w, PhoneJobsContract.Offer offer, Runnable closed) {
             post(() -> {

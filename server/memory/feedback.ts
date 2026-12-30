@@ -372,7 +372,7 @@ export function turnFromMessage(thread: readonly Message[], target: Message): Pr
   const idx = thread.findIndex(m => m.id === target.id);
   const actions: PriorTurnAction[] = [];
   const take = (m: Message) => {
-    if (m.kind === "activity" && m.tool?.name) actions.push({ label: m.tool.name, ...(m.tool.summary ? { summary: m.tool.summary } : {}), ...(typeof m.tool.ok === "boolean" ? { ok: m.tool.ok } : {}), messageId: m.id });
+    if (m.kind === "activity" && m.tool?.name && !m.tool.phoneAlarm) actions.push({ label: m.tool.name, ...(m.tool.summary ? { summary: m.tool.summary } : {}), ...(typeof m.tool.ok === "boolean" ? { ok: m.tool.ok } : {}), messageId: m.id });
   };
   if (target.turnId) for (const m of thread) { if (m.turnId === target.turnId) take(m); }
   else for (let i = idx - 1; i >= 0 && thread[i].role === "bot"; i--) take(thread[i]);

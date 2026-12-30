@@ -20,6 +20,10 @@ export const DELETED_CHAT_REPLY = "deleted-chat-reply";
 
 /** The reason of the row the merge of audience-only ranges leaves under AUDIENCE_COALESCED (revoke-marker.ts coalesceRanges). */
 export const COALESCED_AUDIENCE = "coalesced-audience";
+/** The cause of the revoke the step back writes the marks under (fullMarksForStepBack). An older build's own marks under it carry it as their reason. */
+export const STEP_BACK = "deleted-chat-step-back";
+/** Its revoke id (SQL), NULL when this file was never stepped back. */
+export const STEP_BACK_REVOKE_SQL = `(SELECT revoke_id FROM memory_revoke_jobs WHERE kind='bulk' AND root='${JSON.stringify({ kind: "bulk", cause: STEP_BACK })}' LIMIT 1)`;
 /** A point or range row the kept-chat repair moved. Every build writes a point or range under AUDIENCE_COALESCED for the merge above alone,
  * so any other reason there is a moved mark, one that bound every bot before the repair. */
 export const MOVED_MARK = `revoke_id=${AUDIENCE_COALESCED} AND reason<>'${COALESCED_AUDIENCE}'`;
@@ -42,12 +46,12 @@ export function deletedChatReplyKeptFrom(_ownBotId: string | null, _threadId: st
 /** The step back to memory format 15 or lower (schema.ts downgradeMemorySchema 16 -> 15, inside its transaction). An older build shows a bot
  * every line that only an audience mark holds, so these marks bind every reader again there, as the marks an older build writes for a deleted
  * chat do: under one finished revoke of their own that is no audience revoke, one per file, so a second round trip adds nothing. The two reasons only this build writes take the older
- * build's, so the repair after the next update (s2rest-repair.ts MOVABLE) moves them for the owner again. */
+ * build's, so the repair after the next update (s2rest-repair.ts MOVABLE, stepBack) moves them for the owner again. */
 export function fullMarksForStepBack(db: DatabaseSync): number {
   const point = `reason='${DELETED_CHAT_REPLY}' OR (${MOVED_MARK})`, reason = `CASE WHEN reason IN ('${DELETED_CHAT_REPLY}','coalesced') THEN 'delete-conversation' ELSE reason END`;
   if (!db.prepare(`SELECT 1 AS x WHERE EXISTS (SELECT 1 FROM memory_deny_point WHERE ${point}) OR EXISTS (SELECT 1 FROM memory_deny_range WHERE ${MOVED_MARK})`).get()) return 0;
-  const root = JSON.stringify({ kind: "bulk", cause: "deleted-chat-step-back" }), held = db.prepare("SELECT revoke_id AS r FROM memory_revoke_jobs WHERE kind='bulk' AND root=? LIMIT 1").get(root);
-  const R = Number((held ?? db.prepare("SELECT coalesce(max(revoke_id),0)+1 AS r FROM memory_revoke_jobs").get()!).r);
+  const root = JSON.stringify({ kind: "bulk", cause: STEP_BACK }), held = db.prepare(`SELECT ${STEP_BACK_REVOKE_SQL} AS r`).get()!.r;
+  const R = Number(held ?? db.prepare("SELECT coalesce(max(revoke_id),0)+1 AS r FROM memory_revoke_jobs").get()!.r);
   if (!held) db.prepare("INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) SELECT ?,'bulk',?,next-1,next-1,'done','','done' FROM memory_lsn WHERE id=1").run(R, root);
   let moved = 0;
   for (const [table, columns, values, which, met] of [
@@ -79,13 +83,22 @@ const generated = (line: ChatLine) => line.role !== "user" || Boolean(line.copyO
 /** Of these lines, the ones kept from the engine that runs in their chat. Never a line the owner wrote. A chat with no mark at all costs one
  * seek. When the read fails, every generated line is kept from it, and the turn goes on. */
 export function repliesKeptFromChat(db: DatabaseSync, threadId: string, lines: readonly ChatLine[]): Set<string> {
-  const ids = lines.filter(generated).map(line => line.id);
-  if (!ids.length) return new Set();
+  return keptFromChat(db, threadId, lines).kept;
+}
+/** The same rule for one line, with why: `unproven` when the read failed, so the line says it is still being checked and never that something was
+ * deleted. Null when the line may be handed over. */
+export function replyKeptFromChat(db: DatabaseSync, threadId: string, line: ChatLine): { withheld: true; unproven: boolean } | null {
+  const { kept, unproven } = keptFromChat(db, threadId, [line]);
+  return kept.size ? { withheld: true, unproven } : null;
+}
+function keptFromChat(db: DatabaseSync, threadId: string, lines: readonly ChatLine[]): { kept: Set<string>; unproven: boolean } {
+  const ids = lines.filter(generated).map(line => line.id), none = { kept: new Set<string>(), unproven: false };
+  if (!ids.length) return none;
   try {
     let seek = seeks.get(db);
-    if (!seek) { if (!holdsMarks(db)) return new Set(); seeks.set(db, seek = accountedPrepare(db, "SELECT 1 AS x WHERE EXISTS (SELECT 1 FROM memory_deny_point WHERE thread_id=?1) OR EXISTS (SELECT 1 FROM memory_deny_range WHERE thread_id=?1)")); }
-    return seek.get(threadId) ? deletedChatRepliesKeptFrom(db, null, threadId, ids) : new Set();
+    if (!seek) { if (!holdsMarks(db)) return none; seeks.set(db, seek = accountedPrepare(db, "SELECT 1 AS x WHERE EXISTS (SELECT 1 FROM memory_deny_point WHERE thread_id=?1) OR EXISTS (SELECT 1 FROM memory_deny_range WHERE thread_id=?1)")); }
+    return seek.get(threadId) ? { kept: deletedChatRepliesKeptFrom(db, null, threadId, ids), unproven: false } : none;
   } catch {
-    return new Set(ids);
+    return { kept: new Set(ids), unproven: true };
   }
 }

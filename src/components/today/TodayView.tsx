@@ -109,10 +109,10 @@ function useMinuteClock(): number {
 /** How long the line about a stopped bot stays once nothing works any more. */
 const STOPPED_MS = 12_000;
 
-/** The reported cost card has something to show: a routine reported one this week, or there are too many to total. */
+/** The card also counts runs with no reported cost. */
 const COST_DAYS = 7;
 const costKnown = (runs: readonly RoutineRun[], now: number): boolean =>
-  runs.length >= 2_000 || runs.some((run) => typeof run.cost === "number" && (run.finishedAt ?? run.scheduledFor) >= new Date(now).setHours(0, 0, 0, 0) - COST_DAYS * 86_400_000);
+  runs.length >= 2_000 || runs.some((run) => (run.finishedAt ?? run.scheduledFor) >= new Date(now).setHours(0, 0, 0, 0) - COST_DAYS * 86_400_000);
 
 export interface TodayViewProps {
   needs: NeedsSummary;
@@ -325,11 +325,11 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
     }
     if (done.length && detailed) {
       add("done", lazyBlock(DoneDetailedChunk.retry, <DoneDetailedChunk.Component rows={done} runs={state.routineRuns} bots={state.bots} instances={state.instances} onOpen={openDone} onOpenResults={openResults} />,
-        waiting("today-done", t("ux.l2a.today.done.title"))));
+        waiting("today-done", t("learningScreen.results.heading"))));
     } else if (done.length) add("done", <DoneTodayCard rows={done} onOpen={openDone} onOpenResults={openResults} />);
     else if (last) add("done", <DoneTodayCard last rows={[last]} when={(row) => whenLabel(row.at, now)} onOpen={openDone} onOpenResults={openResults} />);
     if (detailed && costKnown(state.routineRuns, now)) {
-      add("cost", lazyBlock(SpendCardChunk.retry, <SpendCardChunk.Component runs={state.routineRuns} now={now} onOpenUsage={nav.openUsage} />, waiting("today-cost", t("ux.l2a.today.runCost.title"))));
+      add("cost", lazyBlock(SpendCardChunk.retry, <SpendCardChunk.Component botNames={botNames} runs={state.routineRuns} now={now} onOpenUsage={nav.openUsage} />, waiting("today-cost", t("ux.l2a.today.runCost.title"))));
     }
     add("team", (
       <div className="lk-stack">

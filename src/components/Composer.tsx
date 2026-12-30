@@ -44,6 +44,7 @@ import {
   keptSendAllowed,
   beginCommandDraft,
   readComposerDraft,
+  restoreComposerDraftIfEmpty,
   persistDraft,
   releaseRecoveredSend,
   subscribeDraftHeld,
@@ -86,7 +87,7 @@ import { chatLevelName } from "@/lib/fold-words";
 import { useGrantOpener, type GrantPress } from "./approval/grant-press";
 import { RefreshPermissionsButton } from "./ThreadFollowControls";
 import { computerHere } from "@/lib/computer-surface";
-import { fullAccessRefusalMessage, needsLevelConfirm, permissionModeOf, routineEffectiveMode, routineOfConversation, type PermissionMode } from "@/lib/permission-mode";
+import { fullAccessRefusalMessage, levelRank, needsLevelConfirm, permissionModeOf, routineEffectiveMode, routineOfConversation, type PermissionMode } from "@/lib/permission-mode";
 import {
   engineAcceptsImages,
   appendPastedText,
@@ -454,7 +455,7 @@ function AccountComposer({
   const closedWork = !group && bot ? closedComposerLine(bot) : null;
   const locked = setupLocked || Boolean(bot?.awaitingThreadSnapshot) || closedWork !== null;
   const firstStartAsking = firstStartCardShows(bot);
-  const { state, dispatch, refreshAfterKey } = useStore();
+  const { state, dispatch, refreshAfterKey, threadWrites } = useStore();
   // TEACH-ENTRY D9.1: with no task in the words, the chat's own task title (never the default "New chat"), else empty.
   const teachTaskFromChat = (task: string): string => {
     if (task) return task;
@@ -501,6 +502,14 @@ function AccountComposer({
   const threadId = group?.threadId ?? bot?.threadId ?? "";
   const visible = group ? group.messages : bot ? visibleMessages(bot) : [];
   const newestRow = visible.findLast(row => row.role === "user" || row.kind === "text");
+  // The server can acknowledge a direct send before the engine refuses its model.
+  const refused = !group && newestRow?.role === "user" && newestRow.sendId &&
+    visible.findLast(row => row.tool?.sourceMessageId === newestRow.id)?.tool?.errorKind === "model_unavailable" ? newestRow : undefined;
+  useEffect(() => {
+    if (sendPending || busy || !refused?.sendId || !refused.text) return;
+    const { text, sendId } = refused;
+    void restoreComposerDraftIfEmpty(draftId, () => ({ text, attachments: [] }), sendId);
+  }, [busy, draftId, refused, sendPending]);
   const speaker = group ? newestRow?.from : bot;
   const replyId = !compact && speaker?.name && newestRow?.role === "bot" && newestRow.turnTerminal ? newestRow.id : undefined;
   const setting = replyId ? state.bots.find(candidate => candidate.id === (group ? newestRow?.from?.botId : bot?.id))?.suggestNextSteps : undefined;
@@ -601,7 +610,7 @@ function AccountComposer({
   const addUploadedAttachments = useCallback((next: Attachment[], at: number) => {
     // While a send is out these join the next draft (the record's `later`); true only once they are stored.
     // keepInTab: storage refusing the write keeps the chips in this tab's draft, as typed words are (1.0.4 kept them too).
-    void appendComposerDraftAttachments(draftId, next, { keepInTab: true, at }).then((stored) => {
+    return appendComposerDraftAttachments(draftId, next, { keepInTab: true, at }).then((stored) => {
       if (!stored && currentDraft(profile?.subject, at)) dispatch({ type: "error", message: t("imageReference.notSaved") });
     });
   }, [draftId, dispatch, profile?.subject]);
@@ -1202,8 +1211,19 @@ function AccountComposer({
     // works here at it (server/routines.ts). The server asks for the bot's
     // one-time Full access or No limits warning first, and says so.
     if (conversationRoutine) {
-      void api(`/api/routines/${encodeURIComponent(conversationRoutine.id)}`, { method: "PATCH", body: JSON.stringify({ permissionMode: mode }) })
-        .then((response) => { if (response?.routine) dispatch({ type: "routinePatched", routine: response.routine }); })
+      const path = `/api/routines/${encodeURIComponent(conversationRoutine.id)}`;
+      const save = async () => {
+        const response = await api(path, { method: "PATCH", body: JSON.stringify({ permissionMode: mode }) });
+        if (response?.routine?.permissionMode !== mode) throw new Error(t("updates.early.saveError"));
+        dispatch({ type: "routinePatched", routine: response.routine });
+      };
+      const work = threadWrites ? threadWrites.write(threadId, save, async () => {
+        const { routines } = await api("/api/routines");
+        const routine = routines?.find((item: { id: string }) => item.id === conversationRoutine.id);
+        if (!routine) throw new Error(t("updates.early.saveError"));
+        dispatch({ type: "routinePatched", routine });
+      }, levelRank(mode) < levelRank(current) ? "lower" : "raise", conversationRoutine.id) : save();
+      void work
         .catch((error) => dispatch({ type: "error", message: fullAccessRefusalMessage({ [mode === "unlimited" ? "noLimits" : "fullAccess"]: mode === "full" || mode === "unlimited" }, error) ?? (error instanceof Error ? error.message : String(error)) }));
       return;
     }
@@ -1362,15 +1382,18 @@ function AccountComposer({
     const shown = { text, att: [...attachments], mode: channelMode, ...(replyTo === undefined ? {} : { reply: replyTo?.id ?? null }) };
     const requestText = t;
     const groupMode = effectiveChannelMode;
+    // The pending room write may disappear on reload. Keep the pick on this send alone.
+    const routing = group?.pendingResponder ? { defaultResponder: group.pendingResponder } : {};
     const pickFields = !group ? postPickFields(postPickRef.current, replyTo ? { id: replyTo.id, fromBot: Boolean(replyTo.from?.botId) } : null) : {};
     const dispatchSend = (sendId: string, attemptId: string, replyToId: string | undefined) => {
     sendingRef.current = sendId;
     setSendingId(sendId);
-    setSendNotice((prev) => (prev?.kind === "disk-full" ? null : prev)); // this press asks again
+    setSendNotice((prev) => (prev?.kind === "disk-full" || prev?.kind === "not-sent" ? null : prev)); // this press asks again
     // UI only: the record is the state. Settled once, however the attempt ends (here, another tab, a reload).
     watchDraftSend(draftId, sendId, attemptId, (outcome) => {
       if (!current()) return;
       if (sendingRef.current === sendId) { sendingRef.current = null; setSendingId(null); }
+      if (outcome === "failed" && level) setSendNotice({ kind: "not-sent" });
       if (outcome === "acked" && pickFields.postTo) setPostPick((current) => (current?.venueId === pickFields.postTo?.venueId ? null : current));
       if (outcome === "acked") onSent?.();
       if (outcome === "acked" || outcome === "refused") {
@@ -1413,6 +1436,7 @@ function AccountComposer({
         replyToId,
         threadId,
         mode: groupMode,
+        ...routing,
         onError: failedSend,
       });
     } else if (bot) {
@@ -1477,15 +1501,17 @@ function AccountComposer({
     };
     // H211 (b2) C2: the Forget stamp held at this press, taken now, before the draft record's lock and lookup waits
     const pressStamp = heldForgetStamp();
+    const level = group ? undefined : threadWrites?.levelPending(threadId);
     void beginDraftSend(draftId, shown, (sendId, content): DraftOutboxEntry => ({
       sendId,
-      ...(group ? { kind: "group" as const, groupId: group.id, mode: groupMode } : { kind: "bot" as const, botId: bot?.id ?? "" }),
+      ...(group ? { kind: "group" as const, groupId: group.id, mode: groupMode, ...routing } : { kind: "bot" as const, botId: bot?.id ?? "" }),
       threadId,
       text: requestText,
       ...(content.reply ? { replyToId: content.reply } : {}),
       ...pickFields,
       at: Date.now(),
       attempts: 0,
+      level,
     }), pressStamp).then((begun) => {
       if (!current()) return;
       if (!begun.ok) {

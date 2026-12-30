@@ -28,7 +28,7 @@ export interface PhoneRouteDeps {
   /** The chat is the owner's own private chat with this bot, read now (index.ts ownerPhoneThread). An error or an unknown is false. */
   privateChat(botId: string, threadId: string): boolean;
   /** Posts one activity row to the thread. The text names the action and the phone, never contents. */
-  activity(threadId: string, text: string): void;
+  activity(threadId: string, text: string, action: string): void;
   /** Whether share and ask is offered right now (its own flag): an ask mint report is answered only then. */
   askOffered(): boolean;
 }
@@ -162,13 +162,18 @@ export async function phoneRoute(req: PhoneRouteRequest, deps: PhoneRouteDeps): 
   if (path === "/api/phones/self/jobs") {
     if (method !== "GET") return answer(405, { error: "method not allowed" });
     const eventRef = req.query.get("eventRef");
-    if (eventRef !== null) {
-      if (!EVENT_REF.test(eventRef)) return answer(400, { error: "That event reference could not be read." });
-      return answer(200, deps.jobs.byEventRef(deviceId, eventRef));
+    const support = req.query.getAll("alarmNotice");
+    if (eventRef !== null && !EVENT_REF.test(eventRef)) return answer(400, { error: "That event reference could not be read." });
+    const result = eventRef !== null ? deps.jobs.byEventRef(deviceId, eventRef)
+      : { jobs: await deps.jobs.poll(deviceId, req.signal) };
+    if ("jobs" in result) {
+      if (deps.revocations.barred(deviceId)) return answer(200, { jobs: [] });
+      const offer = result.jobs[0];
+      if (offer && support.length === 1 && support[0] === "1" && deps.jobs.canOmitDataNotice(deviceId, offer)) {
+        offer.noPhoneDataFor = offer.offerId;
+      }
     }
-    const jobs = await deps.jobs.poll(deviceId, req.signal);
-    // The device may have been revoked while it waited: the revoke answers the poll with nothing, and so does this.
-    return answer(200, { jobs: deps.revocations.barred(deviceId) ? [] : jobs });
+    return answer(200, result);
   }
 
   if (path === "/api/phones/self/foreground") {
@@ -201,6 +206,7 @@ export async function phoneRoute(req: PhoneRouteRequest, deps: PhoneRouteDeps): 
     // result
     let raw: unknown;
     try { raw = await req.readBody(); } catch (cause) {
+      deps.jobs.result(deviceId, operationId, undefined);
       return answer((cause as { status?: unknown } | null)?.status === 413 ? 413 : 400, { error: "That result could not be read." });
     }
     const before = deps.jobs.detail(deviceId, operationId);
@@ -210,7 +216,7 @@ export async function phoneRoute(req: PhoneRouteRequest, deps: PhoneRouteDeps): 
     const after = deps.jobs.byOperation(deviceId, operationId);
     if (before && "handled" in after && after.reason === "done" && isPrivate(deps, before.authority)) {
       const outcome = (raw as { result?: { outcome?: string } }).result?.outcome;
-      try { deps.activity(before.authority.threadId, activityText(before.action, deps.registry.get(deviceId)?.platform, outcome, before)); } catch { /* the row is a courtesy; the bot has its result */ }
+      try { deps.activity(before.authority.threadId, activityText(before.action, deps.registry.get(deviceId)?.platform, outcome, before), before.action); } catch { /* the row is a courtesy; the bot has its result */ }
     }
     return answer(200, { ok: true });
   }

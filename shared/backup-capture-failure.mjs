@@ -31,7 +31,7 @@ export const BACKUP_CAPTURE_CODES = Object.freeze([
   "BACKUP_LIMIT_EXCEEDED", "ARCHIVE_LIMIT_EXCEEDED", "INVALID_BACKUP_LIMITS", "INVALID_ARCHIVE_LIMITS", "SNAPSHOT_LIMIT_EXCEEDED", "BACKUP_WINDOWS_SIZE_LIMIT",
   // encryption
   "SNAPSHOT_CANCELLED", "AGE_TOOL_TIMEOUT", "AGE_PROCESS_FAILED", "AGE_PROCESS_CLOSE_UNCONFIRMED", "AGE_TOOL_UNVERIFIED",
-  "ENCRYPTED_BACKUP_FAILED", "BACKUP_DISK_FULL", "BACKUP_FOLDER_NOT_WRITABLE", "BACKUP_FILE_IN_USE", "BACKUP_FOLDER_UNUSABLE", "BACKUP_STARTED_AS_ADMINISTRATOR",
+  "ENCRYPTED_BACKUP_FAILED", "BACKUP_DISK_FULL", "BACKUP_FOLDER_NOT_WRITABLE", "BACKUP_FILE_IN_USE", "BACKUP_FOLDER_UNUSABLE", "BACKUP_FOLDER_TOO_LONG", "BACKUP_STARTED_AS_ADMINISTRATOR",
   // what was captured
   "FIDELITY_READBACK_MISMATCH", "FIDELITY_RECOVERY_MISMATCH", "INVALID_FIDELITY_MANIFEST", "ARCHIVE_CHANGED", "UNSAFE_ARCHIVE_FILE",
   // the snapshot's own refusals (server/installation-fidelity-snapshot.ts).
@@ -210,6 +210,8 @@ const REASONS = {
     "There isn't enough free space to finish this backup. Free up space on this computer's drive and on the drive that holds your backup folder, then back up again.",
   BACKUP_FOLDER_NOT_WRITABLE:
     "Murage can't write a file the backup needs. Choose a backup folder you can write to, or fix the permissions on that folder and on the folder that holds Murage's data.",
+  BACKUP_FOLDER_TOO_LONG:
+    "The full name of your backup folder is too long for Windows to create its working folder there. Choose a folder with a shorter path, closer to the top of the drive, then try again.",
   BACKUP_FOLDER_UNUSABLE:
     "Murage couldn't make its private working folder inside your backup folder. Choose a folder on this computer's own drive that you can create files in (not a network, removable or linked folder), then back up again.",
   // [COPY] src/locales/en.json carries the same line as backup.stopped.administrator; windows-backup-administrator.test.ts keeps them equal.

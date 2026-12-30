@@ -51,7 +51,7 @@ function render(state) {
   if (words["set-aside-foreign"]) byId("set-aside-foreign").textContent = words["set-aside-foreign"];
   // Only the sentence is shown; the code stays in diagnostics and in a
   // data attribute for support tools.
-  const error = state.error ? recoveryMessage(state) : "";
+  const error = !busy && state.error ? recoveryMessage(state) : "";
   byId("error").textContent = error;
   if (state.error) byId("error").dataset.code = state.error; else delete byId("error").dataset.code;
   byId("error").hidden = !error;
@@ -109,6 +109,8 @@ async function action(name) {
   try {
     const state = await window.murageRecovery.action(name, ["restore", "restore-separate", "restore-encrypted-new"].includes(name) ? current?.selection?.id : name === "activate" ? current?.review?.id : undefined);
     pending = false; render(state);
+    // A reloaded page has no outstanding action promise to deliver the result.
+    if (state.busy) window.setTimeout(() => void action("state"), 500);
   } catch {
     pending = false;
     render({ ...(current || {}), error: "RECOVERY_OPERATION_FAILED", busy: false });

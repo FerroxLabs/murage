@@ -54,7 +54,49 @@ const poolTrace = (threadId: string) => lines(join(home, ".murage", "native", `$
   .map(line => JSON.parse(line).msg)
   .filter(msg => msg?.acpPool || ["spawn_requested", "turn_settled"].includes(msg?.phase));
 const trustEvents = () => lines(trustLog).map((line) => JSON.parse(line)) as Array<{ event: string; pid: number; raw?: string; params?: any }>;
+// A process number and even the same question can recur. Match by position in one log snapshot.
+const answersTo = <T extends { event: string; pid: number }>(events: T[], asked: T): T[] => {
+  const index = events.indexOf(asked);
+  if (index < 0) throw new Error("Missing trust question");
+  const answers: T[] = [];
+  for (const entry of events.slice(index + 1)) {
+    if (entry.pid !== asked.pid) continue;
+    if (entry.event === "start" || entry.event === "request") break;
+    if (entry.event === "reply") answers.push(entry);
+  }
+  return answers;
+};
+const lastReply = (key: string) => {
+  const events = trustEvents();
+  const asked = events.filter((entry) => entry.event === "request" && entry.params.workspace === key).at(-1);
+  const reply = asked && answersTo(events, asked).at(-1);
+  return reply ? JSON.parse(reply.raw!).result : undefined;
+};
 const requestsFor = (key: string) => trustEvents().filter((entry) => entry.event === "request" && entry.params.workspace === key).length;
+it("an answer logged under a process number before this question, or after the number was given out again, is not its answer", () => {
+  const log = [
+    { event: "reply", pid: 7, raw: "earlier engine" },
+    { event: "start", pid: 7 },
+    { event: "request", pid: 7 },
+    { event: "start", pid: 7 },
+    { event: "reply", pid: 7, raw: "later engine" },
+  ];
+  expect(answersTo(log, log[2]!)).toEqual([]);
+  expect(answersTo([...log.slice(0, 3), { event: "reply", pid: 7, raw: "this engine" }], log[2]!).map((entry) => (entry as { raw?: string }).raw)).toEqual(["this engine"]);
+});
+it("matches a reply only to its own question when the process number and question repeat", () => {
+  const request = { event: "request", pid: 7 };
+  const events = [
+    { ...request },
+    { event: "reply", pid: 7, raw: "first" },
+    { event: "start", pid: 7 },
+    { ...request },
+    { event: "reply", pid: 7, raw: "second" },
+  ];
+  expect(answersTo(events, events[0]!)).toEqual([events[1]]);
+  expect(answersTo(events, events[3]!)).toEqual([events[4]]);
+  expect(answersTo([events[0]!, events[3]!, events[4]!], events[0]!)).toEqual([]);
+});
 const storeFile = () => join(home, ".murage", "folder-trust.json");
 const stored = () => (existsSync(storeFile()) ? JSON.parse(readFileSync(storeFile(), "utf8")).folders : {}) as Record<string, any>;
 
@@ -301,8 +343,9 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     // F15 (1.0.24): picking the folder is the owner's consent.
     await noCardUntilIdle(auto);
     expect(requestsFor(atAuto)).toBe(1);
-    const asked = trustEvents().find(entry => entry.event === "request" && entry.params.workspace === atAuto)!;
-    const reply = trustEvents().find(entry => entry.event === "reply" && entry.pid === asked.pid)!;
+    const events = trustEvents();
+    const asked = events.find(entry => entry.event === "request" && entry.params.workspace === atAuto)!;
+    const reply = answersTo(events, asked)[0]!;
     expect(JSON.parse(reply.raw!).result).toEqual({ outcome: "trust", scope: "configAndCommands", duration: "process" });
 
     const owner = await makeBot("Picked at No limits", "fuigo-1037");
@@ -313,7 +356,7 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     await turn(owner);
     expect(requestsFor(atNoLimits)).toBe(1);
     // MAIN RULING G2: an old version cannot receive a duration-less automatic grant.
-    expect(JSON.parse(trustEvents().filter((entry) => entry.event === "reply").at(-1)!.raw!).result).toEqual({ outcome: "reject" });
+    expect(lastReply(atNoLimits)).toEqual({ outcome: "reject" });
     expect(await openCard(owner.threadId)).toBeUndefined();
     expect(stored()[atNoLimits]).toMatchObject({ decision: "trust", source: "picker" });
     expect(stored()[atNoLimits].consent).not.toBe(2);
@@ -366,8 +409,9 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
         await expect.poll(async () => Boolean(await openCard(owner.threadId))
           || (await request("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === owner.id)?.busy === false, { timeout: 30_000 }).toBe(true);
         expect(await openCard(owner.threadId)).toBeUndefined();
-        const asked = trustEvents().filter(entry => entry.event === "request" && entry.params.workspace === askedKey).at(-1)!;
-        const result = JSON.parse(trustEvents().filter(entry => entry.event === "reply" && entry.pid === asked.pid).at(-1)!.raw!).result;
+        const events = trustEvents();
+        const asked = events.filter(entry => entry.event === "request" && entry.params.workspace === askedKey).at(-1)!;
+        const result = JSON.parse(answersTo(events, asked).at(-1)!.raw!).result;
         expect(result).toEqual(row.loads ? { outcome: "trust", scope: "configAndCommands", duration: "process" } : { outcome: "reject" });
         await settled(owner);
         const said = JSON.stringify(await messages(owner.threadId));
@@ -381,8 +425,9 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
           await expect.poll(async () => Boolean(await openCard(owner.threadId))
             || (await request("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === owner.id)?.busy === false, { timeout: 30_000 }).toBe(true);
           expect(await openCard(owner.threadId)).toBeUndefined();
-          const pids = new Set(trustEvents().filter(entry => entry.event === "request" && entry.params.workspace === folder).map(entry => entry.pid));
-          expect(trustEvents().filter(entry => entry.event === "reply" && pids.has(entry.pid)).map(entry => JSON.parse(entry.raw!).result.outcome)).not.toContain("reject");
+          const events = trustEvents();
+          const questions = events.filter(entry => entry.event === "request" && entry.params.workspace === folder);
+          expect(questions.flatMap(asked => answersTo(events, asked)).map(entry => JSON.parse(entry.raw!).result.outcome)).not.toContain("reject");
           await settled(owner);
           expect((await messages(owner.threadId)).filter((m: any) => JSON.stringify(m).includes(`f15-marker-${row.name}`)).length).toBeGreaterThanOrEqual(2);
         }
@@ -407,10 +452,11 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
       expect((await raise(owner, "no-limits", { fullAccess: true, acknowledgeFullAccess: true, noLimits: true, acknowledgeNoLimits: true })).status).toBe(200);
       expect((await request("PATCH", `/api/bots/${owner.id}`, { cwd: folder })).status).toBe(200);
       await turn(owner);
-      const native = trustEvents().filter(entry => entry.event === "request" && entry.params.workspace === folder);
+      const events = trustEvents();
+      const native = events.filter(entry => entry.event === "request" && entry.params.workspace === folder);
       // MAIN RULING G2(e): the picked positive still requires a current process-only reply.
       expect(native).toHaveLength(1);
-      const reply = trustEvents().filter(entry => entry.event === "reply" && entry.pid === native[0]!.pid).at(-1)!;
+      const reply = answersTo(events, native[0]!).at(-1)!;
       expect(JSON.parse(reply.raw!).result).toEqual({ outcome: "trust", scope: "configAndCommands", duration: "process" });
       expect(JSON.stringify(await messages(owner.threadId))).toContain("fixture instructions");
       expect(await openCard(owner.threadId)).toBeUndefined();
@@ -506,8 +552,7 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
       expect((await request("POST", `/api/bots/${owner.id}/respond`, { requestId: again.card.requestId, behavior: "answer", answers: [{ id: "folderTrust", selected: [FOLDER_TRUST_OPTIONS.reject] }] })).status).toBe(200);
     }
     await settled(owner);
-    const reply = trustEvents().filter((entry: any) => entry.event === "reply").at(-1) as any;
-    expect(JSON.parse(reply.raw).result.outcome, "no grant without the owner's Trust").toBe("reject");
+    expect(lastReply(folder)?.outcome, "no grant without the owner's Trust").toBe("reject");
     expect(readFileSync(ownFile).equals(ownBytes), "the owner's trusted_folders.toml is never written").toBe(true);
     await request("DELETE", `/api/bots/${owner.id}`); await forget(folder);
   }, 90_000);
@@ -544,11 +589,6 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     await send(owner, text); await cardOrIdleFor(owner);
     expect((await messages(owner.threadId)).filter((m) => m.card?.folderTrust), `${text}: no new card`).toHaveLength(cards);
     await settled(owner);
-  };
-  const lastReply = (key: string) => {
-    const asked = trustEvents().filter((entry) => entry.event === "request" && entry.params.workspace === key).at(-1);
-    const reply = asked && trustEvents().filter((entry) => entry.event === "reply" && entry.pid === asked.pid).at(-1);
-    return reply ? JSON.parse(reply.raw!).result : undefined;
   };
   const lastStart = (folder: string) => trustEvents().filter((entry: any) => entry.event === "start" && entry.key === folder).at(-1) as any;
   const keyDigest = (key: string) => createHash("sha256").update(key, "utf8").digest("hex");
@@ -1074,9 +1114,10 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     expect((await request("PATCH", `/api/bots/${owner.id}`, { cwd: folder })).status).toBe(200);
     const before = readFileSync(storeFile(), "utf8");
     await turn(owner);
-    const asked = trustEvents().filter(entry => entry.event === "request" && entry.params.workspace === join(home, "e5-not-picked-key")).at(-1)!;
+    const events = trustEvents();
+    const asked = events.filter(entry => entry.event === "request" && entry.params.workspace === join(home, "e5-not-picked-key")).at(-1)!;
     expect(asked).toBeDefined();
-    expect(JSON.parse(trustEvents().filter(entry => entry.event === "reply" && entry.pid === asked.pid).at(-1)!.raw!).result).toEqual({ outcome: "reject" });
+    expect(JSON.parse(answersTo(events, asked).at(-1)!.raw!).result).toEqual({ outcome: "reject" });
     expect(JSON.stringify(await messages(owner.threadId))).toContain("agents: withheld");
     expect(JSON.stringify(await messages(owner.threadId))).not.toContain("unpicked-instruction-marker");
     expect(await openCard(owner.threadId)).toBeUndefined();
@@ -1094,9 +1135,10 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
       expect((await raise(owner, "no-limits", { fullAccess: true, acknowledgeFullAccess: true, noLimits: true, acknowledgeNoLimits: true })).status).toBe(200);
       expect((await request("PATCH", `/api/bots/${owner.id}`, { cwd: folder })).status).toBe(200);
       await turn(owner);
-      const native = trustEvents().filter(entry => entry.event === "request" && entry.params.workspace === folder);
+      const events = trustEvents();
+      const native = events.filter(entry => entry.event === "request" && entry.params.workspace === folder);
       expect(native).toHaveLength(1);
-      const reply = trustEvents().filter(entry => entry.event === "reply" && entry.pid === native[0]!.pid).at(-1)!;
+      const reply = answersTo(events, native[0]!).at(-1)!;
       expect(JSON.parse(reply.raw!).result).toEqual({ outcome: "trust", scope: "configAndCommands", duration: "process" });
       expect(JSON.stringify(await messages(owner.threadId))).toContain("fixture instructions");
       expect(await openCard(owner.threadId)).toBeUndefined();
@@ -1281,13 +1323,6 @@ describe("S7 a stored Trust over MCP servers stays a text-only lasting grant (Ru
     writeFileSync(join(folder, "AGENTS.md"), `${marker}\n`);
     writeFileSync(join(folder, ".mcp.json"), "{}\n");
   };
-  /** Murage's reply to the engine's last request about `key`, once it is written. */
-  const replied = (key: string) => {
-    const asked = trustEvents().filter((entry) => entry.event === "request" && entry.params.workspace === key).at(-1);
-    const reply = asked && trustEvents().filter((entry) => entry.event === "reply" && entry.pid === asked.pid).at(-1);
-    return reply ? JSON.parse(reply.raw!).result : undefined;
-  };
-
   beforeAll(async () => {
     const port = await freePortBlock([0, 1]);
     base = `http://127.0.0.1:${port}`;
@@ -1324,9 +1359,9 @@ describe("S7 a stored Trust over MCP servers stays a text-only lasting grant (Ru
       return threadId;
     }, { timeout: 20_000 }).not.toBe("");
     // Murage either answered the engine (Rule 3) or raised a card (Rule 5); look at which
-    await expect.poll(async () => replied(folder) !== undefined || Boolean(await openCard(threadId)), { timeout: 30_000 }).toBe(true);
+    await expect.poll(async () => lastReply(folder) !== undefined || Boolean(await openCard(threadId)), { timeout: 30_000 }).toBe(true);
     expect(await openCard(threadId)).toBeUndefined();
-    expect(replied(folder)).toEqual({ outcome: "reject" });
+    expect(lastReply(folder)).toEqual({ outcome: "reject" });
     expect(nativeNow()).toBe(native);
     expect(stored()[folder]).toMatchObject({ decision: "trust", source: "card", consent: 2 });
     await request("DELETE", `/api/routines/${created.body.routine.id}`);
@@ -1341,9 +1376,9 @@ describe("S7 a stored Trust over MCP servers stays a text-only lasting grant (Ru
     expect(stored()[folder]).toMatchObject({ decision: "trust", source: "card", consent: 2 });
     const native = nativeNow();
     await send(owner);
-    await expect.poll(async () => replied(folder) !== undefined || Boolean(await openCard(owner.threadId)), { timeout: 30_000 }).toBe(true);
+    await expect.poll(async () => lastReply(folder) !== undefined || Boolean(await openCard(owner.threadId)), { timeout: 30_000 }).toBe(true);
     expect(await openCard(owner.threadId)).toBeUndefined();
-    expect(replied(folder)).toEqual({ outcome: "reject" });
+    expect(lastReply(folder)).toEqual({ outcome: "reject" });
     await settled(owner);
     expect(nativeNow()).toBe(native);
     expect(stored()[folder]).toMatchObject({ decision: "trust", source: "card", consent: 2 });
@@ -1756,8 +1791,7 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
     // threadId: a bot with more than one thread names the one it answers (requireDirectThreadTarget)
     if (card) expect((await request("POST", `/api/bots/${ready.owner.id}/respond`, { threadId: ready.owner.threadId, requestId: open.card.requestId, behavior: "answer", answers: [{ id: "folderTrust", selected: [FOLDER_TRUST_OPTIONS.reject] }] })).status).toBe(200);
     await settled(ready.owner);
-    const reply = trustEvents().filter((entry) => entry.event === "reply").at(-1);
-    expect(JSON.parse(reply!.raw!).result.outcome, `${label}: no grant without the owner's Trust`).toBe("reject");
+    expect(lastReply(ready.folder)?.outcome, `${label}: no grant without the owner's Trust`).toBe("reject");
   };
   /** A kept Trust's turn: not asked, no new card, the owner's home. */
   const expectTrusted = async (label: string, ready: { owner: { id: string; threadId: string }; folder: string }) => {

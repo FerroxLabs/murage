@@ -2,10 +2,19 @@ import { createHash, randomUUID } from "node:crypto";
 import { memoryRequestPrefix } from "../../shared/memory.ts";
 import { buildFluxMemoryEnvelope, fluxEnvelopeApplies, recordFluxMemoryReport } from "../flux-memory-envelope.ts";
 import { fluxMemoryContextForTurn, fluxMemoryDecision, fluxMemorySettings } from "../flux-memory-headers.ts";
+import type { BoundedMemoryBundle } from "../memory/bundle.ts";
 import type { ProviderAdapter, ProviderInstance, SendTurnInput } from "../contracts.ts";
 
 /** One delivery contract for every registered adapter. This is a user-message
  * reference prefix; it never changes the system prompt or grants authority. */
+export function onlyChatHistory(input: SendTurnInput) {
+  // The checkpoint is this chat’s own history. Pins, identity and recall from elsewhere always take precedence.
+  const local = input.memoryContext as BoundedMemoryBundle | undefined;
+  return local?.recordVersions.length && local.evidence && !local.pinned.length && !local.identity.length
+    && !local.droppedPins?.length && local.evidence.every(row => row.kind === "source" && !row.pinned
+    && row.evidence.length && row.evidence.every(source => source.sourceId.startsWith(`message:${input.threadId}:`)));
+}
+
 export function decorateMemoryInstance(live: ProviderInstance): ProviderInstance {
   const original = live.adapter;
   const sessions = new Map<string, { sessionId: string; fingerprint?: string }>();
@@ -32,14 +41,9 @@ export function decorateMemoryInstance(live: ProviderInstance): ProviderInstance
     // An engine command reaches the engine as the command alone, so it
     // carries no reference, and counts as an unbundled turn below: the next
     // ordinary turn delivers the bundle again.
-    // Flux memory envelope (live contract, board :12391): on a Flux turn with the switch on, Murage asks Flux to read the bot space.
-    // Fallback, fail-closed: Murage's own recall stays in the prompt on every turn (the receipt saying whether Flux recalled comes only
-    // with the answer); Flux injects its own block and Murage never adds a copy of it. The receipt is recorded. The turn must also be one the
-    // 1.0.2 Flux memory headers inject on (the owner's own turn, no kill switch, no breaker, flux-memory-headers.ts): a
-    // non-owner audience, a background or prewarm turn keeps local injection, as its headers already say inject off.
-    // Flux reads the bot space back (1.0.25) only for a driver that sends the envelope, and the envelope goes only with a proven read
-    // space: with none (route not proven, a pasted key, a CLI engine) Murage's own recall stays in the prompt, exactly as before.
-    const envelope = original.capabilities.fluxEnvelope === true && input.fluxReadSpaces?.length && fluxMemorySettings().spaces && fluxEnvelopeApplies(input, { driverCarries: true })
+    const local = bundled;
+    const chatOnly = onlyChatHistory(input);
+    const envelope = (!local?.recordVersions.length || chatOnly) && original.capabilities.fluxEnvelope === true && input.fluxReadSpaces?.length && fluxMemorySettings().spaces && fluxEnvelopeApplies(input, { driverCarries: true })
       && fluxMemoryDecision(fluxMemoryContextForTurn(input)).inject === "on"
       ? buildFluxMemoryEnvelope(randomUUID()) : undefined;
     // the read spaces ride on the turn only together with the envelope: a header-only engine never sends a read header
@@ -61,7 +65,7 @@ export function decorateMemoryInstance(live: ProviderInstance): ProviderInstance
       } else turn.integrations = integrations;
     }
     let fingerprint: string | undefined;
-    if (memoryContext) {
+    if (memoryContext && !(envelope && chatOnly)) {
       fingerprint = createHash("sha256").update(JSON.stringify([
         memoryContext.text, memoryContext.policyRevision, memoryContext.deletionEpoch,
         memoryContext.recordVersions, memoryContext.sourceVersions, input.model ?? null,

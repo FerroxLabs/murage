@@ -53,7 +53,7 @@ beforeAll(async () => {
       let source = String(loaded.source);
       const fixtureRoute = '    // GET/PUT /api/bots/:id/access lives in server/settings/access-routes.ts';
       const toolReady = "      const executingRequestId = turnRequestByGeneration.get(internalClaim.generation);";
-      const interrupt = 'const stopCall = Promise.resolve(registry.get(selected.modelSelection.instanceId)?.adapter.interruptTurn(threadId));';
+      const interrupt = 'const stopCall = Promise.resolve(registry.get(selected.modelSelection.instanceId)?.adapter.interruptTurn(threadId, undefined, trigger));';
       const stopReceipt = "    confirmedStopGenerations.add(stoppedGeneration);";
       if (![fixtureRoute, toolReady, interrupt, stopReceipt].every(anchor => source.includes(anchor))) throw Error('L5H verification anchor missing');
       // Fixture inputs and scheduling barriers. Leave dispatch, close receipts, guard, and message writes on their production paths.
@@ -82,7 +82,7 @@ beforeAll(async () => {
             fs.writeFileSync(name + ".stop-waiting", "");
             for (let i = 0; i < 500 && !fs.existsSync(name + ".stop-go"); i++) await new Promise(resolve => setTimeout(resolve, 20));
           }
-          return registry.get(selected.modelSelection.instanceId)?.adapter.interruptTurn(threadId);
+          return registry.get(selected.modelSelection.instanceId)?.adapter.interruptTurn(threadId, undefined, trigger);
         })();
       \`);
       source = source.replace(stopReceipt, stopReceipt + \`

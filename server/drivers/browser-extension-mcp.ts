@@ -39,18 +39,19 @@ function validProgressMeta(meta: unknown): boolean {
   const token = (meta as { progressToken?: unknown }).progressToken;
   return token === undefined || (typeof token === "string" && token.length <= 256) || (typeof token === "number" && Number.isSafeInteger(token));
 }
-/** Who lets an answer out. `begin` is called when a request arrives; its `answer` is that request's one way to stdout. */
+/** Who lets an answer out. `begin` is called when a request arrives; its `answer` is that request's one way to stdout. Letting it out takes a
+ * while, so `answer` also gets the request's `cancel`: one the client cancelled in that time is left unsaid. */
 export interface BrowserMcpRelease {
   reserve(bytes: number): Promise<void>;
   upstream(response: Response): Response;
-  begin(): { ready?: Promise<void>; answer(frame: string): Promise<void> };
+  begin(): { ready?: Promise<void>; answer(frame: string, cancel?: AbortSignal): Promise<void> };
   lost(): void;
 }
 /** A Murage turn's process: the turn's own release door decides (proxy-turn-release.ts). Without its binding nothing is answered. */
 const turnRelease: BrowserMcpRelease = {
   reserve: bytes => reserveProxyUpstream("browser-extension", bytes),
   upstream: response => proxyUpstreamResponse("browser-extension", response),
-  begin: () => ({ answer: frame => releaseProxyFrame("browser-extension", frame) }),
+  begin: () => ({ answer: (frame, cancel) => releaseProxyFrame("browser-extension", frame, cancel) }),
   lost: () => proxyTransportLost("browser-extension"),
 };
 /** The paired app's fetch: before every request that carries the pairing token, whoever listens on the configured port must prove it is
@@ -90,10 +91,11 @@ export function pairedClientRelease(config: BrowserExtensionMcpConfig, output: W
       let release: unknown;
       return {
         ready: ask({ method: "release/open" }).then(opened => { release = opened.release; }),
-        async answer(frame) {
+        async answer(frame, cancel) {
           const digest = createHash("sha256").update(frame).digest("hex");
           const spent = await ask({ method: "release/frame", params: { release, digest } });
           if (ended || spent.released !== digest) throw refused();
+          if (cancel?.aborted) return;
           await new Promise<void>((resolve, reject) => { NotModelRequest("Writes a released reply to the paired MCP app's own stdio; this adapter does not submit model inference", output.write(frame + "\n", error => error ? reject(refused()) : resolve())); });
         },
       };
@@ -128,9 +130,9 @@ export async function runBrowserExtensionMcp(options: { config: BrowserExtension
         readingUpstream = false;
         result=await boundedResponse(response);
         if(rpc.method==="tools/list")result={tools:listHeadlessBrowserTools((result as {tools?:unknown}|null)?.tools)};
-      } else {await one.answer(JSON.stringify({jsonrpc:"2.0",id:rpc.id,error:{code:-32601,message:"Method not available"}}));return;}
+      } else {await one.answer(JSON.stringify({jsonrpc:"2.0",id:rpc.id,error:{code:-32601,message:"Method not available"}}),cancel.signal);return;}
       if(cancel.signal.aborted)return;
-      await one.answer(JSON.stringify({jsonrpc:"2.0",id:rpc.id,result}));
+      await one.answer(JSON.stringify({jsonrpc:"2.0",id:rpc.id,result}),cancel.signal);
     }catch(error){
       if ((error as { code?: string })?.code === "MEMORY_CONTEXT_REVOKED") { release.lost(); throw error; }
       if(cancel.signal.aborted)return;
@@ -140,7 +142,7 @@ export async function runBrowserExtensionMcp(options: { config: BrowserExtension
         throw Object.assign(new Error("MEMORY_CONTEXT_REVOKED"), { code: "MEMORY_CONTEXT_REVOKED" });
       }
       const message=refusal?.text??EXTENSION_CALL_FAILED_TEXT;
-      await one.answer(JSON.stringify(rpc.method==="tools/call"?{jsonrpc:"2.0",id:rpc.id,result:{isError:true,...(refusal?{code:refusal.code}:{}),content:[{type:"text",text:message}]}}:{jsonrpc:"2.0",id:rpc.id,error:{code:-32000,message,...(refusal?{data:{code:refusal.code}}:{})}}));
+      await one.answer(JSON.stringify(rpc.method==="tools/call"?{jsonrpc:"2.0",id:rpc.id,result:{isError:true,...(refusal?{code:refusal.code}:{}),content:[{type:"text",text:message}]}}:{jsonrpc:"2.0",id:rpc.id,error:{code:-32000,message,...(refusal?{data:{code:refusal.code}}:{})}}),cancel.signal);
     }
   };
   const drain=async()=>{for(const line of lines.splice(0)){

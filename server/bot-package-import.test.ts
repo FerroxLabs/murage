@@ -338,3 +338,31 @@ it("legacy routine-level context inherits No limits without a duplicate stored o
     { routineLevel: true, noLimitsOrigin: "unproven" as const },
   ]) expect(autoVerdict(actor, "Bash", "echo routine", context).approve).toBeNull();
 });
+
+it("a ready-made bundle uses defaults on its fresh fallback bot with no access to the existing Chief", async () => {
+  const f = await fixture();
+  Object.assign(f.manifest.definition.package.routines[0]!, {
+    for: "chief", carryLastReport: true, prompt: "Review {{topic}}",
+    ask: [{ key: "topic", question: "Topic?", default: "Notes" }],
+  });
+  const contents = { manifest: f.manifest, payloads: new Map([...f.payloads].map(([path, text]) => [path, Buffer.from(text)])) };
+  const review = previewBotPackageContents(contents, { selection: f.options.selection });
+  await expect(review).resolves.toMatchObject({ summary: { routines: 1 } });
+  const preview = await review;
+  const imported = await importBotPackageContents({ ...f.options, contents,
+    expectedArchiveSha256: preview.archiveSha256, expectedReviewHash: preview.reviewHash, atomicCommit: () => {} });
+  expect(imported.routines[0]).toMatchObject({
+    botId: imported.bots[0]!.id, enabled: false, carryLastReport: true, permissionMode: "ask", prompt: expect.stringContaining('"Notes"'),
+  });
+  expect(imported.routines[0]!.botId).not.toBe(f.options.existingBots[0]!.id);
+});
+
+it("a carry-only ready-made bundle still runs under the draft ceiling", async () => {
+  const f = await fixture();
+  Object.assign(f.manifest.definition.package.routines[0]!, { carryLastReport: true });
+  const contents = { manifest: f.manifest, payloads: new Map([...f.payloads].map(([path, text]) => [path, Buffer.from(text)])) };
+  const preview = await previewBotPackageContents(contents, { selection: f.options.selection });
+  const imported = await importBotPackageContents({ ...f.options, contents,
+    expectedArchiveSha256: preview.archiveSha256, expectedReviewHash: preview.reviewHash, atomicCommit: () => {} });
+  expect(imported.routines[0]).toMatchObject({ enabled: false, carryLastReport: true, readyMade: "package", permissionMode: "ask" });
+});

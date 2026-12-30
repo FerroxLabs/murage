@@ -567,6 +567,7 @@ export const FIRST_RUN_COPY = {
       unfinishedHeading: "Sign in to Flux Router",
       tryAgain: "Try again",
       signedIn: "Signed in. Flux Router is connected.",
+      memory: "To save private chats to Flux, turn on memory in your Flux account and in Murage’s Memory settings.",
       signedInKey: "Your key is locked away on this computer.",
       signedInNext: "Next, your first job.",
       dismiss: "Not now",

@@ -175,9 +175,10 @@ function KeyBox({ copy, keyPresent, onChanged }: { copy: PhoneCopy; keyPresent: 
   return (
     <div className="mt-2 space-y-2">
       {keyPresent ? (
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span data-testid="phone-key-saved" className="text-[13px] text-ink">{copy("phoneCalls.key.saved")}</span>
-          <button type="button" className={secondary} disabled={busy} onClick={() => void act("remove")}>{copy("phoneCalls.key.remove")}</button>
+          <button type="button" aria-describedby="phone-remove-warning" className={secondary} disabled={busy} onClick={() => void act("remove")}>{copy("phoneCalls.key.remove")}</button>
+          <p id="phone-remove-warning" className={`w-full ${note}`}>{copy("phoneCalls.removeWarning")}</p>
         </div>
       ) : (
         <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); if (value.trim()) void act("save"); }}>

@@ -359,6 +359,15 @@ describe("Your day", () => {
 describe("Done today, the lead line and the team", () => {
   const done = (status: DoneRow["status"], extra: Partial<DoneRow> = {}): DoneRow => ({ id: `done:${status}`, runId: status, routineId: "r", botId: "b", title: "Inbox brief", line: null, status, tone: status === "completed" ? "ok" : "bad", botName: "Max", at: NOW, time: "10:00", ...extra });
   // The empty line is gone (1.0.27, owner: an empty block folds away): with nothing done the page has the last result or no card.
+  it.each(["failed", "missed", "cancelled"] as const)("keeps %s work visible without calling it done", status => {
+    const html = renderToStaticMarkup(createElement(DoneTodayCard, {
+      rows: [done(status), done("completed")], onOpen: vi.fn(), onOpenResults: vi.fn(),
+    }));
+    expect(html).toContain(">Results</h2>");
+    expect(html).not.toContain("Done today");
+    expect(html).toContain(`data-done="${status}"`);
+    expect(html).toContain('data-done="completed"');
+  });
   it("Done today: rows titled by routine; a quiet day shows the last result with its day", () => {
     const last = renderToStaticMarkup(createElement(DoneTodayCard, { last: true, when: () => "Tuesday 06:30", rows: [done("completed", { line: { raw: "Two invoices due" } })], onOpen: vi.fn(), onOpenResults: vi.fn() }));
     expect(last).toContain("Last result");
@@ -634,15 +643,15 @@ describe("Calm | Detailed (design 2b)", () => {
     expect(view).toContain('retryableLazy(() => import("./TeamToday")');
   });
 
-  const cost = (id: string, day: number, value: number | null): RoutineRun => ({ id, routineId: "r1", routineName: "Brief", target: "bot", botId: "a", runOn: "ember", scheduledFor: new Date(2026, 10, day, 8).getTime(), finishedAt: new Date(2026, 10, day, 9).getTime(), startedAt: new Date(2026, 10, day, 8, 58).getTime(), status: "completed", manual: false, createdAt: 0, cost: value } as RoutineRun);
+  const cost = (id: string, day: number, value: number | null): RoutineRun => ({ id, routineId: "r1", routineName: "Brief", target: "bot", botId: "a", runOn: "ember", scheduledFor: new Date(2026, 10, day, 8).getTime(), finishedAt: new Date(2026, 10, day, 9).getTime(), startedAt: new Date(2026, 10, day, 8, 58).getTime(), status: "completed", manual: false, createdAt: 0, cost: value, payer: { kind: "flux", name: "Flux", charge: value ?? undefined } } as RoutineRun);
   // The routines line beside it is gone (1.0.27): the lead line says what ran, Your day says what is next.
   it("the cost card: 7 div bars, today in the accent, a hollow bar for a day with no reported cost, values in its label", () => {
     const html = renderToStaticMarkup(createElement(SpendCard, { runs: [cost("a", 1, 0.2), cost("b", 2, null), cost("c", 3, 0.4), cost("d", 4, 0.3)], now: NOW, onOpenUsage: vi.fn() }));
-    expect(html).toContain("Reported routine cost");
+    expect(html).toContain("Routine cost");
     expect(html).toContain("$0.30 today");
     expect(html).toContain("Not enough days yet to compare.");
     expect(html).toContain("Routine runs only. Chats are on the Usage page.");
-    expect(html).toContain("See usage");
+    expect(html).toContain("See what each routine used");
     expect(html.match(/data-bar=/g)).toHaveLength(7);
     expect(html).toContain('data-bar="unreported"');
     expect(html).toMatch(/aria-label="Last 7 days: [^"]*\$0\.20[^"]*no cost reported[^"]*\$0\.30"/);
@@ -650,6 +659,17 @@ describe("Calm | Detailed (design 2b)", () => {
     expect(html.match(/data-on=""/g)).toHaveLength(1);
     // nothing reported: no card at all (1.0.27: an empty block folds away; was a line saying so)
     expect(renderToStaticMarkup(createElement(SpendCard, { runs: [], now: NOW, onOpenUsage: vi.fn() }))).toBe("");
+  });
+
+  it("names the routine engine even when the run chat has its own pick", () => {
+    const run = { ...cost("d", 4, null), threadId: "pinned" };
+    const bots = [{ id: "a", name: "Max", modelSelection: { instanceId: "primary" },
+      tasks: [{ threadId: "pinned", modelSelection: { instanceId: "other" } }] }] as never[];
+    const rows = [{ id: "done:d", runId: "d", routineId: "r1", botId: "a", title: "Brief", line: null, status: "completed" as const, tone: "ran" as const, botName: "Max", at: NOW, time: "09:00" }];
+    const html = renderToStaticMarkup(createElement(DoneDetailed, { rows, runs: [run], bots,
+      instances: [{ instanceId: "primary", displayName: "Primary" }, { instanceId: "other", displayName: "Other" }],
+      onOpen: vi.fn(), onOpenResults: vi.fn() }));
+    expect(html).toContain("runs on Primary");
   });
 
   it("Your team today lists every visible bot with its state, last and next; Done today detailed has the detail line", () => {
@@ -671,6 +691,6 @@ describe("Calm | Detailed (design 2b)", () => {
     const done = renderToStaticMarkup(createElement(DoneDetailed, { rows: doneRows, runs: [cost("d", 4, null)], bots, instances: [{ instanceId: "fuigo", displayName: "Fuigo" }], onOpen: vi.fn(), onOpenResults: vi.fn() }));
     // the time is at the row's right end, so the detail line does not repeat it (1.0.27; was "Max · 09:00 · took ...")
     expect(done).toContain("<span>09:00</span>");
-    expect(done).toContain("Max · took 2m 00s · no cost reported · runs on Fuigo");
+    expect(done).toContain("Max · took 2m 00s · Flux credit · no cost reported · runs on Fuigo");
   });
 });

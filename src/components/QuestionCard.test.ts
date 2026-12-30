@@ -165,6 +165,9 @@ describe("the keyboard", () => {
 
 describe("where the card stands", () => {
   it("reads its state from the persisted card alone", () => {
+    for (const settledOutcome of ["answered", "skipped", "expired", "closed"] as const) {
+      expect(render({ answered: "«redacted»", settledOutcome })).toContain(`data-question-state="${settledOutcome}"`);
+    }
     expect(questionCardState(card())).toBe("open");
     expect(questionCardState(card({ answered: "answer" }))).toBe("answered");
     expect(questionCardState(card({ answered: "skipped" }))).toBe("skipped");

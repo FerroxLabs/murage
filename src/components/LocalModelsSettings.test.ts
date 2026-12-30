@@ -18,7 +18,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 import type { LocalServerView } from "../../shared/local-models";
 import { cleanup, installDOMHarness, mount, settle } from "../testing/dom-harness";
-import { ServerCard } from "./LocalModelsSettings";
+import "@/lib/settings-copy";
+import { FrameDrafts } from "../lib/settings-drafts";
+import { LocalModelsSettings, ServerCard } from "./LocalModelsSettings";
 
 const fixture = vi.hoisted(() => ({ api: vi.fn() }));
 vi.mock("../state/store", async (original) => ({ ...(await original<typeof import("../state/store")>()), api: fixture.api }));
@@ -128,7 +130,72 @@ describe("M10 Ollama cloud model card", () => {
         surfaces: { chat: false, responses: false, messages: false }, context: { contextWindow: 4_096, source: "ollama-ps", loaded: true }, testedAt: 1, durationMs: 1 },
     }],
   });
+  it.each(["add type", "edit type", "remove key"])("protects a local server draft with only %s changed", async change => {
+    const checks = new Set<() => boolean>();
+    const dirty = () => [...checks].some(check => check());
+    fixture.api.mockResolvedValue({ servers: [{ ...ollama(false), hasKey: true }] });
+    mount(h(FrameDrafts.Provider, { value: checks }, h(LocalModelsSettings)));
+    await settle();
+    const label = change === "add type" ? "Add a server" : "Edit desktop";
+    act(() => [...document.querySelectorAll("button")].find(b => b.textContent === label)!.click());
+    const select = document.querySelector<HTMLSelectElement>("form select")!;
+    const original = select.value;
+    const toggle = () => act(() => {
+      if (change === "remove key") document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+      else {
+        select.value = select.value === original ? "lmstudio" : original;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    });
+    expect(dirty()).toBe(false);
+    toggle();
+    expect(dirty()).toBe(true);
+    toggle();
+    expect(dirty()).toBe(false);
+    expect(fixture.api).toHaveBeenCalledTimes(1);
+  });
+
   const card = (server: LocalServerView, onChanged = vi.fn()) => mount(h(ServerCard, { server, now: 1, onChanged, onTested: vi.fn() }));
+
+  it("a failed 64K copy shows the Modelfile before the command and does not guess the cause", async () => {
+    const modelfile = "FROM fixture-model:big\nPARAMETER num_ctx 65536\n";
+    const command = "ollama create fixture-model:big-64k -f Modelfile";
+    fixture.api.mockResolvedValue({ status: "instructions", reason: "create-failed", modelfile, command });
+    card(ollama(false));
+    await settle();
+    const offer = [...document.querySelectorAll("button")].find(b => b.textContent === "Create a 64K copy")!;
+    await act(async () => offer.click());
+    await settle();
+    const message = document.querySelector('[role="alert"]')?.textContent ?? "";
+    expect(message).toContain(modelfile);
+    expect(message).toContain("save the first two lines in a file named Modelfile");
+    expect(message.indexOf(command)).toBeGreaterThan(message.indexOf(modelfile));
+    expect(message).not.toMatch(/version/i);
+  });
+
+  it("a detected server offers a key for its displayed address", async () => {
+    const server = { ...ollama(false), id: "ollama", source: "detected" as const, editable: false };
+    const changed = vi.fn();
+    fixture.api.mockResolvedValue({ server });
+    card(server, changed);
+    await settle();
+    const button = [...document.querySelectorAll("button")].find(b => b.textContent === "Add a key");
+    expect(button).toBeDefined();
+    await act(async () => button!.click());
+    expect(document.querySelector('input[type="password"]')).toBeTruthy();
+    expect(document.querySelector('input[aria-label^="Address"]')).toBeNull();
+    const input = document.querySelector<HTMLInputElement>('input[type="password"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "fixture");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => input.form!.requestSubmit());
+    expect(fixture.api).toHaveBeenCalledWith("/api/local-models/servers/ollama", {
+      method: "PATCH", body: JSON.stringify({ address: server.address, apiKey: "fixture" }),
+    });
+    expect(changed).toHaveBeenCalledOnce();
+    expect(document.querySelector('input[type="password"]')).toBeNull();
+  });
 
   it("W8b shows Runs on ollama.com under a cloud model's name, and not under a local one", async () => {
     card(ollama(true));

@@ -27,7 +27,9 @@ mount its agents, memory, computer, phone or app tools on Pi.
   LM Studio at `:1234`, llama.cpp (or oMLX) at `:8080`, vLLM at `:8000`,
   SGLang at `:30000`, EXO at `:52415` and Unsloth at `:8888`. A server that
   answers shows up on its own, with its models and the context each one
-  loaded. If nothing answers, the section says where it looked.
+  loaded. Choose **Add a key** on that server to save a key for its address.
+  If a server needs a key before it answers, use **Add a server** with the
+  same address and key. If nothing answers, the section says where it looked.
 - **Add a server.** For a server on another port, on your home network, on
   your tailnet or behind https, choose **Add a server** and enter its address,
   e.g. `192.168.1.20:8080` or `https://gpu.example.com`. Murage detects the
@@ -75,7 +77,7 @@ Either:
 
 - choose **Create a 64k copy** on the model in Local models, which runs
   `ollama create` with `num_ctx 65536` for you (Murage checks the copy
-  really has it, and shows the exact steps if your Ollama is too old), or
+  really has it, and shows the Modelfile and command if it cannot confirm the copy), or
 - start Ollama with `OLLAMA_CONTEXT_LENGTH=65536` to raise it for every model.
 
 **KV cache.** Extreme KV-cache quantization (`q4_0`) noticeably degrades tool

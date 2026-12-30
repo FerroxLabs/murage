@@ -271,7 +271,7 @@ export function useRequestAnswer(threadId: string, card: OptionCardData, botName
         botName,
         onDevicePrompt: hooks?.devicePrompt,
       },
-      { onSuccess: body => { answer = body as Record<string, unknown>; }, onError: (message, code) => {
+      { onReply: body => { answer = body as Record<string, unknown>; }, onError: (message, code) => {
         failed = true;
         if (code === "delivery_failed_terminal" && (!hooks || hooks.live())) setClosed(true);
         failure = code === "cancelled" ? "" : message || "This answer could not be sent. Open the request instead.";

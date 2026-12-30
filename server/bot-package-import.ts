@@ -7,7 +7,7 @@ import { readBotPackageArchive } from "./bot-package-archive.ts";
 import { createBotPackageExportPreview, MAX_BOT_PACKAGE_ENTRIES, MAX_BOT_PACKAGE_EXPANDED_BYTES, normalizeBotPackagePath, parseBotPackageManifest, type BotPackageSelection } from "./bot-package-manifest.ts";
 import { ImportScanCancelled, scanBotPackageForImportAsync } from "./bot-package-guard-runner.ts";
 import { verifyOfficialPackage } from "./package-signature.ts";
-import { packageAgentAsMember } from "./bot-package.ts";
+import { packageAgentAsMember, packageRoutineInput } from "./bot-package.ts";
 import { importedMemberProfile } from "./team-manifest.ts";
 import { isSkillName, parseSkillMd } from "./skills.ts";
 import type { ModelSelection } from "./contracts.ts";
@@ -257,11 +257,7 @@ function prepare(intake: Intake, inspected: ReturnType<typeof inspect>, options:
     const botId = ids.get(routine.agent);
     if (!botId) fail("MISSING_ROUTINE_OWNER");
     result.routines.push({
-      id: freshId(), name: routine.name, prompt: routine.prompt, target: "bot", botId,
-      // Paused until enabled; omit a level so this routine inherits its owner bot.
-      runOn: routine.runOn, enabled: false, schedule: structuredClone(routine.schedule),
-      durationMinutes: routine.durationMinutes,
-      ...(routine.timeoutMinutes === undefined ? {} : { timeoutMinutes: routine.timeoutMinutes }),
+      id: freshId(), target: "bot", ...packageRoutineInput(routine, botId),
       nextRunAt: null, createdAt: at, updatedAt: at,
     });
   }

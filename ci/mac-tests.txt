@@ -384,6 +384,7 @@ server/conversation-deletion.test.ts
 server/copy-charge-1025.test.ts
 server/drivers/acp/fuigo-1048-pscope.test.ts
 server/drivers/acp/setup-boundary.test.ts
+server/drivers/chat-mcp-own-mounts-1026.test.ts
 server/drivers/headless-browser-proxy.test.ts
 server/drivers/process-tree.test.ts
 server/drivers/warm-pool-mac-memory-1027.test.ts
@@ -398,6 +399,7 @@ server/fuigo-paths.test.ts
 server/host-power.test.ts
 server/host/hosted-s1a.test.ts
 server/index-2.test.ts
+server/installation-archive.test.ts
 server/io-page-charge-1025.test.ts
 server/mac-folder-prompt.test.ts
 server/memory-proof-reclaim-restart.e2e.test.ts
@@ -420,3 +422,4 @@ server/wipe-guard/shim-start-1027.test.ts
 shared/mac-folder-prompt-plist.test.ts
 src/components/ReconnectAppsBanner.mac-inset.test.ts
 src/e2e/b10-generated-code-sandbox.offline.node-test.ts
+server/screen-lock-api.test.ts

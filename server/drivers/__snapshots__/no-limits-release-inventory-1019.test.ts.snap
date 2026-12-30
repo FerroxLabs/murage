@@ -471,6 +471,7 @@ exports[`R10h complete provider allow/frame/transport structure is inventoried 1
     "runHostComputerProxy :: process.stderr.write(\`host-computer proxy output failed: \${error instanceof Error ? error.message : String(error)}\\n\`)",
   ],
   "http-text-only.ts": [
+    "httpTextOnlyTurn :: write()",
     "httpTextOnlyTurn :: gate.send(<callback>)",
   ],
   "memory-proxy.ts": [

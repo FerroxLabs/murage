@@ -105,8 +105,8 @@ public class PhoneJobCardTest {
                 Arrays.asList("current_item=Original", "id=event", "title=New title", "start=" + start, "end=" + end, "location=", "notes=New notes")},
             {"reminders.add", PhoneJobRunner.json("title", "Buy milk", "due", start, "notes", "Two bottles"), Arrays.asList("title=Buy milk", "due=" + start, "notes=Two bottles")},
             {"reminders.complete", PhoneJobRunner.json("id", "reminder"), Arrays.asList("current_item=Original", "id=reminder", "completed=@yes")},
-            {"alarms.set", PhoneJobRunner.json("hour", 7, "minute", 5, "label", "Wake"), Arrays.asList("time=07:05", "label=Wake")},
-            {"alarms.timer", PhoneJobRunner.json("seconds", 90, "label", "Tea"), Arrays.asList("seconds=90", "label=Tea")},
+            {"alarms.set", PhoneJobRunner.json("hour", 7, "minute", 5, "label", "Wake"), Collections.singletonList("label=Wake")},
+            {"alarms.timer", PhoneJobRunner.json("seconds", 90, "label", "Tea"), Collections.singletonList("label=Tea")},
             {"messages.compose", PhoneJobRunner.json("to", new JSONArray().put("+123"), "body", "Hello"), Arrays.asList("message=Hello")}
         };
         for (Object[] row : cases) {
@@ -126,4 +126,31 @@ public class PhoneJobCardTest {
         }
     }
 
+    @Test public void clockOffersKeepEveryUnitAndSeparateLabel() {
+        for (int[] row : new int[][]{{1,0,0,1}, {59,0,0,59}, {60,0,1,0}, {90,0,0,90}, {300,0,5,0},
+                {3600,1,0,0}, {5400,1,30,0}, {5401,1,30,1}, {86400,24,0,0}}) {
+            PhoneJobsContract.Offer value = offer("alarms.timer", PhoneJobRunner.json("seconds", row[0], "label", "Tea"));
+            PhoneJobCardModel card = new PhoneJobCardModel(value, value.decodedArgs(), null, 1, ignored -> {});
+            assertArrayEquals(Arrays.copyOfRange(row, 1, 4), card.timerUnits);
+            assertEquals(1, card.details.size()); assertEquals("Tea", card.details.get(0).value);
+        }
+        PhoneJobCardModel alarm = new PhoneJobCardModel(offer("alarms.set", PhoneJobRunner.json("hour", 7, "minute", 30)), 1, ignored -> {});
+        assertEquals(27000000L, alarm.alarmTime.getTime());
+        assertTrue(alarm.details.isEmpty());
+    }
+
+    @Test public void noticesReplaceChoicesAndOnlyCloseOnce() {
+        for (boolean timer : new boolean[]{true, false}) for (PhoneJobRunner.AlarmNotice reason : PhoneJobRunner.AlarmNotice.values()) {
+            PhoneJobCardModel card = new PhoneJobCardModel("Ember", "alarms", "", "Studio", 1, ignored -> fail());
+            int[] closed = {0};
+            card.alarmNotice(timer, reason, () -> closed[0]++);
+            assertEquals(PhoneJobCardModel.State.NOTICE, card.state());
+            assertEquals(reason, card.notice);
+            int failure = timer ? R.string.phone_timer_failed : R.string.phone_alarm_failed;
+            int sent = timer ? R.string.phone_timer_delivery : R.string.phone_alarm_delivery;
+            assertEquals(reason == PhoneJobRunner.AlarmNotice.DELIVERY ? sent : failure, card.noticeTitle);
+            card.choose(true); card.choose(false); card.close(); card.close();
+            assertEquals(1, closed[0]); assertEquals(PhoneJobCardModel.State.DISMISSED, card.state());
+        }
+    }
 }

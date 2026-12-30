@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { LOCAL_DETECTION_TARGETS, type LocalModelsListResponse, type LocalServerView } from "../shared/local-models.ts";
 import { requiresDesktopAuthority } from "./desktop-policy.ts";
 import { ensureDroidInjectModel } from "./drivers/acp/droid.ts";
-import { ensureFuigoLocalModel, fuigoLocalSlug } from "./drivers/acp/fuigo.ts";
+import { ensureFuigoLocalModel, fuigoLocalSlug, removeFuigoLocalHost } from "./drivers/acp/fuigo.ts";
 import { ensureGrokInjectSlug } from "./drivers/acp/grok.ts";
 import { ensureHermesInjectProvider } from "./drivers/acp/hermes.ts";
 import { ensureKimiInjectAlias } from "./drivers/acp/kimi.ts";
@@ -179,6 +179,108 @@ describe("Local models list and add (spec V1, A1)", () => {
     expect(body.servers).toEqual([]);
     expect(body.looked).toEqual(LOCAL_DETECTION_TARGETS);
     expect(body.looked.map((target) => target.address)).toContain("127.0.0.1:8080");
+  });
+
+  it.each(["value", "label", "address"] as const)("keeps a revised choice on reset (%s)", async field => {
+    const pick = "vllm::" + MODEL, address = "http://127.0.0.1:8000/v1";
+    const id = ensureDroidInjectModel(pick, env());
+    const path = join(home, ".factory/settings.json");
+    const settings = JSON.parse(readFileSync(path, "utf8"));
+    const row = settings.customModels[0];
+    expect(row.id).toBe(id);
+    if (field === "value") row.apiKey = "personal";
+    if (field === "label") row.displayName = MODEL + " (Studio)";
+    if (field === "address") row.baseUrl = "http://127.0.0.1:9123/v1";
+    const edited = JSON.stringify(settings);
+    writeFileSync(path, edited);
+    const saved = await route()(request("PATCH", "/api/local-models/servers/vllm", { address, apiKey: KEY }));
+    expect(saved.status).toBe(200);
+    const url = "/api/local-models/servers/" + (saved.body as { server: LocalServerView }).server.id;
+    expect((await route()(request("PATCH", url, { address, apiKey: null }))).status).toBe(200);
+    expect(readFileSync(path, "utf8") === edited).toBe(true);
+    expect((await route()(request("DELETE", url))).status).toBe(200);
+    expect(readFileSync(path, "utf8") === edited).toBe(true);
+  });
+
+  it("updates the existing Droid row for a detected server and retires its key on removal", async () => {
+    const pick = "vllm::" + MODEL;
+    const id = ensureDroidInjectModel(pick, env());
+    const rows = () => JSON.parse(readFileSync(join(home, ".factory", "settings.json"), "utf8")).customModels;
+    const address = "http://127.0.0.1:8000/v1";
+    expect(rows()).toMatchObject([{ id, baseUrl: address, apiKey: "local" }]);
+    const saved = await route()(request("PATCH", "/api/local-models/servers/vllm", { address, apiKey: KEY }));
+    expect(saved.status).toBe(200);
+    const server = (saved.body as { server: LocalServerView }).server;
+    expect(ensureDroidInjectModel(pick, env())).toBe(id);
+    expect(rows()).toMatchObject([{ id, baseUrl: address, apiKey: KEY }]);
+    expect(ensureDroidInjectModel(server.id + "::" + MODEL, env())).toBe(id);
+    expect((await route()(request("DELETE", "/api/local-models/servers/" + server.id))).status).toBe(200);
+    expect(JSON.stringify(rows())).not.toContain(KEY);
+  });
+
+  it("keeps a revised choice beside a new selection through restart and removal", async () => {
+    const pick = "vllm::" + MODEL, address = "http://127.0.0.1:8000/v1";
+    const original = ensureDroidInjectModel(pick, env());
+    const path = join(home, ".factory/settings.json");
+    const rows = () => JSON.parse(readFileSync(path, "utf8")).customModels;
+    const edited = { ...rows()[0], apiKey: "personal" };
+    writeFileSync(path, JSON.stringify({ customModels: [edited] }, null, 2) + "\n");
+    const saved = await route()(request("PATCH", "/api/local-models/servers/vllm", { address, apiKey: KEY }));
+    const server = (saved.body as { server: LocalServerView }).server;
+    const selected = ensureDroidInjectModel(pick, env());
+    expect(selected).not.toBe(original);
+    expect(rows()[0]).toStrictEqual(edited);
+    expect(rows()[1]).toMatchObject({ id: selected, baseUrl: address, apiKey: KEY });
+    configureLocalServerStore(join(root, "data"));
+    expect(ensureDroidInjectModel(pick, env())).toBe(selected);
+    expect((await route()(request("DELETE", "/api/local-models/servers/" + server.id))).status).toBe(200);
+    expect(rows()).toStrictEqual([edited]);
+  });
+
+  it("a detected server that needs a key to answer can be added by address", async () => {
+    const address = "http://127.0.0.1:1234/v1";
+    const saved = await route()(request("POST", "/api/local-models/servers", { address, apiKey: KEY, kind: "lmstudio" }));
+    expect(saved.status).toBe(201);
+    expect(JSON.stringify(saved.body)).not.toContain(KEY);
+    expect(localHost("lmstudio")?.apiKey).toBe(KEY);
+    const id = (saved.body as { server: { id: string } }).server.id;
+    expect((await route()(request("DELETE", "/api/local-models/servers/" + id))).status).toBe(200);
+    expect(localHost("lmstudio")?.id).toBe("lmstudio");
+    expect(localHost("lmstudio")?.apiKey).not.toBe(KEY);
+  });
+
+  it("a detected server accepts a key only for its address and keeps existing picks usable", async () => {
+    const address = "http://127.0.0.1:11434/v1";
+    const url = "/api/local-models/servers/ollama";
+    const save = (address: string, apiKey: string | null) => route()(request("PATCH", url, { address, apiKey }));
+    const mismatch = await save("http://127.0.0.1:1234/v1", KEY);
+    expect(mismatch.status).toBe(409);
+    expect(mismatch.body).toMatchObject({ code: "address-changed", address, hasKey: false });
+    expect(localHost("ollama")?.apiKey).not.toBe(KEY);
+    const saved = await save(address, KEY);
+    expect(saved.status).toBe(200);
+    expect(JSON.stringify(saved.body)).not.toContain(KEY);
+    expect((await save(address, "other")).status).toBe(409);
+    for (const name of ["ollama", "local_ollama"]) expect(localHost(name)?.apiKey).toBe(KEY);
+    expect(localHost("lmstudio")?.apiKey).not.toBe(KEY);
+    configureLocalServerStore(join(root, "data"));
+    const origins = new Set<string>();
+    const list = createLocalModelsRoute({ env, fetchImpl: async (url, init) => {
+      if (new Headers(init?.headers).get("authorization") === "Bearer " + KEY) {
+        origins.add(new URL(String(url)).origin);
+        return Response.json({ data: [{ id: MODEL }] });
+      }
+      throw new TypeError("offline");
+    } });
+    const answer = await list(request("GET", "/api/local-models"));
+    expect([...origins]).toEqual([new URL(address).origin]);
+    const rows = (answer.body as LocalModelsListResponse).servers.filter(row => row.address === address);
+    expect(rows).toEqual([expect.objectContaining({ hasKey: true, editable: true })]);
+    expect(JSON.stringify(answer.body)).not.toContain(KEY);
+    expect(decodeInjectId("local_ollama::" + MODEL)?.host).toBe(rows[0]!.id);
+    const clear = await route()(request("PATCH", "/api/local-models/servers/" + rows[0]!.id, { address, apiKey: null }));
+    expect(clear.status).toBe(200);
+    expect(localHost("local_ollama")?.apiKey).not.toBe(KEY);
   });
 
   it("adds a server, auto-detects llama.cpp, reads its context and never echoes the key", async () => {
@@ -406,6 +508,75 @@ describe("engine writers accept an added server and remove what they wrote (spec
     expect(statSync(join(hermes, "config.yaml")).mode & 0o777).toBe(0o600);
   });
 
+  const writers = [
+    ["Droid", ".factory/settings.json", ensureDroidInjectModel],
+    ["Pi", ".pi/agent/models.json", ensurePiInjectModel],
+    ["Qwen", ".qwen/settings.json", ensureQwenInjectModel],
+    ["OpenCode", ".config/opencode/opencode.json", ensureOpenCodeInjectModel],
+    ["Hermes", ".hermes/config.yaml", ensureHermesInjectProvider],
+    ["Kimi", ".kimi-code/config.toml", ensureKimiInjectAlias],
+    ["Grok", ".grok/config.toml", ensureGrokInjectSlug],
+    ["Fuigo", ".fuigo/config.toml", ensureFuigoLocalModel],
+  ] as const;
+  for (const [engine, file, write] of writers) {
+    it.each(["reuse", "remove", "move"])(`${engine} retains a revised entry on %s`, async action => {
+      const server = await addFixtureHost((await llamaServer()).root);
+      const pick = server.id + "::" + MODEL, path = join(home, file);
+      mkdirSync(join(home, ".grok"), { recursive: true });
+      const read = () => readFileSync(path, "utf8");
+      const first = write(pick, env());
+      const original = read();
+      const edited = action === "move" ? original.replace(server.address, "http://127.0.0.1:9123/v1") : original.replace(engine === "Fuigo" ? /env_key = ".*"/ : KEY,
+        engine === "Fuigo" ? 'env_key = "OTHER"' : "personal");
+      expect(edited !== original).toBe(true);
+      writeFileSync(path, edited);
+      configureLocalServerStore(join(root, "data"));
+      if (action !== "remove") {
+        const turn = env(), selected = write(pick, turn);
+        if (engine === "Qwen") {
+          expect(selected).toBe(MODEL);
+          expect(read() === edited).toBe(true);
+        } else {
+          expect(selected).not.toEqual(first);
+          expect(write(pick, env())).toEqual(selected);
+        }
+      }
+      expect((await route()(request("DELETE", "/api/local-models/servers/" + server.id))).status).toBe(200);
+      expect(read().trim() === edited.trim()).toBe(true);
+    });
+  }
+
+  it("uses the same model in the private launch folder without claiming the copy", async () => {
+    const server = await addFixtureHost((await llamaServer()).root);
+    const pick = server.id + "::" + MODEL;
+    const original = ensureFuigoLocalModel(pick, env());
+    const copy = join(root, "launch");
+    mkdirSync(copy);
+    const path = join(copy, "config.toml");
+    const text = readFileSync(join(home, ".fuigo/config.toml"), "utf8");
+    writeFileSync(path, text);
+    expect(ensureFuigoLocalModel(pick, { ...env(), FUIGO_HOME: copy })).toBe(original);
+    expect(readFileSync(path, "utf8")).toBe(text);
+    expect(removeFuigoLocalHost(localHost(server.id)!, { ...env(), FUIGO_HOME: copy })).toBe("absent");
+    expect(readFileSync(path, "utf8")).toBe(text);
+  });
+
+  it("leaves an older choice in place when its record is missing", async () => {
+    const server = await addFixtureHost((await llamaServer()).root);
+    const pick = server.id + "::" + MODEL;
+    const original = ensureDroidInjectModel(pick, env());
+    const path = join(home, ".factory/settings.json");
+    const before = readFileSync(path, "utf8");
+    const store = join(root, "data/local-models/local-servers.json");
+    const data = JSON.parse(readFileSync(store, "utf8"));
+    writeFileSync(store, JSON.stringify({ version: data.version, servers: data.servers }));
+    configureLocalServerStore(join(root, "data"));
+    expect(ensureDroidInjectModel(pick, env())).not.toBe(original);
+    expect((await route()(request("DELETE", "/api/local-models/servers/" + server.id))).status).toBe(200);
+    expect(readFileSync(path, "utf8") === before).toBe(true);
+    expect(readFileSync(store, "utf8").includes(KEY)).toBe(false);
+  });
+
   it("writes every engine entry with the probed window, then removes only those on delete", async () => {
     const llama = await llamaServer();
     const server = await addFixtureHost(llama.root);
@@ -443,6 +614,7 @@ describe("engine writers accept an added server and remove what they wrote (spec
     expect(fuigoToml).toContain("context_window = 65536");
     expect(fuigoToml).not.toContain(KEY);
 
+    configureLocalServerStore(join(root, "data"));
     const removed = await route()(request("DELETE", `/api/local-models/servers/${server.id}`));
     expect(removed.status).toBe(200);
     const cleanup = (removed.body as { cleanup: Array<{ engine: string; status: string }> }).cleanup;

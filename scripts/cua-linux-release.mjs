@@ -1,3 +1,4 @@
+import { verifyGlibcFloor, verifyNeededLibraries } from "./linux-floor.mjs";
 import { isRetryableStatus, mirrorUrlFor } from "./download-retry.mjs";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -580,4 +581,14 @@ export async function stageLinuxCua({
   }
 
   return { stageDirectory, source: archivePath ? "archive" : "official-release", manifest: releaseManifest() };
+}
+
+export async function buildCuaDisplay(root) {
+  const display = path.join(root, "dist-native", "cua-x11.so");
+  await run("cc", [
+    "-std=gnu11", "-O2", "-Wall", "-Werror", "-fPIC", "-shared", "-Wl,-z,relro,-z,now",
+    path.join(root, "native/cua-x11/display.c"), "-o", display, "-Wl,--no-as-needed", "-l:libdl.so.2",
+  ]);
+  verifyGlibcFloor((await run("objdump", ["-T", display])).stdout);
+  verifyNeededLibraries((await run("readelf", ["-d", display])).stdout, ["libc.so.6", "libdl.so.2"]);
 }

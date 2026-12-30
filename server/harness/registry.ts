@@ -82,6 +82,8 @@ const SERVER_PLATFORMS = new Set(["darwin", "win32", "linux"]);
 /** The install descriptor with the server's own OS on it. */
 export function withServerPlatform(install: EngineInstall | undefined, platform: string = process.platform): EngineInstall | undefined {
   if (!install) return undefined;
+  // Only the Terminal recipe has checked this executable for device-code support.
+  if (process.env.MURAGE_CLOUD_ROLE !== "home" && install.signInCommand === "codex login --device-auth") install = { ...install, signInCommand: "codex login" };
   return SERVER_PLATFORMS.has(platform) ? { ...install, platform: platform as "darwin" | "win32" | "linux" } : install;
 }
 
@@ -471,7 +473,9 @@ export class ProviderRegistry {
       if (!name) return [];
       const cached = candidatesByName.get(name);
       if (cached) return cached;
-      const found = findEngineCliCandidates(name, { PATH: augmentedPath() }, probeFolder(), !dueOnly);
+      let cwd: string;
+      try { cwd = probeFolder(); } catch { return []; }
+      const found = findEngineCliCandidates(name, { PATH: augmentedPath() }, cwd, !dueOnly);
       candidatesByName.set(name, found);
       return found;
     };

@@ -341,6 +341,18 @@ export class IndependentThreadRuns<T> {
     return this.current(owner) && this.runs.get(owner.threadId)?.phase === "rebuilding";
   }
 
+  /** End setup waits even if the Stop's writes fail. Leave the phase for normal cancellation and its close receipt. */
+  stopWaiting(owner: TurnOwner): void {
+    if (this.runs.get(owner.threadId)?.phase !== "setup") return;
+    for (const queue of [this.slotWaiters, this.waiters]) {
+      const index = queue.findIndex(waiter => sameOwner(waiter.owner, owner));
+      if (index < 0) continue;
+      queue.splice(index, 1)[0].resolve(false);
+      this.pump();
+      return;
+    }
+  }
+
   cancel(owner: TurnOwner): boolean {
     const run = this.runs.get(owner.threadId);
     if (!run || !this.current(owner)) return false;

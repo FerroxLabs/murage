@@ -54,6 +54,7 @@ beforeAll(async () => {
       const req = typeof input === 'string' || input instanceof URL ? null : input;
       const url = new URL(req ? req.url : String(input));
       if (url.hostname === 'api.fluxrouter.ai' || url.hostname === 'fluxrouter.ai') {
+        if (url.pathname === '/v1/memory/status') return Response.json({ status: 'on', account: 'a'.repeat(16) });
         const hdrs = Object.fromEntries(new Headers(init?.headers ?? req?.headers).entries());
         const text = init?.body ? String(init.body) : '';
         if (url.pathname === '/v1/chat/completions') {
@@ -96,6 +97,12 @@ beforeAll(async () => {
       }
       if (url.hostname === '127.0.0.1' || url.hostname === 'localhost') return original(input, init);
       throw new Error('external fetch refused by the isolated live-contract fixture');
+    };
+    // Exercise the driver contract with an explicitly stamped turn through the registry.
+    const { FluxMemoryCapture } = await import(${JSON.stringify(new URL("./flux-memory-capture.ts", import.meta.url).href)});
+    FluxMemoryCapture.prototype.prepareRecall = async function (turn) {
+      const space = this.readSpace(turn);
+      return space ? { fluxReadSpaces: [space] } : {};
     };
   ` });
   const proof = await api("GET", "/api/desktop-secret", undefined);

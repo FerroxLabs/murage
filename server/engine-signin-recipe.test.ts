@@ -16,7 +16,7 @@ import { admittedFixtureInstance } from "./testing/mcp-admission-fixture.ts";
 import { recordEvents } from "./testing/events.ts";
 import { describe, expect, it, vi } from "vitest";
 import { BUILT_IN_DRIVERS } from "./drivers/builtIn.ts";
-import { buildEngineSigninRecipe, buildSigninEnv, ENGINE_SIGNIN_TABLE, resolveSigninArgv, SIGNIN_ACCOUNT_ROOT_KEYS, SIGNIN_OPENER_ENV } from "./engine-signin-recipe.ts";
+import { accountCommand, buildEngineSigninRecipe, buildSigninEnv, ENGINE_SIGNIN_TABLE, resolveSigninArgv, SIGNIN_ACCOUNT_ROOT_KEYS, SIGNIN_OPENER_ENV } from "./engine-signin-recipe.ts";
 
 const HOSTILE: Record<string, string> = {
   ANTHROPIC_API_KEY: "x", ANTHROPIC_AUTH_TOKEN: "x", ANTHROPIC_BASE_URL: "https://evil.example", CLAUDE_CODE_OAUTH_TOKEN: "x", CLAUDE_CODE_OAUTH_REFRESH_TOKEN: "x",
@@ -89,7 +89,7 @@ describe("the sign-in environment", () => {
 
   it("refuses a row that names anything but an account root, however it got there", () => {
     const { env } = buildSigninEnv({ ...base, row: { accountKeys: ["SSL_CERT_FILE", "BASH_ENV", "LD_PRELOAD", "HTTP_PROXY", "CODEX_HOME"] },
-      instanceEnvironment: { SSL_CERT_FILE: "/tmp/ca", BASH_ENV: "/tmp/evil", LD_PRELOAD: "/tmp/e.so", HTTP_PROXY: "x", CODEX_HOME: "/c" }, account: { SSL_CERT_FILE: "/tmp/ca" } });
+      instanceEnvironment: { SSL_CERT_FILE: "/tmp/ca", BASH_ENV: "/tmp/evil", LD_PRELOAD: "/tmp/e.so", HTTP_PROXY: "x", CODEX_HOME: "/other" }, account: { HOME: "/home/sam", SSL_CERT_FILE: "/tmp/ca", BASH_ENV: "/tmp/evil", CODEX_HOME: "/c" } });
     expect(env).toEqual({ ...user, PATH: "/server/path", HOME: "/home/sam", CODEX_HOME: "/c" });
   });
 
@@ -152,6 +152,18 @@ describe("the sign-in executable", () => {
 describe("the recipe", () => {
   const input = { label: "Codex", cli: "codex", source: { HOME: "/home/sam", OPENAI_API_KEY: "x" }, searchPath: "/p", platform: "linux" as NodeJS.Platform, resolve: (cli: string, args: string[]) => ({ command: cli, args }), candidates: () => ["/bin/codex"], realpath: (file: string) => file };
 
+  it.each([["qwenAgent", "qwen", ".qwen"], ["deepseekAgent", "dsh", ".dsh"]])("%s opens its own setup without passing credentials", (driverKind, cli, folder) => {
+    const recipe = buildEngineSigninRecipe({ ...input, driverKind, cli, candidates: () => ["/bin/" + cli], source: { HOME: "/home/fixture", DEEPSEEK_API_KEY: "unused" } });
+    expect(recipe).toMatchObject({ kind: "terminal", argv: cli === "dsh" ? ["/bin/dsh", "web"] : ["/bin/qwen"], accountRoot: "/home/fixture/" + folder });
+    expect(JSON.stringify(recipe)).not.toContain("unused");
+    expect(BUILT_IN_DRIVERS.find(driver => driver.driverKind === driverKind)?.install?.signInCommand).toBe(cli === "dsh" ? "dsh web" : "qwen");
+    if (cli === "dsh") {
+      const account = { DSH_HOME: "/home/fixture/second" };
+      expect(buildEngineSigninRecipe({ ...input, driverKind, cli, candidates: () => ["/bin/dsh"], instanceEnvironment: account }))
+        .toMatchObject({ accountRoot: account.DSH_HOME, accountEnv: account });
+    }
+  });
+
   it.each(["linux", "darwin", "win32"] as const)("every sign-in row uses only desktop account names on %s", platform => {
     const instanceEnvironment = { ...HOSTILE, USER: "override", LOGNAME: "override", username: "override", UserDomain: "override" };
     for (const [driverKind, row] of Object.entries(ENGINE_SIGNIN_TABLE)) {
@@ -168,14 +180,14 @@ describe("the recipe", () => {
   });
 
   it("holds the contract's fields, and no text from a caller", () => {
-    expect(buildEngineSigninRecipe({ ...input, driverKind: "codex" })).toEqual({ kind: "headless", driverKind: "codex", argv: ["/bin/codex", "login"], env: { ...user, PATH: "/p", HOME: "/home/sam" }, unsetKeys: ["OPENAI_API_KEY"], accountRoot: "/home/sam/.codex", accountEnv: user, label: "Codex" });
+    expect(buildEngineSigninRecipe({ ...input, driverKind: "codex" })).toEqual({ kind: "headless", driverKind: "codex", argv: ["/bin/codex", "login"], env: { ...user, PATH: "/p", HOME: "/home/sam" }, unsetKeys: ["OPENAI_API_KEY"], accountRoot: "/home/sam/.codex", accountEnv: user, accountUnset: ["CODEX_HOME"], label: "Codex" });
   });
   it("carries the account name and root alone for a terminal, never the rest of the sign-in env", () => {
     expect(buildEngineSigninRecipe({ ...input, driverKind: "codex", instanceEnvironment: { CODEX_HOME: "/acct" } }).accountEnv).toEqual({ ...user, CODEX_HOME: "/acct" });
   });
   it("names the folder the sign-in writes to", () => {
     expect(buildEngineSigninRecipe({ ...input, driverKind: "codex", instanceEnvironment: { CODEX_HOME: "/acct" } }).accountRoot).toBe("/acct");
-    expect(buildEngineSigninRecipe({ ...input, driverKind: "claudeAgent", cli: "claude", account: { CLAUDE_CONFIG_DIR: "/acct/c" }, accountRoot: "/acct/c" }).accountRoot).toBe("/acct/c");
+    expect(buildEngineSigninRecipe({ ...input, driverKind: "claudeAgent", cli: "claude", account: { CLAUDE_CONFIG_DIR: "/acct/c" } }).accountRoot).toBe("/acct/c");
     expect(buildEngineSigninRecipe({ ...input, driverKind: "droidAgent", cli: "droid", instanceEnvironment: { FACTORY_HOME_OVERRIDE: "/f" } }).accountRoot).toBe("/f/.factory");
   });
   it("is none, with nothing to run, for an unresolved command, a key engine and an unknown driver", () => {
@@ -330,4 +342,32 @@ it.each(["codex", "piAgent"])("%s model and version probes ignore instance accou
       expect(["catalog", "version"].map(probe => readFileSync(join(home, probe), "utf8"))).toEqual(["true", "true"]);
     } finally { await instance.dispose(); }
   } finally { vi.unstubAllEnvs(); await removeTempDir(home); }
+});
+
+describe("a sign-in of its own inside one engine", () => {
+  const input = { label: "Fixture", source: { HOME: "/home/sam" }, searchPath: "/bin", platform: "linux" as const,
+    resolve: (command: string, args: string[]) => ({ command, args }), candidates: () => [], realpath: (file: string) => file };
+  const recipe = (driverKind: string, account: Record<string, string>, config: unknown = {}) =>
+    buildEngineSigninRecipe({ ...input, driverKind, cli: "/bin/engine", account: { HOME: "/home/sam", ...account }, config });
+  it.each([
+    ["hermesAgent", {}, { profile: "work" }, ["-p", "work", "setup"], "/home/sam/.hermes/profiles/work"],
+    ["hermesAgent", { HERMES_HOME: "/h" }, {}, ["-p", "default", "setup"], "/h"],
+    ["openclawAgent", { OPENCLAW_STATE_DIR: "/state" }, { agent: "helper" }, ["models", "auth", "login", "--agent", "helper"], "/state/agents/helper/agent"],
+    ["openclawAgent", {}, {}, ["onboard"], "/home/sam/.openclaw/agents/main/agent"],
+    ["clineAgent", { CLINE_DIR: "/c" }, {}, ["auth"], "/c/data/settings"],
+    ["clineAgent", { CLINE_PROVIDER_SETTINGS_PATH: "/p/providers.json" }, {}, ["auth"], "/p"],
+    ["cursorAgent", { CURSOR_CONFIG_DIR: "/unused" }, {}, ["login"], "/home/sam/.config/cursor"],
+    ["grokAgent", { GROK_HOME: "/work", GROK_AUTH_PATH: "/login/auth.json" }, {}, ["login", "--oauth"], "/login"],
+  ] as const)("%s with %j and %j", (driver, account, config, args, root) => {
+    const made = recipe(driver, account, config);
+    expect([made.argv.slice(1), made.accountRoot]).toEqual([args, root]);
+    expect(made.accountEnv).toMatchObject(account);
+  });
+
+  it("puts the account in front of a copied PowerShell command and restores the window", () => {
+    const text = accountCommand("codex login", { accountEnv: { CODEX_HOME: "C:\\it's" }, accountUnset: ["HOME"] }, { codex_home: "C:\\other", HOME: "x" }, "win32");
+    expect(text).toContain("$env:CODEX_HOME = 'C:\\it''s'; codex login }");
+    expect(text).toContain("$murageAccountKeys = 'HOME','CODEX_HOME'");
+    expect(accountCommand("codex login", { accountEnv: { CODEX_HOME: "C:\\a" }, accountUnset: ["HOME"] }, { codex_home: "C:\\a" }, "win32")).toBe("codex login");
+  });
 });

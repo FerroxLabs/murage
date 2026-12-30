@@ -15,6 +15,7 @@ import { CAPABILITY_ENTRIES } from "../shared/capability-db.ts";
 const APPROVAL_FACTS = [
   "At every level, Murage normally asks before a wipe it recognizes, such as deleting your home folder, a system folder or a whole disk, but it can miss some.",
   "To be asked more often, click the arrow next to the level under the message box and choose Ask first.",
+  "Click Auto or No limits for the menu.",
   "Below No limits it asks before other payments, messaging someone new or public posts.",
   "An email you ask for can go to someone new without a card.",
 ];

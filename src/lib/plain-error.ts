@@ -23,6 +23,13 @@ export function localizedEngineClose(message: string, sidebar = false): string |
   const marker = /^error:\s*/.exec(message)?.[0] ?? "";
   const raw = message.slice(marker.length).trim();
   const line = plainTurnError(raw) ?? raw;
+  const codexKey = /^Check the ([a-z][\w-]{0,79}) API key( \([a-z_][\w]{0,79}\))? in Codex\.$/i.exec(line);
+  if (codexKey) return t("engineCheck.codexProvider", { provider: codexKey[1], variable: codexKey[2] ?? "" });
+  const refused = /^Your ([a-z][\w-]*) key was refused$/i.exec(line);
+  if (refused) return t("providerError.named.key.title", { service: refused[1] });
+  if (line === "The MiniMax login changed. Check the key and server address.") return t("engineCheck.miniMaxChanged");
+  if (line === "Choose another model for this bot.") return t("engineCheck.otherModel");
+  if (line === "Murage could not check Codex just now. Try again.") return t("connectorHealth.unverified", { app: "Codex" });
   const truncated = sidebar && [...message].length === SIDEBAR_TEXT_CHARS;
   const matches = (sentence: string) => line === sentence || (truncated &&
     [...`${marker}${sentence}`].slice(0, SIDEBAR_TEXT_CHARS).join("") === message);

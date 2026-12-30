@@ -9,7 +9,9 @@ import org.json.JSONObject;
 
 /** One process-wide actor. All state changes and HTTP completions use serial. */
 final class PhoneJobRunner {
+    enum AlarmNotice { CONNECTION, PERMISSION, CONSENT, FAILED, DELIVERY }
     interface Cards {
+        void alarmNotice(WorkspaceOrigin workspace, PhoneJobsContract.Offer offer, AlarmNotice reason, Runnable closed);
         default void show(WorkspaceOrigin w, PhoneJobsContract.Offer offer, PhoneJobsContract.Args args, Consumer<Boolean> answer, Runnable failed) { show(w, offer, answer); }
         default void showProvider(WorkspaceOrigin w, PhoneJobsContract.NamedParty provider, String name, Consumer<Boolean> answer, Runnable failed) { showProvider(w, provider, name, answer); }
         default boolean canPresent(WorkspaceOrigin workspace) { return true; }
@@ -67,6 +69,7 @@ final class PhoneJobRunner {
         boolean answering, revoked, posted, executing, closing, providerPending, providerAllowedNow;
         final Cancellation cancellation = new Cancellation();
         String lease; JSONObject retainedResult;
+        boolean isAlarm() { return "alarms.set".equals(offer.action) || "alarms.timer".equals(offer.action); }
         Job(WorkspaceOrigin w, PhoneJobsContract.Offer o, String t, long g) {
             workspace = w; offer = o; args = o.decodedArgs(); token = t; generation = g;
         }
@@ -117,6 +120,7 @@ final class PhoneJobRunner {
         if (held != null) {
             held.revoked = true; held.cancellation.cancel();
             if (held.executing) held.closing = true;
+            else if (held.isAlarm() && held.closing) finish(held);
             else if (held.lease != null) post(held, null, "denied");
             else if (!held.answering) finish(held);
         }
@@ -137,7 +141,7 @@ final class PhoneJobRunner {
         Job held = current;
         if (held != null) held.cancellation.cancel();
         if (held == null || !held.executing) executors.cancel();
-        if (held != null) { held.revoked = true; if (!held.answering || (held.posted && !held.executing)) { held.retainedResult = null; current = null; } }
+        if (held != null) { held.revoked = true; if (!held.answering || ((held.posted || held.closing) && !held.executing)) { held.retainedResult = null; current = null; } }
         for (WorkspaceOrigin w : workspaces) {
             cards.dismiss(w, null);
             String token = env.token(w);
@@ -163,7 +167,7 @@ final class PhoneJobRunner {
         if (token == null) { closePush(pushRef); return; }
         WorkspaceOrigin w = pushWorkspace; String ref = pushRef; long epoch = generation;
         resolvingPush = true;
-        call(w, token, "GET", "/jobs?eventRef=" + ref, null, 25000, r -> {
+        call(w, token, "GET", "/jobs?eventRef=" + ref + "&alarmNotice=1", null, 25000, r -> {
             resolvingPush = false;
             if (!foreground || generation != epoch || !ref.equals(pushRef)) { if (foreground && pushRef != null) resolvePush(); return; }
             if (blocked.contains(w) || r.status != 200) { closePush(ref); return; }
@@ -190,7 +194,7 @@ final class PhoneJobRunner {
     }
     private void poll(WorkspaceOrigin w, String token, long epoch, Poll poll) {
         if (!foreground || epoch != generation || polls.get(w) != poll || blocked.contains(w)) return;
-        poll.request = call(w, token, "GET", "/jobs", null, 25000, r -> {
+        poll.request = call(w, token, "GET", "/jobs?alarmNotice=1", null, 25000, r -> {
             if (!foreground || epoch != generation || polls.get(w) != poll || blocked.contains(w) || pushRef != null) return;
             if (r.status == 200) {
                 PhoneJobsContract.PollAnswer answer = PhoneJobsContract.PollAnswer.parse(r.body);
@@ -221,7 +225,7 @@ final class PhoneJobRunner {
         }
         Job job = new Job(w, offer, token, generation); current = job;
         if (offer.permissionRun) { answer(job, true); return; }
-        if (env.needsProvider(w, offer.provider.id)) { job.providerPending = true; cards.showProvider(w, offer.provider, offer.workspace, allow -> serial.execute(() -> {
+        if (!offer.noPhoneData && env.needsProvider(w, offer.provider.id)) { job.providerPending = true; cards.showProvider(w, offer.provider, offer.workspace, allow -> serial.execute(() -> {
             if (!valid(job) || job.answering || !job.providerPending) return;
             job.providerPending = false; job.answering = true;
             if (!allow || !env.recordProvider(w, offer.provider.id)) decline(job);
@@ -242,18 +246,30 @@ final class PhoneJobRunner {
         if (!allow) { decline(job); return; }
         call(job.workspace, job.token, "POST", path(job, "/lease"), json("offerId", job.offer.offerId), 25000, r -> {
             PhoneJobsContract.LeaseAnswer lease = PhoneJobsContract.LeaseAnswer.parse(r.body);
-            if (r.status != 200 || lease == null || !lease.active) { finish(job); return; }
+            if (r.status != 200 || lease == null || !lease.active) {
+                if (job.isAlarm() && valid(job) && r.status != 409 && lease == null)
+                    alarmNotice(job, r.status == 0 ? AlarmNotice.CONNECTION : AlarmNotice.FAILED);
+                else finish(job);
+                return;
+            }
             job.lease = lease.leaseToken;
             if (!valid(job)) { post(job, null, "denied"); return; }
             call(job.workspace, job.token, "GET", path(job, ""), null, 3000, notice -> {
                 PhoneJobsContract.TargetedAnswer targeted = PhoneJobsContract.TargetedAnswer.parse(notice.body);
                 if (notice.status != 200 || targeted == null || targeted.kind != PhoneJobsContract.TargetedAnswer.Kind.LEASED
                     || targeted.expiresAt <= clock.now() - 180_000) {
+                    if (job.isAlarm() && valid(job) && notice.status != 409 &&
+                            (targeted == null || targeted.kind != PhoneJobsContract.TargetedAnswer.Kind.HANDLED)) {
+                        post(job, null, "denied", notice.status == 0 ? AlarmNotice.CONNECTION : AlarmNotice.FAILED); return;
+                    }
                     job.revoked = true; cards.dismiss(job.workspace, job.offer.operationId); post(job, null, "denied"); return;
                 }
                 boolean unnamedNotAsked = PhoneForBotsModel.UNKNOWN_PROVIDER.equals(job.offer.provider.id) && !job.providerAllowedNow;
-                if (!valid(job) || job.posted || unnamedNotAsked || !env.consent(job.workspace, job.offer) || !env.permission(job.offer)) {
-                    post(job, null, "denied"); return;
+                if (!valid(job) || job.posted || unnamedNotAsked || !env.consent(job.workspace, job.offer)) {
+                    post(job, null, "denied", AlarmNotice.CONSENT); return;
+                }
+                if (!env.permission(job.offer)) {
+                    post(job, null, "denied", AlarmNotice.PERMISSION); return;
                 }
                 job.executing = true;
                 Thread invokingThread = Thread.currentThread();
@@ -282,7 +298,15 @@ final class PhoneJobRunner {
         });
     }
     private static String path(Job job, String suffix) { return "/jobs/" + job.offer.operationId + suffix; }
+    private void alarmNotice(Job job, AlarmNotice reason) {
+        job.closing = true;
+        job.retainedResult = null;
+        cards.alarmNotice(job.workspace, job.offer, reason, () -> serial.execute(() -> finish(job)));
+    }
     private void post(Job job, JSONObject result, String code) {
+        post(job, result, code, AlarmNotice.FAILED);
+    }
+    private void post(Job job, JSONObject result, String code, AlarmNotice failure) {
         if (job.lease == null || job.posted) return;
         job.posted = true;
         JSONObject body = json("leaseToken", job.lease, "ok", code == null);
@@ -291,7 +315,11 @@ final class PhoneJobRunner {
         job.retainedResult = body;
         call(job.workspace, job.token, "POST", path(job, "/result"), body, 25000, r -> {
             if (r.status == 409 && valid(job)) cards.alreadyHandled(job.workspace, job.offer.operationId, () -> serial.execute(() -> finish(job)));
-            else if (code == null && valid(job)) {
+            else if (job.isAlarm() && valid(job)) {
+                if (code != null) alarmNotice(job, failure);
+                else if (r.status != 200) alarmNotice(job, AlarmNotice.DELIVERY);
+                else finish(job);
+            } else if (code == null && valid(job)) {
                 job.retainedResult = null;
                 cards.used(job.workspace, job.offer, () -> serial.execute(() -> finish(job)));
             } else finish(job);
@@ -338,6 +366,7 @@ final class PhoneJobRunner {
         cards.dismiss(workspace, null); env.turnOff(workspace);
         if (held != null) {
             if (held.executing) held.closing = true;
+            else if (held.isAlarm() && held.closing) finish(held);
             else if (held.lease != null) post(held, null, "denied");
             else if (!held.answering) finish(held);
         }

@@ -193,7 +193,7 @@ const fitsTheViewport = async (page: Page, surface: "desktop" | "remote" = "desk
   // The desktop frame returns to chat even at phone width. A remote phone still closes a window.
   const name = FIXTURES.blank.name;
   const settings = page.getByRole("dialog", { name: surface === "remote" ? `Bot settings: ${name}` : `${name}'s settings`, exact: true });
-  const exit = settings.getByRole("button", { name: surface === "remote" ? "Close bot settings" : `Back to New task, chat with ${name}`, exact: true });
+  const exit = settings.getByRole("button", { name: surface === "remote" ? "Close bot settings" : `Back to chat · New task · ${name}`, exact: true });
   await expect(exit).toBeInViewport();
   // The footer can clip the card even when it fits inside the screen.
   const view = await settings.locator("[data-settings-scroll]").boundingBox();

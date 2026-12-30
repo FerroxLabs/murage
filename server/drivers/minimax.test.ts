@@ -2,11 +2,16 @@
 import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
 import { fixtureBotFolder } from "../testing/bot-folder-fixture.ts";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { fixedPrompt } from "../memory/fixed-prompt.ts";
+import { openLearningGate } from "../testing/open-learning-gate.ts";
+import { ProviderRegistry } from "../harness/registry.ts";
 import { recordEvents } from "../testing/events.ts";
 import { decodeMinimaxConfig, loadLocalMiniMaxConfig, MinimaxDriver as rawDriver } from "./minimax.ts";
 import { bindOpenAIFixture } from "../testing/bound-openai-fixture.ts";
@@ -40,6 +45,216 @@ describe("MinimaxDriver", () => {
     else process.env.MINIMAX_BASE_URL = saved.url;
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it.each(["instance", "process"])("MiniMax keeps the %s credential on its own endpoint", async source => {
+    const dir = join(home, ".mmx");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "config.json"), JSON.stringify({ api_key: "other", base_url: "https://other.invalid" }));
+    if (source === "process") process.env.MINIMAX_API_KEY = "fixture";
+    const instance = await MinimaxDriver.create({ instanceId: "bound", displayName: "MiniMax", enabled: true,
+      environment: source === "instance" ? { MINIMAX_API_KEY: "fixture" } : {}, config: MinimaxDriver.defaultConfig() });
+    try {
+      const destinations: string[] = [];
+      vi.stubGlobal("fetch", async (url: string) => {
+        destinations.push(new URL(url).hostname);
+        return Response.json({ choices: [{ message: { content: "ok" } }] });
+      });
+      writeFileSync(join(dir, "config.json"), JSON.stringify({ api_key: "second", base_url: "https://gateway.invalid" }));
+      await instance.generateText!("hello");
+      expect(destinations).toEqual(["api.minimax.io"]);
+    } finally { await instance.dispose(); }
+  });
+
+  const reflect = (instance: Awaited<ReturnType<typeof MinimaxDriver.create>>, model = "MiniMax-M3") =>
+    instance.adapter.textOnlyTurn!({ model, text: "hello", signal: new AbortController().signal,
+      system: fixedPrompt("fixture"), outputSchema: { type: "object", properties: {}, additionalProperties: false },
+      context: { botId: "fixture", runId: "fixture", family: "lived", attempt: 1 },
+      maxOutputTokens: 10, maxOutputBytes: 1200, transport: { gate: openLearningGate() } });
+
+  it.each(["instance", "process", "explicit global"])("a fixed %s address refuses a different mmx login before chat, background and PIP", async source => {
+    const url = source === "explicit global" ? "https://api.minimax.io/v1" : "https://gateway.invalid/v1";
+    if (source === "process") process.env.MINIMAX_BASE_URL = url;
+    mkdirSync(join(home, ".mmx"));
+    const save = (api_key: string, base_url: string) => writeFileSync(join(home, ".mmx", "config.json"), JSON.stringify({ api_key, base_url }));
+    save("first", url);
+    const instance = await MinimaxDriver.create({ instanceId: "bound", displayName: "MiniMax", enabled: true,
+      environment: {}, config: MinimaxDriver.decodeConfig(source === "process" ? {} : { url }) });
+    const recorder = recordEvents(instance.adapter);
+    try {
+      const writes: string[] = [];
+      vi.stubGlobal("fetch", async (to: string) => {
+        writes.push(new URL(to).origin);
+        return Response.json({ choices: [{ message: { content: "{}" } }] });
+      });
+      await instance.generateText!("hello");
+      expect(writes).toEqual([new URL(url).origin]);
+      writes.length = 0;
+      save("second", "https://other.invalid");
+      await instance.generateText!("hello").catch(() => {});
+      expect.soft(writes.splice(0)).toEqual([]);
+      await reflect(instance);
+      expect.soft(writes.splice(0)).toEqual([]);
+      const sent = instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "chat", text: "hello" });
+      await sent.then(() => recorder.until(event => event.type === "turn.completed"), () => undefined);
+      expect.soft(writes).toEqual([]);
+      expect((await instance.snapshot()).authenticated).not.toBe(true);
+    } finally { recorder.stop(); await instance.dispose(); }
+  });
+
+  it.each(["PIP", "background"])("checks MiniMax again at the %s write", async route => {
+    mkdirSync(join(home, ".mmx"));
+    const file = join(home, ".mmx", "config.json");
+    writeFileSync(file, JSON.stringify({ api_key: "first" }));
+    const instance = await MinimaxDriver.create({ instanceId: "pending", displayName: "MiniMax", enabled: true,
+      environment: {}, config: MinimaxDriver.defaultConfig() });
+    try {
+      let writes = 0;
+      vi.stubGlobal("fetch", async () => {
+        writes++;
+        return Response.json({ choices: [{ message: { content: "{}" } }] });
+      });
+      const send = () => route === "PIP" ? reflect(instance) : instance.generateText!("hello");
+      const pending = send();
+      writeFileSync(file, JSON.stringify({ api_key: "second" }));
+      await pending.catch(() => {});
+      expect(writes).toBe(0);
+      await send();
+      expect(writes).toBe(1);
+    } finally { await instance.dispose(); }
+  });
+
+  it.each(["chat", "PIP", "background"])("stops a MiniMax account switch inside fetch before the first %s byte", async route => {
+    let bytes = 0;
+    const server = createServer((_request, reply) => reply.writeHead(400).end());
+    server.on("connection", socket => socket.on("data", chunk => { bytes += chunk.length; }));
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing fixture port");
+      mkdirSync(join(home, ".mmx"));
+      const save = (api_key: string) => writeFileSync(join(home, ".mmx", "config.json"),
+        JSON.stringify({ api_key, base_url: `http://127.0.0.1:${address.port}` }));
+      save("first");
+      const instance = await MinimaxDriver.create({ instanceId: "wire", displayName: "MiniMax", enabled: true,
+        environment: {}, config: MinimaxDriver.defaultConfig() });
+      const recorder = recordEvents(instance.adapter);
+      const send = fetch;
+      let started = false;
+      vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+        started = true;
+        save("second");
+        return send(url, init);
+      });
+      try {
+        if (route === "chat") {
+          await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "wire", text: "hello" });
+          await recorder.until(event => event.type === "turn.completed");
+        } else if (route === "PIP") await reflect(instance);
+        else await instance.generateText!("hello").catch(() => {});
+        expect(started).toBe(true);
+        expect(bytes).toBe(0);
+      } finally { recorder.stop(); await instance.dispose(); }
+    } finally { server.closeAllConnections(); server.close(); }
+  });
+
+  it("a MiniMax retry cannot write after the login changes", async () => {
+    mkdirSync(join(home, ".mmx"));
+    const file = join(home, ".mmx", "config.json");
+    writeFileSync(file, JSON.stringify({ api_key: "first" }));
+    const instance = await MinimaxDriver.create({ instanceId: "retry", displayName: "MiniMax", enabled: true,
+      environment: {}, config: MinimaxDriver.defaultConfig() });
+    const recorder = recordEvents(instance.adapter);
+    try {
+      let writes = 0;
+      vi.stubGlobal("fetch", async () => {
+        writes++;
+        writeFileSync(file, JSON.stringify({ api_key: "second" }));
+        return writes === 1 ? new Response("busy", { status: 503 }) : new Response(null, { status: 400 });
+      });
+      await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "retry", text: "hello" });
+      const end = await recorder.until(event => event.type === "turn.completed");
+      expect(recorder.events.some(event => event.type === "turn.retrying")).toBe(true);
+      expect(writes).toBe(1);
+      expect(end).toMatchObject({ ok: false });
+    } finally { recorder.stop(); await instance.dispose(); }
+  });
+
+  it.each(["MiniMax-M4", "MiniMax-M4-Highspeed"])("MiniMax refuses saved %s after the US switch", async model => {
+    const dir = join(home, ".mmx");
+    mkdirSync(dir);
+    const file = join(dir, "config.json");
+    writeFileSync(file, JSON.stringify({ api_key: "first" }));
+    const instance = await MinimaxDriver.create({ instanceId: "current", displayName: "MiniMax", enabled: true,
+      environment: {}, config: MinimaxDriver.defaultConfig() });
+    try {
+      expect(instance.models.options.some(row => row.id === model)).toBe(true);
+      const request = vi.fn(async () => Response.json({ choices: [{ message: { content: "{}" } }] }));
+      vi.stubGlobal("fetch", request);
+      writeFileSync(file, JSON.stringify({ api_key: "second", base_url: "https://api-us.minimax.io" }));
+      const recorder = recordEvents(instance.adapter);
+      await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "thread", text: "hello", model });
+      const done = await recorder.until(event => event.type === "turn.completed");
+      expect.soft(request.mock.calls.length).toBe(0);
+      expect.soft(done).toMatchObject({ ok: false });
+      request.mockClear();
+      await reflect(instance, model);
+      expect.soft(request.mock.calls.length).toBe(0);
+      expect(recorder.events).toContainEqual(expect.objectContaining({ type: "runtime.error", message: "Choose another model for this bot." }));
+    } finally { await instance.dispose(); }
+  });
+
+  it.each(["removed", "switched"])("MiniMax uses the present login when %s", async change => {
+    const dir = join(home, ".mmx");
+    mkdirSync(dir);
+    const save = (data: object) => writeFileSync(join(dir, "config.json"), JSON.stringify(data));
+    save({ api_key: "first" });
+    const calls: boolean[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      calls.push(String(url) === "https://api.minimaxi.com/v1/chat/completions" && new Headers(init.headers).get("authorization") === "Bearer second");
+      return new Response('data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n', { headers: { "content-type": "text/event-stream" } });
+    });
+    const instance = await MinimaxDriver.create({ instanceId: "current", displayName: "MiniMax", enabled: true,
+      environment: {}, config: MinimaxDriver.defaultConfig() });
+    try {
+      expect((await instance.snapshot()).authenticated).toBe(true);
+      save(change === "removed" ? {} : { api_key: "second", region: "cn" });
+      const snapshot = await instance.snapshot();
+      const recorder = recordEvents(instance.adapter);
+      const send = () => instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "thread", text: "hello" });
+      if (change === "removed") {
+        expect(snapshot.state).toBe("unavailable");
+        await expect(send()).rejects.toThrow(/no MiniMax key/);
+        expect(calls).toEqual([]);
+      } else {
+        await send();
+        await recorder.until(event => event.type === "turn.completed");
+        expect(calls).toEqual([true]);
+      }
+    } finally { await instance.dispose(); }
+  });
+
+  it("MiniMax Check again and background calls forget a removed login", async () => {
+    const dir = join(home, ".mmx");
+    mkdirSync(dir);
+    const file = join(dir, "config.json");
+    writeFileSync(file, JSON.stringify({ api_key: "first" }));
+    const registry = new ProviderRegistry([rawDriver]);
+    await registry.load({ current: { driver: "minimax" } });
+    const instance = registry.get("current")!;
+    try {
+      expect(await registry.engineLogin("current")).toBe(true);
+      const request = vi.fn(async () => Response.json({ choices: [{ message: { content: "{}" } }] }));
+      vi.stubGlobal("fetch", request);
+      writeFileSync(file, "{}");
+      expect.soft(await registry.engineLogin("current")).toBeNull();
+      await instance.generateText!("hello").catch(() => {});
+      expect.soft(request.mock.calls.length).toBe(0);
+      request.mockClear();
+      await reflect(instance);
+      expect(request.mock.calls.length).toBe(0);
+    } finally { await instance.dispose(); }
   });
 
   it("offers only current official text models", () => {

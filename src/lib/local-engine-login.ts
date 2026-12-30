@@ -21,7 +21,7 @@ export type LocalEngineLoginKind = "headless" | "terminal" | "none";
 export type LocalEngineLoginResultWord = "signed-in" | "not-finished" | "stopped" | "failed" | "timeout" | "api-key-configured";
 
 export type LocalEngineLoginFailure = { ok: false; code: string; message: string };
-export type LocalEngineLoginPreview = { ok: true; kind: LocalEngineLoginKind; driverKind?: string; label: string; accountRoot: string } | LocalEngineLoginFailure;
+export type LocalEngineLoginPreview = { ok: true; kind: LocalEngineLoginKind; driverKind?: string; label: string; accountRoot: string; accountCommand?: string } | LocalEngineLoginFailure;
 export type LocalEngineLoginStartResult = { ok: true; id: string } | LocalEngineLoginFailure;
 export type LocalEngineLoginActionResult = { ok: true } | LocalEngineLoginFailure;
 
@@ -47,6 +47,7 @@ export interface LocalLoginState {
   driverKind?: string;
   label?: string;
   accountRoot?: string;
+  accountCommand?: string;
   slow?: boolean;
   testing?: boolean;
   terminal: "idle" | "opening" | "opened" | "failed";
@@ -64,7 +65,7 @@ export interface LocalLoginSession {
   open(): Promise<void>;
   reopen(): Promise<void>;
   openTerminal(): Promise<void>;
-  stop(): void;
+  stop(): Promise<boolean>;
 }
 
 type Progress = LocalEngineLoginData | LocalEngineLoginClosed;
@@ -105,8 +106,8 @@ export function openLocalLogin({ bridge, instanceId, scoped, autoStart, onState,
     clearSlow();
     const previous = id;
     id = null;
-    const { kind, label, driverKind, accountRoot } = state;
-    const waiting: LocalLoginState = { kind, label, driverKind, accountRoot, phase: "waiting", terminal: windowOnly ? "opening" : "idle" };
+    const { kind, label, driverKind, accountRoot, accountCommand } = state;
+    const waiting: LocalLoginState = { kind, label, driverKind, accountRoot, accountCommand, phase: "waiting", terminal: windowOnly ? "opening" : "idle" };
     show(waiting);
     if (previous) {
       const ended = await bridge.stop({ id: previous }).catch(() => null);
@@ -138,8 +139,8 @@ export function openLocalLogin({ bridge, instanceId, scoped, autoStart, onState,
   void bridge.preview({ instanceId }).catch((): LocalEngineLoginFailure => ({ ok: false, code: "unreachable", message: "" })).then(result => {
     if (signal.aborted) return;
     if (!result.ok) { show({ ...LOCAL_LOGIN_START, phase: "refused", code: result.code }); return; }
-    const { kind, driverKind, label, accountRoot } = result;
-    state = { ...LOCAL_LOGIN_START, phase: "ready", kind, driverKind, label, accountRoot };
+    const { kind, driverKind, label, accountRoot, accountCommand } = result;
+    state = { ...LOCAL_LOGIN_START, phase: "ready", kind, driverKind, label, accountRoot, accountCommand };
     const named = driverKind === "claudeAgent" && instanceId !== "claude"
       || driverKind === "codex" && instanceId !== "codex"
       || driverKind === "grokAgent" && instanceId !== "grok";
@@ -151,13 +152,15 @@ export function openLocalLogin({ bridge, instanceId, scoped, autoStart, onState,
     async open() { if (state.phase === "ready") await launch(false); },
     reopen: () => launch(false),
     openTerminal: () => launch(true),
-    stop() {
-      if (signal.aborted) return;
+    async stop() {
+      if (signal.aborted) return true;
       controller.abort();
       clearSlow();
       offData();
       offClosed();
-      if (id !== null) void bridge.stop({ id }).catch(() => {});
+      if (id === null) return true;
+      const result = await bridge.stop({ id }).catch(() => null);
+      return !!result && (result.ok || result.code === "not-open");
     },
   };
 }

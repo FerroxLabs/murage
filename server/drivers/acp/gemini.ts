@@ -26,12 +26,12 @@ import { registerBusyloopPayloadSite } from "../../../shared/flux-route.ts";
 // NOTE: untested against a live `gemini` CLI on this machine (not installed);
 // the ACP flag + auth method ids follow the published Gemini CLI ACP contract
 // and should be re-verified end-to-end once the CLI is present.
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { createAcpDriver, type AcpSupport } from "./core.ts";
-import { isolateGeminiFromPersonalSetup } from "./gemini-isolation.ts";
+import { loginFileThere } from "../../engine-account-env.ts";
+import { isolateGeminiFromPersonalSetup, ownerGeminiHome } from "./gemini-isolation.ts";
 import { engineReach } from "../../flux-engine-reach.ts";
 
 // Prefer an explicit key method, then personal OAuth, then Vertex — but fall
@@ -43,9 +43,14 @@ const AUTH_PREFERENCE = ["gemini-api-key", "oauth-personal", "vertex-ai"];
  * an enterprise licence may still redeem. A stale consumer credential —
  * the common case since 2026-06-18 — reads as not signed in, which is the
  * truthful answer for an engine that would fail its first turn anyway. */
-function liveOauthCredential(): boolean {
+function liveOauthCredential(env: Record<string, string | undefined>): boolean | undefined {
+  const path = join(ownerGeminiHome(env), ".gemini", "oauth_creds.json");
+  const there = loginFileThere(path);
+  if (!there) return there;
+  let raw: string;
+  try { raw = readFileSync(path, "utf8"); } catch { return undefined; }
   try {
-    const creds = registerBusyloopPayloadSite("read", JSON.parse(readFileSync(join(homedir(), ".gemini", "oauth_creds.json"), "utf8"))) as {
+    const creds = registerBusyloopPayloadSite("read", JSON.parse(raw)) as {
       access_token?: unknown;
       refresh_token?: unknown;
       expiry_date?: unknown;
@@ -68,12 +73,8 @@ const nonBlank = (value: string | undefined): boolean => Boolean(value?.trim());
 /** The credential check as a named function, so the support entry and the
  * exported test surface are the same implementation, not a self-call.
  * Config is unused — kept to match the AcpSupport signature. */
-export function geminiIsAuthenticated(env: Record<string, string | undefined>): boolean {
-  return (
-    nonBlank(env.GEMINI_API_KEY) ||
-    nonBlank(env.GOOGLE_API_KEY) ||
-    (existsSync(join(homedir(), ".gemini", "oauth_creds.json")) && liveOauthCredential())
-  );
+export function geminiIsAuthenticated(env: Record<string, string | undefined>): boolean | undefined {
+  return nonBlank(env.GEMINI_API_KEY) || nonBlank(env.GOOGLE_API_KEY) || liveOauthCredential(env);
 }
 
 const support: AcpSupport = {
@@ -145,7 +146,10 @@ const support: AcpSupport = {
   },
   authFailure: "continue",
 
+  // transformEnv has put the scope built from the desktop's folder here.
+  accountRoot: { name: "GEMINI_CLI_HOME", of: (env) => env.GEMINI_CLI_HOME },
   isAuthenticated: geminiIsAuthenticated,
+  authUnknownIsUnverified: true,
 
   buildPromptText: (turn) => (turn.system ? `${turn.system}\n\n${turn.text}` : turn.text),
 };

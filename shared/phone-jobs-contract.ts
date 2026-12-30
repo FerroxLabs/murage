@@ -55,6 +55,7 @@ export const offerSchema = z.strictObject({
   operationId: uuid4,
   offerId: uuid4,
   permission: z.literal("run").optional(),
+  noPhoneDataFor: uuid4.optional(),
   workspace: text(120),
   bot: z.strictObject({ id: text(128), name: text(120) }),
   capability,
@@ -149,6 +150,10 @@ const Contact = z.strictObject({
   phones: z.array(z.strictObject({ label: bound(50).optional(), number: bound(40).min(1) })).max(10),
   emails: z.array(z.strictObject({ label: bound(50).optional(), address: bound(254).min(1) })).max(10),
 });
+export function isClockAction(action: string): boolean {
+  return action === "alarms.set" || action === "alarms.timer";
+}
+
 const outcome = z.strictObject({ outcome: z.enum(["set", "clock_app_opened"]) });
 
 export const actionArgsSchema: Record<string, z.ZodType> = {

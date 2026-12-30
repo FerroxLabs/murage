@@ -49,6 +49,9 @@ cfg.instances.fuigohouse = { driver: 'fuigoAgent', displayName: 'Fuigo house', c
   FAKE_ACP_MCP_READY: '1', FAKE_ACP_MCP_READY_METHOD: '_fuigo/mcp_initialized', FAKE_ACP_MCP_CONNECT: '1', FAKE_ACP_PROMPT_SCOPE: '1' } };
 cfg.instances.droidhouse = { driver: 'droidAgent', displayName: 'Droid house', config: { cli: ${JSON.stringify(FAKE_ACP)} }, environment: {
   FACTORY_HOME_OVERRIDE: path.join(process.env.MURAGE_DATA_DIR, 'droid-home'), FACTORY_API_KEY: 'fixture', FAKE_ACP_RPC_FULL_LOG: path.join(process.env.MURAGE_DATA_DIR, 'droid.rpc') } };
+cfg.instances.modelcheck = { ...cfg.instances.droidhouse, environment: { ...cfg.instances.droidhouse.environment,
+  FACTORY_HOME_OVERRIDE: path.join(process.env.MURAGE_DATA_DIR, 'model-check'),
+  FAKE_ACP_MODE: 'set-model-invalid-params', FAKE_ACP_RPC_FULL_LOG: path.join(process.env.MURAGE_DATA_DIR, 'model-check.rpc') } };
 fs.writeFileSync(file, JSON.stringify(cfg));
 `;
 
@@ -323,6 +326,23 @@ it.skipIf(!posix)("an engine with a home of its own is sent to the new address t
   await until("the second turn is set up", () => routes().length === 1, 40_000); await until("idle", () => idle(bot), 40_000);
   expect(routes()).toEqual([[MODEL, `http://${awayAt()}/v1`]]);
 }, 120_000);
+
+it("links a refused model selection to the original message", async () => {
+  const { bot } = await world(hereAt(), "modelcheck");
+  const file = join(server.info.dataDir, "model-check.rpc");
+  const sendId = crypto.randomUUID();
+  const result = await api("POST", `/api/bots/${bot.id}/messages`, { text: "my message", threadId: bot.threadId, sendId });
+  expect(result.status).toBeLessThan(300);
+  await until("model selection", () => existsSync(file) && readFileSync(file, "utf8").includes("session/set_model"));
+  await until("idle", () => idle(bot));
+  expect(readFileSync(file, "utf8")).not.toContain("session/prompt");
+  const messages: Bot["messages"] = (await api("GET", `/api/threads/${bot.threadId}/messages`)).body.messages;
+  const source = messages.find(row => row.sendId === sendId);
+  expect(source?.text).toBe("my message");
+  expect(messages.find(row => row.tool?.errorKind === "model_unavailable")?.tool).toMatchObject({
+    sourceMessageId: source!.id, name: expect.stringContaining(MODEL),
+  });
+});
 
 it("a reader who is not the owner is not given the address the owner moved a server to", async () => {
   const { id } = await world(hereAt());

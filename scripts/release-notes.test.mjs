@@ -44,6 +44,8 @@ describe("curated release notes for the update card", () => {
     expect.soft(card).not.toMatch(/removes older automatic|stay until you delete them/i);
     expect.soft(card).toMatch(/When an engine reports.*out of memory.*disk is full/);
     expect.soft(card).toMatch(/arrow next to the level.*choose Ask first/);
+    expect.soft(card).toContain("At Auto or No limits, click the level itself to open the menu.");
+    expect.soft(card).toContain("ask your Microsoft 365 admin to approve the Outlook permissions shown at sign-in");
   });
 
   it("stages 1.0.26's own changes for the update card", () => {

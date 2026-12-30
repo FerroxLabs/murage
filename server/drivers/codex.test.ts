@@ -28,6 +28,7 @@ import { bindFixtureAdapter, fixtureBoundTurn, fixtureMountTurn } from "../testi
 import { consumingFixture } from "../testing/consuming-fixture.ts";
 import { codexMountConfiguration } from "../testing/codex-mount-configuration.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
+import { EngineSignInResume } from "../engine-signin-resume.ts";
 import { CODEX_MCP_TOOL_TIMEOUT_SEC, CodexDriver, codexCloudBilling, readCodexLogin, readCodexLoginMode } from "./codex.ts";
 import { CodexHookGate, HOOK_ASK_BOUND_MS, HOOK_LIVENESS_WIN32_MS, setCodexFloorsForTests, setHookRuntimeForTests, routeDelivery, codexWebRedirect } from "./codex-hook.ts";
 import { mcpServerTablesInToml } from "./codex-mcp-names.ts";
@@ -56,6 +57,8 @@ import { execChecks, gate, resetExecChecks as resetProbeChecks, withExecCheckSpy
 import { approveStartupWrite } from "../testing/startup-write.ts";
 import * as codexHookModule from "./codex-hook.ts";
 import * as localInject from "./local-inject.ts";
+import { createLocalModelsRoute } from "../local-models.ts";
+import { configureLocalServerStore } from "../local-servers.ts";
 import { beginOutsideTurn, forgetOutsideState, markTurnOutside, turnOutsideRead, wireOutsideStore } from "../email/external-marks.ts";
 import { fileOutsideStore } from "../outside-store.ts";
 import { noteEnginePath, noteToolStartOutside } from "../outside-wire.ts";
@@ -1638,6 +1641,37 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(seen.secrets.computer.MURAGEBOX_BOX_TOKEN).toBe(fixtureCredentialFingerprint("remote-secret"));
   });
 
+  it.each(["vllm", "local_ollama"])("keeps an existing %s bot on loopback after saving a detected server key", async provider => {
+    const home = join(scratch, ".codex");
+    mkdirSync(home);
+    const config = `[model_providers.${provider}]\nname = "Remote"\nbase_url = "https://remote.invalid/v1"\n`;
+    writeFileSync(join(home, "config.toml"), config);
+    configureLocalServerStore(join(scratch, "data"));
+    onTestFinished(() => configureLocalServerStore(null));
+    const address = localInject.localHost(provider)!.baseUrl;
+    const model = `${provider}::model`;
+    await create({ environment: { CODEX_HOME: home } });
+    const handle = createLocalModelsRoute({ fetchImpl: async () => Response.json({ data: [{ id: "model" }] }) });
+    const url = new URL(`http://app/api/local-models/servers/${provider}`);
+    const apiKey = "replacement";
+    const saved = await handle({ method: "PATCH", path: url.pathname, url, headers: {}, desktop: true, readBody: async () => ({ address, apiKey }) });
+    expect(saved.status).toBe(200);
+
+    const dump = process.env.FAKE_CODEX_DUMP = join(scratch, "local.json");
+    await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "local", model, text: "hi" });
+    await recorder.until(e => e.type === "turn.completed");
+    const { argv, calls, env } = JSON.parse(readFileSync(dump, "utf8"));
+    const start = calls.find((call: { method: string }) => call.method === "thread/start");
+    expect(start.params).toMatchObject({ model: "model", modelProvider: provider });
+    const table = `model_providers.${start.params.modelProvider}`;
+    expect(argv.filter((arg: string) => arg.startsWith(table + ".base_url="))).toEqual([`${table}.base_url="${address}"`]);
+    const variable = `MURAGE_LOCAL_${provider.toUpperCase()}_API_KEY`;
+    expect(argv).toContain(`${table}.env_key="${variable}"`);
+    expect(env[variable]).toBe(fixtureCredentialFingerprint(apiKey));
+    expect(JSON.stringify(argv)).not.toContain(apiKey);
+    expect(readFileSync(join(home, "config.toml"), "utf8")).toBe(config);
+  });
+
   it("sends the local provider when the picker id is custom-encoded", async () => {
     await create({ environment: { UNSLOTH_STUDIO_AUTH_TOKEN: "unsloth-secret" } });
     const dump = join(scratch, "dump.json");
@@ -2689,20 +2723,25 @@ describe("CodexDriver turns (fake app-server)", () => {
     await expect(instance.snapshot()).resolves.toMatchObject({ state: "available", authenticated: true, billing: "metered" });
   });
 
-  it("asks Codex again after a turn finds its own login gone", async () => {
-    await create({ mode: "unauthorized", environment: { CODEX_HOME: scratch } });
-    await expect(instance.snapshot()).resolves.toMatchObject({ authenticated: true });
+  it("sends the first turn to a configured OpenAI address without a Codex login", async () => {
+    writeFileSync(join(scratch, "config.toml"), 'model_provider = "openai"\nopenai_base_url = "http://127.0.0.1:8080/v1"\n');
+    await create({ mode: "logged-out-custom", environment: { CODEX_HOME: scratch } });
+    await expect(instance.snapshot()).resolves.toMatchObject({ authenticated: false });
     const first = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "first", text: "hi" });
     await expect(recorder.until(e => e.type === "turn.completed" && e.turnId === first.turnId))
-      .resolves.toMatchObject({ ok: false, stopReason: "auth_required" });
-    const spawn = vi.spyOn(procs, "spawnCli");
-    onTestFinished(() => { spawn.mockRestore(); });
-    process.env.FAKE_CODEX_MODE = "logged-out";
-    const second = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "second", text: "hi" });
-    await expect(recorder.until(e => e.type === "turn.completed" && e.turnId === second.turnId))
-      .resolves.toMatchObject({ ok: false, stopReason: "auth_required" });
-    expect(recorder.events).toContainEqual(expect.objectContaining({ turnId: second.turnId, type: "runtime.error", setup: true }));
-    expect(spawn.mock.calls.some(([, args]) => args[0] === "app-server")).toBe(false);
+      .resolves.toMatchObject({ ok: true });
+  });
+
+  it.each(["happy", "unauthorized"])("a send never waits for a login status read (%s)", async mode => {
+    const reads = join(scratch, "status-reads");
+    await create({ mode, environment: { CODEX_HOME: scratch, FAKE_CODEX_STATUS_LOG: reads } });
+    for (const threadId of ["first", "second"]) {
+      const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "hi" });
+      await expect(recorder.until(e => e.type === "turn.completed" && e.turnId === turnId)).resolves
+        .toMatchObject(mode === "happy" ? { ok: true } : { ok: false, stopReason: "auth_required" });
+      if (mode !== "happy") expect(recorder.events).toContainEqual(expect.objectContaining({ turnId, type: "runtime.error", setup: true, message: "Sign in to Codex to continue." }));
+    }
+    expect(existsSync(reads)).toBe(false);
   });
 
   it("also accepts login status from older Codex versions that used stdout", async () => {
@@ -2711,6 +2750,31 @@ describe("CodexDriver turns (fake app-server)", () => {
       state: "available",
       authenticated: true,
     });
+  });
+
+  it("a custom Codex 401 names its provider key and cannot replay after a subscription login", async () => {
+    await create({ mode: "unauthorized" });
+    const resume = new EngineSignInResume();
+    const threadId = "provider";
+    const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, model: "example::model", text: "hi" });
+    resume.dispatched(turnId, { instanceId: instance.instanceId, threadId, botId: "bot", messageId: "message", target: "example" });
+    const done = await recorder.until(event => event.type === "turn.completed");
+    for (const event of recorder.events) resume.observe(event);
+    expect.soft(resume.take(instance.instanceId)).toEqual([]);
+    expect.soft(done).toMatchObject({ ok: false, stopReason: "rpc_error" });
+    const error = recorder.events.find(event => event.type === "runtime.error");
+    expect.soft(error?.setup).toBeFalsy();
+    expect(error?.message).toMatch(/example.*key/i);
+  });
+
+  it("a custom provider notification names the configured key without quoting the refusal", async () => {
+    writeFileSync(join(scratch, "config.toml"), '[model_providers.example]\nenv_key = "EXAMPLE_API_KEY"\n');
+    const notices = [{ error: { message: "401 Unauthorized: private details" } }];
+    await create({ mode: "flux-notices", environment: { CODEX_HOME: scratch, FAKE_CODEX_NOTICES: JSON.stringify(notices) } });
+    await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "notice", model: "example::model", text: "hi" });
+    await recorder.until(event => event.type === "turn.completed");
+    const errors = recorder.events.filter(event => event.type === "runtime.error");
+    expect(errors.map(error => error.message)).toEqual(["Check the example API key (EXAMPLE_API_KEY) in Codex."]);
   });
 
   it("marks a Codex 401 as setup so the UI offers sign-in instead of Retry", async () => {
@@ -4155,6 +4219,54 @@ describe("Codex PreToolUse gate (fake app-server)", () => {
     });
   }
 
+  // Codex 0.177.3 joins a namespace and its function with no separator in PreToolUse.
+  it("runs local Codex lookups and waits without a card at Ask", async () => {
+    await create();
+    const tools = [
+      { name: "clockcurr_time", input: {} },
+      { name: "clocksleep", input: { duration_ms: 1 } },
+      { name: "list_agent_models", input: {} },
+      { name: "tool_search", input: { query: "sample" } },
+      { name: "collaborationlist_agents", input: {} },
+      { name: "collaborationwait_agent", input: { timeout_ms: 10000 } },
+    ];
+    const r = await run("local-tools", tools.map(t => ({ ...t, id: t.name, kind: "other" })),
+      () => ({ behavior: "deny" }), { integrations: { agents: AGENTS } });
+    expect(r.done).toMatchObject({ ok: true });
+    expect(r.opened).toEqual([]);
+    expect(r.dump().hookLog).toMatchObject(tools.map(({ name }) => ({ name, verdict: "allow" })));
+  });
+
+  it("asks once per Codex resource or helper action and returns the owner's answer", async () => {
+    await create();
+    const tools = [
+      { name: "list_mcp_resources", input: { server: "agents" } },
+      { name: "list_mcp_resource_templates", input: {} },
+      { name: "read_mcp_resource", input: { server: "agents", uri: "fixture://note" } },
+      { name: "collaborationspawn_agent", input: { message: "inspect" } },
+      { name: "collaborationsend_message", input: { target: "helper", message: "status" } },
+      { name: "collaborationfollowup_task", input: { target: "helper", message: "continue" } },
+      { name: "collaborationinterrupt_agent", input: { target: "helper" } },
+    ];
+    const r = await run("owner-tools", tools.map(t => ({ ...t, id: t.name, kind: "other" })),
+      (_, i) => i === 0 ? { behavior: "allow" } : { behavior: "deny", message: "private answer" }, { integrations: { agents: AGENTS } });
+    expect(r.done).toMatchObject({ ok: true });
+    expect(r.opened.map(e => e.toolCall)).toEqual(tools);
+    expect(r.dump().hookLog).toMatchObject(tools.map(({ name }, i) => i === 0 ? { name, verdict: "allow" }
+      : { name, verdict: "deny", reason: HOOK_DENY_REASONS["deny.owner"] }));
+  });
+
+  it("explains unsupported Codex calls without echoing their contents or granting a clock lookalike", async () => {
+    await create();
+    const names = ["clockcurr_time_extra", "clock__curr_time", "clocksleepmore", "unknown_tool",
+      "request_user_input", "request_user_input_async", "send_message_to_user_async"];
+    const r = await run("unsupported", names.map(name => ({ kind: "other", name, id: name, input: { text: "private input" } })),
+      () => ({ behavior: "allow" }), { integrations: { agents: AGENTS } });
+    expect(r.done).toMatchObject({ ok: true });
+    expect(r.opened).toEqual([]);
+    expect(r.dump().hookLog).toMatchObject(names.map(name => ({ name, verdict: "deny", reason: "Murage does not know this tool" })));
+  });
+
   // T86 and T103, Codex half
   it("an unbound turn that mounts agents is refused before any launch, so a mounted Codex gate turn is always a bound one (this suite binds every turn that does not state releaseBinding: null)", async () => {
     await create();
@@ -4192,10 +4304,8 @@ describe("Codex PreToolUse gate (fake app-server)", () => {
     const verdicts = Object.fromEntries(r.dump().hookLog.map((h: any) => [h.id, h]));
     // answered by Murage with no card
     expect(verdicts.c1).toMatchObject({ name: "update_plan", verdict: "allow" });
-    // EXPECTATION CHANGE (7C s9): this turn mounts `agents`, so it is a BOUND turn (an unbound one with a mount is refused before
-    // launch: codex.ts:661 -> mcp-mounts.ts:176-179, pinned by the next test). A bound hook may write only the HOOK_CONTROL_FRAMES
-    // bytes (hook-control.ts, LASTRESORT section 2), so an unknown tool's denial reads the fixed policy frame, never Murage's own wording.
-    expect(verdicts.c3).toMatchObject({ name: "web_fetch", verdict: "deny", reason: HOOK_DENY_REASONS["deny.policy"] });
+    // A bound unknown denial now has its own fixed frame, still independent of the call's contents.
+    expect(verdicts.c3).toMatchObject({ name: "web_fetch", verdict: "deny", reason: "Murage does not know this tool" });
     expect(verdicts.c5).toMatchObject({ name: "apply_patch", verdict: "allow" });
     expect(verdicts.c7).toMatchObject({ name: "mcp__agents__list_bots", verdict: "allow" });
     // asked: view_image of .env, the command, the patch that leaves the project, an own tool outside the unasked rows, a command with no command

@@ -264,9 +264,9 @@ describe.skipIf(process.platform === "win32")("M304 room history at the model", 
       expect(argv[argv.indexOf("--tools") + 1]).toBe("");
       expect(argv).not.toContain("--add-dir");
     } else expect(mcpConfig.mcpServers.agents).toBeDefined();
+    expect(prompt.message.content).toContain("Reader: [replying to User]\nBookmark noted");
     expect(prompt.message.content.split("\n").filter((line: string) => /bookmark/i.test(line))).toEqual([
       "User: Remember the amber bookmark",
-      "Reader: [replying to User: “Remember the amber bookmark”]",
       "Bookmark noted",
       "User: Which bookmark?",
     ]);

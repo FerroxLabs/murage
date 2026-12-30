@@ -6,6 +6,8 @@
 // shell mounts. The computer behind it is a small fake of the desktop bridge that keeps its own state, so what a row says
 // is read back from the computer, never from the press.
 import "@/lib/settings-copy";
+import { setLocale, t } from "@/lib/i18n";
+import { sw } from "@/lib/settings-words";
 import { act, createElement } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, installDOMHarness, mount } from "@/testing/dom-harness";
@@ -179,6 +181,22 @@ describe("every action of today's page is here", () => {
     expect(page.calls.filter((call) => call.startsWith("pairing false"))).toHaveLength(1);
     expect(page.text()).not.toContain("482916");
     expect(named("Add a device")).toBeTruthy();
+  });
+  it.each(["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"])("the original device list names the phone and asks before removal in %s", async locale => {
+    localStorage.setItem(SETTINGS_PAGE_SWITCH, "off");
+    try {
+      expect(await setLocale(locale)).toBe(locale);
+      const page = await open({ devices: [device("a", "Pocket"), device("b", "Desk")] });
+      const label = sw("settings.phone.removeName", { name: "Pocket" });
+      expect(named(label)?.textContent).toBe(sw("settings.phone.remove"));
+      await press(label);
+      expect(page.calls).toEqual([]);
+      expect(document.querySelector('[role="alertdialog"]')?.getAttribute("aria-label")).toBe(t("phone.revoke.title", { name: "Pocket" }));
+      await press(t("phone.revoke.confirm"));
+      expect(page.calls).toEqual(["revoke a"]);
+      expect(named(label)).toBeUndefined();
+      expect(named(sw("settings.phone.removeName", { name: "Desk" }))).toBeTruthy();
+    } finally { await setLocale("en"); }
   });
   it("removing asks first", async () => {
     const page = await open({ devices: [device("a", "Phone")] });

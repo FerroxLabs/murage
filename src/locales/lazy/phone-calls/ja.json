@@ -14,6 +14,7 @@
   "phoneCalls.key.label": "Vapi プライベートキー",
   "phoneCalls.key.save": "キーを保存",
   "phoneCalls.key.remove": "キーを削除",
+  "phoneCalls.removeWarning": "キーを削除しても電話は止まりません。呼び出し音が鳴り、料金が発生することがあります。先に「電話」でキャンセルしてください。",
   "phoneCalls.key.saved": "キーを保存しました",
   "phoneCalls.key.storeUnavailable": "Murage はこのコンピューターにキーを保存できませんでした。",
   "phoneCalls.key.bad": "Vapi のプライベートキーではないようです。",

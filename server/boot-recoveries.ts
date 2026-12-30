@@ -30,6 +30,8 @@ export function recoverOwnerSends(deps: OwnerSendsRecovery): void {
   } catch (error) { bootCaught("sends.purge", error); console.error("orphan send purge failed", error); }
   try {
     const refused = refusedSends();
+    const { followUp } = deps.io;
+    if (followUp) withBusyBudget(1000, "boot-sends", () => sendStore.recoverFollowUps(followUp));
     const { unresolved } = withBusyBudget(1000, "boot-sends", () => sendStore.recover(refused.ids, !refused.complete));
     for (const queueId of refused.ids) clearRefusedSend(queueId);
     renewRefusedSends();
@@ -42,6 +44,8 @@ export function recoverOwnerSends(deps: OwnerSendsRecovery): void {
     // tried again for each chat before it starts anything; until then the chat is held. The refused ids stay noted for the next start.
     sendStore.recoverLater(threadId => {
       const refused = refusedSends();
+      const { followUp } = deps.io;
+      if (followUp) withBusyBudget(BACKGROUND_BUSY_MS, "sends-recover", () => sendStore.recoverFollowUps(followUp, threadId));
       const { unresolved } = withBusyBudget(BACKGROUND_BUSY_MS, "sends-recover", () => sendStore.recover(refused.ids, !refused.complete, threadId));
       sendStore.completeUnresolved(unresolved, deps.io);
       deps.broadcastSends(threadId);

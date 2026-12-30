@@ -1,5 +1,6 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { senderFields } from "./sender-subject-store.ts";
 import { randomUUID } from "node:crypto";
 import { coordinationTraceSchema, type CoordinationTrace } from "./coordination-budget.ts";
 import { readLevel } from "./automation-ancestry.ts";
@@ -32,6 +33,7 @@ import type { CardLevel } from "./store.ts";
 
 /** What the asker was when it asked: everything the wake must not widen. */
 export interface AskerWakeIntent {
+  senderSubject?: string;
   botId: string;
   threadId: string;
   /** the asker's comms depth, so a woken specialist is no deeper or shallower */
@@ -93,7 +95,7 @@ const sameAuthority = (a: AskerWakeIntent, b: AskerWakeIntent): boolean =>
   a.botId === b.botId && Boolean(a.routineRun) === Boolean(b.routineRun) && Boolean(a.ownRoutine) === Boolean(b.ownRoutine) && a.depth === b.depth && a.notOwnerAudience === b.notOwnerAudience && a.unattended === b.unattended
   && a.eventId === b.eventId && a.coordination?.rootId === b.coordination?.rootId
   && a.routineAuthority?.permissionMode === b.routineAuthority?.permissionMode && a.routineAuthority?.triggerSource === b.routineAuthority?.triggerSource
-  && a.askingMode === b.askingMode && a.ownWork === b.ownWork && JSON.stringify(a.sourceLevel) === JSON.stringify(b.sourceLevel)
+  && a.senderSubject === b.senderSubject && a.askingMode === b.askingMode && a.ownWork === b.ownWork && JSON.stringify(a.sourceLevel) === JSON.stringify(b.sourceLevel)
   && JSON.stringify(a.coordination?.path) === JSON.stringify(b.coordination?.path);
 
 export const MAX_ASKER_INTENTS = 256;
@@ -125,6 +127,11 @@ function restoredIntent(value: unknown, threadId: string): AskerWakeIntent | und
   const intent: AskerWakeIntent = { botId: v.botId, threadId, depth: v.depth as number, notOwnerAudience: v.notOwnerAudience, unattended: v.unattended };
   if (v.routineRun !== undefined) { if (v.routineRun !== true) return undefined; intent.routineRun = true; }
   if (v.ownRoutine !== undefined) { if (v.ownRoutine !== true || !intent.routineRun) return undefined; intent.ownRoutine = true; }
+  if (v.senderRecorded !== true) return undefined;
+  if (v.senderSubject !== undefined) {
+    if (typeof v.senderSubject !== "string" || v.senderSubject.length > MAX_RESTORED_TEXT) return undefined;
+    intent.senderSubject = v.senderSubject;
+  }
   if (v.eventId !== undefined) { if (!text(v.eventId)) return undefined; intent.eventId = v.eventId; }
   if (v.coordination !== undefined) {
     const trace = coordinationTraceSchema.safeParse(v.coordination);
@@ -206,10 +213,12 @@ export class AskerWakes {
 
   /** The whole durable state of one asker thread, or undefined when it owes nothing. Claimed and started records are kept too. */
   snapshot(threadId: string): AskerWakeSnapshot | undefined {
-    const intents = [...this.intents].filter(([, intent]) => intent.threadId === threadId).map(([taskId, intent]) => ({ taskId, intent }));
-    const wakes = this.records(threadId);
+    // Only a marked record can distinguish the desktop (absent sender) from an older wake of unknown origin.
+    const kept = (intent: AskerWakeIntent) => ({ ...intent, senderRecorded: true });
+    const intents = [...this.intents].filter(([, intent]) => intent.threadId === threadId).map(([taskId, intent]) => ({ taskId, intent: kept(intent) }));
+    const wakes = this.records(threadId).map(record => ({ ...record, intent: kept(record.intent) }));
     if (!intents.length && !wakes.length) return undefined;
-    return { intents, wakes: copy(wakes) };
+    return copy({ intents, wakes });
   }
 
   /** Write one thread's state out. The bot is the one that asked; a thread with nothing left is cleared. False when the write failed:
@@ -518,12 +527,13 @@ export function askerWakeHeldIds(items: readonly HeldContinuation[] | undefined)
  * NOT (owner audience, attended) has to be said here or the turn would read
  * as the owner's. */
 export function askerWakeTurnOptions(intent: AskerWakeIntent): {
-  askerWake: true; commsDepth?: number; coordination?: CoordinationTrace; notOwnerAudience?: true; chainNotOwner?: true; unattended?: true; eventId?: string;
+  senderSubject?: string; askerWake: true; commsDepth?: number; coordination?: CoordinationTrace; notOwnerAudience?: true; chainNotOwner?: true; unattended?: true; eventId?: string;
   routineAuthority?: RoutinePeerSource; askerWakeCeiling?: RoutinePermissionMode; routineWake?: true; ownWork?: boolean; sourceLevel?: CardLevel;
 } {
   return {
     // marks the turn as a wake: it never reads the thread's live routine record, and Stop finds it if it is held
     askerWake: true,
+    ...senderFields(intent.senderSubject),
     ...(intent.askingMode ? { askerWakeCeiling: intent.askingMode } : {}),
     ...(intent.ownWork === undefined ? {} : { ownWork: intent.ownWork }),
     ...(intent.sourceLevel ? { sourceLevel: intent.sourceLevel } : {}),

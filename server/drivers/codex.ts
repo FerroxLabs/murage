@@ -1,3 +1,4 @@
+import { isProxyAuthChallenge } from "../key-rejections.ts";
 import { pinEngineAccount } from "../engine-account-env.ts";
 import { clearCompaction, markCompacted, pendingCompaction } from "./compaction-marks.ts";
 import { notOwnersEngineLine, notOwnersOldCodexLine, notOwnersTurn } from "./outsider-turn.ts";
@@ -50,7 +51,8 @@ import { spanTurn } from "../outside-wire.ts";
 import { applyProviderRoute } from "../provider-routing.ts";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { tomlTopLevelNames } from "../engine-setup-readers/toml.ts";
 import { sep } from "node:path";
 import { CRED_FILE_ENV, CRED_SERVER_ENV } from "../turn-credential.ts";
 import { anyMountIncomplete, clearMountsIncomplete, connectorMountRefsOf, CRED_FILE_PLACEHOLDER, connectorScopeOf, createTurnCredentialStore, splitTurnSecrets, type TurnCredentialStore } from "./turn-credentials.ts";
@@ -68,7 +70,7 @@ import {
   HOOK_ENV_VAR, hookEnvPathOf, sweepHookEnv, hookRuntime, warmHookRunner,
   type CodexGatePlan, type HookAnswer, type HookDelivery, type HookRoute, type HookStopAnswer,
 } from "./codex-hook.ts";
-import { execEnvHanded, execEnvNow, handedEngineEnv, ownedTurnNames, type HandedEnv } from "../engine-env.ts";
+import { chatAccountEnv, execEnvHanded, execEnvNow, handedEngineEnv, ownedTurnNames, type HandedEnv } from "../engine-env.ts";
 import { NarrowDenials } from "../narrow-denials.ts";
 import { CodexAccountChannel, codexPlanUsageLeanRead, codexPlanUsageSupported } from "../plan-usage.ts";
 import { HookProof, TurnRefusal, hookDidNotStartLine } from "./turn-refusal.ts";
@@ -82,9 +84,9 @@ import type { ExecEnv, McpMountRecord } from "../../shared/mount-identity.ts";
 import { wakeAwareTimeout } from "../sleep-clock.ts";
 import { humanWaitOpen } from "../harness/human-wait.ts";
 import { createPrewarmGate, createTurnMemory, PrewarmRefused, spawnInputsOf, warmPool, pastWarmMaxAge, spawnedAtOf } from "./warm-pool.ts";
-import { awaitCliRootClose, awaitCliTreeStopped, cliVersionReader, describeSpawnFailure, engineJob, engineProcessPid, execCli, killCliTree, spawnCli, hostPowerKeyField } from "../procs.ts";
+import { awaitCliRootClose, awaitCliTreeStopped, cliVersionReader, cliVersionUnanswered, describeSpawnFailure, engineJob, engineProcessPid, execCli, killCliTree, spawnCli, hostPowerKeyField } from "../procs.ts";
 import { enginePathFromEnv, noteEnginePath } from "../outside-scan.ts";
-import type { PrewarmFence } from "../contracts.ts";
+import type { EngineInstall, PrewarmFence } from "../contracts.ts";
 import { cachedCliVersion } from "../cli-version-cache.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 
@@ -99,7 +101,7 @@ import type {
 } from "../contracts.ts";
 import { newEventId, newId } from "../contracts.ts";
 import { commandKind } from "../step-facts.ts";
-import { CodexCatalogUnavailable, CodexCatalogUpdateRequired, decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, readCodexModelCatalog, STATIC_CODEX_MODELS } from "./codex-catalog.ts";
+import { codexHome, CodexCatalogUnavailable, CodexCatalogUpdateRequired, CodexVersionUnverified, codexProviderKeyLine, decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, readCodexModelCatalog, STATIC_CODEX_MODELS } from "./codex-catalog.ts";
 import { codexLocalProviderArgs } from "./local-inject.ts";
 import { withCliMemoryLearning } from "./cli-memory-learning.ts";
 import { fencedSubmit } from "./engine-input.ts";
@@ -266,6 +268,13 @@ function codexSettingsRevision(env: Record<string, string | undefined>): string 
   }
 }
 
+/** Codex's own settings can send its sign-in to another address. One that cannot be read may. */
+function codexAddressMoved(env: Record<string, string | undefined>): boolean {
+  try {
+    return tomlTopLevelNames(readFileSync([env.CODEX_HOME || [homedir(), ".codex"].join(sep), "config.toml"].join(sep), "utf8")).some((name) => name === "openai_base_url" || name === "chatgpt_base_url");
+  } catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
+}
+
 /** How Codex turns are paid for. Off a home: the CLI's own ChatGPT login (childEnv drops OPENAI_API_KEY).
  * On a home the launcher reports the engine-wide C store's mode: an enrolled API key bills per use
  * ("metered", the contract's name for an API-key charge), "chatgpt" is a plan. Any other answer (no Codex in it, no mode, one this
@@ -418,7 +427,8 @@ function mountMcpServer(
 }
 
 /** An error line in Codex's own words, kept short. Masked before it is cut: half a secret no longer looks like one, so no later step would mask it. */
-const providerLine = (message: string): string => redactSecretsInText(message).slice(0, 400);
+const safeProviderLine = (message: string): string => redactSecretsInText(message).slice(0, 400);
+const CODEX_AUTH_ERROR = /(?:\b401\b|unauthorized|missing bearer|authentication required)/i;
 
 // Murage owns browser and computer selection and mounts its own scoped MCP
 // servers. Codex's bundled desktop browser/computer tools need the Codex
@@ -508,7 +518,10 @@ export function serializeCodexInput(message: unknown, beforeWrite?: () => void):
   return engineJsonLine(message, method === "turn/start" || method === "review/start" || method === "thread/compact/start" ? beforeWrite : undefined);
 }
 
+const CODEX_SIGN_IN = { message: "Sign in to Codex to continue.", setup: true, authRequired: true };
 const CODEX_MISSING_LOGIN = /\b(?:missing bearer(?: or basic)? authentication|authentication required|not logged in)\b/i;
+/** The words on the sign-in card: a missing login reads as the sign-in itself, a 401 with another cause keeps its own. */
+const codexSignInWords = (message: string) => CODEX_MISSING_LOGIN.test(message) ? CODEX_SIGN_IN.message : message;
 function probeCodexLogin(cli: string, env: NodeJS.ProcessEnv) {
   return new Promise<{ authenticated: boolean | undefined; mode: ReturnType<typeof readCodexLoginMode> }>((resolve) => {
     execCli(cli, ["login", "status"], { timeout: 8000, env }, (err, stdout, stderr) => {
@@ -521,10 +534,11 @@ function probeCodexLogin(cli: string, env: NodeJS.ProcessEnv) {
 export const CodexDriver: ProviderDriver<CodexConfig> = {
   driverKind: DRIVER_KIND,
   metadata: { displayName: "Codex", supportsMultipleInstances: true },
-  install: {
-    native: true,
-    docsUrl: "https://github.com/openai/codex",
-    signInCommand: "codex login --device-auth",
+  get install(): EngineInstall {
+    const setup = { docsUrl: "https://github.com/openai/codex", signInCommand: "codex login --device-auth" };
+    return process.platform === "win32" && process.arch === "arm64"
+      ? { ...setup, needsNode: true, nodeMinimum: "16", command: { win32: "npm install -g @openai/codex" } }
+      : { ...setup, native: true };
   },
   models: STATIC_CODEX_MODELS,
   decodeConfig,
@@ -574,14 +588,30 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       pinEngineAccount(env);
       return env;
     };
-    // The number changes on each credential failure, so a stale positive probe cannot clear a newer one.
-    let loginFailure = 0;
-    let confirmedLogin = 0;
-    const catalogEnv = childEnv();
+    /** The login shell's map without what Codex never gets, and what this driver decided against this process. */
+    const stripShell = (map: Record<string, string>, env: Record<string, string | undefined>) => {
+      for (const name of Object.keys(process.env)) if (!(name in env)) delete map[name];
+      stripCapturedProviderEnv(map);
+      for (const name of Object.keys(map)) if (/KEY|SECRET|TOKEN/i.test(name)) delete map[name];
+      return map;
+    };
+    const driverNamesOf = (env: Record<string, string | undefined>) => {
+      const names: Record<string, string> = {};
+      for (const [name, value] of Object.entries(env)) if (typeof value === "string" && name !== "PATH" && process.env[name] !== value) names[name] = value;
+      for (const [name, value] of Object.entries(input.environment ?? {})) if (typeof value === "string" && env[name] === value && name !== "PATH") names[name] = value;
+      return names;
+    };
+    /** A turn's scoped home is built from the folder known before the login shell is merged in. */
+    const accountOf = () => {
+      const env = childEnv();
+      return chatAccountEnv(env, { strip: map => stripShell(map, env), extra: driverNamesOf(env) }, { name: "CODEX_HOME", of: codexHome });
+    };
     let models = STATIC_CODEX_MODELS;
     let catalogQualified: string | undefined;
     let catalogError: CodexCatalogUnavailable | undefined;
+    let failedCatalogIdentity: string | undefined;
     const refreshModels = async (onlyIfChanged = false) => {
+      const catalogEnv = childEnv();
       const identity = cliSig(config.cli, catalogEnv);
       if (onlyIfChanged && catalogQualified === identity) return;
       try {
@@ -596,6 +626,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         if (resolved.options.length) models = resolved;
       } catch (error) {
         if (error instanceof CodexCatalogUnavailable) {
+          failedCatalogIdentity = identity;
           catalogQualified = undefined;
           catalogError = error;
           models = { default: "", options: [] };
@@ -803,17 +834,6 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       // Reuse catalog qualification before resolving the default or dispatching a replaced executable.
       await gate.step(entry, refreshModels(true));
       turn = { ...turn, cwd: programFolderOrThrow(turn) };
-      const ownLogin = process.env.MURAGE_CLOUD_ROLE !== "home" && !turn.providerRoute
-        && decodeCodexSelection(nativeTurnModel({ driverKind: DRIVER_KIND, models }, turn.model)).modelProvider === OFFICIAL_CODEX_PROVIDER;
-      if (ownLogin && !turn.prewarm && loginFailure !== confirmedLogin) {
-        const failure = loginFailure;
-        const { authenticated } = await gate.step(entry, probeCodexLogin(config.cli, childEnv()));
-        if (failure === loginFailure && authenticated === false && failure !== confirmedLogin) {
-          entry.finish({ ok: false, stopReason: "auth_required", error: { message: "Sign in to Codex to continue.", setup: true } });
-          return { turnId };
-        }
-        if (failure === loginFailure && authenticated === true) confirmedLogin = failure;
-      }
       if (!turn.prewarm) {
         if (turn.background) backgroundThreads.add(turn.threadId); else backgroundThreads.delete(turn.threadId);
         if (!turn.background) { warmPool.noteTurn(turn.warmIdentity, turn.threadId); warmPool.sent(turn.threadId); lastTurns.remember(turn.threadId, spawnInputsOf(turn)); }
@@ -831,6 +851,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       } catch (error) {
         // an intent warm has no turn to end: a mark during its model refresh just ends the warm, silently (its events are never heard)
         if (turn.prewarm && error instanceof GateStopped) { prewarming.end(turn.threadId, prewarmToken); gate.leave(entry); return { turnId }; }
+        if (error instanceof GateStopped) { entry.finish({ ok: false, stopReason: "refused" }); return { turnId, unsent: true as const }; }
         throw error;
       } finally { preSlotStops.delete(pre); }
       // One driver instance serves many threads. Interrupt state belongs to
@@ -999,11 +1020,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // and is refused at spawn (index.ts:2508); it must not half-apply a
         // provider table here that thread/start would never select.
         const launchModel = nativeTurnModel({ driverKind: DRIVER_KIND, models }, turn.model);
-        const ownLogin = process.env.MURAGE_CLOUD_ROLE !== "home" && !turn.providerRoute
-          && decodeCodexSelection(launchModel).modelProvider === OFFICIAL_CODEX_PROVIDER;
-        const noteMissingLogin = (message: string) => {
-          if (ownLogin && !turn.prewarm && CODEX_MISSING_LOGIN.test(message)) loginFailure++;
-        };
+        const provider = decodeCodexSelection(launchModel).modelProvider;
+        const official = !turn.providerRoute && provider === OFFICIAL_CODEX_PROVIDER;
+        const ownLogin = process.env.MURAGE_CLOUD_ROLE !== "home" && official;
+        const loginRefused = (message: unknown) => ownLogin && !turn.prewarm && typeof message === "string" && !isProxyAuthChallenge(message) && (/^(?:unexpected status )?401 unauthorized\b/i.test(message) || CODEX_MISSING_LOGIN.test(message));
         const flux = !turn.providerRoute && fluxIdIsRoutable(launchModel, DRIVER_KIND)
           ? applyFluxSurface(DRIVER_KIND, env, launchModel, fluxKey())
           : null;
@@ -1013,6 +1033,13 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // key below carries the choice so a change still re-evaluates the thread.
         const requestUrl = turn.providerRoute?.baseUrl ?? (flux?.applied ? FLUX_RESPONSES_BASE : env.OPENAI_BASE_URL);
         const budgetRoute = fluxRouteFor(requestUrl).routed ? { key: turn.providerRoute?.apiKey ?? env[FLUX_CODEX_ENV_KEY] ?? "", baseUrl: requestUrl! } : null;
+        const providerLine = (message: string) => {
+          if (!official && !budgetRoute && !isProxyAuthChallenge(message) && CODEX_AUTH_ERROR.test(message)) {
+            if (turn.providerRoute) return `Your ${turn.providerRoute.preset} key was refused`;
+            if (provider && /^[a-z][a-z0-9_-]{0,79}$/i.test(provider)) return safeProviderLine(codexProviderKeyLine(env, provider));
+          }
+          return safeProviderLine(message);
+        };
         const fluxMemory = fluxMemoryDecision(fluxMemoryContextForTurn(turn));
         const fluxProvider = codexFluxProviderFor(fluxMemory);
         const providerBinding = turn.providerRoute ? applyProviderRoute(DRIVER_KIND, env, turn.providerRoute) : null;
@@ -1301,22 +1328,14 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const digest = (value: unknown) => createHash("sha256").update(stableJson(value)).digest("hex");
         // Rule 74a..b: the engine is handed the finished F12 map as its explicit env (the owner's toolchain environment, Codex's own
         // KEY/SECRET/TOKEN strip, the driver's names, the pins last), and every ask reports it.
-        const processEnv: NodeJS.ProcessEnv = process.env;
-        const driverNames: Record<string, string> = {};
-        for (const [name, value] of Object.entries(env)) if (typeof value === "string" && name !== "PATH" && processEnv[name] !== value) driverNames[name] = value;
-        for (const [name, value] of Object.entries(input.environment ?? {})) if (typeof value === "string" && env[name] === value && name !== "PATH") driverNames[name] = value;
+        const driverNames = driverNamesOf(env);
         if (scopedHome) driverNames.CODEX_HOME = scopedHome;
         // The captured map loses every provider routing and credential name (childEnv's strips ran on this process's
         // environment only, and a Finder launch's capture holds names it never had); this turn's values of the ones that
         // are not secrets come back, and the driver's own keys come back through driverNames.
         const ownedNames = Object.fromEntries(Object.entries(ownedTurnNames(env, stripCapturedProviderEnv)).filter(([name]) => !/KEY|SECRET|TOKEN/i.test(name)));
         const handed: HandedEnv = await gate.step(entry, handedEngineEnv({
-          strip: (map) => {
-            for (const name of Object.keys(processEnv)) if (!(name in env)) delete map[name];
-            stripCapturedProviderEnv(map);
-            for (const name of Object.keys(map)) if (/KEY|SECRET|TOKEN/i.test(name)) delete map[name];
-            return map;
-          },
+          strip: map => stripShell(map, env),
           extra: { ...ownedNames, ...driverNames },
           cwd: botFolderOrThrow(turn),
         }, env)); // a Cloud home hands the pins on top of this turn's cloudTurnEnvironment map
@@ -1364,6 +1383,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         for (const name of Object.keys(env)) delete env[name];
         Object.assign(env, handed.env);
         if (scopedHome) env.CODEX_HOME = scopedHome;
+        turn.onPaidBy?.(ownLogin ? codexAddressMoved(env) ? "unknown" : "login" : providerBinding || !cloudHome || flux?.applied ? "given" : "unknown");
         const shellForm: readonly string[] = process.platform === "win32" ? ["powershell.exe", "-NoProfile", "-Command"] : [handed.env.SHELL || "/bin/sh", "-c"];
         // 1.0.4 F1: every command runs under this form, so the gates read its
         // text in this form's dialect (PowerShell on Windows)
@@ -2765,9 +2785,13 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             // interrupted or failed end while it dies) is that Stop: no error card, and settle ends it as cancelled.
             if (stopRequested) { void settle(true, "cancelled"); break; }
             const providerError = t.status === "failed" ? cliFluxBudget(registerBusyloopPayloadSite("classify", t.error), budgetRoute) : undefined;
-            const terminalMessage = typeof t.error?.message === "string" ? providerLine(t.error.message) : providerError?.fluxDecision ? gatewayBusyLine("Flux", providerError.fluxDecision.reason === "other" ? "busy" : providerError.fluxDecision.reason) : providerError ? "This Flux key has reached its budget." : undefined;
-            if (t.status === "failed" && terminalMessage) noteMissingLogin(terminalMessage);
-            if (t.status === "failed" && terminalMessage && (terminalMessage !== lastProviderError || (providerError && !reportedBudget))) {
+            const failureMessage = typeof t.error?.message === "string" ? providerLine(t.error.message) : providerError?.fluxDecision ? gatewayBusyLine("Flux", providerError.fluxDecision.reason === "other" ? "busy" : providerError.fluxDecision.reason) : providerError ? "This Flux key has reached its budget." : undefined;
+            const refusal = failureMessage ?? lastProviderError;
+            const signIn = t.status === "failed" && loginRefused(refusal);
+            const terminalMessage = signIn ? "auth_required" : failureMessage;
+            if (signIn) {
+              emit({ ...base(threadId, turnId), type: "runtime.error", ...CODEX_SIGN_IN, message: codexSignInWords(refusal!), ...(workSeen && { workSeen: true as const }) });
+            } else if (t.status === "failed" && terminalMessage && (terminalMessage !== lastProviderError || (providerError && !reportedBudget))) {
               emit({ ...base(threadId, turnId), type: "runtime.error", message: terminalMessage, providerError, ...(providerError?.fluxDecision ? {fluxDecision:providerError.fluxDecision,httpStatus:providerError.httpStatus,gatewayResetsAt:providerError.fluxResetsAt} : {}) });
             }
             if (t.status === "completed" && !stopRequested && helpers.open.size > 0) { holdForHelpers(); break; }
@@ -2794,7 +2818,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               // a provider error while a stopped process dies is part of the Stop, not an error card (STOP1)
               if (message && !stopRequested) {
                 lastProviderError = providerLine(String(message));
-                noteMissingLogin(lastProviderError);
+                // Codex can recover a retry. Only a failed turn gets the sign-in card.
+                if (loginRefused(lastProviderError) || (p.willRetry === true && loginRefused(p.error?.additionalDetails))) break;
                 reportedBudget ||= Boolean(providerError);
                 emit({ ...base(threadId, turnId), type: "runtime.error", message: lastProviderError, providerError, ...(providerError?.fluxDecision ? {fluxDecision:providerError.fluxDecision,httpStatus:providerError.httpStatus,gatewayResetsAt:providerError.fluxResetsAt} : {}) });
                 if (isFluxTerminal(providerError?.fluxDecision)) void settle(false, "flux_refusal");
@@ -3457,7 +3482,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         }
         const failure = e instanceof Error ? e : { text: String(e) };
         const message = e instanceof Error ? e.message : String(e);
-        const needsAuth = /(?:\b401\b|unauthorized|missing bearer|authentication required)/i.test(message);
+        const needsAuth = !isProxyAuthChallenge(message) && CODEX_AUTH_ERROR.test(message);
         const providerError = cliFluxBudget(registerBusyloopPayloadSite("classify", e), budgetRoute);
         const decision = providerError?.fluxDecision;
         const verdict = classifyError(failure);
@@ -3483,7 +3508,6 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // CXG: a turn already fenced (its refusal's close went to the lease, so it is not settled yet) ends memory-refused here: its engine
         // failure is neither retried nor shown as an error card.
         if (turnOwner.fenced) { if (!state.settled) settleFenced(); return; }
-        if (!state.settled) noteMissingLogin(message);
         const pastStartupCap = slowHandshakeRelaunched && attempt > 0 && Date.now() >= startupCapAt;
         if (!state.settled && ownsProcess && !mounted && !turn.prewarm && (!needsAuth || decision) && !submitted && (decision ? !isFluxTerminal(decision) && decision.action !== "PASS" : verdict.transient) && attempt < (decision?.action === "RETRY_ONCE" ? 1 : RETRY_MAX_ATTEMPTS - 1) && state.sawStreamDelta === false && !pastStartupCap) {
           const delayMs = decision ? (typeof decision.wait === "number" ? decision.wait * 1000 : Math.min(20_000, 5_000 * 2 ** attempt)) : computeBackoff(attempt);
@@ -3503,17 +3527,19 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           return;
         }
         if (!state.settled) {
+          const loginRequired = needsAuth && official && !decision;
+          const line = loginRequired && ownLogin ? codexSignInWords(message) : needsAuth && !loginRequired ? providerLine(message) : message;
           emit({
             ...base(threadId, turnId),
             type: "runtime.error",
-            message: earlyToolActivity ? `${message} ${CODEX_TOOL_MAY_HAVE_RUN}` : message,
+            message: earlyToolActivity ? `${line} ${CODEX_TOOL_MAY_HAVE_RUN}` : line,
             ...(earlyToolActivity ? { stepsMayHaveRun: true as const } : {}),
             ...(workSeen ? { workSeen: true as const } : {}),
             providerError,
             ...(decision ? {fluxDecision:decision,httpStatus:providerError?.httpStatus,gatewayResetsAt:providerError?.fluxResetsAt} : {}),
-            ...(needsAuth && !decision ? { setup: true, authRequired: ownLogin } : {}),
+            ...(loginRequired ? { setup: true, authRequired: ownLogin } : {}),
           });
-          settle(false, needsAuth ? "auth_required" : "rpc_error");
+          settle(false, loginRequired ? "auth_required" : "rpc_error");
         }
       }
     };
@@ -3572,13 +3598,18 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
   // Upstream #3433: a slow probe keeps the last version; only a real miss reads as not installed.
   const snapshotVersionOf = cliVersionReader(config.cli);
   const snapshot = async (): Promise<ProviderSnapshot> => {
-    if (catalogError) return { state: "unavailable", reason: catalogError.message, setupAction: catalogError.setupAction, version: catalogError.version };
     const env = childEnv();
+    if (catalogError && failedCatalogIdentity !== cliSig(config.cli, env)) await refreshModels();
+    if (catalogError instanceof CodexVersionUnverified) return { state: "unavailable", authUnverified: true };
+    if (catalogError) return { state: "unavailable", reason: catalogError.message, setupAction: catalogError.setupAction, version: catalogError.version };
     const probed = await cachedCliVersion(config.cli, env, execCli);
     const probe = snapshotVersionOf(probed.error, probed.stdout);
-    if (!("version" in probe)) return { state: "unavailable", ...probe };
+    if (!("version" in probe)) return cliVersionUnanswered(probed.error, probed.stdout)
+      ? { state: "unavailable", authUnverified: true }
+      : { state: "unavailable", ...probe };
     const { version } = probe;
-    const { authenticated, mode } = await probeCodexLogin(config.cli, env);
+    const account = await accountOf();
+    const { authenticated, mode } = account.unread ? {} : await probeCodexLogin(config.cli, account.env);
     // childEnv drops OPENAI_API_KEY; desktop billing follows the verified CLI login mode. On a home
     // the launcher knows whether an API key (C store) or a ChatGPT sign-in pays for the turns.
     // On a home the probe above runs outside any bot's sign-in store, so it reads "not signed in" even when
@@ -3599,6 +3630,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       return models;
     },
     refreshModels: () => refreshModels(),
+    accountEnvironment: async () => (await accountOf()).env,
     snapshot,
     adapter: {
       provider: DRIVER_KIND,

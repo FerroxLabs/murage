@@ -30,6 +30,7 @@ import type {
   ProviderInstance,
   RuntimeEvent,
   RuntimeEventListener,
+  ReplayRecord,
   SendTurnInput,
   SteerDelivery,
 } from "../contracts.ts";
@@ -180,13 +181,18 @@ function argumentsFloor(text: string, limit: number): number {
   return chars;
 }
 
-interface RuntimeOptions<Config> {
-  input: DriverCreateInput<Config>;
-  driverKind: string;
+interface ChatAccount {
   apiKey: string;
   apiUrl: string;
   customEndpoint?: boolean;
   models: () => ModelCatalog;
+  check?: (model: string) => void;
+  problem?: string;
+}
+
+type RuntimeOptions<Config> = (ChatAccount | { readEndpoint(): ChatAccount }) & {
+  input: DriverCreateInput<Config>;
+  driverKind: string;
   requestBody(model: string, messages: OpenAIChatMessage[], stream: boolean): Record<string, unknown>;
   httpErrorLabel: string;
   missingKeyError: string;
@@ -447,6 +453,36 @@ class UnsupportedReasoningReplayError extends ProviderHttpError {}
 /** Groq `tool_use_failed`: the call the model generated was refused by the provider; nothing ran (s5.2). */
 class RejectedToolCallError extends ProviderHttpError {}
 
+type ReplayEdit = { texts: string[]; historyLength: number; lookups: ReadonlySet<string> };
+
+function omitFromReplay(messages: OpenAIChatMessage[], { texts, historyLength, lookups }: ReplayEdit): OpenAIChatMessage[] {
+  const escaped = (value: string) => JSON.stringify(value).slice(1, -1);
+  const copies = texts.flatMap(text => {
+    const quoted = escaped(text);
+    return [text, quoted, quoted.replaceAll("<", "\\u003c").replaceAll(">", "\\u003e")];
+  });
+  return messages.map((message, index) => {
+    // A partial answer can paraphrase a record. Retain the exchange, without resending the model's earlier prose.
+    if (index >= historyLength && message.role === "assistant") {
+      const tool_calls = message.tool_calls?.map(call => ({
+        ...call, function: { ...call.function, arguments: providerArguments(call.function.arguments, copies) },
+        ...(call.extra_content && { extra_content: scrubKnownLeaves(call.extra_content, copies, 0, true) }),
+      }));
+      return { role: "assistant", content: tool_calls ? null : "[omitted]", tool_calls,
+        ...(message.reasoning_content !== undefined && { reasoning_content: "[omitted]" }) };
+    }
+    if (message.role === "tool" && message.content) {
+      const answer = registerBusyloopPayloadSite("read", JSON.parse(message.content));
+      // Memory results are JSON inside the tool envelope. A note can itself match a quoted field name.
+      answer.result = answer.ok && lookups.has(message.content)
+        ? JSON.stringify(scrubKnownLeaves(registerBusyloopPayloadSite("read", JSON.parse(answer.result)), copies))
+        : scrubKnownLeaves(answer.result, copies);
+      return { ...message, content: JSON.stringify(answer) };
+    }
+    return { ...message, content: scrubKnownLeaves(message.content, copies) };
+  });
+}
+
 /** What one round of a tool turn adds to a request (OPENAI-TOOLS-109 s5). */
 interface RoundOptions {
   releaseBinding?: SendTurnInput["releaseBinding"];
@@ -704,6 +740,7 @@ const MAX_PROVIDER_REDIRECTS = 3;
 /** Shared runtime for the three providers that speak OpenAI chat completions. */
 export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>): ProviderInstance {
   const { input } = options;
+  const accountNow = (): ChatAccount => "readEndpoint" in options ? options.readEndpoint() : options;
   const listeners = new Set<RuntimeEventListener>();
   /** The running turn per thread: its stop, its parked steers and its open permission asks. */
   const active = new Map<string, TurnState>();
@@ -764,6 +801,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
   };
 
   const complete = async (
+    account: ChatAccount,
     messages: OpenAIChatMessage[],
     model: string,
     stream: boolean,
@@ -772,7 +810,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     providerRoute?: ProviderTurnRoute,
     /** The turn's submission fence, run right before every request write
      *  (each redirect hop too) with no await in between. */
-    beforeWrite?: () => string | void,
+    beforeWrite?: () => string | ReplayEdit | void,
     /** Flux Memory for this call, decided again at every request write; a caller with no turn is off/off. */
     fluxMemory: FluxMemorySend = fluxMemorySend(),
     /** The thread this stream feeds, so the bus backpressure holds THIS thread at its own allowance. A call with no thread
@@ -801,7 +839,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     // same errno.
     const reached = { value: false };
     try {
-      return await completeWithin(requestSignal, idle, reached, messages, model, stream, onDelta, endpoint, beforeWrite, fluxMemory, threadId, notWritten, delivered, round);
+      return await completeWithin(account, requestSignal, idle, reached, messages, model, stream, onDelta, endpoint, beforeWrite, fluxMemory, threadId, notWritten, delivered, round);
     } catch (value) {
       // An idle expiry outside the stream reader (connect, headers, or a
       // non-streamed body) is the provider's timeout failure. The caller's own
@@ -839,7 +877,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       // endpoint was plainly reachable; the failure is a dropped stream and
       // the reader's own reporting is the honest one.
       if (!signal?.aborted && !reached.value && isEndpointUnreachable(value)) {
-        throw new Error(unreachableEndpointMessage(providerRoute?.baseUrl ?? options.apiUrl), { cause: value });
+        throw new Error(unreachableEndpointMessage(providerRoute?.baseUrl ?? account.apiUrl), { cause: value });
       }
       throw value;
     } finally {
@@ -848,6 +886,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
   };
 
   const completeWithin = async (
+    account: ChatAccount,
     requestSignal: AbortSignal,
     idle: IdleBudget,
     /** Flipped the moment the endpoint answers, so a later failure is never
@@ -858,7 +897,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     stream: boolean,
     onDelta?: (delta: string, kind: "assistant_text" | "reasoning_text") => void,
     providerRoute?: ChatEndpoint,
-    beforeWrite?: () => string | void,
+    beforeWrite?: () => string | ReplayEdit | void,
     fluxMemory: FluxMemorySend = fluxMemorySend(),
     threadId: string | null = null,
     notWritten?: () => void,
@@ -866,7 +905,8 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     round: RoundOptions = {},
   ): Promise<Completion> => {
     const label = providerRoute?.preset ?? options.httpErrorLabel;
-    const secret = providerRoute?.apiKey ?? options.apiKey;
+    const secret = providerRoute?.apiKey ?? account.apiKey;
+    const apiUrl = providerRoute?.baseUrl ?? account.apiUrl;
     const redact = (value: string) => (secret ? value.replaceAll(secret, "[redacted]") : value);
     // This request carries the API key in an Authorization header, so it is
     // held to the same address rule as everything else Murage sends to a local
@@ -875,7 +915,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     // metadata endpoint (DNS rebinding, a changed record) gets no key.
     // https URLs answer from the shared rule without any lookup, so every
     // hosted provider route pays nothing for this.
-    const firstEndpoint = `${providerRoute?.baseUrl ?? options.apiUrl}/chat/completions`;
+    const firstEndpoint = `${apiUrl}/chat/completions`;
     // Serialized at the first write, after the address check and the fence (s5.3), so a steer spliced there rides this request.
     let requestObject: Record<string, unknown> = {};
     let requestBody = "";
@@ -905,16 +945,19 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       // Spend gate: the LAST await before the fetch. It is asked before the write fence, so a boundary change that commits while the gate
       // answers (a note forgotten or corrected in another chat, a removed picture) is seen by the fence below and this request is not sent.
       if (isFluxUrl(endpoint)) await authorizeFluxDispatch(secret);
-      let fresh: string | void;
+      const check = providerRoute ? undefined : account.check?.bind(account, model);
+      check?.();
+      let fresh: string | ReplayEdit | void;
       try { fresh = beforeWrite?.(); } catch (refusal) { throw new SubmissionRefused(refusal); }
       // A Forget during a redirect also invalidates the already serialized body.
-      if (fresh) {
+      if (typeof fresh === "string") {
         requestObject = options.requestBody(model, [{ role: "user", content: fresh }], stream);
         requestBody = JSON.stringify(requestObject);
         fluxMemory.dispatched = { capture: "off", inject: "off" };
-      } else if (redirects === 0) {
-        round.prepareWrite?.();
-        requestObject = { ...options.requestBody(model, wire(), stream), ...(round.tools?.length ? { tools: round.tools, tool_choice: "auto" } : {}) };
+      } else if (redirects === 0 || fresh) {
+        if (redirects === 0) round.prepareWrite?.();
+        const replay = fresh ? omitFromReplay(wire(), fresh) : wire();
+        requestObject = { ...options.requestBody(model, replay, stream), ...(round.tools?.length ? { tools: round.tools, tool_choice: "auto" } : {}) };
         requestBody = JSON.stringify(requestObject);
       }
       // Flux Memory, only on a Flux host (a Flux connection, or a compat URL that is Flux): decided for THIS write from the switch as it
@@ -937,8 +980,12 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       // the live envelope: enabled, the turn's request_id, the newest user message of THIS request, required:false (board :12391)
       const serialized = flux?.envelope ? JSON.stringify({ ...requestObject, metadata: { ...((requestObject as { metadata?: object }).metadata ?? {}), flux_memory: fluxEnvelopeForMessages(flux.envelope, (requestObject as { messages?: unknown }).messages) } }) : requestBody;
       reserveUpstreamRequest(Buffer.byteLength(serialized));
-      const transport = round.releaseBinding ? providerDispatcher(endpoint,
-        (wire, write) => releaseNativeWire(round.releaseBinding, "openai:fetch", wire, write)) : providerDispatcher(endpoint);
+      // The socket may connect after the owner has changed accounts.
+      const fenced = round.releaseBinding || check;
+      const transport = providerDispatcher(endpoint, fenced ? (wire, write) => {
+        check?.();
+        return releaseNativeWire(round.releaseBinding ?? null, "openai:fetch", wire, write);
+      } : undefined);
       try {
       const requestInit = {
         method: "POST",
@@ -966,7 +1013,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         // follows an attempt that was answered) is possibly written whatever this hop did (r4 S1): the stamp stands.
         if (!requestSignal.aborted && !delivered.value && neverConnected(failure)) { try { notWritten?.(); } catch { /* a listener never decides the request */ } }
         throw failure;
-      } finally { if (round.releaseBinding) void transport.close().catch(() => {}); }
+      } finally { if (fenced) void transport.close().catch(() => {}); }
       // A response object, whatever its status: a server received this request.
       const firstResponse = !delivered.value;
       delivered.value = true;
@@ -1026,7 +1073,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       const body = redact(rawBody);
       const decision = fluxResponse.decision;
       // A refusal that says the key itself is bad is remembered (in memory only), so the engine shows signed out until the key works.
-      if (secret && keyTicket && (decision ? keyRejectedMark(decision) : rejectsKey(response.status, body))) reportFluxKeyEvidence(keyTicket, secret, "refused", { flux: false, scope: providerRoute?.baseUrl ?? options.apiUrl });
+      if (secret && keyTicket && (decision ? keyRejectedMark(decision) : rejectsKey(response.status, body))) reportFluxKeyEvidence(keyTicket, secret, "refused", { flux: false, scope: apiUrl });
       const holdReason = isFluxUrl(endpoint) ? response.headers.get("x-flux-hold-reason") : null;
       const readCode = isFluxUrl(endpoint) ? fluxRefusalCode(body, holdReason === null ? undefined : { "x-flux-hold-reason": holdReason.slice(0, 200) }) : undefined;
       // MAIN-RULING r183: Flux sends the hold header on its key_budget_reached 402 too. The body's code wins: a key's own limit is no hold.
@@ -1051,16 +1098,16 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       // from a Flux host is read this way: another provider's 429 keeps the shared retry, whatever words its body holds.
       throw new ProviderHttpError(response.status, body, label, { flux, fluxCode, decision, headers: response.headers, fromRouter: isFluxUrl(endpoint), key: secret });
     }
-    if (secret && keyTicket) reportFluxKeyEvidence(keyTicket, secret, "accepted", { flux: false, scope: providerRoute?.baseUrl ?? options.apiUrl });
+    if (secret && keyTicket) reportFluxKeyEvidence(keyTicket, secret, "accepted", { flux: false, scope: apiUrl });
 
     if (!stream) {
       const json = (registerBusyloopPayloadSite("read", JSON.parse(fluxResponse.rawBody ?? await readBoundedBody(response, requestSignal, Number.POSITIVE_INFINITY, false, idle.renew))) ?? {}) as CompletionJson;
       const decision = fluxResponse.decision ? fluxResponseDecision(registerBusyloopPayloadSite("classify", {status: response.status, headers: response.headers, body: json})) : undefined;
       if (decision && decision.action !== "PASS") {
-        if (secret && keyTicket && keyRejectedMark(decision)) reportFluxKeyEvidence(keyTicket, secret, "refused", { flux: false, scope: providerRoute?.baseUrl ?? options.apiUrl });
+        if (secret && keyTicket && keyRejectedMark(decision)) reportFluxKeyEvidence(keyTicket, secret, "refused", { flux: false, scope: apiUrl });
         throw new ProviderHttpError(response.status, redact(JSON.stringify(json)), label, { flux: true, decision, headers: response.headers, fromRouter: isFluxUrl(endpoint), key: secret });
       }
-      if ((fluxRouteFor(endpoint).routed) && secret) checkFluxBudget(0, json, providerRoute?.baseUrl ?? options.apiUrl, secret);
+      if ((fluxRouteFor(endpoint).routed) && secret) checkFluxBudget(0, json, apiUrl, secret);
       const errorDetail = inBandErrorDetail(json);
       if (errorDetail !== null) throw new Error(redact(`${label} error: ${errorDetail}`).slice(0, 300));
       const choice = json.choices?.[0];
@@ -1167,9 +1214,9 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       const decision = fluxResponse.decision ? fluxResponseDecision(registerBusyloopPayloadSite("classify", {status: response.status, headers: response.headers, body: chunk})) : undefined;
       if (decision && decision.action !== "PASS") {
         const error = failure("The model server reported an error part-way through the answer.", `stream error: ${inBandErrorDetail(chunk) ?? decision.reason}`, "provider_error");
-        if (secret && keyTicket && keyRejectedMark(decision)) reportFluxKeyEvidence(keyTicket, secret, "refused", { flux: false, scope: providerRoute?.baseUrl ?? options.apiUrl });
+        if (secret && keyTicket && keyRejectedMark(decision)) reportFluxKeyEvidence(keyTicket, secret, "refused", { flux: false, scope: apiUrl });
         if (secret && classifyFluxRefusal(0, chunk) === "budget") {
-          markBudgetReached({via:"flux",label:"Flux",baseUrl:providerRoute?.baseUrl ?? options.apiUrl,key:secret,model:""});
+          markBudgetReached({via:"flux",label:"Flux",baseUrl:apiUrl,key:secret,model:""});
           error.providerError = new FluxBudgetReached().providerError;
         }
         error.fluxDecision = decision;
@@ -1178,7 +1225,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         throw error;
       }
       if ((fluxRouteFor(endpoint).routed) && secret) {
-        try { checkFluxBudget(0, chunk, providerRoute?.baseUrl ?? options.apiUrl, secret); } catch (error) {
+        try { checkFluxBudget(0, chunk, apiUrl, secret); } catch (error) {
           // what came before the budget ended the answer goes with it
           throw error instanceof FluxBudgetReached ? Object.assign(failure(error.message, `stream error: ${inBandErrorDetail(chunk) ?? "budget reached"}`, "provider_error"), { providerError: error.providerError }) : error;
         }
@@ -1401,12 +1448,14 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       const emit = (event: RuntimeEvent) => emitCapturedSource(event, source);
     if (turn.draftOnly !== true) turn = { ...turn, cwd: botFolderOrThrow(turn) }; // a draft-only turn is tool-less and has no working folder by design
     if (turn.providerRoute) validateProviderTurnRoute(options.driverKind, turn.providerRoute);
-    const local = turn.providerRoute ? null : localEndpoint(turn.model || options.models().default);
-    if (!turn.providerRoute?.apiKey && !options.apiKey && !local) throw new Error(options.missingKeyError);
+    const account = accountNow();
+    const model = turn.providerRoute?.model || turn.model || account.models().default;
+    const local = turn.providerRoute ? null : localEndpoint(model);
+    if (!turn.providerRoute?.apiKey && !account.apiKey && !local) throw new Error(account.problem ?? options.missingKeyError);
     if (active.has(turn.threadId)) throw new Error("a turn is already running on this thread");
 
-    const model = turn.providerRoute?.model || turn.model || options.models().default;
-    const endpointUrl = turn.providerRoute?.baseUrl ?? local?.baseUrl ?? options.apiUrl;
+    const endpointUrl = turn.providerRoute?.baseUrl ?? local?.baseUrl ?? account.apiUrl;
+    turn.onPaidBy?.("given"); // Murage sends the requests itself
     // s2: tool-less by rule (draft-only, an engine command), remembered text-only, or a catalog that says so.
     const toolLess = options.tools === false || turn.draftOnly === true || turn.finishGoalText || turn.engineCommand !== undefined
       || textOnlyModels.has(endpointUrl, model) || options.textOnlyHint?.(model) === true;
@@ -1423,9 +1472,18 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     const threadId = turn.threadId;
     const abort = new AbortController();
     const messages = messagesFor(turn);
+    const historyLength = messages.length;
+    // Keep references to the actual tool messages. Decode them only if the server needs to recheck this turn.
+    const lookups = new Set<string>();
+    const reads = (): ReplayRecord[] => [...lookups].flatMap(content => {
+      const answer = registerBusyloopPayloadSite("read", JSON.parse(content));
+      if (!answer.ok) return [];
+      const result = registerBusyloopPayloadSite("read", JSON.parse(answer.result));
+      return result.records ?? result.hits ?? [];
+    });
     const label = turn.providerRoute?.preset ?? local?.label ?? options.httpErrorLabel;
     // s8: the request key and every secret-named env value of every mounted server.
-    const secrets = secretList([turn.providerRoute?.apiKey, local?.apiKey, options.apiKey, ...mountSecrets(servers)]);
+    const secrets = secretList([turn.providerRoute?.apiKey, local?.apiKey, account.apiKey, ...mountSecrets(servers)]);
     const scrub = <T,>(value: T): T => scrubKnown(value, secrets);
     /** s8: the model-bound copy (assistant replay): every known secret removed from each string leaf, nothing else changed. */
     const forModel = <T,>(value: T): T => scrubKnownLeaves(value, secrets, 0, true);
@@ -1596,15 +1654,16 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         }
         let toolsOn = catalog.definitions.length > 0;
         let freshAnswer: string | undefined;
-        let forgetResult = "Memory changed during this turn. Do not claim any operation succeeded.";
+        const forgetResults: string[] = [];
         const beforeWrite = () => {
-          const decision = turn.beforeRound?.();
+          const decision = turn.beforeRound?.(reads);
           turn.beforeSubmit?.();
           if (decision === "forget") {
             toolsOn = false;
-            freshAnswer = forgetResult + " Reply briefly to the owner without repeating forgotten information.";
+            freshAnswer = (forgetResults.join(" ") || "Memory changed during this turn. Do not claim any operation succeeded.") +
+              " Reply briefly to the owner without repeating forgotten information.";
           }
-          return freshAnswer;
+          return freshAnswer ?? (Array.isArray(decision) ? { texts: decision, historyLength, lookups } : undefined);
         };
         let noReasoningReplay = reasoningReplayRefused.has(TextOnlyModels.key(endpointUrl, model));
         const nudgeOn = Boolean(local) || isLocalModelUrl(endpointUrl);
@@ -1640,7 +1699,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
             filter = new SecretStreamFilter(secrets);
             reasoningFilter = new SecretStreamFilter(secrets);
             try {
-              completion = await complete(messages, model, true, abort.signal, (delta, streamKind) => {
+              completion = await complete(account, messages, model, true, abort.signal, (delta, streamKind) => {
                 sawOutput = true;
                 if (streamKind !== "assistant_text") {
                   emitReasoningDelta(reasoningFilter.push(delta));
@@ -1878,15 +1937,17 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
             const route = catalog.routes.get(call.function.name);
             if (route?.server === "murage-memory" && route.tool === "memory_forget") {
               // Carry only the built-in receipt's counts, never arguments, tool ids or free text.
-              forgetResult = "The memory_forget outcome is unknown. Do not claim success.";
+              let forgetResult = "The memory_forget outcome is unknown. Do not claim success.";
               try {
                 const answer = registerBusyloopPayloadSite("read", JSON.parse(outcome.content));
                 const result = answer.ok && registerBusyloopPayloadSite("read", JSON.parse(answer.result));
-                if (Number.isSafeInteger(result?.notes)) {
-                  forgetResult = `memory_forget removed ${result.notes} notes. Stored: ${result.stored === true}. ` +
+                if (Number.isSafeInteger(result?.notes) && result.notes >= 0) {
+                  forgetResult = `memory_forget removed ${result.notes} note${result.notes === 1 ? "" : "s"}. Stored: ${result.stored === true}. ` +
+                    (Number.isSafeInteger(result.refused) && result.refused > 0 ? `Refused: ${result.refused}. ` : "") +
                     (result.done === true ? "Cleanup finished." : "Tell the owner cleanup is not complete.");
                 }
               } catch { /* No readable receipt. */ }
+              forgetResults.push(forgetResult);
             }
             if (outcome.unwhole) unwhole = true;
             // a Stop that landed during the call ends the turn as Stop: the interrupted result is not appended (the append is a write the Stop's own
@@ -1895,6 +1956,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
             try {
               // s8: whatever a tool message is made of (a result, a name from a tool's own schema), the model gets the scrubbed copy
               const content = forModel(outcome.content);
+              if (route?.server === "murage-memory" && (route.tool === "memory_get" || route.tool === "memory_search")) lookups.add(content);
               releaseNativeAnswer(turn.releaseBinding ?? null, "openai:tool-append", content,
                 () => { messages.push({ role: "tool", tool_call_id: call.id, content }); });
             } catch (value) {
@@ -1928,7 +1990,10 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     return { turnId };
   };
 
-  const sendTurn = (turn: SendTurnInput) => {
+  // Everything the turn sends carries its source, also from the helpers outside sendTurnInScope (a tool call's card and steps):
+  // without it the server drops the step and believes nothing ran.
+  const sendTurn = (turn: SendTurnInput) => emissionSource.run(turn.prewarm ? undefined : turn.sourceContext, () => sendTurnWithOwner(turn));
+  const sendTurnWithOwner = (turn: SendTurnInput) => {
     const binding = turn.releaseBinding;
     return binding ? withUpstreamOwner({ budgets: checkedOpenTurns(binding.turn).map(member => member.budget!),
       refuse: verdict => refuseConsumingTurn(binding, verdict) }, () => sendTurnInScope(turn)) : sendTurnInScope(turn);
@@ -2063,17 +2128,20 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     displayName: input.displayName,
     enabled: input.enabled,
     tracksKeyRejection: true,
-    customEndpoint: options.customEndpoint,
+    get customEndpoint() { return accountNow().customEndpoint; },
     get models() {
-      return options.models();
+      return accountNow().models();
     },
     ...(options.refreshModels ? { refreshModels: options.refreshModels } : {}),
     // A runtime with no key still answers for the Local models servers it serves.
-    snapshot: async () => options.apiKey && keyRejected(options.apiUrl, options.apiKey)
-      ? { state: "available", authenticated: false, reason: KEY_REJECTED_REASON, version: null, ...(options.billing ? { billing: options.billing } : {}) }
-      : options.apiKey || options.models().options.some((option) => options.localEndpoint?.(option.id))
-      ? { state: "available", ...(options.apiKey ? { authenticated: true } : {}), version: null, ...(options.billing ? { billing: options.billing } : {}) }
-      : { state: "unavailable", reason: options.unavailableReason },
+    snapshot: async () => {
+      const { apiKey, apiUrl, models, problem } = accountNow();
+      return apiKey && keyRejected(apiUrl, apiKey)
+        ? { state: "available", authenticated: false, reason: KEY_REJECTED_REASON, version: null, ...(options.billing ? { billing: options.billing } : {}) }
+        : apiKey || models().options.some((option) => options.localEndpoint?.(option.id))
+        ? { state: "available", ...(apiKey ? { authenticated: true } : {}), version: null, ...(options.billing ? { billing: options.billing } : {}) }
+        : { state: "unavailable", reason: problem ?? options.unavailableReason };
+    },
     adapter: {
       provider: options.driverKind,
       // Flux capture is explicit after the turn; local recall stays in the prompt.
@@ -2093,10 +2161,12 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         // The same route rules as an ordinary turn: the route is validated, and its model (not the turn's) is what is sent.
         if (turn.providerRoute) validateProviderTurnRoute(options.driverKind, turn.providerRoute);
         const local = turn.providerRoute ? null : localEndpoint(turn.model);
-        const target = local ?? turn.providerRoute ?? { baseUrl: options.apiUrl, apiKey: options.apiKey };
+        const account = accountNow();
+        const target = local ?? turn.providerRoute ?? { baseUrl: account.apiUrl, apiKey: account.apiKey };
         const model = local ? local.model : (turn.providerRoute?.model || turn.model);
         return httpTextOnlyTurn({ ...turn, model }, {
           baseUrl: target.baseUrl, apiKey: target.apiKey, jsonSchemaResponse: options.jsonSchemaResponse,
+          checkAccount: local || turn.providerRoute ? undefined : account.check?.bind(account, model),
           buildBody: (m, messages) => options.requestBody(m, messages, false),
         });
       },
@@ -2163,8 +2233,9 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       },
     },
     generateText: async (prompt) => {
-      const model = options.generateModel?.() ?? options.models().default;
-      const { text, reasoning, toolCalls, cutCalls } = await complete([{ role: "user", content: prompt }], model, false);
+      const account = accountNow();
+      const model = options.generateModel?.() ?? account.models().default;
+      const { text, reasoning, toolCalls, cutCalls } = await complete(account, [{ role: "user", content: prompt }], model, false);
       // s9: a helper never mounts and never sends tools; a reply carrying calls to it is an error.
       if (toolCalls?.length || cutCalls) throw new ChatProtocolError(TOOL_CALLS_TO_HELPER);
       return text.trim() ? text : reasoning;

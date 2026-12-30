@@ -369,7 +369,7 @@ import { holdFixtureRelayClient } from "./relay-client-lifetime.ts";
 //   FAKE_ACP_TERM_MS     linger delay before exiting (default 400, max 10 s)
 //   FAKE_ACP_TERM_MARK   path written when SIGTERM arrives
 //   FAKE_ACP_EXIT_GATE   with TERM=gate, exit once this file exists (max FAKE_ACP_EXIT_GATE_MAX_MS, default 10 s)
-//   FAKE_ACP_CLOSE_HOLD  path: on SIGTERM, a holder in its own session keeps this engine's stdout open until the path
+//   FAKE_ACP_CLOSE_HOLD  path: the cancellation fixture gives a separate holder its stdout until the path
 //                        exists, so the root's close stays pending past the group SIGTERM/SIGKILL. POSIX-only
 //   FAKE_ACP_CLOSE_HOLD_PID  path the holder's pid is written to (the test ends only that exact pid)
 //
@@ -535,6 +535,10 @@ const grokAdvertised = (): string[] => [...new Set([...grokCacheModels(), ...gro
 const sessionModels = () => {
   if (process.env.FAKE_ACP_GROK_MODELS_CACHE === "1") return { currentModelId: "grok-4.6", availableModels: grokAdvertised().map((modelId) => ({ modelId })) };
   if (acpModels.length) return { currentModelId: acpModels[0].modelId, availableModels: acpModels };
+  if (qwenPick && qwenAuth) {
+    const currentModelId = qwenRows().includes(qwenPick) ? `${qwenPick}(${qwenAuth})` : qwenRuntimeId;
+    return { currentModelId, availableModels: [{ modelId: currentModelId }] };
+  }
   // Fuigo-shaped launch (`agent --no-leader -m <pick> ... stdio`, fuigo.ts spawnArgs): a warm 1.0.51 lists its catalog in the session
   // answer, so the stand-in lists the pick and H99 SAFE SEQUENCE (2) waits for nothing. FAKE_ACP_SESSION_MODELS, when set, wins.
   const m = argv.indexOf("-m");
@@ -545,6 +549,36 @@ const sessionModels = () => {
 const setModelAttempts: string[] = [];
 
 const argv = process.argv.slice(2);
+// Qwen-shaped launch, as the real CLI answered (0.10.0, 0.15.6, 0.25.3, 0.34.0): `-m` runs whether or not a settings row names it, the
+// session reports `<id>(<auth>)` or `$runtime|<auth>|<id>(<auth>)`, and set_model takes only the reported id or one with a row.
+const qwenLaunch = () => argv.includes("--acp") && argv.includes("--exclude-tools=skill");
+const argAfter = (flag: string) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
+const qwenPick = qwenLaunch() ? argAfter("-m") : undefined;
+const qwenAuth = qwenLaunch() ? argAfter("--auth-type") : undefined;
+const qwenRuntimeId = `$runtime|${qwenAuth}|${qwenPick}(${qwenAuth})`;
+const qwenRows = (): string[] => [join(process.env.QWEN_HOME ?? join(process.env.HOME ?? "", ".qwen"), "settings.json"), process.env.QWEN_CODE_SYSTEM_SETTINGS_PATH ?? ""]
+  .flatMap((file) => {
+    if (!file || !existsSync(file)) return [];
+    const rows = JSON.parse(readFileSync(file, "utf8")).modelProviders?.openai;
+    return Array.isArray(rows) ? rows.map((row: { id?: unknown }) => String(row.id)) : [];
+  });
+/** The refusal the real Qwen, Kimi or Hermes gives a model id it does not take, null when it takes the id. */
+const unknownModel = (id: string): { code: number; message: string; data?: unknown } | null => {
+  if (qwenAuth && id !== qwenRuntimeId && !qwenRows().includes(id.replace(/\([\w-]+\)$/, ""))) {
+    return { code: -32602, message: `Invalid params: Model '${id.replace(/\([\w-]+\)$/, "")}' not found for authType '${qwenAuth}'` };
+  }
+  // Hermes 0.22.2 (`hermes -p <profile> acp`) reads any id with a `flux` part as an image model.
+  if (argv[0] === "-p" && argv.at(-1) === "acp" && /(?:^|[/_.:-])flux(?=$|[/_.-])/i.test(id)) {
+    return { code: -32602, message: "Invalid params", data: { details: `\`${id}\` is a generation model and cannot be used for chat.` } };
+  }
+  if (process.env.KIMI_MODEL_NAME && id !== "__kimi_env_model__") {
+    const config = join(process.env.KIMI_CODE_HOME ?? join(process.env.HOME ?? "", ".kimi-code"), "config.toml");
+    if (!existsSync(config) || !readFileSync(config, "utf8").includes(`[models.${JSON.stringify(id)}]`)) {
+      return { code: -32603, message: "Internal error", data: { details: `Model "${id}" is not configured in config.toml.` } };
+    }
+  }
+  return null;
+};
 // The inert DeepSeek peer exposes the same bounded config query as its CLI.
 // Only an explicitly supplied fixture tree answers; missing data stays unknown.
 if (argv.length === 3 && argv[0] === "--profile" && argv[1] === "acp" && argv[2] === "--dump-config"
@@ -880,7 +914,13 @@ const runFuigoScript = (prompt: any) => {
   const run = (step: any) => {
     // `grow`: {key, char, length}: the update's `key` is that character repeated (a value too long to pass in the environment)
     if (step.update && step.grow) step.update[step.grow.key] = String(step.grow.char).repeat(step.grow.length);
-    if (step.update) out({ jsonrpc: "2.0", method: step.rail ?? "session/update", params: { sessionId: sid, update: step.update, ...(step.meta ? { _meta: step.meta } : {}) } });
+    // `together`: [steps]: their frames leave in ONE write, so the reader gets them in one read
+    if (Array.isArray(step.together)) {
+      const frames: unknown[] = outputBatch = [];
+      try { for (const part of step.together) run(part); } finally { outputBatch = undefined; }
+      process.stdout.write(frames.map((frame) => JSON.stringify(frame) + "\n").join(""));
+    }
+    else if (step.update) out({ jsonrpc: "2.0", method: step.rail ?? "session/update", params: { sessionId: sid, update: step.update, ...(step.meta ? { _meta: step.meta } : {}) } });
     // a raw notification names the live session as the string "$SID" (a test cannot know the id in advance)
     else if (step.notify) out({ jsonrpc: "2.0", method: step.notify.method, params: step.notify.raw === true ? JSON.parse(JSON.stringify(step.notify.params).replaceAll('"$SID"', JSON.stringify(sid))) : { sessionId: sid, ...step.notify.params } });
     else if (step.request) {
@@ -916,14 +956,6 @@ const recordMethod = (method: string) => {
 if (process.env.FAKE_ACP_PID_FILE) writeFileSync(process.env.FAKE_ACP_PID_FILE, String(process.pid));
 const termBehavior = process.env.FAKE_ACP_TERM;
 const closeHold = process.env.FAKE_ACP_CLOSE_HOLD;
-if (closeHold && process.platform !== "win32") {
-  process.once("SIGTERM", () => {
-    const holder = spawn("sh", ["-c", 'while [ ! -e "$1" ]; do sleep 0.05; done', "sh", closeHold], { detached: true, stdio: ["ignore", "inherit", "inherit"] });
-    if (process.env.FAKE_ACP_CLOSE_HOLD_PID && holder.pid) writeFileSync(process.env.FAKE_ACP_CLOSE_HOLD_PID, String(holder.pid));
-    holder.unref();
-    if (termBehavior !== "ignore" && termBehavior !== "linger" && termBehavior !== "gate") process.exit(0);
-  });
-}
 if (termBehavior === "ignore" || termBehavior === "linger" || termBehavior === "gate") {
   process.on("SIGTERM", () => {
     if (process.env.FAKE_ACP_TERM_MARK) writeFileSync(process.env.FAKE_ACP_TERM_MARK, String(Date.now()));
@@ -2190,7 +2222,11 @@ function handle(msg: any) {
       // children. The resident reconnect branch above owns replacements only.
       if (!resident && Array.isArray(msg.params?.mcpServers)) startMcpChild(msg.params.mcpServers);
       const opts = configOptions();
-      const mdls = sessionModels();
+      // Qwen 0.10.0 names no model when it reopens a chat
+      let mdls = qwenAuth && process.env.FAKE_ACP_VERSION === "0.10.0" ? null : sessionModels();
+      // Hermes restores the saved model even when the launch default changed.
+      const saved = process.env.FAKE_ACP_LOAD_MODEL;
+      if (saved) mdls = { currentModelId: saved, availableModels: [{ modelId: saved }] };
       if (typeof msg.params?.sessionId === "string") liveSession = msg.params.sessionId;
       liveServers = loadServers;
       preFrames(msg.params?.sessionId);
@@ -2214,6 +2250,7 @@ function handle(msg: any) {
       if (msg.method === "session/set_model") {
         setModelAttempts.push(String(msg.params?.modelId));
         if (process.env.FAKE_ACP_DUMP) writeFileSync(`${process.env.FAKE_ACP_DUMP}.setmodel.json`, JSON.stringify(setModelAttempts));
+        if (mode === "other-model") return result(msg.id, { model: "other" });
         if (process.env.FAKE_ACP_SET_MODEL_STALL === "1") break;
         if (process.env.FAKE_ACP_SET_MODEL_GATE && setModelAttempts.length === 1) {
           const id = msg.id;
@@ -2252,6 +2289,8 @@ function handle(msg: any) {
         });
         break;
       }
+      const refusal = msg.method === "session/set_model" ? unknownModel(msg.params.modelId) : null;
+      if (refusal) return out({ jsonrpc: "2.0", id: msg.id, error: refusal });
       configCalls.push({ method: msg.method, params: msg.params });
       if (process.env.FAKE_ACP_DUMP) {
         writeFileSync(`${process.env.FAKE_ACP_DUMP}.config.json`, JSON.stringify(configCalls, null, 2));
@@ -2465,6 +2504,37 @@ function handle(msg: any) {
       trustLog({ event: "prompt" });
       folderTrustedAtPrompt = folderTrustedAtBuild || trustProcessOnly.has(trustWorkspace());
       mcpTimeline("prompt");
+      if (process.env.FAKE_ACP_SAVES) {
+        void (async () => {
+          const server = memoryMcp?.name, call = server && heldMcpCall.get(server);
+          if (!call) throw Error("missing memory mount");
+          const sessionId = msg.params.sessionId;
+          const update = (update: object) => out({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } });
+          const { calls, direct, gate } = JSON.parse(readFileSync(process.env.FAKE_ACP_SAVES!, "utf8"));
+          for (const [i, input] of calls.entries()) {
+            const tool = input.replacement ? "memory_propose_correction" : "memory_save";
+            const toolCallId = `save-${i}`, id = 9770 + i;
+            const toolCall = direct ? { toolCallId, title: tool, kind: "other", rawInput: input,
+              _meta: { "fuigo/tool": { version: 1, namespace: "mcp", name: `${server}__${tool}`, kind: "other", read_only: false } } }
+              : { toolCallId, title: "use_tool", kind: "other", rawInput: { variant: "UseTool", tool_name: `${server}__${tool}`, tool_input: input },
+              _meta: { "fuigo/tool": { version: 1, namespace: "fuigo_build", name: "use_tool", kind: "use_tool", read_only: false } } };
+            const answer = await new Promise(resolve => {
+              proposalAsks.set(id, resolve);
+              out({ jsonrpc: "2.0", id, method: "session/request_permission", params: { sessionId, toolCall,
+                options: [{ optionId: "once", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }] } });
+            }) as { outcome?: { optionId?: string } };
+            if (answer?.outcome?.optionId !== "once") throw Error("memory_save was refused");
+            update({ sessionUpdate: "tool_call", status: "in_progress", ...toolCall });
+            const text = await call(tool, input);
+            appendFileSync(process.env.FAKE_ACP_TOOL_LOG!, text + "\n");
+            update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed", rawOutput: text });
+          }
+          if (gate) await new Promise<void>(resolve => whenFile(gate, resolve));
+          update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Finished the saves." } });
+          result(msg.id, { stopReason: "end_turn" });
+        })().catch(error => out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: String(error) } }));
+        return;
+      }
       const yesterdayTopic = yesterdaySearchAt ? yesterdayTopicOf(promptTextOf(msg)) : undefined;
       if (yesterdayTopic) {
         void (async () => {
@@ -2487,6 +2557,38 @@ function handle(msg: any) {
           const text = await call("thread_search", input);
           update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed", rawOutput: text });
           update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: yesterdayAnswer(text) } });
+          result(msg.id, { stopReason: "end_turn" });
+        })().catch(error => out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: String(error) } }));
+        return;
+      }
+      if (mode === "screen-steps") {
+        // The test appends [tool, arguments] lines; each reply is one line of the log. The turn ends when it is stopped.
+        void (async () => {
+          const log = process.env.FAKE_ACP_TOOL_LOG!;
+          for (let row = 0; ; ) {
+            const line = readFileSync(log + ".in", "utf8").split("\n").slice(0, -1)[row];
+            if (!line) { await new Promise(resolve => setTimeout(resolve, 25)); continue; }
+            row++;
+            const [name, args] = JSON.parse(line);
+            const content = JSON.parse(await heldMcpCall.get("computer")!(name, args));
+            appendFileSync(log, JSON.stringify({ content, isError: content[0]?.text !== "done" }) + "\n");
+          }
+        })().catch(error => out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: String(error) } }));
+        return;
+      }
+      if (mode === "screen-click" || mode === "screen-launch_app") {
+        void (async () => {
+          const call = heldMcpCall.get("computer")!;
+          const target = { window_id: 12 };
+          const log = process.env.FAKE_ACP_TOOL_LOG!;
+          const tool = mode === "screen-click" ? "click" : "launch_app";
+          const args = tool === "click" ? target : { urls: ["https://example.org/"] };
+          appendFileSync(log, await call(tool, args));
+          const look = async () => /screen_view ([a-f0-9]+)/.exec(await call("get_window_state", target))?.[1];
+          const old = tool === "launch_app" ? await look() : undefined;
+          const screen_view = await look();
+          if (old) appendFileSync(log, await call(tool, { ...args, screen_view: old }));
+          appendFileSync(log, await call(tool, { ...args, screen_view }));
           result(msg.id, { stopReason: "end_turn" });
         })().catch(error => out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: String(error) } }));
         return;
@@ -2946,6 +3048,11 @@ function handle(msg: any) {
         return;
       }
       if (fixtureRequested(String(msg.params?.prompt?.[0]?.text ?? ""), "__fixture_cancel_ack__")) {
+        if (closeHold && process.platform !== "win32") {
+          // A live engine's descendants are stopped too. Hand the stream to the fixture before Stop so the test alone releases it.
+          spawn("sh", ["-c", 'while [ ! -e "$1" ]; do sleep 0.05; done & if [ -n "$2" ]; then echo $! > "$2"; fi', "sh", closeHold, process.env.FAKE_ACP_CLOSE_HOLD_PID ?? ""],
+            { detached: true, stdio: ["ignore", "inherit", "inherit"] }).unref();
+        }
         markerCancelAck = true;
         pendingCancelAckPrompt = msg.id;
         out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "fixture cancellation ready" } } } });
@@ -3049,6 +3156,12 @@ function handle(msg: any) {
         if (process.env.FAKE_ACP_BARE_REJECT_CANCELS && rejectFollowup !== null) {
           out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `FOLLOWUP: ${rejectFollowup}` } } } });
           rejectFollowup = null;
+        }
+        const sample = process.env.FAKE_ACP_LEFT_OUT_FILE;
+        if (sample && existsSync(sample)) {
+          const leftOut = readFileSync(sample, "utf8");
+          appendFileSync(sample + ".sent", leftOut + "\n");
+          return result(msg.id, { stopReason: "end_turn", _meta: leftOut.startsWith("{") ? JSON.parse(leftOut) : { leftOut } });
         }
         result(
           msg.id,

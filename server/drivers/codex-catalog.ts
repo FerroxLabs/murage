@@ -15,7 +15,7 @@ import { basename, isAbsolute, join } from "node:path";
 
 import type { ModelCatalog } from "../contracts.ts";
 import { mergeFluxCatalog } from "../flux-surface.ts";
-import { cliVersionReader, execCli, killCliTree, spawnCli } from "../procs.ts";
+import { cliVersionReader, cliVersionUnanswered, execCli, killCliTree, spawnCli } from "../procs.ts";
 import "./codex-scope-spec.ts"; // registers how a scope this process did not build is rebuilt
 import { currentScopeHome, scopedCliHomeRoot, withScopeRetry } from "./scoped-cli-home.ts";
 import { mergeLocalInject } from "./local-inject.ts";
@@ -327,6 +327,14 @@ function readText(path: string): string | null {
   }
 }
 
+/** Show the variable name only. The provider response may quote the credential. */
+export function codexProviderKeyLine(env: NodeJS.ProcessEnv, provider: string): string {
+  const config = readText(join(codexHome(env), "config.toml"));
+  const key = config && parseCodexToml(config).providers.find(row => row.id === provider)?.envKey;
+  const variable = key && /^[A-Za-z_][A-Za-z0-9_]{0,79}$/.test(key) ? ` (${key})` : "";
+  return `Check the ${provider} API key${variable} in Codex.`;
+}
+
 function listDir(path: string): string[] {
   try {
     return readdirSync(path);
@@ -431,6 +439,10 @@ export class CodexCatalogUnavailable extends Error {
   }
 }
 
+export class CodexVersionUnverified extends CodexCatalogUnavailable {
+  constructor() { super("Murage could not check Codex just now. Try again."); }
+}
+
 export class CodexCatalogUpdateRequired extends CodexCatalogUnavailable {
   constructor(version: string) { super("Update Codex to 0.169.1 or newer: model support could not be established from the installed engine.", undefined, version); }
 }
@@ -447,8 +459,11 @@ export async function readCodexModelCatalog(
     // The pinned cloud binary establishes this support floor. A successful live
     // list or a previously qualified catalog needs no static fallback assumption.
     const read = cliVersionReader("codex");
-    const probe = await new Promise<ReturnType<typeof read>>(resolve => {
-      execCli(cli, ["--version"], { timeout: 8000, env }, (error, stdout) => resolve(read(error, stdout)));
+    const probe = await new Promise<ReturnType<typeof read>>((resolve, reject) => {
+      execCli(cli, ["--version"], { timeout: 8000, env }, (error, stdout) => {
+        if (cliVersionUnanswered(error, stdout)) reject(new CodexVersionUnverified());
+        else resolve(read(error, stdout));
+      });
     });
     if ("reason" in probe) throw new CodexCatalogUnavailable(probe.reason, probe.setupAction);
     const { version } = probe;

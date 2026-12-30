@@ -239,34 +239,6 @@
  },
  {
   "file": "server/backup-restic.ts",
-  "function": "restoredArchiveDigest",
-  "callee": "openSync",
-  "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/backup-restic.ts",
-  "function": "restoredArchiveDigest",
-  "callee": "readSync",
-  "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/backup-restic.ts",
-  "function": "settledUploads",
-  "callee": "readFileSync",
-  "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/backup-restic.ts",
-  "function": "store",
-  "callee": "openSync",
-  "root": "data-dir",
-  "count": 2
- },
- {
-  "file": "server/backup-restic.ts",
   "function": "store",
   "callee": "readFileSync",
   "root": "data-dir",
@@ -274,8 +246,8 @@
  },
  {
   "file": "server/backup-restic.ts",
-  "function": "store",
-  "callee": "readSync",
+  "function": "uploadJournals",
+  "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
  },
@@ -5065,6 +5037,27 @@
   "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
+ },
+ {
+  "file": "server/screen-lock.ts",
+  "function": "holder",
+  "callee": "readFileSync",
+  "root": "screen-control",
+  "count": 1
+ },
+ {
+  "file": "server/screen-lock.ts",
+  "function": "local",
+  "callee": "readFileSync",
+  "root": "procfs",
+  "count": 1
+ },
+ {
+  "file": "server/screen-lock.ts",
+  "function": "takeScreenLock",
+  "callee": "openSync",
+  "root": "screen-control",
+  "count": 2
  },
  {
   "file": "server/section-context.ts",

@@ -171,6 +171,7 @@ posixOnly("engine questions through the harness", () => {
     // the card keeps the answers read-only, minus the secret one
     const after = (await messages(bot.threadId)).find((m) => m.id === card.id);
     expect(after.card.answered).toBe("answer");
+    expect(after.card.settledOutcome).toBe("answered");
     // MAIN RULING INT-CONFLICT-DEFAULT 3ad2b8f428 c70d4d533c: original answer ids stay execution-only; the exact engine receipt above still proves every answer.
     expect(after.card.answers).toBeUndefined();
     expect(JSON.stringify(await messages(bot.threadId))).not.toContain("tok_secret_9");
@@ -208,6 +209,7 @@ posixOnly("engine questions through the harness", () => {
     await expect.poll(() => decisions().filter((row) => row.decision === "question-skipped" && row.botId === bot.id)).toHaveLength(1);
     const after = (await messages(bot.threadId)).find((m) => m.id === again.id);
     expect(after.card.answered).toBe("skipped");
+    expect(after.card.settledOutcome).toBe("skipped");
   }, 60_000);
 
   it("ACP elicitation form: schema fields become questions and the accept carries typed content", async () => {

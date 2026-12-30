@@ -6,6 +6,7 @@ import { nativeWipeBreaker } from "./wipe-breaker.ts";
 import { commandWithArgs, cutInputWipe, quotedArgv } from "./wipe/cut-input.ts";
 import { HOME_OR_ROOT, noLimitsWipe, recursiveForceWord, wordsOf } from "./no-limits-wipe.ts";
 import { writtenScriptRuns } from "./wipe/script-bodies.ts";
+import { withShellWrittenScripts } from "./no-limits-wipe-scripts.ts";
 import { opendir as asyncOpendir, realpath as asyncRealpath } from "node:fs/promises";
 // Auto mode: when a bot may answer its own permission requests.
 //
@@ -27,7 +28,7 @@ import { decodeAnsiC, plainWipe, readOnlyShape, type OutsideMark, type ReadOnlyH
 import type { OutsideSource } from "./email/external-marks.ts";
 import { ownerMarks, withoutDoubts } from "./shell/marks.ts";
 import { alwaysAskCommand, alwaysAskNote, alwaysAskRoutineCommand, type CarvedTarget, ALWAYS_ASK_NO_LIMITS, COULD_NOT_READ_FINDINGS, protectedScriptHit, unreadableHit, type AlwaysAskHit, type UnseenOptions } from "./always-ask.ts";
-import { commandCwdFromToolInput, commandFromToolInput, exactCommandKey, isExactCommandKey, routineExactGrantCovers, type ExactCommand } from "../shared/exact-command.ts";
+import { commandArguments, commandCwdFromToolInput, commandFromToolInput, commandPartsUnread, exactCommandKey, isExactCommandKey, routineExactGrantCovers, type ExactCommand } from "../shared/exact-command.ts";
 import { approvalSummaryIsCut } from "../shared/approval-summary.ts";
 import { SENSITIVE_RULES, SENSITIVE_PATHS } from "../shared/sensitive-paths.ts";
 import { GATE_ROWS, gateHit, gateHitSpelled, ruleRowId } from "../shared/gate-files.ts";
@@ -426,7 +427,11 @@ export function approvalKey(tool: string, summary: string, scope?: "local-comput
   const action = actionGrantKey(tool, call);
   if (action !== undefined) return action === null ? undefined : scope ? `${scope}:${action}` : action;
   if (!isCommandTool(tool)) return scope ? `${scope}:${tool}` : tool;
-  const program = simpleProgram(summary, isPowerShellTool(tool) || call?.commandShell === "pwsh" ? "pwsh" : "posix");
+  if (commandPartsUnread(call?.toolCall?.input)) return undefined;
+  // arguments sent as a list beside the command cannot change which program runs, so only the command names it
+  const input = call?.toolCall?.input as { args?: unknown } | undefined;
+  const line = Array.isArray(input?.args) ? commandFromToolInput(input) ?? summary : summary;
+  const program = simpleProgram(line, isPowerShellTool(tool) || call?.commandShell === "pwsh" ? "pwsh" : "posix");
   if (!program) return undefined;
   const key = `${tool}:${program}`;
   return scope ? `${scope}:${key}` : key;
@@ -458,7 +463,11 @@ export function exactCommandForRequest(input: {
   turnCwd: string | undefined;
 }): ExactCommand | undefined {
   if (!isCommandTool(input.tool) || isQuestionTool(input.tool)) return undefined;
-  const command = commandFromToolInput(input.toolCall?.input);
+  // ACPARGSAPART-1028: arguments sent beside the command are part of what is remembered; a line that is not exactly this call is not
+  const args = commandArguments(input.toolCall?.input);
+  if (args === null || args?.exact === false) return undefined;
+  const program = commandFromToolInput(input.toolCall?.input);
+  const command = program !== undefined && args ? `${program} ${args.text}` : program;
   const named = commandCwdFromToolInput(input.toolCall?.input);
   if (command === undefined || named === null || !input.engine) return undefined;
   const cwd = named ?? input.turnCwd;
@@ -1064,11 +1073,23 @@ function withUnknownNames(text: string, env: Readonly<Record<string, string | un
   return named;
 }
 
+/** WIPEAUTO-1028: no level is looser than No limits. A call any other level would run, by its mode or by a grant, still meets the card No limits
+ * shows for a wide delete (home, a drive, the system, Murage's data, the bot's own folder), typed or in a script the bot wrote, and for a typed
+ * `format D:`. What only looks like one there runs on: a folder nobody gave a value for, one `cd` that may not have run, a call for help, a list
+ * of the disks, text a command only writes, cmd's own words on a Mac or Linux. A check that could not finish names no wipe. */
+function wideDelete(tool: string, summary: string, context?: AutoContext): AutoVerdict | undefined {
+  const typed = context?.commandText ?? summary;
+  if ((/\s\/\?/.test(typed) && !/[;&|\n]/.test(typed)) || (process.platform !== "win32" && gitBashCmd(typed))) return undefined;
+  const wipe = noLimitsOnlyVerdict(tool, summary, context, isPowerShellTool(tool) || context?.call?.commandShell === "pwsh" ? "pwsh" : "sh", true);
+  if (wipe.approve !== null || wipe.source !== "always-ask") return undefined;
+  return /^delete-(?:home|root|system-folder)$/.test(wipe.rule ?? "") || (wipe.rule === "disk-erase" && /\bformat(?:\.com)?\s+["']?[a-z]:/i.test(typed)) ? wipe : undefined;
+}
+
 /** Sean ruling 2026-11-12 02:05Z. All No limits calls take this path,
  * including outside, unattended, cut and failed-reader calls. Other levels
  * continue through the existing policy without any changed guards. Every card
  * it raises is a wipe (ALWAYS_ASK_NO_LIMITS), so it carries the deny class. */
-function noLimitsOnlyVerdict(tool: string, summary: string, context?: AutoContext, dialect?: "sh"): AutoVerdict {
+function noLimitsOnlyVerdict(tool: string, summary: string, context?: AutoContext, dialect?: "sh" | "pwsh", sure = false): AutoVerdict {
   if (context?.question || isQuestionTool(tool)) return {approve:null,source:"question-tool"};
   const safe = <T>(read: () => T): T | undefined => { try { return read(); } catch { return undefined; } };
   const command = safe(() => context?.commandText) ?? safe(() => context?.exactCommand?.command);
@@ -1083,8 +1104,8 @@ function noLimitsOnlyVerdict(tool: string, summary: string, context?: AutoContex
     project: safe(() => context?.workFolder) ?? safe(() => context?.promptFacts?.cwd) ?? shared.project, home: safe(() => context?.promptFacts?.home) ?? shared.home, env: safe(() => context?.commandEnv) ?? safe(() => context?.runtimePaths) ?? shared.env,
     dataDir: safe(() => context?.dataDir) ?? shared.dataDir, shell,
     // OVERREACH #6: a script this session wrote is read for the wipe check
-    sessionEdits: safe(() => context?.readOnlyHooks?.sessionEdits) ?? safe(() => context?.unseen?.sessionEdits) ?? shared.sessionEdits, sessionFile: safe(() => context?.sessionFile) ?? safe(() => context?.unseen?.sessionFile) ?? shared.sessionFile };
-  if (dialect) Object.assign(wipeContext, { dialect, env: withUnknownNames([command, summary, inner].filter(text => typeof text === "string").join("\n"), wipeContext.env) });
+    ...withShellWrittenScripts(context?.wipeThreadId ?? context?.threadId, safe(() => context?.readOnlyHooks?.sessionEdits) ?? safe(() => context?.unseen?.sessionEdits) ?? shared.sessionEdits), sessionFile: safe(() => context?.sessionFile) ?? safe(() => context?.unseen?.sessionFile) ?? shared.sessionFile };
+  if (dialect) Object.assign(wipeContext, { dialect, sure, env: withUnknownNames([command, summary, inner].filter(text => typeof text === "string").join("\n"), wipeContext.env) });
   if(/^(?:execute_code|python|python3|node|javascript)$/i.test(tool)){
    const code=safe(()=>typeof input==='string'?input:(input as {code?:unknown;script?:unknown})?.code??(input as {script?:unknown})?.script);
    if(typeof code==='string'){const found=noLimitsWipe(code,{...wipeContext,lang:/node|javascript/i.test(tool)?'js':'py'});if(found)return {approve:null,source:'always-ask',rule:found.rule,classification:'deny',reason:found.rule,note:found.what};}
@@ -1280,6 +1301,7 @@ export function autoVerdict(bot: AutoApprover, tool: string, summary: string, co
         context.commandCwd ?? context.exactCommand?.cwd, process.platform, context.promptFacts?.home);
     }
     prior = unlimited ? noLimitsOnlyVerdict(tool, summary, context) : autoVerdictOf(bot, tool, summary, context);
+    if (!unlimited && prior.approve !== null) prior = wideDelete(tool, summary, context) ?? prior;
     verdict = prior;
     if (hasNoLimits(bot)) noLimitsFactsOf.set(verdict, {initiator:noLimitsInitiator(bot,context),n2:verdict.approve===null});
   } catch (error) {
@@ -1544,8 +1566,8 @@ function fullOwnerOwnTurn(bot: AutoApprover, context: AutoContext | undefined): 
 function runsWrittenScript(text: string, context: AutoContext | undefined): boolean {
   try {
     // bundlereview H1: a script the same text writes with a heredoc counts too, so no session edits is no early answer
-    const edits = context?.readOnlyHooks?.sessionEdits ?? context?.unseen?.sessionEdits;
-    return writtenScriptRuns(text, { sessionEdits: edits, cwd: context?.commandCwd ?? context?.exactCommand?.cwd ?? context?.workFolder }, context?.promptFacts?.home ?? "").length > 0;
+    const written = withShellWrittenScripts(context?.wipeThreadId ?? context?.threadId, context?.readOnlyHooks?.sessionEdits ?? context?.unseen?.sessionEdits);
+    return writtenScriptRuns(text, { ...written, cwd: context?.commandCwd ?? context?.exactCommand?.cwd ?? context?.workFolder }, context?.promptFacts?.home ?? "").length > 0;
   } catch { return false; }
 }
 /** OVERREACH #6: No limits' own answer for a whole call on the owner's own Full access turn (not scoped to the computer, not cut); null
