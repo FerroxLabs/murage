@@ -588,8 +588,8 @@ function SidebarRowMarks({ snoozed, snoozedActivity, now, questions, mark, unrea
   );
 }
 
-/** A face in a row: 28 beside a name, 36 beside two lines, 30 in the strip of pictures. */
-const faceSize = (density: SidebarDensity) => (density === "icons" ? 30 : density === "names" ? 28 : 36);
+/** A face in a row: 28 beside a name, 44 beside two lines, 30 in the strip of pictures. */
+const faceSize = (density: SidebarDensity) => (density === "icons" ? 30 : density === "names" ? 28 : 44);
 
 /** Room avatar: two overlapping embers in the same slot a bot gets. The row's own text says how many bots. */
 function StackedEmbers({ members, density }: { members: Bot[]; density: SidebarDensity }) {
@@ -829,6 +829,7 @@ export const BotListItem = memo(function BotListItem({
   const markLabel = [sidebarMarkLabel(mark), alsoUnread && sidebarMarkLabel(ownMark), questionBadgeLabel(row.questions),
     row.snoozedUntil !== undefined ? formatSnoozedUntil(row.snoozedUntil, now, {}, row.snoozedUntilActivity) : ""].filter(Boolean).join(", ");
   const role = botRole(bot);
+  const badge = role === "leader" ? t("ux.face-g1a.lead") : BOT_ROLE_BADGE[role];
   const body = (
     <>
       <span data-sb-face className="pointer-events-none relative z-10 shrink-0">
@@ -848,7 +849,7 @@ export const BotListItem = memo(function BotListItem({
       </span>
       <div className={cn("sb-row__body relative z-10", !renaming && "pointer-events-none", iconOnly && "hidden")}>
         <div className="sb-row__heading">
-          <span className={cn("sb-row__name", sidebarMarkNameClass(alsoUnread ? ownMark : mark))}>
+          <span className={cn("sb-row__name", renaming && "flex-1", sidebarMarkNameClass(alsoUnread ? ownMark : mark))}>
             {bot.sidebarHidden && <EyeOff size={12} className="shrink-0 text-ink-secondary" aria-label="Hidden from sidebar" />}
             <RenameTitle
               key={iconOnly ? "icons" : "expanded"}
@@ -873,7 +874,7 @@ export const BotListItem = memo(function BotListItem({
               {formatRelativeListTime(last.at, clockNow)}
             </time>
           )}
-          <SidebarRowMarks unread={alsoUnread} snoozed={row.snoozedUntil} snoozedActivity={row.snoozedUntilActivity} now={now} questions={row.questions} mark={mark} />
+          {!renaming && <SidebarRowMarks unread={alsoUnread} snoozed={row.snoozedUntil} snoozedActivity={row.snoozedUntilActivity} now={now} questions={row.questions} mark={mark} />}
         </div>
         {density !== "names" && <span dir="auto" className="sb-row__line">{rowPreview}</span>}
       </div>
@@ -940,8 +941,8 @@ export const BotListItem = memo(function BotListItem({
         }}
         onContextMenu={onContextMenu}
         data-density={density}
-        data-tip={iconOnly ? railTip(bot.name, markLabel) : undefined}
-        className={cn("sb-row", iconOnly && "sb-tip", sidebarRowTone(selected))}
+        data-tip={iconOnly ? railTip([bot.name, badge].filter(Boolean).join(" · "), markLabel) : undefined}
+        className={cn("sb-row", iconOnly && "sb-tip", renaming && "pl-0! pr-7! gap-1!", sidebarRowTone(selected, role))}
       >
         {!renaming && <button
           type="button"
@@ -949,10 +950,7 @@ export const BotListItem = memo(function BotListItem({
           data-sb-stop=""
           // The marks are decoration, so waiting, working and unread all have
           // to reach a screen reader through this name.
-          aria-label={(iconOnly
-            ? [bot.name, markLabel]
-            : [bot.name, role !== "member" ? BOT_ROLE_BADGE[role] : "", markLabel, rowPreview]
-          ).filter(Boolean).join(" · ")}
+          aria-label={[bot.name, badge, markLabel, !iconOnly && rowPreview].filter(Boolean).join(" · ")}
           aria-pressed={selected}
           className="absolute inset-0 z-0 rounded-lg bg-transparent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
         />}
@@ -962,7 +960,7 @@ export const BotListItem = memo(function BotListItem({
           A touch device fires no `contextmenu` event, so on a phone the menu —
           pin, Chief of Staff, move, add a skill, duplicate, delete — did not
           exist at all. This is that menu, as a control you can see. */}
-      {!iconOnly && <div className="sb-acts opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100 [@media(hover:none)]:opacity-100">
+      {!iconOnly && !renaming && <div className="sb-acts opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100 [@media(hover:none)]:opacity-100">
       <button
         type="button"
         onClick={(event) => {
@@ -2390,10 +2388,11 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
 
       {chief && (
         <SidebarChiefCard
+          key={rail ? "rail" : "card"}
           bot={chief}
           groups={state.groups}
           here={rowSelected(chief.id)}
-          rail={rail}
+          density={density}
           needs={badge}
           needsTip={needsDoorName(needs.count, needs.stale)}
           canTalk={capabilities.dictation.available}
@@ -2412,7 +2411,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
         {showHidden ? "Hide hidden bots" : "Show hidden"} ({sidebarHiddenCount})
       </button>}
       {!rail && !searching && !headId && <div className="sb-lh"><span className="min-w-0 flex-1 truncate">{t("nav.yourBots")}</span>{viewButton}</div>}
-      <div ref={listRef} className="sb-list" style={{ "--sb-face": `${faceSize(density)}px` } as React.CSSProperties} data-rail={rail ? "" : undefined} onKeyDown={(event) => {
+      <div ref={listRef} className="sb-list" style={{ "--sb-glyph": `${Math.min(36, faceSize(density))}px` } as React.CSSProperties} data-rail={rail ? "" : undefined} onKeyDown={(event) => {
         if (searching && !event.defaultPrevented && escapeCancels(event)) {
           event.preventDefault();
           event.stopPropagation();

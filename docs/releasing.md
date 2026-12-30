@@ -1,5 +1,15 @@
 # Releasing
 
+## Claude compatibility
+
+Prepare next release checks the newest published Claude CLI packages for macOS,
+Linux and Windows without executing them. It includes the checked patch in
+the review patch and the release PR. If a builder changes, capture the new
+shell prefix and check its setup before seeding new exact forms. Run
+`server/drivers/murage-exec-shapes-cli-1025.test.ts` with
+`MURAGE_GATE_CLAUDE_BIN` pointing to the CLI. Unchecked versions start with
+the conservative folder check.
+
 ## README release checklist
 
 Before publication, review the README in both `FerroxLabs/murage` and

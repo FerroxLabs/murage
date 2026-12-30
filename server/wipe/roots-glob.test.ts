@@ -114,3 +114,9 @@ it('R2 registry trie edges update after replacement and removal',()=>{
  registry.clear();expect(verdict('C:/archive/*/project')).toBe('run');
 });
 // secret-scan: fixture (generic fixture home names only; no host data)
+it('distinguishes a UNC host from a share and a system folder on the working drive',()=>{
+ const {classifier}=fixture({cwd:'D:/work'});
+ expect(classifier.classifyLexical('\\\\Windows')).toBeUndefined();
+ expect(classifier.classifyLexical('\\\\Windows\\share')).toBe('drive-root');
+ expect(classifier.classifyLexical('\\Windows')).toBe('os-dir');
+});

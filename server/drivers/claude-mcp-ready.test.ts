@@ -218,12 +218,13 @@ describe("Claude turns wait for their required MCP servers", () => {
     expect(dumped.env).toMatchObject(claudeMcpStartupEnv());
   }, 60_000);
 
-  it("finishes the reply with one plain notice when connected apps cannot connect within the recovery deadline", async () => {
+  it.each([["", false], [" (failed from the first status)", true]] as const)("finishes the reply with one plain notice when connected apps cannot connect within the recovery deadline%s", async (_name, failedAtOnce) => {
     // MAIN 11:08Z permits retiring a tool transport for either audience. The same single reconnect and recovery deadline still apply.
-    // Report failure on the first status even if CLI startup consumed the wait for a pending connection.
-    const killFile = join(scratch, "kill");
-    process.env.FAKE_CLAUDE_MCP_KILL_FILE = killFile;
-    writeFileSync(killFile, "murage_connectors");
+    if (failedAtOnce) {
+      const killFile = join(scratch, "kill");
+      process.env.FAKE_CLAUDE_MCP_KILL_FILE = killFile;
+      writeFileSync(killFile, "murage_connectors");
+    }
     process.env.FAKE_CLAUDE_MCP_READY_MS = JSON.stringify({ murage_connectors: -1 });
     process.env.FAKE_CLAUDE_MCP_RECONNECT_MS = JSON.stringify({ murage_connectors: -1 });
     process.env.MURAGE_MCP_REQUIRED_WAIT_MS = "1500";

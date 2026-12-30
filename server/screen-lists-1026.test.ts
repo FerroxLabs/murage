@@ -169,6 +169,10 @@ describe("when the screen may be used on a window", () => {
   const MURAGE = { pid: 6161, window_id: 31, app_name: "Murage", title: "Private" };
   const DIALOG = { pid: 5151, window_id: 22, app_name: "", title: "Open" };
   const NAMELESS = { pid: 9, window_id: 9, app_name: "", title: "?" };
+  it("never sends a focus click to Murage itself", () => {
+    const rows = windowRows({ structuredContent: { windows: [MURAGE] } });
+    expect(judgeWithRead("bring_to_front", { window_id: MURAGE.window_id }, rows, OPEN)).toBe("murage");
+  });
   it("lists browser windows and their file dialogs when open, never Murage or a nameless window", () => {
     const reply = { content: [SENTENCE], structuredContent: { windows: [WORD, CHROME, DIALOG, MURAGE, NAMELESS] } };
     expect(listedRows(reply, OPEN)).toEqual(answered({ windows: [WORD, CHROME, DIALOG] }));

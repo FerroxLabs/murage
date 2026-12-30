@@ -1,8 +1,10 @@
 import { RecallPacePending, RecallPreparationPending, RecallViewLost, recallPreparationFailure } from './recall-recovery.ts';
 import { cachedRecallScopes, recallScopesHave, scopeSetHandle, scopeSetOf, type RecallScopeSet } from './oneindex.ts';
-import { assertIssuedRecallView, bindLineageView, recallAuthorityEpoch, type RecallViewBinding, recallViewRoom, type RecallViewHandle } from './recall-view.ts';
+import { assertIssuedRecallView, bindLineageView, bindRecallViewLate, recallAuthorityEpoch, type RecallViewBinding, recallViewRoom, type RecallViewHandle } from './recall-view.ts';
+import { refreshRecallBearing, type RecallBearingRoster } from './recall-bearing.ts';
+import { indexedRecallRoster } from './recall-membership.ts';
 import { ConstructionBudget, constructionJson, constructionSort, constructionObjectKeys } from "./recall-construction.ts";
-import { memoryReaderDenied } from "./deny.ts";
+import { MEMORY_READER_DENIED_SQL, memoryReaderDenied } from "./deny.ts";
 import { executionStore, threadPartition, isHomePartition, partitionScopeKey, sameThreadPartition } from "../execution-audience.ts";
 import { teamChangeOpen, teamMemoryKey } from "../team-identities.ts";
 import { isGroupPrincipal, threadHumanPrincipal, assertHumanPrincipal, isWorkspaceOwner, WORKSPACE_OWNER, type HumanPrincipal } from "../human-principals.ts";
@@ -28,13 +30,16 @@ import { readActiveLeafOrNewest, readMessage } from "../message-db.ts";
 
 import type { PermissionSetting } from "../permission-inheritance.ts";
 
-export interface MemoryRoster {
+export interface MemoryRoster extends Partial<RecallBearingRoster> {
   memoryRosterRevision?: number;
   botRosterRevision?: number;
   threadIdsForBot?(botId: string): readonly string[];
   botByThread?(threadId: string): MemoryRoster["bots"][number] | null | undefined;
   taskByThread?(botId: string, threadId: string): NonNullable<MemoryRoster["bots"][number]["tasks"]>[number] | undefined;
   groupByThread?(threadId: string): MemoryRoster["groups"][number] | undefined;
+  roomThreadIds?(threadId: string): Iterable<string>;
+  groupsHoldingThread?(threadId: string): Iterable<MemoryRoster["groups"][number]>;
+  deskTaskByThread?(botId: string, threadId: string): NonNullable<MemoryRoster["bots"][number]["tasks"]>[number] | undefined;
   threadHolder?(threadId: string): { kind: "bot" | "group" | "alias"; id: string } | null;
   bots: Array<PermissionSetting & {name?: string; id: string; threadId: string; section?: string; sharedWith?: {mode:"none"|"all"}|{mode:"list";teams:Array<{id:string}>}; individual?:boolean;chiefOfStaff?:boolean;chiefScope?:"workspace"; tasks?: Array<{threadId: string; sharedWork?: {teamId: string; quarantined?: boolean}; channelProjectDesk?: {groupId: string; archivedAt?: number}}>; partitionedAt?: number}>;
   groups: Array<{name?: string; id: string; threadId: string; section?: string; memberIds: string[]; tasks?: Array<{threadId: string}>; dm?: boolean; channelProject?: unknown; partitionedFor?: Record<string, unknown>; dmAudience?: unknown}>;
@@ -50,7 +55,8 @@ export interface MemoryAccess {
   scopeDigest?: string;
   humanPrincipal: HumanPrincipal;
 }
-const contexts = new WeakMap<MemoryAccess, {claim: InternalCapability; registry: InternalCapabilities; roster: () => MemoryRoster; epoch: number; issuedSet?: RecallScopeSet; scopes?: ReadonlySet<string>; lineageScopes?: readonly string[]; opened?: number; revalidation?: {access: MemoryAccess; issuedViewId: string}}>();
+type LateRules = readonly RecallScopeSet['late'][];
+const contexts = new WeakMap<MemoryAccess, {claim: InternalCapability; registry: InternalCapabilities; roster: () => MemoryRoster; epoch: number; issuedSet: RecallScopeSet; scopes?: ReadonlySet<string>; lineageScopes?: readonly string[]; opened?: number; lateRules?: LateRules; revalidation?: {access: MemoryAccess; issuedViewId: string}}>();
 const POLICY_ID = "memory-roster-policy";
 
 export function ensureScope(kind: MemoryScopeKind, owner: string): string {
@@ -332,7 +338,8 @@ function rosterDelta(intent: string, roster: MemoryRoster): RosterDelta {
 }
 /** 1.0.20 A-4: the one line that says which rule made a roster save end every receipt (the global revoke's own line follows it). */
 function logAudienceRule(cause: string, rule: string): void { console.warn(`[memory] roster audience change cause=${cause} rule=${rule}`); }
-function policyGranted() { return !!database().prepare("SELECT 1 FROM memory_scope_bindings WHERE id=? AND state='granted'").get(POLICY_ID); }
+const POLICY_GRANTED_SQL = "SELECT 1 FROM memory_scope_bindings WHERE id=? AND state='granted'";
+function policyGranted() { return !!database().prepare(POLICY_GRANTED_SQL).get(POLICY_ID); }
 function policyRow() { return database().prepare("SELECT state,intent,scope_id FROM memory_scope_bindings WHERE id=?").get(POLICY_ID); }
 /** What a granted roster binding already ensured: reconcileMemoryRoster writes the binding in the same transaction, after every scope of its snapshot
  * exists, and scopes are never deleted. Null when the intent cannot say (an unreadable or legacy snapshot): then every scope is looked up. */
@@ -638,22 +645,60 @@ export function memoryAccessIsOwnerAudience(access: MemoryAccess): boolean {
   return Boolean(trusted) && trusted!.claim.notOwnerAudience !== true && isWorkspaceOwner(access.humanPrincipal);
 }
 
-// Keep only the mount's yes/no answer with the fenced scope-set computation.
+// Keep the fallback mount answer with the fenced scope-set computation.
 const threadRecallAvailability = new WeakMap<RecallScopeSet, boolean>();
 
+/** Mount eligibility is a construction fact, never a turn-time roster enumeration. */
 export function recallThreadsAvailable(access:MemoryAccess):boolean {
   const trusted=contexts.get(access);if(!trusted||!memoryAccessIsOwnerAudience(access))return false;
   assertMemoryAccess(access);
-  if (scopeSetOf(access.view)) {
+  if(scopeSetOf(access.view)) {
+    const store=executionStore();
     const roster = trusted.roster();
-    if (roster.memoryRosterRevision === undefined || database().isTransaction) return recallThreads(access).length > 0;
-    const binding = { botId: access.botId, threadId: access.threadId, humanPrincipal: access.humanPrincipal, notOwnerAudience: false };
-    const { set } = currentScopeSet(binding, roster);
-    const held = threadRecallAvailability.get(set);
-    if (held !== undefined) return held;
-    const eligible = recallThreads(access).length > 0;
-    threadRecallAvailability.set(set, eligible);
-    return eligible;
+    if(!store||roster!==store||!indexedRecallRoster(store)||!store.deskTasks||!store.teamTasks) {
+      if (roster.memoryRosterRevision === undefined || database().isTransaction) return recallThreads(access).length > 0;
+      const binding = { botId: access.botId, threadId: access.threadId, humanPrincipal: access.humanPrincipal, notOwnerAudience: false };
+      const { set } = currentScopeSet(binding, roster);
+      const held = threadRecallAvailability.get(set);
+      if (held !== undefined) return held;
+      const eligible = recallThreads(access).length > 0;
+      threadRecallAvailability.set(set, eligible);
+      return eligible;
+    }
+    const {botId,threadId,humanPrincipal}=access;
+    const bot=store.bot(botId);
+    if(!bot||bot.threadId!==threadId&&!store.taskByThread(botId,threadId))return false;
+    const own=(thread:string)=>{
+      const holder=store.threadHolder(thread);
+      return holder?.kind==='bot'&&holder.id===botId;
+    };
+    if(!own(threadId))return false;
+    const partition=bot.partitionedAt===undefined?undefined:threadPartition(bot,threadId);
+    if(partition?.kind==='isolated')return false;
+    const db=database();
+    let excluded: ReadonlySet<string> | undefined;
+    let persons: ReadonlyMap<string,string|null> | undefined;
+    let first=true;
+    const seen=new Set<string>();
+    const passes=(thread:string)=>{
+      if(seen.has(thread))return false;
+      seen.add(thread);
+      if(!own(thread)||partition&&!sameThreadPartition(bot,threadId,thread))return false;
+      excluded??=new Set(db.prepare("SELECT e.value FROM memory_scope_bindings b,json_each(b.intent,'$.excludedThreadIds') e WHERE b.id='memory-owner-settings'").all().map(row=>String(row.value)));
+      if(excluded.has(thread))return false;
+      if(first) {
+        first=false;
+        const row=db.prepare("SELECT json_extract(intent,'$.personId') AS person FROM memory_scope_bindings WHERE subject_type='human-thread' AND subject_id=? ORDER BY rowid DESC LIMIT 1").get(thread);
+        return (row?row.person==null?null:String(row.person):WORKSPACE_OWNER)===humanPrincipal.personId;
+      }
+      persons??=boundThreadPersons(db);
+      return (persons.has(thread)?persons.get(thread):WORKSPACE_OWNER)===humanPrincipal.personId;
+    };
+    if(passes(threadId)||passes(bot.threadId))return true;
+    const tasks=partition?.kind==='project'&&!isHomePartition(partition)?store.deskTasks(botId,partition.groupId)
+      :partition?.kind==='team'?store.teamTasks(botId,partition.teamId):bot.tasks??[];
+    for(const task of tasks)if(passes(task.threadId))return true;
+    return false;
   }
   return !!database().prepare('SELECT 1 FROM memory_recall_thread_readers WHERE view_id=? AND generation=? AND eligible=1').get(access.view.viewId,access.view.generation);
 }
@@ -790,8 +835,10 @@ export function accessIncludesRoom(access: Pick<MemoryAccess, "scopeIds" | "thre
  * epoch is read before and after the walk: a commit that moves it in between is never certified against the older answer. */
 function currentScopeSet(binding: RecallViewBinding, roster: MemoryRoster): {set: RecallScopeSet; epoch: number} {
   const db=database();
+  if(indexedRecallRoster(roster))refreshRecallBearing(db,roster);
   for(let attempt=0;;attempt++) {
-    const epoch=recallAuthorityEpoch(db), set=cachedRecallScopes(db,binding,roster,epoch);
+    const epoch=recallAuthorityEpoch(db);
+    const set=cachedRecallScopes(db,binding,roster,epoch);
     if(recallAuthorityEpoch(db)===epoch)return {set,epoch};
     if(attempt>=2)throw new Error('MEMORY_CONTEXT_REVOKED');
   }
@@ -826,7 +873,21 @@ export function memoryAccess(registry: InternalCapabilities, claim: InternalCapa
   const handle=scopeSetHandle(set,epoch);
   const access = Object.freeze({botId:claim.botId,threadId:claim.threadId,generation:claim.generation,policyRevision:state.policyRevision,deletionEpoch:state.deletionEpoch,humanPrincipal:principal,scopeIds,view:handle,notOwnerAudience:claim.notOwnerAudience===true});
   // H218 (Astra 9c1af167ce): every issued view carries its access's live check, also where a reader freezes access.view itself (index.ts:29054)
-  contexts.set(access,{claim,registry,roster,epoch,issuedSet:set,opened:databaseGeneration()}); bindLineageView(handle, () => liveLineageSet(access)); return access;
+  contexts.set(access,{claim,registry,roster,epoch,issuedSet:set,opened:databaseGeneration()});
+  bindLineageView(handle, () => liveLineageSet(access));
+  if(set.late)bindRecallViewLate(handle, scope => liveLateScope(access, scope));
+  return access;
+}
+
+function everyLateRule(rules: LateRules, scope: string): boolean {
+  return rules.every(rule => rule?.(scope) === true);
+}
+
+function liveLateScope(access: MemoryAccess, scope: string): boolean {
+  const trusted=contexts.get(access)!;
+  if(trusted.scopes?.has(scope) ?? trusted.issuedSet.scopes.includes(scope))return false;
+  try {return memoryAccessHasScope(access,scope);}
+  catch {return false;}
 }
 
 /** MAIN RULING 2026-11-17T19:46Z: revalidation issues a new handle at this epoch, bounded by the original grant. */
@@ -853,19 +914,24 @@ export function revalidateMemoryAccess(access: MemoryAccess): MemoryAccess {
   if (current.policyRevision !== access.policyRevision || current.deletionEpoch !== access.deletionEpoch
     || JSON.stringify(current.humanPrincipal) !== JSON.stringify(access.humanPrincipal)) throw new Error('MEMORY_CONTEXT_REVOKED');
   // M5: the renewed reader keeps the issued-AND-current intersection, so a re-certification never widens what was issued.
-  const before = scopeSetOf(access.view)!.set, after = scopeSetOf(current.view)!.set;
+  const before = trusted.issuedSet, after = contexts.get(current)!.issuedSet;
+  const priorLate = trusted.lateRules ?? [before.late];
   const scopes = new Set(after.scopes);
   const priorScopes = trusted.scopes ?? new Set(before.scopes);
-  const scopeIds = Object.freeze([...priorScopes].filter(scope => scopes.has(scope)));
+  const lateAdded = after.scopes.filter(scope => !priorScopes.has(scope) && everyLateRule(priorLate,scope));
+  const scopeIds = Object.freeze([...priorScopes].filter(scope => scopes.has(scope)).concat(lateAdded));
   if (!scopeIds.length) throw new Error('MEMORY_SCOPE_DENIED');
   const allowedLineage = new Set([...after.scopes, ...after.lineage]);
   const priorLineage = trusted.lineageScopes ?? [...before.scopes, ...before.lineage];
-  const lineageScopeIds = Object.freeze(priorLineage.filter(scope => allowedLineage.has(scope)));
+  const lineageScopeIds = Object.freeze([...new Set(priorLineage.filter(scope => allowedLineage.has(scope)).concat(lateAdded))]);
   const scopeDigest = createHash('sha256').update(JSON.stringify([scopeIds, lineageScopeIds])).digest('hex');
-  const renewed = Object.freeze({ ...current, scopeIds, scopeDigest });
+  const view=scopeSetHandle(after,contexts.get(current)!.epoch);
+  const renewed = Object.freeze({ ...current, view, scopeIds, scopeDigest });
   const revalidation = trusted.revalidation ?? {access: renewed, issuedViewId: access.view.viewId};
-  contexts.set(renewed, { ...contexts.get(current)!, scopes: new Set(scopeIds), lineageScopes: lineageScopeIds, revalidation });
+  contexts.set(renewed, { ...contexts.get(current)!, scopes: new Set(scopeIds), lineageScopes: lineageScopeIds, lateRules:[...priorLate,after.late], revalidation });
   assertMemoryAccess(renewed);
+  bindRecallViewLate(view, scope => liveLateScope(renewed,scope));
+  bindLineageView(view, () => liveLineageSet(renewed));
   // One shared latest certificate preserves narrowing without walking a chain of old epochs.
   revalidation.access = renewed; issued.revalidation = revalidation; trusted.revalidation = revalidation;
   // Q2 (int-1020q-n1 DECISIONS, fail closed): the superseded intermediate view's lease goes, so a reconcile never recomputes one view per
@@ -924,9 +990,18 @@ export function assertMemoryAccess(access: MemoryAccess, scope?: string) {
   if (checks.roster !== roster || checks.revision !== roster.memoryRosterRevision) {
     checks.scopes.clear(); checks.roster = roster; checks.revision = roster.memoryRosterRevision;
   }
-  // Inside a synchronous pass the meta row and the policy binding are read once (a row this connection writes ends the memo).
-  const { state, granted } = passLookup(database(), "assert-memory-state", () => ({ state: memoryState(), granted: policyGranted() }));
-  if (state.policyRevision !== access.policyRevision || state.deletionEpoch !== access.deletionEpoch || passLookup(database(), `assert-reader-denied:${access.botId}:${access.threadId}`, () => memoryReaderDenied(database(), access.threadId, access.botId)) || !granted) throw new Error("MEMORY_CONTEXT_REVOKED");
+  // Every new slice reads the policy, deletion fence, reader deny and recall authority epoch from one SQLite snapshot. The epoch is
+  // used only from a fresh read: a state the pass remembered is checked against an epoch read now (below), as before.
+  let freshEpoch: unknown;
+  const state = passLookup(database(), `assert-reader-state:${access.botId}:${access.threadId}`, () => {
+    const row = database().prepare(`
+    SELECT policy_revision,deletion_epoch,EXISTS(${POLICY_GRANTED_SQL}) AS granted,
+      EXISTS(${MEMORY_READER_DENIED_SQL}) AS denied,(SELECT epoch FROM memory_recall_epoch WHERE id=1) AS recall_epoch
+      FROM memory_meta WHERE id=1`).get(POLICY_ID, access.threadId, access.botId);
+    freshEpoch = row ? row.recall_epoch : undefined;
+    return row;
+  });
+  if (!state || Number(state.policy_revision) !== access.policyRevision || Number(state.deletion_epoch) !== access.deletionEpoch || state.denied || !state.granted) throw new Error("MEMORY_CONTEXT_REVOKED");
   const principal = threadHumanPrincipal(access.threadId); assertHumanPrincipal(principal);
   if (JSON.stringify(principal)!==JSON.stringify(access.humanPrincipal)) throw new Error('MEMORY_CONTEXT_REVOKED');
   if (checks.scopes.has(scope)) return;
@@ -936,17 +1011,19 @@ export function assertMemoryAccess(access: MemoryAccess, scope?: string) {
   // q1025-recall-owner row 7 (MAIN-RULING n4:12371, option B): an owner-audience access does not compare it, so an unrelated epoch move
   // never ends the owner's own recall; Forget still wins by the deletion_epoch/policy_revision compare above, and the scope check below
   // reads the owner's current set at the live epoch (a withdrawn scope is still refused).
-  const epoch = recallAuthorityEpoch(database()), ownerAudience = !binding.notOwnerAudience && isWorkspaceOwner(principal);
+  const epoch = Number.isSafeInteger(freshEpoch) ? Number(freshEpoch) : recallAuthorityEpoch(database()), ownerAudience = !binding.notOwnerAudience && isWorkspaceOwner(principal);
   if (!ownerAudience && epoch !== trusted.epoch) throw new Error('MEMORY_CONTEXT_REVOKED');
   // Without the epoch compare the owner handle still never outlives a database reopen (thrust-recall DESIGN.md: typed view loss).
   if (ownerAudience && trusted.opened !== databaseGeneration()) throw new RecallViewLost();
   if (!rosterSeats(access.botId,access.threadId,roster)) throw new RecallViewLost();
-  const issued = trusted.issuedSet ?? scopeSetOf(access.view)!.set;
+  const issued = trusted.issuedSet;
   const current = cachedRecallScopes(database(),binding,roster,ownerAudience ? epoch : trusted.epoch);
   // S2 + M5: a cited scope must be in the set this access was issued AND in the current one, so a withdrawn or narrowed scope is refused.
   // n4:12371: an owner handle that outlives the epoch stays bounded by its latest re-certification, so a scope it lost there never comes back.
-  const narrowest = ownerAudience && trusted.revalidation ? contexts.get(trusted.revalidation.access)?.scopes : undefined;
-  if (scope && (trusted.scopes && !trusted.scopes.has(scope) || narrowest && !narrowest.has(scope) || !recallScopesHave(issued,scope) || !recallScopesHave(current,scope))) throw new Error('MEMORY_SCOPE_DENIED');
+  const narrowest = ownerAudience && trusted.revalidation ? contexts.get(trusted.revalidation.access) : undefined;
+  if (scope && (trusted.scopes && !trusted.scopes.has(scope) && !everyLateRule(trusted.lateRules!,scope)
+    || narrowest?.scopes && !narrowest.scopes.has(scope) && !everyLateRule(narrowest.lateRules!,scope)
+    || !recallScopesHave(issued,scope) || current!==issued && !recallScopesHave(current,scope))) throw new Error('MEMORY_SCOPE_DENIED');
   checks.scopes.add(scope);
 }
 

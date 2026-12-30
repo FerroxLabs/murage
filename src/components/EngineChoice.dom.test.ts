@@ -115,11 +115,12 @@ it.each(["picker", "wall", "Inbox"])("%s shows the same signed-out actions", asy
     save: noop, pick: noop, settings: noop, close: noop, selectedLabel: "", locked: false, elsewhere: false }));
   expect(buttons().map(b => b.textContent)).toEqual(expect.arrayContaining([instant, "Use my Claude subscription", key]));
 });
-it("a terminal install says so and keeps the command", async () => {
+it("a manual install explains the sign-in step and keeps the command", async () => {
   engine.snapshot = { state: "unavailable" };
   await render(h(NoEngines));
   expect(node.textContent).toContain(instant);
-  expect(node.textContent).toMatch(/terminal/i);
+  expect(node.textContent).toContain("Install the engine, then sign in.");
+  expect(node.textContent).not.toMatch(/terminal/i);
   expect(node.textContent).toContain("fixture install");
 });
 it("a guest cannot change the bot or open credentials", async () => {

@@ -119,13 +119,13 @@ async function openApp(page: Page) {
   await expect(page.getByRole("button", { name: "App settings", exact: true }).first()).toBeVisible({ timeout: 60_000 });
 }
 async function openSettings(page: Page, section: string) {
-  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
-  if (!(await dialog.count())) await page.getByRole("button", { name: "App settings", exact: true }).first().click();
-  await expect(dialog).toBeVisible();
-  const entry = dialog.getByRole("navigation").getByRole("button", { name: section, exact: true });
+  const settings = page.getByRole("region", { name: "Settings", exact: true });
+  if (!(await settings.count())) await page.getByRole("button", { name: "App settings", exact: true }).first().click();
+  await expect(settings).toBeVisible();
+  const entry = settings.getByRole("navigation").getByRole("button", { name: section, exact: true });
   await entry.click();
   await expect(entry).toHaveAttribute("aria-current", "page");
-  return dialog;
+  return settings;
 }
 /** The same locator the user smoke reads (user-smoke-0152.human.spec.ts, feature 6). */
 function imageRegion(settings: Locator) {
@@ -148,6 +148,7 @@ test("a keyless install has no image connection, and claims no model capability"
 test("a Flux Router key added in Settings → Models makes Image generation state create-and-edit", async ({ page }) => {
   await openApp(page);
   const settings = await openSettings(page, "Models & engines");
+  await settings.getByRole("button", { name: "Connect Flux Router", exact: true }).click();
   const field = settings.getByLabel("Flux Router key", { exact: true });
   // A Flux Router key is sk-flux- and at least 16 more characters
   // (src/lib/flux-key-paste.ts); anything else is refused before it is saved.

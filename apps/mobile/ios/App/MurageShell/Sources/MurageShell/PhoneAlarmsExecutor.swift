@@ -14,12 +14,24 @@ import MurageShellCore
         try cancellation.check()
         guard os.supported else { throw PhoneExecutorFailure.unsupported }
         guard os.granted else { throw PhoneExecutorFailure.denied }
-        switch args {
-        case .alarmsSet(let a):
-            _ = try await ledger.perform(operationId) { try cancellation.check(); return try await os.set(operationId: operationId, hour: a.hour, minute: a.minute, label: a.label, cancellation: cancellation) }
-        case .alarmsTimer(let a):
-            _ = try await ledger.perform(operationId) { try cancellation.check(); return try await os.timer(operationId: operationId, seconds: a.seconds, label: a.label, cancellation: cancellation) }
-        default: throw PhoneExecutorFailure.unsupported
+        var scheduled = false
+        do {
+            _ = try await ledger.perform(operationId) {
+                try cancellation.check()
+                let id: String
+                switch args {
+                case .alarmsSet(let a):
+                    id = try await os.set(operationId: operationId, hour: a.hour, minute: a.minute, label: a.label, cancellation: cancellation)
+                case .alarmsTimer(let a):
+                    id = try await os.timer(operationId: operationId, seconds: a.seconds, label: a.label, cancellation: cancellation)
+                default: throw PhoneExecutorFailure.unsupported
+                }
+                scheduled = true
+                return id
+            }
+        } catch {
+            // A failed ledger update cannot undo an alarm already scheduled by the OS.
+            if !scheduled { throw error }
         }
         return ["outcome": "set"]
     }

@@ -117,6 +117,29 @@ export function parseExactCommandKey(key: string): ExactCommand | undefined {
 
 const PLAIN_ARG = /^[A-Za-z0-9_@%+=:,./-]+$/;
 
+const isTextList = (value: unknown): value is string[] => Array.isArray(value) && value.every((part) => typeof part === "string");
+
+/** The arguments an engine sent BESIDE its command (`{command: "npm", args: ["test"]}`): undefined when it sent none, the text
+ * that ends the line, or null when any part of them is not text. `exact`: the whole line can stand for this one call and no
+ * other, so it may be remembered; one text, or a list after a command that is itself several words, could be read two ways. */
+export function commandArguments(input: unknown): { text: string; exact: boolean } | null | undefined {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
+  const { args, command } = input as { args?: unknown; command?: unknown };
+  if (args === undefined || args === null || args === "" || (Array.isArray(args) && args.length === 0)) return undefined;
+  if (typeof args === "string") return { text: args, exact: false };
+  if (!isTextList(args)) return null;
+  return { text: args.map(quoteArg).join(" "), exact: Array.isArray(command) || (typeof command === "string" && PLAIN_ARG.test(command)) };
+}
+
+/** True when a part of the command or its arguments is not text: nobody can say what would run, so nothing is remembered. */
+export function commandPartsUnread(input: unknown): boolean {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return false;
+  const { command } = input as { command?: unknown };
+  return (Array.isArray(command) && !isTextList(command)) || (command !== undefined && commandArguments(input) === null);
+}
+
+const quoteArg = (part: string): string => PLAIN_ARG.test(part) ? part : `'${part.replace(/'/g, "'\\''")}'`;
+
 /** The command as the ENGINE reported it in its structured tool input, never
  * the card's display text. A string is taken as is; an argument list is
  * quoted so two different lists can never read as the same command. */
@@ -125,7 +148,7 @@ export function commandFromToolInput(input: unknown): string | undefined {
   const command = (input as { command?: unknown }).command;
   if (typeof command === "string") return command;
   if (!Array.isArray(command) || command.length === 0 || !command.every((part) => typeof part === "string")) return undefined;
-  return (command as string[]).map((part) => PLAIN_ARG.test(part) ? part : `'${part.replace(/'/g, "'\\''")}'`).join(" ");
+  return (command as string[]).map(quoteArg).join(" ");
 }
 
 /** The folder the engine says this one command runs in: undefined when it

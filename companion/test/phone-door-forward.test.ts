@@ -178,6 +178,13 @@ describe("at the door", () => {
     expect(h.authorization).toBeUndefined();
     expect(h.cookie).toBeUndefined();
   });
+  it("forwards the alarm notice capability only on a supporting poll or push lookup", async () => {
+    for (const query of ["alarmNotice=1", `eventRef=${REF}&alarmNotice=1`, "alarmNotice=0", "alarmNotice=1&alarmNotice=1"]) {
+      const path = "/api/phones/self/jobs";
+      expect((await knock("GET", path + "?" + query + "&junk=1", bearer())).status).toBe(200);
+      expect(seen.at(-1)?.url).toBe(query === "alarmNotice=1" || query.startsWith("eventRef") ? path + "?" + query : path);
+    }
+  });
   it("the jobs GET carries eventRef through and rejects a malformed one", async () => {
     const r = await knock("GET", `/api/phones/self/jobs?eventRef=${REF}&junk=1`, bearer());
     expect(r.status).toBe(200);

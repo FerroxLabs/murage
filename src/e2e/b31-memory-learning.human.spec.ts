@@ -31,7 +31,7 @@ async function openWorkspaceMemory(page: Page) {
   await page.goto(origin);
   const sidebar = await openSidebar(page);
   await sidebar.getByRole("button", { name: "App settings", exact: true }).click();
-  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  const settings = page.getByRole("region", { name: "Settings", exact: true });
   await expect(settings).toBeVisible();
   const section = settings.getByRole("combobox", { name: "Settings page", exact: true });
   if (await section.isVisible()) {
@@ -43,7 +43,7 @@ async function openWorkspaceMemory(page: Page) {
     await memoryButton.click();
   }
   // 1.0.19 (558df204d6): Settings > Memory is an Advanced-only page of cards; each card is a slot the
-  // section portals its piece into, so the cards are not inside data-testid="memory-section". Scope to the dialog.
+  // section portals its piece into, so the cards are not inside data-testid="memory-section". Scope to the Settings page.
   return settings;
 }
 async function inspectWidth(page: Page, width: number, panel: ReturnType<Page["getByRole"]>, target: ReturnType<Page["getByRole"]>, focusTarget: ReturnType<Page["getByRole"]>) {

@@ -12,6 +12,7 @@ import {
   assembleImagePrompt, builtInImageCapabilities, exactTarget, fluxBuiltInModels, fluxImageModelLabel, isRetiredFluxImageModel, openRouterCapabilities, parseFluxImageCatalogue, promptTooLongMessage,
   resolveImageSize, sentModelFor, type FluxCatalogue, type ImageModelCapabilities, type ImageSizeRequest, type ResolvedImageSize,
 } from "../shared/image-capabilities.ts";
+import { channelReplyLocale } from "./channels/reply-text.ts";
 import { currentFluxImage, isEndingFluxImage, isShutDownModel, shutDownImageLine } from "../shared/model-shutdowns.ts";
 import {
   BUFFERED_DEADLINE_MS, ImageDeliveryError, LONG_RENDER_SECONDS, RENDER_CEILING_MS, defaultSleep, idleTimeoutMs, idleWatch, parseImageJob, pollImageJob, readImageEventStream,
@@ -873,7 +874,7 @@ export class ImageGenerationService {
       if (connection.provider === "flux" && ["flux-image-gpt2-high", "flux-image-gpt2-xl"].includes(modelId ?? "")) fail("unsupported-model", "This Flux GPT Image 2 alias is unavailable. Choose flux-image-gpt25-xhigh or flux-image-gpt25-xl explicitly; your selection was not changed.");
       if (!modelId) { const offered = catalog.models.filter(item => item.generate && !item.disabledReason).map(item => item.id); fail("model-required", `This image connection has no default model, so a model must be named. Nothing was sent. ${offered.length ? `Pass model: ${offered.join(", ")}, or choose` : "Choose"} a model in Settings → Images.`); }
       const model = catalog.models.find(item => item.id === modelId);
-      if (!model && isShutDownModel(modelId)) fail("unsupported-model", shutDownImageLine(modelId!));
+      if (!model && isShutDownModel(modelId)) fail("unsupported-model", shutDownImageLine(modelId!, channelReplyLocale()));
       if (!model?.generate) fail("unsupported-model", "This model is not available for supported raster image generation.");
       const caps = model!.capabilities;
       if (edit) {

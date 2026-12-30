@@ -346,7 +346,7 @@ describe("terminal callers on the setup, Stop, timeout and shutdown routes (E)",
     w.open(w.T, "g1");
     const unrelated = w.open(`${w.T}-unrelated`, "gz", { bot: "bot-z" });
     const onStall = evaluateLoose(`${coordinator}; return (${propertyOf(optionsOf("TurnWatchdog"), "onStall")});`, {
-      ...w.ports, directRuns: w.runs, roomStallCompletions: { stall: () => false }, setTimeout: () => ({ unref() {} }),
+      ...w.ports, directRuns: w.runs, releaseBrowserCapabilityForThread: async () => {}, roomStallCompletions: { stall: () => false }, setTimeout: () => ({ unref() {} }),
     }) as (turn: { threadId: string; botId: string }) => void;
     // The injected trigger is the watchdog's stall callback itself; no owner wait is actually timed out.
     onStall({ threadId: w.T, botId: "bot-a" });

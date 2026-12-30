@@ -32,10 +32,10 @@ import { FLUX_HEADER_REFUSAL, type FluxMemoryDecision } from "../../flux-memory-
 import { isFluxUsageHeader } from "../../flux-usage-tags.ts";
 import { FLUX_MEMORY_APP, FLUX_MEMORY_APP_HEADER, FLUX_MEMORY_CAPTURE_HEADER } from "../../flux-memory-wire.ts";
 import { mergeFluxCatalog } from "../../flux-surface.ts";
-import { decodeInjectId, hostApiKey, INJECT_SEP, localHost, mergeLocalInject } from "../local-inject.ts";
+import { decodeInjectId, hostApiKey, localEntries, INJECT_SEP, localHost, mergeLocalInject } from "../local-inject.ts";
 import { createAcpDriver, type AcpSupport } from "./core.ts";
 import type { LocalHost } from "../local-inject.ts";
-import { keepNativeConfigPrivate, readNativeConfigText, writeNativeConfigPrivate } from "../native-config-file.ts";
+import { displayConfigPath, isPlainObject, NativeConfigRefusal, keepNativeConfigPrivate, readNativeConfigText, writeNativeConfigPrivate } from "../native-config-file.ts";
 import {
   DEFAULT_HERMES_PROFILE,
   hermesConfigDefault,
@@ -602,46 +602,22 @@ function quoteYaml(value: string): string {
   return JSON.stringify(value);
 }
 
-function upsertHermesProvider(text: string, hostId: string, baseUrl: string, apiKey: string): string {
-  const block = [`  ${hostId}:`, `    base_url: ${quoteYaml(baseUrl)}`, `    api_key: ${quoteYaml(apiKey)}`, ""].join(
-    "\n",
-  );
-  if (/^providers:\s*$/m.test(text)) {
-    const replaced = replaceHermesHostBlock(text, hostId, block);
-    if (replaced !== null) return replaced;
-    return text.replace(/^providers:\s*$/m, `providers:\n${block.trimEnd()}`);
-  }
-  const prefix = text && !text.endsWith("\n") ? `${text}\n` : text;
-  return `${prefix}\nproviders:\n${block}`;
+function hermesProviders(path: string, text: string) {
+  const refuse = () => new NativeConfigRefusal(displayConfigPath(path, probeFolder()), "unexpected-shape", "providers");
+  let root: unknown;
+  try { root = parseYaml(text, { version: "1.1" }); } catch { throw refuse(); }
+  if (root == null) return null;
+  if (!isPlainObject(root)) throw refuse();
+  if (!Object.hasOwn(root, "providers")) return null;
+  if (!/^providers:[ \t]*$/m.test(text)) throw refuse();
+  if (root.providers == null) return {};
+  if (!isPlainObject(root.providers)) throw refuse();
+  return root.providers;
 }
 
-/** The lines inside the top-level `providers:` section. An entry of the same name elsewhere (an MCP server called `ollama`)
- * is the owner's and is never read as a provider. */
-function hermesProviderLines(lines: string[]): { from: number; to: number } {
-  const from = lines.findIndex((line) => /^providers:\s*$/.test(line)) + 1;
-  let to = from;
-  if (from) while (to < lines.length && !/^[^\s#]/.test(lines[to]!)) to++;
-  return { from, to };
-}
-
-function hermesProviderStart(lines: string[], hostId: string): number {
-  const { from, to } = hermesProviderLines(lines);
-  return lines.findIndex((line, index) => index >= from && index < to && line === `  ${hostId}:`);
-}
-
-/** Replace `  hostId:` through the next sibling 2-space key or a top-level key. */
-function replaceHermesHostBlock(text: string, hostId: string, block: string): string | null {
-  const lines = text.split("\n");
-  const start = hermesProviderStart(lines, hostId);
-  if (start < 0) return null;
-  let end = start + 1;
-  while (end < lines.length) {
-    const line = lines[end]!;
-    if (/^  \S/.test(line) || /^\S/.test(line)) break;
-    end++;
-  }
-  while (end > start + 1 && lines[end - 1] === "") end--;
-  return [...lines.slice(0, start), ...block.replace(/\n$/, "").split("\n"), ...lines.slice(end)].join("\n");
+function providerIndent(text: string): string {
+  // A shallower new entry would turn all existing providers into its children.
+  return /^providers:[ \t]*\r?\n(?:[ \t]*(?:#.*)?\r?\n)*( +)\S/m.exec(text)?.[1] ?? "  ";
 }
 
 /** Spec A3: drop the `providers.<host>` block Murage wrote for a removed server. */
@@ -652,12 +628,28 @@ export function removeHermesLocalHost(
   const path = join(hermesHome(env), "config.yaml");
   const text = readNativeConfigText(path, probeFolder());
   if (text === null) return "absent";
+  const providers = hermesProviders(path, text);
+  if (!providers) return "absent";
+  const entries = localEntries(path);
   const lines = text.split("\n");
-  const start = hermesProviderStart(lines, host.id);
-  if (start < 0) return "absent";
-  let end = start + 1;
-  while (end < lines.length && !/^ {2}\S/.test(lines[end]!) && !/^\S/.test(lines[end]!)) end++;
-  writeNativeConfigPrivate(path, [...lines.slice(0, start), ...lines.slice(end)].join("\n"), probeFolder());
+  const indent = providerIndent(text);
+  const removed: string[] = [];
+  for (let i = lines.findIndex(line => /^providers:[ \t]*\r?$/.test(line)) + 1; i > 0 && i < lines.length; i++) {
+    const line = lines[i]!;
+    if (/^[^\s#]/.test(line)) break;
+    const id = line.startsWith(indent) && /^([\w-]+):\r?$/.exec(line.slice(indent.length))?.[1];
+    if (!id || !Object.hasOwn(providers, id)) continue;
+    let end = i + 1;
+    while (end < lines.length && (lines[end]!.trim() === "" || lines[end]!.startsWith(indent + " "))) end++;
+    while (end > i + 1 && lines[end - 1]!.trim() === "") end--;
+    if (!entries.owns(host.id, id, lines.slice(i, end).join("\n").replaceAll("\r", ""))) continue;
+    lines.splice(i, end - i);
+    removed.push(id);
+    i--;
+  }
+  if (!removed.length) return "absent";
+  writeNativeConfigPrivate(path, lines.join("\n"), probeFolder());
+  entries.forget(removed);
   return "removed";
 }
 
@@ -684,19 +676,44 @@ export function ensureHermesInjectProvider(
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, "config.yaml");
   const text = readNativeConfigText(path, probeFolder()) ?? "";
-  const next = upsertHermesProvider(text, inject.host, host.baseUrl, hostApiKey(host, env));
-  // The file holds the local server's bearer key: the folder and the file are the owner's only, even when they already
-  // existed with a wider mode.
-  if (next !== text) writeNativeConfigPrivate(path, next, probeFolder());
-  else keepNativeConfigPrivate(path);
+  const providers = hermesProviders(path, text);
+  const entries = localEntries(path);
+  let id = host.id;
+  const key = hostApiKey(host, env);
+  const indent = providerIndent(text);
+  const body = `${indent}  base_url: ${quoteYaml(host.baseUrl)}\n${indent}  api_key: ${stringifyYaml(key, { version: "1.1", lineWidth: 0 }).trimEnd()}`;
+  for (let n = 2; providers && Object.hasOwn(providers, id); n++) {
+    const row = providers[id];
+    if (isPlainObject(row) && Object.keys(row).length === 2 && row.base_url === host.baseUrl && row.api_key === key
+        && entries.owns(host.id, id, `${indent}${id}:\n${body}`)) {
+      keepNativeConfigPrivate(path);
+      keepNativeConfigPrivate(dir);
+      return `custom:${id}:${inject.model}`;
+    }
+    id = `${host.id}-${n}`;
+  }
+  const block = `${indent}${id}:\n${body}`;
+  const heading = /^providers:[ \t]*$/m;
+  // The file keeps its own line ends; the record holds the entry without them.
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const section = `providers:\n${block}`.replaceAll("\n", eol);
+  const next = providers
+    ? text.replace(heading, () => section)
+    : `${text}${text && !text.endsWith("\n") ? eol : ""}${section}${eol}`;
+  writeNativeConfigPrivate(path, next, probeFolder());
+  entries.record(host.id, id, block);
   keepNativeConfigPrivate(dir);
-  return hermesAcpModelId(modelId) ?? modelId;
+  return `custom:${id}:${inject.model}`;
 }
 
 /** ACP session/set_model id. Hermes parse_model_input treats `custom:name:model`. */
 export function hermesAcpModelId(modelId: string | null | undefined): string | null {
   const inject = decodeInjectId(modelId);
   if (inject) return `custom:${inject.host}:${inject.model}`;
+  return nativeHermesModel(modelId);
+}
+
+function nativeHermesModel(modelId: string | null | undefined) {
   // Hermes' own ACP ids are `<provider>:<model>` (`openrouter:qwen/qwen3.8-max`).
   // They are not inject ids and must be forwarded untouched; returning null here
   // is what limited the picker to locally injected hosts. A model name may hold
@@ -1008,12 +1025,7 @@ const support: AcpSupport = {
    * and settles the id argv/`configureSession` will use. Splitting the write
    * from the HERMES_HOME that makes it findable would let the two disagree.
    *
-   * The returned id is the bare `flux-*` alias on purpose: `hermesAcpModelId`
-   * returns null for it (no colon, not an inject id), so `configureSession`
-   * sends no `session/set_model` and hermes takes `model.default` out of this
-   * turn's own managed-scope overlay (never the shared config.yaml, which every
-   * Flux Hermes bot reads). `spawnArgs` passes no `-m` either — hermes' ACP
-   * mode ignores it — so nothing can override that choice.
+   * The bare Flux alias also selects the tier in this turn's managed overlay.
    */
   decodeExtra: (raw) => ({
     ...(isHermesProfileName(raw.profile) ? { profile: raw.profile } : {}),
@@ -1021,6 +1033,7 @@ const support: AcpSupport = {
   }),
   boundProfile: (config) => (hermesProfileOwnsIdentity(config) ? hermesProfileOf(config) : null),
   requestBaseUrl: (_model, env) => murageRoutedHome(env) ? FLUX_OPENAI_BASE : undefined,
+  defaultPick: HERMES_CONFIG_MODEL_ID,
   resolveTurnModel: (model, env, config) => {
     // Never inherit a broad or stale compatibility grant from the parent.
     // Only this Murage driver binds one concrete local model; Hermes still
@@ -1032,8 +1045,8 @@ const support: AcpSupport = {
     // A Flux id with no key degrades to native. It must still not reach
     // `ensureHermesInjectProvider`, which writes the user's real config.yaml.
     if (fluxModelId(model)) return model;
-    ensureHermesInjectProvider(model, env, hermesProfileOf(config));
-    return model;
+    const resolved = ensureHermesInjectProvider(model, env, hermesProfileOf(config));
+    return resolved !== model || model === HERMES_CONFIG_MODEL_ID ? resolved : nativeHermesModel(model) ?? "";
   },
   defaultCli: "hermes",
   nativeSource: "hermes.acp",
@@ -1111,12 +1124,20 @@ const support: AcpSupport = {
   pickAuthMethod: () => null,
   authFailure: "continue",
   isAuthenticated: () => true,
-  async configureSession({ request, sessionId, turn }) {
-    // Decode only — resolveTurnModel already wrote the named provider using
-    // the instance HOME. Calling ensure* again here would hit process.env
-    // and rewrite the user's real ~/.hermes/config.yaml.
-    const native = hermesAcpModelId(turn.model);
-    if (!native) return;
+  checkSession(result, env, method, model) {
+    if (!murageRoutedHome(env)) return;
+    // Hermes loads the saved tier over the launch default and returns {} for a session in a discarded connection home.
+    const current = asRecord(asRecord(result).models).currentModelId;
+    if ((method === "session/load" || current !== undefined) && current !== `custom:${model}`) {
+      throw new Error(`Hermes did not confirm the selected model "${model}".`);
+    }
+  },
+  async configureSession({ request, sessionId, turn, env }) {
+    const native = turn.model;
+    if (!native || native === HERMES_CONFIG_MODEL_ID) return;
+    // Murage's own home names the one model and the one provider that pays. set_model would look a bare id up in Hermes'
+    // provider lists, which can leave that provider, and refuses every `flux-` id as an image model (real CLI 0.22.2).
+    if (murageRoutedHome(env)) return { launchModel: native };
     await applySetting(
       request,
       "session/set_model",

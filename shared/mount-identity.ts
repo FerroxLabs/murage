@@ -12,6 +12,10 @@ import type { SshSource } from "./arg-vocabulary.ts";
 // ---------------------------------------------------------------------------
 // Rules 27..29: names.
 
+export function ownMcpEntry<T>(servers: Record<string, T> | undefined, name: string): T | undefined {
+  return servers && Object.hasOwn(servers, name) ? servers[name] : undefined;
+}
+
 /** Rule 27, the REFUSAL form: NFKC, lowercase, every run of characters
  * outside `[a-z0-9]` to one `_`, leading and trailing `_` removed. Coarser
  * than every engine's own coarsening. Used only to refuse a name (Rule 28);

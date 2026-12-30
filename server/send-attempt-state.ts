@@ -374,6 +374,18 @@ export class SendAttemptStore {
       return { ...key, stopGen: stopGen ?? receipt.stopGen };
     });
   }
+  /** At a start: an attempt whose engine never had a word of it, by the durable record, is sealed as a closing server seals it
+   * (keepOwnerTurnForNextStart), so its message can be bound again. False when an engine may have it, or it ended or was stopped. */
+  handBackUnsent(attemptId: string): boolean {
+    return this.transaction(() => {
+      const receipt = this.byId(attemptId);
+      if (!receipt || receipt.phase === "terminal" || receipt.phase === "stopping" || receipt.delivery !== "not_submitted" || receipt.stopGen || receipt.restoreGen) return false;
+      if (this.db.prepare("SELECT 1 FROM send_attempt_bindings WHERE attempt_id=? AND active=1 AND (invocation_released<>0 OR released_writes<>0)").get(attemptId)) return false;
+      if (!Number(this.db.prepare("UPDATE send_attempt_bindings SET sealed=1 WHERE attempt_id=? AND active=1").run(attemptId).changes)) return true;
+      this.db.prepare("UPDATE send_attempts SET phase='held',revision=revision+1,updated_at=? WHERE attempt_id=?").run(Date.now(), attemptId);
+      return true;
+    });
+  }
   /** The submission fence proved every released write of this binding unwritten (nothing reached the engine): the durable evidence the
    * release recorded is withdrawn and the binding sealed, so the rebuild takes a fresh binding. Never for an unfenced invocation, an
    * acknowledged delivery or a terminal attempt: those keep what they recorded. */

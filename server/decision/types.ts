@@ -151,7 +151,11 @@ export interface DenySources {
   revision(botId: string): readonly string[];
   resolve(botId: string, targets: readonly DenyTarget[]): readonly Evidence[];
 }
-export interface RequestIngress { subscribe(listener: RuntimeEventListener): () => void }
+export interface RequestIngress {
+  subscribe(listener: RuntimeEventListener): () => void;
+  /** The engine an event was published for. An event over the bus's size mark is handed over without the field itself. */
+  instanceOf?(event: RuntimeEvent): string | undefined;
+}
 export type ClaimVerifier = (proof: unknown) => {
   readonly threadId: string; readonly botId: string; readonly generation: string;
 } | undefined;
@@ -200,6 +204,7 @@ export interface DecisionHost {
   represented?(threadId: string, requestId: string, messageId: string): void;
   /** 1021 Retry: a failed engine card was ended (endFailed); the host settles its attention. */
   deliveryEnded?(ref: ApprovalRef): void;
+  deliveryAccepted?(threadId: string, messageId: string, approvalId: string): void;
 }
 /** S2 durable queue metadata. proof is an opaque server-issued provenance
  * reference, NOT a serialized ExecutionClaim. Never store caller authority.

@@ -333,4 +333,12 @@ import MurageShellCore
         let slots = try XCTUnwrap(result["slots"] as? [[String: String]])
         XCTAssertEqual(slots, [["start": "2026-10-27T10:00:00Z", "end": "2026-10-27T10:30:00Z"], ["start": "2026-10-27T11:00:00Z", "end": "2026-10-27T12:00:00Z"]])
     }
+
+    func testLedgerFailureAfterSchedulingDoesNotUndoTheTimer() async throws {
+        let r = Rig()
+        r.memory.beforeWrite = { r.memory.fail = r.alarms.writes > 0 }
+        let result = try output(await r.run("alarms.timer", ["seconds": 90]), "alarms.timer")
+        XCTAssertEqual(result["outcome"] as? String, "set")
+        XCTAssertEqual(r.alarms.writes, 1)
+    }
 }

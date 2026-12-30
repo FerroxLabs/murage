@@ -356,6 +356,11 @@ describe("the engines column", () => {
     const broken = engine("omp", { displayName: "OMP", state: "unavailable", reason: "It stopped at the start." });
     expect(tabs(render([broken], { instanceId: "claude", model: "x" })).at(-1)).toEqual(["engine:omp", "O / OMP / Not working"]);
   });
+  it.each(["columns", "column"] as const)("names the chat scope in the %s model picker", shape => {
+    const html = render([claude], { instanceId: "claude", model: "claude-opus-5-6" }, { threadId: "chat", shape });
+    expect(html).toContain("Only this chat");
+    expect(html).not.toContain("Fixture runs on");
+  });
   it("nothing beside who it is for, as drawn, and one row for one more account", () => {
     const html = render([claude], { instanceId: "claude", model: "claude-opus-5-6" });
     expect(/<div class="mp-head">[\s\S]*?<\/div>/.exec(html)![0]).toBe('<div class="mp-head"><span>Fixture runs on</span></div>');

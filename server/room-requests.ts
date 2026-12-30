@@ -25,8 +25,7 @@ import type { ExecutionAudience } from "./work-admission.ts";
 //    last open child finishes, one `wake:<parentId>` is queued for the asker
 //    with every child's outcome. If the children all finished while the
 //    asker's turn was still running, the wake is queued when that turn ends.
-//    An ask answered inside the asker's own turn (`outcome_note='delivered'`,
-//    the synchronous ask) owes nothing.
+//    A reply or Stop seen inside the asker's own turn owes nothing.
 //  - the waiting asker completes when its continuation wake completes, with
 //    the wake's result (so an asker that was itself asked, or a card run that
 //    asked a teammate, passes its real answer on; nesting composes).
@@ -713,7 +712,7 @@ export function openAskChildren(db: DatabaseSync, parentId: string): RoomRequest
 /** Terminal ask children whose outcome the asker has not seen yet. */
 function undeliveredAskResults(db: DatabaseSync, parentId: string): ContinuationResult[] {
   return (db.prepare(`SELECT * FROM room_requests WHERE parent_id=? AND verb='ask' AND state IN ${TERMINAL_SQL}
-      AND (outcome_note IS NULL OR outcome_note <> 'delivered') ORDER BY created_at, id`)
+      AND (outcome_note IS NULL OR outcome_note NOT IN ('delivered', 'stopped inline', 'refused inline')) ORDER BY created_at, id`)
     .all(parentId) as Record<string, unknown>[]).map(row => fromRow(row, db)).map(resultOf);
 }
 
@@ -737,6 +736,18 @@ export function continuationResults(request: RoomRequest): ContinuationResult[] 
   }
 }
 
+let lineSender: ((threadId: string, messageId: string) => string | undefined) | null = null;
+export function setRoomLineSender(read: typeof lineSender): void { lineSender = read; }
+
+/** A wake answers the request it continues, even when a different person has since spoken. */
+export function requestChainSender(db: DatabaseSync, request: RoomRequest | null, threadId?: string | null): string | undefined {
+  for (let row = request, hops = 0; row && hops < 16; row = row.parentId ? roomRequest(db, row.parentId) : null, hops++) {
+    const sender = row.senderSubject ?? (row.sourceMessageId ? lineSender?.(row.targetThreadId ?? threadId ?? "", row.sourceMessageId) : undefined);
+    if (sender !== undefined) return sender;
+  }
+  return undefined;
+}
+
 function insertWake(
   db: DatabaseSync,
   input: {
@@ -757,17 +768,19 @@ function insertWake(
     // A result for a bot whose wake has not started joins that wake. Not a
     // review wake held for a lead that is not a member: its next split keeps
     // only the owner cards' results there (round 15).
-    const pending = (db.prepare(`SELECT w.* FROM room_requests w LEFT JOIN room_requests p ON p.id=w.parent_id
+    const sender = requestChainSender(db, input.parent, input.threadId);
+    const pending = db.prepare(`SELECT w.* FROM room_requests w LEFT JOIN room_requests p ON p.id=w.parent_id
         WHERE w.verb='wake' AND w.state='queued' AND w.group_id=? AND w.to_bot_id=? AND w.target_thread_id=?
           AND w.payload_text LIKE '[%' AND w.admission_key NOT LIKE 'continue:%'
           AND (w.refusal IS NULL OR w.refusal <> 'lead_not_member')
           AND (p.id IS NULL OR p.state <> 'waiting_bot')
           AND (CASE WHEN (p.verb='room_turn' AND p.from_kind='bot' AND p.return_bot_id IS NOT NULL)
             OR (p.verb='ask' AND p.admission_key GLOB 'project-desk-delegation:*') THEN 1 ELSE 0 END)=?
-        ORDER BY w.created_at, w.id LIMIT 1`)
-      .get(input.parent.groupId, input.toBotId, input.threadId, Number(isProjectHandoff(input.parent) || isProjectDeskHandoff(input.parent))) as Record<string, unknown> | undefined);
-    if (pending) {
-      const wake = fromRow(pending, db);
+        ORDER BY w.created_at, w.id`)
+      .iterate(input.parent.groupId, input.toBotId, input.threadId, Number(isProjectHandoff(input.parent) || isProjectDeskHandoff(input.parent)));
+    for (const row of pending) {
+      const wake = fromRow(row, db);
+      if (requestChainSender(db, wake, input.threadId) !== sender) continue;
       const merged = [...continuationResults(wake), ...input.results];
       db.prepare("UPDATE room_requests SET payload_text=? WHERE id=?").run(JSON.stringify(merged), wake.id);
       return null;
@@ -1588,7 +1601,7 @@ export function forgetInRoomRequests(db: DatabaseSync, line: (text: string) => s
     .all(...(threadIds ? [JSON.stringify(threadIds)] : [])) as Array<{ id: string; root_thread_id: string; verb: string; state: string; payload_text: string }>;
   const held: string[] = [];
   for (const row of rows) {
-    const scrubbed = scrubPayload(row.payload_text, line);
+    const scrubbed = scrubPayload(row.payload_text, line, row.verb === "wake");
     if (scrubbed === row.payload_text) continue;
     db.prepare("UPDATE room_requests SET payload_text=? WHERE id=?").run(scrubbed, row.id);
     recordForgetRefs(db, [{ kind: "request", threadId: row.root_thread_id, id: row.id }], now);
@@ -1618,22 +1631,26 @@ export function forgetInRoomRequests(db: DatabaseSync, line: (text: string) => s
 let forgetCompletionHooks: CompletionHooks = {};
 export function setForgetCompletionHooks(hooks: CompletionHooks): void { forgetCompletionHooks = hooks; }
 
-/** Astra fencebuild3 High 1: a payload stored as JSON (a redirect, a stored ask) is matched on its decoded prose, never on the escaped text
- * (an escaped newline glues "n" to the next word): every string in it is scrubbed and the payload written back as JSON. Plain text as is. */
-function scrubPayload(payload: string, line: (text: string) => string): string {
-  const start = payload.trimStart()[0];
-  if (start !== "{" && start !== "[" && start !== "\"") return line(payload);
-  let decoded: unknown;
-  try { decoded = JSON.parse(payload); } catch { return line(payload); }
-  let changed = false;
-  const walk = (value: unknown): unknown => {
-    if (typeof value === "string") { const next = line(value); if (next !== value) changed = true; return next; }
-    if (Array.isArray(value)) return value.map(walk);
-    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, inner]) => [walk(key) as string, walk(inner)]));
-    return value;
+const JSON_ESCAPE = /\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])/g;
+/** Every request but a wake hands its engine this text as it stands, so the whole text is matched, whatever kind of value the words are, and
+ * again with its escapes read (an escaped newline glues "n" to the next word), at any depth of quoting and also
+ * where the text is not whole JSON. Text that reads as JSON (a redirect, a stored ask) is rewritten string by string and stays JSON. A wake's
+ * JSON is Murage's own record: its engine gets the decoded strings only, so nothing else in it is matched and it stays readable. */
+function scrubPayload(payload: string, line: (text: string) => string, wake: boolean): string {
+  const said = (text: string): string => {
+    const next = line(text), read = next.replace(JSON_ESCAPE, (escape) => JSON.parse(`"${escape}"`) as string);
+    if (read === next) return next;
+    const clean = said(read);
+    return clean === read ? next : clean;
   };
-  const scrubbed = walk(decoded);
-  return changed ? JSON.stringify(scrubbed) : payload;
+  if (!/^\s*[{["]/.test(payload)) return said(payload);
+  try { JSON.parse(payload); } catch { return said(payload); }
+  // string by string in the text itself: numbers, order and any depth of nesting stay as they are
+  const strings = payload.replace(/"[^"\\]*(?:\\.[^"\\]*)*"/g, (quoted) => {
+    const text = JSON.parse(quoted) as string, next = said(text);
+    return next === text ? quoted : JSON.stringify(next);
+  });
+  return wake ? strings : line(strings);
 }
 
 /** A request under a Forget hold is closed instead of being put back in line (forgetInRoomRequests): its words were rewritten. */

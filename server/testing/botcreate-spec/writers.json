@@ -2953,6 +2953,7 @@
       "zone": "other",
       "code": "store.patchTask(botId, threadId, { modelSelection: restore.to === \"following\" ? undefined : restore.to, limitFailover: undefined });",
       "callers": [
+        "server/index.ts|returnAnsweredChats||other|if (!backupInUse(bot.id, task.threadId) && answeredSinceMove(bot, row, sendIds)) applyTurnRestore(bot.id, task.threadId, { rowId: row.rowId, to: row.was });",
         "server/index.ts|returnResetFailovers||other|try { applyTurnRestore(row.botId, row.threadId, { rowId: row.rowId, to: row.was }); } catch (error) { console.error(\"limit failover: an idle chat could not go back\", error); }",
         "server/index.ts|startTurnAdmitting||other|if(turnSelection.restore && !engineCommand)applyTurnRestore(botId,threadId,turnSelection.restore);"
       ]

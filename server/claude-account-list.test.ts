@@ -50,6 +50,15 @@ describe("listClaudeAccounts", () => {
     await registry.disposeAll();
   });
 
+  it.skipIf(process.platform === "win32")("the default account's command signs in to the folder its chats use", async () => {
+    const { registry } = countedFleet();
+    await registry.load(instances);
+    Object.assign(registry.get("claude")!, { accountEnvironment: async () => ({ ...process.env, CLAUDE_CONFIG_DIR: "/chat/folder" }) });
+    const [account] = await listClaudeAccounts(registry, instances);
+    expect(account!.signInCommand).toContain("export CLAUDE_CONFIG_DIR='/chat/folder'; ");
+    await registry.disposeAll();
+  });
+
   it("reflects a just-created account with its own directory, sign-in command and fresh snapshot", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "murage-claude-account-list-")); dirs.push(dataDir);
     const { registry, calls } = countedFleet();

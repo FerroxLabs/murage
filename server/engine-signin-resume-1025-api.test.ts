@@ -79,6 +79,7 @@ describe.skipIf(process.platform === "win32")("1.0.25 U1: a message stopped by a
       for (const after of ['tool','text','delta','notice','finished','warned','usage','thinking']) for (const early of ['','1']) cfg.instances['w-'+after+early]={driver:'fakeLateTerminal',displayName:'Fixture worked '+after+early,environment:{FAKE_LATE_SIGNED_OUT:path.join(dir,'signedout-flag'),FAKE_LATE_DUMP:path.join(dir,'signin-dump'),FAKE_LATE_SIGNED_OUT_AFTER:after,...(early?{FAKE_LATE_SIGNED_OUT_EARLY:'1'}:{})}};
       cfg.instances.m1={driver:'fakeLateTerminal',displayName:'Fixture first engine',environment:{FAKE_LATE_SIGNED_OUT:path.join(dir,'signedout-flag'),FAKE_LATE_DUMP:path.join(dir,'signin-dump')}};
       cfg.instances.m4={driver:'fakeLateTerminal',displayName:'Fixture pay per use',environment:{FAKE_LATE_SIGNED_OUT:path.join(dir,'signedout-flag'),FAKE_LATE_DUMP:path.join(dir,'signin-dump'),FAKE_LATE_BILLING:'metered'}};
+      cfg.instances.m5={driver:'fakeLateTerminal',displayName:'Fixture unknown payer',environment:{FAKE_LATE_SIGNED_OUT:path.join(dir,'signedout-flag'),FAKE_LATE_DUMP:path.join(dir,'signin-dump'),FAKE_LATE_BILLING:'unknown'}};
       cfg.instances.m2={driver:'fakeLateTerminal',displayName:'Fixture second engine',environment:{FAKE_LATE_DUMP:path.join(dir,'signin-dump')}};
       // (every start writes these settings again; the file m3-account makes the next start's m3 another account)
       // a gated engine: a room turn on it keeps the bot busy, so a send of its own chat waits
@@ -379,6 +380,24 @@ describe.skipIf(process.platform === "win32")("1.0.25 U1: a message stopped by a
     expect(ownerLines(all)).toEqual(["say hello on a paid key"]);
     expect(all.filter(m => toolName(m) === KEY_LINE)).toHaveLength(1);
     expect(signInCard(all)).toBe(1);
+  }, 90000);
+
+  it("R14c: an engine that does not say who pays leaves the line for the owner, whose Send again runs it once", async () => {
+    const text = "say hello, payer unknown";
+    const bot = await stoppedBot("m5", text);
+    const messageId = (await messages(bot.threadId)).find(m => m.role === "user" && m.text === text).id;
+    rmSync(flag());
+    const answer = await api("POST", "/api/engine-signin-probe", { instanceId: "m5", signedIn: true, botId: bot.id, threadId: bot.threadId, messageId });
+    await settle(3000);
+    const all = await messages(bot.threadId);
+    expect(handed(bot.threadId)).toBe(1);
+    expect(answer.notice).toBe("Your message was not sent again.");
+    expect(ownerLines(all)).toEqual([text]);
+    expect(all.filter(m => [RESUMED_LINE, CHANGED_LINE, KEY_LINE].includes(toolName(m)))).toEqual([]);
+    expect(signInCard(all)).toBe(1);
+    await sendAgain(bot, text);
+    await expect.poll(async () => replies(await messages(bot.threadId)).length, { timeout: 20000 }).toBe(1);
+    expect(handed(bot.threadId)).toBe(2);
   }, 90000);
 
   it("R16: an ordinary sign-in in the middle of a chat: the stopped line runs by itself, once, and the chat goes on", async () => {

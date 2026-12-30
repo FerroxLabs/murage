@@ -64,7 +64,7 @@ import MurageShellCore
         recordProvider: { [unowned self] workspace, provider in
             do { try store.recordProviderConsent(workspace: workspace, providerId: provider); return true } catch { return false }
         }, consent: { [unowned self] workspace, offer in
-            return (try? store.readForCommit(workspace: workspace, providerId: offer.provider.id, capability: offer.capability)) == true
+            return (try? store.readForCommit(workspace: workspace, offer: offer)) == true
         }, permission: { [unowned self] offer in
             guard visible, let value = permissions.value(offer.capability) else { return false }
             if offer.capability == "calendar", offer.action != "calendar.add" { return value as? String == "full" }

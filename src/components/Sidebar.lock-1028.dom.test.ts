@@ -10,7 +10,7 @@ import { Sidebar } from './Sidebar';
 import { NewRoomPanel } from './NewRoomPanel';
 import { takeDictationRequest } from '../lib/composer-focus';
 import { initialState, reducer, type Action, type AppState } from '../state/store';
-import { SIDEBAR_COLLAPSED_SECTIONS_KEY, SIDEBAR_DENSITY_KEY, resetSidebarDensityState } from '../lib/sidebar-preferences';
+import { AUTO_RAIL_QUERY, SIDEBAR_COLLAPSED_SECTIONS_KEY, SIDEBAR_DENSITY_KEY, resetSidebarDensityState } from '../lib/sidebar-preferences';
 import { userSectionId } from '../lib/sidebar-layout';
 
 const fixture = vi.hoisted(() => ({
@@ -193,15 +193,25 @@ describe('what waits is told where it stands', () => {
     await vi.waitFor(() => expect($('[data-section="Sales"]')!.textContent).toContain('2 waiting for you'));
   });
 
+  it('Pictures only names the team lead in both the tooltip and the button', async () => {
+    fixture.state = { ...fixture.state, bots: [CHIEF, bot('fern', 'Fern', { chiefOfStaff: true, section: 'Studio', unread: true })] };
+    await open('icons');
+    expect($('[data-sidebar-bot-row="fern"]')!.dataset.tip).toBe('Fern · Team lead · unread');
+    expect($('[data-sidebar-select="fern"]')!.getAttribute('aria-label')).toBe('Fern · Team lead · Unread');
+  });
+
   it('Pictures only: a press on the Chief opens what its name says', async () => {
     await open('icons', { needs: { count: 6, stale: false } });
-    expect($('[data-sidebar-select="sable"]')!.getAttribute('aria-label')).toBe('Sable: 6 need you');
+    expect($('[data-sidebar-select="sable"]')!.getAttribute('aria-label')).toBe('Sable · Chief of Staff: 6 need you');
+    expect($('.sb-chief')!.dataset.tip).toBe('Sable · Chief of Staff: 6 need you');
     await click($('[data-sidebar-select="sable"]'));
     expect(sent('showNeedsYou')).toHaveLength(1);
     expect(sent('select')).toHaveLength(0);
     cleanup(); await settle(); document.body.replaceChildren(); fixture.dispatch.mockClear();
     await open('icons', { needs: { count: 0, stale: false } });
     expect($('[data-sidebar-select="sable"]')!.getAttribute('aria-label')).not.toContain('need');
+    expect($('.sb-chief')!.dataset.tip).toBe('Sable · Chief of Staff');
+    expect($('.sb-chief')!.getAttribute('aria-label')).toBe('Sable · Chief of Staff');
     await click($('[data-sidebar-select="sable"]'));
     expect(sent('showNeedsYou')).toHaveLength(0);
     expect(JSON.stringify(fixture.dispatch.mock.calls)).toContain('"sable"');
@@ -482,6 +492,23 @@ describe('search and the Chief’s card', () => {
       expect(document.querySelectorAll('[data-sidebar-bot-row="sable"]')).toHaveLength(1);
     }
   });
+});
+
+it("resizing to icons during a Chief rename restores the chat and call controls on return", async () => {
+  const rail = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal("matchMedia", (query: string) => query === AUTO_RAIL_QUERY ? rail : Object.assign(new EventTarget(), { matches: false }));
+  try {
+    await open("compact");
+    await act(() => { $('.sb-chief [aria-label="Rename Sable"]')!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+    expect($('.sb-chief input')).not.toBeNull();
+    const resize = (matches: boolean) => act(() => { rail.matches = matches; rail.dispatchEvent(new Event("change")); });
+    await resize(true);
+    expect($('.sb-chief input')).toBeNull();
+    await resize(false);
+    expect($('.sb-chief [data-sidebar-select="sable"]')).not.toBeNull();
+    expect($('[data-chief="call"]')).not.toBeNull();
+    expect(sent("updateBot")).toEqual([]);
+  } finally { vi.unstubAllGlobals(); }
 });
 
 describe("the Chief's microphone", () => {

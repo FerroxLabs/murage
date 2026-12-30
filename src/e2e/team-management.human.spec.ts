@@ -120,10 +120,13 @@ test("rename, members, lead and delete from the team heading menu (1440, light)"
   await page.screenshot({ path: testInfo.outputPath("team-renamed-1440-light.png") });
 
   // Members: add Cal, remove Ben, make Cal the lead.
+  await renamed.getByRole("navigation").getByRole("button", { name: "Members", exact: true }).click();
   await renamed.getByRole("checkbox", { name: "Cal", exact: true }).click();
   await expect(renamed.getByRole("checkbox", { name: "Cal", exact: true })).toHaveAttribute("aria-checked", "true");
   // D11: a click on the NAME toggles the row, not only the round check.
-  await renamed.getByRole("checkbox", { name: "Ben", exact: true }).getByText("Ben", { exact: true }).click();
+  const ben = renamed.getByRole("checkbox", { name: "Ben", exact: true });
+  await renamed.getByRole("group", { name: "Bots on this team" }).getByText("Ben", { exact: true }).click();
+  await expect(ben).not.toBeChecked();
   await expect(renamed.getByText("Leaves this team when you save")).toBeVisible();
   await renamed.getByRole("combobox", { name: "Team lead" }).selectOption({ label: "Cal" });
   await page.screenshot({ path: testInfo.outputPath("team-members-draft-1440-light.png") });
@@ -135,6 +138,7 @@ test("rename, members, lead and delete from the team heading menu (1440, light)"
   await expect(renamed.getByRole("button", { name: "Save members" })).toBeDisabled();
 
   // Delete, keeping the bots. Asked inline; Cancel changes nothing.
+  await renamed.getByRole("navigation").getByRole("button", { name: "General", exact: true }).click();
   await renamed.getByRole("button", { name: "Delete team" }).click();
   await expect(renamed.getByRole("button", { name: "Cancel" })).toBeFocused();
   await expect(renamed.getByRole("radio", { name: "Keep them as bots without a team" })).toBeChecked();

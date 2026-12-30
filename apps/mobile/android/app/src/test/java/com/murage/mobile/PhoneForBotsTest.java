@@ -130,19 +130,26 @@ public class PhoneForBotsTest {
         r.store.recordProviderConsent(r.origin, "first"); assertFalse(r.store.needsProviderSheet(r.origin, "first"));
     }
 
+    private static PhoneJobsContract.Offer contactsOffer(String provider) throws Exception {
+        JSONObject job = fixtures().getJSONObject("job").getJSONArray("offers").getJSONObject(0);
+        job.getJSONObject("provider").put("id", provider);
+        return PhoneJobsContract.Offer.parse(job.put("action", "contacts.search").put("capability", "contacts")
+            .put("args", new JSONObject().put("query", "A")));
+    }
+
     @Test public void providerConsentIsPerWorkspaceAndReReadAtCommit() throws Exception {
         Rig r = new Rig(); r.enable(true); r.row("contacts", true);
         assertTrue(r.store.needsProviderSheet(r.origin, "first"));
-        assertFalse(r.store.readForCommit(r.origin, "first", "contacts"));
+        assertFalse(r.store.readForCommit(r.origin, contactsOffer("first")));
         // Not now makes no write; the same provider still requires the sheet.
         assertTrue(r.store.needsProviderSheet(r.origin, "first"));
         r.store.recordProviderConsent(r.origin, "first");
         assertFalse(r.store.needsProviderSheet(r.origin, "first"));
         assertTrue(r.store.needsProviderSheet(r.origin, "second"));
         assertTrue(r.store.needsProviderSheet(WorkspaceOrigin.parse("https://other.example.test"), "first"));
-        assertTrue(r.store.readForCommit(r.origin, "first", "contacts"));
+        assertTrue(r.store.readForCommit(r.origin, contactsOffer("first")));
         PhoneForBotsModel.Consent c = r.model.state(); c.sharing = false; r.store.write(r.origin, c);
-        assertFalse(r.store.readForCommit(r.origin, "first", "contacts"));
+        assertFalse(r.store.readForCommit(r.origin, contactsOffer("first")));
         r.allowed.put("contacts", "full"); assertEquals(0, r.caps().length());
     }
 
@@ -235,7 +242,7 @@ public class PhoneForBotsTest {
         assertFalse(store.read(origin).enabled);
         PhoneForBotsModel.Consent c = new PhoneForBotsModel.Consent(); c.enabled = true; c.sharing = true; c.rows.add("contacts");
         store.write(origin, c); store.recordProviderConsent(origin, "service");
-        assertTrue(new PhoneConsentStore(stores).readForCommit(origin, "service", "contacts"));
+        assertTrue(new PhoneConsentStore(stores).readForCommit(origin, contactsOffer("service")));
         assertFalse(store.read(other).enabled);
         assertNotEquals(PhoneJobsTokenStore.key(origin), PhoneConsentStore.key(origin));
         assertFalse(prefs.getString(PhoneConsentStore.key(origin), "").contains("contacts"));

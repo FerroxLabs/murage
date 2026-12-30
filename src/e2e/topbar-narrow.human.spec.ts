@@ -46,26 +46,41 @@ for (const [width, sidebar, panel] of [[800, 320, 320], [1024, 320, 320], [1280,
     await page.route("**/api/**", (route) => route.abort());
     await page.setViewportSize({ width, height: 700 });
     await page.goto(`${origin}/topbar.html?sidebar=${sidebar}&panel=${panel}`);
-    const bar = page.locator("header");
+    const bar = page.locator("#column header");
     await expect(bar.getByRole("button", { name: /answers/ })).toBeVisible();
     const layout = await page.evaluate(() => {
       const column = document.getElementById("column")!.getBoundingClientRect();
-      const controls = [...document.querySelectorAll<HTMLElement>("header button, header input, header [data-status]")];
+      const controls = [...document.querySelectorAll<HTMLElement>("#column header :is(button,input,[data-status])")];
       return {
         column: { left: column.left, right: column.right },
         controls: controls.map((el) => {
           // The control and everything drawn inside it: words that run out of a capped pill are clipped just the same.
           const boxes = [el, ...el.querySelectorAll<HTMLElement>("*")].map((part) => part.getBoundingClientRect()).filter((box) => box.width > 0);
           const box = el.getBoundingClientRect();
-          return { name: el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.textContent || el.tagName, left: Math.round(Math.min(...boxes.map((part) => part.left))), right: Math.round(Math.max(...boxes.map((part) => part.right))), width: Math.round(box.width) };
+          return { hidden: !el.getClientRects().length, name: el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.textContent || el.tagName, left: Math.round(Math.min(...boxes.map((part) => part.left))), right: Math.round(Math.max(...boxes.map((part) => part.right))), width: Math.round(box.width) };
         }),
       };
     });
     expect(layout.column.right - layout.column.left).toBe(width - sidebar - panel);
     expect(layout.controls.length).toBeGreaterThanOrEqual(8);
+    const narrow = width - sidebar - panel < 520;
+    const folded = narrow ? ["quarterly-fixture-project-folder", "New thread", "Call", "Project settings"] : ["Working"];
+    expect(layout.controls.filter(c => c.hidden).map(c => c.name)).toEqual(folded);
     // Half a pixel of rounding either way; a control that is there must also have room to be seen.
-    const outside = layout.controls.filter((c) => c.left < layout.column.left - 0.5 || c.right > layout.column.right + 0.5 || c.width < 16);
+    const outside = layout.controls.filter(c => !c.hidden).filter((c) => c.left < layout.column.left - 0.5 || c.right > layout.column.right + 0.5 || c.width < 16);
     expect(outside, `controls outside the ${layout.column.right - layout.column.left}px column`).toEqual([]);
+    await expect(bar.getByRole("button", { name: /Project threads.*Working/ })).toBeVisible();
+    await bar.getByRole("button", { name: "Thread menu" }).click();
+    const menu = page.getByRole("menu", { name: "Thread menu" });
+    for (const name of ["New thread", "Project settings", "Find in this chat", ...(narrow ? ["Call"] : [])]) {
+      const item = menu.getByRole("menuitem", { name, exact: true });
+      await expect(item).toBeInViewport({ ratio: 1 });
+      expect((await item.boundingBox())!.width).toBeGreaterThanOrEqual(16);
+    }
+    await page.keyboard.press("Escape");
+    if (narrow) await page.getByRole("tab", { name: "Context" }).click();
+    else await bar.getByRole("button", { name: "quarterly-fixture-project-folder" }).click();
+    await expect(page.getByRole("tabpanel", { name: "Context" }).getByText(/quarterly-fixture-project-folder/).first()).toBeVisible();
   });
 }
 

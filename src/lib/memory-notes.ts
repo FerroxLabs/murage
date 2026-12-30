@@ -20,12 +20,24 @@ export type RescueCopy = { place: string; date?: string };
 export function rescueText(copies: RescueCopy[]): string {
   return copies.map(({ place, date }) => date ? t("memoryNotes.rescueFolder", { date, place }) : t("memoryNotes.rescueFile", { place })).join("\n");
 }
-export function rescueNotice(answer: unknown): string | undefined {
-  const result = answer as { rescueCopies?: RescueCopy[]; derivedCleanup?: string } | null;
-  if (result?.rescueCopies) return [t("memorySettings.forgetHeld.title"), rescueText(result.rescueCopies)].join("\n");
-  if (result?.derivedCleanup === "pending") return t("memorySettings.forgetHeld.title");
+/** Said in place of "Forgotten" while Flux has not confirmed every delete (server/memory/settings.ts `fluxOpen`). */
+const FLUX_COPY_OPEN = "Removed from Murage's memory. Flux has not confirmed every delete yet, so it may still keep a copy. Memory settings show what is still open.";
+/** What an answer says is still open of a Forget. An open engine session holds nothing back: it lets go at its next message. */
+interface ForgetLeft { rescueCopies?: RescueCopy[]; derivedCleanup?: string; stored?: boolean; pending?: string[]; fluxOpen?: boolean }
+export const clearingHere = (left: ForgetLeft | null | undefined) =>
+  left?.derivedCleanup === "pending" || left?.stored === false || !!left?.pending?.some(item => item !== "engine-sessions");
+/** The one rule for every screen: what to say instead of "Forgotten" while anything of this Forget is open, here first and then at Flux;
+ * undefined once it is finished. `clearing`: the screen's own words for a clean-up here. */
+export function forgetLeft(answer: unknown, clearing = t("memorySettings.forgetHeld.title")): string | undefined {
+  const left = answer as ForgetLeft | null;
+  if (left?.rescueCopies) return [t("memorySettings.forgetHeld.title"), rescueText(left.rescueCopies)].join("\n");
+  if (clearingHere(left)) return clearing;
+  if (left?.fluxOpen) return FLUX_COPY_OPEN;
 }
-export interface ForgetAnswer { rescueCopies?: RescueCopy[]; notes: number; entries: number; stored: boolean; done: boolean; pending: string[]; also?: AlsoLine[] }
+/** The same for the status and Try again, which speak for every Forget: a clean-up that is held, running or owed. */
+export const forgetHeldHere = (status: { deletion?: { pending: number }; forget?: { all?: boolean; running?: boolean; bots: unknown[]; pending?: string[] } }) =>
+  !!status.deletion?.pending || !!status.forget && (!!status.forget.all || !!status.forget.running || !!status.forget.bots.length || !!status.forget.pending?.length);
+export interface ForgetAnswer { rescueCopies?: RescueCopy[]; notes: number; entries: number; stored: boolean; done: boolean; pending: string[]; also?: AlsoLine[]; fluxOpen?: boolean }
 export interface HeldResult { heldId: string; noteId?: string; declined?: true; error?: string }
 
 const post = (request: Request, body: object) => request("/api/memory/action", { method: "POST", body: JSON.stringify(body) });
@@ -35,20 +47,21 @@ export const listNotes = (request: Request, query: { botId?: string; before?: nu
 export const forgetNotes = (request: Request, noteIds: string[]) =>
   post(request, { action: "notes-forget", noteIds }) as Promise<ForgetAnswer>;
 /** What a forget of a saved note may say (MAIN D2, ASTRA :12518 and :12614): "Forgotten" only once no other copy holds the words. */
-export function forgetSentence(answer: Pick<ForgetAnswer, "stored" | "pending" | "rescueCopies">): string {
+export function forgetSentence(answer: Pick<ForgetAnswer, "stored" | "pending" | "rescueCopies" | "fluxOpen">): string {
   // the door never answers done (engine sessions still to end); `stored` false = the file's bytes are not proven gone yet. A 1.0.24 copy
   // ("legacy-copy", legacy-v14.ts) is wiped at the next start; "legacy-copy-removing": that failed at this start and is tried again at each one
   const legacy = answer.pending.includes("legacy-copy-removing") ? t("memoryNotes.stillRemoving")
     : answer.pending.includes("legacy-copy") ? t("memoryNotes.forgottenAtNextStart") : undefined;
   if (answer.rescueCopies) return [legacy ?? t("memorySettings.forgetHeld.title"), rescueText(answer.rescueCopies)].join("\n");
   if (legacy) return legacy;
-  if (!answer.stored || answer.pending.some(left => left !== "engine-sessions")) return t("memoryNotes.notFullyForgotten");
+  const left = forgetLeft(answer, t("memoryNotes.notFullyForgotten"));
+  if (left) return left;
   const confirmation = t("memoryReview.forgotten");
   return answer.pending.includes("engine-sessions") ? [confirmation, t("memoryNotes.forgotten")].join("\n") : confirmation;
 }
 /** "Forget these too": exactly the selected lines leave recall (door.ts lines-forget). */
 export const forgetLines = (request: Request, lines: AlsoLine[]) =>
-  post(request, { action: "lines-forget", lines: lines.map(({ id, threadId }) => ({ id, threadId })) }).finally(() => forgotten([])) as Promise<{ rescueCopies?: RescueCopy[]; lines: number; stored: boolean; done: boolean }>;
+  post(request, { action: "lines-forget", lines: lines.map(({ id, threadId }) => ({ id, threadId })) }).finally(() => forgotten([])) as Promise<{ rescueCopies?: RescueCopy[]; lines: number; stored: boolean; done: boolean; fluxOpen?: boolean }>;
 export function linesResult(answer: Awaited<ReturnType<typeof forgetLines>>) {
   return forgetSentence({ ...answer, pending: answer.done ? [] : ["engine-sessions"] });
 }

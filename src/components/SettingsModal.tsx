@@ -809,10 +809,10 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
         ))}
         listFoot={mode === "simple"
           ? <div className="px-1"><SetInAdvancedLine count={SECTION_PAGES.length - visiblePages.length} /></div>
-          : <button type="button" data-settings-mode-footer="" aria-label={`${t("settings.title")}: ${sw("settings.mode.footer")}. ${sw("settings.mode.footerChange")}`}
+          : <button type="button" data-settings-mode-footer="" aria-label={`${t("settings.title")}: ${sw("settings.mode.footer")} ${sw("settings.mode.footerChange")}`}
               onClick={() => { setQuery(""); dispatch({ type: "toggleAppSettings", open: true, section: "general", anchor: ADVANCED_MODE_ANCHOR }); }}
               className="flex min-h-8 w-full items-center justify-between gap-2 rounded-lg px-2 text-start text-ink-secondary [font:var(--lk-t-meta)] hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">
-              <span>{sw("settings.mode.footer")}</span><span className="font-medium text-ink underline underline-offset-2">{sw("settings.mode.footerChange")}</span>
+              <span>{sw("settings.mode.footer")}</span>{" "}<span className="font-medium text-ink underline underline-offset-2">{sw("settings.mode.footerChange")}</span>
             </button>}
         pageSelect={<>{pageSelect("h-11 w-full appearance-none truncate rounded-[10px] border border-hairline/60 bg-transparent ps-3 pe-8 text-ink [font:var(--lk-t-strong)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus")}<PageSelectArrow /></>}
         title={title}

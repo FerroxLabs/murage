@@ -1264,6 +1264,15 @@ public enum PhoneJobsContract {
 
     public struct Offer {
         public let permissionRun: Bool
+        private let noPhoneDataFor: String?
+        public var noPhoneData: Bool {
+            noPhoneDataFor == offerId && capability == "alarms"
+                && (action == "alarms.set" || action == "alarms.timer")
+                && [provider.id, provider.name].allSatisfy {
+                    let value = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return !value.isEmpty && value.lowercased() != "unknown"
+                }
+        }
         public let operationId: String
         public let offerId: String
         public let workspace: String
@@ -1287,12 +1296,13 @@ public enum PhoneJobsContract {
             decodedArgs = action.split(separator: ".").first.map(String.init) == capability
                 ? approvalArgs(action: action, args) : nil
             provider = NamedParty(o["provider"] as! [String: Any])
+            noPhoneDataFor = o["noPhoneDataFor"] as? String
             expiresAt = positiveInteger(o["expiresAt"])!; leaseMs = (o["leaseMs"] as! NSNumber).intValue
         }
 
         /// Mirrors offerSchema. Use decodedArgs before executing an action.
         public static func parse(_ any: Any?) -> Offer? {
-            guard let o = any as? [String: Any], (o["permission"] == nil || (o["permission"] as? String) == "run"), Set(o.keys).subtracting(["permission"]) == ["operationId", "offerId", "workspace", "bot", "capability", "action", "args", "say", "provider", "expiresAt", "leaseMs"],
+            guard let o = any as? [String: Any], (o["permission"] == nil || (o["permission"] as? String) == "run"), Set(o.keys).subtracting(["permission", "noPhoneDataFor"]) == ["operationId", "offerId", "workspace", "bot", "capability", "action", "args", "say", "provider", "expiresAt", "leaseMs"],
                   let operation = o["operationId"] as? String, matches(operation, uuid4),
                   let offer = o["offerId"] as? String, matches(offer, uuid4),
                   Rule.text(1, 120).accepts(o["workspace"]!),

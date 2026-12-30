@@ -4,6 +4,7 @@ import { imeComposing } from "@/lib/composer-enter";
 import { OwnWriteCard } from "./LazyChatCards";
 import { engineAccountLabel } from "../../shared/engine-account";
 import { EngineLimitRow } from "./EngineLimitRow";
+import { unavailableToolsNote } from "./UnavailableToolsNote";
 import { engineLimitNotice } from "../../shared/web-read-routing";
 import { useFocusTrap } from "@/lib/focus-trap";
 import { LayerSurface } from "@/components/LayerSurface";
@@ -428,6 +429,8 @@ export const Transcript = memo(function Transcript({
         const newDay = !prev || new Date(prev.at).toDateString() !== new Date(first.at).toDateString();
         if (item.kind === "steps") {
           const live = item.id === liveSteps;
+          const review = live && !noComposer && item.turnId
+            ? transcript.find(message => message.turnId === item.turnId && message.from?.botId === from?.from?.botId && heldAtComposer(message)) : undefined;
           const turnOpens = from ? startsBotTurn(prev, from) || newDay : false;
           const stepsReplyTo = from && turnOpens ? shownReplyTo(from.id, prev) : undefined;
           if (item.messages.length) shownPrev = item.messages.at(-1);
@@ -447,7 +450,7 @@ export const Transcript = memo(function Transcript({
                   onJump={stepsReplyTo ? () => jumpTo(stepsReplyTo) : undefined}
                 />
               )}
-              <LazyStepsLine item={item} threadId={group.threadId} botName={from?.from?.name ?? group.name} live={live} waiting={live && (speakerHeld || speakerBusy?.activity === "waiting-on-you")} since={live ? speakerBusy?.turnStartedAt : undefined} narrow={narrow} toolCalls={showToolCalls} focusedId={focusedId} />
+              <LazyStepsLine item={item} reviewId={review?.card?.requestId} reviewMessageId={review?.id} threadId={group.threadId} botName={from?.from?.name ?? group.name} live={live} waiting={live && (speakerHeld || speakerBusy?.activity === "waiting-on-you")} since={live ? speakerBusy?.turnStartedAt : undefined} narrow={narrow} toolCalls={showToolCalls} focusedId={focusedId} />
             </div>
           );
         }
@@ -463,6 +466,7 @@ export const Transcript = memo(function Transcript({
         // room several bots can fail in a row, and "error: ..." alone does not
         // say whose turn stopped.
         const errorRow = isErrorActivity(m);
+        const missing = m.kind === "activity" && unavailableToolsNote(m.tool);
         const routineOwner = m.kind === "routine.run" ? memberOf(m.from?.botId) : undefined;
         const routineExecutionThreadId = m.routineRun?.executionThreadId;
         const routineTarget = routineOwner && hasRoutineExecutionTask(routineOwner.tasks, routineExecutionThreadId, isTruncated(routineOwner) || findTask(routineOwner, routineExecutionThreadId) !== undefined)
@@ -476,7 +480,7 @@ export const Transcript = memo(function Transcript({
           // Allow the broker rejects
           m.kind === "activity" && m.startFailure?.code === "working_folder_missing" ? (
             <MissingFolderCard failure={m.startFailure} room={group} details={m.tool?.errorDetails} />
-          ) : m.kind === "activity" && engineLimitNotice(m.tool?.name) ? (
+          ) : missing ? missing : m.kind === "activity" && engineLimitNotice(m.tool?.name) ? (
             <EngineLimitRow text={engineLimitNotice(m.tool?.name)!.text} botName={memberOf(m.from?.botId)?.name ?? m.from?.name ?? "This bot"} />
           ) : m.kind === "activity" && m.murage?.held ? (
             // SE03 (ASTRA f33c75a6f4): a room's held items get the same row as a 1:1 chat: Retry, or for an ended run Dismiss + Run again
@@ -654,7 +658,7 @@ export const Transcript = memo(function Transcript({
                   {user ? (
                     <>
                       {attachments && attachments.images.length > 0 && (
-                        <AttachedImageGallery paths={attachments.images} />
+                        <AttachedImageGallery paths={attachments.images} names={attachments.imageNames} />
                       )}
                       {attachments && attachments.files.length > 0 && (
                         <AttachedFileChips
@@ -680,7 +684,7 @@ export const Transcript = memo(function Transcript({
                         // plain Save a copy link.
                         <ChatMarkdown text={m.text} scope={m.from?.botId ? { botId: m.from.botId, threadId: group.threadId } : undefined} />
                       ) : null}
-                      {m.kind === "text" && <ServedModelNote served={m.servedModel} />}
+                      {m.kind === "text" && <ServedModelNote served={m.servedModel} omissions={m} />}
                       {m.postedFrom && (
                         <div className="mt-1 text-[11px] text-ink-secondary/70">{venuePostNote(m.postedFrom, state.bots)}</div>
                       )}
@@ -1409,7 +1413,7 @@ export function GroupView({ group }: { group: Group }) {
   // Conversation order from parent links, not arrival order: hosted-tool
   // text saved in front of its row arrives after it (room-transcript.ts).
   // Everything below (window, focus, follow, replies) reads this order.
-  const roomMessages = useMemo(() => roomTranscript(olderOpenCards(group, group.messages)), [group.messages, group.openCards, group.openCardsLeaf]);
+  const roomMessages = useMemo(() => roomTranscript(olderOpenCards(group, group.unstoredLine ? [...group.messages, group.unstoredLine] : group.messages)), [group.messages, group.unstoredLine, group.openCards, group.openCardsLeaf]);
   const stream = useStreaming();
   const roomHelpers = group.busyBotId
     ? pickSubtasks(stream.helpers.live[group.threadId], findTask(group, group.threadId)?.subtasks)
@@ -1790,7 +1794,7 @@ export function GroupView({ group }: { group: Group }) {
         group.busyBotId === b.id && "ring-2 ring-accent/50 ring-offset-1 ring-offset-app",
       )}
     >
-      <BotAvatar bot={b} state={normalizeState(b.mascotExpression) ?? "happy"} size={20} animated={false} />
+      <BotAvatar bot={b} state={normalizeState(b.mascotExpression) ?? "happy"} size={24} animated={false} />
       {group.busyBotId === b.id && (
         <span className="absolute -right-0.5 -top-0.5 size-2 rounded-full border border-app bg-accent" />
       )}
@@ -1859,7 +1863,7 @@ export function GroupView({ group }: { group: Group }) {
           <Plus size={14} aria-hidden />
         </button>}
         {!setupPending && !group.dm && <RoomWorkingFolderChip group={group} onToggle={() => setFolderOpen(open => !open)} />}
-        <ToolButton icon={Search} onClick={() => setFindOpen(open => !open)} aria-label="Find in conversation" aria-pressed={findOpen} title={`Find in conversation (${modShortcut("F")})`} />
+        <ToolButton icon={Search} onClick={() => setFindOpen(open => !open)} aria-label={t("chatHeader.find")} aria-pressed={findOpen} title={`${t("chatHeader.find")} (${modShortcut("F")})`} />
         <GroupCallButton group={group} members={members} />
         {!group.dm && <>
           {!group.channelProject && <ToolButton icon={PanelRight} ref={detailsTriggerRef} onClick={() => setDetailsSection(detailsSection ? null : "about")}

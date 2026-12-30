@@ -65,11 +65,11 @@ posixOnly("a crash interrupts an unstamped steer's outcome", () => {
       // the engine takes every interject (answers "queued" and echoes it); the owner turn carries __fixture_cancel_ack__ (held, "cancelled" on Stop)
       cfg.instances.bootRequeue={driver:'grokAgent',displayName:'Boot requeue',environment:{...ready,FAKE_ACP_INTERJECT:'fallback',FAKE_ACP_LATE_ECHO_MS:'300',FAKE_ACP_RPC_FULL_LOG:path.join(data,'boot-rpc.jsonl')},config:{cli:${JSON.stringify(FAKE_ACP)},fullAuto:true}};
       fs.writeFileSync(file,JSON.stringify(cfg));
-      // armed by the test: the first time the server prepares the move of a delivered steer back to queued, the holder takes the lock first
+      // armed by the test: when the server reads the steers of the turn that ended, right before the transaction that puts one back, the holder takes the lock first
       const {DatabaseSync}=await import('node:sqlite');const prepare=DatabaseSync.prototype.prepare;const dir=path.join(data,'sl5-boot-hold');let fired=false;
       const nap=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);
       DatabaseSync.prototype.prepare=function(sql,...rest){
-        if(!fired&&typeof sql==='string'&&sql.startsWith("UPDATE owner_sends SET status='queued', dispatched=0, existing_message_id=?")&&fs.existsSync(path.join(dir,'arm'))){
+        if(!fired&&typeof sql==='string'&&sql.startsWith("SELECT * FROM owner_sends WHERE thread_id=? AND status IN ('dispatched',")&&fs.existsSync(path.join(dir,'arm'))){
           fired=true;fs.writeFileSync(path.join(dir,'go'),String(Date.now()));
           for(const end=Date.now()+10000;Date.now()<end&&!fs.existsSync(path.join(dir,'held'));)nap(5);
         }
@@ -214,8 +214,9 @@ posixOnly("a crash interrupts an unstamped steer's outcome", () => {
     await fixture.restart();
     await signIn();
     await expect.poll(() => settled(bot.id), { timeout: 30_000 }).toBe(true);
+    // the turn that took it died with Murage: the line names that turn and says that the bot may not have got it
     expect({ reply: steered.status, status: sendRow(steerSend)?.status, bindings: bindings(steerSend), prompts: prompts(steerText) })
-      .toEqual({ reply: 202, status: "delivered", bindings: acceptingTurn, prompts: 0 });
+      .toEqual({ reply: 202, status: "unconfirmed", bindings: acceptingTurn, prompts: 0 });
     expect(cutAtReceipt).toBe(true);
   }, 240_000);
 });

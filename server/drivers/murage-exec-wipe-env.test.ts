@@ -229,3 +229,8 @@ it('a guard that cannot start refuses the turn with a plain line, never a raw pr
   expect(failure?.message).toBe("Murage couldn't start this reply because its delete protection could not be set up.");
   expect(failure?.message).not.toMatch(/wipe-/);
 });
+
+it('Git Bash keeps the system and profile drives together', () => {
+  const roots = wipeGuardRootPaths({ home: 'D:/Users/fixture', env: { SystemRoot: 'E:/Windows' } }, [], 'win32');
+  expect(roots).toEqual(expect.arrayContaining(['C:/Windows', 'D:/Windows', 'E:/Windows', 'E:/Windows/System32']));
+});

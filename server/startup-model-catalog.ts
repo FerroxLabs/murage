@@ -6,7 +6,7 @@ import { DATA_DIR } from './config.ts';
 import { writeFileAtomic } from './atomic.ts';
 import type { ModelCatalog } from './contracts.ts';
 
-// Instance, command and environment all define the account whose catalog this is.
+// Instance, command, environment and account folder all define the account whose catalog this is.
 export function startupCatalogPath(identity: unknown): string {
   return join(DATA_DIR, 'model-catalogs', createHash('sha256').update(JSON.stringify(identity)).digest('hex') + '.json');
 }

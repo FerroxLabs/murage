@@ -1083,7 +1083,7 @@
 17	server/nativecrash-rec-room-1019.test.ts	1.4
 17	server/no-limits-do-everything-1019.test.ts	0.0
 17	server/no-limits-service-owner-1019.test.ts	0.0
-17	server/no-limits-wipe-final-r13-api.test.ts	23.4
+17	server/no-limits-wipe-final-r10-api.test.ts	130.0
 17	server/no-limits-wipe-final-r3.test.ts	5.4
 17	server/no-limits-wipe-mount-root-api.test.ts	48.4
 17	server/outside-register-cloned-r9.test.ts	0.0
@@ -1724,7 +1724,6 @@
 24	server/no-limits-segment-structure.test.ts	4.4
 24	server/no-limits-team-incident-1022-api.test.ts	419.4
 24	server/no-limits-uncovered-outside-api.test.ts	12.4
-24	server/no-limits-wipe-final-r12-api.test.ts	27.4
 24	server/no-limits-wipe-final.test.ts	21.4
 24	server/no-limits-wipe-mcp.test.ts	4.4
 24	server/owner-zone-reconcile.test.ts	0.0
@@ -3022,8 +3021,6 @@
 38	server/muse-wiring.test.ts	1.4
 38	server/native-deny/fix-regressions.test.ts	4.4
 38	server/no-limits-inspection.test.ts	0.0
-38	server/no-limits-wipe-final-r11-api.test.ts	27.4
-38	server/no-limits-wipe-final-r14-api.test.ts	18.4
 38	server/own-file-reads.test.ts	0.0
 38	server/phones/copy.test.ts	0.0
 38	server/project-budget-stop-1026-api.test.ts	274.4
@@ -3858,7 +3855,6 @@
 48	server/no-limits-one-rule-api.test.ts	76.4
 48	server/no-limits-review-fix.test.ts	93.4
 48	server/no-limits-windows-envelope.test.ts	0.0
-48	server/no-limits-wipe-final-r10-api.test.ts	33.4
 48	server/permission-cancel-card-1026-api.test.ts	16.4
 48	server/phone-calls-backup.test.ts	0.4
 48	server/private-screen-capture.test.ts	0.0

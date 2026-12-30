@@ -9,10 +9,14 @@ import java.util.function.Consumer;
 
 /** Memory-only model. All production access is on the UI thread. */
 final class PhoneJobCardModel {
-    enum State { OFFER, WAITING, USED, HANDLED, DISMISSED }
+    enum State { OFFER, WAITING, USED, HANDLED, NOTICE, DISMISSED }
     private State state = State.OFFER;
     final String bot, capability, say, workspace;
     final List<String> destinations;
+    java.util.Date alarmTime;
+    int[] timerUnits;
+    PhoneJobRunner.AlarmNotice notice;
+    int noticeTitle;
     List<Detail> details = Collections.emptyList();
     static final class Detail {
         final String key, value;
@@ -65,7 +69,7 @@ final class PhoneJobCardModel {
         return Collections.emptyList();
     }
     private static void add(List<Detail> rows, String key, String value) { if (value != null) rows.add(new Detail(key, value)); }
-    static List<Detail> details(PhoneJobsContract.Args args, String currentTitle) {
+    private List<Detail> details(PhoneJobsContract.Args args, String currentTitle) {
         List<Detail> rows = new ArrayList<>();
         if (args instanceof PhoneJobsContract.CalendarAddArgs) {
             PhoneJobsContract.CalendarAddArgs a = (PhoneJobsContract.CalendarAddArgs) args;
@@ -83,10 +87,14 @@ final class PhoneJobCardModel {
             add(rows, "current_item", currentTitle); add(rows, "id", ((PhoneJobsContract.RemindersCompleteArgs) args).id); add(rows, "completed", "@yes");
         } else if (args instanceof PhoneJobsContract.AlarmsSetArgs) {
             PhoneJobsContract.AlarmsSetArgs a = (PhoneJobsContract.AlarmsSetArgs) args;
-            add(rows, "time", String.format(java.util.Locale.ROOT, "%02d:%02d", a.hour, a.minute)); add(rows, "label", a.label);
+            alarmTime = new java.util.Date((a.hour * 60L + a.minute) * 60000L);
+            add(rows, "label", a.label);
         } else if (args instanceof PhoneJobsContract.AlarmsTimerArgs) {
             PhoneJobsContract.AlarmsTimerArgs a = (PhoneJobsContract.AlarmsTimerArgs) args;
-            add(rows, "seconds", String.valueOf(a.seconds)); add(rows, "label", a.label);
+            int seconds = a.seconds;
+            timerUnits = seconds < 120 && seconds % 60 != 0 ? new int[]{0, 0, seconds}
+                : new int[]{seconds / 3600, seconds / 60 % 60, seconds % 60};
+            add(rows, "label", a.label);
         } else if (args instanceof PhoneJobsContract.MessagesComposeArgs) add(rows, "message", ((PhoneJobsContract.MessagesComposeArgs) args).body);
         for (Detail d : rows) d.localized = d.key.equals("phone_detail_all_day") || d.key.equals("phone_detail_completed")
             || (d.key.equals("phone_detail_due") && args instanceof PhoneJobsContract.RemindersAddArgs && ((PhoneJobsContract.RemindersAddArgs) args).due == null);
@@ -110,8 +118,16 @@ final class PhoneJobCardModel {
         if (state == State.DISMISSED) return;
         state = State.HANDLED; answer = null; this.closed = closed;
     }
+    void alarmNotice(boolean timer, PhoneJobRunner.AlarmNotice reason, Runnable closed) {
+        if (state == State.DISMISSED) return;
+        state = State.NOTICE; answer = null; this.closed = closed;
+        notice = reason;
+        if (reason == PhoneJobRunner.AlarmNotice.DELIVERY)
+            noticeTitle = timer ? R.string.phone_timer_delivery : R.string.phone_alarm_delivery;
+        else noticeTitle = timer ? R.string.phone_timer_failed : R.string.phone_alarm_failed;
+    }
     void close() {
-        if (state != State.USED && state != State.HANDLED) return;
+        if (state != State.USED && state != State.HANDLED && state != State.NOTICE) return;
         Runnable callback = closed;
         dismiss(); if (callback != null) callback.run();
     }

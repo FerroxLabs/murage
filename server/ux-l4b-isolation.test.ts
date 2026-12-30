@@ -56,7 +56,7 @@ it.each(["browser","provider","provider-reject","frame"])("STOP-AWAITS: a replac
     watchdog:{settleSetup:()=>effects.push("watchdog")},
     replySpeakerTurns:{ended:()=>effects.push("reply-ended")},
     store:{setTaskActivity:()=>effects.push("idle")},
-    trackStopAskedInterrupt:()=>{},
+    trackStopAskedInterrupt:()=>{}, confirmFollowUpStop:()=>{}, followUpStopFailed:()=>{},
     browserExtension:undefined, // the browser-ext fold: Stop closes browser cards; no extension in this rig
     // the release tail starts what waited behind the stopped run; a stale cleanup of a replaced generation shows up here too
     retryDelegationsWaitingOn:()=>effects.push("retry"),drainQueuedSends:()=>effects.push("drain"),drainConnectorResumes:()=>{},drainSecretResumes:()=>{},

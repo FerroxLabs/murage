@@ -14,6 +14,7 @@
   "phoneCalls.key.label": "Clave privada de Vapi",
   "phoneCalls.key.save": "Guardar clave",
   "phoneCalls.key.remove": "Quitar clave",
+  "phoneCalls.removeWarning": "Quitar la clave no detiene las llamadas. Pueden seguir sonando y generar gastos. Cancélalas primero en Llamadas telefónicas.",
   "phoneCalls.key.saved": "Clave guardada",
   "phoneCalls.key.storeUnavailable": "Murage no pudo guardar la clave en este ordenador.",
   "phoneCalls.key.bad": "Eso no parece una clave privada de Vapi.",

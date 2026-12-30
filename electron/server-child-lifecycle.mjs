@@ -65,10 +65,12 @@ export function createServerChildLifecycle(child, { timeoutMs = OWNED_WORK_TIMEO
       if (exited) return Promise.resolve();
       if (stopping) return stopping;
       const operation = (async () => {
-        if (graceful && await askToClose(child, exit, graceMs)) return;
+        // Writers may need the worker stop plus server cleanup. Keep the same total stop budget.
+        const extraGrace = graceful && this.writing ? timeoutMs / 2 : 0;
+        if (graceful && await askToClose(child, exit, graceMs + extraGrace)) return;
         try { child.kill(); }
         catch { /* Exit may race kill; otherwise the bounded wait refuses. */ }
-        await awaitOwnedWork(exit, "The owned harness has not exited", timeoutMs);
+        await awaitOwnedWork(exit, "The owned harness has not exited", timeoutMs - extraGrace);
       })();
       stopping = operation;
       void operation.then(() => { stopping = null; }, () => { stopping = null; });

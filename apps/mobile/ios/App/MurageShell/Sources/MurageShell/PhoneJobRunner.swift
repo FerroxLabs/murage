@@ -8,6 +8,7 @@ import MurageShellCore
     func canPresent(workspace: WorkspaceOrigin) -> Bool
     func show(workspace: WorkspaceOrigin, offer: PhoneJobsContract.Offer, answer: @escaping (Bool) -> Void)
     func showProvider(workspace: WorkspaceOrigin, provider: PhoneJobsContract.NamedParty, workspaceName: String, answer: @escaping (Bool) -> Void)
+    func alarmNotice(workspace: WorkspaceOrigin, offer: PhoneJobsContract.Offer, reason: PhoneAlarmCard.Notice, closed: @escaping () -> Void)
     func used(workspace: WorkspaceOrigin, offer: PhoneJobsContract.Offer, closed: @escaping () -> Void)
     func alreadyHandled(workspace: WorkspaceOrigin, operationId: String?, closed: @escaping () -> Void)
     func dismiss(workspace: WorkspaceOrigin, operationId: String?)
@@ -68,6 +69,7 @@ actor PhoneJobRunner {
         let token: String, generation: Int
         var answering = false, revoked = false, posted = false, executing = false, closing = false
         let cancellation = PhoneJobCancellation()
+        var isAlarm: Bool { offer.action == "alarms.set" || offer.action == "alarms.timer" }
         var providerPending = false
         var providerAllowedNow = false
         var lease: String?
@@ -120,6 +122,7 @@ actor PhoneJobRunner {
         if let held = current, held.workspace == workspace {
             held.revoked = true; held.cancellation.cancel()
             if held.executing { held.closing = true }
+            else if held.isAlarm && held.closing { await finish(held) }
             else if held.lease != nil { Task { await self.post(held, code: "denied") } }
             else if !held.answering { await finish(held) }
         }
@@ -137,7 +140,7 @@ actor PhoneJobRunner {
         let held = current
         held?.revoked = true; held?.cancellation.cancel()
         if held?.executing != true { await executors.cancel() }
-        if let held, !held.answering || (held.posted && !held.executing) {
+        if let held, !held.answering || ((held.posted || held.closing) && !held.executing) {
             held.retainedResult = nil; current = nil
         }
         for workspace in workspaces {
@@ -167,7 +170,7 @@ actor PhoneJobRunner {
         guard foreground, current == nil else { return }
         resolvingPush = true
         let epoch = generation
-        let response = await call(target.0, token, "GET", "/jobs?eventRef=" + target.1)
+        let response = await call(target.0, token, "GET", "/jobs?eventRef=" + target.1 + "&alarmNotice=1")
         resolvingPush = false
         guard foreground, epoch == generation, push?.1 == target.1 else {
             if foreground, push != nil { await resolvePush() }; return
@@ -199,7 +202,7 @@ actor PhoneJobRunner {
     }
     private func poll(_ workspace: WorkspaceOrigin, _ token: String, _ epoch: Int) async {
         while foreground && generation == epoch && workspaces.contains(workspace) && !blocked.contains(workspace) && !Task.isCancelled {
-            let response = await call(workspace, token, "GET", "/jobs")
+            let response = await call(workspace, token, "GET", "/jobs?alarmNotice=1")
             guard foreground, generation == epoch, workspaces.contains(workspace), push == nil, !blocked.contains(workspace), !Task.isCancelled else { return }
             if response?.status == 200, let answer = PhoneJobsContract.PollAnswer.parse(response?.body) {
                 for offer in answer.jobs { await receive(workspace, offer) }
@@ -228,7 +231,7 @@ actor PhoneJobRunner {
         if offer.permissionRun { await answer(job, true); return }
         let needs = await environment.needsProvider(workspace, offer.provider.id)
         guard valid(job) else { return }
-        if needs {
+        if needs && !offer.noPhoneData {
             job.providerPending = true
             await cards.showProvider(workspace: workspace, provider: offer.provider, workspaceName: offer.workspace, answer: { allow in
                 Task { await self.providerAnswer(job, allow) }
@@ -259,20 +262,30 @@ actor PhoneJobRunner {
         job.answering = true
         guard allow else { await decline(job); return }
         let response = await call(job.workspace, job.token, "POST", path(job, "/lease"), ["offerId": job.offer.offerId])
-        guard response?.status == 200, case .active(let lease) = PhoneJobsContract.LeaseAnswer.parse(response?.body) else {
-            await finish(job); return // inactive is a notice, but has no lease to answer.
+        let answer = PhoneJobsContract.LeaseAnswer.parse(response?.body)
+        guard response?.status == 200, case .active(let lease) = answer else {
+            if job.isAlarm, valid(job), response?.status != 409, answer == nil {
+                await alarmNotice(job, response == nil ? .connection : .failed)
+            } else { await finish(job) }
+            return
         }
         job.lease = lease
         guard valid(job) else { await post(job, code: "denied"); return }
         let notice = await call(job.workspace, job.token, "GET", path(job), timeout: 3)
-        guard notice?.status == 200, case .leased(let expires) = PhoneJobsContract.TargetedAnswer.parse(notice?.body), expires > now() - 180_000 else {
+        let target = PhoneJobsContract.TargetedAnswer.parse(notice?.body)
+        guard notice?.status == 200, case .leased(let expires) = target, expires > now() - 180_000 else {
+            if job.isAlarm, valid(job), notice?.status != 409, !PhoneAlarmCard.handled(target) {
+                await post(job, code: "denied", failure: notice == nil ? .connection : .failed); return
+            }
             job.revoked = true; await cards.dismiss(workspace: job.workspace, operationId: job.offer.operationId)
             await post(job, code: "denied"); return
         }
         let unnamedNotAsked = job.offer.provider.id == PhoneConsent.unknownProvider && !job.providerAllowedNow
         let consent = await environment.consent(job.workspace, job.offer) && !unnamedNotAsked
         let permission = await environment.permission(job.offer)
-        guard consent, permission, valid(job), !job.posted else { await post(job, code: "denied"); return }
+        guard consent, permission, valid(job), !job.posted else {
+            await post(job, code: "denied", failure: consent ? .permission : .consent); return
+        }
         let precise = await environment.preciseConsent(job.workspace)
         guard valid(job), !job.posted else { await post(job, code: "denied"); return }
         job.executing = true
@@ -290,7 +303,12 @@ actor PhoneJobRunner {
         }
     }
     private func path(_ job: Job, _ suffix: String = "") -> String { "/jobs/" + job.offer.operationId + suffix }
-    private func post(_ job: Job, result: [String: Any]? = nil, code: String? = nil) async {
+    private func alarmNotice(_ job: Job, _ reason: PhoneAlarmCard.Notice) async {
+        job.closing = true
+        job.retainedResult = nil
+        await cards.alarmNotice(workspace: job.workspace, offer: job.offer, reason: reason) { Task { await self.finish(job) } }
+    }
+    private func post(_ job: Job, result: [String: Any]? = nil, code: String? = nil, failure: PhoneAlarmCard.Notice = .failed) async {
         guard let lease = job.lease, !job.posted else { return }
         job.posted = true // Before any suspension, including the HTTP call's auth notice.
         var body: [String: Any] = ["leaseToken": lease, "ok": code == nil]
@@ -299,6 +317,11 @@ actor PhoneJobRunner {
         let response = await call(job.workspace, job.token, "POST", path(job, "/result"), body)
         if response?.status == 409, valid(job) {
             await cards.alreadyHandled(workspace: job.workspace, operationId: job.offer.operationId) { Task { await self.finish(job) } }
+        } else if job.isAlarm, valid(job) {
+            if let reason = PhoneAlarmCard.notice(failure: code == nil ? nil : failure,
+                                                  outcome: result?["outcome"] as? String, delivered: response?.status == 200) {
+                await alarmNotice(job, reason)
+            } else { await finish(job) }
         } else if code == nil, valid(job) {
             job.retainedResult = nil
             await cards.used(workspace: job.workspace, offer: job.offer) { Task { await self.finish(job) } }
@@ -341,6 +364,7 @@ actor PhoneJobRunner {
         await environment.turnOff(workspace)
         if let held {
             if held.executing { held.closing = true }
+            else if held.isAlarm && held.closing { await finish(held) }
             else if held.lease != nil { Task { await self.post(held, code: "denied") } }
             else if !held.answering { await finish(held) }
         }

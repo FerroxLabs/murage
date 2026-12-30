@@ -8,14 +8,17 @@ import { ProducerApprovalQueue, producerBase, type ServiceAuthorityReader } from
 // reports "may have run" and withholds the result. LEASED is never re-offered. One job in flight per device.
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readApproval, readApprovalExecution, settle, type ApprovalRecordView } from "../decision/index.ts";
-import { transaction } from "../database.ts";
+import { ownerTypedNow } from "../decision/trust-origin.ts";
+import { type database, transaction } from "../database.ts";
+import { onRollback } from "../tx-scope.ts";
 import { deleteContinuationRecord, phoneLeaseKey, saveContinuationRecord } from "../decision/records.ts";
 import { murageLine } from "../murage-line.ts";
 import type { Store } from "../store.ts";
 import { QuietAlarms, type AlarmRequest, type AlarmContext } from "./quiet.ts";
 import type { PhoneAuthority } from "./authority.ts";
 import { PHONE_COPY } from "./copy.ts";
-import { RESULT_MAX_BYTES, resultSchema, resultValid, type PhoneCapability, type PhoneJobOffer, type TargetedAnswer } from "../../shared/phone-jobs-contract.ts";
+import { reportPhoneHandoff } from "./handoff.ts";
+import { RESULT_MAX_BYTES, isClockAction, resultSchema, resultValid, type PhoneCapability, type PhoneJobOffer, type TargetedAnswer } from "../../shared/phone-jobs-contract.ts";
 
 export type JobState = "QUEUED" | "OFFERED" | "PARKED" | "LEASED" | "DONE" | "REVOKED" | "FAILED";
 export type FailCode = "timeout" | "turn_ended" | "declined" | "offline" | "too_large" | "unsupported" | "denied" | "invalid_result";
@@ -36,7 +39,9 @@ export interface PhoneJobInfo {
 
 export interface PhoneJobsDeps {
   authorityFor?: ServiceAuthorityReader;
+  alarmDatabase?: typeof database;
   alarmContext?(authority: PhoneAuthority, deviceId: string): AlarmContext | undefined;
+  privateChat?(botId: string, threadId: string): boolean;
   chatStore?(): Pick<Store, "messageById" | "patchMessagePoint" | "appendMessage">;
   /** A bot on this computer was ever shared with a team (shared-mark.ts markedComputer), read at every question. */
   marked(): boolean;
@@ -94,7 +99,8 @@ interface Waiter { done(v: PhoneJobOffer[]): void }
 const NON_TERMINAL = new Set<JobState>(["QUEUED", "OFFERED", "PARKED", "LEASED"]);
 const OFFERABLE = new Set<JobState>(["QUEUED", "OFFERED", "PARKED"]);
 const SHEET_CAPABILITIES = new Set<PhoneCapability>(["messages", "calls"]);
-const actionKey = ({ capability, action }: PhoneJobRequest) => `${capability}:${action}`;
+type PhoneAction = Pick<PhoneJobRequest, "authority" | "deviceId" | "capability" | "action">;
+const actionKey = ({ deviceId, capability, action }: PhoneAction) => `${deviceId}:${capability}:${action}`;
 
 export function eventRefFor(operationId: string): string {
   return createHash("sha256").update("murage-phone-job-event-ref/1\n" + operationId).digest("hex");
@@ -122,14 +128,18 @@ export class PhoneJobs {
   private get approvals(){return this.approvalSource??=this.createApprovalSource();}
   pendingApprovals(){return this.approvals.pendingApprovals();}
   approvalQueue(){return this.approvals;}
-  private readonly alarms = new QuietAlarms();
+  readonly alarms: QuietAlarms;
   // The same frozen authority is used throughout a turn, even after its old jobs are pruned.
+  private readonly heldTurns = new WeakMap<PhoneAuthority, PhoneAuthority>();
   private readonly declined = new WeakMap<PhoneAuthority, Map<string, string>>();
   private readonly jobs = new Map<string, Job>();
   private readonly waiters = new Map<string, Set<Waiter>>();
+  /** Leases of requests the phone answered. A phone reports once, so its answer counts even when the lease cannot be cleared yet. */
+  private readonly reported = new Set<string>();
   // No parameter properties: the server runs under node --experimental-strip-types, which cannot erase them.
   constructor(deps: PhoneJobsDeps) {
     this.deps = deps;
+    this.alarms = new QuietAlarms(deps.alarmDatabase);
     const accept=(item:import('../decision/index.ts').PendingQueueApproval,answer:import('../decision/index.ts').ApprovalAnswer)=>{
       const job=this.jobs.get(item.ref);
       if(!job){if(answer.behavior==='allow')throw new Error('approval-queue-delivery-unavailable');return;}
@@ -147,11 +157,48 @@ export class PhoneJobs {
     return this.alarms.eligible(input, this.deps, "preview");
   }
 
-  forgetPhone(deviceId: string): void { this.alarms.forget(deviceId); }
+  forgetPhone(deviceId: string): void {
+    try { this.alarms.forget(deviceId); }
+    catch { this.alarms.disable(); }
+  }
+
+  // An approved hold has its own lease authority. Only the original turn proves who typed the request.
+  linkHeldTurn(turn: PhoneAuthority, held: PhoneAuthority): void {
+    this.heldTurns.set(held, turn);
+    const actions = this.declined.get(turn) ?? new Map<string, string>();
+    this.declined.set(turn, actions);
+    this.declined.set(held, actions);
+  }
+
+  canOmitDataNotice(deviceId: string, offer: PhoneJobOffer): boolean {
+    try {
+      const job = this.jobs.get(offer.operationId);
+      if (!job || job.deviceId !== deviceId || job.state !== "OFFERED" || job.offerId !== offer.offerId
+        || job.capability !== "alarms" || !isClockAction(job.action)) return false;
+      const { id, name } = job.provider;
+      if (!id.trim() || id.trim().toLowerCase() === "unknown" || !name.trim() || name.trim().toLowerCase() === "unknown") return false;
+      const a = this.heldTurns.get(job.authority) ?? job.authority;
+      if (a.threadId !== job.authority.threadId || a.botId !== job.authority.botId || !ownerTypedNow(a)) return false;
+      const f = this.deps.alarmContext?.(a, deviceId);
+      if (!f || f.live !== true || f.ownerTyped !== true || f.audience !== true || f.privateChat !== true
+        || f.unattended !== false || f.loaned !== false || f.providerId !== id) return false;
+      const m = f.message;
+      return !!m && m.id === a.turnId && m.role === "user" && m.kind === "text" && typeof m.text === "string" && !!m.text.trim()
+        && (m.origin === "desktop" || m.origin === "companion") && (a.origin === m.origin || a.origin === "no-limits")
+        && m.automated === undefined && m.automation === undefined && m.via === undefined && m.routineRunPrompt === undefined
+        && m.calendarSeed === undefined && m.externalContent === undefined && m.copyOf === undefined && m.sharedFrom === undefined
+        && m.handoffOf === undefined && m.handoffFrom === undefined && m.postedFrom === undefined && m.postTo === undefined
+        && m.quoteMessageId === undefined && (m.attachments === undefined || Array.isArray(m.attachments) && !m.attachments.length);
+    } catch { return false; }
+  }
+
+  previousDecline(input: PhoneAction): string | undefined {
+    return this.declined.get(input.authority)?.get(actionKey(input));
+  }
 
   request(input: PhoneJobRequest): { operationId: string; outcome: Promise<BotOutcome> } {
     this.prune();
-    const previous = this.declined.get(input.authority)?.get(actionKey(input));
+    const previous = this.previousDecline(input);
     if (previous) return { operationId: previous, outcome: Promise.resolve({ kind: "declined", line: LINE_DECLINED }) };
     const quiet = this.alarms.eligible(input, this.deps, "request");
     const operationId = this.deps.ids();
@@ -164,6 +211,7 @@ export class PhoneJobs {
       eventRef: eventRefFor(operationId), state: "QUEUED", offerId: this.deps.ids(), leaseMs: SHEET_CAPABILITIES.has(input.capability) ? SHEET_LEASE_MS : LEASE_MS,
       requestedAt: now, parked: false, resolve,
     };
+    if (this.maySkipCard(job, "service")) job.cardSuccess = this.alarms.cardSuccess(job);
     const request=this.approvals.open({authority:this.deps.authorityFor?.(input.authority.threadId,input.authority.botId),ref:operationId,tool:input.action,
       input:{deviceId:input.deviceId,capability:input.capability,action:input.action,args:input.args},
       action:{requestId:operationId,tool:input.action,held:PHONE_COPY.notOnScreen,options:['Cancel'],...(this.maySkipCard(job, 'service') ? {} : {phoneOnly:true}),deviceId:input.deviceId,capability:input.capability,args:input.args},
@@ -274,7 +322,7 @@ export class PhoneJobs {
     job.cancelPark?.(); job.cancelPark = undefined;
     job.cancelDeadline?.(); job.cancelDeadline = undefined;
     const now = this.deps.now();
-    if ((!job.skipsCard || offerId === job.cardOfferId) && this.maySkipCard(job, "service")) job.cardSuccess = this.alarms.cardSuccess(job);
+    if (job.skipsCard && offerId !== job.cardOfferId) job.cardSuccess = undefined;
     job.state = "LEASED";
     job.leaseToken = this.deps.leaseToken();
     job.leasedAt = now;
@@ -287,10 +335,18 @@ export class PhoneJobs {
 
   result(deviceId: string, operationId: string, body: unknown): 200 | 409 | 413 | 422 {
     const job = this.jobs.get(operationId);
-    if (!job || job.deviceId !== deviceId || job.state !== "LEASED") return 409;
-    if (typeof body !== "object" || body === null || !sameToken((body as { leaseToken?: unknown }).leaseToken, job.leaseToken)) return 409;
-    const b = body as { ok?: unknown; result?: unknown; code?: unknown };
+    // After pruning or restart only the authenticated phone is known.
+    if (!job || job.deviceId !== deviceId) { this.forgetPhone(deviceId); return 409; }
     const mayHaveRun: BotOutcome = { kind: "may_have_run", line: LINE_MAY_HAVE_RUN };
+    if (job.state !== "LEASED" || typeof body !== "object" || body === null || !sameToken((body as { leaseToken?: unknown }).leaseToken, job.leaseToken)) {
+      this.end(job, "CONFLICT", mayHaveRun);
+      return 409;
+    }
+    if (job.expiresAt === undefined || this.deps.now() >= job.expiresAt) {
+      this.onLeaseTimeout(job);
+      return 409;
+    }
+    const b = body as { result?: unknown };
     if (b.result !== undefined) {
       const bytes = jsonBytes(b.result);
       if (bytes !== null && bytes > RESULT_MAX_BYTES) { this.end(job, "FAILED", mayHaveRun); return 413; }
@@ -301,12 +357,11 @@ export class PhoneJobs {
     const r = parsed.data;
     if (r.ok) {
       if (!resultValid(job.action, r.result)) { this.end(job, "FAILED", mayHaveRun); return 422; }
-      job.cardSuccess?.();
       this.end(job, "DONE", { kind: "done", result: r.result, phoneName: job.phoneName });
       return 200;
     }
     switch (r.code) {
-      case "denied": this.alarms.denied(job); this.end(job, "FAILED", { kind: "did_not_run", line: LINE_DENIED }); break;
+      case "denied": this.end(job, "FAILED", { kind: "did_not_run", line: LINE_DENIED }); break;
       case "unsupported": this.end(job, "FAILED", { kind: "did_not_run", line: LINE_UNSUPPORTED }); break;
       case "declined": this.end(job, "FAILED", { kind: "declined", line: LINE_DECLINED }); break;
       default: this.end(job, "FAILED", mayHaveRun); // too_large, invalid_result: the executor ran
@@ -344,6 +399,11 @@ export class PhoneJobs {
     return n;
   }
 
+  /** Whether the phone took a request of this turn. */
+  tookFrom(generation: string): boolean {
+    return [...this.jobs.values()].some(job => job.authority.generation === generation && job.leasedAt !== undefined);
+  }
+
   /** For the push detail and the pending list: the capability of a job that is still open, by operation id alone. Nothing else of the job. */
   openCapability(operationId: string): PhoneCapability | undefined {
     const job = this.jobs.get(operationId);
@@ -365,10 +425,18 @@ export class PhoneJobs {
   /** Restart: every non-terminal job is FAILED offline and never re-sent. */
   shutdown(): void {
     for (const job of [...this.jobs.values()]) if (NON_TERMINAL.has(job.state)) this.end(job, "FAILED", this.stopped(job, LINE_OFFLINE));
+    this.clearReported();
     for (const set of [...this.waiters.values()]) for (const w of [...set]) w.done([]);
   }
 
   // ---- internals ----
+
+  private clearReported(): void {
+    for (const key of this.reported) try {
+      transaction(db => deleteContinuationRecord(db, key));
+      this.reported.delete(key);
+    } catch { console.warn("[phone] Could not clear the phone handoff."); }
+  }
 
   private endPolls(deviceId: string): void {
     for (const w of [...(this.waiters.get(deviceId) ?? [])]) w.done([]);
@@ -386,8 +454,31 @@ export class PhoneJobs {
     return job.leasedAt !== undefined ? { kind: "may_have_run", line: LINE_MAY_HAVE_RUN } : { kind: "did_not_run", line: didNotRunLine };
   }
 
-  private end(job: Job, state: "DONE" | "REVOKED" | "FAILED", outcome: BotOutcome): void {
-    if (!NON_TERMINAL.has(job.state)) return;
+  private end(job: Job, state: "DONE" | "REVOKED" | "FAILED" | "CONFLICT", outcome: BotOutcome): void {
+    if (state !== "CONFLICT" && !NON_TERMINAL.has(job.state)) return;
+    const success = state === "DONE" && job.state === "LEASED" && outcome.kind === "done";
+    if (!success) {
+      for (const other of this.jobs.values()) {
+        if (other.deviceId === job.deviceId && other.provider.id === job.provider.id) other.cardSuccess = undefined;
+      }
+    }
+    // An uncertain lease is consumed only when its chat notice is saved.
+    const answered = state !== "CONFLICT" && job.leasedAt !== undefined && outcome.kind !== "may_have_run"
+      ? phoneLeaseKey(job.approvalId ?? job.operationId) : undefined;
+    try {
+      onRollback(() => this.alarms.disable());
+      transaction(db => {
+        if (success) job.cardSuccess?.();
+        else this.alarms.forget(job.deviceId, job.provider.id);
+        if (answered) deleteContinuationRecord(db, answered);
+      });
+    } catch {
+      this.alarms.disable();
+      if (answered) this.reported.add(answered);
+      console.warn("[phone] Could not save the phone handoff.");
+    }
+    // A conflicting reply cancels consent without settling a live lease or reopening a finished job.
+    if (state === "CONFLICT") return;
     job.state = state;
     if (outcome.kind === "declined") {
       const actions = this.declined.get(job.authority) ?? new Map<string, string>();
@@ -397,9 +488,11 @@ export class PhoneJobs {
     job.endedAt = this.deps.now();
     job.cancelPark?.(); job.cancelDeadline?.(); job.cancelLease?.();
     job.cancelPark = job.cancelDeadline = job.cancelLease = undefined;
-    if (job.leasedAt !== undefined) try {
-      transaction(db => deleteContinuationRecord(db, phoneLeaseKey(job.approvalId ?? job.operationId)));
-    } catch { console.warn("[phone] Could not clear the phone handoff."); }
+    if (outcome.kind === "may_have_run") try {
+      const { threadId, botId } = job.authority;
+      const chat = this.deps.privateChat?.(botId, threadId) === false ? undefined : this.deps.chatStore?.();
+      reportPhoneHandoff(phoneLeaseKey(job.approvalId ?? job.operationId), threadId, chat);
+    } catch { console.warn("[phone] Could not record the unanswered phone request."); }
     if (job.approvalId && job.leasedAt === undefined && (outcome.kind !== "declined" || job.permissionRun)) {
       const line = outcome.kind === "did_not_run" && !outcome.reason ? outcome.line : PHONE_COPY.expired;
       this.closeApproval(job.approvalId, line).catch(() => {
@@ -552,6 +645,7 @@ export class PhoneJobs {
 
   /** Keeps ended jobs long enough for a late targeted read ("Already handled"), then drops them. */
   private prune(): void {
+    this.clearReported();
     const cutoff = this.deps.now() - 10 * 60000;
     for (const [id, job] of this.jobs) if (job.endedAt !== undefined && job.endedAt < cutoff) this.jobs.delete(id);
   }

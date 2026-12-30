@@ -66,6 +66,10 @@ private final class RunnerTestClock {
             if failPresentation { failed(); return }
             showProvider(workspace: workspace, provider: provider, workspaceName: workspaceName, answer: answer)
         }
+        var reason: PhoneAlarmCard.Notice?
+        func alarmNotice(workspace: WorkspaceOrigin, offer: PhoneJobsContract.Offer, reason: PhoneAlarmCard.Notice, closed: @escaping () -> Void) {
+            self.reason = reason; close = closed; displayed = true
+        }
         var used = 0
         var heldUsed = false
         var handled = 0, dismissals = 0, displayed = false
@@ -121,8 +125,10 @@ private final class RunnerTestClock {
         lazy var runner = PhoneJobRunner(environment: .init(
             token: { workspace in workspace == self.workspace ? self.token : self.extraTokens[workspace] }, enabled: { _ in self.consent.enabled },
             needsProvider: { workspace, provider in (try? self.storage.needsProviderSheet(workspace: workspace, providerId: provider)) ?? true },
-            recordProvider: { _, provider in self.consent.providers.insert(provider); return true },
-            consent: { workspace, offer in (try? self.storage.readForCommit(workspace: workspace, providerId: offer.provider.id, capability: offer.capability)) == true },
+            recordProvider: { workspace, provider in
+                do { try self.storage.recordProviderConsent(workspace: workspace, providerId: provider); return true } catch { return false }
+            },
+            consent: { workspace, offer in (try? self.storage.readForCommit(workspace: workspace, offer: offer)) == true },
             permission: { _ in self.permission }, turnOff: { _ in self.off += 1; self.token = nil; self.consent.enabled = false },
             preciseConsent: { _ in self.consent.rows.contains("precise") }),
             cards: cards, executors: executors, send: http.send,
@@ -143,8 +149,10 @@ private final class RunnerTestClock {
             RunnerURLProtocol.remove(URL(string: workspace.serialized)!.host!)
         }
         func take(_ suffix: String) async throws -> RunnerURLProtocol {
+            let expected = suffix == "/jobs" ? suffix + "?alarmNotice=1"
+                : suffix.hasPrefix("/jobs?eventRef=") ? suffix + "&alarmNotice=1" : suffix
             for _ in 0..<10000 {
-                if let found = requests.first(where: { !consumed.contains(ObjectIdentifier($0)) && ($0.request.url!.path + ($0.request.url!.query.map { "?" + $0 } ?? "")).hasSuffix(suffix) }) {
+                if let found = requests.first(where: { !consumed.contains(ObjectIdentifier($0)) && ($0.request.url!.path + ($0.request.url!.query.map { "?" + $0 } ?? "")).hasSuffix(expected) }) {
                     consumed.insert(ObjectIdentifier(found)); return found
                 }
                 await Task.yield()
@@ -391,6 +399,98 @@ private final class RunnerTestClock {
         }
     }
 
+    private func clockOffer(_ r: Rig, timer: Bool) throws -> [String: Any] {
+        var job = try r.offer(["action": timer ? "alarms.timer" : "alarms.set", "capability": "alarms",
+                               "args": timer ? ["seconds": 90] : ["hour": 7, "minute": 30]])
+        job["noPhoneDataFor"] = job["offerId"]
+        return job
+    }
+
+    func testClockApprovalNeverGrantsDataAccess() async throws {
+        for timer in [true, false] {
+            for step in ["allow", "decline", "master", "sharing", "row", "permission", "saved", "quiet"] {
+                let r = Rig()
+                r.consent.rows.insert("alarms")
+                if step != "saved" { r.consent.providers.removeAll() }
+                var job = try clockOffer(r, timer: timer)
+                await r.executors.set(.result(timer ? .alarmsTimer(.init(outcome: "set")) : .alarmsSet(.init(outcome: "set"))))
+                if step == "quiet" {
+                    job["permission"] = "run"
+                    await r.start()
+                    let poll = try await r.take("/jobs"); poll.reply(["jobs": [job]])
+                } else {
+                    try await r.show(job)
+                    XCTAssertEqual(r.cards.offers.count, 1)
+                }
+                if step == "decline" {
+                    r.cards.answer?(false)
+                    try await r.take("/decline").reply()
+                    XCTAssertFalse(r.requests.contains { $0.request.url!.path.hasSuffix("/lease") })
+                    let runs = await r.executors.runs; XCTAssertEqual(runs, 0)
+                } else {
+                    if step != "quiet" { r.cards.answer?(true) }
+                    let target = try await r.active(try await r.take("/lease"))
+                    if step == "master" { r.consent.enabled = false }
+                    if step == "sharing" { r.consent.sharing = false }
+                    if step == "row" { r.consent.rows.remove("alarms") }
+                    if step == "permission" { r.permission = false }
+                    target.reply(["leased": true, "expiresAt": r.now + 45000])
+                    let allowed = ["allow", "saved", "quiet"].contains(step)
+                    let result = try await r.result(allowed ? nil : "denied"); result.reply()
+                    let runs = await r.executors.runs; XCTAssertEqual(runs, allowed ? 1 : 0)
+                }
+                XCTAssertTrue(r.cards.providers.isEmpty)
+                XCTAssertEqual(r.cards.offers.count, step == "quiet" ? 0 : 1)
+                XCTAssertEqual(r.consent.providers, step == "saved" ? ["anthropic"] : [])
+                if step == "allow" || step == "decline" {
+                    await r.until { r.cards.dismissals > 0 && !r.sleeps.isEmpty }
+                    r.tick()
+                    let poll = try await r.take("/jobs")
+                    poll.reply(["jobs": [try r.offer(["operationId": UUID().uuidString.lowercased(), "offerId": UUID().uuidString.lowercased()])]])
+                    await r.until { r.cards.providers == ["Anthropic"] }
+                    XCTAssertEqual(r.cards.offers.count, 1)
+                }
+                await r.shutdown()
+            }
+        }
+    }
+
+    func testMissingOrUnusableClockProofShowsTheProviderSheet() async throws {
+        for why in ["old", "false", "invalid", "stale", "calendar", "unknown", "blank"] {
+            let r = Rig(); r.consent.providers.removeAll(); r.consent.rows.insert("alarms")
+            var job = try clockOffer(r, timer: true)
+            switch why {
+            case "old": job.removeValue(forKey: "noPhoneDataFor")
+            case "false": job["noPhoneDataFor"] = false
+            case "invalid": job["noPhoneDataFor"] = NSNull()
+            case "stale": job["offerId"] = UUID().uuidString.lowercased()
+            case "calendar": job = try r.offer(["noPhoneDataFor": job["offerId"]!])
+            case "unknown": job["provider"] = ["id": "unknown", "name": "another AI service"]
+            default: job["provider"] = ["id": "anthropic", "name": " "]
+            }
+            try await r.show(job)
+            XCTAssertEqual(r.cards.providers.count, 1, why)
+            XCTAssertTrue(r.cards.offers.isEmpty)
+            if why == "unknown" {
+                r.cards.providerAnswer?(true)
+                await r.until { r.cards.offers.count == 1 }
+                r.cards.answer?(false)
+                try await r.take("/decline").reply()
+                await r.until { r.cards.dismissals > 0 && !r.sleeps.isEmpty }
+                r.tick()
+                let next = try await r.take("/jobs")
+                var alarm = try clockOffer(r, timer: false); alarm["provider"] = job["provider"]
+                alarm["operationId"] = UUID().uuidString.lowercased()
+                alarm["offerId"] = UUID().uuidString.lowercased()
+                alarm["noPhoneDataFor"] = alarm["offerId"]
+                next.reply(["jobs": [alarm]])
+                await r.until { r.cards.providers.count == 2 }
+                XCTAssertTrue(r.consent.providers.isEmpty)
+            }
+            await r.shutdown()
+        }
+    }
+
     func testUnnamedServiceIsAskedForEachJobAndAComputerApprovedRunCannotUseIt() async throws {
         let unnamed: [String: Any] = ["provider": ["id": "unknown", "name": "another AI service"]]
         // Asked even when an older version stored it; this Allow runs this job.
@@ -444,21 +544,21 @@ private final class RunnerTestClock {
             RunnerURLProtocol.register(URL(string: r.workspace.serialized)!.host!) { request in
                 Task { @MainActor in
                     r.requests.append(request)
-                    if request.request.url?.query == nil { request.reply(["jobs": []]); return }
+                    if request.request.url?.query == "alarmNotice=1" { request.reply(["jobs": []]); return }
                     XCTAssertEqual(request.request.httpMethod, "GET")
                     XCTAssertEqual(request.request.url?.path, "/api/phones/self/jobs")
-                    XCTAssertEqual(request.request.url?.query, "eventRef=" + ref)
+                    XCTAssertEqual(request.request.url?.query, "eventRef=" + ref + "&alarmNotice=1")
                     request.reply(body)
                 }
             }
             await r.start() // Completion includes parsing and the MainActor presenter hop.
-            XCTAssertEqual(r.requests.filter { $0.request.url?.query != nil }.count, 1)
+            XCTAssertEqual(r.requests.filter { $0.request.url?.query != "alarmNotice=1" }.count, 1)
             if reason == "offer" {
                 XCTAssertEqual(r.cards.offers.count, 1)
                 XCTAssertEqual(r.cards.offers.first?.operationId, try r.offer()["operationId"] as? String)
             } else if reason == "leased" { XCTAssertFalse(r.cards.displayed) }
             else { XCTAssertEqual(r.cards.handled, 1) }
-            if reason != "leased" { XCTAssertFalse(r.requests.contains { $0.request.url!.path.hasSuffix("/jobs") && $0.request.url!.query == nil }) }
+            if reason != "leased" { XCTAssertFalse(r.requests.contains { $0.request.url!.path.hasSuffix("/jobs") && $0.request.url!.query == "alarmNotice=1" }) }
             RunnerURLProtocol.register(URL(string: r.workspace.serialized)!.host!) { request in request.reply() }
             await r.shutdown()
         }
@@ -629,7 +729,7 @@ private final class RunnerTestClock {
             if outcome == "decode" { let decline = try await r.take("/decline"); decline.reply() }
             await start.value
             let poll = try await r.take("/jobs")
-            XCTAssertNil(poll.request.url?.query)
+            XCTAssertEqual(poll.request.url?.query, "alarmNotice=1")
             r.cards.failPresentation = false; r.cards.onScreen = nil; r.consent.providers = ["anthropic"]
             poll.reply(["jobs": [try r.offer()]])
             await r.until { r.cards.offers.count == 1 }
@@ -646,4 +746,86 @@ private final class RunnerTestClock {
         let result = try await r.result(nil); result.reply(); await r.shutdown()
     }
 
+    func testClockJobsKeepOnlyActionableNoticesAndPostAtMostOnce() async throws {
+        for timer in [true, false] {
+            for automatic in [true, false] {
+                for step in ["success", "lease", "check", "permission", "consent", "executor", "delivery", "server", "handoff",
+                             "inactive", "handled", "conflict", "stop", "removed", "decline"] {
+                    if automatic && step == "decline" { continue }
+                    let r = Rig()
+                    r.consent.rows.insert("alarms")
+                    let outcome = step == "handoff" ? "clock_app_opened" : "set"
+                    await r.executors.set(.result(timer ? .alarmsTimer(.init(outcome: outcome)) : .alarmsSet(.init(outcome: outcome))))
+                    var job: [String: Any] = ["action": timer ? "alarms.timer" : "alarms.set", "capability": "alarms",
+                                               "args": timer ? ["seconds": 90] : ["hour": 7, "minute": 30]]
+                    if automatic {
+                        job["permission"] = "run"
+                        await r.start()
+                        let poll = try await r.take("/jobs")
+                        poll.reply(["jobs": [try r.offer(job)]])
+                    } else {
+                        try await r.show(job)
+                        r.cards.answer?(step != "decline")
+                    }
+                    var posts = 0
+                    if step == "decline" { try await r.take("/decline").reply() }
+                    else if step == "inactive" { try await r.take("/lease").reply(["active": false]) }
+                    else if step == "lease" { try await r.take("/lease").fail() }
+                    else {
+                        posts = 1
+                        let target = try await r.active(try await r.take("/lease"))
+                        switch step {
+                        case "check": target.fail()
+                        case "handled": target.reply(["handled": true, "reason": "ended"])
+                        default:
+                            if step == "permission" { r.permission = false }
+                            if step == "consent" { r.consent.rows.removeAll() }
+                            if step == "executor" { await r.executors.set(.error(code: "unsupported")) }
+                            target.reply(["leased": true, "expiresAt": r.now + 45000])
+                        }
+                        let denied = ["check", "handled", "permission", "consent"].contains(step)
+                        let result = try await r.result(denied ? "denied" : step == "executor" ? "unsupported" : nil)
+                        let runs = await r.executors.runs
+                        XCTAssertEqual(runs, denied ? 0 : 1)
+                        if step == "stop" { await r.runner.stop() }
+                        if ["delivery", "stop", "handoff"].contains(step) { result.fail() }
+                        else { result.reply(["ok": true], status: step == "server" ? 503 : step == "removed" ? 403 : step == "conflict" ? 409 : 200) }
+                    }
+                    await r.until { r.cards.close != nil || r.cards.dismissals > 0 }
+                    XCTAssertEqual(r.cards.offers.count, automatic ? 0 : 1)
+                    XCTAssertEqual(r.cards.used, 0, step)
+                    XCTAssertEqual(r.cards.handled, step == "conflict" ? 1 : 0, step)
+                    let visible = ["lease", "check", "permission", "consent", "executor", "delivery", "server", "handoff", "conflict"].contains(step)
+                    let reasons: [String: PhoneAlarmCard.Notice] = ["lease": .connection, "check": .connection, "permission": .permission,
+                        "executor": .failed, "consent": .consent, "delivery": .delivery, "server": .delivery, "handoff": .handoff]
+                    XCTAssertEqual(r.cards.reason, reasons[step], step)
+                    XCTAssertEqual(r.cards.displayed, visible, step)
+                    if visible {
+                        XCTAssertNotNil(r.cards.close)
+                        r.cards.close?(); r.cards.close?()
+                        await r.until { !r.cards.displayed }
+                    }
+                    XCTAssertEqual(r.requests.filter { $0.request.url!.path.hasSuffix("/result") }.count, posts)
+                    await r.shutdown()
+                }
+            }
+        }
+    }
+
+    func testLeavingAnUnleasedNoticeReleasesTheNextOffer() async throws {
+        let r = Rig()
+        try await r.show(["action": "alarms.timer", "capability": "alarms", "args": ["seconds": 1]])
+        try await r.lease().fail()
+        await r.until { r.cards.reason == .connection }
+        let stale = r.cards.close
+        await r.runner.stop()
+        await r.start()
+        let next = try await r.take("/jobs")
+        next.reply(["jobs": [try r.offer()]])
+        await r.until { r.cards.offers.count == 2 }
+        stale?()
+        let lease = try await r.lease()
+        lease.reply(["active": false])
+        await r.shutdown()
+    }
 }

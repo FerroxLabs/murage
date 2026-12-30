@@ -1,5 +1,11 @@
 package com.murage.mobile;
 
+import android.content.Intent;
+import android.icu.text.MeasureFormat;
+import android.icu.util.Measure;
+import android.icu.util.MeasureUnit;
+import android.net.Uri;
+import android.provider.Settings;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -34,7 +40,7 @@ final class PhoneJobCardDialog {
                 label(model.bot, 22);
                 label(activity.getString(capability(model.capability, false)), 18);
                 if (model.workspace != null) label(model.workspace, 14);
-                label(model.say, 16);
+                label(requestText(), 16);
                 for (String destination : model.destinations) label(destination, 16);
                 for (PhoneJobCardModel.Detail detail : model.details) {
                     String value = detail.localized ? detailString("phone_detail_" + detail.value.substring(1)) : detail.value;
@@ -44,6 +50,30 @@ final class PhoneJobCardDialog {
                 Button notNow = button(R.string.phone_not_now, v -> choose(displayed, false));
                 allow.setEnabled(model.state() == PhoneJobCardModel.State.OFFER);
                 notNow.setEnabled(model.state() == PhoneJobCardModel.State.OFFER);
+                break;
+            case NOTICE:
+                label(model.bot, 22);
+                label(activity.getString(model.noticeTitle), 18);
+                if (model.workspace != null) label(model.workspace, 14);
+                switch (model.notice) {
+                    case PERMISSION:
+                        label(activity.getString(R.string.phone_clock_permission), 16);
+                        label(activity.getString(R.string.phone_clock_enable, model.bot), 16);
+                        button(R.string.phone_settings, v -> activity.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:" + activity.getPackageName()))));
+                        break;
+                    case CONNECTION:
+                        label(activity.getString(R.string.phone_clock_connection), 16);
+                        label(activity.getString(R.string.phone_clock_connect, model.bot), 16);
+                        break;
+                    case CONSENT: case FAILED:
+                        label(activity.getString(model.notice == PhoneJobRunner.AlarmNotice.CONSENT
+                            ? R.string.phone_clock_consent : R.string.phone_clock_failed), 16);
+                        label(activity.getString(R.string.phone_clock_manual), 16);
+                        break;
+                    case DELIVERY: break;
+                }
+                button(R.string.phone_clock_close, v -> displayed.close());
                 break;
             case USED:
                 label(activity.getString(R.string.phone_job_used, model.bot,
@@ -57,6 +87,22 @@ final class PhoneJobCardDialog {
                 break;
             case DISMISSED: break;
         }
+    }
+    private String requestText() {
+        if (model.alarmTime != null) {
+            java.text.DateFormat time = android.text.format.DateFormat.getTimeFormat(activity);
+            time.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            return activity.getString(R.string.phone_alarm_request, time.format(model.alarmTime));
+        }
+        if (model.timerUnits == null) return model.say;
+        MeasureUnit[] units = {MeasureUnit.HOUR, MeasureUnit.MINUTE, MeasureUnit.SECOND};
+        java.util.List<Measure> values = new java.util.ArrayList<>();
+        for (int i = 0; i < units.length; i++) {
+            if (model.timerUnits[i] != 0) values.add(new Measure(model.timerUnits[i], units[i]));
+        }
+        MeasureFormat format = MeasureFormat.getInstance(activity.getResources().getConfiguration().getLocales().get(0),
+            MeasureFormat.FormatWidth.WIDE);
+        return activity.getString(R.string.phone_timer_request, format.formatMeasures(values.toArray(new Measure[0])));
     }
     private String detailString(String key) {
         return activity.getString(activity.getResources().getIdentifier(key, "string", activity.getPackageName()));

@@ -567,3 +567,13 @@ it("LLM a relay sealed before attach replays the refusal error to the late consu
   expect(failed.mock.calls[0]![0]).toBeUndefined();
   expect(isMemoryRefusal(failed.mock.calls[0]![1]), "late attach receives the sealed refusal").toBe(true);
 });
+
+it("the relay never passes inherited connector values to a child or its file", async () => {
+  const x = fixture();
+  const inherited = Object.create({ constructor: { FIXTURE_VALUE: "other" } });
+  const relay = await relayApi().CliMountRelay.create(x.turn, { constructor: custom }, inherited, x.cred, x.spawn);
+  cleanups.push(() => relay.finish());
+  expect(x.envs).toHaveLength(1);
+  expect.soft(x.envs[0]).not.toHaveProperty("FIXTURE_VALUE");
+  expect(JSON.parse(readFileSync(x.cred.path, "utf8")).constructor).not.toHaveProperty("FIXTURE_VALUE");
+});

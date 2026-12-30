@@ -14,6 +14,7 @@
 // sure, and any failure at all, falls back to the room's lead (or its first
 // member), which is exactly what a lead-mode room does today. Nothing here
 // throws.
+import { ATTACHMENT_HEADER } from "../../shared/attachment-tags.ts";
 import type { Decider } from "./index.ts";
 import { decideRequestBody } from "./flux.ts";
 import type { DeciderLogRow } from "./log.ts";
@@ -120,7 +121,7 @@ export type RoomRoutingRequest =
  * `state_too_long` and nothing is sent. Bot descriptions, names and history
  * (newest first) are what give way. */
 export function roomRoutingRequest(input: RoomRoutingInput): RoomRoutingRequest {
-  const message = { from: clip(input.message.from, NAME_MAX), text: input.message.text.trim() };
+  const message = { from: clip(input.message.from, NAME_MAX), text: input.message.text.replace(ATTACHMENT_HEADER, "").trim() };
   for (const [descMax, titleMax] of [[DESCRIPTION_MAX, TITLE_MAX], [80, 40], [0, 0]] as const) {
     const options: Record<string, string> = {};
     for (const member of input.members) {
@@ -139,7 +140,7 @@ export function roomRoutingRequest(input: RoomRoutingInput): RoomRoutingRequest 
       const recent: Array<{ from: string; text: string }> = [];
       for (let index = input.recent.length - 1; index >= 0; index--) {
         const line = input.recent[index]!;
-        const text = clip(line.text, LINE_MAX);
+        const text = clip(line.text.replace(ATTACHMENT_HEADER, ""), LINE_MAX);
         if (!text) continue;
         const candidate = [{ from: clip(line.from, nameMax), text }, ...recent];
         if (!requestFits({ ...fixed, recent_messages: candidate, new_message: message }, options)) break;

@@ -16,6 +16,7 @@ import { sidebarBotPreview, sidebarGroupPreview } from "./Sidebar";
 import { timelineEvents } from "../lib/taskTimeline";
 import { loadKnownModels } from "../../shared/catalog-model-label";
 import { FOLDER_TRUST_STORED_NO_NAME, folderTrustChosenName, folderTrustDisplayName, folderTrustLateName, folderTrustLevelHeldName, folderTrustPassedName, folderTrustProcessName, folderTrustWithheldName } from "../../shared/folder-trust";
+import { setLocale } from "../lib/i18n";
 import { sidebarLineOf } from "../../shared/sidebar-line";
 
 const fixture = vi.hoisted(() => ({
@@ -290,6 +291,9 @@ it.each(["chat", "room"] as const)("Find in a %s waits for an open dialog and fo
   fixture.state = { ...initialState, bots: [bot], groups: [group] };
   const { container } = mount(where === "chat" ? h(ChatView, { bot }) : h(GroupView, { group }));
   await settle();
+  if (where === "room") {
+    expect(container.querySelector('[aria-label="Find in this chat"]')?.getAttribute("title") ?? "").toMatch(/^Find in this chat \(/);
+  }
   const find = () => {
     const event = new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true });
     act(() => { document.body.dispatchEvent(event); });
@@ -346,4 +350,83 @@ it("OpenClaw refusal is visible with tool calls hidden", async () => {
   const chat = mount(h(ChatView, { bot }));
   await settle();
   expect([...chat.container.querySelectorAll('[role="status"]')].map(node => node.textContent)).toContain(name);
+});
+
+const missingTools = (labels: string): Message => ({
+  id: "missing", at: 3, role: "bot", kind: "activity", turnId: "reply",
+  tool: { name: `Murage couldn't use the ${labels} for this reply.`, notice: true, ok: false },
+});
+
+it.each([
+  ["en", "memory", "Murage couldn't use memory for this reply."],
+  ["en", "memory and messaging other bots", "Murage couldn't message other bots or use memory for this reply."],
+  ["en", "messaging other bots and memory", "Murage couldn't message other bots or use memory for this reply."],
+  ["en", "connected apps, messaging other bots, and memory", "Murage couldn't message other bots, use connected apps, or use memory for this reply."],
+  ["en", "browser and messaging other bots", "Murage couldn't message other bots or use the browser for this reply."],
+  ["de", "messaging other bots and memory", "anderen Bots Nachrichten senden"],
+  ["es", "messaging other bots and memory", "enviar mensajes a otros bots"],
+  ["fr", "messaging other bots and memory", "envoyer de messages aux autres bots"],
+  ["hi", "messaging other bots and memory", "दूसरे बॉट को संदेश"],
+  ["ja", "messaging other bots and memory", "他のボットへのメッセージ送信"],
+  ["pt-br", "messaging other bots and memory", "enviar mensagens a outros bots"],
+  ["zh", "messaging other bots and memory", "向其他机器人发送消息"],
+])("shows the missing tools in %s for %s", async (locale, labels, words) => {
+  await setLocale(locale);
+  try {
+    const bot = botWith("Answer");
+    bot.messages.push({ ...missingTools(labels), parentId: "answer" });
+    fixture.state = { ...initialState, bots: [bot] };
+    const { container } = mount(h(ChatView, { bot }));
+    await settle();
+    expect(container.textContent).toContain(words);
+    expect(container.textContent).not.toContain("couldn't use the messaging");
+  } finally { await act(async () => { await setLocale("en"); }); }
+});
+
+it.each([false, true])("keeps the answer in both sidebar previews after a missing tool, unloaded %s", async unloaded => {
+  const bot = botWith("Report ready");
+  const answer = { ...bot.messages[0]!, turnId: "reply", from: { botId: bot.id, name: bot.name, color: bot.color } };
+  bot.messages = unloaded ? [] : [answer];
+  bot.messagesUnloaded = unloaded || undefined;
+  bot.activeLeafId = answer.id;
+  bot.sidebarLine = sidebarLineOf(answer);
+  const group: Group = { id: "room", threadId: "room-thread", name: "Room", memberIds: [bot.id], defaultResponder: { kind: "mentions" },
+    bulletin: "", unread: false, createdAt: 1, messages: bot.messages, messagesUnloaded: bot.messagesUnloaded, sidebarLine: bot.sidebarLine };
+  fixture.state = { ...initialState, bots: [bot], groups: [group] };
+  const step: Message = { id: "step", parentId: answer.id, at: 2, turnId: "reply", role: "bot", kind: "activity", tool: { name: "Read a file", ok: true } };
+  const warning = { ...missingTools("messaging other bots and memory"), parentId: step.id };
+  for (const threadId of [bot.threadId, group.threadId]) for (const message of [step, warning]) {
+    fixture.state = reducer(fixture.state, { type: "messageAdded", threadId, message });
+  }
+  expect.soft(sidebarBotPreview(fixture.state.bots[0]!)).toBe("Report ready");
+  expect.soft(sidebarGroupPreview(fixture.state.groups[0]!, [bot])).toBe("Fixture: Report ready");
+  if (!unloaded) {
+    const { container } = mount(h(GroupView, { group: fixture.state.groups[0]! }));
+    await settle();
+    expect(container.textContent).toContain("Murage couldn't message other bots or use memory for this reply.");
+  }
+});
+
+it.each(["chat", "room"])("shows one omission below the affected Fuigo answer in a %s", async where => {
+  const bot = botWith("First answer");
+  bot.messages.push({ ...bot.messages[0]!, id: "last", at: 2, parentId: "answer", text: "Second answer", unansweredMessageLeftOut: true });
+  bot.messages.push({ ...bot.messages[0]!, id: "more", at: 3, parentId: "last", text: "Third answer", historyLeftOut: true });
+  bot.messages.push({ ...bot.messages[0]!, id: "end", at: 4, parentId: "more", text: "Fourth answer", historyLeftOut: true, unansweredMessageLeftOut: true });
+  bot.messages[0]!.questionImagesLeftOut = true;
+  const group: Group = {
+    id: "room", threadId: "room-thread", name: "Room", memberIds: [bot.id], defaultResponder: { kind: "mentions" },
+    bulletin: "", unread: false, createdAt: 1, messages: bot.messages,
+  };
+  fixture.state = { ...initialState, bots: [bot], groups: [group] };
+  const { container } = mount(where === "chat" ? h(ChatView, { bot }) : h(GroupView, { group }));
+  await settle();
+  const note = "Fuigo left out an earlier unanswered message because the request was too long.";
+  expect(container.textContent).toContain("Second answer");
+  expect(container.textContent!.split(note)).toEqual([expect.stringContaining("Second answer"), expect.any(String)]);
+  const pictures = "Fuigo left out pictures from your question because the request was too large.";
+  const history = "Fuigo left out some earlier chat history because the request was too long.";
+  expect(container.textContent!.split(pictures)).toEqual([expect.stringContaining("First answer"), expect.stringContaining("Second answer")]);
+  expect(container.textContent!.split(history)).toEqual([expect.stringContaining("Third answer"), expect.stringContaining("Fourth answer")]);
+  const both = "Fuigo left out some chat history and an earlier unanswered message because the request was too long.";
+  expect(container.textContent!.split(both)).toEqual([expect.stringContaining("Fourth answer"), expect.any(String)]);
 });

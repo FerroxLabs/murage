@@ -184,7 +184,7 @@ function usePicker(props: ModelPickerDialogProps) {
   const now = usage.clock ? planNow(usage.clock, performance.now()) : Date.now();
   useEffect(() => {
     const dates = usage.rows.flatMap(row => [row.freshUntil, ...row.windows.map(w => w.resetsAt)]);
-    for (const account of accounts) dates.push(account.connection?.signIn?.pausedUntil ?? null);
+    for (const account of accounts) dates.push(account.connection?.signIn?.pausedUntil ?? account.connection?.signIn?.retryAt ?? null);
     const next = Math.min(...dates.filter((at): at is number => at !== null && at > now));
     if (!Number.isFinite(next)) return;
     const timer = setTimeout(() => setUsage({ ...usage }), Math.min(next - now, 2_147_483_647));
@@ -214,7 +214,8 @@ function usePicker(props: ModelPickerDialogProps) {
     const keys = row.model.routes.map((route) => route.key);
     props.save({ ...prefs, favorites: row.favorite ? prefs.favorites.filter((key) => !keys.includes(key)) : [...prefs.favorites, row.route.key].slice(-100) });
   };
-  return { ...props, state, now, selection, active, accounts, inUseId, lookId, look, inUse, current, rows, found, usageOf, usedUntil, onFlux, flux, choose, useFlux, switchNotes, target, followsBot, setThinking, setEffort, keep, refresh, setLook, home, fleet, groks, byEngine, ready, fuigo };
+  const title = threadId ? t("memoryPanel.fromChat") : word("title", { bot: bot.name });
+  return { ...props, title, state, now, selection, active, accounts, inUseId, lookId, look, inUse, current, rows, found, usageOf, usedUntil, onFlux, flux, choose, useFlux, switchNotes, target, followsBot, setThinking, setEffort, keep, refresh, setLook, home, fleet, groks, byEngine, ready, fuigo };
 }
 type Picker = ReturnType<typeof usePicker> & { searching: RefObject<boolean> };
 const signInSurface = () => engineSignInSurface(currentLocalEngineLogin(), typeof document === "undefined" ? undefined : document);
@@ -621,7 +622,7 @@ function Columns({ p, inPage }: { p: Picker; inPage: boolean }) {
     target.driverKind === "claudeAgent" ? word("claude") : target.driverKind === "codex" ? word("codex") : word("other", { name }),
     p.rows.some(row => row.model.payer === "flux") && word("also"),
   ].filter(Boolean).join(" ") : "";
-  const title = word("title", { bot: p.bot.name });
+  const { title } = p;
   const maxHeight = style?.maxHeight === 560 ? undefined : style?.maxHeight;
   return <div ref={ref} style={{ ...style, maxHeight }} role="dialog" aria-label={title} data-box-exempt="popover, its rows are the actions" data-model-picker-content className={`mp mp-pop${inPage ? " mp-page" : ""}`} onKeyDown={onKeyDown}>
     <div className="mp-left">
@@ -665,7 +666,7 @@ function Stack({ p }: { p: Picker }) {
     event.preventDefault();
     all[index < 0 ? 0 : (index + step + all.length) % all.length]!.focus();
   };
-  const title = word("title", { bot: p.bot.name });
+  const { title } = p;
   const body = <div ref={box} onKeyDown={onKeyDown} className={`mp mp-stack${sheet ? " mp-sheet" : " mp-in p-2"}`} data-model-picker-content {...(sheet ? {} : { role: "dialog", "aria-label": title, "data-box-exempt": "popover, its rows are the actions" })}>
     {!sheet && <h3 className="mp-head">{title}</h3>}
     <Find p={p} input={input} />
@@ -677,7 +678,7 @@ function Stack({ p }: { p: Picker }) {
     </>}</div>
     {!sheet && <Foot p={p} />}
   </div>;
-  return sheet ? <PhoneSheet title={title} onClose={p.close} footer={<div className="mp"><Foot p={p} /></div>}>{body}</PhoneSheet> : body;
+  return sheet ? <PhoneSheet title={title} onClose={p.close} onEscape={p.query ? () => p.setQuery("") : p.close} footer={<div className="mp"><Foot p={p} /></div>}>{body}</PhoneSheet> : body;
 }
 
 export function ModelPickerDialog(props: ModelPickerDialogProps) {

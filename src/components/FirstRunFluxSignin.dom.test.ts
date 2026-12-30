@@ -115,6 +115,7 @@ describe("the first run signs in to Flux Router in the browser", () => {
     expect(field()).toBeNull();
     expect(find("I need a key")).toBeUndefined();
     expect(text()).toContain("Smart routing");
+    expect(text()).toContain("To save private chats to Flux, turn on memory in your Flux account and in Murage’s Memory settings.");
   });
 
   it("waiting, then connected: the key is proved, the step is answered, and no key passes through here", async () => {

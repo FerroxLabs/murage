@@ -6,7 +6,7 @@
 // requires `electron`, so the server tests can load it in-process with its port wired to the harness's real handler.
 //
 // One state machine (section 4a): off -> checking -> starting(G) -> ready(G); every stop is the D15 order
-// (live:null + withdrawn:G and the descriptor deleted, then taskkill on the exact pid, then retired:G only after the
+// (live:null + withdrawn:G and the descriptor deleted, then graceful stop or taskkill on the exact pid, then retired:G only after the
 // child's own exit); every stop bumps the start epoch first (D18), so nothing that began before it can spawn, from any
 // await point; and the one process creation is spawnIfCurrent(e).
 const { withHideInherit } = require("../shared/win-hide-child-process.mjs");
@@ -133,10 +133,10 @@ function cuaCleanupStage({ stop, ms, clock = globalThis }) {
 
 /** D10 a, D16, D20: the harness messages main routes to the runtime (the one function electron/main.mjs's server-process
  * `message` handler calls). `-ready` re-sends the desktop state, only for the server process main currently serves
- * (`isCurrent`); each of the three types is delivered to the runtime's harness handler exactly once. true = handled. */
+ * (`isCurrent`); each message is delivered to the runtime's harness handler exactly once. true = handled. */
 function routeHarnessMessage(message, { isCurrent, wire, deliver }) {
   const type = message && message.type;
-  if (type === messages.CUA_PREVIOUS && isCurrent) { deliver(message); return true; }
+  if ((type === messages.CUA_RELEASE || type === messages.CUA_PREVIOUS) && isCurrent) { deliver(message); return true; }
   if (type !== messages.HOST_DESKTOP_READY && type !== messages.CUA_STUCK && type !== messages.CUA_INTEGRITY) return false;
   if (type === messages.HOST_DESKTOP_READY && isCurrent) wire?.onReady();
   deliver(message);
@@ -161,7 +161,8 @@ function createWindowsCuaRuntime({
   resourcesPath,
   runtimeDir,
   preferenceStore,
-  port = { postMessage() {} },
+  port,
+  getPort = () => port,
   spawn,
   taskkill,
   runProbe,
@@ -198,11 +199,11 @@ function createWindowsCuaRuntime({
   let openHashes = new Set();
 
   const post = (message) => {
-    try { port.postMessage(message); } catch { /* fire-and-forget: a gone harness never delays a stop */ }
+    try { getPort()?.postMessage(message); } catch { /* fire-and-forget: a gone harness never delays a stop */ }
   };
   /** An answer to one harness process goes to that process (main may not have named it as the port yet). */
   const reply = (proc, message) => {
-    if (proc && typeof proc.postMessage === "function" && proc !== port) {
+    if (proc && typeof proc.postMessage === "function" && proc !== getPort()) {
       try { proc.postMessage(message); } catch {}
       return;
     }
@@ -212,7 +213,10 @@ function createWindowsCuaRuntime({
     state = next;
     try { onChange(status()); } catch {}
   };
-  const unavailable = (code) => setState({ status: "unavailable", reasonCode: code, message: COPY[code] });
+  // The server waits for a driver only between these two messages. A driver that died on its own is never announced.
+  let restarting = false;
+  const restartEnded = () => { if (restarting) { restarting = false; post(messages.restartMessage(null)); } };
+  const unavailable = (code) => { restartEnded(); setState({ status: "unavailable", reasonCode: code, message: COPY[code] }); };
   const status = () => ({
     enabled,
     status: state.status,
@@ -436,6 +440,7 @@ function createWindowsCuaRuntime({
     } catch { /* the harness then sees no descriptor and mounts nothing */ }
     record.ready = true;
     setState({ status: "ready", generation, driver: { version } });
+    restarting = false; // live, below, ends the wait
     // to the harness that asked with -ready (main may not have named it as the port yet), else the port
     reply(liveHarness, messages.liveMessage(generation));
   };
@@ -479,18 +484,28 @@ function createWindowsCuaRuntime({
       return;
     }
     record.stopping = true;
-    // (1) fence admission: fire-and-forget, never awaited
+    // (1) fence admission immediately, then join any input release before taskkill.
     post(messages.liveMessage(null));
-    post(messages.withdrawnMessage(record.generation, cause));
+    const release = messages.withdrawDriver(getPort(), record.generation, cause);
     try { deleteDescriptor(); } catch {}
     setState({ status: "stopping", generation: record.generation });
-    // (2) taskkill on the exact pid, then the child's own exit, bounded
-    if (!record.exited) { try { Promise.resolve(taskkill(record.pid)).catch(() => {}); } catch {} }
+    if (release) await release;
+    // Closing the parent-liveness pipe gives an active drag time to unwind before /F.
+    const grace = record.ready && record.child.stdin ? 150 : 0;
+    let force;
+    const kill = () => {
+      if (!record.exited) { try { Promise.resolve(taskkill(record.pid)).catch(() => {}); } catch {} }
+    };
+    if (grace && !record.exited) {
+      try { record.child.stdin.end(); } catch {}
+      force = clock.setTimeout(kill, grace);
+    } else kill();
     let timer;
     const exited = record.exited || await Promise.race([
       record.exitPromise.then(() => true),
       new Promise((resolve) => { timer = clock.setTimeout(() => resolve(false), WIN_CUA_STOP_MS); }),
     ]);
+    clock.clearTimeout(force);
     clock.clearTimeout(timer);
     await preSpawnSettled;
     if (!exited) {
@@ -534,6 +549,7 @@ function createWindowsCuaRuntime({
     // stuck only when THIS stop left something unconfirmed (it rejects and keeps `retained`), never because an earlier
     // driver-stuck is still on the card: a leftover proven gone since then must get a fresh driver
     let failed = false;
+    if (owned && enabled) { restarting = true; post(messages.restartMessage(owned.generation)); }
     await stop(cause).catch(() => { failed = true; });
     if (failed) return status();
     if (!enabled) return status();
@@ -573,6 +589,7 @@ function createWindowsCuaRuntime({
     /** D17 d: the stop starts first and does not depend on the harness or on the preference being saved. */
     async disable() {
       enabled = false;
+      restartEnded();
       const stopping = stop("disable", () => { if (!enabled) setState({ status: "off" }); }).catch(() => {});
       let saveError = null;
       try { preferenceStore.write(false); } catch (error) { saveError = error; }

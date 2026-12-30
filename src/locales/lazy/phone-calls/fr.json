@@ -14,6 +14,7 @@
   "phoneCalls.key.label": "Clé privée Vapi",
   "phoneCalls.key.save": "Enregistrer la clé",
   "phoneCalls.key.remove": "Retirer la clé",
+  "phoneCalls.removeWarning": "Retirer la clé n’arrête pas les appels. Ils peuvent encore sonner et vous être facturés. Annulez-les d’abord dans Appels téléphoniques.",
   "phoneCalls.key.saved": "Clé enregistrée",
   "phoneCalls.key.storeUnavailable": "Murage n'a pas pu garder la clé sur cet ordinateur.",
   "phoneCalls.key.bad": "Cela ne ressemble pas à une clé privée Vapi.",

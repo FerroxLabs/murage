@@ -569,8 +569,8 @@ type EngineFamily = { primary: InstanceInfo; members: InstanceInfo[] };
 /** Not on this computer: no program found, no path the owner chose, nothing installed to repair or update. Fuigo is
  *  built in and never counts. */
 export function engineNotInstalled(instance: InstanceInfo): boolean {
-  return instance.driverKind !== "fuigoAgent" && !isNetworkOnly(instance) && instance.snapshot.state !== "available" && instance.snapshot.setupAction !== "repair"
-    && !instance.cli && !instance.snapshot.version;
+  return instance.driverKind !== "fuigoAgent" && instance.driverKind !== "minimax" && !isNetworkOnly(instance) && instance.snapshot.state !== "available" && instance.snapshot.setupAction !== "repair"
+    && !instance.snapshot.authUnverified && !instance.cli && !instance.snapshot.version;
 }
 /** Fuigo first, then the installed engines in the server's order; a family whose every member is not installed goes to "More engines". */
 export function splitEngineFamilies(families: EngineFamily[]): { shown: EngineFamily[]; more: EngineFamily[] } {

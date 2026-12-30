@@ -1,5 +1,5 @@
 import { anchorRevokesSql, evidenceRevokesSql, evidenceTombstonedSql, keptOwnSource, recordImpliedSql, sourceImpliedSql } from "./deny-rule.ts";
-import { assertRecallView, lineageViewLive, recallViewHasScope } from './recall-view.ts';
+import { assertRecallView, lineageViewLive, recallViewHasScope, recallViewLateScope } from './recall-view.ts';
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
@@ -1515,7 +1515,8 @@ export function ownLineVerdicts(db: DatabaseSync, threadId: string, messageIds: 
 
 /** A bounded footprint supplies the probes. The reader's complete membership is never copied. */
 function lineageAudienceHasScope(db: DatabaseSync,audience: import('./lineage-types.ts').LineageAudience,scope: string): boolean {
-  if(audience.scopeCeiling && !audience.scopeCeiling.includes(scope))return false;
+  if(audience.scopeCeiling && !audience.scopeCeiling.includes(scope)
+    && (!audience.view||audience.personOnly||!recallViewLateScope(audience.view,scope)))return false;
   if(audience.view){assertRecallView(db,audience.view);return recallViewHasScope(db,audience.view,scope,audience.recallOnly!==true,audience.personOnly===true) && lineageViewLive(audience.view,scope,audience.recallOnly!==true,audience.personOnly===true);}
   return audience.scopeIds.includes(scope);
 }

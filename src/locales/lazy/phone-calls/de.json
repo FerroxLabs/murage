@@ -14,6 +14,7 @@
   "phoneCalls.key.label": "Privater Vapi-Schlüssel",
   "phoneCalls.key.save": "Schlüssel speichern",
   "phoneCalls.key.remove": "Schlüssel entfernen",
+  "phoneCalls.removeWarning": "Wenn du den Schlüssel entfernst, werden Anrufe nicht gestoppt. Es kann weiterhin klingeln und Kosten können entstehen. Sag die Anrufe zuerst unter „Telefonanrufe“ ab.",
   "phoneCalls.key.saved": "Schlüssel gespeichert",
   "phoneCalls.key.storeUnavailable": "Murage konnte den Schlüssel auf diesem Computer nicht speichern.",
   "phoneCalls.key.bad": "Das sieht nicht nach einem privaten Vapi-Schlüssel aus.",

@@ -78,6 +78,8 @@ export function materializeTerminalMemory(registry: InternalCapabilities, claim:
             const checkpoint = refreshMemoryCheckpoint(work.id, { maxPayloadBytes: 2 * 65536 });
             if (checkpoint.status === 'deferred') throw pendingCheckpoint;
             published = [work.id, ...checkpoint.covered ?? []];
+            // the work is done: its COMMIT is not the claim's work, and a deadline that ran out in it would throw all of it away (X13)
+            if (current()) endBgGrant();
             return 'complete';
           }
         }

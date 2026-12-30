@@ -46,7 +46,7 @@ export function ComposerAttachments({
   onFolders,
 }: {
   items: Attachment[];
-  onAdd: (attachments: Attachment[], at: number) => void;
+  onAdd: (attachments: Attachment[], at: number) => Promise<void>;
   onRemove: (id: string) => void;
   onDisplayInChatBox: (attachment: PasteAttachment) => void;
   allowImages?: boolean;
@@ -120,7 +120,7 @@ export function ComposerAttachments({
       if (addFolders && folders.length) await trackComposerUpload(threadId, async () => {
         // The chip lands on this chat's draft even if the owner has left it, as a finished upload does (lib/drafts
         // appendComposerDraftAttachments): the folder was added, so that draft says so. Only the notice needs a listener.
-        try { onAdd(await addFolders(folders), at); }
+        try { await onAdd(await addFolders(folders), at); }
         catch (cause) { if (active) onNotice(cause instanceof Error ? cause.message : String(cause)); }
       });
       // Same intake the attach button uses: a dropped file and a picked one
@@ -202,7 +202,7 @@ export function ComposerAttachments({
               >
                 <div className="relative h-[76px] overflow-hidden">
                   <pre className="whitespace-pre-wrap break-words font-mono text-[10.5px] leading-[1.45] text-ink-secondary">
-                    {a.text.slice(0, 400)}
+                    {a.name && <b className="block truncate">{a.name}</b>}{a.text.slice(0, 400)}
                   </pre>
                   <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-b from-transparent to-raised" />
                 </div>

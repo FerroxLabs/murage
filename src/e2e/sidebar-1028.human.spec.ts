@@ -19,6 +19,7 @@ let server: ViteDevServer, origin: string, cache: string;
 const PAGE = `import React from 'react';import {createRoot} from 'react-dom/client';
 import {initialState} from '/src/state/store.tsx?original';import {Sidebar} from '/src/components/Sidebar.tsx';
 import {WorkspaceSwitch} from '/src/components/cloud/WorkspaceSwitch.tsx';import {HelpHost} from '/src/components/help/HelpHost.tsx';import '/src/styles.css';
+import {setQuestionThreads} from '/src/lib/thread-attention.ts';
 const q=new URLSearchParams(location.search),h=React.createElement,now=Date.now();
 // macOS draws the window buttons itself; here they are drawn for the picture (electron/window-chrome.mjs: 16, 16).
 if(q.has('mac'))document.body.insertAdjacentHTML('beforeend','<div aria-hidden="true" data-mac-buttons style="position:fixed;left:16px;top:16px;z-index:99;display:flex;gap:8px;pointer-events:none">'+['#ff5f57','#febc2e','#28c840'].map(c=>'<i style="width:12px;height:12px;border-radius:50%;background:'+c+'"></i>').join('')+'</div>');
@@ -31,6 +32,8 @@ const teams=['Sales','Trading desk','Operations','Dev shop','Creator studio','Ne
 const few=q.has('few'),archived=q.has('archived');
 const bots=[chief,bot('moss','Moss','pink',working('moss','Inbox sweep')),bot('wren','Wren','purple',{unread:true}),
   ...(few?[]:[bot('quill','Quill','cyan',{activity:'waiting-on-you'}),...teams.flatMap((section,i)=>[bot('l'+i,section+' lead','teal',{section,chiefOfStaff:true}),bot('m'+i,section+' helper','blue',{section,...(i===1?{activity:'waiting-on-you'}:{})})])])];
+if(q.has('faces')){bots[1].chiefOfStaff=true;bots.push(bot('fern','Fern with a long name','blue',{chiefOfStaff:true}));}
+if(q.has('question'))setQuestionThreads({'t-fern':1});
 if(archived)bots.push(bot('old','Old bot','cyan',{hidden:true}));
 const groups=few?[]:[...(archived?[{id:'oldroom',name:'Old channel',memberIds:['moss'],messages:[],createdAt:now-9e5,hidden:true}]:[]),{id:'office',name:"Alex's office",memberIds:['moss','wren'],messages:[],createdAt:now-9e5},{id:'plan',name:'Launch plan',memberIds:q.has('pair')?['moss','wren']:['moss'],messages:[],createdAt:now-9e5,channelProject:{goal:'Launch'}}];
 const routines=[{id:'r',name:'Evening note',botId:'sable',enabled:true,nextRunAt:new Date().setHours(23,30,0,0)+864e5}];
@@ -108,6 +111,98 @@ for (const [density, width] of [["names", 280], ["compact", 280], ["comfortable"
   });
 }
 
+
+for (const skin of ["dark", "light"]) test(`sidebar faces and role rims in ${skin}`, async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await open(page, "compact", `skin=${skin}&faces&needs=0&view=chat&selected=wren`, 1440, 1200);
+  const chief = page.locator(".sb-chief"), lead = page.locator('[data-sidebar-bot-row="fern"]'), bot = page.locator('[data-sidebar-bot-row="wren"]');
+  const paint = async (row: typeof chief, fill: string, rim: string) => {
+    const expected = await page.evaluate(([background, shadow]) => {
+      const probe = document.createElement("span");
+      probe.style.cssText = `background:${background};box-shadow:${shadow}`;
+      document.body.append(probe);
+      const style = getComputedStyle(probe);
+      const result = [style.backgroundColor, style.boxShadow];
+      probe.remove();
+      return result;
+    }, [fill, rim]);
+    expect.soft(await row.evaluate(async el => {
+      await Promise.all(el.getAnimations().map(animation => animation.finished));
+      return [getComputedStyle(el).backgroundColor, getComputedStyle(el).boxShadow];
+    })).toEqual(expected);
+  };
+  const boxes = () => page.locator(".sb-chief, [data-sb-face], .sb-item--bot .sb-row").evaluateAll(rows => rows.map(el => el.getBoundingClientRect().toJSON()));
+  await expect(page.locator(".sb-proj__glyph")).toBeVisible();
+  const before = await boxes();
+  await paint(chief, "var(--tile)", `inset 0 0 0 1px color-mix(in srgb, var(--color-warning) ${skin === "dark" ? 45 : 70}%, transparent)`);
+  await paint(lead, "transparent", `inset 0 0 0 1px color-mix(in srgb, var(--color-team-lead) ${skin === "dark" ? 40 : 55}%, transparent)`);
+  await paint(bot, "var(--sel)", "inset 0 0 0 1.5px color-mix(in srgb, var(--color-ink) 60%, transparent)");
+  for (const [row, color] of [[lead, "--color-team-lead"], [chief, "--color-warning"]] as const) {
+    const button = row.locator("[data-sidebar-select]");
+    await button.press("Enter");
+    await expect(button).toBeFocused();
+    await expect(button).toHaveCSS("outline-style", "solid");
+    await expect(button).toHaveCSS("outline-width", "2px");
+    expect.soft(await button.evaluate(el => parseFloat(getComputedStyle(el).outlineOffset))).toBeGreaterThanOrEqual(1);
+    expect.soft(await row.locator("svg.lucide-users, svg.lucide-crown").evaluate(el => getComputedStyle(el).color))
+      .toBe(await row.evaluate((el, token) => {
+        const probe = document.createElement("span");
+        probe.style.color = `var(${token})`;
+        el.append(probe);
+        const value = getComputedStyle(probe).color;
+        probe.remove();
+        return value;
+      }, color));
+    await paint(row, `color-mix(in srgb, var(${color}) 14%, transparent)`, `inset 0 0 0 1.5px var(${color})`);
+    await paint(bot, "transparent", "none");
+    expect.soft(await boxes()).toEqual(before);
+  }
+  await page.emulateMedia({ forcedColors: "active" });
+  await expect(chief.locator("[data-sidebar-select]")).toHaveCSS("outline-style", "solid");
+  expect.soft(await chief.evaluate(el => getComputedStyle(el, "::before").borderWidth)).toBe("2px");
+  expect.soft(await bot.locator(".sb-new").evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe("rgba(0, 0, 0, 0)");
+  await page.locator('[data-sidebar-select="moss"]').focus();
+  expect.soft(await page.locator('[data-sidebar-bot-row="moss"] .sb-status__spin').isVisible()).toBe(true);
+});
+
+for (const [density, size, pair] of [["compact", 44, 44], ["comfortable", 44, 44], ["names", 28, 27], ["icons", 30, 29]] as const) {
+  test(`sidebar faces fit at 240 and 280 in ${density}`, async ({ page }) => {
+    for (const width of [240, 280]) {
+      await page.addInitScript(w => localStorage.setItem("murage.sidebarWidth", String(w)), width);
+      await open(page, density, "faces&needs=6&view=chat&selected=fern", 1440, 1200);
+      const rail = density === "icons", messages = size === 44;
+      await expect(bar(page)).toHaveCSS("width", (rail ? 72 : width) + "px");
+      const lead = page.locator('[data-sidebar-bot-row="fern"]');
+      await expect(page.locator(".sb-proj__glyph")).toBeVisible();
+      const side = async (selector: string) => (await page.locator(selector).first().boundingBox())!.width;
+      expect.soft(await side(".sb-row [data-sb-face]")).toBe(size);
+      expect.soft(await side(".sb-stack")).toBe(pair);
+      expect.soft(await side(".sb-proj__glyph")).toBe(messages ? 36 : size);
+      expect.soft(await side(rail ? ".sb-chief > :first-child" : ".sb-chief [data-sb-face]")).toBe(rail ? 32 : messages ? 48 : 36);
+      if (!rail) {
+        expect.soft(await page.locator(".sb-chief").evaluate(el => getComputedStyle(el).marginBottom)).toBe("14px");
+        const touch = await page.evaluate(() => matchMedia("(hover: none)").matches);
+        expect.soft((await lead.boundingBox())!.height).toBe(messages ? 56 : touch ? 44 : 36);
+        expect.soft(await lead.evaluate(el => getComputedStyle(el).gap)).toBe(messages ? "12px" : "10px");
+        const overlaps = await page.locator(".sb-row__heading, .sb-row__name, .sb-chief > :first-child, .sb-chief [data-sb-face] + span").evaluateAll(rows => rows.filter(row => {
+          const boxes = [...row.children].map(child => child.getBoundingClientRect()).filter(box => box.width);
+          return boxes.some((box, i) => box.right > row.getBoundingClientRect().right + 0.1 || (i && boxes[i-1]!.right > box.left));
+        }).map(row => row.textContent));
+        expect.soft(overlaps).toEqual([]);
+      } else {
+        expect.soft(await lead.getAttribute("data-tip")).toContain("Team lead");
+        expect.soft(await lead.locator("button").getAttribute("aria-label")).toContain("Team lead");
+        await expect(lead.locator("svg.lucide-users")).toBeHidden();
+        expect.soft(await page.locator(".sb-chief").getAttribute("data-tip")).toContain("Chief of Staff");
+        expect.soft(await page.locator(".sb-chief").getAttribute("aria-label")).toContain("Chief of Staff");
+      }
+      expect(await side('[data-sidebar-bot-row="wren"] .sb-new:visible')).toBe(8);
+      await expect(page.locator('[data-sidebar-bot-row="moss"] .sb-status__spin:visible')).toHaveCSS("width", "12px");
+      await noSidewaysScroll(page, bar(page).locator(".sb-list"));
+    }
+  });
+}
+
 // The desktop window, with a mouse on every project: under a finger the rows are 44px on purpose (the "phone" part below).
 test("Pictures only opens the workspace menu by keyboard and returns focus on Escape", async ({ page }) => {
   await open(page, "icons", "mac&desk");
@@ -140,6 +235,8 @@ for (const name of ["Wren", "Sable"]) for (const action of ["Cancel", "Save"]) {
     await open(page, "compact");
     await bar(page).getByRole("button", { name: `Rename ${name}` }).dblclick();
     const field = bar(page).getByRole("textbox", { name: "Rename", exact: true });
+    await expect(field).toBeVisible();
+    expect((await field.boundingBox())!.width).toBeGreaterThanOrEqual(80);
     await field.fill("Robin");
     const log = await page.evaluateHandle(() => (window as unknown as { actions: { type: string }[] }).actions);
     await log.evaluate(actions => actions.splice(0));
@@ -503,8 +600,14 @@ for (const [density, width] of [["icons", 1440], ["names", 1440], ["compact", 14
       const { x, width, height } = el.getBoundingClientRect();
       return { x, width, height };
     };
-    expect(await project.locator("svg.lucide-folder").locator("..").evaluate(box)).toEqual(await bot.locator("[data-sb-face] > :first-child").evaluate(box));
+    const face = await bot.locator("[data-sb-face] > :first-child").evaluate(box);
+    const tile = await project.locator("svg.lucide-folder").locator("..").evaluate(box);
+    const size = density === "icons" ? 30 : density === "names" ? 28 : 44;
+    expect.soft([face.width, face.height]).toEqual([size, size]);
+    expect(tile).toEqual({ x: face.x, width: Math.min(size, 36), height: Math.min(size, 36) });
     if (density !== "icons") {
+      const touch = await page.evaluate(() => matchMedia("(hover: none), (width < 48rem)").matches);
+      expect((await project.boundingBox())!.height).toBe(touch ? 44 : 40);
       expect(await project.locator(".sb-proj__name").evaluate(el => el.getBoundingClientRect().x))
         .toBe(await bot.locator(".sb-row__name").evaluate(el => el.getBoundingClientRect().x));
       await project.click();
@@ -512,3 +615,30 @@ for (const [density, width] of [["icons", 1440], ["names", 1440], ["compact", 14
     }
   });
 }
+
+test.describe("touch sidebar", () => {
+  test.use({ hasTouch: true });
+  test("a leader with a question keeps both marks reachable at 240px", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("murage.sidebarWidth", "240"));
+    await open(page, "compact", "faces&question");
+    await expect(bar(page)).toHaveCSS("width", "240px");
+    const lead = page.locator('[data-sidebar-bot-row="fern"]');
+    await lead.scrollIntoViewIfNeeded();
+    const name = lead.getByRole("button", { name: /Rename Fern/ });
+    const role = lead.locator("svg.lucide-users");
+    const question = lead.locator("[data-question-badge]");
+    await expect(lead.locator("[data-sidebar-select]")).toHaveAccessibleName(/Team lead.*1 question/);
+    await expect(name).toHaveCSS("text-overflow", "ellipsis");
+    expect(await name.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+    const label = (await name.boundingBox())!;
+    const icon = (await role.boundingBox())!;
+    const badge = (await question.boundingBox())!;
+    expect(label.width).toBeGreaterThanOrEqual(24);
+    expect(label.x + label.width).toBeLessThanOrEqual(icon.x);
+    expect(icon.x + icon.width).toBeLessThanOrEqual(badge.x);
+    for (const mark of [icon, badge]) {
+      await page.touchscreen.tap(mark.x + mark.width / 2, mark.y + mark.height / 2);
+      expect(await page.evaluate(() => (window as unknown as { actions: unknown[] }).actions.splice(0))).toContainEqual({ type: "select", id: "fern" });
+    }
+  });
+});

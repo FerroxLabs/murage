@@ -17,7 +17,7 @@ describe("setup links to one Flux key editor", () => {
   });
   it("never holds or writes a key in the setup pointer", () => {
     expect(pointer).not.toMatch(/api\(|fluxKeyPatch|apiKey|useState|type="password"/);
-    expect(pointer).toContain('dispatch({ type: "toggleAppSettings", open: true, section: "models" })');
+    expect(pointer).toContain('dispatch({ type: "toggleAppSettings", open: true, section: "models", anchor: "flux-router-key" })');
   });
   it("keeps the canonical typed field masked and write-only", () => {
     expect(renderCanonical(false)).toContain('type="password"');

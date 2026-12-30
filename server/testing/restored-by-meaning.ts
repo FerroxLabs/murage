@@ -57,7 +57,7 @@ const FORCED_BOT_FIELDS = { autoApprove: false, browser: false, computer: "off",
 /** bot fields restore fills with a default when the owner's record lacks them (observed on a real restore). */
 const DEFAULTED_BOT_FIELDS = { busy: false, activity: "idle", autoReview: "off", alwaysAllow: [], approvePeerComms: true, autoStartVps: false, useMyChrome: false, composio: false, speakReplies: false, rewound: true };
 /** config.json keys restore carries over unchanged (installation-restore-preparation.ts:223). */
-const KEPT_CONFIG_KEYS = ["profile", "language", "rooms", "localVm", "browserProfiles", "notifications"];
+const KEPT_CONFIG_KEYS = ["settingsDefaultMode", "profile", "language", "rooms", "localVm", "browserProfiles", "notifications"];
 /** The new-bot effort levels a restore keeps (server/contracts.ts EFFORT_LEVELS), written out so the test does not
  * read the rule from the code it checks. */
 const KEPT_EFFORT_LEVELS = ["none", "low", "medium", "high", "xhigh", "max"];
@@ -74,6 +74,7 @@ export function seedPreservedSettings(dataDir: string, db: DatabaseSync) {
       .run(rowid, "thread", id, at, role, "text", text, JSON.stringify({ id, at, role, kind: "text", text }));
   }
   const file = join(dataDir, "config.json"), config = JSON.parse(readFileSync(file, "utf8")) as Json & { instances: Record<string, Json> };
+  config.settingsDefaultMode = "simple";
   config.hermesProfilesPinned = true;
   config.newBots = { effort: "high", engine: "fixture" };
   config.features = { showToolCalls: true, browser: true };
@@ -196,7 +197,7 @@ function expectSeededSource(before: ReturnType<typeof meaningOf>) {
   expect(before.tables.messages.map(row => row[ROW_IDENTITY]).sort((a, b) => Number(a) - Number(b)), "source: transcript messages at noncontiguous rowids").toEqual([1, 40, 97]);
 }
 
-function expectedBots(before: Json[]) {
+export function expectedBots(before: Json[]) {
   // Every owner field survives; the forced fields come back paused; the defaulted fields appear when the record lacked them.
   return before.map(bot => ({ ...DEFAULTED_BOT_FIELDS, ...bot, ...FORCED_BOT_FIELDS }));
 }
@@ -209,7 +210,7 @@ function hermesProfile(driver: unknown, config: unknown): Json | undefined {
   return profileOrigin === "sticky" ? { profile, profileOrigin } : { profile };
 }
 
-function expectedConfig(before: Json) {
+export function expectedConfig(before: Json) {
   const expected: Json = { engineDiscovery: "explicit" };
   for (const key of KEPT_CONFIG_KEYS) if (Object.hasOwn(before, key)) expected[key] = before[key];
   if (before.hermesProfilesPinned === true) expected.hermesProfilesPinned = true;

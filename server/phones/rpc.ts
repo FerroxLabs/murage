@@ -7,7 +7,7 @@ import { serviceNoLimits } from '../service-no-limits.ts';
 // live PhoneAuthorities, the grant and the phone's own report are re-read, and the arguments are validated before a job exists.
 import type { InternalCapability } from "../internal-capabilities.ts";
 import type { MessageOrigin } from "../store.ts";
-import { PHONE_ACTIONS, PHONE_TOOL_NAMES, actionArgsSchema, type PhoneToolName } from "../../shared/phone-jobs-contract.ts";
+import { PHONE_ACTIONS, PHONE_TOOL_NAMES, actionArgsSchema, isClockAction, type PhoneToolName } from "../../shared/phone-jobs-contract.ts";
 import { locationPrecision, phoneTools, type PhoneApps } from "../../shared/phone-apps.ts";
 import { PHONE_COPY } from "../../shared/phone-copy.ts";
 import type { PhoneAuthorities } from "./authority.ts";
@@ -45,8 +45,9 @@ export interface PhoneRpcDeps {
 
 export type PhoneRpcResult = { ok: true; text: string } | { ok: false; code: RpcRefusal | FailCode; text: string };
 
+export const PHONE_DECLINED = { ok: false, code: "declined", text: "The owner tapped Not now. Nothing was started. There is no prompt to answer. Do not try again unless the owner asks." } as const;
 
-function isTool(name: unknown): name is PhoneToolName {
+export function isPhoneTool(name: unknown): name is PhoneToolName {
   return typeof name === "string" && (PHONE_TOOL_NAMES as readonly string[]).includes(name);
 }
 
@@ -87,7 +88,7 @@ export async function phoneRpc(claim: InternalCapability, call: { tool: PhoneToo
     if (!noLimits && (facts === null || (facts.automationSource !== undefined && facts.automationSource !== null))) return no("refused");
     if (!noLimits && facts?.origin !== "desktop" && facts?.origin !== "companion") return no("refused");
     // 3. The phone must report the capability. Saved granular grants apply below No limits.
-    if (!isTool(call.tool)) return no("refused");
+    if (!isPhoneTool(call.tool)) return no("refused");
     const grant = noLimits ? unrestrictedPhoneGrant : deps.grant(claim.botId);
     const phone = phoneForTool(grant, deps.registry, call.tool, noLimits, deps.askingDevice?.(claim.generation));
     if (phone === null) return noLimits
@@ -117,17 +118,16 @@ export async function phoneRpc(claim: InternalCapability, call: { tool: PhoneToo
     const done = await outcome;
     // What the phone sent goes to this very turn, in a chat that is still private, or to nobody: the bot then hears it may have run.
     if (done.kind === "done" && (deps.authorities.live(claim.generation) !== authority || !privateNow())) return { ok: false, code: "timeout", text: PHONE_COPY.mayHaveRun };
-    if ((done.kind === "did_not_run" || done.kind === "may_have_run") && done.reason === "timeout" && privateNow()) {
-      try { deps.ownerLine(claim.threadId, done.kind === "did_not_run" ? PHONE_COPY.ownerNoAnswer : PHONE_COPY.ownerNoReport); } catch { /* the line is a courtesy; the bot still hears the outcome */ }
+    if (done.kind === "did_not_run" && done.reason === "timeout" && privateNow()) {
+      try { deps.ownerLine(claim.threadId, PHONE_COPY.ownerNoAnswer); } catch { /* the line is a courtesy; the bot still hears the outcome */ }
     }
     switch (done.kind) {
-      // the phone name is appended last (plan 4.4)
       case "done": {
-        const clock = phone.platform === "android" && (action.action === "alarms.timer" || action.action === "alarms.set")
-          && (done.result as { outcome?: string } | null)?.outcome === "clock_app_opened";
-        return { ok: true, text: JSON.stringify({ result: done.result, ...(clock ? { note: PHONE_COPY.clockOpened } : {}), phone: done.phoneName }) };
+        const clock = isClockAction(action.action);
+        const opened = clock && (done.result as { outcome: string }).outcome === "clock_app_opened";
+        return { ok: true, text: JSON.stringify({ result: done.result, ...(opened ? { note: PHONE_COPY.clockOpened } : {}), ...(!clock && { phone: done.phoneName }) }) };
       }
-      case "declined": return { ok: false, code: "declined", text: "The owner tapped Not now. Nothing was started. There is no prompt to answer. Do not try again unless the owner asks." };
+      case "declined": return PHONE_DECLINED;
       case "did_not_run": return { ok: false, code: "denied", text: done.line };
       case "may_have_run": return { ok: false, code: "timeout", text: done.line };
     }
