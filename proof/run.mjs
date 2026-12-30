@@ -163,6 +163,11 @@ async function main() {
   // While another notice is up the window waits; the lit round button then installs with one press.
   if (!windowUp) { log("no update window within 10 s, using the lit round button as a person would"); await shot("no-window"); }
   await press(it, "Restart to update", windowUp ? byText("Restart to update") : badge);
+  // The round button may open the window instead of installing: then a person presses the button in it.
+  if (!windowUp && await until("the window behind the round button", () => it.run(byText("Restart to update")), 10).catch(() => null)) {
+    log("the round button opened the update window, pressing Restart to update in it"); await shot("window-after-button");
+    await press(it, "Restart to update", byText("Restart to update"));
+  }
   page = null; await shot("restart");
 
   // No debug port and no manual launch until the new process has proved its identity.
