@@ -1,14 +1,48 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { Artifact } from "../../shared/artifacts";
 import type { FileRevision, WorkspaceEntry } from "../../shared/workspace-files";
 import {
-  NO_SAVED_FILTERS, activeSavedFilters, canSaveEntry, entryNotice, formatFileSize, rootStateNotice, saveWorkspaceVersion, workspaceCrumbs, workspaceNativeAction, workspaceUrl,
+  NO_SAVED_FILTERS, activeSavedFilters, canSaveEntry, endingColumns, entryKindKey, entryNotice, formatFileSize, splitFileName, rootStateNotice, saveWorkspaceVersion, workspaceCrumbs, workspaceNativeAction, workspaceUrl,
 } from "./files-view";
 
 const scope = { botId: "bot-1", threadId: "thread-1" };
 const file: WorkspaceEntry = { name: "report.html", relativePath: "reports/report.html", kind: "file", state: "local", bytes: 42, modifiedAt: 1, revision: "r1.abcdefghij" as FileRevision };
 const artifact = { id: "a1", name: "report.html" } as Artifact;
 const refused = (status: number, message: string) => Object.assign(new Error(message), { status });
+
+// MEMFILESSMALL-1028 F1: the two pure parts of a file row.
+describe("F1 kind words and name shortening", () => {
+  const of = (name: string, over: Partial<WorkspaceEntry> = {}) => entryKindKey({ name, relativePath: name, kind: "file", state: "local", ...over });
+  it("names each kind, and calls an unknown ending a file", () => {
+    expect(of("drafts", { kind: "directory" })).toBe("filesWorkspace.folder");
+    expect([of("a.md"), of("a.DOCX"), of("a.pdf"), of("a.html"), of("a.png"), of("a.csv"), of("a.pptx"), of("a.mp3"), of("a.mp4"), of("a.zip"), of("a.txt"), of("a.ts"), of("a.bin"), of("LICENSE"), of("server.key")]).toEqual(
+      ["document", "document", "pdf", "webPage", "picture", "spreadsheet", "presentation", "sound", "video", "archive", "text", "code", "file", "file", "file"].map(kind => `workspacePane.kind.${kind}`));
+  });
+  it("keeps the start and the ending of a long name and leaves a short one alone", () => {
+    expect(splitFileName("report.html")).toEqual(["report.html", ""]);
+    const [start, end] = splitFileName("harbor and pine late delivery reply.html");
+    expect([start + end, end]).toEqual(["harbor and pine late delivery reply.html", "reply.html"]);
+    const bare = splitFileName("a-name-without-any-ending-at-all");
+    expect([bare.join(""), bare[1]]).toEqual(["a-name-without-any-ending-at-all", "g-at-all"]);
+  });
+  it("cuts a non-Latin name between characters, never inside one", () => {
+    const name = `${"रिपोर्ट".repeat(12)}.txt`;
+    const [start, end] = splitFileName(name);
+    expect(start + end).toBe(name);
+    expect(end.endsWith(".txt")).toBe(true);
+    const graphemes = [...new Intl.Segmenter().segment(name)].map(part => part.segment);
+    expect(graphemes.join("").indexOf(end)).toBeGreaterThan(0);
+    expect([...new Intl.Segmenter().segment(start)].length + [...new Intl.Segmenter().segment(end)].length).toBe(graphemes.length);
+  });
+});
+
+// Seen in a browser at the 440 px panel: a row that reserved one "0" width per character cut the ending off a long Japanese name.
+it("F1: room for the ending counts a wide character twice", () => {
+  expect(endingColumns("reply.html")).toBe(10);
+  expect(endingColumns("下書き文書.html")).toBe(15);
+});
 
 describe("workspace addressing", () => {
   it("names the scope only and leaves undefined extras out", () => {
@@ -137,4 +171,51 @@ describe("active saved-version filters", () => {
       "Bot Research bot", "Task Weekly report", "Type HTML reports", "From 2026-09-01", "Until 2026-09-11", "Name contains “q3”",
     ]);
   });
+});
+
+// MEMFILESSMALL-1028 F4 (design memory-files-2 section 8): the file states in plain words, each saying only what the code makes true.
+describe("F4 file state words", () => {
+  const en = JSON.parse(readFileSync(join(process.cwd(), "src/locales/en.json"), "utf8")) as Record<string, string>;
+  const keys = [
+    "filesWorkspace.state.legacy", "filesWorkspace.state.remote", "filesWorkspace.state.unavailable", "workspacePane.searchEmpty",
+    "workspacePane.folderEmpty", "workspacePane.rootEmpty", "workspacePane.searchPartial", "workspacePane.searchSkipped",
+    "workspacePane.folderTruncated", "workspacePane.showMore", "workspacePane.binary", "workspacePane.missingOnDisk",
+  ];
+  it("keeps one sentence for each condition and never says newest or mentions dropping a file", () => {
+    const words = keys.map(key => en[key] ?? "");
+    expect(words.every(Boolean)).toBe(true);
+    expect(new Set(words).size).toBe(keys.length);
+    for (const sentence of words) expect(sentence).not.toMatch(/\bnewest\b|\bdrop/i);
+  });
+  it("points at Saved versions by name, because the workspace panel has its button above the notice, not below", () => {
+    for (const state of ["no-dedicated-workspace", "remote", "unavailable"] as const) {
+      const sentence = en[rootStateNotice(state)!]!;
+      expect(sentence).toContain(en["filesWorkspace.savedTitle"]!);
+      expect(sentence).not.toMatch(/\b(below|above)\b/i);
+    }
+  });
+  it("says a file appears by itself, and no longer sends anyone to Refresh: the open folder is read again while it shows (add-files.dom.test.ts)", () => {
+    expect(en["workspacePane.rootEmpty"]).toMatch(/as soon as/i);
+    expect(en["workspacePane.rootEmpty"]).not.toContain(en["workspacePane.refresh"]!);
+  });
+  it("offers Save a copy only for a Markdown file, which is the only kind that has it", () => {
+    expect(en["workspacePane.missingOnDisk"]).toMatch(/For a Markdown file, Save a copy/);
+  });
+  it("does not blame the search limit when a folder could simply not be read", () => {
+    expect(en["workspacePane.searchSkipped"]).not.toMatch(/limit/i);
+  });
+  it("does not send a cut-short folder to a search that reads the same cut-short list, or promise a new task its own folder", () => {
+    expect(en["workspacePane.folderTruncated"]).not.toMatch(/search by name/i);
+    expect(en["filesWorkspace.state.legacy"]).not.toMatch(/its own folder\.$/);
+  });
+});
+
+// A row on the narrowest panel (320 px) holds about a dozen wide letters, so a name under 24 letters can still lose its ending.
+it("F1: a short name of wide letters is still cut in the middle, keeping its ending", () => {
+  for (const name of ["十二月の遅延配送への返信下書き.html", "WWWWWWWW MMMMMMMM.docx"]) {
+    const [start, end] = splitFileName(name);
+    expect(start + end).toBe(name);
+    expect(end.endsWith(name.slice(name.lastIndexOf("."))), name).toBe(true);
+  }
+  expect(endingColumns("WWMM.pdf")).toBeGreaterThan("WWMM.pdf".length);
 });

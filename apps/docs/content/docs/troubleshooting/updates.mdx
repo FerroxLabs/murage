@@ -4,12 +4,14 @@ description: Fix a stuck download or restart, and see how each kind of install u
 icon: RefreshCw
 ---
 
-Murage checks for updates in the background and offers the download in a card at the bottom of the window. How the download is applied depends on what you installed.
+Murage checks for updates and downloads them in the background. Automatic downloads wait on a metered connection. Choose **Download** to use that connection now. Quitting does not install an update. How the download is applied depends on what you installed.
 
 | Build | What the button does |
 |---|---|
 | macOS, Windows, Linux AppImage | **Restart to update**: the app replaces itself and reopens. An AppImage is always rewritten in the place you open it from, so your launcher, symlink or dock pin keeps working. |
 | Ubuntu `.deb` (and rpm/pacman) | **Install**: Murage downloads and verifies the package, copies the install command, and opens a terminal for you to paste it into. The app never installs a system package itself, so it never asks for your administrator password. |
+
+On supported desktops, new backup schedules include a backup before updating. You can review this under **Backups** in Advanced settings. Older schedules keep your choice. When you select **Restart to update**, Murage checks for a verified copy from the past 24 hours. If it needs a new one, it backs up before installing. If the backup stops, reconnect the drive or free space and choose **Try again**. To proceed without a new copy, choose **Update without a backup**. On the recovery page, confirm that choice once. Pressing **Restart to update** again never skips the backup.
 
 Ubuntu packages are installed from the releases repository by hand, so the app hands you the exact line rather than guessing at a package handler:
 
@@ -22,6 +24,10 @@ Reopen Murage once it finishes to be running the new version.
 ## The download keeps spinning
 
 Leave the app open long enough for one complete attempt, then quit and reopen it. A failed differential update should fall back to the full package. If the same release remains stuck, download the current installer from the [official releases repository](https://github.com/FerroxLabs/murage-releases/releases/latest) and install it over the existing copy.
+
+## The backup before an update did not finish
+
+Choose **Try again** to make a new backup. **Update without a backup** continues this update without making a new copy. Older copies stay where they are. If you are recording a skill, choose **Stop and review**, then **Create skill** or **Discard recording** before restarting. If installation was interrupted and the old version opens, you can start the update again.
 
 ## Restart to update does nothing
 

@@ -3,6 +3,7 @@
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Button } from "./ui/Button";
 import { PluginsPanel, FLUXROUTER_BILLING_URL } from "./PluginsPanel";
 import { setLocale, t } from "@/lib/i18n";
 
@@ -35,7 +36,7 @@ function find(node: ReactNode, predicate: (el: ReactElement<any>) => boolean): R
   if (Array.isArray(node)) return node.map(child => find(child, predicate)).find(Boolean);
   if (!isValidElement(node)) return;
   const el = node as ReactElement<any>;
-  return predicate(el) ? el : find(el.props.children, predicate);
+  return predicate(el) ? el : find(el.props.children, predicate) ?? find(el.props.action, predicate);
 }
 function render() { hooks.cursor = 0; hooks.effects = []; return PluginsPanel(); }
 async function settle() { for (let i = 0; i < 12; i++) await Promise.resolve(); }
@@ -59,7 +60,7 @@ beforeEach(() => {
 afterEach(async () => { vi.unstubAllGlobals(); await setLocale("en"); });
 it("renders an alert when the billing popup is blocked", async () => {
   await mount();
-  find(render(), el => el.type === 'button' && el.props.children === t('connectedApps.flux.tokenBudgetButton'))!.props.onClick();
+  find(render(), el => el.type === Button && el.props.children === t('connectedApps.flux.tokenBudgetButton'))!.props.onClick();
   await settle();
   const alert = find(render(), el => el.props.role === 'alert');
   expect(alert).toBeDefined();
@@ -71,10 +72,10 @@ it.each([new Error('secret=fixture-key native diagnostic'), 'secret=fixture-key 
   const openExternal = vi.fn().mockRejectedValue(cause);
   vi.stubGlobal('window', { muragebox: { openExternal } });
   await mount();
-  find(render(), el => el.type === 'button' && el.props.children === t('connectedApps.flux.tokenBudgetButton'))!.props.onClick();
+  find(render(), el => el.type === Button && el.props.children === t('connectedApps.flux.tokenBudgetButton'))!.props.onClick();
   await settle();
   const alert = find(render(), el => el.props.role === 'alert');
-  expect(alert?.props.children).toBe(t('modelSignIn.error.browser'));
+  expect(alert?.props.children.props.title).toBe(t('modelSignIn.error.browser'));
   expect(renderToStaticMarkup(alert!)).not.toContain('fixture-key');
   expect(openExternal).toHaveBeenCalledWith(FLUXROUTER_BILLING_URL);
 });
@@ -85,9 +86,9 @@ it.each(["en", "de"])("localizes a failed cached catalog read in %s while the ch
     ? Promise.reject(new Error('secret=fixture-cache-key')) : new Promise(() => {}));
   await mount();
   const alert = find(render(), el => el.props.role === 'alert');
-  expect(alert?.props.children).toBe(t('connectedApps.cachedCatalogError'));
+  expect(alert?.props.children.props.title).toBe(t('connectedApps.cachedCatalogError'));
   if (locale !== 'en') {
-    expect(alert?.props.children).not.toBe('Could not read the saved app catalog. Checking for an updated catalog.');
+    expect(alert?.props.children.props.title).not.toBe('Could not read the saved app catalog. Checking for an updated catalog.');
   }
   expect(renderToStaticMarkup(alert!)).not.toContain('fixture-cache-key');
   expect(hooks.api).toHaveBeenCalledWith('/api/connectors/catalog');

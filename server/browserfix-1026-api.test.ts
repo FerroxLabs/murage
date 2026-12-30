@@ -33,12 +33,16 @@ const CHAT_ROW = "../src/components/BrowserUnavailableRow.tsx";
 const drawNote = async (props: { reason: string; botId: string; botName: string }): Promise<string> =>
   renderToStaticMarkup(createElement((await import(/* @vite-ignore */ CHAT_ROW)).BrowserUnavailableRow, props));
 import { browserUnavailableReason } from "../shared/browser-unavailable.ts";
+import { readBrowserNote } from "../shared/browser-note.ts";
 import { BROWSER_ENGINE_COPY } from "./browser-engine-error.ts";
 
 // BF-C draws the transcript's note with the chat's own row. The chat store is the app's, outside this server: the row reads
 // the bot from it (the server's own answer for that bot, set below), and nothing is sent from the drawing.
 const chat = vi.hoisted(() => ({ bots: [] as unknown[] }));
-vi.mock("../src/state/store", () => ({ api: async () => ({}), useStore: () => ({ state: { bots: chat.bots, config: { browserProfiles: [] } }, dispatch: () => undefined }) }));
+vi.mock("../src/state/store", () => {
+  const snapshot = () => ({ bots: chat.bots, config: { browserProfiles: [] } });
+  return { api: async () => ({}), useStore: () => ({ state: snapshot(), dispatch: () => undefined }), useStoreSnapshot: () => snapshot };
+});
 
 /** The host driver: cua-driver's web tool and a screen tool; every call it receives is logged. */
 const fakeHostSource = `import { createInterface } from 'node:readline';
@@ -332,7 +336,7 @@ it.each([
     expect.soft(hostCalls().slice(before), "the web request made zero cua-driver calls").toEqual([]);
     // Not a skip-all: a screen step outside the browser still reaches the driver ("This computer" is never asked; Auto's
     // first screen step raises the one-time consent card, so there the listing above is the control).
-    // BF-C (spec witness c): not connected -> the chat shows exactly ONE card, its one action is Connect, and no
+    // BF-C (spec witness c): not connected -> the chat shows exactly ONE card, its one action is Open Chrome, and no
     // debugging-page link, command line, config or flag text. The card is the transcript's own note, drawn by the chat row.
     if (!connected) {
       expect(await notesOf(bot.threadId)).toEqual([]);
@@ -343,7 +347,7 @@ it.each([
       chat.bots = [await state(bot.id)];
       const markup = (await Promise.all(notes.map((reason) => drawNote({ reason, botId: bot.id, botName: bot.name })))).join("");
       expect.soft((markup.match(/<button/gu) ?? []).length, markup).toBe(1);
-      expect.soft(markup, markup).toMatch(/<button[^>]*>Connect<\/button>/u);
+      expect.soft(markup, markup).toMatch(/<button[^>]*>Open Chrome<\/button>/u);
       expect.soft(markup, markup).not.toMatch(/chrome:\/\/|--[a-z]|mcp|config|cua-driver|<details/iu);
     }
     if (computer === "local") {
@@ -494,6 +498,15 @@ it.each([
     rmSync(join(fixture.info.dataDir, "chrome-darwin"), { force: true });
     expect((await api("PATCH", `/api/bots/${bot.id}`, { useMyChrome: false })).status).toBe(200);
   }
+}, 60_000);
+
+it("BF-O with the extension chosen, Open Chrome shows the owner's normal Chrome, never its inspect page", async () => {
+  const bot = await makeBot("Browserfix opener extension", { computer: "off", useMyChrome: true, browserTransport: "extension" }), at = (name: string) => join(fixture.info.dataDir, name);
+  rmSync(at("chrome-opens.log"), { force: true }); writeFileSync(at("chrome-installed"), ""); writeFileSync(at("direct-readiness"), "debugging_off");
+  try {
+    expect(await api("POST", `/api/bots/${bot.id}/browser-choice/open-chrome`, {})).toEqual({ status: 200, body: { opened: true } });
+    expect(readFileSync(at("chrome-opens.log"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line).slice(1))).toEqual([[]]);
+  } finally { for (const name of ["direct-readiness", "chrome-installed"]) rmSync(at(name), { force: true }); }
 }, 60_000);
 
 // OPENWAIT (MAIN 2026-12-23T16:27Z (8)): the owner's Connect button waits for this route, so a Mac `open` that never ends must still be
@@ -795,10 +808,10 @@ it.each(["owner", "room", "owner with screen"])("browsermode direct %s: the firs
     const snapshot = { name: "agent_browser_snapshot", arguments: {} };
     for (const id of [2, 3]) expect((await send(id, "tools/call", snapshot))?.isError, "closed Chrome refuses the browse").toBe(true);
     const notes = await notesOf(threadId);
-    expect(notes.map(codeOf), "two browser commands leave one Connect card").toEqual(["chrome_closed"]);
+    expect(notes.map(codeOf), "two browser commands leave one card").toEqual(["chrome_closed"]);
     chat.bots = [await state(bot.id)];
     const markup = await drawNote({ reason: notes[0], botId: bot.id, botName: bot.name });
-    expect(markup).toMatch(/<button[^>]*>Connect<\/button>/u);
+    expect(markup).toMatch(/<button[^>]*>Open Chrome<\/button>/u);
     expect(markup.match(/<button/gu)).toHaveLength(1);
     for (const name of ["chrome-installed", "chrome-darwin"]) writeFileSync(join(fixture.info.dataDir, name), "");
     expect((await api("POST", `/api/bots/${bot.id}/browser-choice/open-chrome`, {})).body).toMatchObject({ opened: true });
@@ -815,7 +828,7 @@ it.each(["owner", "room", "owner with screen"])("browsermode direct %s: the firs
       expect(web.body).toMatchObject({ isError: true, content: [{ type: "text", text: expect.stringContaining("do web pages with the agent_browser tools") }] });
       expect(hostCalls().slice(before), "the connected web step made zero cua-driver calls").toEqual([]);
     }
-    expect(dump()?.systemPrompt, "blocked pages use browser takeover on owner and room turns").toContain("do that step in the browser (use Take control)");
+    expect(dump()?.systemPrompt, "blocked pages use browser takeover on owner and room turns").toContain("do that step in the browser (use Take over)");
     expect(contacts, "the admitted turn actually reached the owner's CDP socket").toBe(1);
     expect(await notesOf(threadId), "the slow step after Connect adds no second browser card").toEqual(notes);
   } finally {
@@ -1306,6 +1319,9 @@ it("SCREENWEB the extension: a failed step opens browser windows to the screen, 
     const click = async (token: string) => { const answer = await fetch(`${fixture.info.url}/api/internal/unified-browser`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ method: "tools/call", params: { name: "agent_browser_click", arguments: { selector: "@e9" } } }) }); return { status: answer.status, body: await answer.json() as any }; };
     const first = await heldTurn(bot, "screenweb extension failed");
     expect((await chromeStep(first.computer.env.MURAGE_CONTROL_TOKEN)).sent, "the browser works").toBe(0);
+    const attach = () => fetch(`${fixture.info.url}/api/internal/unified-browser`, { method: "POST", headers: { authorization: `Bearer ${first.browser.env.MURAGE_CONTROL_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ method: "tools/call", params: { name: "agent_browser_upload", arguments: { files: ["/tmp/a.pdf"], site: "shop.example" } } }) });
+    for (const _ of [1, 2]) expect((await attach()).ok, "BROWSER-1028 U3: refused").toBe(false);
+    expect(await notes(bot.threadId), "BROWSER-1028 U3: said once in the chat").toEqual([{ kind: "upload", asked: [], held: [], code: "extension" }]);
     const failed = await click(first.browser.env.MURAGE_CONTROL_TOKEN);
     expect(failed, JSON.stringify(failed)).toMatchObject({ status: 409, body: { error: "The page could not be inspected." } });
     expect(await chromeStep(first.computer.env.MURAGE_CONTROL_TOKEN)).toEqual({ sent: 1, text: "host-did-click" });
@@ -1499,6 +1515,43 @@ it("SCREENWEB a stored Never for the screen holds at No limits", async () => {
     const cards = (await allCards(bot.threadId)).length;
     expect((await chromeStep(screen)).sent).toBe(0);
     expect((await allCards(bot.threadId)).length).toBe(cards);
+  } finally { rmSync(windowsFile(), { force: true }); await endTurn(bot); }
+}, 90_000);
+
+// DESIGN browser-1028 1.5 (E2, E3, U3): what the chat says when the screen takes over a page, when the screen is set to Never, and when the
+// extension is asked to attach a file. One line from Murage since the owner's last message; none beside a refusal.
+const notes = async (threadId: string) => ((await api("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages as any[]).map((row) => readBrowserNote(row)).filter(Boolean);
+it("BROWSER-1028 E2 the screen on a browser window is said once in a turn, never beside a refusal or for another app's window", async () => {
+  const bot = await makeBot("Browser note screen"), mode = join(fixture.info.dataDir, "native-mode.json");
+  try {
+    const first = await heldTurn(bot, "browser note one"), screen = first.computer.env.MURAGE_CONTROL_TOKEN;
+    expect((await chromeStep(screen)).sent, "setup: closed while the browser works").toBe(0);
+    expect((await hostRpc(screen, { method: "tools/call", params: { name: "click", arguments: { pid: 4242, window_id: 7, x: 5, y: 5 } } })).body.content[0].text, "setup: another app's window is open").toBe("host-did-click");
+    expect(await notes(bot.threadId)).toEqual([]);
+    writeFileSync(mode, JSON.stringify({ engineDown: true }));
+    expect((await browserStep(first.browser.env.MURAGE_CONTROL_TOKEN)).ok).toBe(false);
+    for (const _ of [1, 2]) expect((await chromeStep(screen)).sent).toBe(1);
+    expect(await notes(bot.threadId)).toEqual([{ kind: "screen" }]);
+    await endTurn(bot);
+    const next = await heldTurn(bot, "browser note two");
+    expect((await browserStep(next.browser.env.MURAGE_CONTROL_TOKEN)).ok).toBe(false);
+    expect((await chromeStep(next.computer.env.MURAGE_CONTROL_TOKEN)).sent).toBe(1);
+    expect(await notes(bot.threadId), "the next turn says it again").toEqual([{ kind: "screen" }, { kind: "screen" }]);
+  } finally { rmSync(mode, { force: true }); rmSync(windowsFile(), { force: true }); await endTurn(bot); }
+}, 120_000);
+it("BROWSER-1028 E3 the screen set to Never, at No limits too: one line, nothing on the screen, and the next turn has the sentence", async () => {
+  const bot = await makeBot("Browser note never", { computer: null }), sentence = "This step needs your screen, and you set that to Never for me.";
+  try {
+    expect((await api("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, noLimitsOn)).status).toBe(200);
+    const servers = await heldTurn(bot, "browser note never"), screen = servers.computer.env.MURAGE_CONTROL_TOKEN;
+    expect(JSON.stringify(dump())).not.toContain(sentence);
+    expect((await api("PATCH", `/api/bots/${bot.id}`, { hostComputerConsent: "declined" })).status).toBe(200);
+    for (const _ of [1, 2]) expect((await chromeStep(screen)).sent).toBe(0);
+    expect(await notes(bot.threadId)).toEqual([{ kind: "screen_never" }]);
+    await endTurn(bot);
+    await heldTurn(bot, "browser note never again");
+    expect(JSON.stringify(dump())).toContain(sentence);
+    expect((await state(bot.id)).hostComputerConsent, "nothing was written").toBe("declined");
   } finally { rmSync(windowsFile(), { force: true }); await endTurn(bot); }
 }, 90_000);
 
@@ -1915,3 +1968,28 @@ process.stdout.write(JSON.stringify(reply));
     for (const file of ["engine-panel", "real-relay", "engine-launched"]) rmSync(join(dataDir, file), { force: true });
   }
 }, 120_000);
+
+it("FRONTWINDOWBAR lists a normal current Chrome window first and explains a bar-only focus", async () => {
+  const bot = await makeBot("Window selection");
+  expect((await api("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, noLimitsOn)).status).toBe(200);
+  try {
+    const token = (await heldTurn(bot, "window selection")).computer.env.MURAGE_CONTROL_TOKEN;
+    const call = async (name: string, args = {}) => (await hostRpc(token, { method: "tools/call", params: { name, arguments: args } })).body;
+    const page = { ...CHROME_ROW, kind: "normal", layer: 0, is_on_screen: true, on_current_space: true, width: 900, height: 600 };
+    const bar = { ...page, window_id: 22, height: 22, width: 387 };
+    const windows = [bar, { ...page, window_id: 23, layer: 2 }, { ...page, window_id: 24, is_on_screen: false },
+      { ...page, window_id: 25, kind: "panel" }, { ...page, window_id: 26, on_current_space: false },
+      { ...page, window_id: 27, minimized: true }, { ...page, window_id: 28, title: "Murage" }, page];
+    writeFileSync(windowsFile(), JSON.stringify({ windows, apps: [{ name: page.app_name, windows }] }));
+    const listed = JSON.parse((await call("list_windows")).content[0].text);
+    const apps = JSON.parse((await call("list_apps")).content[0].text);
+    expect.soft([listed.windows[0], apps.apps[0].windows[0]]).toEqual([page, page]);
+    const focus = (window_id: number) => call("bring_to_front", { pid: page.pid, window_id });
+    expect((await focus(listed.windows[0].window_id)).content[0].text).toBe("host-did-bring_to_front");
+    writeFileSync(windowsFile(), JSON.stringify({ windows: [bar] }));
+    const before = hostCalls().length;
+    const reply = await focus(bar.window_id);
+    expect.soft(reply.content[0].text).toMatch(/too small.*open|too small.*enlarge/i);
+    expect([reply.isError, hostCalls().length - before]).toEqual([true, 0]);
+  } finally { await endTurn(bot); }
+});

@@ -267,6 +267,24 @@ posixOnly("a line held by Stop and a restart: Send again in the real composer se
     expect(await busy(bot.id)).toBe(true);
   }, 60_000);
 
+  it("DAYFIX3 Stop holds waiting lines without claiming Murage closed", async () => {
+    const { bot, path } = await waitingDuringDirectTurn();
+    expect((await request("POST", `${path}/interrupt`, { threadId: bot.threadId, queueIds: [] })).status).toBe(200);
+    const ui = composer(await appState(), bot.id);
+    const held = ui.button("Send again").map(button => button.closest("[data-testid='refused-send']")?.textContent);
+    expect(held).toEqual(Array(2).fill("Not sentYou stopped the turn. This message was still waiting.Send againDismiss"));
+  }, 60_000);
+
+  it("DAYFIX7a the first message after confirmed Stop starts its own turn", async () => {
+    const { bot, path } = await waitingDuringDirectTurn();
+    expect((await request("POST", `${path}/interrupt`, { threadId: bot.threadId, queueIds: [] })).status).toBe(200);
+    const text = "Start a new answer";
+    const sent = await request("POST", `${path}/messages`, { threadId: bot.threadId, text, sendId: crypto.randomUUID() });
+    expect([sent.status, sent.body.message?.text, !!sent.body.message?.steered, !!sent.body.steered]).toEqual([202, text, false, false]);
+    await promptHas(text);
+    await expect.poll(prompts).toBe(2);
+  }, 60_000);
+
   it("D1-3 an explicit direct Stop holds all waiting sends", async () => {
     const { bot, path, first, next } = await waitingDuringDirectTurn();
     expect((await request("POST", `${path}/interrupt`, { threadId: bot.threadId, queueIds: [] })).status).toBe(200);

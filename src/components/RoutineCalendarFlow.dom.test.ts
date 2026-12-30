@@ -48,7 +48,7 @@ function editor() {
     bots: [bot], onClose: vi.fn(), onSavedCall: vi.fn(),
   });
 }
-const saveButton = (container: HTMLElement) => Array.from(container.querySelectorAll("button")).find(button => button.textContent === "Save")!;
+const saveButton = (container: HTMLElement) => Array.from(container.querySelectorAll("button")).find(button => button.textContent === "Save routine")!;
 
 it("keeps a valid room goal editable, then prevents saving when its room disappears", async () => {
   // SP12: the editor asks the owner's time zone when it opens and saves only once that answer is in.
@@ -80,7 +80,7 @@ it.each(["retargeted", "deleted"])("opens a past run's own room after its routin
 });
 
 it("uploads a routine attachment with the desktop proof (R15G-UI3)", async () => {
-  // RoutineCalendarPage.tsx pickFiles: a pathless XMind file always goes through the /api/files converter.
+  // routines/RoutineEditor.tsx pickFiles: a pathless XMind file always goes through the /api/files converter.
   fixture.api.mockResolvedValue({ timeZone: "UTC" });
   const upload = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ path: "/fixture/plan.md", name: "plan.md", bytes: 8 }), { status: 201 }));
   vi.stubGlobal("fetch", upload);
@@ -101,4 +101,43 @@ it("uploads a routine attachment with the desktop proof (R15G-UI3)", async () =>
     // The converted file reaches the editor as a chip (its saved name), not just a request.
     await vi.waitFor(() => expect(view.container.textContent).toContain("plan.md"));
   } finally { vi.unstubAllGlobals(); }
+});
+
+it("DAYFIX1 the failed routine names Codex and offers its desktop sign-in", () => {
+  const bridge = window.muragebox!;
+  const previous = bridge.localEngineLogin;
+  Object.assign(bridge, { localEngineLogin: {} });
+  try {
+    fixture.state.instances = [{ instanceId: "fixture", displayName: "Codex", driverKind: "codex" }];
+    const error = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses";
+    const view = mount(h(EventDetails, {
+      lifecycle: {} as never,
+      item: { kind: "routine", id: run.id, at: run.scheduledFor, durationMinutes: 30,
+        run: { ...run, target: "bot", status: "failed", error }, routine: { ...routine, target: "bot" } },
+      bots: [bot], onClose: vi.fn(), onEdit: vi.fn(), onCallChanged: vi.fn(), onOpenRoom: vi.fn(),
+    }));
+    expect([view.container.textContent?.includes("Codex needs you to sign in again"),
+      view.container.querySelector("[data-engine-signin-button]")?.textContent,
+      /401|api\.openai/.test(view.container.textContent!)]).toEqual([true, "Sign in to Codex", false]);
+  } finally { Object.assign(bridge, { localEngineLogin: previous }); }
+});
+
+it("DAYFIX1 an engine reporting signed out gets its own sign-in, a connected app does not", () => {
+  const bridge = window.muragebox!;
+  const previous = bridge.localEngineLogin;
+  Object.assign(bridge, { localEngineLogin: {} });
+  try {
+    fixture.state.instances = [{ instanceId: "fixture", displayName: "Claude Code", driverKind: "claudeAgent",
+      snapshot: { state: "available", authenticated: false }, install: { signInCommand: "claude login" } }];
+    const details = (error: string) => h(EventDetails, {
+      lifecycle: {} as never, item: { kind: "routine", id: run.id, at: run.scheduledFor, durationMinutes: 30,
+        run: { ...run, target: "bot", status: "failed", error }, routine: { ...routine, target: "bot" } },
+      bots: [bot], onClose: vi.fn(), onEdit: vi.fn(), onCallChanged: vi.fn(), onOpenRoom: vi.fn(),
+    });
+    const view = mount(details("401 Unauthorized"));
+    const login = view.container.querySelector("[data-engine-signin-button]")?.textContent;
+    const named = view.container.textContent?.includes("Claude Code needs you to sign in again");
+    view.rerender(details("Gmail API 401 Unauthorized"));
+    expect([login, named, view.container.querySelector("[data-engine-signin-button]")]).toEqual(["Sign in to Claude Code", true, null]);
+  } finally { Object.assign(bridge, { localEngineLogin: previous }); }
 });

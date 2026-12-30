@@ -1,4 +1,5 @@
 import type { GroupGoalRunCardData } from "../../shared/group-goal-run";
+import { botRole } from "./bot-role";
 
 export const PINNED_SECTION_ID = "builtin:pinned";
 export const CHANNELS_SECTION_ID = "builtin:channels";
@@ -9,7 +10,7 @@ const USER_SECTION_PREFIX = "section:";
 
 export type SidebarSectionId = string;
 export type SectionDropPlace = "before" | "after";
-export type SidebarDensityMode = "comfortable" | "compact" | "icons";
+export type SidebarDensityMode = "comfortable" | "compact" | "names" | "icons";
 
 const GOAL_RUN_PREVIEW_LABEL = {
   working: "Working",
@@ -88,37 +89,22 @@ export function sidebarSectionCollapsed(
 
 /** Pinned bots are a virtual view. Their saved section is left untouched so
  * unpinning returns them to the context they came from. */
-export function partitionSidebarBots<T extends SidebarBot>(bots: T[]) {
+export function partitionSidebarBots<T extends SidebarBot>(bots: T[], cardBotId?: string) {
   const visible = bots.filter((bot) => !bot.hidden);
 
-  // There is ONE top slot, and more than one bot can qualify for it.
-  //
-  // `chiefOfStaff` means "leads something"; `chiefScope: "workspace"` is what
-  // separates the Chief of Staff from a team leader. In a workspace where
-  // nobody created a section — the default one — both of them are unsectioned
-  // and both carry the flag. This used to `find()` the first and every bucket
-  // below excluded the flag outright, so the second one landed in NO bucket
-  // and was never rendered: making a bot a team leader made the Chief of Staff
-  // disappear from the sidebar while sitting perfectly intact on disk.
-  //
-  // So the slot goes to the workspace tier by role rather than to whoever came
-  // first in the array, and every other leader is an ordinary row.
-  const unsectionedLeaders = visible.filter((bot) => bot.chiefOfStaff && !bot.section);
-  const unsectionedChief =
-    unsectionedLeaders.find((bot) => bot.chiefScope === "workspace") ?? unsectionedLeaders[0] ?? null;
-  // A leader that did not get the slot is listed like anything else. Chiefs
-  // WITH a section are unaffected: they head their own section below.
-  const listed = (bot: T) => !bot.chiefOfStaff || (!bot.section && bot.id !== unsectionedChief?.id);
+  // Search keeps the full roster's card even when its holder isn't a match.
+  const unsectionedChief = cardBotId
+    ? visible.find((bot) => bot.id === cardBotId) ?? null
+    : visible.find((bot) => botRole(bot) === "chief") ?? visible.find((bot) => bot.chiefOfStaff && !bot.section) ?? null;
+  const rows = visible.filter((bot) => bot.id !== unsectionedChief?.id);
 
-  const pinnedBots = visible.filter((bot) => listed(bot) && Boolean(bot.pinned));
+  const pinnedBots = rows.filter((bot) => bot.pinned && !(bot.chiefOfStaff && bot.section));
   const pinnedIds = new Set(pinnedBots.map((bot) => bot.id));
-  const sectionChiefs = visible.filter((bot) => bot.chiefOfStaff && Boolean(bot.section));
-  const sectionedBots = visible.filter(
+  const sectionChiefs = rows.filter((bot) => bot.chiefOfStaff && bot.section);
+  const sectionedBots = rows.filter(
     (bot) => !bot.chiefOfStaff && Boolean(bot.section) && !pinnedIds.has(bot.id),
   );
-  const unsectionedBots = visible.filter(
-    (bot) => listed(bot) && !bot.section && !pinnedIds.has(bot.id),
-  );
+  const unsectionedBots = rows.filter((bot) => !bot.section && !pinnedIds.has(bot.id));
   return { unsectionedChief, pinnedBots: busyFirst(pinnedBots), sectionChiefs, sectionedBots: busyFirst(sectionedBots), unsectionedBots: busyFirst(unsectionedBots) };
 }
 

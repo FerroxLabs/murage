@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { EngineSetup, installCommandFor, needsCli, needsSignIn, setupStep } from "./EngineSetup";
 import { installProgressLine } from "./EngineManagement";
+
 import { setLocale } from "@/lib/i18n";
 import type { InstanceInfo } from "@/state/store";
 
@@ -197,4 +198,27 @@ describe("B3(d): marked reply-check copy", () => {
     expect(ordinary).toContain(signedIn);
     expect(ordinary).not.toContain(line);
   });
+});
+
+it("a broken Codex offers engine repair without reinstalling Murage", async () => {
+  vi.stubGlobal("window", { muragebox: { platform: "linux" } });
+  const value: InstanceInfo = { ...instance({ state: "unavailable", setupAction: "repair", reason: "Codex did not start" }),
+    driverKind: "codex", displayName: "Codex", install: { command: { linux: "install-engine" }, platform: "linux" } };
+  expect(() => renderToStaticMarkup(createElement(EngineSetup, { instance: value }))).not.toThrow();
+  await import("@/lib/settings-copy");
+  const html = renderToStaticMarkup(createElement(EngineSetup, { instance: value }));
+  expect(html).toContain("Repair Codex");
+  expect(html).toContain("Codex did not start");
+  expect(html).toContain("install-engine");
+  expect(html).not.toContain("Reinstall the official Murage");
+});
+
+it("an unanswered version check offers Check again alone", () => {
+  vi.stubGlobal("window", { muragebox: { platform: "linux" } });
+  const value: InstanceInfo = { ...instance({ state: "unavailable", authUnverified: true }),
+    driverKind: "museCode", displayName: "Muse Code", install: { command: { linux: "install-engine" }, platform: "linux" } };
+  const html = renderToStaticMarkup(createElement(EngineSetup, { instance: value }));
+  expect(html).toContain("could not check Muse Code");
+  expect(html).toContain("Check again");
+  expect(html).not.toMatch(/install-engine|Install Muse|Repair Muse/);
 });

@@ -613,10 +613,14 @@ describe("internal capability authority", () => {
       const turn = await startInternalFixtureTurn(bot.id, room.id);
       expect(turn.env.MURAGE_THREAD_ID).toBe(room.threadId);
       expect((await fetch(`${BASE}/api/internal/agents?self=${bot.id}`, { headers: turn.headers })).status).toBe(200);
-      expect((await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId })).status).toBe(200);
+      expect(await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId })).toMatchObject({ status: 200, body: { unconfirmed: true } });
+      expect((await fetch(`${BASE}/api/internal/agents?self=${bot.id}`, { headers: turn.headers })).status).toBe(200);
+      const stopped = await desktopApi("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId });
+      expect(stopped.status).toBe(200);
+      expect(stopped.body.unconfirmed).not.toBe(true);
       expect((await fetch(`${BASE}/api/internal/agents?self=${bot.id}`, { headers: turn.headers })).status).toBe(401);
     } finally {
-      await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId });
+      await desktopApi("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId });
       await desktopApi("DELETE", `/api/groups/${room.id}`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
     }
@@ -635,7 +639,11 @@ describe("internal capability authority", () => {
           : await desktopApi("DELETE", `/api/bots/${bot.id}`);
         expect(refused.status).toBe(409);
         expect((await fetch(`${BASE}/api/internal/agents?self=${bot.id}`, { headers: turn.headers })).status).toBe(200);
-        expect((await api("POST", `/api/bots/${bot.id}/interrupt`)).status).toBe(200);
+        expect(await api("POST", `/api/bots/${bot.id}/interrupt`)).toMatchObject({ status: 200, body: { unconfirmed: true } });
+        expect((await fetch(`${BASE}/api/internal/agents?self=${bot.id}`, { headers: turn.headers })).status).toBe(200);
+        const stopped = await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
+        expect(stopped.status).toBe(200);
+        expect(stopped.body.unconfirmed).not.toBe(true);
         await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots
           .find((candidate: { id: string }) => candidate.id === bot.id)?.busy,
         { timeout: 5_000 }).toBe(false);
@@ -648,7 +656,7 @@ describe("internal capability authority", () => {
       expect(response.status).toBe(200);
       expect((await fetch(`${BASE}/api/internal/agents?self=${bot.id}`, { headers: turn.headers })).status).toBe(401);
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
     }
   });

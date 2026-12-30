@@ -96,3 +96,13 @@ export function mergeStoredSidebarOrder(stored: string[] | null, incoming: strin
   }
   return merged.slice(0, SIDEBAR_ORDER_MAX_ENTRIES);
 }
+
+/** The hand-made order of the projects (1.0.29): project ids, one list for every heading. Only the order inside one heading
+ * means anything. A project that is not in it has no place of its own yet. */
+export const SIDEBAR_PROJECTS_MAX_ENTRIES = 1000;
+
+export function parseProjectOrder(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length > SIDEBAR_PROJECTS_MAX_ENTRIES) return null;
+  if (!value.every((id) => typeof id === "string" && /^[\w-]{1,240}$/.test(id))) return null;
+  return [...new Set(value as string[])];
+}

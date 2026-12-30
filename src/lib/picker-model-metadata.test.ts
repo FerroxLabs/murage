@@ -3,17 +3,8 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { normalizeProviderModels } from "../../server/provider-connections.ts";
 import type { PublicProviderConnection, ProviderModel } from "../../shared/provider-connections.ts";
 import { lookupModelMetadata, orderedModelMetadata, preloadModelMetadata, subscribeModelMetadata } from "./model-metadata.ts";
-import {
-  type PickerEngine,
-  type PickerModel,
-  PRICE_UNKNOWN,
-  dollarOfTokens,
-  isPriceUnknown,
-  modelPriceLabel,
-  pickerKey,
-  pickerModels,
-} from "./provider-model-picker.ts";
-import { isFluxRouterRow, orderedPickerModels } from "./provider-model-picker-dialog.ts";
+import { type PickerEngine, type PickerModel, pickerKey, pickerModels } from "./provider-model-picker.ts";
+import { PRICE_UNKNOWN, dollarOfTokens, isFluxRouterRow, isPriceUnknown, modelPriceLabel, orderedPickerModels } from "./provider-model-picker-dialog.ts";
 
 // The snapshot is its own chunk since 1.0.18 (BUNDLE-HEADROOM-1018); these tests read it.
 beforeAll(() => preloadModelMetadata());

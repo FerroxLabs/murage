@@ -53,6 +53,6 @@ describe("browser check progress (1.0.2)", () => {
 
 it("SABLE-LIVE: a paused Murage for Chrome says paused and how to resume, never couldn't start", () => {
   expect(browserUnavailableKind(BROWSER_EXTENSION_PAUSED_REASON)).toBe("paused");
-  expect(BROWSER_UNAVAILABLE_SUMMARY.paused).toContain("press Resume, then ask again");
+  expect(BROWSER_UNAVAILABLE_SUMMARY.paused).toContain("Press Resume in the Murage side panel in Chrome, then ask again");
   expect(BROWSER_UNAVAILABLE_SUMMARY.paused).not.toMatch(/couldn't start|\u2014|safe|free/i);
 });

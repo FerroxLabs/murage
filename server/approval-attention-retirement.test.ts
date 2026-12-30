@@ -60,7 +60,7 @@ function world(opts: { resumeThrows?: number; failFirstStep?: boolean } = {}) {
   const ports: Record<string, unknown> = {
     approvalAttention: attention, internalTurnOwners, internalCapabilities,
     scrubKeptNotebook: noop, // These releases have no kept notebook passes.
-    directRunInputs: new Map<string, readonly string[]>(), endDirectTurnTracking,
+    heldDirectRuns: new Map(), directRunInputs: new Map<string, readonly string[]>(), endDirectTurnTracking,
     recallWaits: new Map(), refusedLeases: new Set(), botOutsideWrites: { release: noop }, botTurnOrigins: new Map(), taskAllowanceSuggestions: new Map(),
     releaseDecisionProvenance: async () => {}, cancelRequests: async () => {}, decisionProvenance: new Map(),
     callSpeech: { invalidate: noop, invalidateAll: () => { if (opts.failFirstStep) throw new Error("speech shutdown failed"); } },

@@ -48,7 +48,7 @@ const Driver = createAcpDriver(SUPPORT);
 /** The model also pinned on the session unless the session already reports it, with the argv model left out so a model change
  *  can keep the process: with session/set_model as the real Fuigo row does (fuigo.ts configureSession; MAIN-RULING n4:24407 term
  *  (1)), or with session/set_config_option (CfgDriver, the setter MAIN-RULING D5 n4:24026 named). */
-const setDriver = (setter: "session/set_model" | "session/set_config_option", passRefusal = false) => createAcpDriver({ ...SUPPORT, spawnArgs: () => ["agent", "stdio"],
+const setDriver = (setter: "session/set_model" | "session/set_config_option", passRefusal = false) => createAcpDriver({ ...SUPPORT, spawnArgs: (_config, _turn, ctx) => { delete ctx?.env?.FUIGO_DEFAULT_MODEL; return ["agent", "stdio"]; },
   models: { default: "m-one", options: [{ id: "m-one", label: "One" }, { id: "m-two", label: "Two" }] },
   async configureSession({ request, sessionId, turn, currentModelId }) {
     if (!turn.model || (currentModelId && currentModelId === turn.model)) return;

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Bot, Message } from "../state/store";
 import { installDOMHarness, mount } from "../testing/dom-harness";
 import { BotCallMessage } from "./BotCallMessage";
-import { BotCallCard, TriageCard, WidgetMessage } from "./LazyChatCards";
+import { BotCallCard, McpEnableCard, TriageCard, WidgetMessage } from "./LazyChatCards";
 
 const chunk = vi.hoisted(() => vi.fn(() => () => "Review"));
 vi.mock("./widget/WidgetMessage", () => ({ get WidgetMessage() { return chunk(); } }));
@@ -31,7 +31,7 @@ it.each(["widget", "triage"])("keeps the %s text and retries a failed import in 
   await act(async () => { await vi.dynamicImportSettled(); });
   expect(app.container.textContent).toContain(message.text);
   const retry = app.container.querySelector("button");
-  expect(retry?.textContent).toMatch(/retry/i);
+  expect(retry?.textContent).toBe("Try again");
   const reload = vi.fn();
   vi.stubGlobal("window", Object.create(window, { location: { value: { reload } } }));
   expect(retry!.disabled).toBe(true);
@@ -66,6 +66,34 @@ vi.mock("../state/store", () => ({ api }));
 vi.mock("./BotCallCard", async importOriginal => {
   await controls;
   return importOriginal();
+});
+
+it("recovers a cold app card and accepts the first click with its English words", async () => {
+  const { en } = await import("@/locales");
+  const title = en["mcp.enable.title"];
+  // Vitest serves the full catalogue. Start with the title absent as in the production renderer.
+  Reflect.deleteProperty(en, "mcp.enable.title");
+  vi.doMock("./McpEnableCard", () => ({ get McpEnableCard() { throw new TypeError("Failed to fetch dynamically imported module"); } }));
+  const message: Message = { id: "offer", role: "bot", kind: "options", at: 1,
+    card: { title: "Notes", subtitle: "", options: [], kind: "mcpEnable",
+      mcpEnable: { name: "Notes", rev: "1", botId: "helper", bot: "Helper", kind: "remote", pendingKeys: [] } } };
+  const app = mount(h(McpEnableCard, { botId: "helper", threadId: "chat", message }));
+  try {
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const retry = app.container.querySelector("button");
+    expect(retry?.textContent).toBe("Try again");
+    vi.doUnmock("./McpEnableCard");
+    await act(async () => { retry!.click(); await vi.dynamicImportSettled(); });
+    expect(app.container.textContent).toContain("Turn on Notes?");
+    const dismiss = [...app.container.querySelectorAll("button")].find(button => button.textContent === "Not now");
+    expect(dismiss).toBeTruthy();
+    await act(async () => { dismiss!.click(); });
+    expect(api.mock.calls).toEqual([["/api/bots/helper/mcp-enable-cards/offer/dismiss", { method: "POST", body: JSON.stringify({ threadId: "chat" }) }]]);
+  } finally {
+    vi.doUnmock("./McpEnableCard");
+    en["mcp.enable.title"] = title;
+    app.unmount();
+  }
 });
 
 function observeCall() {

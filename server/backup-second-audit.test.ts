@@ -10,6 +10,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import * as archive from "./installation-archive.ts";
 import { restoreEncryptedInstallationNew, writeEncryptedInstallationBackup } from "./installation-encrypted-backup.ts";
 import { backupWorkRoot, createBackupWork, sweepBackupWork } from "./backup-local-work.ts";
+import { linkMoves } from "./link-removal.ts";
 import { publishNoReplace } from "./publish-file.ts";
 import { backupFixture, testAgeKeys, optionalBackupAgeUnavailable } from "./testing/backup-fixture.ts";
 import { MAX_RESTORABLE_PATH_BYTES } from "../shared/backup-limits.ts";
@@ -91,6 +92,38 @@ it("without hard links, a name taken before the reservation is never replaced", 
     expect(readFileSync(join(f.parent, "dst"), "utf8")).toBe("theirs");
   } finally { f.db.close(); removeTempDirSync(f.parent); }
 });
+it.each([false, true])("without hard links, a writer racing publication can neither take the name nor lose its file (atomic %s)", atomic => {
+  const f = backupFixture();
+  try {
+    const src = join(f.parent, "src"), dst = join(f.parent, "dst");
+    writeFileSync(src, "ours");
+    publishNoReplace(src, dst, { atomic, link: noLinks });
+    expect(() => writeFileSync(dst, "theirs", { flag: "wx" })).toThrow(/EEXIST/);
+    expect(readFileSync(dst, "utf8")).toBe("ours");
+    // The competing writer takes the name between the link and the atomic move.
+    writeFileSync(src, "ours again"); const dst2 = join(f.parent, "dst2");
+    expect(() => publishNoReplace(src, dst2, { atomic, link: () => { writeFileSync(dst2, "theirs", { flag: "wx" }); return noLinks(); } })).toThrow(/EEXIST/);
+    expect(readFileSync(dst2, "utf8")).toBe("theirs");
+    expect(readFileSync(src, "utf8")).toBe("ours again");
+    // A failed move leaves no reservation.
+    const dst3 = join(f.parent, "dst3");
+    expect(() => publishNoReplace(join(f.parent, "missing"), dst3, { atomic, link: noLinks })).toThrow();
+    expect(existsSync(dst3)).toBe(false);
+  } finally { f.db.close(); removeTempDirSync(f.parent); }
+});
+
+it("publishes a backup without links or exclusive rename", () => {
+  const f = backupFixture();
+  try {
+    const src = join(f.parent, "src"), dst = join(f.parent, "dst");
+    writeFileSync(src, "complete");
+    vi.spyOn(linkMoves, "moveNoReplace").mockReturnValue("unsupported");
+    expect(() => publishNoReplace(src, dst, { link: noLinks })).not.toThrow();
+    expect(readFileSync(dst, "utf8")).toBe("complete");
+    expect(existsSync(src)).toBe(false);
+  } finally { f.db.close(); removeTempDirSync(f.parent); }
+});
+
 it("without hard links, a writer racing the reservation can neither take the name nor lose its file", () => {
   const f = backupFixture();
   try {

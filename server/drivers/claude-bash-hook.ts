@@ -17,7 +17,7 @@ export const CLAUDE_BASH_WIPE_HOOK = {
 /** SDK host callbacks survive disableAllHooks (which excludes settings/plugin
  * hooks). Reuse the permission broker so this path has the same decision,
  * approval delivery and turn retirement as the ordinary permission tool. */
-export function relayClaudeBash(socketPath: string, input: Record<string, unknown>, signal: AbortSignal, context: WipeContext|(()=>WipeContext) = {}, recoveryApplies:()=>boolean=()=>true, onWipe?:(input:Record<string,unknown>,signal:AbortSignal,recoveryScript?:boolean)=>Promise<{behavior:'allow'|'deny';updatedInput?:Record<string,unknown>}>, registerOutOfBand?:(id:string)=>()=>void): Promise<Record<string, unknown>> {
+export function relayClaudeBash(socketPath: string, input: Record<string, unknown>, signal: AbortSignal, context: WipeContext|(()=>WipeContext) = {}, recoveryApplies:()=>boolean=()=>true, onWipe?:(input:Record<string,unknown>,signal:AbortSignal,recoveryScript?:boolean)=>Promise<{behavior:'allow'|'deny';updatedInput?:Record<string,unknown>}>, registerOutOfBand?:(id:string)=>()=>void, itemId?: string): Promise<Record<string, unknown>> {
   return new Promise(resolve => {
     const socket = connect(socketPath), id = randomUUID();
     let buffer = '', done = false, recovering = false;
@@ -62,7 +62,7 @@ export function relayClaudeBash(socketPath: string, input: Record<string, unknow
       clearTimeout(connectTimer);
       if (!done) {
         responseTimer = setTimeout(recover, 10_000);
-        NotModelRequest("Local Claude hook broker receives a proposed Bash tool for approval.", socket.write(JSON.stringify({ t: 'ask', id, tool: 'Bash', input }) + '\n'));
+        NotModelRequest("Local Claude hook broker receives a proposed Bash tool for approval.", socket.write(JSON.stringify({ t: 'ask', id, tool: 'Bash', input, ...(itemId ? { itemId } : {}) }) + '\n'));
       }
     });
     socket.on('data', chunk => {

@@ -52,7 +52,13 @@ if (isMainThread) {
     return realNow() + jump;
   };
   const heldSteps = [];
-  process.on('SIGTERM', () => { termSeen = true; jump = 3_600_000; say('sigterm'); for (const step of heldSteps.splice(0)) step(); });
+  const onTerm = () => { termSeen = true; jump = 3_600_000; say('sigterm'); for (const step of heldSteps.splice(0)) step(); };
+  process.on('SIGTERM', onTerm);
+  // Only the server receives the test commands. Forked helpers inherit this preload.
+  if (process.platform === 'win32' && /[\\/]server[\\/]index\.ts$/.test(process.argv[1] ?? '')) process.on('message', message => {
+    if (message?.type === 'murage:close') onTerm();
+    else if (message?.type === 'fixture:signal' && ['SIGHUP', 'SIGWINCH', 'SIGUSR2'].includes(message.signal)) process.emit(message.signal);
+  });
   // the restore handover (POST /api/restore-job/start -> closeForSwap = dataWriterGate.stop(), index.ts): no signal reaches the server, so the test arms the
   // window itself just before the request (the owner clock is not moved: the route's own work is what is under test)
   // the test asks for the live worker count at an instant of its choosing (the answer of the restore route: the swap has just been done)

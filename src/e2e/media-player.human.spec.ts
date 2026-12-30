@@ -247,6 +247,15 @@ async function play(page: Page, index: number) {
   await expect.poll(() => players(page).nth(index).evaluate((element: HTMLAudioElement) => element.currentTime > 0)).toBe(true);
 }
 
+test("a missing player download keeps the attachment and the file action", async ({ page }) => {
+  await page.route("**/src/components/MediaPlayer.tsx*", route => route.abort());
+  await page.goto(`${origin}/__player`);
+  await expect(page.getByRole("alert").first()).toBeVisible();
+  expect(await page.getByText("take-a.wav", { exact: true }).isVisible()).toBe(true);
+  await expect(page.getByRole("button", { name: /take/ })).toBeVisible();
+  await expect(players(page)).toHaveCount(0);
+});
+
 test("a player appears only for this conversation's own playable files", async ({ page }) => {
   await open(page);
   // the two workspace WAVs became players, named and sized

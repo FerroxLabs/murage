@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl1028channels3-copyrev",
+    "account": "claude opus subagent, independent read-only copy review of the Telegram waiting line in 8 languages; wrote none of the original lines; proposed the pt-br fix, then passed the corrected text"
+  },
+  "author": "cl-1028-channels3",
+  "date": "2026-12-26",
+  "base": "c4618ad4b8",
+  "scope": "pt-br wording of the Telegram waiting line",
+  "strings": {
+    "pt-br:channelReply.messageWaits": {
+      "text": "O Murage ainda não terminou de processar suas mensagens anteriores. As novas esperam e começam quando uma das anteriores for concluída.",
+      "en": "Murage has not finished your earlier messages yet. New ones wait and start when one of those is done.",
+      "verdict": "pass",
+      "note": "Clear, correct and accurate; same você-style wording as the other channelReply strings."
+    }
+  },
+  "files": {}
+}

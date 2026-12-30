@@ -362,7 +362,7 @@ export function ImageGallery({ items, className, thumbClassName, imgClassName, l
 // ── Lightbox ─────────────────────────────────────────────────────────────
 
 const FOCUSABLE = 'button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
-const HEADER_BUTTON = "flex size-9 items-center justify-center rounded-lg text-white/70 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
+const HEADER_BUTTON = "lk-btn size-8 p-0 text-ink max-[520px]:size-11";
 
 function LightboxImage({ item, onLoad, onError, onImageRef }: { item: ImageMediaItem; onLoad?: () => void; onError?: () => void; onImageRef?: (element: HTMLImageElement | null) => void }) {
   // keyed by item.id by the caller: a failure belongs to one image only
@@ -389,8 +389,9 @@ function LightboxImage({ item, onLoad, onError, onImageRef }: { item: ImageMedia
   );
 }
 
-export function ImageLightbox({ layerLifecycle, items, index, onIndexChange, onClose: requestedClose, onLoad, onError, onImageRef, onDownload, downloadDisabled }: {
+export function ImageLightbox({ onChangePicture, layerLifecycle, items, index, onIndexChange, onClose: requestedClose, onLoad, onError, onImageRef, onDownload, downloadDisabled }: {
   onLoad?: () => void; onError?: () => void; onImageRef?: (element: HTMLImageElement | null) => void; onDownload?: () => void; downloadDisabled?: boolean;
+  onChangePicture?: () => void;
   items: ImageMediaItem[];
   index: number;
   onIndexChange?: (index: number) => void;
@@ -504,16 +505,33 @@ export function ImageLightbox({ layerLifecycle, items, index, onIndexChange, onC
       }}
       className="fixed inset-0 m-0 hidden h-dvh max-h-none w-screen max-w-none items-center justify-center border-0 bg-transparent p-3 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-[calc(0.75rem+env(safe-area-inset-bottom))] text-white outline-none open:flex backdrop:bg-black/80 backdrop:backdrop-blur-sm sm:p-6"
     >
-      <div className="animate-pop-in flex h-full max-h-[900px] w-full max-w-[1200px] flex-col overflow-hidden rounded-2xl border border-white/15 bg-black/70 shadow-2xl motion-reduce:animate-none">
-        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-white/10 bg-black/45 px-4 py-3">
-          <div className="min-w-0">
+      {item.source === "avatar" ? <div className="lk-dialog w-full max-w-[440px] bg-card text-ink" data-size="440">
+        <header className="lk-dialog-head">
+          <h2 id="image-lightbox-meta" className="min-w-0 flex-1 truncate font-semibold">{item.name}</h2>
+          <button type="button" className={HEADER_BUTTON} data-kind="quiet" data-icon-only="" aria-label={t("media.lightbox.close")} title={t("media.lightbox.close")} onClick={() => closeRef.current()}><X size={16} /></button>
+        </header>
+        <div className="lk-dialog-body flex flex-col items-center gap-4">
+          <div className="grid size-40 place-items-center overflow-hidden rounded-full [&_img]:size-40 [&_img]:object-cover">
+            <LightboxImage item={item} onLoad={onLoad} onError={onError} onImageRef={onImageRef} />
+          </div>
+          {onChangePicture && <button type="button" className="lk-btn" data-kind="quiet" onClick={() => { closeRef.current(); onChangePicture(); }}>{t("ux.face-g4.change")}</button>}
+        </div>
+      </div> : <div className="pointer-events-none relative flex h-full w-full items-center justify-center">
+
+        <header className="pointer-events-auto absolute inset-x-0 top-0 z-10 flex items-start justify-between gap-3">
+          <div className="min-w-0 rounded-xl bg-black/60 px-3 py-1.5">
             <div className="truncate text-[13px] font-medium text-white">{item.name}</div>
             <div id="image-lightbox-meta" className="truncate text-[10.5px] text-white/55">
               {positionLabel && <span aria-live="polite">{positionLabel} · </span>}
               {sourceLabel}
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-1">
+          <button type="button" onClick={() => closeRef.current()} className={HEADER_BUTTON} data-icon-only="" aria-label={t("media.lightbox.close")} title={t("media.lightbox.close")}>
+            <X size={17} />
+          </button>
+        </header>
+        {(item.reference || (count > 1 && onIndexChange) || item.download) && (
+          <div role="group" aria-label={t("ux.face-g4.pictures")} className="pointer-events-auto absolute bottom-0 z-10 flex max-w-full flex-wrap items-center justify-center gap-1 rounded-xl bg-raised p-1 text-ink shadow-lg">
             {item.reference && (
               <UseAsReferenceButton
                 key={item.id}
@@ -521,16 +539,16 @@ export function ImageLightbox({ layerLifecycle, items, index, onIndexChange, onC
                 {...(item.reference.threadId ? { threadId: item.reference.threadId } : {})}
                 {...(item.reference.botId ? { botId: item.reference.botId } : {})}
                 name={item.name}
-                className="mr-1 rounded-lg px-2.5 py-1.5 text-[12px] text-white/75 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                className="lk-btn"
                 statusClassName="text-white/60"
               />
             )}
             {count > 1 && onIndexChange && (
               <>
-                <button type="button" onClick={() => go(nextLightboxIndex(position, count, "ArrowLeft"))} className={HEADER_BUTTON} aria-label={t("media.lightbox.previous")} title={t("media.lightbox.previous")}>
+                <button type="button" onClick={() => go(nextLightboxIndex(position, count, "ArrowLeft"))} className={HEADER_BUTTON} data-kind="quiet" data-icon-only="" aria-label={t("media.lightbox.previous")} title={t("media.lightbox.previous")}>
                   <ChevronLeft size={18} aria-hidden="true" />
                 </button>
-                <button type="button" onClick={() => go(nextLightboxIndex(position, count, "ArrowRight"))} className={HEADER_BUTTON} aria-label={t("media.lightbox.next")} title={t("media.lightbox.next")}>
+                <button type="button" onClick={() => go(nextLightboxIndex(position, count, "ArrowRight"))} className={HEADER_BUTTON} data-kind="quiet" data-icon-only="" aria-label={t("media.lightbox.next")} title={t("media.lightbox.next")}>
                   <ChevronRight size={18} aria-hidden="true" />
                 </button>
               </>
@@ -551,22 +569,19 @@ export function ImageLightbox({ layerLifecycle, items, index, onIndexChange, onC
                   void ticketedResourceUrl(item.src).then((url) => clickDownload(url, item.name));
                 }}
                 referrerPolicy="no-referrer"
-                className={HEADER_BUTTON}
+                className={HEADER_BUTTON} data-kind="quiet" data-icon-only=""
                 aria-label={t("media.lightbox.download", { name: item.name })}
                 title={t("media.lightbox.downloadTitle")}
               >
                 <Download size={17} aria-hidden="true" />
               </a>
             )}
-            <button type="button" onClick={() => closeRef.current()} className={HEADER_BUTTON} aria-label={t("media.lightbox.close")} title={t("media.lightbox.close")}>
-              <X size={19} aria-hidden="true" />
-            </button>
           </div>
-        </header>
-        <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4 sm:p-8">
+        )}
+        <div className="flex h-full w-full items-center justify-center py-16 [&_img]:pointer-events-auto">
           <LightboxImage key={`${item.id}#${item.src}`} item={item} onLoad={onLoad} onError={onError} onImageRef={onImageRef} />
         </div>
-      </div>
+      </div>}
     </dialog>,
     document.body,
   );

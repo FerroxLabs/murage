@@ -8,7 +8,7 @@
 // pending schedule, so after the one "Back up every day" confirmation daily
 // backups stayed OFF and no first backup ran (found in the packaged 0.1.60 app,
 // 2026-09-26). Every existing test mocked the bridge with pending:false.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -22,7 +22,7 @@ const fakeKey = "# public key: age1" + "q".repeat(58) + "\nAGE-SECRET-KEY-1" + "
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) removeTempDirSync(root); });
 
-function realHost(options: { closedApp?: boolean } = {}) {
+function realHost(options: { closedApp?: boolean; upgrade?: boolean; setupView?: () => Promise<unknown> } = {}) {
   const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "murage-setup-real-host-")));
   roots.push(root);
   const installation = path.join(root, "installation"), keys = path.join(root, "keys");
@@ -33,8 +33,10 @@ function realHost(options: { closedApp?: boolean } = {}) {
   let destination = folders.first, keyCount = 0;
   let binding: string | undefined;
   const calls: string[] = [];
+  const coordinator = new BackupCoordinator({ stateDirectory: path.join(root, "control") });
   const host = createBackupScheduleHost({
-    coordinator: new BackupCoordinator({ stateDirectory: path.join(root, "control") }),
+    coordinator,
+    ...(options.setupView ? { setupView: options.setupView, idleSeconds: () => 120 } : {}),
     installation: () => installation, supported: () => true,
     readProtected: async () => binding, writeProtected: async (_key: string, value: string) => { binding = value; },
     chooseDestination: async () => { calls.push("folder"); return destination; },
@@ -46,6 +48,7 @@ function realHost(options: { closedApp?: boolean } = {}) {
     cleanupIdle: async () => { calls.push("cleanup"); },
     relaunch: async (mode: string) => { calls.push("relaunch:" + mode); },
     capture: async () => { throw Error("not reached"); },
+    ...(options.upgrade ? { assertUpgradeAllowed: async () => {} } : {}),
     ...(options.closedApp ? { assertClosedAllowed: async () => {} } : {}),
   });
   // What electron/main.mjs's "backup-schedule:set-up" handler does with the
@@ -56,7 +59,7 @@ function realHost(options: { closedApp?: boolean } = {}) {
     runNow: (revision: number) => host.runNow(revision),
     status: () => host.status(),
   } as unknown as BackupScheduleBridge;
-  return { host, bridge, calls, useSecondFolder: () => { destination = folders.second; } };
+  return { host, coordinator, bridge, calls, useSecondFolder: () => { destination = folders.second; } };
 }
 
 describe("Turn on backups through the real schedule host", () => {
@@ -180,4 +183,56 @@ describe("first run turns backups on by default and takes no backup at setup", (
     expect(result).not.toBe("verified");
     expect(result).toBe("scheduled");
   });
+});
+
+it("an interrupted first daily capture requires review on reopening", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 8, 12, 12));
+  const { host, coordinator, bridge, calls } = realHost();
+  const steps = { applyStatus: () => {}, createdKey: () => {} };
+  try {
+    expect(await ensureFirstRunBackup(bridge, steps)).toBe("scheduled");
+    host.stopPolling();
+    vi.setSystemTime(new Date(2026, 8, 13, 2, 1));
+    await host.tick();
+    const handoff = coordinator.status().job!.handoff!;
+    coordinator.claimHandoff(handoff.id, handoff.bindingRevision, handoff.installationIdentity);
+    coordinator.beginHandoffCapture(handoff.id);
+    // Reopen before the worker returns a receipt.
+    host.reconcileStartup();
+    expect(await host.status()).toMatchObject({ enabled: true, pending: false, phase: "needs-review", reviewReason: "interrupted" });
+    vi.setSystemTime(new Date(2026, 8, 14, 2, 1));
+    await host.tick();
+    expect(await ensureFirstRunBackup(bridge, steps)).toBe("attention");
+    expect(calls.filter(call => call === "relaunch:backup")).toHaveLength(1);
+  } finally { host.stopPolling(); vi.useRealTimers(); }
+});
+
+it("first setup selects pre-update backups on a supporting desktop", async () => {
+  const { host, bridge } = realHost({ upgrade: true });
+  try {
+    await ensureFirstRunBackup(bridge, { applyStatus: () => {}, createdKey: () => {} });
+    expect((await host.status()).schedule.preUpgrade).toBe(true);
+  } finally { host.stopPolling(); }
+});
+
+it("R2 an existing workspace with an unfinished checklist reaches the scheduler through peek", async () => {
+  const { launchVerificationServer } = await import("../../scripts/control-murage");
+  const { emptySetupState } = await import("../../shared/setup");
+  const state = emptySetupState(Date.now());
+  state.steps.hello = { done: false, skipped: true, at: Date.now() };
+  const server = await launchVerificationServer(process.env, undefined, { seedFiles: { "setup.json": JSON.stringify(state) } });
+  const { secret } = await (await fetch(server.info.url + "/api/desktop-secret")).json();
+  const peek = async () => (await fetch(server.info.url + "/api/setup?peek=1", { headers: { "x-murage-surface": "desktop", "x-murage-surface-secret": secret } })).json();
+  const { host, calls } = realHost({ setupView: peek });
+  try {
+    const view = await peek();
+    expect(view.firstRun).toBe(false);
+    expect(view.next).not.toBeNull();
+    const first = await host.setUpBackups({ existingKey: false });
+    await host.configure(first.revision, { ...enabledSchedule(scheduleDraft(first.schedule), first, true), allowIdleRestart: true });
+    expect((await host.status()).firstIdle).toBe(true);
+    await host.tick();
+    expect(calls).toContain("relaunch:backup");
+  } finally { host.stopPolling(); await server.close(); }
 });

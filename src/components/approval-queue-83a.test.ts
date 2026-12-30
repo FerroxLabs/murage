@@ -25,6 +25,10 @@ function card(requestId: string, over: { tool?: string; subtitle?: string; botId
 }
 
 const ids = (sel: QueueSelection) => sel.id;
+const detailShown = (html: string) => {
+  const [, className, text] = /<span data-request-detail="true" class="([^"]*)">([^<]*)<\/span>/.exec(html)!;
+  return { className, text: text!.replaceAll("&lt;", "<").replaceAll("&#x27;", "'") };
+};
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
 
 describe("Rule 83a: the queue's selection", () => {
@@ -91,6 +95,33 @@ describe("Rule 83a: the listed requests", () => {
   it("announces the changed count when the selected request settled elsewhere", () => {
     const html = renderToStaticMarkup(createElement(ApprovalQueueList, { entries: entries.slice(1), selectedId: "r2", onSelect: () => {}, notice: "Answered elsewhere." }));
     expect(html).toMatch(/aria-live="polite"[^>]*>Answered elsewhere\. 2 requests waiting/);
+  });
+});
+
+describe("1.0.28: whoever approves all has every action before them", () => {
+  const long = `cp ./${"nested/".repeat(40)}a.txt ./b.txt`;
+  const list = [card("r1", { tool: "Bash", subtitle: long }), card("r2", { tool: "Bash", subtitle: "rm ./old.txt" }), card("r3", { tool: "Bash", subtitle: "git push" })];
+  const html = renderToStaticMarkup(createElement(ApprovalQueueList, { entries: approvalQueueEntries(list, { whoFor: () => "Ada" }), selectedId: "r1", onSelect: () => {} }, createElement("i", { id: "all" })));
+
+  it("each line has its own exact command, whole, because three commands ask in the same words", () => {
+    const rows = html.split('role="option"').slice(1);
+    expect(rows).toHaveLength(3);
+    [long, "rm ./old.txt", "git push"].forEach((command, i) => expect(rows[i]).toContain(command));
+    expect(html).not.toMatch(/truncate|line-clamp/);
+  });
+
+  it("a blank after a heredoc's delimiter stays: with it the command runs differently", () => {
+    const command = "  cat <<'END'\nrm ./old.txt\nEND ";
+    const [entry] = approvalQueueEntries([card("r1", { tool: "Bash", subtitle: command })], { whoFor: () => "Ada" });
+    expect(entry!.detail).toBe(command);
+    const shown = detailShown(renderToStaticMarkup(createElement(ApprovalQueueList, { entries: [entry!], onSelect: () => {} })));
+    expect(shown.text).toBe(command);
+    // the blank takes its place on the line instead of hanging past its end
+    expect(shown.className).toContain("whitespace-break-spaces");
+  });
+
+  it("what answers them all stands after the last action", () => {
+    expect(html.indexOf('id="all"')).toBeGreaterThan(html.indexOf("git push"));
   });
 });
 

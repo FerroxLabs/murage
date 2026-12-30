@@ -2,6 +2,7 @@
 // delivered to every bot in that team at the start of each turn. Opened from
 // the Team map and from a team's header in the sidebar — the same dialog and
 // the same GET/PUT /api/section-context contract in both places.
+import "./ui/look-more.css";
 import { useFocusTrap } from "@/lib/focus-trap";
 import { LayerSurface } from "@/components/LayerSurface";
 import type { LoadedLayerProps } from "@/components/LazyOverlay";
@@ -106,13 +107,13 @@ export function SectionContextDialog({ section, label, onClose, layerLifecycle }
         aria-modal="true"
         aria-labelledby="section-context-title"
         tabIndex={-1}
-        className={cn(BOX_FRAME, "animate-pop-in max-h-[min(680px,calc(var(--vvh,100dvh)-2rem))] w-full max-w-[680px] rounded-[24px] border border-hairline/50 bg-panel shadow-2xl shadow-black/50 outline-none")}
+        className={cn(BOX_FRAME, "lk-dialog max-h-[calc(var(--vvh,100dvh)-24px)] w-full max-w-[720px]")}
       >
-        <BoxHead className="items-start gap-4 border-b border-hairline/40 px-6 pb-4 pt-6 sm:px-8 sm:pt-7">
+        <BoxHead className="lk-dialog-head">
           <div>
             <div className="flex items-center gap-2">
               <BookOpen size={19} className="text-accent" />
-              <h2 id="section-context-title" className="text-[20px] font-semibold tracking-[-0.01em] text-ink">
+              <h2 id="section-context-title" className="lk-dialog-title">
                 {label} team instructions
               </h2>
             </div>
@@ -124,13 +125,13 @@ export function SectionContextDialog({ section, label, onClose, layerLifecycle }
             onClick={requestClose}
             disabled={saving}
             aria-label="Close team instructions"
-            className="flex size-9 shrink-0 items-center justify-center rounded-lg text-ink-secondary hover:bg-raised hover:text-ink disabled:opacity-40"
+            className="lk-tool"
           >
             <X size={19} />
           </button>
         </BoxHead>
 
-        <BoxBody className="px-6 py-5 sm:px-8">
+        <BoxBody className="lk-dialog-body">
           {loading ? (
             <div className="flex min-h-[260px] items-center justify-center text-ink-secondary">
               <Loader2 size={20} className="animate-spin" aria-label="Loading team instructions" />
@@ -143,7 +144,7 @@ export function SectionContextDialog({ section, label, onClose, layerLifecycle }
                 onChange={(event) => setText(event.target.value)}
                 placeholder={"Goals\n- Ship the Windows onboarding refresh\n\nDecisions\n- Keep customer data local\n\nPreferences\n- Use concise weekly updates"}
                 aria-label={`${label} team instructions`}
-                className="min-h-[280px] w-full resize-y rounded-xl border border-hairline/60 bg-inset px-4 py-3 font-mono text-[12.5px] leading-relaxed text-ink outline-none placeholder:text-ink-secondary/55 focus:border-accent/50"
+                className="lk-field min-h-[280px] w-full resize-y"
               />
               <div className="mt-2 flex items-start justify-between gap-4 text-[11.5px] text-ink-secondary">
                 <span>
@@ -159,14 +160,14 @@ export function SectionContextDialog({ section, label, onClose, layerLifecycle }
           {error && <div className="mt-3 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">{error}</div>}
         </BoxBody>
 
-        <BoxFoot className="border-t border-hairline/40 px-6 py-4 sm:px-8">
-          <button onClick={requestClose} disabled={saving} className="rounded-lg px-3.5 py-2 text-[13px] text-ink-secondary hover:bg-raised hover:text-ink disabled:opacity-40">
+        <BoxFoot className="lk-dialog-foot">
+          <button onClick={requestClose} disabled={saving} className="lk-btn" data-kind="quiet">
             Cancel
           </button>
           <button
             onClick={() => void save()}
             disabled={loading || saving || !dirty || bytes > maxBytes}
-            className="flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-[13px] font-medium text-white hover:brightness-110 disabled:opacity-40"
+            className="lk-btn" data-kind="primary"
           >
             {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
             Save instructions

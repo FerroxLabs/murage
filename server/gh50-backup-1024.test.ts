@@ -161,7 +161,7 @@ describe("GitHub #50: a SQLite-recovered conversation database", () => {
       expect(holding(directory, "WAL-visible transcript").length, "the conversation is in the backup").toBeGreaterThan(0);
       for (const words of [mailWords, forgottenWords]) expect(holding(directory, words)).toEqual([]);
       expect(manifest.omitted.filter(item => item.reason === notIncluded).map(item => item.path)).toEqual(tables.map(name => `messages.db/${name}`));
-      expect(backupSkippedLines(saved.skipped)).toEqual([notIncluded, "Everything else was backed up."]);
+      expect(backupSkippedLines(saved.skipped)).toEqual([notIncluded, "Backups exclude documents saved only inside a Local VM."]);
     }
     expect(readFileSync(databasePath).equals(source), "the live database is untouched").toBe(true);
 

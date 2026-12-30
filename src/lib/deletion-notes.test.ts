@@ -70,3 +70,11 @@ describe("deletion notes", () => {
     }
   });
 });
+
+it("PC-running separates memory and search from other leftovers", () => {
+  const leftovers = ["memory", "search index"].map(place => ({ what: "Removed; finishing cleanup", where: `local ${place}; Murage retries automatically` }));
+  expect(deletionNote({ leftovers: [...leftovers, { what: "One file", where: "your folder" }] })).toMatchObject({
+    title: "Deleted. Murage is still clearing it from memory and search on this computer.",
+    items: ["One file, in your folder."],
+  });
+});

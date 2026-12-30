@@ -21,6 +21,8 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
+import { TAILSCALE_SERVE_GUIDE } from "./phone-access-view";
+
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** The markers that mean a request carries (or is built from) the proof. */
@@ -161,12 +163,15 @@ const RESOURCE_PROOF = /ticketedResourceUrl|useDesktopResourceUrl|resourceNeedsT
 const NOT_HARNESS = /^\s*["'`](?:data:|blob:|https?:\/\/|about:|#)/;
 
 /** Resource sinks that may be loading a harness URL with no proof in the query. */
-const RESOURCE_ALLOW: ReadonlyArray<{ file: string; needle: string; why: string }> = [
+const RESOURCE_ALLOW: ReadonlyArray<{ file: string; needle: string; why: string; declaration?: string }> = [
   { file: "components/AndroidDevicePanel.tsx", needle: "src={frame}", why: "frame is the data: URL of a screenshot the bridge returned, never a harness path" },
   { file: "components/ImageMedia.tsx", needle: "srcSet={srcSet}", why: "srcSet is only built when desktop === false (a phone or paired browser holds no secret and proves itself another way); the desktop src is wrapped" },
   { file: "components/Announcements.tsx", needle: "imageUrl!", why: "imageUrl is a blob: object URL made from bytes fetched with the caller's headers (lib/announcements.ts)" },
   { file: "components/PluginsPanel.tsx", needle: "card.logo", why: "catalogue logos are external https URLs from the app catalogue, never harness paths" },
-  { file: "components/ComputerPanel.tsx", needle: "frameSrc", why: "frameSrc is a data: URL (base64 frame or the screenshot image), not an /api path" },
+  { file: "components/ComputerPanel.tsx", needle: 'window.open(viewerUrl, "_blank", "noopener")',
+    declaration: 'const viewerUrl = phase === "ready" ? (await api(`/api/bots/${bot.id}/computer/join`, { method: "POST" })).joinUrl'
+      + ' : phase === "vm" ? (await api(`/api/bots/${bot.id}/local-computer`)).viewer_url : null;',
+    why: "Box checkedDesktopUrl validates the join URL. vpsComputerJoin and the Local VM viewerUrl construct their own loopback links." },
   { file: "components/ArtifactCards.tsx", needle: "audio ref={audio}", why: "url is the signed /api/media/bytes capability the resolver returned, which route-policy leaves open (class media)" },
   { file: "components/MediaPlayer.tsx", needle: "src: source.url", why: "source.url is the signed /api/media/bytes capability the resolver returned (route class media), which carries its own proof in the URL" },
   { file: "components/MediaPlayer.tsx", needle: 'setAttribute("src", source.url)', why: "re-attaches that same signed /api/media/bytes capability after StrictMode's second effect run" },
@@ -255,6 +260,26 @@ function resourceUrlIsFine(source: string, expr: string): boolean {
   return false;
 }
 
+function bundledImageChoice(source: string, tagStart: number, expr: string): boolean {
+  const index = indexSnippet(source, "image.tsx");
+  const imported = (branch: ts.Expression) => {
+    if (!ts.isIdentifier(branch)) return false;
+    const decl = bindingOf(index, branch)?.declarations?.[0];
+    if (!decl || !ts.isImportClause(decl) || decl.isTypeOnly) return false;
+    const path = decl.parent.moduleSpecifier;
+    return ts.isStringLiteral(path) && /^(?:@|\.{1,2})\/.+\.(?:png|jpe?g|gif|svg|webp|avif)$/i.test(path.text);
+  };
+  let bundled = false;
+  forEachNode(index.sf, node => {
+    if (!ts.isJsxAttribute(node) || node.parent.parent.getStart() !== tagStart) return;
+    const value = node.initializer && ts.isJsxExpression(node.initializer) && node.initializer.expression;
+    if (value && ts.isConditionalExpression(value) && value.getText() === expr.trim()) {
+      bundled = imported(value.whenTrue) && imported(value.whenFalse);
+    }
+  });
+  return bundled;
+}
+
 /** Browser-loaded resource sinks in one file that may load a harness URL with no proof. */
 export function findUnprovenResourceSinks(source: string, file: string): ResourceSink[] {
   const found: ResourceSink[] = [];
@@ -264,7 +289,13 @@ export function findUnprovenResourceSinks(source: string, file: string): Resourc
     const text = lines[lineNo - 1] ?? "";
     if (/^\s*(\/\/|\*|\/\*)/.test(text)) return;
     if (resourceUrlIsFine(source, expr)) return;
-    if (RESOURCE_ALLOW.some((entry) => file.endsWith(entry.file) && `${text}\n${expr}\n${extra}`.includes(entry.needle))) return;
+    if (kind === "img" && expr.includes("?") && bundledImageChoice(source, index, expr)) return;
+    // Both Phone buttons open the same imported help page. Pin its value as well as the binding.
+    if (file === "components/PhonePage.tsx" && kind === "window.open" && expr === "TAILSCALE_SERVE_GUIDE"
+      && /^import \{ TAILSCALE_SERVE_GUIDE,[^}]+\} from "@\/lib\/phone-access-view";$/m.test(source)
+      && TAILSCALE_SERVE_GUIDE === "https://tailscale.com/kb/1312/serve") return;
+    if (RESOURCE_ALLOW.some((entry) => file.endsWith(entry.file) && `${text}\n${expr}\n${extra}`.includes(entry.needle)
+      && (!entry.declaration || resolveTarget(source, expr).text.replace(/\s+/g, " ") === `${expr} ${entry.declaration}`))) return;
     found.push({ file, line: lineNo, kind, excerpt: text.trim().slice(0, 100) });
   };
 
@@ -375,6 +406,24 @@ describe("every raw request from src/ to the harness carries the desktop proof",
 
   describe("browser-loaded resource sinks", () => {
     const flagSinks = (source: string) => findUnprovenResourceSinks(source, "x.tsx").map((r) => `${r.kind}:${r.line}`);
+    it("allows only the checked computer viewer sources at the desktop open call", () => {
+      const file = "components/ComputerPanel.tsx";
+      const real = readFileSync(join(SRC, file), "utf8");
+      for (const source of ["computer/join", "local-computer"]) {
+        const changed = real.replaceAll(source, "other-route");
+        expect.soft(findUnprovenResourceSinks(changed, file).map(s => s.kind), source).toContain("window.open");
+      }
+      const raw = 'const viewerUrl = "/api/bots"; window.open(viewerUrl, "_blank", "noopener");';
+      expect(findUnprovenResourceSinks(raw, file).map(s => s.kind)).toEqual(["window.open"]);
+    });
+    it("accepts a choice of bundled images only when both branches resolve to imports", () => {
+      const imports = 'import day from "./day.png"; import night from "./night.png";';
+      const scan = (choice: string, param = "") => flagSinks(`${imports}\nfunction icon(${param}) { return <img src={light ? ${choice}} />; }`);
+      expect(scan("day : night")).toEqual([]);
+      expect(scan('"/api/a.png" : night')).toEqual(["img:2"]);
+      expect(scan('day : "/api/b.png"')).toEqual(["img:2"]);
+      expect(scan("day : night", "night")).toEqual(["img:2"]);
+    });
     it("flags exactly the unproven <img>, not the proven one", () => {
       const api = "'/api/attachments/a.png'";
       expect(flagSinks(`const api = ${api};\nconst a = <img src={api + "/x"} alt="" />;`)).toEqual(["img:2"]);

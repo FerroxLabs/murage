@@ -23,6 +23,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database, finishBackgroundUpgradeWorkNow, memoryHoldCode } from "./database.ts";
+import { Store } from "./store.ts";
+import { restoreInstallation } from "./installation-restore.ts";
 import { writeInstallationArchive } from "./installation-archive.ts";
 import { MEMORY_LEFT_OUT_ITEM, inspectInstallationDatabase } from "./installation-database-snapshot.ts";
 import { MESSAGE_SEARCH_DDL } from "./message-tables.ts";
@@ -117,6 +119,28 @@ const CASES: Array<{ name: string; code: string; rows: Planted[]; leaves: Record
 describe("a backup of a database the app opens is never refused over one conversation row", () => {
   beforeEach(async () => { await settle(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
   afterEach(async () => { await settle(); for (const parent of parents.splice(0)) removeTempDirSync(parent); });
+
+  it("restores both branches through dropped parents without crossing branches", async () => {
+    database(); await settle(); asInstallation();
+    const row = (id: string, parentId: string | null, at: number) => good("kept", id, at, { parentId });
+    const dropped = (id: string, parentId: string, at: number) => ({ ...row(id, parentId, at), text: "mismatch" });
+    plant([row("first", null, 1), row("before", "first", 2), dropped("bad1", "before", 3),
+      row("middle", "bad1", 4), dropped("bad2", "middle", 5), dropped("bad3", "bad2", 6),
+      row("after", "bad3", 7), row("other", "bad1", 8), dropped("bad4", "other", 9),
+      row("second", "bad4", 10), row("missing", "never-here", 11),
+      row("cycle", "bad5", 12), dropped("bad5", "cycle", 13)], { kept: "after" });
+    const parent = mkdtempSync(join(tmpdir(), "murage-branches-")); parents.push(parent);
+    const saved = await writeInstallationArchive(DATA_DIR, join(parent, "branches.zip"));
+    expect(saved.manifest.skipped?.map(item => item.path).sort()).toEqual([1, 2, 3, 4, 5].map(i => `messages.db/conversation kept/message bad${i}`));
+    await restoreInstallation(DATA_DIR, saved.path, saved.sha256);
+    const store = new Store();
+    const active = () => store.activePath("kept").map(m => m.id);
+    expect.soft(active()).toEqual(["first", "before", "middle", "after"]);
+    store.setActiveLeaf("kept", "second");
+    expect.soft(active()).toEqual(["first", "before", "other", "second"]);
+    expect(store.messageById("kept", "missing")?.parentId).toBe("never-here");
+    expect(store.messageById("kept", "cycle")?.parentId).toBe("bad5");
+  });
 
   it.each(CASES)("$name ($code): the backup is written, the row is left out and named, the rest is kept", { timeout: 120_000 }, async ({ code, rows, leaves, left, hurtLeaf, kept = ["hurt/h1", "hurt/h3", "kept/k1", "kept/k2"], parentOf = {} }) => {
     database(); await settle(); asInstallation();
@@ -243,9 +267,9 @@ describe("a backup of a database the app opens is never refused over one convers
   }
   /** Where a row that followed a removed row belongs, from the source alone: the first remaining row its removed parents lead to,
    *  a root (null), or "keep": the parent it had, when a removed row's own parent is not known or the removed rows lead in a circle. */
-  function lead(list: Spec[], index: number): { to: string | null } | "keep" {
+  function lead(list: Spec[], start: number): { to: string | null } | "keep" {
     const seen = new Set<number>();
-    for (let at = index - 1; !seen.has(at);) {
+    for (let at = start; !seen.has(at);) {
       seen.add(at);
       const own = list[at]!.own;
       if (own.t === "unknown") return "keep";
@@ -267,10 +291,15 @@ describe("a backup of a database the app opens is never refused over one convers
     const inSource = new Map<string, string | null>(), led = new Map<string, { to: string | null } | "keep">();
     list.forEach((spec, index) => {
       if (!spec.readable) return;
-      if (spec.own.t === "names") { inSource.set(spec.id, spec.own.parent); return; }
-      if (index === 0 || list[index - 1]!.readable) { inSource.set(spec.id, list[index - 1]?.id ?? null); return; }
-      const where = lead(list, index); led.set(spec.id, where);
-      inSource.set(spec.id, where === "keep" ? list[index - 1]!.id : where.to);
+      const own = spec.own, named = own.t === "names";
+      const parent = named ? own.parent : list[index - 1]?.id ?? null;
+      const start = named ? list.findIndex(item => item.id === parent) : index - 1;
+      inSource.set(spec.id, parent);
+      if (start < 0 || list[start]!.readable) return;
+      const where = lead(list, start);
+      if (named && (where === "keep" || !list.some(item => item.readable && item.id === where.to))) return;
+      led.set(spec.id, where);
+      if (where !== "keep") inSource.set(spec.id, where.to);
     });
     const circles = (id: string) => { const seen = new Set<string>(); for (let at: string | null | undefined = inSource.get(id); at !== null && at !== undefined && !seen.has(at); at = inSource.get(at)) { if (at === id) return true; seen.add(at); } return false; };
     return { led, circles };
@@ -301,10 +330,10 @@ describe("a backup of a database the app opens is never refused over one convers
           if (!spec.readable) return;
           const row = kept.find(item => item.id === spec.id)!, has = inCopy.get(spec.id), where = led.get(spec.id);
           const say = (rule: string) => wrong.push(`${thread}/${spec.id} ${rule}: in the copy ${JSON.stringify(row)} under ${has}; source ${list.map(item => `${item.id}:${item.shape}:${JSON.stringify(item.own)}`).join(" ")}`);
-          if (spec.own.t === "names") { if (row.type === null || has !== spec.own.parent) say("names its own parent and must keep it"); return; }
+          if (spec.own.t === "names" && !where) { if (row.type === null || has !== spec.own.parent) say("names its own parent and must keep it"); return; }
           if (!where) { if (row.type !== null) say("follows a readable row and must be left as it is"); return; }
           followers++;
-          const pin = list[index - 1]!.id;
+          const pin = spec.own.t === "names" ? spec.own.parent : list[index - 1]!.id;
           if (where === "keep") { if (row.type !== "text" || has !== pin) say(`must keep the parent it had (${pin})`); return; }
           if (circles(spec.id)) { if (has !== where.to && !(row.type === "text" && has === pin)) say(`must be under ${where.to} or keep the parent it had (${pin})`); return; }
           if (has !== where.to) say(`must be under ${where.to}`);

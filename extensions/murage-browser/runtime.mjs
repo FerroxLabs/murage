@@ -6,7 +6,8 @@ import { scopedCdpEvent } from './cdp-events.mjs';
 import { parseBrowserExtensionMessage, parseOrderedBrowserRequestId, browserCommandDeadlineMs, nativeWireBytes, MAX_RESULT_BYTES } from '../../shared/browser-extension-protocol.ts';
 import { categoryFor } from '../../shared/browser-site-categories.ts';
 import { isClipboardInput } from '../../shared/browser-clipboard.ts';
-import { groupTitle, GROUP_COLOR, nearestGroupColor } from './tab-group.mjs';
+import { groupTitle, GROUP_COLOR, GROUP_COLOR_ORDER, pickGroupColor } from './tab-group.mjs';
+import { redactSecretsForSink } from '../../shared/redact.ts';
 import { SECRET_CLASSIFIER_SOURCE } from '../../shared/browser-secret-classifier-source.ts';
 
 const STORAGE_KEY = 'murageBrowserState';
@@ -54,6 +55,16 @@ function originOf(raw, noLimits = false) {
   // Only the handover-only category is closed here; the server decides every other category per action (spec 2.3).
   if (!noLimits && categoryFor(url.hostname) === 'handover') fail('human_handover');
   return url.origin;
+}
+
+// What the panel calls a shared tab: its site and its page title. The page writes its own title, and Chrome shows the address as the
+// title of a page without one, so addresses, keys and long codes are taken out; what is left may be nothing, then the site stands alone.
+export function pageName(raw, title) {
+  let site = ''; try { const url = new URL(raw); if (['http:', 'https:'].includes(url.protocol)) site = url.host; } catch { /* no page yet */ }
+  const words = redactSecretsForSink(String(title ?? '').slice(0, 1000).replace(/[\p{C}\p{Zl}\p{Zp}]/gu, c => /\s/.test(c) ? ' ' : ''))
+    .replace(/«redacted \d+ chars»/g, ' ').split(/\s+/).filter(w => w && !/:\/\//.test(w) && !/^[^\s/?#]*(?:[a-z0-9-]\.[a-z0-9-]+|:\d+)[/?#]/i.test(w) && !/^(?=\D*\d)[\w+/=.~-]{20,}$/.test(w));
+  const text = clip(words.join(' '), 80);
+  return { site, ...(text && text !== site ? { title: text } : {}) };
 }
 
 // Name sources only repeat what the name already says; dropping them keeps a big page in one frame.
@@ -203,6 +214,8 @@ const ACTING_CDP = new Set(['Runtime.callFunctionOn', 'Page.navigate', 'Page.rel
 const ACTING_EVALUATE = /^(?:window\.scrollBy\(\s*-?[\d.eE+-]+\s*,\s*-?[\d.eE+-]+\s*\)|history\.(?:back|forward|go)\([^)]*\))$/;
 const actingEvaluate = params => params?.method === 'Runtime.evaluate' && typeof params.params?.expression === 'string' && ACTING_EVALUATE.test(params.params.expression.trim());
 const journaled = req => MUTATING.has(req.operation) && (req.operation !== 'cdp' || typeof req.params?.method !== 'string' || req.params.method.startsWith('Input.') || ACTING_CDP.has(req.params.method) || !METHODS.has(req.params.method) || actingEvaluate(req.params));
+// What the bot does in the browser. The app's own bookkeeping (bind, status, a picture, pause, stop) is not a step.
+const STEP_OPERATIONS = new Set(['cdp', 'tab_new', 'tab_switch', 'tab_close', 'unshare']);
 const DOWNLOAD_TTL_MS = 30000;
 // Decisions use only raw evidence and the supplied clock. Binding identity and
 // policy are snapshots at dispatch, so a later downgrade cannot revoke an exemption.
@@ -244,8 +257,9 @@ export function createBrowserExtensionRuntime(api, options = {}) {
   // An Off is never dropped to make room. With more than MAX_GRANT_OFFS standing, no new binding is made for any bot (grant_full)
   // until binds that name their Off bring the count back down, so the table stays bounded (by the bindings live at that moment).
   const grantOffs = new Map(), MAX_GRANT_OFFS = 256;
-  // One bot's group is made once: binds of the same bot that overlap wait here for the first one's group (bot key + window).
-  const groupJoins = new Map();
+  // A tab on its way into a task (addTab): tab id -> { b, record }. It is grouped and saved here first and belongs to the task only after
+  // both. Its record has no address yet: until it is shared the store names its number and site only. One at a time per task (`turns`), so one chat's group is made once. `ending`: a task's Pause or Stop still cleaning up.
+  const joining = new Map(), turns = new WeakMap(), ending = new WeakMap();
   const refuseOff = offId => { throw Object.assign(new Error('grant_off'), { code: 'grant_off', offId }); };
   const isBotKey = v => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v);
   // The app's opaque per-bot key when it sends one (panel.grantBot); the bot's name otherwise (a same-named bot is then off too: fail closed).
@@ -262,12 +276,13 @@ export function createBrowserExtensionRuntime(api, options = {}) {
   const save = () => {
     // Protected origins admitted for this live No limits session are not durable
     // approvals: restart validation and ordinary bindings must still reject them.
-    const state = { profileId, retired: [...retired], ...(grantOffs.size ? { grantOffs: [...grantOffs] } : {}), ...(inFlight ? { inFlight } : {}), bindings: [...bindings.values()].map(b => ({ ...b, approvedOrigins: b.approvedOrigins.filter(o => { try { return originOf(o) === o; } catch { return false; } }), tabs: [...b.tabs.values()].map(({tabId, navigationEpoch, origin, url, bootstrap}) => ({tabId, navigationEpoch, origin, url, bootstrap})), attached: undefined, ready: undefined, noLimits: undefined, botAvatar: undefined, botAvatarId: undefined })) };
+    const state = { profileId, retired: [...retired], ...(grantOffs.size ? { grantOffs: [...grantOffs] } : {}), ...(inFlight ? { inFlight } : {}), bindings: [...bindings.values()].map(b => ({ ...b, approvedOrigins: b.approvedOrigins.filter(o => { try { return originOf(o) === o; } catch { return false; } }), tabs: [...b.tabs.values(), ...[...joining.values()].filter(j => j.b === b).map(j => j.record)].map(({tabId, navigationEpoch, origin, url, bootstrap}) => ({tabId, navigationEpoch, origin, url, bootstrap})), attached: undefined, ready: undefined, noLimits: undefined, botAvatar: undefined, botAvatarId: undefined })) };
     if (readOnly) return Promise.reject(Object.assign(new Error('persistence_unavailable'), { code: 'persistence_failed' }));
-    // Each save starts from a settled tail, so one rejection never poisons the saves after it.
+    // Each save starts from a settled tail, so one rejection never poisons the saves after it. A write that never ends is waited for
+    // only so long: the ones behind it are still issued, and Chrome's store applies writes in the order they were issued.
     const run = async () => { try { await api.storage.local.set({ [STORAGE_KEY]: { schema: STATE_SCHEMA, ...state } }); persistenceFailed = false; } catch (error) { persistenceFailed = true; throw error; } };
     const attempt = saving.then(run);
-    saving = attempt.catch(() => {});
+    saving = settled(attempt, options.saveMs ?? 10_000);
     return attempt;
   };
   // Cleanup never waits on storage: the save is started, cleanup runs, and the save is awaited last with a bound.
@@ -283,7 +298,8 @@ export function createBrowserExtensionRuntime(api, options = {}) {
   // ---- The side panel's view of one binding (PANEL-CONTRACT.md). Only what the runtime knows; nothing is invented. ----
   const handoffWaiting = b => b.state === 'paused' && b.pausedReason === 'handoff';
   function panelBinding(b) {
-    const base = summary(b), tabs = base.tabs;
+    // Site and title are for this panel only: the app's summary and the stored record never carry them.
+    const base = summary(b), tabs = base.tabs.map(t => ({ ...t, ...b.tabs.get(t.tabId).page }));
     const waiting = handoffWaiting(b), live = b.state !== 'stopped';
     const mode = b.mode ?? (b.full ? 'full' : 'step');
     // The owner's panel buttons: each is listed only where it applies. Setting a mode only tightens, Turn off leaves Full, and a new task starts only from a stopped one.
@@ -297,6 +313,7 @@ export function createBrowserExtensionRuntime(api, options = {}) {
       state: b.state, ...(waiting ? { pausedReason: 'handoff', ...(b.handoff ? { handoff: b.handoff } : {}), canContinue: connected } : {}),
       ready: !!b.ready && connected, ...(phase ? { phase } : {}), mode, tabs,
       grants: (b.grants ?? b.approvedOrigins.map(origin => ({ origin }))).filter(g => !b.revoked?.includes(g.origin)), activity: b.panelActivity ?? [], sites: b.sites ?? [],
+      working: !!steps.get(b)?.working, ...(steps.get(b)?.finishedAt ? { finishedAt: steps.get(b).finishedAt } : {}), ...(b.noLimits ? { noLimits: true } : {}),
       updateWaiting, panelActions: actions };
   }
   const statusSnapshot = () => ({ version: PANEL_CONTRACT_VERSION, connected, profileId, persistenceFailed, ...(recovery ? { recovery } : {}), bindings: [...bindings.values()].map(panelBinding) });
@@ -312,7 +329,11 @@ export function createBrowserExtensionRuntime(api, options = {}) {
     // Only one phase comes from the app: a card is waiting for the owner. Any status without it clears it.
     if (panel.phase === 'waiting') b.appPhase = 'waiting'; else delete b.appPhase;
     if (typeof panel.conversation === 'string') b.conversation = clip(panel.conversation, 80);
-    if (typeof panel.botColor === 'string' && /^#[0-9a-f]{6}$/i.test(panel.botColor) && panel.botColor !== b.botColor) { b.botColor = panel.botColor; stalePresence(b); }
+    if (typeof panel.botColor === 'string' && /^#[0-9a-f]{6}$/i.test(panel.botColor) && panel.botColor !== b.botColor) {
+      // A group keeps its colour while it lives; only one drawn before the bot's colour was known is coloured again.
+      if (!b.botColor) delete b.groupColor;
+      b.botColor = panel.botColor; stalePresence(b);
+    }
     // What the app says about the owner's one-time OK for this bot. Off, whoever set it (the owner here, or the app), is never
     // lifted on this binding: a new OK starts a new binding.
     if (isBotKey(panel.grantBot) && b.grantBot === undefined) b.grantBot = panel.grantBot;
@@ -327,8 +348,23 @@ export function createBrowserExtensionRuntime(api, options = {}) {
     const sites = list(panel.sites, 128, x => { const o = origin(x?.origin); return o && SITE_CATEGORIES.has(x.category) ? { origin: o, category: x.category } : undefined; });
     if (sites) b.sites = sites;
   }
+  // Working is a step under way, counted here per binding. A step of the bot reaches the extension as a run of browser commands, so it
+  // has ended when none has followed for stepGapMs. Memory only; a pause, a stop or a lost connection forgets it (endSteps).
+  const steps = new WeakMap();
+  function beginStep(b) {
+    let s = steps.get(b); if (!s) steps.set(b, s = { count: 0 });
+    clearTimeout(s.timer); s.count++;
+    if (!s.working) { s.working = true; delete s.finishedAt; pushStatus(); }
+    return () => {
+      if (--s.count || steps.get(b) !== s) return;
+      const endedAt = Date.now();
+      s.timer = setTimeout(() => { s.working = false; s.finishedAt = endedAt; pushStatus(); }, options.stepGapMs ?? 500);
+      s.timer.unref?.();
+    };
+  }
+  function endSteps(b) { clearTimeout(steps.get(b)?.timer); steps.delete(b); }
   const event = (b, name, data = {}) => { if (connected) emit({ version: 1, type: 'event', bindingId: b.id, generation: b.generation, event: name, data }); };
-  // The bot indicator (journey 1024, section 20): a tab group per bot (its name, the nearest of Chrome's colours to its own), the
+  // The bot indicator (journey 1024, section 20): a tab group per chat (bot and chat by name, its own colour), the
   // bot's picture and a badge on the toolbar icon of each tab it drives, and the page chip. A stopped bot leaves none of them.
   async function indicator(b) {
     const stopped = b.state === 'stopped';
@@ -337,7 +373,6 @@ export function createBrowserExtensionRuntime(api, options = {}) {
       for (const t of b.tabs.values()) await tabIndicator(b, t.tabId, text);
       // A group is renamed, never collapsed or moved; a stopped bot's group is dissolved (its tabs stay with the owner).
       if (stopped) await groupRemove(b); else await groupUpdate(b);
-      for (const other of bindings.values()) if (other !== b && other.groupId !== undefined && other.windowId === b.windowId) await groupUpdate(other);
     } finally { pushStatus(); }
   }
   const avatarIcons = new Map();
@@ -361,25 +396,41 @@ export function createBrowserExtensionRuntime(api, options = {}) {
       await api.action.setIcon?.(imageData && live() ? { tabId, imageData } : { tabId, path: DEFAULT_ACTION_ICON });
     } catch { /* the icon is a cue */ }
   }
+  const titleOf = b => groupTitle({ botName: b.botName, conversation: b.conversation, state: b.state, yourTurn: b.yourTurn, full: b.full, activity: b.activity }, api.i18n);
+  // A group's colour is chosen once: the bot's own, or the next one no other group of its window has. Chrome lists every extension's
+  // groups; one of ours counts with the colour it was given here, which Chrome may not show yet, and not at all once it is dissolved.
+  // Read and chosen in one turn after the await, so two chats that start together differ.
+  async function chooseColor(b) {
+    if (b.groupColor || b.groupId === undefined) return false;
+    let listed; try { listed = await api.tabGroups.query({}); } catch { /* without the permission only Murage's own groups are told apart */ }
+    if (b.groupColor || b.groupId === undefined) return false;
+    const at = id => listed?.find(g => g.id === id), windowId = at(b.groupId)?.windowId ?? b.windowId;
+    const ours = [...bindings.values()].filter(o => o !== b && o.groupId !== undefined && (!listed || at(o.groupId)));
+    b.groupColor = pickGroupColor(b.botColor, [...ours.filter(o => (at(o.groupId)?.windowId ?? o.windowId) === windowId).map(o => o.groupColor),
+      ...(listed ?? []).filter(g => g.windowId === windowId && g.id !== b.groupId && !ours.some(o => o.groupId === g.id)).map(g => g.color)]);
+    return true;
+  }
   async function groupUpdate(b) {
     if (b.groupId === undefined) return;
-    // Conversations of one bot share its group: the title follows the one that is working, else a paused one.
-    const sharing = [...bindings.values()].filter(o => o.groupId === b.groupId && o.state !== 'stopped');
-    const lead = sharing.find(o => o.state === 'active') ?? sharing[0] ?? b;
-    const title = groupTitle({ botName: lead.botName, showBot: true, state: lead.state, yourTurn: lead.yourTurn, full: lead.full, activity: lead.activity }, api.i18n);
+    if (await chooseColor(b)) saveSoon();
+    if (b.groupId === undefined || b.state === 'stopped') return;
     // Without the tabGroups permission (an install that has not taken the update yet) the bot still drives: icon, badge and chip remain.
-    try { await api.tabGroups.update(b.groupId, { title, color: nearestGroupColor(b.botColor) }); } catch { /* the group is a cue */ }
+    try { await api.tabGroups.update(b.groupId, { title: titleOf(b), color: b.groupColor }); } catch { /* the group is a cue */ }
+  }
+  // Takes a group apart; the tabs stay with the owner. Chrome says which tabs are in it (after a restart no record does);
+  // `known` stands in when it cannot. False: the group is still there, or was already gone.
+  async function dissolve(groupId, known = []) {
+    let ids = known; try { ids = (await api.tabs.query({ groupId })).map(t => t.id); } catch { /* the tabs known here */ }
+    try { if (ids.length) { await api.tabs.ungroup(ids); return true; } } catch { /* a tab is already gone, or is being dragged */ }
+    return false;
   }
   async function groupRemove(b) {
     if (b.groupId === undefined) return;
-    const tabIds = [...b.tabs.keys()], groupId = b.groupId;
-    delete b.groupId;
-    // Another conversation of the bot still uses the group: only this one's tabs leave it, and the group is drawn for the other.
-    const other = [...bindings.values()].find(o => o !== b && o.groupId === groupId && o.state !== 'stopped');
-    try { if (tabIds.length) { await api.tabs.ungroup(tabIds); if (other) await groupUpdate(other); return; } } catch { /* retitled below */ }
-    if (other) { await groupUpdate(other); return; }
+    const known = [...b.tabs.keys()], groupId = b.groupId;
+    delete b.groupId; delete b.groupColor;
+    if (await dissolve(groupId, known)) return;
     // The group could not be dissolved (a tab already gone, no tab left to name): it says stopped, never working.
-    try { await api.tabGroups.update(groupId, { title: groupTitle({ botName: b.botName, state: 'stopped' }, api.i18n), color: 'grey' }); } catch { /* the group is gone too */ }
+    try { await api.tabGroups.update(groupId, { title: groupTitle({ botName: b.botName, conversation: b.conversation, state: 'stopped' }, api.i18n), color: 'grey' }); } catch { /* the group is gone too */ }
   }
   // Every live binding of one bot is stopped. With offId it is the owner's Off pressed here: the app is told on each binding.
   // Authority ends for all of them in this same turn (fence() ends it before its first await); only the clean-up is awaited, so no
@@ -876,12 +927,17 @@ export function createBrowserExtensionRuntime(api, options = {}) {
     } catch { /* The tab changed or closed: nothing left to release. */ }
     finally { await api.debugger.detach(source).catch(() => {}); }
   }
-  async function fence(b, state, name, handoff) {
+  function fence(b, state, name, handoff) {
+    const done = endTurn(b, state, name, handoff), both = Promise.allSettled([ending.get(b), done]);
+    ending.set(b, both);
+    return done;
+  }
+  async function endTurn(b, state, name, handoff) {
     // Stop is final: nothing (a pause, a takeover, a restart) turns a stopped task back into a resumable one.
     if (b.state === 'stopped' && state !== 'stopped') return summary(b);
     // Authority ends here, synchronously. What follows is clean-up, and it never waits on storage: the save is started, the page is
     // released, and only then is the save awaited (bounded). A failed save leaves the marker, never a held debugger.
-    b.generation++; b.state = state; b.ready = false;
+    b.generation++; b.state = state; b.ready = false; endSteps(b);
     if (state === 'paused' && handoff) { b.pausedReason = 'handoff'; b.yourTurn = true; b.handoff = clip(handoff.text, 200) || undefined; }
     else if (state !== 'paused' || !handoffWaiting(b)) { delete b.pausedReason; delete b.handoff; if (state !== 'paused') delete b.yourTurn; }
     const saved = saveSoon();
@@ -894,31 +950,82 @@ export function createBrowserExtensionRuntime(api, options = {}) {
     if (state === 'paused' && handoff) { const id = b.selectedTabId; if (id !== undefined) await Promise.resolve(api.tabs.update?.(id, { active: true })).catch(() => {}); }
     return summary(b);
   }
-  // SABLE-B r8: `generation` (given by page-popup adoption only) is the generation the caller checked; the tab is inserted only if the binding is
-  // still connected, active, ready and at that generation after the tabs.get await, so an adoption that began before a Pause, a disconnect or a
-  // bind that took a site back cannot land after it.
-  async function addTab(b, tabId, bootstrap = false, generation) {
-    if ([...bindings.values()].some(other => other.id !== b.id && other.tabs.has(tabId))) fail('tab_owned');
-    const tab = await api.tabs.get(tabId);
-    // A private window is never shared, and nothing about it is stored: refused before the binding records the tab.
-    if (tab.incognito) fail('incognito_denied');
-    if (tab.url === 'about:blank' && !bootstrap) fail('site_denied');
-    const origin = tab.url === 'about:blank' ? 'null' : originOf(tab.url, b.noLimits);
-    if (!b.noLimits && origin !== 'null' && !b.approvedOrigins.includes(origin)) fail('site_denied');
-    if (generation !== undefined && !(connected && b.state === 'active' && b.ready && b.generation === generation)) fail('binding_inactive');
-    b.tabs.set(tabId, { tabId, navigationEpoch: 1, origin, url: tab.url, bootstrap });
-    // One group per bot: a second conversation of the same bot in this window joins the bot's group.
-    const joinKey = `${tab.windowId} ${botKey(b)}`, earlier = groupJoins.get(joinKey);
-    const join = (async () => {
-    if (earlier) await earlier.catch(() => {});
-    const botGroup = b.groupId ?? [...bindings.values()].find(o => o !== b && o.groupId !== undefined && o.state !== 'stopped' && o.windowId === tab.windowId && botKey(o) === botKey(b))?.groupId;
-    const groupId = await api.tabs.group({ tabIds: [tabId], ...(botGroup === undefined ? {} : { groupId: botGroup }) });
-    b.groupId = groupId; b.windowId = tab.windowId;
-    })();
-    groupJoins.set(joinKey, join);
-    try { await join; } finally { if (groupJoins.get(joinKey) === join) groupJoins.delete(joinKey); }
-    b.selectedTabId ??= tabId; await save(); await indicator(b);
-    return b.tabs.get(tabId);
+  // `still` is what the caller checked before (a new tab, an adopted popup: the binding's version; the owner's Share: all the panel showed).
+  // It is asked again after every await, the last time right before the tab goes in, and throws, so nothing that began before a Pause, a
+  // Stop, a disconnect or a bind that took a site back lands after it. A stopped task holds no tab: it can never act again.
+  const ownedElsewhere = (b, tabId) => [...bindings.values()].some(o => o !== b && o.state !== 'stopped' && o.tabs.has(tabId)) || (joining.has(tabId) && joining.get(tabId).b !== b);
+  function addTab(b, tabId, bootstrap, still) {
+    const added = Promise.resolve(turns.get(b)).then(() => joinTab(b, tabId, bootstrap, still));
+    turns.set(b, added.catch(() => {}));
+    return added;
+  }
+  async function joinTab(b, tabId, bootstrap, still) {
+    const look = async () => {
+      if (ownedElsewhere(b, tabId)) fail('tab_owned');
+      const tab = await api.tabs.get(tabId);
+      // A private window is never shared, and nothing about it is stored: refused before the binding records the tab.
+      if (tab.incognito) fail('incognito_denied');
+      return tab;
+    };
+    const allowed = tab => {
+      if (tab.url === 'about:blank' && !bootstrap) fail('site_denied');
+      const origin = tab.url === 'about:blank' ? 'null' : originOf(tab.url, b.noLimits);
+      if (!b.noLimits && origin !== 'null' && !b.approvedOrigins.includes(origin)) fail('site_denied');
+      if (ownedElsewhere(b, tabId)) fail('tab_owned');
+      return origin;
+    };
+    const tab = await look();
+    still(tab, ownedElsewhere(b, tabId));
+    const origin = allowed(tab);
+    // Already this task's: its live record (page number, the page's own Stop and Pause marks, guard) stays as it is.
+    if (b.tabs.has(tabId)) return b.tabs.get(tabId);
+    const record = { tabId, navigationEpoch: 1, origin, url: '', bootstrap }, before = b.groupId;
+    joining.set(tabId, { b, record });
+    // A group goes away with its last tab, so what it looked like is read before the tab leaves it: a failed share makes it again.
+    let was;
+    try {
+      if (tab.groupId >= 0) was = (await api.tabGroups?.query({}).catch(() => undefined))?.find(g => g.id === tab.groupId);
+      // The task that had this tab is stopped but may still be letting go of the page and its group.
+      await Promise.all([...bindings.values()].filter(o => o !== b && o.tabs.has(tabId)).map(o => ending.get(o)));
+      still(undefined);
+      // Chrome groups tabs in ordinary windows only. A tab of another window (a site's sign-in pop-up) goes in without a group and stays
+      // where it is: put into the chat's group it would leave its window.
+      const plain = ((await api.windows?.get(tab.windowId).catch(() => undefined))?.type ?? 'normal') === 'normal';
+      still(undefined);
+      // One group per chat. The window is named: without it Chrome makes the group in the window in front and takes the tab there.
+      const make = () => { delete b.groupColor; return api.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } }); };
+      // A group the owner dissolved, or one from before Chrome was restarted, is gone: the chat gets a new one.
+      if (plain) {
+        const groupId = b.groupId === undefined ? await make() : await api.tabs.group({ tabIds: [tabId], groupId: b.groupId }).catch(make);
+        if (groupId !== b.groupId) b.windowId = tab.windowId;
+        b.groupId = groupId;
+        await chooseColor(b);
+      }
+      // A store that never answers must not hold up the tabs after this one.
+      let timer; const late = new Promise((_, reject) => { timer = setTimeout(reject, options.saveMs ?? 10_000); });
+      await Promise.race([save(), late]).catch(() => fail('persistence_failed')).finally(() => clearTimeout(timer));
+      // The page, or the tab in front, may have changed meanwhile: what is there now is what counts.
+      const now = await look();
+      still(now, ownedElsewhere(b, tabId));
+      Object.assign(record, { origin: allowed(now), url: now.url, page: pageName(now.url, now.title) });
+    } catch (error) {
+      joining.delete(tabId);
+      // Nothing was shared: the tab goes back to the group it was in, or to none.
+      if (b.groupId !== before) { delete b.groupId; delete b.groupColor; }
+      const back = () => api.tabs.group({ tabIds: [tabId], groupId: tab.groupId }).catch(async () => {
+        if (!was) return api.tabs.ungroup([tabId]);
+        const groupId = await api.tabs.group({ tabIds: [tabId], createProperties: { windowId: was.windowId } });
+        await api.tabGroups.update(groupId, { title: was.title ?? '', color: was.color, collapsed: !!was.collapsed });
+      });
+      await (tab.groupId >= 0 ? back() : api.tabs.ungroup([tabId])).catch(() => {});
+      saveSoon();
+      throw error;
+    }
+    joining.delete(tabId);
+    for (const other of bindings.values()) if (other !== b && other.tabs.delete(tabId) && other.selectedTabId === tabId) delete other.selectedTabId;
+    b.tabs.set(tabId, record);
+    b.selectedTabId ??= tabId; await indicator(b).catch(() => {});
+    return record;
   }
   async function createOwnedTab(b, generation) {
     // Register before creation: Chromium can complete about:blank before create resolves.
@@ -941,7 +1048,8 @@ export function createBrowserExtensionRuntime(api, options = {}) {
       const created = await api.tabs.get(tabId);
       if (created.incognito) { await api.tabs.remove(tabId).catch(() => {}); fail('incognito_denied'); }
       if (created.url !== 'about:blank') fail('bootstrap_changed');
-      return await addTab(b, tabId, true);
+      // A chat's own new tab that is not taken in (a Pause, a Stop, a failed save) is closed again.
+      return await addTab(b, tabId, true, () => active(b, generation)).catch(async error => { if ((await api.tabs.get(tabId).catch(() => undefined))?.url === 'about:blank') await api.tabs.remove(tabId).catch(() => {}); throw error; });
     } finally { clearTimeout(timer); api.webNavigation.onCompleted.removeListener(listener); }
   }
   async function checkedTab(b, params, allowBlank = false) {
@@ -1211,7 +1319,7 @@ export function createBrowserExtensionRuntime(api, options = {}) {
       await indicator(b); return summary(b);
     }
     if (!b) fail('unknown_binding');
-    if (req.operation === 'status') { if (req.params.panel) { const color = b.botColor; applyPanel(b, req.params.panel); if (req.params.panel.grant === 'off' || (b.grant === 'off' && b.state !== 'stopped')) await Promise.all([...new Set([botKey(b), ...(isBotKey(req.params.panel.grantBot) ? [req.params.panel.grantBot] : [])])].map(key => stopBot(key))); else if (b.botColor !== color) await indicator(b).catch(() => {}); else pushStatus(); } return summary(b); }
+    if (req.operation === 'status') { if (req.params.panel) { const color = b.botColor, chat = b.conversation; applyPanel(b, req.params.panel); if (req.params.panel.grant === 'off' || (b.grant === 'off' && b.state !== 'stopped')) await Promise.all([...new Set([botKey(b), ...(isBotKey(req.params.panel.grantBot) ? [req.params.panel.grantBot] : [])])].map(key => stopBot(key))); else if (b.botColor !== color || b.conversation !== chat) await indicator(b).catch(() => {}); else pushStatus(); } return summary(b); }
     if (b.generation !== req.generation) fail('stale_generation');
     if (req.operation === 'avatar') {
       const id = req.params?.avatarId;
@@ -1454,22 +1562,23 @@ export function createBrowserExtensionRuntime(api, options = {}) {
     const epoch = connectionEpoch;
     const reader = bindings.get(req.bindingId), reads = !!reader && isReadRequest(req);
     if (reads) { reader.reading = (reader.reading ?? 0) + 1; if (reader.reading === 1) pushStatus(); }
+    const stepDone = reader?.state === 'active' && STEP_OPERATIONS.has(req.operation) ? beginStep(reader) : undefined;
     try {
       const result = await execute(req);
       if (!connected || epoch !== connectionEpoch) fail('host_lost_uncertain');
       return { ...response, result };
     }
     catch (error) { return { ...response, error: { code: error.code ?? 'extension_error', message: (error.code === 'grant_off' && typeof error.offId === 'string' ? error.offId : error.code) ?? 'Browser command failed' } }; }
-    finally { if (reads) { reader.reading = Math.max(0, (reader.reading ?? 1) - 1); if (reader.reading === 0) pushStatus(); } if (inFlight?.id === req.id) { inFlight = undefined; saveSoon(); } }
+    finally { stepDone?.(); if (reads) { reader.reading = Math.max(0, (reader.reading ?? 1) - 1); if (reader.reading === 0) pushStatus(); } if (inFlight?.id === req.id) { inFlight = undefined; saveSoon(); } }
   }
   // The owner takes the task back: sites are looked at again, the generation moves on and the app is told (event 'resumed').
   async function ownerResume(b, noLimits = false) {
     if (!connected) fail('host_offline');
     const generation = b.generation, seen = [];
-    for (const t of b.tabs.values()) { const tab = await api.tabs.get(t.tabId); if (tab.incognito) fail('incognito_denied'); const origin = tab.url === 'about:blank' ? 'null' : originOf(tab.url, noLimits); if (!noLimits && origin !== 'null' && !b.approvedOrigins.includes(origin)) fail('site_denied'); seen.push([t, origin, tab.url]); }
+    for (const t of b.tabs.values()) { const tab = await api.tabs.get(t.tabId); if (tab.incognito) fail('incognito_denied'); const origin = tab.url === 'about:blank' ? 'null' : originOf(tab.url, noLimits); if (!noLimits && origin !== 'null' && !b.approvedOrigins.includes(origin)) fail('site_denied'); seen.push([t, origin, tab.url, tab.title]); }
     // The page was read across awaits: a Stop, Pause or disconnect that landed meanwhile wins, and nothing here brings the task back.
     if (!connected || b.state === 'stopped' || b.generation !== generation || bindings.get(b.id) !== b) fail('binding_inactive');
-    for (const [t, origin, url] of seen) { t.origin = origin; t.url = url; t.navigationEpoch++; }
+    for (const [t, origin, url, title] of seen) { t.origin = origin; t.url = url; t.page = pageName(url, title); t.navigationEpoch++; }
     // 1.0.1: resumedAt is the generation this Resume made, recorded at the bump and never changed. The app takes a Resume in only
     // through it (the event's own generation is stamped at emit, after the awaits below, and an unshare meanwhile moves it).
     b.generation++; const resumedAt = b.generation; b.state = 'active'; b.ready = false; delete b.pausedReason; delete b.handoff; delete b.yourTurn;
@@ -1511,11 +1620,18 @@ export function createBrowserExtensionRuntime(api, options = {}) {
     }
     if (action.action === 'share') {
       if (!connected || b.state !== 'active') fail('binding_inactive');
+      // The press fixed what the panel showed: bot and chat (the binding and its chat name), the task's version and the tab. It holds
+      // only while all of that is still so, and it is asked again right before the tab goes in.
+      const still = (tab, owned = false) => {
+        if (!connected || bindings.get(b.id) !== b || b.state !== 'active' || b.generation !== action.generation || (action.conversation ?? '') !== (b.conversation ?? '') || tab?.active === false || owned) fail('share_changed');
+      };
+      still();
+      if (ownedElsewhere(b, action.tabId)) fail('tab_owned');
       // A site not allowed yet: ask the owner in Murage (a site card), then Share works. Origin only, never the address.
       let origin;
-      try { const tab = await api.tabs.get(action.tabId); if (tab.incognito) fail('incognito_denied'); origin = originOf(tab.url, b.noLimits); } catch (error) { if (error.code === 'incognito_denied') throw error; /* the share below reports why */ }
+      try { const tab = await api.tabs.get(action.tabId); if (tab.incognito) fail('incognito_denied'); still(tab, ownedElsewhere(b, action.tabId)); origin = originOf(tab.url, b.noLimits); } catch (error) { if (['incognito_denied', 'share_changed'].includes(error.code)) throw error; /* the share below reports why */ }
       if (origin && !b.approvedOrigins.includes(origin)) event(b, 'notice', { kind: 'share_requested', tabId: action.tabId, origin });
-      const result = await addTab(b, action.tabId); event(b, 'status', summary(b)); return result; }
+      const had = b.tabs.get(action.tabId), result = await addTab(b, action.tabId, false, still); if (result !== had) event(b, 'status', summary(b)); return result; }
     if (action.action === 'resume') {
       // A task the owner stopped stays stopped; a new task from the owner (a new binding) is the way back.
       if (b.state === 'stopped') fail('binding_stopped');
@@ -1586,7 +1702,7 @@ export function createBrowserExtensionRuntime(api, options = {}) {
     let origin = '';
     try { origin = originOf(details.url, b.noLimits); } catch { origin = ''; }
     if (origin && (b.noLimits || b.approvedOrigins.includes(origin))) {
-      try { await addTab(b, details.tabId, false, generation); event(b, 'notice', { kind: 'tab_opened', tabId: details.tabId, origin, adopted: true }); return; } catch { /* reported below */ }
+      try { await addTab(b, details.tabId, false, () => active(b, generation)); event(b, 'notice', { kind: 'tab_opened', tabId: details.tabId, origin, adopted: true }); return; } catch { /* reported below */ }
     }
     event(b, 'notice', { kind: 'tab_opened', tabId: details.tabId, origin, adopted: false });
   }
@@ -1597,17 +1713,28 @@ export function createBrowserExtensionRuntime(api, options = {}) {
       const t = b.tabs.get(details.tabId); if (!t) continue;
       // Only what is stored (the site and address) is written: the epoch is not durable, and an idle or stopped binding writes nothing.
       const stored = `${t.origin}\0${t.url}`;
+      // The panel names the page that is there now, in a paused task too; its title follows when Chrome has it (titled).
+      t.page = sameDocument ? { ...t.page, site: pageName(details.url).site } : pageName(details.url);
       // CDP may have already committed this navigation. Keep its main frame identity for lifecycle events.
       // Page.frameNavigated replaces it when needed; the epoch still fences every old-document command.
       if (!sameDocument || !b.noLimits) { forgetChildSessions(b, t); t.navigationEpoch++; t.bootstrap = false; delete t.contextId; delete t.contextIds; if (t.takeover) delete t.takeover.contextId; }
-      if (b.state !== 'active' || !b.ready) { t.origin = ''; t.url = ''; if (stored !== '\0') await save(); continue; }
+      if (b.state !== 'active' || !b.ready) { t.origin = ''; t.url = ''; pushStatus(); if (stored !== '\0') await save(); continue; }
       try { t.origin = originOf(details.url, b.noLimits); t.url = (b.noLimits || b.approvedOrigins.includes(t.origin)) ? details.url : ''; } catch { t.origin = ''; t.url = ''; }
       if (`${t.origin}\0${t.url}` !== stored) await save();
       if (!b.noLimits && !b.approvedOrigins.includes(t.origin)) await fence(b, 'paused', 'paused');
       // No title, frame or page contents leave on browser events. The URL, query
       // included, leaves only for an approved origin (the same URL get_url reads);
       // an unapproved origin sends no URL at all.
-      else event(b, 'navigation', { tabId: t.tabId, navigationEpoch: t.navigationEpoch, origin: t.origin, url: t.url });
+      else { event(b, 'navigation', { tabId: t.tabId, navigationEpoch: t.navigationEpoch, origin: t.origin, url: t.url }); pushStatus(); }
+    }
+  }
+  // Chrome has the page's title (tabs.onUpdated). For the panel only.
+  function titled(tabId, title) {
+    for (const b of bindings.values()) {
+      const t = b.tabs.get(tabId); if (!t || !t.page?.site) continue;
+      const page = pageName(`https://${t.page.site}/`, title);
+      if (page.title === t.page.title) continue;
+      t.page = page; pushStatus();
     }
   }
   async function debuggerEvent(source, method, params) {
@@ -1664,7 +1791,7 @@ export function createBrowserExtensionRuntime(api, options = {}) {
     for (const o of [...record.approvedOrigins, ...(record.revoked ?? [])]) { try { if (typeof o !== 'string' || originOf(o) !== o) return undefined; } catch { return undefined; } }
     const keep = {};
     for (const [key, ok] of [['color', v => typeof v === 'string'], ['groupId', Number.isSafeInteger], ['windowId', Number.isSafeInteger], ['bindEpoch', Number.isSafeInteger],
-      ['botColor', v => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)], ['conversation', v => typeof v === 'string'], ['mode', v => MODES.has(v)], ['full', v => typeof v === 'boolean'], ['grant', v => v === 'on' || v === 'off'], ['grantBot', isBotKey]]) if (ok(record[key])) keep[key] = record[key];
+      ['botColor', v => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)], ['conversation', v => typeof v === 'string'], ['groupColor', v => GROUP_COLOR_ORDER.includes(v)], ['mode', v => MODES.has(v)], ['full', v => typeof v === 'boolean'], ['grant', v => v === 'on' || v === 'off'], ['grantBot', isBotKey]]) if (ok(record[key])) keep[key] = record[key];
     if (record.pausedReason === 'handoff' && record.state === 'paused') { keep.pausedReason = 'handoff'; keep.yourTurn = true; if (typeof record.handoff === 'string') keep.handoff = clip(record.handoff, 200); }
     if (record.revoked?.length) keep.revoked = [...record.revoked];
     return { ...keep, id: record.id, botName: record.botName.slice(0, 80), generation: record.generation, state: record.state, approvedOrigins: record.approvedOrigins.filter(o => !keep.revoked?.includes(o)),
@@ -1681,7 +1808,7 @@ export function createBrowserExtensionRuntime(api, options = {}) {
     if (!readable) { readOnly = true; persistenceFailed = true; recovery = { code: 'storage_unavailable', message: RECOVERY_MESSAGES.storage_unavailable }; profileId = uuid(); return profileId; }
     const plain = v => v !== null && typeof v === 'object' && !Array.isArray(v);
     const previous = [];
-    let damaged = false;
+    let damaged = false; const kept = [];
     const raw = stored;
     if (stored !== undefined && !plain(stored)) { damaged = true; stored = undefined; }
     if (plain(stored) && stored.schema !== undefined && !Number.isSafeInteger(stored.schema)) damaged = true;
@@ -1704,11 +1831,20 @@ export function createBrowserExtensionRuntime(api, options = {}) {
     if (Array.isArray(stored?.bindings)) for (const record of stored.bindings) {
       const read = readRecord(record);
       if (!read || bindings.has(read.id) || bindings.size >= MAX_BINDINGS) { damaged = true; continue; }
+      // 1.0.2 kept one group for all chats of a bot; its records carry no group colour. The first chat that names tabs keeps it, and
+      // only with those tabs: any other tab in it may be another chat's, and a restart of 1.0.2 wrote every list empty.
+      if (read.groupId !== undefined && !read.groupColor) {
+        if (!read.tabs.length || [...bindings.values()].some(o => o.groupId === read.groupId)) delete read.groupId;
+        else kept.push([read.groupId, read.tabs.map(t => t.tabId)]);
+      }
       bindings.set(read.id, { ...read, generation: read.generation + 1, state: read.state === 'stopped' ? 'stopped' : 'paused', ready: false, selectedTabId: undefined, tabs: new Map(), attached: new Set() });
     }
     // Damaged state grants nothing: the readable parts are kept, the rest is copied aside, and the owner is asked to share again.
     if (damaged) { await quarantine(raw, 'malformed'); recovery = { code: 'reshare_required', message: RECOVERY_MESSAGES.reshare_required }; }
     await save().catch(() => {});
+    for (const [groupId, ids] of kept) try { const others = (await api.tabs.query({ groupId })).map(t => t.id).filter(id => !ids.includes(id)); if (others.length) await api.tabs.ungroup(others); } catch { /* the group is a cue */ }
+    // A group whose record is gone belongs to no chat any more.
+    for (const groupId of new Set(list.map(r => r?.groupId).filter(Number.isSafeInteger))) if (![...bindings.values()].some(b => b.groupId === groupId)) await dissolve(groupId);
     for (const b of bindings.values()) { await detach(b); await indicator(b); }
     // No bot is in a tab this worker did not start: a picture or badge left by the last worker is cleared.
     for (const t of previous) await tabIndicator({ tabs: new Map() }, t.tabId, '').catch(() => {});
@@ -1723,7 +1859,7 @@ export function createBrowserExtensionRuntime(api, options = {}) {
     } else if (connected) {
       connected = false; connectionEpoch++;
       // Fence every binding synchronously, before storage or debugger awaits.
-      for (const b of bindings.values()) { b.noLimits = false; b.generation++; b.state = b.state === 'stopped' ? 'stopped' : 'paused'; b.ready = false; }
+      for (const b of bindings.values()) { b.noLimits = false; b.generation++; b.state = b.state === 'stopped' ? 'stopped' : 'paused'; b.ready = false; endSteps(b); }
       disconnecting = (async () => {
         // Release first, record second: a rejected save leaves the marker and never a held page.
         const saved = saveSoon();
@@ -1764,5 +1900,5 @@ export function createBrowserExtensionRuntime(api, options = {}) {
     observations: id => [...(downloadItems.get(id)?.events ?? [])],
     deadline: id => downloadHolds.get(id)?.deadline,
   });
-  return { restartReports, driving, busy, setUpdateWaiting: value => { updateWaiting = !!value; pushStatus(); }, status: statusSnapshot, drivingBotName, pauseDriving, replaced, discarded, initialize, connection, handleRequest, handlePanel, navigation, tabCreated, navigationTarget, downloadCreated, downloadDetermining, downloadChanged, debuggerEvent, removed: async tabId => { candidates.delete(tabId); for (const b of bindings.values()) if (b.tabs.has(tabId)) await unshare(b, tabId); }, detached: async tabId => { for (const b of bindings.values()) if (b.attached.has(tabId)) { b.attached.delete(tabId); await fence(b, 'paused', 'takeover'); } } };
+  return { restartReports, driving, busy, setUpdateWaiting: value => { updateWaiting = !!value; pushStatus(); }, status: statusSnapshot, drivingBotName, pauseDriving, replaced, discarded, initialize, connection, handleRequest, handlePanel, navigation, titled, tabCreated, navigationTarget, downloadCreated, downloadDetermining, downloadChanged, debuggerEvent, removed: async tabId => { candidates.delete(tabId); for (const b of bindings.values()) if (b.tabs.has(tabId)) await unshare(b, tabId); }, detached: async tabId => { for (const b of bindings.values()) if (b.attached.has(tabId)) { b.attached.delete(tabId); await fence(b, 'paused', 'takeover'); } } };
 }

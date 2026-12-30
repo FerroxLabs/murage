@@ -191,9 +191,9 @@ try {
   await dispatch('agent_browser_open', { url: `${origin}/after-login` }); await page.waitForURL(`${origin}/after-login`);
   assert.ok((await context.cookies(origin)).some(cookie => cookie.name === 'fixture_login' && cookie.value === 'yes'));
   checks.push('local_fixture_login_preserved_across_semantic_navigation');
-  const panel = await context.newPage(); await panel.goto(`chrome-extension://${extensionId}/sidepanel/index.html`); // The side panel (T33) shows the task state as its state card title, not as a page heading: "<bot> is working", "Paused", "Stopped".
+  const panel = await context.newPage(); await panel.goto(`chrome-extension://${extensionId}/sidepanel/index.html`); // The side panel (T33) shows the task state as its state card title, not as a page heading: "<bot> is ready" (or working, or just finished), "Paused", "Stopped".
   const stateTitle = text => panel.locator('[data-role="state-title"]').filter({ hasText: text });
-  await stateTitle(/ is working$/).waitFor();
+  await stateTitle(/ (is ready|is working|just finished)$/).waitFor();
   const axeSource = await readFile(`${root}node_modules/axe-core/axe.min.js`, 'utf8');
   for (const width of [390, 820, 1440]) {
     await panel.setViewportSize({ width, height: 1000 }); await panel.screenshot({ path: `${run}/panel-${width}.png`, fullPage: true });
@@ -231,7 +231,7 @@ try {
   assert.equal(service.status().bindings.find(item=>item.bindingId===bindingId).state,'active');
   await dispatch('agent_browser_snapshot', {});
   checks.push('explicit_owner_resume_reinstalls_observer_and_reconciles_before_read');
-  await stateTitle(/ is working$/).waitFor();
+  await stateTitle(/ (is ready|is working|just finished)$/).waitFor();
   await panel.getByRole('button', { name: 'Pause', exact: true }).focus();
   await panel.keyboard.press('Tab');
   const stopButton=panel.getByRole('button', { name: 'Stop', exact: true });
@@ -283,7 +283,9 @@ try {
     // The owner unshares the page from the stopped task and shares it with the new one.
     await globalThis.fixture.handlePanel({action:'unshare',bindingId:stoppedId,tabId:pageTab});
     const first=(await call(bindingId,1,'bind',{profileId,botName:'Fixture bot',approvedOrigins:[origin]})).result;
-    await globalThis.fixture.handlePanel({action:'share',bindingId,tabId:pageTab});
+    // Share takes the tab the owner looks at, so the page is brought in front first (the proof's own panel page was).
+    await chrome.tabs.update(pageTab,{active:true});
+    await globalThis.fixture.handlePanel({action:'share',bindingId,tabId:pageTab,generation:first.generation});
     const shared=(await call(bindingId,first.generation,'status')).result;
     const switched=await call(bindingId,shared.generation,'tab_switch',{tabId:pageTab});
     if(switched.error)throw Error('tab_switch failed: '+switched.error.code);
@@ -299,8 +301,8 @@ try {
   },{profileId,origin,bindingId:nextBindingId,stoppedId:bindingId,pageTab:paused.tabId});
   currentBindingId = nextBindingId;
   assert.ok(isolation.groups.every(id=>id>=0));assert.notEqual(...isolation.groups);
-  // Every Murage group is orange, the palette colour closest to the Murage accent (tab-group.mjs): two bots are told apart by their titles, not by colour.
-  assert.deepEqual(isolation.colors,['orange','orange']);
+  // One group per chat, each its own colour in a window (tab-group.mjs), and a name on each.
+  assert.notEqual(...isolation.colors);assert.ok(!isolation.colors.includes('grey'));
   assert.equal(isolation.foreignA,'stale_document');assert.equal(isolation.foreignB,'stale_document');assert.equal(isolation.dragged,'stale_document');
   await writeFile(`${run}/two-bot-isolation.json`,JSON.stringify(isolation,null,2));checks.push('two_real_colored_groups_cross_tab_reads_and_dragged_tab_authority_refused');
   // A6: extension reload drops stale authority and releases an armed page guard.

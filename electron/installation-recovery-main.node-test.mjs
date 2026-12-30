@@ -266,7 +266,7 @@ for(const kind of ["cancel","landed","installing","review","candidate","invalid"
  const calls=[],authority=createReturnAuthority(),candidate={version:["candidate","invalid-candidate"].includes(kind)?"1.0.0":"2.0.0"};
  const branch=between("  const upgrade=backupScheduleHost?.pendingUpgrade();",'  if(!process.argv.includes(BACKUP_MODE_ARGUMENT))');
  const start=between("function startUpdateGate(){","function reopenUpdateRecoveryIfNeeded(");
- const scope={returnAuthority:authority,runStartGate,backupScheduleHost:{pendingUpgrade:()=>({phase:"install-requested",candidate,...(["invalid","invalid-candidate"].includes(kind)?{hopsInvalid:true}:{})}),completeUpgrade:async()=>calls.push("complete")},
+ const scope={returnAuthority:authority,runStartGate,backupScheduleHost:{pendingUpgrade:()=>({phase:"install-requested",candidate,...(["invalid","invalid-candidate"].includes(kind)?{hopsInvalid:true}:{})}),completeUpgrade:async()=>calls.push("complete"),abandonRequestedInstall:(version,p)=>calls.push(["abandon",version,p.candidate.version])},
   app:{getVersion:()=>"1.0.0",getLocale:()=>"en"},process:{platform:kind==="non-mac"?"win32":"darwin"},backupToolCheck:Promise.resolve(),ensureDesktopUpdater:checks=>{assert.equal(checks,false);return {};},
   desktopRecoveryMode:false,startupDecisionPending:false,startupSplash:{set:()=>calls.push("splash-wait")},updateRecoveryWords:()=>({"installer-wait":"wait"}),desktopStartup:Promise.resolve(),
   settleUpdate:()=>{calls.push("probe");return {kind};},returnToWorkspaceAfterBackup:()=>{calls.push("return");return Promise.resolve();},prepareUpdateReturn:()=>({kind:"normal"}),pauseForReview:code=>calls.push(code),showDesktopRecovery:(code,detail)=>calls.push(["ordinary-recovery",code,JSON.stringify(detail)]),dialog:{showErrorBox:()=>calls.push("ordinary-copy")}};
@@ -274,8 +274,8 @@ for(const kind of ["cancel","landed","installing","review","candidate","invalid"
  authority.cancelGate?.();
  if(kind==="candidate")assert.deepEqual(calls,["complete"]);
  else if(["invalid","invalid-candidate"].includes(kind))assert.deepEqual(calls,["BACKUP_UPGRADE_REVIEW_REQUIRED"]);
- // SWEEP-1210 SE22: the page carries the one coded sentence; the "Update paused" box over it is gone.
- else if(kind==="non-mac")assert.deepEqual(calls,["splash-wait",["ordinary-recovery","BACKUP_REQUESTED",'{"updateNotApplied":true}']]);
+ // A fresh old build settles the request without invoking the installer or entering recovery.
+ else if(kind==="non-mac")assert.deepEqual(calls,[["abandon","1.0.0","2.0.0"]]);
  else {assert.equal(calls[0],"splash-wait");assert.equal(calls[1],"probe");if(kind==="review")assert.equal(calls[2],"BACKUP_UPGRADE_REVIEW_REQUIRED");if(["cancel","landed"].includes(kind))assert.equal(calls[2],"return");}
 });
 

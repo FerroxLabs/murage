@@ -29,7 +29,7 @@ describe("Cloud UI", () => {
     const html = renderToStaticMarkup(createElement(CloudUnreachableBannerView, {}));
     expect(html).toContain("Your Cloud home isn&#x27;t reachable");
     expect(html).toContain("Anything you type in chat is kept");
-    expect(html).toContain('role="alert"');
+    expect(html).toContain('role="status"');
     expect(nextReachabilityCheckMs(false)).toBeLessThan(nextReachabilityCheckMs(true));
   });
 
@@ -303,6 +303,8 @@ describe("Cloud UI", () => {
     const banner = renderToStaticMarkup(createElement(BotSignInOfferView, { bot, step, variant: "banner", onSignIn: noop, onDismiss: noop }));
     expect(banner).toContain("Sign Bea in to Codex and use it");
     expect(banner).toContain("Not now");
+    expect(banner).toContain("Bea uses Fuigo");
+    expect(banner).not.toContain("signed out");
     expect(made + banner).not.toMatch(DASHES); expect(made + banner).not.toMatch(BANNED);
   });
 
@@ -311,6 +313,13 @@ describe("Cloud UI", () => {
     const lines: HomeBot[] = [codex("a", "Atlas", true), codex("b", "Bea", false)];
     const gate = (bot: { id: string; name: string }, over: HomeBot[] | null = lines) =>
       renderToStaticMarkup(createElement(ChatSignInGate, { bot, lines: over ?? undefined, onSignIn: noop, children: createElement("div", { id: "composer" }, "COMPOSER") }));
+    it("a turn still running keeps its Stop under the sign-in card, and the composer keeps its own", () => {
+      const over = (bot: { id: string; name: string }) => renderToStaticMarkup(createElement(ChatSignInGate, { bot, lines, onSignIn: noop, stop: createElement("button", { id: "stop" }), children: createElement("div", null, "COMPOSER") }));
+      expect(over({ id: "b", name: "Bea" })).toContain('id="stop"');
+      expect(over({ id: "a", name: "Atlas" })).not.toContain('id="stop"');
+      const view = readFileSync(new URL("../ChatView.tsx", import.meta.url), "utf8");
+      expect(view).toContain("stop={<StopTurn bot={bot} alone />}>\n      <Composer");
+    });
     it("A signed in to Codex, B not: B sees the sign-in prompt and no composer, A chats", () => {
       const b = gate({ id: "b", name: "Bea" });
       expect(b).toContain("Sign Bea in to Codex");

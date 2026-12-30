@@ -1,5 +1,5 @@
 {
-  "description": "F4-T2 Markdown round-trip corpus (adopted U-06). `rich`: the pinned @tiptap/markdown 3.31.3 parse -> serialize reproduces the file byte for byte (an unchanged table keeps its own text) and every token class is supported. `source`: the file opens in Source mode for the listed reasons. Bytes are exact; see .gitattributes.",
+  "description": "F4-T2 Markdown round-trip corpus (adopted U-06). `rich`: the pinned @tiptap/markdown 3.35.3 parse -> serialize reproduces the file byte for byte (an unchanged table keeps its own text) and every token class is supported. `source`: the file opens in Source mode for the listed reasons. Bytes are exact; see .gitattributes.",
   "files": [
     {
       "file": "rich-basic.md",

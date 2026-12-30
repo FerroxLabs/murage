@@ -160,19 +160,29 @@ export function createClosedBackupController({profile,triggerSource,backupSuppor
     dropTrigger(prior.descriptor.triggerEntry);// Rewritten by the next stage when it is the same trigger.
   }
   async function stage(){return exclusive(async()=>{await dropMovedStage();stageCurrent();return status();});}
-  /** Carry an existing registration across an app upgrade.
-   *
-   * The trigger is part of the app, so a new version brings a new one, with a
-   * new digest and a new filename. The registered job still names the file the
-   * PREVIOUS version staged, and staging refuses a changed descriptor rather
-   * than quietly rewriting one — so the job went on running the old app's
-   * trigger, indefinitely, until somebody removed and re-added it by hand.
-   *
-   * Nothing here asks again: the person already said yes to a background job,
-   * and this replaces that job with the same job built from the version they
-   * are now running. It only ever runs when a stage already exists, and it
-   * registers only what was registered before or what the schedule still has
-   * on. */
+  // A prepared job may have been declined, even if an old schedule has no closedApp field.
+  async function defaultForSchedule(revision){
+    const host=backup(),s=host?.internalStatus();
+    if(!s?.enabled||s.schedule.closedApp!==undefined||s.restoreDeferred||
+      !["idle","returned","local-verified","skipped","upgrade-complete","upgrade-cancelled"].includes(s.phase))return status();
+    if(revision!==undefined&&revision!==s.revision)refuse();
+    if((await status()).state!=="unconfigured"||readStage({forRemoval:true}))return status();
+    const staged=stageCurrent();
+    try{
+      await installClosedBackupJob(staged,provider);
+      await host.changeClosed(s.revision,true);
+      lastState="installed";
+    }catch(error){
+      if(wontRunError(error))wontRun=true;
+      lastState=(await disableClosedBackupJob(staged,{disableSchedule:async()=>{},...provider})).state;
+    }
+    return status();
+  }
+  async function undoDefault(revision){return exclusive(async()=>{
+    await backup().changeClosed(revision,false);
+    return removeJob();
+  });}
+  /** Carry existing registrations across upgrades. A missing closedApp on a saved schedule means off. */
   async function restageForUpgrade(){return exclusive(async()=>{
     if(!supported())return status();
     let current;
@@ -202,6 +212,7 @@ export function createClosedBackupController({profile,triggerSource,backupSuppor
     // "no such job". A job that could not be read may still run the staged
     // files, so they stay as they are and the next start tries again.
     const registration=await provider.read(current).catch(()=>undefined),schedule=backup()?.internalStatus();
+    if(schedule?.schedule?.closedApp===false&&registration!==null)return removeJob();
     if(registration===undefined)return status();
     const on=schedule?.enabled===true&&schedule.schedule?.closedApp===true;
     if(!current.moved&&!current.legacy&&complete&&!registration?.failing&&!(registration===null&&on))return status();
@@ -238,6 +249,9 @@ export function createClosedBackupController({profile,triggerSource,backupSuppor
     const disableSchedule=async()=>{const s=host.internalStatus();await host.configure(s.revision,{...s.schedule,enabled:false});};
     // Disable even if the registration pointer itself is missing or changed.
     await disableSchedule();
+    return removeJob();
+  });}
+  async function removeJob(){
     try{
       const staged=readStage({forRemoval:true});if(!staged){lastState="disabled";return status();}
       const result=await disableClosedBackupJob(staged,{disableSchedule:async()=>{},...provider});lastState=result.state;
@@ -245,8 +259,8 @@ export function createClosedBackupController({profile,triggerSource,backupSuppor
       if((staged.moved||staged.legacy)&&result.state==="disabled"){await dropMovedStage();rebuildFailed=null;}
       return status();
     }catch{lastState="disabled-removal-pending";return{supported:supported(),closedApp:false,state:lastState};}
-  });}
-  return{status,stage,install,disable,restageForUpgrade,
+  }
+  return{status,stage,install,disable,restageForUpgrade,undoDefault,applyDefault:revision=>exclusive(()=>defaultForSchedule(revision)),
     async assertInstalled(){const staged=readStage();if(!staged||!supported())refuse();return assertClosedRegistration(staged.descriptor,staged.descriptorPath,provider);},
     async assertInvocation(descriptor,descriptorPath){const staged=await this.assertInstalled();if(staged.descriptorPath!==descriptorPath||!same(staged.descriptor,descriptor))refuse();},
   };

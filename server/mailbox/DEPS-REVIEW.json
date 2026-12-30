@@ -35,6 +35,18 @@
     "reviewer": "ci",
     "date": "2026-11-20"
   },
+  "@zone-eu/mailsplit@5.4.32": {
+    "version": "5.4.32",
+    "integrity": "sha512-rgc7rw0RKULHxjPA5Y6wObazknb9vWAPmx2+wkF5WiDcQ8NIQHLcLyJ0lNYL4NeSiAc8LRngrJougu4T5BneFg==",
+    "licence": "(MIT OR EUPL-1.1+)",
+    "installScript": false,
+    "maintainers": [
+      "zone-main",
+      "andris"
+    ],
+    "reviewer": "ci",
+    "date": "2026-12-25"
+  },
   "atomic-sleep@1.0.0": {
     "version": "1.0.0",
     "integrity": "sha512-kNOjDqAh7px0XWNI+4QbzoiR/nTkHAWNud2uvnJquD1/x5a7EQZMJT0AczqK0Qn67oY/TTQ1LbUKajZpp3I9tQ==",
@@ -227,16 +239,16 @@
     "reviewer": "ci",
     "date": "2026-11-20"
   },
-  "imapflow@2.12.1": {
-    "version": "2.12.1",
-    "integrity": "sha512-mM0FAU13CU1DMZG9ylow3GgyU+rs0UvWcoZuLpYXWNq3tie0MGNqE/aJqOnNb25kJgeNVtU/spfJ0I0qCYxbpQ==",
+  "imapflow@2.15.1": {
+    "version": "2.15.1",
+    "integrity": "sha512-MBhov2rNDErNdi6WuJyrBdEXD8ki8VeuTjGlQrX3Ly8qnY5urTZmaVbiahXKpSzT782tRnNKhTwTxRV/+yeBVA==",
     "licence": "MIT",
     "installScript": false,
     "maintainers": [
       "andris"
     ],
     "reviewer": "ci",
-    "date": "2026-11-20"
+    "date": "2026-12-25"
   },
   "ip-address@10.7.6": {
     "version": "10.7.6",
@@ -325,6 +337,17 @@
     ],
     "reviewer": "ci",
     "date": "2026-11-20"
+  },
+  "nodemailer@10.6.11": {
+    "version": "10.6.11",
+    "integrity": "sha512-Y5u2wkYQx/PmCG7UdN35eBSbp6SZV4fk59TRmgSWtqDFgoSZyOJI1tbCeCmyTUQGq/tmlS4Wl2an/reKg/g71Q==",
+    "licence": "MIT-0",
+    "installScript": false,
+    "maintainers": [
+      "andris"
+    ],
+    "reviewer": "ci",
+    "date": "2026-12-25"
   },
   "on-exit-leak-free@2.1.2": {
     "version": "2.1.2",
@@ -512,16 +535,16 @@
     "reviewer": "ci",
     "date": "2026-11-20"
   },
-  "socks@2.8.10": {
-    "version": "2.8.10",
-    "integrity": "sha512-e0VyvkVTwVYViNovRkZ9aodhxVlyoMn7eJhVUPxZ+eK9P/7CBkxvvsBOHqFPEH416726W8tLXXXjKwqgTErrCQ==",
+  "socks@2.8.11": {
+    "version": "2.8.11",
+    "integrity": "sha512-2H/uQ7+SNP0hK16RorTak0mWrFoqo4AnAVGSUl2dT07obgWdWt9grml+VDl1LklgUOPWM4Abo0u86Cvp8vFjYw==",
     "licence": "MIT",
     "installScript": false,
     "maintainers": [
       "joshglazebrook"
     ],
     "reviewer": "ci",
-    "date": "2026-11-20"
+    "date": "2026-12-25"
   },
   "sonic-boom@4.2.1": {
     "version": "4.2.1",

@@ -1,0 +1,4045 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "facelift-copy-reader",
+    "account": "Independent review of the facelift screens and language packs, excluding recorder corrections"
+  },
+  "author": "Murage translation authors",
+  "date": "2026-12-28",
+  "base": "b9de63165bfde15190743abed7cebfc24123032f",
+  "scope": "Project and chat screens, Inspector, desktop and Inbox snooze translations",
+  "strings": {
+    "de:ux.face-g3.threads": {
+      "text": "Projekt-Threads",
+      "en": "Project threads",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.panel": {
+      "text": "Threads und Kontext",
+      "en": "Threads and context",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.closePanel": {
+      "text": "Bereich schließen",
+      "en": "Close panel",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.move": {
+      "text": "Thread verschieben",
+      "en": "Move this thread",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.find": {
+      "text": "Im Thread suchen",
+      "en": "Find in this thread",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.keep": {
+      "text": "Weiterarbeiten",
+      "en": "Keep working",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.stopClose": {
+      "text": "Stoppen und schließen",
+      "en": "Stop and close",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.close": {
+      "text": "Projekt schließen?",
+      "en": "Close this project?",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.end": {
+      "text": "Projekt beenden?",
+      "en": "End this project?",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.archive": {
+      "text": "Projekt archivieren",
+      "en": "Archive this project",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.archiveHelp": {
+      "text": "Es verschwindet aus der Seitenleiste. Du kannst es zurückholen.",
+      "en": "It leaves the sidebar. You can bring it back.",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.delete": {
+      "text": "Projekt löschen",
+      "en": "Delete this project",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.deleteHelp": {
+      "text": "Offene Karten werden storniert, laufende Arbeiten gestoppt und Routinen pausiert.",
+      "en": "Open cards are cancelled, running work stops, routines pause.",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.source": {
+      "text": "1 Datei · im Kontext gespeichert",
+      "en": "1 file · kept in Context",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.sources": {
+      "text": "{count} Dateien · im Kontext gespeichert",
+      "en": "{count} files · kept in Context",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.saved": {
+      "text": "Gespeichert",
+      "en": "Saved",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.you": {
+      "text": "Du",
+      "en": "You",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.lead": {
+      "text": "Leitung",
+      "en": "Lead",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.addBot": {
+      "text": "Bot hinzufügen",
+      "en": "Add a bot",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.empty": {
+      "text": "Für dieses Projekt ist noch nichts im Gedächtnis.",
+      "en": "Nothing remembered for this project yet.",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.usage": {
+      "text": "Tokens diese Woche · insgesamt {total}",
+      "en": "AI usage this week · {total} units",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.stopAll": {
+      "text": "Alle Arbeiten in diesem Projekt stoppen?",
+      "en": "Stop all work in this project?",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.running": {
+      "text": "In Arbeit: {count}.",
+      "en": "{count} running now.",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.channel": {
+      "text": "Kanal",
+      "en": "Channel",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.channelDetails": {
+      "text": "Kanaldetails",
+      "en": "Channel details",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.responder": {
+      "text": "Wer normalerweise antwortet",
+      "en": "Default responder",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.afterSave": {
+      "text": "Leitung wechselt beim Speichern",
+      "en": "Lead changes after Save",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.saving": {
+      "text": "Wird gespeichert…",
+      "en": "Saving…",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.everyone": {
+      "text": "Alle antworten",
+      "en": "Everyone responds",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.mentions": {
+      "text": "Nur bei Erwähnung",
+      "en": "Only when mentioned",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.leadName": {
+      "text": "Leitung: {name}",
+      "en": "Lead: {name}",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.auto": {
+      "text": "Murage wählt, wer antwortet",
+      "en": "Murage picks who answers",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.members": {
+      "text": "Mitglieder · {count}",
+      "en": "Members · {count}",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.bots": {
+      "text": "{count} Bots",
+      "en": "{count} bots",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.bot": {
+      "text": "1 Bot",
+      "en": "1 bot",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.folder": {
+      "text": "Arbeitsordner",
+      "en": "Working folder",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.change": {
+      "text": "Ändern",
+      "en": "Change",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.who": {
+      "text": "Wer antwortet",
+      "en": "Who answers",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.pinned": {
+      "text": "Angeheftet",
+      "en": "Pinned",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.choose": {
+      "text": "Bot wählen",
+      "en": "Choose a bot",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.chief": {
+      "text": "Neuer Chief of Staff",
+      "en": "New Chief of Staff",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.team": {
+      "text": "Teameinstellungen",
+      "en": "Team settings",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.teamBots": {
+      "text": "Bots in diesem Team",
+      "en": "Bots on this team",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.teamName": {
+      "text": "Teamname",
+      "en": "Team name",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.deleteTeam": {
+      "text": "Team löschen",
+      "en": "Delete team",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.search": {
+      "text": "Threads suchen",
+      "en": "Search threads",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.stale": {
+      "text": "Die Mitglieder dieses Kanals haben sich geändert, während der Bereich offen war. Schließ ihn und versuch es noch mal.",
+      "en": "This channel's members changed while the panel was open. Close it and try again.",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.copy": {
+      "text": "Chat-ID kopieren",
+      "en": "Copy conversation ID",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.pauseOne": {
+      "text": "1 Routine pausieren und diesen Thread nach {name} verschieben?",
+      "en": "Pause 1 routine and move this thread to {name}?",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.pauseMany": {
+      "text": "{count} Routinen pausieren und diesen Thread nach {name} verschieben?",
+      "en": "Pause {count} routines and move this thread to {name}?",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.pauseMove": {
+      "text": "Pausieren und verschieben",
+      "en": "Pause and move",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.searchBots": {
+      "text": "Bots suchen",
+      "en": "Search bots",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.inPlace": {
+      "text": "Bots arbeiten direkt in den ursprünglichen Ordnern. Dateien werden ins Projekt kopiert.",
+      "en": "Bots work in folders where they are. Files are copied into the project.",
+      "verdict": "pass"
+    },
+    "de:ux.face-g3.copyFiles": {
+      "text": "Dateien und Ordner werden ins Projekt kopiert.",
+      "en": "Files and folders are copied into the project.",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.actions": {
+      "text": "Aktionen für {name}",
+      "en": "Actions for {name}",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.closeUnsaved": {
+      "text": "In {name} gibt es ungespeicherte Änderungen. Die Datei auf dem Datenträger bleibt unverändert. Änderungen, die du nicht als Entwurf gespeichert hast, gehen verloren.",
+      "en": "{name} has unsaved changes. The file on disk stays as it is. You will lose any edits that were not saved as a draft.",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.all": {
+      "text": "Alle Chats",
+      "en": "All chats",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.dock": {
+      "text": "Andocken",
+      "en": "Dock",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.undock": {
+      "text": "Abdocken",
+      "en": "Undock",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.chats": {
+      "text": "Chats mit {bot}",
+      "en": "Chats with {bot}",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.search": {
+      "text": "Chats durchsuchen",
+      "en": "Search chats",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.sort": {
+      "text": "Chats sortieren",
+      "en": "Sort chats",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.rename": {
+      "text": "Umbenennen",
+      "en": "Rename",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.continue": {
+      "text": "In neuem Chat fortsetzen",
+      "en": "Continue in a new chat",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.pin": {
+      "text": "Anheften",
+      "en": "Pin",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.unpin": {
+      "text": "Lösen",
+      "en": "Unpin",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.snooze": {
+      "text": "Zurückstellen…",
+      "en": "Snooze…",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.unsnooze": {
+      "text": "Zurückstellen aufheben",
+      "en": "Unsnooze",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.export": {
+      "text": "Exportieren",
+      "en": "Export",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.delete": {
+      "text": "Löschen",
+      "en": "Delete",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.exportCurrent": {
+      "text": "Chat exportieren",
+      "en": "Export this chat",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.exportHelp": {
+      "text": "Als Textdatei. Du kannst sie nicht als Bot importieren.",
+      "en": "As a text file. Not a bot you can import.",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.new": {
+      "text": "Neuer Chat",
+      "en": "New chat",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.folder": {
+      "text": "Neuer Chat in Ordner…",
+      "en": "New chat in a folder…",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.older": {
+      "text": "Ältere Chats anzeigen",
+      "en": "Show older chats",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.runs": {
+      "text": "Alle Durchläufe zeigen",
+      "en": "Show every run",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.hideRuns": {
+      "text": "Durchläufe ausblenden",
+      "en": "Hide the runs",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.empty": {
+      "text": "Keine Chats in dieser Ansicht",
+      "en": "No chats in this view",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.post": {
+      "text": "Posten in",
+      "en": "Post in",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.project": {
+      "text": "Projekt · Hauptchat",
+      "en": "Project · Main",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.channel": {
+      "text": "Kanal",
+      "en": "Channel",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.file": {
+      "text": "Datei hinzufügen",
+      "en": "Add a file",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.from": {
+      "text": "Von diesem Computer",
+      "en": "From this computer",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.private": {
+      "text": "Aus privatem Chat hinzufügen",
+      "en": "Add from a private chat",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.pick": {
+      "text": "Wähle aus, welche Teile eines privaten Chats du hier teilst",
+      "en": "Pick parts of a private chat to share here",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.attach": {
+      "text": "Datei anhängen",
+      "en": "Attach a file",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.runsOn": {
+      "text": "Läuft auf",
+      "en": "Runs on",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.how": {
+      "text": "So geht’s",
+      "en": "How this works",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.vm": {
+      "text": "Separater Desktop auf diesem Computer",
+      "en": "Separate desktop on this computer",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.apart": {
+      "text": "Von deinem Desktop getrennt",
+      "en": "Kept apart from your own desktop",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.auto": {
+      "text": "Cloud-Computer, falls verfügbar, sonst dieser Computer",
+      "en": "A cloud computer if there is one, else this one",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.cloud": {
+      "text": "Ein gehosteter Desktop",
+      "en": "A hosted desktop",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.host": {
+      "text": "Dieser Computer",
+      "en": "This computer",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.screen": {
+      "text": "{bot} nutzt deinen Bildschirm",
+      "en": "{bot} uses your own screen",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.mac": {
+      "text": "Murage erlauben, diesen Mac zu nutzen",
+      "en": "Allow Murage to use this Mac",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.permissions": {
+      "text": "Aktiviere „Bedienungshilfen“ und „Bildschirmaufnahme“. Drück dann auf „Erneut versuchen“.",
+      "en": "Turn on Accessibility and Screen Recording, then press Try again.",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.relaunch": {
+      "text": "macOS fordert dich vielleicht auf, die App neu zu öffnen.",
+      "en": "macOS may ask you to reopen the app.",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.system": {
+      "text": "Systemeinstellungen öffnen",
+      "en": "Open System Settings",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.retry": {
+      "text": "Erneut versuchen",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.events": {
+      "text": "Ereignisse",
+      "en": "Events",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.raw": {
+      "text": "Rohdaten",
+      "en": "Raw",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.nothing": {
+      "text": "Noch nichts aufgezeichnet",
+      "en": "Nothing recorded yet",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.steps": {
+      "text": "Hier siehst du Schritt für Schritt, was {bot} und seine Engine in diesem Chat tun.",
+      "en": "What {bot} and its engine do in this chat shows here, step by step.",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.reload": {
+      "text": "Vom Datenträger neu laden",
+      "en": "Reload from disk",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.closeInspector": {
+      "text": "Inspektor schließen",
+      "en": "Close the Inspector",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.pictures": {
+      "text": "Bildsteuerung",
+      "en": "Picture controls",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.review": {
+      "text": "Bot prüfen",
+      "en": "Bot review",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.change": {
+      "text": "Bild ändern",
+      "en": "Change picture",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.to": {
+      "text": "An",
+      "en": "To",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.subject": {
+      "text": "Betreff",
+      "en": "Subject",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.answered": {
+      "text": "Beantwortet",
+      "en": "Answered",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.notNow": {
+      "text": "Jetzt nicht",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "de:ux.face-g4.setup": {
+      "text": "Desktop einrichten und steuern",
+      "en": "Desktop setup and controls",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.threads": {
+      "text": "Hilos del proyecto",
+      "en": "Project threads",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.panel": {
+      "text": "Hilos y contexto",
+      "en": "Threads and context",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.closePanel": {
+      "text": "Cerrar panel",
+      "en": "Close panel",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.move": {
+      "text": "Mover este hilo",
+      "en": "Move this thread",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.find": {
+      "text": "Buscar en este hilo",
+      "en": "Find in this thread",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.keep": {
+      "text": "Seguir trabajando",
+      "en": "Keep working",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.stopClose": {
+      "text": "Detener y cerrar",
+      "en": "Stop and close",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.close": {
+      "text": "¿Cerrar este proyecto?",
+      "en": "Close this project?",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.end": {
+      "text": "¿Terminar este proyecto?",
+      "en": "End this project?",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.archive": {
+      "text": "Archivar este proyecto",
+      "en": "Archive this project",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.archiveHelp": {
+      "text": "Desaparece de la barra lateral. Puedes recuperarlo.",
+      "en": "It leaves the sidebar. You can bring it back.",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.delete": {
+      "text": "Eliminar este proyecto",
+      "en": "Delete this project",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.deleteHelp": {
+      "text": "Se cancelan las tarjetas abiertas, se detiene el trabajo en curso y se pausan las rutinas.",
+      "en": "Open cards are cancelled, running work stops, routines pause.",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.source": {
+      "text": "1 archivo · guardado en Contexto",
+      "en": "1 file · kept in Context",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.sources": {
+      "text": "{count} archivos · guardados en Contexto",
+      "en": "{count} files · kept in Context",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.saved": {
+      "text": "Guardado",
+      "en": "Saved",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.you": {
+      "text": "Tú",
+      "en": "You",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.lead": {
+      "text": "Líder",
+      "en": "Lead",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.addBot": {
+      "text": "Añadir un bot",
+      "en": "Add a bot",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.empty": {
+      "text": "Aún no se recuerda nada de este proyecto.",
+      "en": "Nothing remembered for this project yet.",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.usage": {
+      "text": "Tokens esta semana · {total} en total",
+      "en": "AI usage this week · {total} units",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.stopAll": {
+      "text": "¿Detener todo el trabajo de este proyecto?",
+      "en": "Stop all work in this project?",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.running": {
+      "text": "En curso: {count}.",
+      "en": "{count} running now.",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.channel": {
+      "text": "Canal",
+      "en": "Channel",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.details": {
+      "text": "Detalles",
+      "en": "Details",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.channelDetails": {
+      "text": "Detalles del canal",
+      "en": "Channel details",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.responder": {
+      "text": "Quién responde por defecto",
+      "en": "Default responder",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.afterSave": {
+      "text": "El líder cambia al guardar",
+      "en": "Lead changes after Save",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.saving": {
+      "text": "Guardando…",
+      "en": "Saving…",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.everyone": {
+      "text": "Responden todos",
+      "en": "Everyone responds",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.mentions": {
+      "text": "Solo con mención",
+      "en": "Only when mentioned",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.leadName": {
+      "text": "Líder: {name}",
+      "en": "Lead: {name}",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.auto": {
+      "text": "Murage elige quién responde",
+      "en": "Murage picks who answers",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.members": {
+      "text": "Miembros · {count}",
+      "en": "Members · {count}",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.folder": {
+      "text": "Carpeta de trabajo",
+      "en": "Working folder",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.change": {
+      "text": "Cambiar",
+      "en": "Change",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.who": {
+      "text": "Quién responde",
+      "en": "Who answers",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.pinned": {
+      "text": "Fijado",
+      "en": "Pinned",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.choose": {
+      "text": "Elegir un bot",
+      "en": "Choose a bot",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.chief": {
+      "text": "Nuevo Chief of Staff",
+      "en": "New Chief of Staff",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.team": {
+      "text": "Ajustes del equipo",
+      "en": "Team settings",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.teamBots": {
+      "text": "Bots de este equipo",
+      "en": "Bots on this team",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.teamName": {
+      "text": "Nombre del equipo",
+      "en": "Team name",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.deleteTeam": {
+      "text": "Eliminar equipo",
+      "en": "Delete team",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.search": {
+      "text": "Buscar hilos",
+      "en": "Search threads",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.stale": {
+      "text": "Los miembros del canal cambiaron mientras el panel estaba abierto. Ciérralo y vuelve a intentarlo.",
+      "en": "This channel's members changed while the panel was open. Close it and try again.",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.copy": {
+      "text": "Copiar ID del chat",
+      "en": "Copy conversation ID",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.pauseOne": {
+      "text": "¿Pausar 1 rutina y mover este hilo a {name}?",
+      "en": "Pause 1 routine and move this thread to {name}?",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.pauseMany": {
+      "text": "¿Pausar {count} rutinas y mover este hilo a {name}?",
+      "en": "Pause {count} routines and move this thread to {name}?",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.pauseMove": {
+      "text": "Pausar y mover",
+      "en": "Pause and move",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.searchBots": {
+      "text": "Buscar bots",
+      "en": "Search bots",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.inPlace": {
+      "text": "Los bots trabajan en las carpetas originales. Los archivos se copian al proyecto.",
+      "en": "Bots work in folders where they are. Files are copied into the project.",
+      "verdict": "pass"
+    },
+    "es:ux.face-g3.copyFiles": {
+      "text": "Los archivos y las carpetas se copian al proyecto.",
+      "en": "Files and folders are copied into the project.",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.actions": {
+      "text": "Acciones para {name}",
+      "en": "Actions for {name}",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.closeUnsaved": {
+      "text": "Hay cambios sin guardar en {name}. El archivo en el disco no cambia. Perderás los cambios que no hayas guardado como borrador.",
+      "en": "{name} has unsaved changes. The file on disk stays as it is. You will lose any edits that were not saved as a draft.",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.all": {
+      "text": "Todos los chats",
+      "en": "All chats",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.dock": {
+      "text": "Acoplar",
+      "en": "Dock",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.undock": {
+      "text": "Desacoplar",
+      "en": "Undock",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.chats": {
+      "text": "Chats con {bot}",
+      "en": "Chats with {bot}",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.search": {
+      "text": "Buscar chats",
+      "en": "Search chats",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.sort": {
+      "text": "Ordenar chats",
+      "en": "Sort chats",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.rename": {
+      "text": "Renombrar",
+      "en": "Rename",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.continue": {
+      "text": "Seguir en un chat nuevo",
+      "en": "Continue in a new chat",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.pin": {
+      "text": "Fijar",
+      "en": "Pin",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.unpin": {
+      "text": "Desfijar",
+      "en": "Unpin",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.snooze": {
+      "text": "Posponer…",
+      "en": "Snooze…",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.unsnooze": {
+      "text": "Dejar de posponer",
+      "en": "Unsnooze",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.export": {
+      "text": "Exportar",
+      "en": "Export",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.delete": {
+      "text": "Eliminar",
+      "en": "Delete",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.exportCurrent": {
+      "text": "Exportar este chat",
+      "en": "Export this chat",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.exportHelp": {
+      "text": "Como archivo de texto. No puedes importarlo como bot.",
+      "en": "As a text file. Not a bot you can import.",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.new": {
+      "text": "Nuevo chat",
+      "en": "New chat",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.folder": {
+      "text": "Nuevo chat en carpeta…",
+      "en": "New chat in a folder…",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.older": {
+      "text": "Ver chats anteriores",
+      "en": "Show older chats",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.runs": {
+      "text": "Ver todas las ejecuciones",
+      "en": "Show every run",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.hideRuns": {
+      "text": "Ocultar ejecuciones",
+      "en": "Hide the runs",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.empty": {
+      "text": "No hay chats en esta vista",
+      "en": "No chats in this view",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.routine": {
+      "text": "Rutina",
+      "en": "Routine",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.post": {
+      "text": "Publicar en",
+      "en": "Post in",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.project": {
+      "text": "Proyecto · Principal",
+      "en": "Project · Main",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.channel": {
+      "text": "Canal",
+      "en": "Channel",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.file": {
+      "text": "Añadir un archivo",
+      "en": "Add a file",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.from": {
+      "text": "Desde este ordenador",
+      "en": "From this computer",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.private": {
+      "text": "Añadir desde un chat privado",
+      "en": "Add from a private chat",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.pick": {
+      "text": "Elige qué partes de un chat privado quieres compartir aquí",
+      "en": "Pick parts of a private chat to share here",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.attach": {
+      "text": "Adjuntar archivo",
+      "en": "Attach a file",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.runsOn": {
+      "text": "Se ejecuta en",
+      "en": "Runs on",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.how": {
+      "text": "Cómo funciona",
+      "en": "How this works",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.vm": {
+      "text": "Escritorio aparte en este ordenador",
+      "en": "Separate desktop on this computer",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.apart": {
+      "text": "Separado de tu escritorio",
+      "en": "Kept apart from your own desktop",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.auto": {
+      "text": "Un ordenador en la nube si lo hay. Si no, este.",
+      "en": "A cloud computer if there is one, else this one",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.cloud": {
+      "text": "Un escritorio alojado en la nube",
+      "en": "A hosted desktop",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.host": {
+      "text": "Este ordenador",
+      "en": "This computer",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.screen": {
+      "text": "{bot} usa tu propia pantalla",
+      "en": "{bot} uses your own screen",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.mac": {
+      "text": "Permitir que Murage use este Mac",
+      "en": "Allow Murage to use this Mac",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.permissions": {
+      "text": "Activa Accesibilidad y Grabación de pantalla. Luego pulsa Reintentar.",
+      "en": "Turn on Accessibility and Screen Recording, then press Try again.",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.relaunch": {
+      "text": "Puede que macOS te pida volver a abrir la app.",
+      "en": "macOS may ask you to reopen the app.",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.system": {
+      "text": "Abrir Ajustes del Sistema",
+      "en": "Open System Settings",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.retry": {
+      "text": "Reintentar",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.events": {
+      "text": "Eventos",
+      "en": "Events",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.raw": {
+      "text": "Datos sin procesar",
+      "en": "Raw",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.nothing": {
+      "text": "Aún no se ha registrado nada",
+      "en": "Nothing recorded yet",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.steps": {
+      "text": "Aquí verás paso a paso lo que hacen {bot} y su motor en este chat.",
+      "en": "What {bot} and its engine do in this chat shows here, step by step.",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.reload": {
+      "text": "Volver a cargar desde el disco",
+      "en": "Reload from disk",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.closeInspector": {
+      "text": "Cerrar el Inspector",
+      "en": "Close the Inspector",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.pictures": {
+      "text": "Controles de imagen",
+      "en": "Picture controls",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.review": {
+      "text": "Revisar el bot",
+      "en": "Bot review",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.change": {
+      "text": "Cambiar imagen",
+      "en": "Change picture",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.to": {
+      "text": "Para",
+      "en": "To",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.subject": {
+      "text": "Asunto",
+      "en": "Subject",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.answered": {
+      "text": "Respondido",
+      "en": "Answered",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.notNow": {
+      "text": "Ahora no",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "es:ux.face-g4.setup": {
+      "text": "Configuración y controles del escritorio",
+      "en": "Desktop setup and controls",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.threads": {
+      "text": "Fils du projet",
+      "en": "Project threads",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.panel": {
+      "text": "Fils et contexte",
+      "en": "Threads and context",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.closePanel": {
+      "text": "Fermer le panneau",
+      "en": "Close panel",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.move": {
+      "text": "Déplacer ce fil",
+      "en": "Move this thread",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.find": {
+      "text": "Chercher dans ce fil",
+      "en": "Find in this thread",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.keep": {
+      "text": "Continuer à travailler",
+      "en": "Keep working",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.stopClose": {
+      "text": "Arrêter et fermer",
+      "en": "Stop and close",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.close": {
+      "text": "Fermer ce projet ?",
+      "en": "Close this project?",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.end": {
+      "text": "Terminer ce projet ?",
+      "en": "End this project?",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.archive": {
+      "text": "Archiver ce projet",
+      "en": "Archive this project",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.archiveHelp": {
+      "text": "Il disparaît de la barre latérale. Tu peux le récupérer.",
+      "en": "It leaves the sidebar. You can bring it back.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.delete": {
+      "text": "Supprimer ce projet",
+      "en": "Delete this project",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.deleteHelp": {
+      "text": "Les cartes ouvertes sont annulées, le travail en cours s’arrête et les routines sont suspendues.",
+      "en": "Open cards are cancelled, running work stops, routines pause.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.source": {
+      "text": "1 fichier · dans Contexte",
+      "en": "1 file · kept in Context",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.sources": {
+      "text": "{count} fichiers · dans Contexte",
+      "en": "{count} files · kept in Context",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.saved": {
+      "text": "Enregistré",
+      "en": "Saved",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.you": {
+      "text": "Toi",
+      "en": "You",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.lead": {
+      "text": "Responsable",
+      "en": "Lead",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.addBot": {
+      "text": "Ajouter un bot",
+      "en": "Add a bot",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.empty": {
+      "text": "Rien en mémoire pour ce projet pour l’instant.",
+      "en": "Nothing remembered for this project yet.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.usage": {
+      "text": "Jetons cette semaine · {total} au total",
+      "en": "AI usage this week · {total} units",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.stopAll": {
+      "text": "Arrêter tout le travail sur ce projet ?",
+      "en": "Stop all work in this project?",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.running": {
+      "text": "En cours : {count}.",
+      "en": "{count} running now.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.channel": {
+      "text": "Canal",
+      "en": "Channel",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.details": {
+      "text": "Détails",
+      "en": "Details",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.channelDetails": {
+      "text": "Détails du canal",
+      "en": "Channel details",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.responder": {
+      "text": "Qui répond par défaut",
+      "en": "Default responder",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.afterSave": {
+      "text": "Le responsable change à l’enregistrement",
+      "en": "Lead changes after Save",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.saving": {
+      "text": "Enregistrement…",
+      "en": "Saving…",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.everyone": {
+      "text": "Tout le monde répond",
+      "en": "Everyone responds",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.mentions": {
+      "text": "Sur mention uniquement",
+      "en": "Only when mentioned",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.leadName": {
+      "text": "Responsable : {name}",
+      "en": "Lead: {name}",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.auto": {
+      "text": "Murage choisit qui répond",
+      "en": "Murage picks who answers",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.members": {
+      "text": "Membres · {count}",
+      "en": "Members · {count}",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.folder": {
+      "text": "Dossier de travail",
+      "en": "Working folder",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.change": {
+      "text": "Changer",
+      "en": "Change",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.who": {
+      "text": "Qui répond",
+      "en": "Who answers",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.pinned": {
+      "text": "Épinglé",
+      "en": "Pinned",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.choose": {
+      "text": "Choisir un bot",
+      "en": "Choose a bot",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.chief": {
+      "text": "Nouveau Chief of Staff",
+      "en": "New Chief of Staff",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.team": {
+      "text": "Réglages de l’équipe",
+      "en": "Team settings",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.teamBots": {
+      "text": "Bots de cette équipe",
+      "en": "Bots on this team",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.teamName": {
+      "text": "Nom de l’équipe",
+      "en": "Team name",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.deleteTeam": {
+      "text": "Supprimer l’équipe",
+      "en": "Delete team",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.search": {
+      "text": "Chercher un fil",
+      "en": "Search threads",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.stale": {
+      "text": "Les membres du canal ont changé pendant que le panneau était ouvert. Ferme-le et réessaie.",
+      "en": "This channel's members changed while the panel was open. Close it and try again.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.copy": {
+      "text": "Copier l’ID du chat",
+      "en": "Copy conversation ID",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.pauseOne": {
+      "text": "Suspendre 1 routine et déplacer ce fil vers {name} ?",
+      "en": "Pause 1 routine and move this thread to {name}?",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.pauseMany": {
+      "text": "Suspendre {count} routines et déplacer ce fil vers {name} ?",
+      "en": "Pause {count} routines and move this thread to {name}?",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.pauseMove": {
+      "text": "Suspendre et déplacer",
+      "en": "Pause and move",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.searchBots": {
+      "text": "Rechercher un bot",
+      "en": "Search bots",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.inPlace": {
+      "text": "Les bots travaillent dans les dossiers d’origine. Les fichiers sont copiés dans le projet.",
+      "en": "Bots work in folders where they are. Files are copied into the project.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g3.copyFiles": {
+      "text": "Les fichiers et les dossiers sont copiés dans le projet.",
+      "en": "Files and folders are copied into the project.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.actions": {
+      "text": "Actions pour {name}",
+      "en": "Actions for {name}",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.closeUnsaved": {
+      "text": "Tu as des modifications non enregistrées dans {name}. Le fichier sur le disque reste tel quel. Tu perdras les modifications que tu n’as pas enregistrées en brouillon.",
+      "en": "{name} has unsaved changes. The file on disk stays as it is. You will lose any edits that were not saved as a draft.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.all": {
+      "text": "Tous les chats",
+      "en": "All chats",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.dock": {
+      "text": "Ancrer",
+      "en": "Dock",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.undock": {
+      "text": "Détacher",
+      "en": "Undock",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.chats": {
+      "text": "Chats avec {bot}",
+      "en": "Chats with {bot}",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.search": {
+      "text": "Rechercher un chat",
+      "en": "Search chats",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.sort": {
+      "text": "Trier les chats",
+      "en": "Sort chats",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.rename": {
+      "text": "Renommer",
+      "en": "Rename",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.continue": {
+      "text": "Continuer dans un autre chat",
+      "en": "Continue in a new chat",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.pin": {
+      "text": "Épingler",
+      "en": "Pin",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.unpin": {
+      "text": "Désépingler",
+      "en": "Unpin",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.snooze": {
+      "text": "Reporter…",
+      "en": "Snooze…",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.unsnooze": {
+      "text": "Annuler le report",
+      "en": "Unsnooze",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.export": {
+      "text": "Exporter",
+      "en": "Export",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.delete": {
+      "text": "Supprimer",
+      "en": "Delete",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.exportCurrent": {
+      "text": "Exporter ce chat",
+      "en": "Export this chat",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.exportHelp": {
+      "text": "Un fichier texte que tu ne peux pas importer comme bot.",
+      "en": "As a text file. Not a bot you can import.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.new": {
+      "text": "Nouveau chat",
+      "en": "New chat",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.folder": {
+      "text": "Nouveau chat dans un dossier…",
+      "en": "New chat in a folder…",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.older": {
+      "text": "Voir les anciens chats",
+      "en": "Show older chats",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.runs": {
+      "text": "Voir toutes les exécutions",
+      "en": "Show every run",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.hideRuns": {
+      "text": "Masquer les exécutions",
+      "en": "Hide the runs",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.empty": {
+      "text": "Aucun chat dans cette vue",
+      "en": "No chats in this view",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.post": {
+      "text": "Publier dans",
+      "en": "Post in",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.project": {
+      "text": "Projet · Fil principal",
+      "en": "Project · Main",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.channel": {
+      "text": "Canal",
+      "en": "Channel",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.file": {
+      "text": "Ajouter un fichier",
+      "en": "Add a file",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.from": {
+      "text": "Depuis cet ordinateur",
+      "en": "From this computer",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.private": {
+      "text": "Ajouter depuis un chat privé",
+      "en": "Add from a private chat",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.pick": {
+      "text": "Choisis les extraits d’un chat privé à partager ici",
+      "en": "Pick parts of a private chat to share here",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.attach": {
+      "text": "Joindre un fichier",
+      "en": "Attach a file",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.runsOn": {
+      "text": "S’exécute sur",
+      "en": "Runs on",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.how": {
+      "text": "Comment ça marche",
+      "en": "How this works",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.vm": {
+      "text": "Bureau séparé sur cet ordinateur",
+      "en": "Separate desktop on this computer",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.apart": {
+      "text": "Isolé de ton bureau",
+      "en": "Kept apart from your own desktop",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.auto": {
+      "text": "Un ordinateur dans le cloud si disponible, sinon celui-ci",
+      "en": "A cloud computer if there is one, else this one",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.cloud": {
+      "text": "Un bureau hébergé en ligne",
+      "en": "A hosted desktop",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.host": {
+      "text": "Cet ordinateur",
+      "en": "This computer",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.screen": {
+      "text": "{bot} utilise ton écran",
+      "en": "{bot} uses your own screen",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.mac": {
+      "text": "Autoriser Murage à utiliser ce Mac",
+      "en": "Allow Murage to use this Mac",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.permissions": {
+      "text": "Active Accessibilité et Enregistrement de l’écran, puis appuie sur Réessayer.",
+      "en": "Turn on Accessibility and Screen Recording, then press Try again.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.relaunch": {
+      "text": "macOS peut te demander de rouvrir l’app.",
+      "en": "macOS may ask you to reopen the app.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.system": {
+      "text": "Ouvrir Réglages Système",
+      "en": "Open System Settings",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.retry": {
+      "text": "Réessayer",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.events": {
+      "text": "Événements",
+      "en": "Events",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.raw": {
+      "text": "Données brutes",
+      "en": "Raw",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.nothing": {
+      "text": "Rien d’enregistré pour le moment",
+      "en": "Nothing recorded yet",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.steps": {
+      "text": "Tu verras ici, étape par étape, ce que font {bot} et son moteur dans ce chat.",
+      "en": "What {bot} and its engine do in this chat shows here, step by step.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.reload": {
+      "text": "Recharger depuis le disque",
+      "en": "Reload from disk",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.closeInspector": {
+      "text": "Fermer l’Inspecteur",
+      "en": "Close the Inspector",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.pictures": {
+      "text": "Commandes de l’image",
+      "en": "Picture controls",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.review": {
+      "text": "Vérifier le bot",
+      "en": "Bot review",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.change": {
+      "text": "Changer l’image",
+      "en": "Change picture",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.to": {
+      "text": "À",
+      "en": "To",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.subject": {
+      "text": "Objet",
+      "en": "Subject",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.answered": {
+      "text": "Réponse donnée",
+      "en": "Answered",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.notNow": {
+      "text": "Pas maintenant",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g4.setup": {
+      "text": "Réglages et commandes du bureau",
+      "en": "Desktop setup and controls",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.snooze.done": {
+      "text": "{time} तक स्नूज़ किया।",
+      "en": "Snoozed until {time}.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.snooze.doneTomorrow": {
+      "text": "कल {time} तक स्नूज़ किया।",
+      "en": "Snoozed until tomorrow at {time}.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.snooze.hiddenOne": {
+      "text": "1 आइटम स्नूज़ किया गया।",
+      "en": "1 snoozed.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.snooze.hiddenMany": {
+      "text": "{n} आइटम स्नूज़ किए गए।",
+      "en": "{n} snoozed.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.threads": {
+      "text": "प्रोजेक्ट के थ्रेड",
+      "en": "Project threads",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.panel": {
+      "text": "थ्रेड और संदर्भ",
+      "en": "Threads and context",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.closePanel": {
+      "text": "पैनल बंद करें",
+      "en": "Close panel",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.move": {
+      "text": "यह थ्रेड ले जाएँ",
+      "en": "Move this thread",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.find": {
+      "text": "इस थ्रेड में खोजें",
+      "en": "Find in this thread",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.keep": {
+      "text": "काम जारी रखें",
+      "en": "Keep working",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.stopClose": {
+      "text": "रोककर बंद करें",
+      "en": "Stop and close",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.close": {
+      "text": "यह प्रोजेक्ट बंद करें?",
+      "en": "Close this project?",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.end": {
+      "text": "यह प्रोजेक्ट खत्म करें?",
+      "en": "End this project?",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.archive": {
+      "text": "प्रोजेक्ट आर्काइव करें",
+      "en": "Archive this project",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.archiveHelp": {
+      "text": "यह साइडबार से हट जाएगा। आप इसे वापस ला सकते हैं।",
+      "en": "It leaves the sidebar. You can bring it back.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.delete": {
+      "text": "प्रोजेक्ट हटाएँ",
+      "en": "Delete this project",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.deleteHelp": {
+      "text": "खुले कार्ड रद्द हो जाएँगे, चल रहा काम रुक जाएगा और रूटीन कुछ समय के लिए रुक जाएँगे।",
+      "en": "Open cards are cancelled, running work stops, routines pause.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.source": {
+      "text": "1 फ़ाइल · संदर्भ में सहेजी गई",
+      "en": "1 file · kept in Context",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.sources": {
+      "text": "{count} फ़ाइलें · संदर्भ में सहेजी गईं",
+      "en": "{count} files · kept in Context",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.saved": {
+      "text": "सहेजा गया",
+      "en": "Saved",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.you": {
+      "text": "आप",
+      "en": "You",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.lead": {
+      "text": "लीड",
+      "en": "Lead",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.addBot": {
+      "text": "बॉट जोड़ें",
+      "en": "Add a bot",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.empty": {
+      "text": "इस प्रोजेक्ट के लिए अभी कुछ याद नहीं रखा गया है।",
+      "en": "Nothing remembered for this project yet.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.usage": {
+      "text": "इस हफ़्ते के टोकन · कुल {total}",
+      "en": "AI usage this week · {total} units",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.stopAll": {
+      "text": "इस प्रोजेक्ट का सारा काम रोकें?",
+      "en": "Stop all work in this project?",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.running": {
+      "text": "अभी जारी: {count}।",
+      "en": "{count} running now.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.channel": {
+      "text": "चैनल",
+      "en": "Channel",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.details": {
+      "text": "विवरण",
+      "en": "Details",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.channelDetails": {
+      "text": "चैनल का विवरण",
+      "en": "Channel details",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.responder": {
+      "text": "आम तौर पर कौन जवाब देता है",
+      "en": "Default responder",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.afterSave": {
+      "text": "सहेजने पर लीड बदलेगा",
+      "en": "Lead changes after Save",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.saving": {
+      "text": "सहेजा जा रहा है…",
+      "en": "Saving…",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.everyone": {
+      "text": "सभी जवाब दें",
+      "en": "Everyone responds",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.mentions": {
+      "text": "सिर्फ़ ज़िक्र होने पर",
+      "en": "Only when mentioned",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.leadName": {
+      "text": "लीड: {name}",
+      "en": "Lead: {name}",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.auto": {
+      "text": "Murage चुनता है कि कौन जवाब दे",
+      "en": "Murage picks who answers",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.members": {
+      "text": "सदस्य · {count}",
+      "en": "Members · {count}",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.bots": {
+      "text": "{count} बॉट",
+      "en": "{count} bots",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.bot": {
+      "text": "1 बॉट",
+      "en": "1 bot",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.folder": {
+      "text": "कार्य फ़ोल्डर",
+      "en": "Working folder",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.change": {
+      "text": "बदलें",
+      "en": "Change",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.who": {
+      "text": "कौन जवाब देगा",
+      "en": "Who answers",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.pinned": {
+      "text": "पिन किया गया",
+      "en": "Pinned",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.choose": {
+      "text": "बॉट चुनें",
+      "en": "Choose a bot",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.chief": {
+      "text": "नया Chief of Staff",
+      "en": "New Chief of Staff",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.team": {
+      "text": "टीम की सेटिंग",
+      "en": "Team settings",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.teamBots": {
+      "text": "इस टीम के बॉट",
+      "en": "Bots on this team",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.teamName": {
+      "text": "टीम का नाम",
+      "en": "Team name",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.deleteTeam": {
+      "text": "टीम हटाएँ",
+      "en": "Delete team",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.search": {
+      "text": "थ्रेड खोजें",
+      "en": "Search threads",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.stale": {
+      "text": "पैनल खुला था तब चैनल के सदस्य बदल गए। पैनल बंद करके फिर कोशिश करें।",
+      "en": "This channel's members changed while the panel was open. Close it and try again.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.copy": {
+      "text": "चैट का आईडी कॉपी करें",
+      "en": "Copy conversation ID",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.pauseOne": {
+      "text": "1 रूटीन रोककर यह थ्रेड {name} में ले जाएँ?",
+      "en": "Pause 1 routine and move this thread to {name}?",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.pauseMany": {
+      "text": "{count} रूटीन रोककर यह थ्रेड {name} में ले जाएँ?",
+      "en": "Pause {count} routines and move this thread to {name}?",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.pauseMove": {
+      "text": "रोककर ले जाएँ",
+      "en": "Pause and move",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.searchBots": {
+      "text": "बॉट खोजें",
+      "en": "Search bots",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.inPlace": {
+      "text": "बॉट मूल फ़ोल्डर में ही काम करते हैं। फ़ाइलें प्रोजेक्ट में कॉपी की जाती हैं।",
+      "en": "Bots work in folders where they are. Files are copied into the project.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g3.copyFiles": {
+      "text": "फ़ाइलें और फ़ोल्डर प्रोजेक्ट में कॉपी किए जाते हैं।",
+      "en": "Files and folders are copied into the project.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.actions": {
+      "text": "{name} के लिए कार्रवाइयाँ",
+      "en": "Actions for {name}",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.closeUnsaved": {
+      "text": "{name} में कुछ बदलाव सहेजे नहीं गए हैं। डिस्क पर फ़ाइल जैसी है वैसी ही रहेगी। जो बदलाव आपने ड्राफ़्ट में नहीं सहेजे, वे खो जाएँगे।",
+      "en": "{name} has unsaved changes. The file on disk stays as it is. You will lose any edits that were not saved as a draft.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.all": {
+      "text": "सभी चैट",
+      "en": "All chats",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.dock": {
+      "text": "डॉक करें",
+      "en": "Dock",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.undock": {
+      "text": "डॉक से हटाएँ",
+      "en": "Undock",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.chats": {
+      "text": "{bot} के साथ चैट",
+      "en": "Chats with {bot}",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.search": {
+      "text": "चैट खोजें",
+      "en": "Search chats",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.sort": {
+      "text": "चैट का क्रम बदलें",
+      "en": "Sort chats",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.rename": {
+      "text": "नाम बदलें",
+      "en": "Rename",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.continue": {
+      "text": "नई चैट में जारी रखें",
+      "en": "Continue in a new chat",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.pin": {
+      "text": "पिन करें",
+      "en": "Pin",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.unpin": {
+      "text": "पिन हटाएँ",
+      "en": "Unpin",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.snooze": {
+      "text": "स्नूज़ करें…",
+      "en": "Snooze…",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.unsnooze": {
+      "text": "स्नूज़ हटाएँ",
+      "en": "Unsnooze",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.export": {
+      "text": "एक्सपोर्ट करें",
+      "en": "Export",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.delete": {
+      "text": "हटाएँ",
+      "en": "Delete",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.exportCurrent": {
+      "text": "यह चैट एक्सपोर्ट करें",
+      "en": "Export this chat",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.exportHelp": {
+      "text": "टेक्स्ट फ़ाइल के रूप में। इसे बॉट की तरह इंपोर्ट नहीं कर सकते।",
+      "en": "As a text file. Not a bot you can import.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.new": {
+      "text": "नई चैट",
+      "en": "New chat",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.folder": {
+      "text": "फ़ोल्डर में नई चैट…",
+      "en": "New chat in a folder…",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.older": {
+      "text": "पुरानी चैट दिखाएँ",
+      "en": "Show older chats",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.runs": {
+      "text": "सभी रन दिखाएँ",
+      "en": "Show every run",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.hideRuns": {
+      "text": "रन छिपाएँ",
+      "en": "Hide the runs",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.empty": {
+      "text": "यहाँ कोई चैट नहीं है",
+      "en": "No chats in this view",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.routine": {
+      "text": "रूटीन",
+      "en": "Routine",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.post": {
+      "text": "यहाँ पोस्ट करें",
+      "en": "Post in",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.project": {
+      "text": "प्रोजेक्ट · मुख्य चैट",
+      "en": "Project · Main",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.channel": {
+      "text": "चैनल",
+      "en": "Channel",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.file": {
+      "text": "फ़ाइल जोड़ें",
+      "en": "Add a file",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.from": {
+      "text": "इस कंप्यूटर से",
+      "en": "From this computer",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.private": {
+      "text": "निजी चैट से जोड़ें",
+      "en": "Add from a private chat",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.pick": {
+      "text": "निजी चैट के वे हिस्से चुनें जिन्हें आप यहाँ शेयर करना चाहते हैं",
+      "en": "Pick parts of a private chat to share here",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.attach": {
+      "text": "फ़ाइल अटैच करें",
+      "en": "Attach a file",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.runsOn": {
+      "text": "कहाँ चलता है",
+      "en": "Runs on",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.how": {
+      "text": "यह कैसे काम करता है",
+      "en": "How this works",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.vm": {
+      "text": "इस कंप्यूटर पर अलग डेस्कटॉप",
+      "en": "Separate desktop on this computer",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.apart": {
+      "text": "आपके डेस्कटॉप से अलग",
+      "en": "Kept apart from your own desktop",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.auto": {
+      "text": "क्लाउड कंप्यूटर उपलब्ध हो तो उस पर, वरना इसी पर",
+      "en": "A cloud computer if there is one, else this one",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.cloud": {
+      "text": "क्लाउड पर होस्ट किया गया डेस्कटॉप",
+      "en": "A hosted desktop",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.host": {
+      "text": "यह कंप्यूटर",
+      "en": "This computer",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.screen": {
+      "text": "{bot} आपकी अपनी स्क्रीन इस्तेमाल करता है",
+      "en": "{bot} uses your own screen",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.mac": {
+      "text": "Murage को यह Mac चलाने दें",
+      "en": "Allow Murage to use this Mac",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.permissions": {
+      "text": "ऐक्सेसिबिलिटी और स्क्रीन रिकॉर्डिंग चालू करें, फिर “फिर कोशिश करें” दबाएँ।",
+      "en": "Turn on Accessibility and Screen Recording, then press Try again.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.relaunch": {
+      "text": "macOS आपसे ऐप फिर से खोलने को कह सकता है।",
+      "en": "macOS may ask you to reopen the app.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.system": {
+      "text": "सिस्टम सेटिंग खोलें",
+      "en": "Open System Settings",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.retry": {
+      "text": "फिर कोशिश करें",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.events": {
+      "text": "इवेंट",
+      "en": "Events",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.raw": {
+      "text": "मूल डेटा",
+      "en": "Raw",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.nothing": {
+      "text": "अभी कुछ रिकॉर्ड नहीं हुआ है",
+      "en": "Nothing recorded yet",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.steps": {
+      "text": "इस चैट में {bot} और उसका इंजन जो करते हैं, वह यहाँ एक-एक चरण में दिखेगा।",
+      "en": "What {bot} and its engine do in this chat shows here, step by step.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.reload": {
+      "text": "डिस्क से फिर लोड करें",
+      "en": "Reload from disk",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.closeInspector": {
+      "text": "इंस्पेक्टर बंद करें",
+      "en": "Close the Inspector",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.pictures": {
+      "text": "तस्वीर के कंट्रोल",
+      "en": "Picture controls",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.review": {
+      "text": "बॉट की जाँच",
+      "en": "Bot review",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.change": {
+      "text": "तस्वीर बदलें",
+      "en": "Change picture",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.to": {
+      "text": "प्रति",
+      "en": "To",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.cc": {
+      "text": "सीसी",
+      "en": "Cc",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.subject": {
+      "text": "विषय",
+      "en": "Subject",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.answered": {
+      "text": "जवाब दिया गया",
+      "en": "Answered",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.notNow": {
+      "text": "अभी नहीं",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g4.setup": {
+      "text": "डेस्कटॉप सेटअप और कंट्रोल",
+      "en": "Desktop setup and controls",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.snooze.done": {
+      "text": "{time}までスヌーズしました。",
+      "en": "Snoozed until {time}.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.snooze.doneTomorrow": {
+      "text": "明日の{time}までスヌーズしました。",
+      "en": "Snoozed until tomorrow at {time}.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.snooze.hiddenOne": {
+      "text": "1件をスヌーズ中。",
+      "en": "1 snoozed.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.snooze.hiddenMany": {
+      "text": "{n}件をスヌーズ中。",
+      "en": "{n} snoozed.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.threads": {
+      "text": "プロジェクトのスレッド",
+      "en": "Project threads",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.panel": {
+      "text": "スレッドとコンテキスト",
+      "en": "Threads and context",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.closePanel": {
+      "text": "パネルを閉じる",
+      "en": "Close panel",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.move": {
+      "text": "このスレッドを移動",
+      "en": "Move this thread",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.find": {
+      "text": "このスレッドを検索",
+      "en": "Find in this thread",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.keep": {
+      "text": "作業を続ける",
+      "en": "Keep working",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.stopClose": {
+      "text": "停止して閉じる",
+      "en": "Stop and close",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.close": {
+      "text": "このプロジェクトを閉じますか？",
+      "en": "Close this project?",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.end": {
+      "text": "このプロジェクトを終了しますか？",
+      "en": "End this project?",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.archive": {
+      "text": "プロジェクトをアーカイブ",
+      "en": "Archive this project",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.archiveHelp": {
+      "text": "サイドバーから消えます。あとで戻せます。",
+      "en": "It leaves the sidebar. You can bring it back.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.delete": {
+      "text": "プロジェクトを削除",
+      "en": "Delete this project",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.deleteHelp": {
+      "text": "未完了のカードはキャンセルされ、進行中の作業は停止し、ルーティンは一時停止します。",
+      "en": "Open cards are cancelled, running work stops, routines pause.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.source": {
+      "text": "ファイル 1 件 · コンテキストに保存済み",
+      "en": "1 file · kept in Context",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.sources": {
+      "text": "ファイル {count} 件 · コンテキストに保存済み",
+      "en": "{count} files · kept in Context",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.saved": {
+      "text": "保存しました",
+      "en": "Saved",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.you": {
+      "text": "あなた",
+      "en": "You",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.lead": {
+      "text": "リーダー",
+      "en": "Lead",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.addBot": {
+      "text": "ボットを追加",
+      "en": "Add a bot",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.empty": {
+      "text": "このプロジェクトで覚えたことはまだありません。",
+      "en": "Nothing remembered for this project yet.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.usage": {
+      "text": "今週のトークン · 合計 {total}",
+      "en": "AI usage this week · {total} units",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.stopAll": {
+      "text": "このプロジェクトの作業をすべて停止しますか？",
+      "en": "Stop all work in this project?",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.running": {
+      "text": "実行中：{count} 件。",
+      "en": "{count} running now.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.channel": {
+      "text": "チャンネル",
+      "en": "Channel",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.details": {
+      "text": "詳細",
+      "en": "Details",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.channelDetails": {
+      "text": "チャンネルの詳細",
+      "en": "Channel details",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.responder": {
+      "text": "通常の応答者",
+      "en": "Default responder",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.afterSave": {
+      "text": "保存するとリーダーが変わります",
+      "en": "Lead changes after Save",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.saving": {
+      "text": "保存中…",
+      "en": "Saving…",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.everyone": {
+      "text": "全員が返信",
+      "en": "Everyone responds",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.mentions": {
+      "text": "メンション時のみ",
+      "en": "Only when mentioned",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.leadName": {
+      "text": "リーダー：{name}",
+      "en": "Lead: {name}",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.auto": {
+      "text": "Murage が返信するボットを選択",
+      "en": "Murage picks who answers",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.members": {
+      "text": "メンバー · {count}",
+      "en": "Members · {count}",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.bots": {
+      "text": "ボット {count} 体",
+      "en": "{count} bots",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.bot": {
+      "text": "ボット 1 体",
+      "en": "1 bot",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.folder": {
+      "text": "作業フォルダー",
+      "en": "Working folder",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.change": {
+      "text": "変更",
+      "en": "Change",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.who": {
+      "text": "返信するボット",
+      "en": "Who answers",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.pinned": {
+      "text": "ピン留め",
+      "en": "Pinned",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.choose": {
+      "text": "ボットを選択",
+      "en": "Choose a bot",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.chief": {
+      "text": "新しい Chief of Staff",
+      "en": "New Chief of Staff",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.team": {
+      "text": "チーム設定",
+      "en": "Team settings",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.teamBots": {
+      "text": "このチームのボット",
+      "en": "Bots on this team",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.teamName": {
+      "text": "チーム名",
+      "en": "Team name",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.deleteTeam": {
+      "text": "チームを削除",
+      "en": "Delete team",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.search": {
+      "text": "スレッドを検索",
+      "en": "Search threads",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.stale": {
+      "text": "パネルを開いている間にチャンネルのメンバーが変わりました。パネルを閉じてもう一度お試しください。",
+      "en": "This channel's members changed while the panel was open. Close it and try again.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.copy": {
+      "text": "チャット ID をコピー",
+      "en": "Copy conversation ID",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.pauseOne": {
+      "text": "ルーティンを 1 件一時停止し、このスレッドを {name} に移動しますか？",
+      "en": "Pause 1 routine and move this thread to {name}?",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.pauseMany": {
+      "text": "ルーティンを {count} 件一時停止し、このスレッドを {name} に移動しますか？",
+      "en": "Pause {count} routines and move this thread to {name}?",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.pauseMove": {
+      "text": "一時停止して移動",
+      "en": "Pause and move",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.searchBots": {
+      "text": "ボットを検索",
+      "en": "Search bots",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.inPlace": {
+      "text": "ボットは元のフォルダーで直接作業します。ファイルはプロジェクトにコピーされます。",
+      "en": "Bots work in folders where they are. Files are copied into the project.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g3.copyFiles": {
+      "text": "ファイルとフォルダーはプロジェクトにコピーされます。",
+      "en": "Files and folders are copied into the project.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.actions": {
+      "text": "{name} の操作",
+      "en": "Actions for {name}",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.closeUnsaved": {
+      "text": "{name} に未保存の変更があります。ディスク上のファイルはそのまま残ります。下書きに保存していない変更は失われます。",
+      "en": "{name} has unsaved changes. The file on disk stays as it is. You will lose any edits that were not saved as a draft.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.all": {
+      "text": "すべてのチャット",
+      "en": "All chats",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.dock": {
+      "text": "ドッキング",
+      "en": "Dock",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.undock": {
+      "text": "ドッキング解除",
+      "en": "Undock",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.chats": {
+      "text": "{bot} とのチャット",
+      "en": "Chats with {bot}",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.search": {
+      "text": "チャットを検索",
+      "en": "Search chats",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.sort": {
+      "text": "チャットを並べ替え",
+      "en": "Sort chats",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.rename": {
+      "text": "名前を変更",
+      "en": "Rename",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.continue": {
+      "text": "新しいチャットで続ける",
+      "en": "Continue in a new chat",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.pin": {
+      "text": "ピン留め",
+      "en": "Pin",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.unpin": {
+      "text": "ピン留めを外す",
+      "en": "Unpin",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.snooze": {
+      "text": "スヌーズ…",
+      "en": "Snooze…",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.unsnooze": {
+      "text": "スヌーズを解除",
+      "en": "Unsnooze",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.export": {
+      "text": "書き出す",
+      "en": "Export",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.delete": {
+      "text": "削除",
+      "en": "Delete",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.exportCurrent": {
+      "text": "このチャットを書き出す",
+      "en": "Export this chat",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.exportHelp": {
+      "text": "テキストファイルです。ボットとしては読み込めません。",
+      "en": "As a text file. Not a bot you can import.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.new": {
+      "text": "新しいチャット",
+      "en": "New chat",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.folder": {
+      "text": "フォルダーで新規チャット…",
+      "en": "New chat in a folder…",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.older": {
+      "text": "以前のチャットを表示",
+      "en": "Show older chats",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.runs": {
+      "text": "すべての実行履歴を表示",
+      "en": "Show every run",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.hideRuns": {
+      "text": "実行履歴を隠す",
+      "en": "Hide the runs",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.empty": {
+      "text": "この表示に該当するチャットはありません",
+      "en": "No chats in this view",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.routine": {
+      "text": "ルーティン",
+      "en": "Routine",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.post": {
+      "text": "投稿先",
+      "en": "Post in",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.project": {
+      "text": "プロジェクト · メイン",
+      "en": "Project · Main",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.channel": {
+      "text": "チャンネル",
+      "en": "Channel",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.file": {
+      "text": "ファイルを追加",
+      "en": "Add a file",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.from": {
+      "text": "このコンピューターから",
+      "en": "From this computer",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.private": {
+      "text": "非公開チャットから追加",
+      "en": "Add from a private chat",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.pick": {
+      "text": "ここで共有する非公開チャットの部分を選択",
+      "en": "Pick parts of a private chat to share here",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.attach": {
+      "text": "ファイルを添付",
+      "en": "Attach a file",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.runsOn": {
+      "text": "実行環境",
+      "en": "Runs on",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.how": {
+      "text": "仕組み",
+      "en": "How this works",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.vm": {
+      "text": "このコンピューター上の別のデスクトップ",
+      "en": "Separate desktop on this computer",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.apart": {
+      "text": "自分のデスクトップとは分離されています",
+      "en": "Kept apart from your own desktop",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.auto": {
+      "text": "クラウドのコンピューターがあればそちらを、なければこのコンピューターを使用",
+      "en": "A cloud computer if there is one, else this one",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.cloud": {
+      "text": "クラウド上のデスクトップ",
+      "en": "A hosted desktop",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.host": {
+      "text": "このコンピューター",
+      "en": "This computer",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.screen": {
+      "text": "{bot} があなたの画面を使います",
+      "en": "{bot} uses your own screen",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.mac": {
+      "text": "Murage にこの Mac の操作を許可",
+      "en": "Allow Murage to use this Mac",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.permissions": {
+      "text": "「アクセシビリティ」と「画面収録」をオンにして、「もう一度試す」を押してください。",
+      "en": "Turn on Accessibility and Screen Recording, then press Try again.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.relaunch": {
+      "text": "macOS からアプリを開き直すよう求められることがあります。",
+      "en": "macOS may ask you to reopen the app.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.system": {
+      "text": "システム設定を開く",
+      "en": "Open System Settings",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.retry": {
+      "text": "もう一度試す",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.events": {
+      "text": "イベント",
+      "en": "Events",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.raw": {
+      "text": "生データ",
+      "en": "Raw",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.nothing": {
+      "text": "まだ記録はありません",
+      "en": "Nothing recorded yet",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.steps": {
+      "text": "このチャットでの {bot} とそのエンジンの動きが、順を追ってここに表示されます。",
+      "en": "What {bot} and its engine do in this chat shows here, step by step.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.reload": {
+      "text": "ディスクから再読み込み",
+      "en": "Reload from disk",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.closeInspector": {
+      "text": "インスペクタを閉じる",
+      "en": "Close the Inspector",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.pictures": {
+      "text": "画像の操作",
+      "en": "Picture controls",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.review": {
+      "text": "ボットの確認",
+      "en": "Bot review",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.change": {
+      "text": "画像を変更",
+      "en": "Change picture",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.to": {
+      "text": "宛先",
+      "en": "To",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.subject": {
+      "text": "件名",
+      "en": "Subject",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.answered": {
+      "text": "回答済み",
+      "en": "Answered",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.notNow": {
+      "text": "今はしない",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g4.setup": {
+      "text": "デスクトップの設定と操作",
+      "en": "Desktop setup and controls",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.threads": {
+      "text": "Conversas do projeto",
+      "en": "Project threads",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.panel": {
+      "text": "Conversas e contexto",
+      "en": "Threads and context",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.closePanel": {
+      "text": "Fechar painel",
+      "en": "Close panel",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.move": {
+      "text": "Mover esta conversa",
+      "en": "Move this thread",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.find": {
+      "text": "Buscar nesta conversa",
+      "en": "Find in this thread",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.keep": {
+      "text": "Continuar trabalhando",
+      "en": "Keep working",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.stopClose": {
+      "text": "Parar e fechar",
+      "en": "Stop and close",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.close": {
+      "text": "Fechar este projeto?",
+      "en": "Close this project?",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.end": {
+      "text": "Encerrar este projeto?",
+      "en": "End this project?",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.archive": {
+      "text": "Arquivar este projeto",
+      "en": "Archive this project",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.archiveHelp": {
+      "text": "Ele sai da barra lateral. Você pode trazê-lo de volta.",
+      "en": "It leaves the sidebar. You can bring it back.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.delete": {
+      "text": "Excluir este projeto",
+      "en": "Delete this project",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.deleteHelp": {
+      "text": "Os cartões abertos são cancelados, o trabalho em andamento para e as rotinas ficam em pausa.",
+      "en": "Open cards are cancelled, running work stops, routines pause.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.source": {
+      "text": "1 arquivo · salvo em Contexto",
+      "en": "1 file · kept in Context",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.sources": {
+      "text": "{count} arquivos · salvos em Contexto",
+      "en": "{count} files · kept in Context",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.saved": {
+      "text": "Salvo",
+      "en": "Saved",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.you": {
+      "text": "Você",
+      "en": "You",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.lead": {
+      "text": "Líder",
+      "en": "Lead",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.addBot": {
+      "text": "Adicionar um bot",
+      "en": "Add a bot",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.empty": {
+      "text": "Ainda não há nada na memória deste projeto.",
+      "en": "Nothing remembered for this project yet.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.usage": {
+      "text": "Tokens nesta semana · {total} no total",
+      "en": "AI usage this week · {total} units",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.stopAll": {
+      "text": "Parar todo o trabalho deste projeto?",
+      "en": "Stop all work in this project?",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.running": {
+      "text": "Em andamento: {count}.",
+      "en": "{count} running now.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.channel": {
+      "text": "Canal",
+      "en": "Channel",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.details": {
+      "text": "Detalhes",
+      "en": "Details",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.channelDetails": {
+      "text": "Detalhes do canal",
+      "en": "Channel details",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.responder": {
+      "text": "Quem responde por padrão",
+      "en": "Default responder",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.afterSave": {
+      "text": "O líder muda ao salvar",
+      "en": "Lead changes after Save",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.saving": {
+      "text": "Salvando…",
+      "en": "Saving…",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.everyone": {
+      "text": "Todos respondem",
+      "en": "Everyone responds",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.mentions": {
+      "text": "Só se houver menção",
+      "en": "Only when mentioned",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.leadName": {
+      "text": "Líder: {name}",
+      "en": "Lead: {name}",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.auto": {
+      "text": "O Murage escolhe quem responde",
+      "en": "Murage picks who answers",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.members": {
+      "text": "Membros · {count}",
+      "en": "Members · {count}",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.folder": {
+      "text": "Pasta de trabalho",
+      "en": "Working folder",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.change": {
+      "text": "Alterar",
+      "en": "Change",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.who": {
+      "text": "Quem responde",
+      "en": "Who answers",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.pinned": {
+      "text": "Fixada",
+      "en": "Pinned",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.choose": {
+      "text": "Escolher um bot",
+      "en": "Choose a bot",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.chief": {
+      "text": "Novo Chief of Staff",
+      "en": "New Chief of Staff",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.team": {
+      "text": "Configurações da equipe",
+      "en": "Team settings",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.teamBots": {
+      "text": "Bots desta equipe",
+      "en": "Bots on this team",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.teamName": {
+      "text": "Nome da equipe",
+      "en": "Team name",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.deleteTeam": {
+      "text": "Excluir equipe",
+      "en": "Delete team",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.search": {
+      "text": "Buscar conversas",
+      "en": "Search threads",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.stale": {
+      "text": "Os membros do canal mudaram enquanto o painel estava aberto. Feche o painel e tente de novo.",
+      "en": "This channel's members changed while the panel was open. Close it and try again.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.copy": {
+      "text": "Copiar ID da conversa",
+      "en": "Copy conversation ID",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.pauseOne": {
+      "text": "Pausar 1 rotina e mover esta conversa para {name}?",
+      "en": "Pause 1 routine and move this thread to {name}?",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.pauseMany": {
+      "text": "Pausar {count} rotinas e mover esta conversa para {name}?",
+      "en": "Pause {count} routines and move this thread to {name}?",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.pauseMove": {
+      "text": "Pausar e mover",
+      "en": "Pause and move",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.searchBots": {
+      "text": "Buscar bots",
+      "en": "Search bots",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.inPlace": {
+      "text": "Os bots trabalham nas pastas originais. Os arquivos são copiados para o projeto.",
+      "en": "Bots work in folders where they are. Files are copied into the project.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g3.copyFiles": {
+      "text": "Os arquivos e as pastas são copiados para o projeto.",
+      "en": "Files and folders are copied into the project.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.actions": {
+      "text": "Ações para {name}",
+      "en": "Actions for {name}",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.closeUnsaved": {
+      "text": "Há alterações não salvas em {name}. O arquivo no disco fica como está. Você perderá as alterações que não salvou como rascunho.",
+      "en": "{name} has unsaved changes. The file on disk stays as it is. You will lose any edits that were not saved as a draft.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.all": {
+      "text": "Todos os chats",
+      "en": "All chats",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.dock": {
+      "text": "Acoplar",
+      "en": "Dock",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.undock": {
+      "text": "Desacoplar",
+      "en": "Undock",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.chats": {
+      "text": "Chats com {bot}",
+      "en": "Chats with {bot}",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.search": {
+      "text": "Buscar chats",
+      "en": "Search chats",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.sort": {
+      "text": "Ordenar chats",
+      "en": "Sort chats",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.rename": {
+      "text": "Renomear",
+      "en": "Rename",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.continue": {
+      "text": "Continuar em novo chat",
+      "en": "Continue in a new chat",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.pin": {
+      "text": "Fixar",
+      "en": "Pin",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.unpin": {
+      "text": "Desafixar",
+      "en": "Unpin",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.snooze": {
+      "text": "Adiar…",
+      "en": "Snooze…",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.unsnooze": {
+      "text": "Cancelar adiamento",
+      "en": "Unsnooze",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.export": {
+      "text": "Exportar",
+      "en": "Export",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.delete": {
+      "text": "Excluir",
+      "en": "Delete",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.exportCurrent": {
+      "text": "Exportar este chat",
+      "en": "Export this chat",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.exportHelp": {
+      "text": "Como arquivo de texto. Não dá para importar como bot.",
+      "en": "As a text file. Not a bot you can import.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.new": {
+      "text": "Novo chat",
+      "en": "New chat",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.folder": {
+      "text": "Novo chat em uma pasta…",
+      "en": "New chat in a folder…",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.older": {
+      "text": "Ver chats anteriores",
+      "en": "Show older chats",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.runs": {
+      "text": "Ver todas as execuções",
+      "en": "Show every run",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.hideRuns": {
+      "text": "Ocultar execuções",
+      "en": "Hide the runs",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.empty": {
+      "text": "Nenhum chat nesta visualização",
+      "en": "No chats in this view",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.routine": {
+      "text": "Rotina",
+      "en": "Routine",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.post": {
+      "text": "Publicar em",
+      "en": "Post in",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.project": {
+      "text": "Projeto · Principal",
+      "en": "Project · Main",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.channel": {
+      "text": "Canal",
+      "en": "Channel",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.file": {
+      "text": "Adicionar arquivo",
+      "en": "Add a file",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.from": {
+      "text": "Deste computador",
+      "en": "From this computer",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.private": {
+      "text": "Adicionar de um chat privado",
+      "en": "Add from a private chat",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.pick": {
+      "text": "Escolha trechos de um chat privado para compartilhar aqui",
+      "en": "Pick parts of a private chat to share here",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.attach": {
+      "text": "Anexar arquivo",
+      "en": "Attach a file",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.runsOn": {
+      "text": "Executar em",
+      "en": "Runs on",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.how": {
+      "text": "Como funciona",
+      "en": "How this works",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.vm": {
+      "text": "Área de trabalho separada neste computador",
+      "en": "Separate desktop on this computer",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.apart": {
+      "text": "Isolada da sua área de trabalho",
+      "en": "Kept apart from your own desktop",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.auto": {
+      "text": "Um computador na nuvem, se houver. Senão, este.",
+      "en": "A cloud computer if there is one, else this one",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.cloud": {
+      "text": "Área de trabalho na nuvem",
+      "en": "A hosted desktop",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.host": {
+      "text": "Este computador",
+      "en": "This computer",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.screen": {
+      "text": "{bot} usa a sua própria tela",
+      "en": "{bot} uses your own screen",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.mac": {
+      "text": "Permitir que o Murage use este Mac",
+      "en": "Allow Murage to use this Mac",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.permissions": {
+      "text": "Ative Acessibilidade e Gravação de Tela. Depois, clique em Tentar de novo.",
+      "en": "Turn on Accessibility and Screen Recording, then press Try again.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.relaunch": {
+      "text": "O macOS pode pedir que você reabra o app.",
+      "en": "macOS may ask you to reopen the app.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.system": {
+      "text": "Abrir Ajustes do Sistema",
+      "en": "Open System Settings",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.retry": {
+      "text": "Tentar de novo",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.events": {
+      "text": "Eventos",
+      "en": "Events",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.raw": {
+      "text": "Dados brutos",
+      "en": "Raw",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.nothing": {
+      "text": "Nada registrado ainda",
+      "en": "Nothing recorded yet",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.steps": {
+      "text": "Aqui você vê, passo a passo, o que {bot} e seu motor fazem neste chat.",
+      "en": "What {bot} and its engine do in this chat shows here, step by step.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.reload": {
+      "text": "Recarregar do disco",
+      "en": "Reload from disk",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.closeInspector": {
+      "text": "Fechar o Inspetor",
+      "en": "Close the Inspector",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.pictures": {
+      "text": "Controles da imagem",
+      "en": "Picture controls",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.review": {
+      "text": "Revisar bot",
+      "en": "Bot review",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.change": {
+      "text": "Alterar imagem",
+      "en": "Change picture",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.to": {
+      "text": "Para",
+      "en": "To",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.subject": {
+      "text": "Assunto",
+      "en": "Subject",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.answered": {
+      "text": "Respondido",
+      "en": "Answered",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.notNow": {
+      "text": "Agora não",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g4.setup": {
+      "text": "Configuração e controles da área de trabalho",
+      "en": "Desktop setup and controls",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.threads": {
+      "text": "项目话题",
+      "en": "Project threads",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.panel": {
+      "text": "话题和上下文",
+      "en": "Threads and context",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.closePanel": {
+      "text": "关闭面板",
+      "en": "Close panel",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.move": {
+      "text": "移动此话题",
+      "en": "Move this thread",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.find": {
+      "text": "在此话题中搜索",
+      "en": "Find in this thread",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.keep": {
+      "text": "继续工作",
+      "en": "Keep working",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.stopClose": {
+      "text": "停止并关闭",
+      "en": "Stop and close",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.close": {
+      "text": "关闭此项目？",
+      "en": "Close this project?",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.end": {
+      "text": "结束此项目？",
+      "en": "End this project?",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.archive": {
+      "text": "归档此项目",
+      "en": "Archive this project",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.archiveHelp": {
+      "text": "项目会从侧边栏消失，之后可以恢复。",
+      "en": "It leaves the sidebar. You can bring it back.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.delete": {
+      "text": "删除此项目",
+      "en": "Delete this project",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.deleteHelp": {
+      "text": "未完成的卡片会取消，正在进行的工作会停止，例行任务会暂停。",
+      "en": "Open cards are cancelled, running work stops, routines pause.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.source": {
+      "text": "1 个文件 · 已存入上下文",
+      "en": "1 file · kept in Context",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.sources": {
+      "text": "{count} 个文件 · 已存入上下文",
+      "en": "{count} files · kept in Context",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.saved": {
+      "text": "已保存",
+      "en": "Saved",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.you": {
+      "text": "你",
+      "en": "You",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.lead": {
+      "text": "负责人",
+      "en": "Lead",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.addBot": {
+      "text": "添加机器人",
+      "en": "Add a bot",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.empty": {
+      "text": "还没记住这个项目的任何内容。",
+      "en": "Nothing remembered for this project yet.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.usage": {
+      "text": "本周令牌 · 共 {total}",
+      "en": "AI usage this week · {total} units",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.stopAll": {
+      "text": "停止此项目中的所有工作？",
+      "en": "Stop all work in this project?",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.running": {
+      "text": "正在运行 {count} 项。",
+      "en": "{count} running now.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.channel": {
+      "text": "频道",
+      "en": "Channel",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.details": {
+      "text": "详细信息",
+      "en": "Details",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.channelDetails": {
+      "text": "频道详情",
+      "en": "Channel details",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.responder": {
+      "text": "默认回复者",
+      "en": "Default responder",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.afterSave": {
+      "text": "保存后更换负责人",
+      "en": "Lead changes after Save",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.saving": {
+      "text": "保存中…",
+      "en": "Saving…",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.everyone": {
+      "text": "所有人都回复",
+      "en": "Everyone responds",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.mentions": {
+      "text": "仅在被提及时",
+      "en": "Only when mentioned",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.leadName": {
+      "text": "负责人：{name}",
+      "en": "Lead: {name}",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.auto": {
+      "text": "由 Murage 选择谁来回复",
+      "en": "Murage picks who answers",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.members": {
+      "text": "成员 · {count}",
+      "en": "Members · {count}",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.bots": {
+      "text": "{count} 个机器人",
+      "en": "{count} bots",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.bot": {
+      "text": "1 个机器人",
+      "en": "1 bot",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.folder": {
+      "text": "工作文件夹",
+      "en": "Working folder",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.change": {
+      "text": "更改",
+      "en": "Change",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.who": {
+      "text": "谁来回复",
+      "en": "Who answers",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.pinned": {
+      "text": "已置顶",
+      "en": "Pinned",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.choose": {
+      "text": "选择机器人",
+      "en": "Choose a bot",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.chief": {
+      "text": "新任 Chief of Staff",
+      "en": "New Chief of Staff",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.team": {
+      "text": "团队设置",
+      "en": "Team settings",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.teamBots": {
+      "text": "团队中的机器人",
+      "en": "Bots on this team",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.teamName": {
+      "text": "团队名称",
+      "en": "Team name",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.deleteTeam": {
+      "text": "删除团队",
+      "en": "Delete team",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.search": {
+      "text": "搜索话题",
+      "en": "Search threads",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.stale": {
+      "text": "面板打开期间，频道成员有变动。请关闭面板后重试。",
+      "en": "This channel's members changed while the panel was open. Close it and try again.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.copy": {
+      "text": "复制对话 ID",
+      "en": "Copy conversation ID",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.pauseOne": {
+      "text": "暂停 1 个例行任务并将此话题移至 {name}？",
+      "en": "Pause 1 routine and move this thread to {name}?",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.pauseMany": {
+      "text": "暂停 {count} 个例行任务并将此话题移至 {name}？",
+      "en": "Pause {count} routines and move this thread to {name}?",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.pauseMove": {
+      "text": "暂停并移动",
+      "en": "Pause and move",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.searchBots": {
+      "text": "搜索机器人",
+      "en": "Search bots",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.inPlace": {
+      "text": "机器人直接在原文件夹中工作。文件会复制到项目中。",
+      "en": "Bots work in folders where they are. Files are copied into the project.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g3.copyFiles": {
+      "text": "文件和文件夹都会复制到项目中。",
+      "en": "Files and folders are copied into the project.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.actions": {
+      "text": "{name} 的操作",
+      "en": "Actions for {name}",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.closeUnsaved": {
+      "text": "{name} 有未保存的更改。磁盘上的文件保持原样。未存为草稿的更改将丢失。",
+      "en": "{name} has unsaved changes. The file on disk stays as it is. You will lose any edits that were not saved as a draft.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.all": {
+      "text": "所有聊天",
+      "en": "All chats",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.dock": {
+      "text": "停靠",
+      "en": "Dock",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.undock": {
+      "text": "取消停靠",
+      "en": "Undock",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.chats": {
+      "text": "与 {bot} 的聊天",
+      "en": "Chats with {bot}",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.search": {
+      "text": "搜索聊天",
+      "en": "Search chats",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.sort": {
+      "text": "聊天排序",
+      "en": "Sort chats",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.rename": {
+      "text": "重命名",
+      "en": "Rename",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.continue": {
+      "text": "在新聊天中继续",
+      "en": "Continue in a new chat",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.pin": {
+      "text": "置顶",
+      "en": "Pin",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.unpin": {
+      "text": "取消置顶",
+      "en": "Unpin",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.snooze": {
+      "text": "推迟…",
+      "en": "Snooze…",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.unsnooze": {
+      "text": "取消推迟",
+      "en": "Unsnooze",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.export": {
+      "text": "导出",
+      "en": "Export",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.delete": {
+      "text": "删除",
+      "en": "Delete",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.exportCurrent": {
+      "text": "导出此聊天",
+      "en": "Export this chat",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.exportHelp": {
+      "text": "导出为文本文件，无法作为机器人导入。",
+      "en": "As a text file. Not a bot you can import.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.new": {
+      "text": "新聊天",
+      "en": "New chat",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.folder": {
+      "text": "在文件夹中新建聊天…",
+      "en": "New chat in a folder…",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.older": {
+      "text": "显示更早的聊天",
+      "en": "Show older chats",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.runs": {
+      "text": "显示所有运行记录",
+      "en": "Show every run",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.hideRuns": {
+      "text": "隐藏运行记录",
+      "en": "Hide the runs",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.empty": {
+      "text": "此视图中没有聊天",
+      "en": "No chats in this view",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.routine": {
+      "text": "例行任务",
+      "en": "Routine",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.post": {
+      "text": "发布到",
+      "en": "Post in",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.project": {
+      "text": "项目 · 主对话",
+      "en": "Project · Main",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.channel": {
+      "text": "频道",
+      "en": "Channel",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.file": {
+      "text": "添加文件",
+      "en": "Add a file",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.from": {
+      "text": "来自这台电脑",
+      "en": "From this computer",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.private": {
+      "text": "从私聊中添加",
+      "en": "Add from a private chat",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.pick": {
+      "text": "选择要在这里分享的私聊片段",
+      "en": "Pick parts of a private chat to share here",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.attach": {
+      "text": "附加文件",
+      "en": "Attach a file",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.runsOn": {
+      "text": "运行位置",
+      "en": "Runs on",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.how": {
+      "text": "工作原理",
+      "en": "How this works",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.vm": {
+      "text": "这台电脑上的独立桌面",
+      "en": "Separate desktop on this computer",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.apart": {
+      "text": "与你自己的桌面隔离",
+      "en": "Kept apart from your own desktop",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.auto": {
+      "text": "有云电脑就用云电脑，否则用这台电脑",
+      "en": "A cloud computer if there is one, else this one",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.cloud": {
+      "text": "云端托管的桌面",
+      "en": "A hosted desktop",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.host": {
+      "text": "这台电脑",
+      "en": "This computer",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.screen": {
+      "text": "{bot} 会使用你自己的屏幕",
+      "en": "{bot} uses your own screen",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.mac": {
+      "text": "允许 Murage 使用这台 Mac",
+      "en": "Allow Murage to use this Mac",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.permissions": {
+      "text": "开启“辅助功能”和“屏幕录制”，然后点“重试”。",
+      "en": "Turn on Accessibility and Screen Recording, then press Try again.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.relaunch": {
+      "text": "macOS 可能会提示你重新打开应用。",
+      "en": "macOS may ask you to reopen the app.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.system": {
+      "text": "打开系统设置",
+      "en": "Open System Settings",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.retry": {
+      "text": "重试",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.events": {
+      "text": "事件",
+      "en": "Events",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.raw": {
+      "text": "原始数据",
+      "en": "Raw",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.nothing": {
+      "text": "还没有记录",
+      "en": "Nothing recorded yet",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.steps": {
+      "text": "这里会逐步显示 {bot} 及其引擎在此聊天中的操作。",
+      "en": "What {bot} and its engine do in this chat shows here, step by step.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.reload": {
+      "text": "从磁盘重新加载",
+      "en": "Reload from disk",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.closeInspector": {
+      "text": "关闭检查器",
+      "en": "Close the Inspector",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.pictures": {
+      "text": "图片控件",
+      "en": "Picture controls",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.review": {
+      "text": "检查机器人",
+      "en": "Bot review",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.change": {
+      "text": "更换图片",
+      "en": "Change picture",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.to": {
+      "text": "收件人",
+      "en": "To",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.cc": {
+      "text": "抄送",
+      "en": "Cc",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.subject": {
+      "text": "主题",
+      "en": "Subject",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.answered": {
+      "text": "已答复",
+      "en": "Answered",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.notNow": {
+      "text": "暂不",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g4.setup": {
+      "text": "桌面设置与控制",
+      "en": "Desktop setup and controls",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

@@ -56,7 +56,8 @@ it("T12 server installs copy and child hooks before its first application import
 });
 
 import {execFileSync} from "node:child_process";
-import {resolve,dirname} from "node:path";
+import {resolve} from "node:path";
+import {stageNativeMeter} from "./memory/testing/native-meter-build.ts";
 import {tmpdir} from "node:os";
 import {pathToFileURL} from "node:url";
 it("T12 coverage stays unknown until both boot hooks are installed",()=>{
@@ -69,7 +70,7 @@ it("T12 coverage stays unknown until both boot hooks are installed",()=>{
  expect(JSON.parse(output.trim()),"a static empty gap list alone cannot qualify a process").toEqual({before:false,copies:false,complete:false});
  const root=mkdtempSync(join(tmpdir(),"census-native-"));
  try{
-  execFileSync("cc",["-std=c11","-D_GNU_SOURCE","-O2","-Wall","-Werror","-fPIC","-shared","-DNAPI_VERSION=9","-I",resolve(dirname(process.execPath),"../include/node"),"native/engine-exclusion/exclusion.c","native/engine-exclusion/meter.c","-o",join(root,"engine-exclusion.node")]);
+  stageNativeMeter(root);
   const sealed=`const {sealedCoverageFixture}=await import('./server/testing/sentinel-sealed-coverage.ts');const f=sealedCoverageFixture();try{${code}}finally{f.close();}`;
   const positive=execFileSync(process.execPath,["--experimental-strip-types","--input-type=module","-e",sealed],{encoding:"utf8",env:{...process.env,MURAGE_RESOURCES_PATH:root}});
   // MAIN RULING 1114-SCPERF-RECEIPT: sealed receipt alone/copy hook alone are insufficient.

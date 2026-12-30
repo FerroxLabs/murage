@@ -1,12 +1,13 @@
+import { WindowTopInset } from "./cloud/WorkspaceSwitch";
+import { leaveSettingsPage } from "@/lib/settings-leave";
 import { recallNoticeText } from '@/lib/recall-copy';
-import { canHandleLayerEscape, useFocusTrap } from "@/lib/focus-trap";
-import { LayerSurface } from "@/components/LayerSurface";
+import { canHandleLayerEscape } from "@/lib/focus-trap";
+import { escapeCancels, imeComposing } from "@/lib/composer-enter";
 import { LazyOverlay } from "@/components/LazyOverlay";
 import { toolBudgetLabel } from "@/lib/tool-budget-copy";
-import { Suspense } from "react";
-import { LazyBoundary, retryableLazy } from "./LazyBoundary";
+import { Loaded, retryableLazy } from "./LazyBoundary";
 const NewProject = retryableLazy(() => import("./NewProjectDialog"));
-import { useProject } from "@/lib/use-project";
+import { useProject, useProjectNeeds } from "@/lib/use-project";
 import { projectSurfaceEnabled } from "@/lib/project-client";
 import { prepareArchiveFlight } from "@/lib/archive-flight";
 import { onBotCommand, type BotCommandRequest } from "@/lib/bot-command-request";
@@ -17,7 +18,7 @@ import { sendNoticeLabel } from "@/lib/send-notice";
 import { folderTrustLabel } from "@/lib/folder-trust";
 import { FOLDER_TRUST_PROCESS_NAME } from "../../shared/folder-trust";
 import { plainText } from "@/lib/plain-text";
-import { useAnchoredMenu, type MenuAnchor } from "@/lib/menu-placement";
+import { MENU_EDGE, type MenuAnchor } from "@/lib/menu-placement";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { closedDrawerInert, focusLeavesClosedDrawer } from "@/lib/drawer-close";
@@ -26,36 +27,23 @@ import { useMediaQuery, useNarrowViewport } from "@/lib/media-query";
 import {
   Archive,
   ArrowDownToLine,
-  BellDot,
-  CheckCheck,
-  BellOff,
-  BookOpen,
-  Bot as BotIcon,
   Check,
-  ClipboardCopy,
-  Copy,
-  Crown,
-  Eye,
+  ChevronDown,
+  CreditCard,
   EyeOff,
   Compass,
   Folder,
   HeartPulse,
-  FolderMinus,
-  FolderPlus,
   Info,
   CircleHelp,
   Keyboard,
   Laptop,
-  LayoutTemplate,
   Loader2,
   Megaphone,
   MoreHorizontal,
   Network,
-  Pencil,
-  PanelLeftClose,
-  PanelLeftOpen,
+  PanelLeft,
   Pin,
-  PinOff,
   Plus,
   RefreshCw,
   Search,
@@ -63,55 +51,46 @@ import {
   Settings,
   Smartphone,
   Puzzle,
-  MessageSquarePlus,
-  Target,
-  Trash2,
   UserRound,
   Users,
-  X,
 } from "lucide-react";
 import { openHelp } from "./help/HelpHost";
 
-import { sidebarBotRowTone, sidebarGroupRowTone } from "@/lib/sidebar-row-tone";
+import { sidebarRowTone } from "@/lib/sidebar-row-tone";
+import { arrowFocus } from "@/lib/arrow-focus";
 import { SIDEBAR_BOT_DRAG_TYPE, moveSidebarBot, planSidebarBotDrop, sidebarBotDraggable } from "@/lib/sidebar-bot-drop";
-import { api, useStore, useStoreActions, type AppSettingsSection, type AppState, type Bot, type Group, type DeleteOutcome } from "@/state/store";
+import { api, roomAnswer, useStore, useStoreActions, type AppSettingsSection, type AppState, type Bot, type Group } from "@/state/store";
 import { fromAnswer } from "@/state/answer-tag";
 import { newDeleteAttempt } from "@/state/page-intent";
 import type { SidebarLine } from "../../shared/sidebar-line";
-import { CHANNEL_PROJECT_GOAL_MAX } from "../../shared/project";
 import { formatRelativeListTime, formatTaskMoment } from "@/lib/task-list";
 import { useRelativeNow } from "@/lib/relative-now";
 
 import { BotAvatar } from "./Avatar";
-import { PinToEdgeMenuItem } from "./PinToEdgeMenuItem";
-import { SidebarNewChatPanel } from "./SidebarNewChatPanel";
 import { UpdateIndicator } from "./UpdateIndicator";
 import { UpdateDot } from "./UpdateDot";
 import { hasEmptyConversation } from "@/lib/new-chat-bots";
-import { ConfirmDelete } from "./ConfirmDelete";
 import { isMascotAnimated, stateForBot } from "@/lib/mascot";
-import { botUnreadThreadIds, markBotRead } from "@/lib/bot-read";
 import { useUpdaterState } from "@/lib/updater";
 import { openUpdateCard, showUpdatePopup, updatePopupAnchorRef } from "@/lib/update-card";
 import { cn } from "@/lib/cn";
-import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "./ui/BoxShell";
+import { cloudCopy } from "@/lib/cloud-copy";
 import { skillRecorderAvailable } from "@/lib/feature-flags";
 import { isCloudOrigin } from "@/lib/cloud-workspace";
-import { nextRename } from "@/lib/rename";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
-import { MIN_QUERY, SearchResults } from "./SearchResults";
+import { MIN_QUERY } from "@/lib/search-hit";
 import {
   archivedRestorePatch,
   teamImportSkillSummary,
   type ArchivedTeamBot,
   type TeamImportResult,
   type TeamImportSkillError,
+  undoRoomsThenRoutines,
 } from "@/lib/team-import-result";
 import { RenameTitle } from "./RenameTitle";
 import { RoleIcon } from "./RoleBadge";
-import { botRole, botRolePatch, BOT_ROLE_BADGE, BOT_ROLE_TITLE } from "@/lib/bot-role";
-import { openChiefTransfer, undoTouchesChief } from "@/lib/chief-transfer";
-import { BotPickerList } from "./BotPickerList";
+import { botRole, BOT_ROLE_BADGE } from "@/lib/bot-role";
+import { undoTouchesChief } from "@/lib/chief-transfer";
 import {
   AUTO_RAIL_QUERY,
   chooseAutoRail,
@@ -120,9 +99,12 @@ import {
   DEFAULT_SIDEBAR_DENSITY,
   effectiveSidebarDensity,
   loadCollapsedSections,
+  loadOpenProjects,
   loadSectionOrder,
   loadSidebarWidth,
+  namesAndMessageDensity,
   saveCollapsedSections,
+  saveOpenProjects,
   saveSectionOrder,
   saveSidebarWidth,
   SIDEBAR_MIN_WIDTH,
@@ -132,6 +114,10 @@ import {
   toggleCollapsedSection,
   type SidebarDensity,
 } from "@/lib/sidebar-preferences";
+import { arrangeProjects, keepProjectOrder, placeProject } from "@/lib/sidebar-project-order";
+import { copyIntoProject, droppedItems, fileCount, undoDrop, type DroppedFile } from "@/lib/project-drop";
+import { carriesFiles } from "@/lib/file-drop-zone";
+import { SidebarBars, useSidebarBars } from "./SidebarBars";
 import { initialSectionOrderUpload, saveSectionOrderToComputer, shownSectionOrder } from "@/lib/sidebar-order-sync";
 import {
   BOT_CHATS_SECTION_ID,
@@ -158,7 +144,7 @@ import {
   sidebarGroupMark,
   sidebarMarkLabel,
   sidebarMarkNameClass,
-  sidebarMarkRowClass,
+  sidebarAttentionLabel,
   sidebarSectionAttention,
   type SidebarMark,
 } from "@/lib/sidebar-attention";
@@ -166,21 +152,37 @@ import { conversationNoun } from "@/lib/conversation-noun";
 import { botListItemPointerIntent, inlineArchiveAvailable, insideRenameField } from "@/lib/sidebar-selection";
 import { phoneSettingsAction, SidebarPhoneButton } from "./SidebarPhoneButton";
 import { useDesktopSurface } from "@/lib/use-surface";
-import { RailDoors } from "./shell/RailDoors";
+import { RailDoors, needsDoorName } from "./shell/RailDoors";
 import { StatusDot, healthLevelWords } from "./shell/StatusDot";
-import { doorForView } from "./shell/shell-nav";
+import { doorForView, shellNav } from "./shell/shell-nav";
 import type { HealthStatus, NeedsSummary, ShellDoor } from "./shell/shell-contract";
 import { railWorkingTip, workingNow } from "@/lib/working-now";
 import { SidebarYouMenu, type YouMenuItem } from "./SidebarYouMenu";
 import { t } from "@/lib/i18n";
 import { railFold, loadOpenRailFolds, saveOpenRailFolds, railSearchEscape, railRecency, railBotsLimit, RAIL_VISIBLE_BOTS } from "@/lib/rail-fold";
-import { existingTeams, projectSection } from "@/lib/project-team";
 import { modShortcut } from "@/lib/mod-shortcut";
 import { OPEN_SHORTCUTS_EVENT, OPEN_WHATS_NEW_EVENT, openCommandPalette } from "@/lib/app-events";
 import { openFirstRun } from "@/lib/first-run";
 // The shortcut list loads when someone asks for it, not with the first paint.
 // Only a section past eight bots draws the fold row, so it loads on first use (first-paint budget).
 const RailFoldRowLazy = retryableLazy(() => import("./RailBotList").then((module) => ({ default: module.RailFoldRow })));
+const NewRoom = retryableLazy(() => import("./NewRoomPanel").then((module) => ({ default: module.NewRoomPanel })));
+const ArchivedBots = retryableLazy(() => import("./SidebarArchived").then((module) => ({ default: module.ArchivedBotsPanel })));
+const ArchivedChannels = retryableLazy(() => import("./SidebarArchived").then((module) => ({ default: module.ArchivedChannelsPanel })));
+const rowMenus = () => import("./SidebarRowMenus");
+const BotContextMenu = retryableLazy(() => rowMenus().then((module) => ({ default: module.BotContextMenu })));
+const RoomContextMenu = retryableLazy(() => rowMenus().then((module) => ({ default: module.RoomContextMenu })));
+const ProjectMenu = retryableLazy(() => import("./SidebarProjectMenu").then((module) => ({ default: module.ProjectMenu })));
+const ThreadContextMenu = retryableLazy(() => rowMenus().then((module) => ({ default: module.ThreadContextMenu })));
+const SectionPicker = retryableLazy(() => rowMenus().then((module) => ({ default: module.SectionPicker })));
+const SidebarCreateMenu = retryableLazy(() => import("./SidebarMenus").then((module) => ({ default: module.SidebarCreateMenu })));
+const SnoozePopover = retryableLazy(() => import("./SnoozeChoices").then((module) => ({ default: module.SnoozePopover })));
+const ConfirmDelete = retryableLazy(() => import("./ConfirmDelete").then((module) => ({ default: module.ConfirmDelete })));
+const TeamFeedbackToast = retryableLazy(() => import("./TeamFeedbackToast").then((module) => ({ default: module.TeamFeedbackToast })));
+const SearchResults = retryableLazy(() => import("./SearchResults").then((module) => ({ default: module.SearchResults })));
+const SidebarNewChatPanel = retryableLazy(() => import("./SidebarNewChatPanel").then((module) => ({ default: module.SidebarNewChatPanel })));
+const WhatsNewHost = retryableLazy(() => import("./WhatsNewHost").then((module) => ({ default: module.WhatsNewHost })));
+const SidebarMenusLazy = retryableLazy(() => import("./SidebarMenus").then((module) => ({ default: module.SidebarMenus })));
 const ShortcutsDialog = retryableLazy(() => import("./KeyboardShortcutsDialog").then((module) => ({ default: module.KeyboardShortcutsDialog })));
 const SectionContextDialog = retryableLazy(() => import("./SectionContextDialog").then((module) => ({ default: module.SectionContextDialog })));
 // Opened from a menu, never on the first paint: each loads on first use.
@@ -188,34 +190,54 @@ const TeamExportDialog = retryableLazy(() => import("./TeamExportDialog").then((
 const NewFromTemplateDialog = retryableLazy(() => import("./NewFromTemplateDialog").then((module) => ({ default: module.NewFromTemplateDialog })));
 const NewTeamDialog = retryableLazy(() => import("./NewTeamDialog").then((module) => ({ default: module.NewTeamDialog })));
 // UX-L6A part 2: hire in one sentence has its own entry in the New Bot chooser; New Bot itself opens the chooser.
-const HireBotDialog = retryableLazy(() => import("./hire/HireBotDialog").then((module) => ({ default: module.HireBotDialog })));
 // The team library (explore, import, scout) opens on a tap: its chunk loads then.
 const TeamLibraryPanel = retryableLazy(() => import("./TeamLibraryPanel").then((module) => ({ default: module.TeamLibraryPanel })));
-import { WhatsNewHost } from "./WhatsNewHost";
 import { LazyAnnouncementsHost } from "./AnnouncementsLazy";
 import { APP_VERSION, useWhatsNew } from "@/lib/whats-new";
 import { useTrayIntents } from "./useTrayIntents";
 const FilesDialog = retryableLazy(() => import("./FilesDialog").then((module) => ({ default: module.FilesDialog })));
 import type { FilesOpenDetail } from "@/lib/open-files";
+import type { ThreadMenuTarget } from "./SidebarProject";
+const SidebarProject = retryableLazy(() => import("./SidebarProject").then(module => ({ default: module.SidebarProject })));
+import { useSidebarLift } from "./SidebarLift";
+import { SidebarChiefCard } from "./SidebarChiefCard";
+import type { SidebarMenuGroup } from "./SidebarMenus";
+import { formatClock } from "@/lib/clock-format";
 import { SidebarSectionHeader } from "./SidebarSectionHeader";
 import { SidebarSharedRows } from "./SidebarSharedRows";
 import { SHARING_COPY } from "@/lib/shared-teams";
-import { QuestionBadge, SnoozedMarker, SnoozePopover } from "./ConversationSnooze";
+import { QuestionBadge, SnoozedMarker } from "./ConversationSnooze";
 import { useThreadAttention } from "@/lib/thread-attention";
 import { formatSnoozedUntil, questionBadgeLabel, sidebarBotAttention, sidebarGroupAttention } from "@/lib/thread-snooze";
 import { TeamSettingsHost } from "./TeamSettingsHost";
 import { openTeamSettings, renameSidebarLayout } from "@/lib/team-manage";
 import type { TemplateKind } from "./NewFromTemplateDialog";
 import { taskCount } from "@/lib/task-window";
-import { LEADERSHIP_BLOCKED_HINT, leadershipPromotionBlocked } from "@/lib/new-team";
-import { hiddenPatchFrom } from "@/lib/record-numbers";
 import { hasRoutineAttention } from "@/lib/routine-attention";
-import { copyOrReport } from "@/lib/copy-text";
 import { preloadGroupView } from "@/lib/group-view-preload";
-import { useClearOfComposer, useNoticeTurn } from "@/lib/notice-lane";
 import { helpTabSlot } from "@/lib/slot";
-import { raiseTransientError } from "@/state/chat-error";
 import { reconnectNotice, useReconnectLine } from "./ReconnectAppsBanner";
+
+/** The menus of this sidebar, fetched once the first screen is drawn: they then open without the network, as they did
+ *  before they had files of their own. Reaching the sidebar first, or after a fetch that failed, starts it too. */
+function preloadMenus() {
+  for (const menu of [BotContextMenu, RoomContextMenu, ProjectMenu, ThreadContextMenu, SectionPicker, SidebarCreateMenu, SnoozePopover, SidebarNewChatPanel, SidebarMenusLazy, ConfirmDelete, TeamFeedbackToast, SearchResults]) void menu.preload();
+}
+
+/** The + menu ends inside the window, and scrolls when a low window cannot hold it. */
+function fitCreateMenu(menu: HTMLDivElement | null) {
+  if (!menu) return;
+  const fit = () => {
+    const { x: anchor, bottom } = menu.parentElement!.getBoundingClientRect();
+    const left = anchor - (menu.closest("aside")?.getBoundingClientRect().x ?? 0);
+    const x = Math.max(MENU_EDGE, Math.min(left, document.documentElement.clientWidth - menu.offsetWidth - MENU_EDGE));
+    menu.style.left = `${x - left}px`;
+    menu.style.maxHeight = `${document.documentElement.clientHeight - bottom - 2 * MENU_EDGE}px`;
+  };
+  fit();
+  window.addEventListener("resize", fit);
+  return () => window.removeEventListener("resize", fit);
+}
 
 /** Help opens once the drawer's close has handed focus back (two frames), so help remembers a control that is still there. */
 function openHelpAfterDrawer() {
@@ -225,7 +247,7 @@ function openHelpAfterDrawer() {
 /** Shown when a dragged section order was kept on this device but did not reach the computer. */
 export const SECTION_ORDER_NOT_SYNCED = "Couldn't sync the order to your computer. It is kept on this device for now.";
 
-/** What the bottom-left toast is currently saying. `detail` is a second,
+/** What the sidebar toast is currently saying. `detail` is a second,
  *  quieter line: present when something about the thing that just happened
  *  is worth knowing but is not the headline. */
 export interface TeamFeedback {
@@ -308,103 +330,9 @@ export function teamImportFeedback(result: TeamImportResult): TeamFeedback {
   };
 }
 
-/** The bottom-left toast itself. Headline, an Undo where one applies, and
- *  the quiet second line underneath. */
-export function TeamFeedbackToast({
-  feedback,
-  onUndoTeam,
-  onUndoBot,
-  onUndoGroup,
-  onDismiss,
-}: {
-  feedback: TeamFeedback;
-  onUndoTeam: (undo: TeamImportResult) => void;
-  onUndoBot: (bot: { id: string; name: string }) => void;
-  onUndoGroup?: (group: { id: string; name: string }) => void;
-  onDismiss?: () => void;
-}) {
-  // Pulled out of `feedback` so each handler closes over a value the type
-  // system already knows is there, rather than re-reading a field it would
-  // then have to be told again is not null.
-  const { undo, restoreBot, restoreGroup } = feedback;
-  // One floating notice at a time (lib/notice-lane.ts): this waits while the Undo toast is up, never stacks under it.
-  const turn = useNoticeTurn("team-feedback", true);
-  const frame = useRef<HTMLDivElement>(null);
-  const clear = useClearOfComposer(frame, turn);
-  if (!turn) return null;
-  return (
-    <div
-      ref={frame}
-      style={clear}
-      role="status"
-      className={cn(
-        "fixed bottom-4 left-4 z-[60] max-w-[300px] rounded-xl border px-3.5 py-2.5 text-[13px] shadow-xl",
-        feedback.error ? "border-danger/30 bg-card text-danger" : "border-hairline/50 bg-card text-ink",
-      )}
-    >
-      <div className="flex items-center gap-3">
-        <span>{feedback.text}</span>
-        {undo && (
-          <button
-            onClick={() => onUndoTeam(undo)}
-            className="rounded-md px-1.5 py-0.5 font-medium text-accent hover:bg-raised"
-          >
-            Undo
-          </button>
-        )}
-        {restoreBot && (
-          <button
-            onClick={() => onUndoBot(restoreBot)}
-            className="rounded-md px-1.5 py-0.5 font-medium text-accent hover:bg-raised"
-          >
-            Restore
-          </button>
-        )}
-        {restoreGroup && onUndoGroup && (
-          <button
-            onClick={() => onUndoGroup(restoreGroup)}
-            className="rounded-md px-1.5 py-0.5 font-medium text-accent hover:bg-raised"
-          >
-            Undo
-          </button>
-        )}
-        {/* Every corner notice can be closed (1.0.20); one that stays (an archive note) waits for it. */}
-        {onDismiss && (
-          <button
-            type="button"
-            onClick={onDismiss}
-            aria-label="Dismiss"
-            title="Dismiss"
-            className="ml-auto flex size-7 shrink-0 items-center justify-center rounded-md text-ink-secondary hover:bg-raised hover:text-ink"
-          >
-            <X size={14} />
-          </button>
-        )}
-      </div>
-      {feedback.detail && (
-        <p className="mt-1.5 text-[12px] leading-snug text-ink-secondary">{feedback.detail}</p>
-      )}
-    </div>
-  );
-}
-
-/** A note that waits to be read. An archived bot's note carries Restore and
- * stays until it is dismissed or replaced (G4); everything else times out. */
+/** Restore and an unfinished Undo stay until dismissed or replaced. */
 export function feedbackStays(feedback: TeamFeedback): boolean {
-  return Boolean(feedback.restoreBot);
-}
-
-/** The note an archive leaves. The first one in this browser says what
- * archiving keeps and where the bot went; after that, just where. */
-export function archiveFeedback(bot: { id: string; name: string }, firstTime: boolean): TeamFeedback {
-  return {
-    error: false,
-    text: `${bot.name} archived`,
-    detail: firstTime
-      ? `Archiving keeps ${bot.name}'s conversations, files and memory. ${bot.name} leaves the sidebar and waits in Archived bots, under + at the top of the sidebar. Restore brings ${bot.name} back.`
-      : `Find ${bot.name} in Archived bots, under +.`,
-    restoreBot: { id: bot.id, name: bot.name },
-  };
+  return Boolean(feedback.restoreBot || (feedback.error && feedback.undo));
 }
 
 const ARCHIVE_NOTE_SEEN = "murage-archive-note-seen";
@@ -416,6 +344,15 @@ function firstArchiveNote(): boolean {
     localStorage.setItem(ARCHIVE_NOTE_SEEN, "1");
   } catch { /* no storage: the fuller note is never wrong */ }
   return true;
+}
+
+export function archiveFeedback(bot: { id: string; name: string }, firstTime = false): TeamFeedback {
+  return {
+    error: false,
+    text: t("ux.face-g2.toast.archived", { name: bot.name }),
+    detail: firstTime ? t("ux.face-g2.toast.first", { name: bot.name }) : t("ux.face-g2.toast.where"),
+    restoreBot: { id: bot.id, name: bot.name },
+  };
 }
 
 /** "Milind Soni" → "MS", "milind" → "M", "you@x.dev" → "Y", unset → "?" */
@@ -454,10 +391,12 @@ function UpdateButton() {
     return () => clearTimeout(timer);
   }, [upToDate]);
   if (!updater) return null;
+  // Nothing to say: checking by hand is in Settings, About & updates ("Murage {version}" in the menu on your name).
+  if (status === "idle" && !upToDate && !pending) return null;
 
   const working =
     pending || status === "checking" || status === "downloading" || status === "installing";
-  const cardLabel = status === "error"
+  const cardLabel = status === "error" || s?.action === "backup-failed"
     ? "Update needs attention, view details"
     : status === "handed-off"
       ? "Finish updating in a terminal, view instructions"
@@ -501,7 +440,7 @@ function UpdateButton() {
       data-testid="update-button"
       title={label}
       aria-label={label}
-      className="relative flex size-10 items-center justify-center rounded-md text-accent hover:bg-raised disabled:opacity-60"
+      className="relative flex size-8 items-center justify-center rounded-md text-accent hover:bg-raised disabled:opacity-60"
     >
       {working ? (
         <Loader2 size={18} className="animate-spin" />
@@ -585,59 +524,62 @@ export function sidebarGroupPreview(group: Group, bots: Bot[]): string {
   return last.from ? `${last.from.name}: ${text}` : text;
 }
 
-/** The one mark a sidebar row may draw.
+/** The one mark a sidebar row may draw, at its right end (1.0.28 design lock).
  *
- *  Colour is spent on a single meaning: amber means this row is waiting on
- *  you, and nothing else in the list is amber. A working row turns a thin
- *  ring instead — motion resolves itself, so it never carries a number — and
- *  an unread row says so with the weight of its name (see
- *  `sidebarMarkNameClass`), not with a dot. Every mark is decoration here;
- *  the row's own accessible name carries `sidebarMarkLabel`. */
+ *  Orange words or a number: this row waits on the person. A thin ring: it is working, which resolves by itself, so it
+ *  never carries a number. An orange dot with a bold name: there is something new. Every mark is decoration here; the
+ *  row's own accessible name carries `sidebarMarkLabel`. */
 export function SidebarRowMark({ mark }: { mark: SidebarMark }) {
   if (mark.kind === "waiting") {
-    return mark.count > 1 ? (
-      <span
-        data-sidebar-mark="waiting"
-        aria-hidden="true"
-        className="min-w-4 shrink-0 rounded-full bg-warning/15 px-1 text-center text-[10px] font-semibold leading-4 text-warning"
-      >
-        {mark.count}
-      </span>
-    ) : (
-      <span
-        data-sidebar-mark="waiting"
-        aria-hidden="true"
-        className="sb-status__dot size-2 shrink-0 rounded-full bg-warning"
-      />
-    );
+    return <span data-sidebar-mark="waiting" aria-hidden="true" className="sb-need">{mark.count > 1 ? mark.count : t("ux.l2a.door.needsYou")}</span>;
   }
-  if (mark.kind === "working") {
-    // UI-SIDEBAR-PILLS-1222 §4.1: a 12px ring, the accent arc on a 25% accent track.
-    return (
-      <span
-        data-sidebar-mark="working"
-        aria-hidden="true"
-        className="sb-status__spin shrink-0 animate-spin text-accent"
-      />
-    );
-  }
+  if (mark.kind === "working") return <span data-sidebar-mark="working" aria-hidden="true" className="sb-status__spin shrink-0 animate-spin text-accent" />;
+  if (mark.kind === "unread") return <span data-sidebar-mark="unread" aria-hidden="true" className="sb-new" />;
   return null;
 }
 
-/** Line 2's right end (UI-SIDEBAR-PILLS-1222 §4.1): SnoozedMarker and QuestionBadge, then ONE status slot at least
+const UNREAD: SidebarMark = { kind: "unread" };
+
+/** A conversation that is not the open one can be the one that runs: the bot is at work all the same. */
+function botAtWork(bot: Bot, weighed: Bot): Bot {
+  return weighed.activity !== "waiting-on-you" && workingNow([bot]).length ? { ...weighed, busy: true } : weighed;
+}
+
+/** What a bot shows, and whether what is new in its open conversation stays to be seen beside the ring: a conversation that
+ *  is not the open one can be the one that runs. */
+function botMarks(bot: Bot, weighed: Bot): { own: SidebarMark; mark: SidebarMark; alsoUnread: boolean } {
+  const own = sidebarBotMark(weighed);
+  const mark = sidebarBotMark(botAtWork(bot, weighed));
+  return { own, mark, alsoUnread: mark.kind === "working" && own.kind === "unread" };
+}
+
+/** The same mark on a face in the strip of pictures: a number, a small disc with the ring, or the dot. */
+function SidebarFaceMark({ mark, unread }: { mark: SidebarMark; unread?: boolean }) {
+  if (mark.kind === "waiting") return <span data-sidebar-mark="waiting" aria-hidden="true" className="sb-num">{mark.count}</span>;
+  if (mark.kind === "working") return <><span data-sidebar-mark="working" data-working-pulse aria-hidden="true" className="sb-mk"><i className="sb-status__spin animate-spin" /></span>{unread && <SidebarRowMark mark={UNREAD} />}</>;
+  return <SidebarRowMark mark={mark} />;
+}
+
+/** "Wren · unread": a picture's tooltip. */
+const railTip = (name: string, label: string) => [name, label && label[0]!.toLowerCase() + label.slice(1)].filter(Boolean).join(" · ");
+
+/** The row's right end (UI-SIDEBAR-PILLS-1222 §4.1): SnoozedMarker and QuestionBadge, then ONE status slot at least
  *  16px wide, so the waiting dot, the working ring and a count all sit in the same place on every row. */
-function SidebarRowMarks({ snoozed, snoozedActivity, now, questions, mark }: {
+function SidebarRowMarks({ snoozed, snoozedActivity, now, questions, mark, unread }: {
   snoozed: number | undefined;
   snoozedActivity: Parameters<typeof SnoozedMarker>[0]["untilActivity"];
   now: number;
   questions: number;
   mark: SidebarMark;
+  /** Something new as well, beside the ring. */
+  unread?: boolean;
 }) {
   return (
     <span className="flex shrink-0 items-center gap-1">
       <span className="sb-row__marks flex items-center gap-1">
         {snoozed !== undefined && <SnoozedMarker until={snoozed} now={now} untilActivity={snoozedActivity} iconOnly />}
         <QuestionBadge count={questions} labelled={false} />
+        {unread && <SidebarRowMark mark={UNREAD} />}
       </span>
       <span className="sb-status" data-sb-status={mark.kind}>
         <SidebarRowMark mark={mark} />
@@ -646,85 +588,23 @@ function SidebarRowMarks({ snoozed, snoozedActivity, now, questions, mark }: {
   );
 }
 
-/** Room avatar: 2–3 overlapping embers in the same slot a bot gets. */
+/** A face in a row: 28 beside a name, 36 beside two lines, 30 in the strip of pictures. */
+const faceSize = (density: SidebarDensity) => (density === "icons" ? 30 : density === "names" ? 28 : 36);
+
+/** Room avatar: two overlapping embers in the same slot a bot gets. The row's own text says how many bots. */
 function StackedEmbers({ members, density }: { members: Bot[]; density: SidebarDensity }) {
-  // Standard and the rail: 36px, Roomy: 48px (0.1.62; was 40, 44 and 56).
-  const roomy = density === "comfortable";
-  const slotSize = roomy ? "size-12" : "size-9";
-  const singleSize = roomy ? 48 : 36;
-  if (members.length <= 1) {
-    const b = members[0];
-    return (
-      <div aria-hidden="true" className={cn("flex shrink-0 items-center justify-center", slotSize)}>
-        {b ? <BotAvatar bot={b} state="happy" size={singleSize} animated={false} /> : <Users size={24} className="text-ink-secondary" />}
-      </div>
-    );
-  }
-  // The faces overlap to fit the slot: three in Roomy's 48px, two in the
-  // 36px of Standard and the rail. The row's own text says how many bots.
-  const shown = members.slice(0, roomy ? 3 : 2);
-  const extra = roomy ? members.length - shown.length : 0;
+  const size = faceSize(density);
+  const [one, two] = members;
   return (
-    // Decoration: the row's own text names the channel and counts its bots,
-    // so the members' avatar names must not run into it.
-    <div aria-hidden="true" className={cn("flex shrink-0 items-center justify-center", slotSize)}>
-      {/* UI-SIDEBAR-PILLS-1222 §4.1: each face wears a 2px ring in the panel colour, so the overlap reads as a stack. */}
-      <div className={cn("sb-stack flex items-center", roomy ? "-space-x-3.5" : density === "compact" ? "sb-stack--std" : "-space-x-2")}>
-        {shown.map((b) => (
-          <BotAvatar key={b.id} bot={b} state="happy" size={roomy ? 26 : density === "compact" ? 24 : 22} animated={false} />
-        ))}
-        {extra > 0 && (
-          <span className="z-10 flex size-[22px] items-center justify-center rounded-full border border-hairline/40 bg-raised text-[10px] font-medium text-ink-secondary">
-            +{extra}
-          </span>
-        )}
-      </div>
+    // Decoration: the row's own text names the channel and counts its bots, so the members' avatar names must not run into it.
+    <div aria-hidden="true" className="flex shrink-0 items-center justify-center" style={{ width: size, height: size }}>
+      {!one ? <Users size={20} className="text-ink-secondary" /> : !two ? <BotAvatar bot={one} state="happy" size={size} animated={false} /> : (
+        <div className="sb-stack flex items-center">
+          {[one, two].map((b) => <BotAvatar key={b.id} bot={b} state="happy" size={Math.round(size * 0.64)} animated={false} />)}
+        </div>
+      )}
     </div>
   );
-}
-
-/** UI-SIDEBAR-PILLS-1222 §4.1.1: the drag image says what you carry, by name. Built off-screen because
- * setDragImage needs a node in the document; removed in the next frame, and on dragend and on drop (A4). */
-function showSidebarDragChip(event: React.DragEvent, name: string, detail?: string, face?: Element | null): HTMLElement {
-  const chip = document.createElement("div");
-  chip.className = "sb-drag-chip";
-  chip.style.position = "fixed";
-  chip.style.top = "-1000px";
-  chip.style.left = "0";
-  chip.setAttribute("aria-hidden", "true");
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("width", "14");
-  svg.setAttribute("height", "14");
-  svg.setAttribute("fill", "currentColor");
-  for (const [cx, cy] of [[9, 5], [9, 12], [9, 19], [15, 5], [15, 12], [15, 19]]) {
-    const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-    dot.setAttribute("cx", String(cx));
-    dot.setAttribute("cy", String(cy));
-    dot.setAttribute("r", "1.6");
-    svg.appendChild(dot);
-  }
-  if (face) {
-    // A bot drag carries the bot's own face (20px) where a section shows the grip.
-    const slot = document.createElement("span");
-    slot.className = "sb-drag-chip__face";
-    slot.appendChild(face.cloneNode(true));
-    chip.appendChild(slot);
-  } else {
-    chip.appendChild(svg);
-  }
-  chip.appendChild(document.createTextNode(name));
-  if (detail) {
-    const small = document.createElement("small");
-    small.textContent = detail;
-    chip.appendChild(small);
-  }
-  document.body.appendChild(chip);
-  event.dataTransfer.setDragImage?.(chip, 16, 18);
-  // Chromium snapshots the image during setDragImage, so the node goes in the next frame (§4.1.1); dragend and
-  // drop still remove it if that frame never comes.
-  requestAnimationFrame(() => chip.remove());
-  return chip;
 }
 
 /** Where the drop line is drawn for the section at `index`. The target is read as a gap (before section g);
@@ -773,7 +653,6 @@ function GroupListItem({
     .map((id) => state.bots.find((b) => b.id === id))
     .filter((b): b is Bot => Boolean(b));
   const last = group.sidebarLine;
-  const RowIcon = conversationNoun(group) === "project" ? Target : Users;
   // A snoozed open conversation holds back the channel's unread; questions
   // waiting in any of its conversations get their own badge.
   const now = Date.now();
@@ -783,9 +662,15 @@ function GroupListItem({
   const mark = sidebarGroupMark({ ...row.group, needsYou: project?.strip.needsYou });
   const markLabel = [sidebarMarkLabel(mark), questionBadgeLabel(row.questions),
     row.snoozedUntil !== undefined ? formatSnoozedUntil(row.snoozedUntil, now, {}, row.snoozedUntilActivity) : ""].filter(Boolean).join(", ");
+  const noun = conversationNoun(group);
+  const kind = noun[0]!.toUpperCase() + noun.slice(1);
+  const preview = sidebarGroupPreview(group, state.bots);
+  const rail = density === "icons";
   return (
     <div className="sb-item group relative">
     <button
+      data-sb-kind={noun}
+      data-sb-stop=""
       data-mark={mark.kind}
       onClick={() => { dispatch({ type: "select", id: group.id }); onNavigate(); }}
       // the room view is its own chunk: start it on the way to the click
@@ -804,45 +689,29 @@ function GroupListItem({
         const rect = e.currentTarget.getBoundingClientRect();
         onMenu({ groupId: group.id, x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
       }}
-      className={cn(
-        "relative flex w-full items-center rounded-lg text-left",
-        density === "icons" ? "justify-center px-1 py-1.5" : density === "compact" ? "min-h-[52px] gap-2.5 rounded-[10px] px-2.5 py-[7px]" : "gap-3 px-3 py-2",
-        // The actions take the right-hand column only on hover/focus (or always on touch); styles.css .sb-item
-        // pads the body by their width then, so a long name never runs under them (was a permanent pr-12).
-        density !== "icons" && "sb-row",
-        sidebarGroupRowTone(selected),
-      )}
-      title={group.name}
-      aria-label={
-        density === "icons" ? [group.name, markLabel].filter(Boolean).join(" · ") : undefined
-      }
+      data-here={selected ? "" : undefined}
+      aria-current={selected ? "true" : undefined}
+      data-tip={rail ? railTip(group.name, markLabel) : undefined}
+      className={cn("sb-row", rail && "sb-tip", sidebarRowTone(selected))}
+      data-density={density}
+      title={rail ? undefined : density === "names" ? [group.name, `${kind} · ${preview}`].join("\n") : group.name}
+      aria-label={rail ? [group.name, markLabel].filter(Boolean).join(" · ") : undefined}
     >
       <span className="relative shrink-0">
-        <StackedEmbers members={members} density={density} />
-        {/* The project target / channel people icon sits on the avatar corner, off the name line. */}
-        {density !== "icons" && (
-          <span data-sb-kind={conversationNoun(group)} aria-hidden="true" className="sb-row__kind">
-            <RowIcon size={10} />
-          </span>
-        )}
+        {noun === "project" ? <span aria-hidden="true" className="sb-proj__glyph"><Folder size={15} /></span>
+          : <StackedEmbers members={members} density={density} />}
+        {rail && <SidebarFaceMark mark={mark} />}
       </span>
-      {/* Unread and working lost their dot, not their meaning: the row still
-          says which it is, it just no longer competes for the eye. */}
-      {density !== "icons" && markLabel && <span className="sr-only">{markLabel}</span>}
-      <div className={cn("sb-row__body min-w-0 flex-1", density === "icons" && "hidden")}>
-        <div className="flex items-baseline justify-between gap-2">
-          <span className={cn("flex min-w-0 items-center gap-1.5", density === "compact" ? "text-[14px] leading-5" : "text-[15px]", sidebarMarkNameClass(mark))}>
-            <span className="truncate">{group.name}</span>
-          </span>
-          {selected && last && <time dateTime={new Date(last.at).toISOString()} className={cn("sb-row__time shrink-0 text-ink-secondary tabular-nums", density === "compact" ? "text-[11.5px]" : "text-xs")} title={formatTaskMoment(last.at)}>{formatRelativeListTime(last.at, clockNow)}</time>}
+      {!rail && markLabel && <span className="sr-only">{markLabel}</span>}
+      {!rail && (
+        <div className="sb-row__body">
+          <div className="sb-row__heading">
+            <span className={cn("sb-row__name", sidebarMarkNameClass(mark))}><span className="truncate">{group.name}</span></span>
+            {density !== "names" && selected && last && <time dateTime={new Date(last.at).toISOString()} className="sb-row__time" title={formatTaskMoment(last.at)}>{formatRelativeListTime(last.at, clockNow)}</time>}
+            <SidebarRowMarks snoozed={row.snoozedUntil} snoozedActivity={row.snoozedUntilActivity} now={now} questions={row.questions} mark={mark} />
+          </div>
+          {density !== "names" && <span dir="auto" className="sb-row__line">{kind} · {preview}</span>}
         </div>
-        <div className="flex items-center justify-between gap-2">
-          <span className={cn("truncate text-ink-secondary", density === "compact" ? "text-[12.5px] leading-[18px]" : "text-[13px]")}>{sidebarGroupPreview(group, state.bots)}</span>
-          <SidebarRowMarks snoozed={row.snoozedUntil} snoozedActivity={row.snoozedUntilActivity} now={now} questions={row.questions} mark={mark} />
-        </div>
-      </div>
-      {density === "icons" && mark.kind === "waiting" && (
-        <span aria-hidden="true" className="absolute bottom-1.5 right-1.5 size-2 rounded-full border border-panel bg-warning" />
       )}
     </button>
     {/* This menu used to live behind a right-click and Shift+F10 alone. A
@@ -872,529 +741,7 @@ function GroupListItem({
   );
 }
 
-function RoomContextMenu({
-  menu,
-  onClose,
-  onRequestDelete,
-  onMoveToSection,
-  onArchive,
-  onSnooze,
-  snoozable = false,
-}: {
-  menu: { groupId: string } & MenuAnchor;
-  onClose: () => void;
-  onRequestDelete: (group: { id: string; name: string }) => void;
-  onMoveToSection: (groupId: string) => void;
-  onArchive: (group: Group) => void;
-  /** Snooze or wake the channel's open conversation. */
-  onSnooze?: (group: Group) => void;
-  /** Snooze is a desktop action; elsewhere the entry is not rendered. */
-  snoozable?: boolean;
-}) {
-  const { state, dispatch } = useStore();
-  const group = state.groups.find((g) => g.id === menu.groupId);
-  const [renaming, setRenaming] = useState(false);
-  const [draft, setDraft] = useState(group?.name ?? "");
-  // Measured and kept inside the window: flips above the row, or scrolls.
-  const placed = useAnchoredMenu<HTMLDivElement>(menu);
-
-  useEffect(() => {
-    const onDown = (e: MouseEvent) => {
-      if (!(e.target instanceof Element) || !e.target.closest("[data-room-menu]")) onClose();
-    };
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("blur", onClose);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("blur", onClose);
-    };
-  }, [onClose]);
-
-  if (!group) return null;
-  const noun = conversationNoun(group);
-  const isBotChat = noun === "chat";
-  const saveRename = () => {
-    const name = nextRename(group.name, draft);
-    if (name) dispatch({ type: "patchGroup", groupId: group.id, patch: { name } });
-    onClose();
-  };
-  return createPortal(
-    <div
-      data-room-menu
-      ref={placed.ref}
-      style={placed.style}
-      className="fixed z-40 w-[228px] overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl border border-hairline/50 bg-card py-1.5 shadow-2xl shadow-black/60"
-    >
-      {renaming ? (
-        <div className="flex items-center gap-1 px-2 py-1">
-          <input
-            autoFocus
-            value={draft}
-            maxLength={100}
-            aria-label={`Rename ${group.name}`}
-            onFocus={(event) => event.currentTarget.select()}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                saveRename();
-              }
-              if (event.key === "Escape") {
-                event.preventDefault();
-                onClose();
-              }
-            }}
-            className="min-w-0 flex-1 rounded-lg bg-raised px-2 py-1.5 text-[14px] text-ink focus:outline-none focus:ring-1 focus:ring-accent"
-          />
-          <button
-            type="button"
-            onClick={saveRename}
-            aria-label={`Save ${noun} name`}
-            title="Save"
-            className="flex size-8 shrink-0 items-center justify-center rounded-lg text-ink-secondary hover:bg-raised hover:text-ink"
-          >
-            <Check size={15} />
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={`Cancel ${noun} rename`}
-            title="Cancel"
-            className="flex size-8 shrink-0 items-center justify-center rounded-lg text-ink-secondary hover:bg-raised hover:text-ink"
-          >
-            <X size={15} />
-          </button>
-        </div>
-      ) : (
-        <button
-          onClick={() => {
-            setDraft(group.name);
-            setRenaming(true);
-          }}
-          className="flex w-full items-center gap-3 px-3.5 py-2 text-left text-[14px] text-ink hover:bg-raised/70"
-        >
-          <Pencil size={16} className="text-ink-secondary" />
-          {`Rename ${noun}`}
-        </button>
-      )}
-      {!isBotChat && (
-        <button
-          onClick={() => {
-            onClose();
-            onMoveToSection(group.id);
-          }}
-          className="flex w-full items-center gap-3 px-3.5 py-2 text-left text-[14px] text-ink hover:bg-raised/70"
-        >
-          <FolderPlus size={16} className="text-ink-secondary" />
-          Move to team…
-        </button>
-      )}
-      {snoozable && onSnooze && (
-        <button
-          onClick={() => {
-            onClose();
-            onSnooze(group);
-          }}
-          className="flex w-full items-center gap-3 px-3.5 py-2 text-left text-[14px] text-ink hover:bg-raised/70"
-        >
-          <BellOff size={16} className="text-ink-secondary" />
-          Snooze…
-        </button>
-      )}
-      <button
-        onClick={() => {
-          void copyOrReport(group.threadId, (message) => raiseTransientError(dispatch, message));
-          onClose();
-        }}
-        className="flex w-full items-center gap-3 px-3.5 py-2 text-left text-[14px] text-ink hover:bg-raised/70"
-      >
-        <ClipboardCopy size={16} className="text-ink-secondary" />
-        Copy conversation ID
-      </button>
-      {/* Archive, above the line from Delete on purpose. Filing something
-          away and destroying it are not neighbours. A bot-to-bot chat has
-          no archive: the server refuses one, because the chat reappears the
-          moment the two bots speak again. */}
-      {!isBotChat && (
-        <button
-          onClick={() => {
-            onArchive(group);
-            onClose();
-          }}
-          className="flex w-full items-center gap-3 px-3.5 py-2 text-left text-[14px] text-ink hover:bg-raised/70"
-        >
-          <Archive size={16} className="text-ink-secondary" />
-          Archive
-        </button>
-      )}
-      <button
-        onClick={() => {
-          if (group) onRequestDelete(group);
-          onClose();
-        }}
-        className="flex w-full items-center gap-3 px-3.5 py-2 text-left text-[14px] text-danger hover:bg-raised/70"
-      >
-        <Trash2 size={16} />
-        {`Delete ${noun}`}
-      </button>
-    </div>,
-    document.body,
-  );
-}
-
-/** Pick members and an optional Work/Personal/project context, then create. */
-export function NewRoomPanel({ onClose, kind = "channel" }: { onClose: () => void; kind?: "channel" | "project" }) {
-  const { state, dispatch } = useStore();
-  const [name, setName] = useState("");
-  const [section, setSection] = useState("");
-  const [goal, setGoal] = useState("");
-  const [picked, setPicked] = useState<Set<string>>(new Set());
-  const bots = state.bots.filter((b) => !b.hidden);
-  const project = kind === "project";
-  const teams = existingTeams(state.bots, state.groups);
-  const toggle = (id: string) =>
-    setPicked((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  // A project needs its goal before it can be created: the goal is the only
-  // thing that makes it one, and it doubles as the instructions every bot in
-  // it follows, so the person says what the work is exactly once.
-  const ready = picked.size > 0 && (!project || Boolean(goal.trim()));
-  const create = () => {
-    if (!ready) return;
-    dispatch({
-      type: "createGroup",
-      memberIds: [...picked],
-      name: name.trim() || undefined,
-      section: project ? projectSection(section, teams) : section.trim() || undefined,
-      ...(project ? { bulletin: goal.trim(), channelProject: { goal: goal.trim() } } : {}),
-    });
-    onClose();
-  };
-  // Portalled: the phone drawer is translated, so a fixed overlay inside it
-  // is laid out against the drawer, not the screen.
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const layer = useFocusTrap(dialogRef, true, { name: project ? "new-project-form" : "new-channel-form", kind: "dialog", initialFocus: "input", onEscape: onClose });
-  return <LayerSurface handle={layer}><div
-      className="overlay-inset fixed inset-x-0 top-0 flex h-[var(--vvh,100dvh)] items-center justify-center bg-black/40"
-      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
-    >
-      {/* Esc closes the panel from any control in it, its bot buttons too, and is used up here so the drawer and the
-          page under it stay (src/lib/escape-layer.ts). */}
-      <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="new-channel-title" className={cn(BOX_FRAME, "max-h-[calc(var(--vvh,100dvh)-24px)] w-[340px] max-w-[calc(100vw-24px)] rounded-2xl border border-hairline/50 bg-card shadow-2xl")} >
-        <BoxHead className="px-4 pt-4"><div id="new-channel-title" className="text-[15px] font-semibold text-ink">{project ? "New Project" : "New Channel"}</div></BoxHead>
-        <BoxBody className="px-4 pb-3 pt-0.5">
-        <p className="mb-3 text-[12.5px] text-ink-secondary">
-          {project ? "A place for work, files and chat. A goal is optional." : "A chat with some bots."}
-        </p>
-        <input
-          aria-label={project ? "Project name" : "Channel name"}
-          maxLength={100}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") create();
-          }}
-          placeholder={project ? "Project name (for example, Website launch)" : "Channel name (for example, Website launch)"}
-          className="mb-3 w-full rounded-lg bg-raised/70 px-3 py-2 text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none"
-        />
-        {project && (
-          <>
-            <label htmlFor="new-project-goal" className="mb-1 block text-[13px] font-semibold text-ink">
-              What is it about?
-            </label>
-            <textarea
-              id="new-project-goal"
-              value={goal}
-              maxLength={CHANNEL_PROJECT_GOAL_MAX}
-              onChange={(e) => setGoal(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) create();
-              }}
-              rows={3}
-              placeholder="For example: Get the new website open in time for the spring."
-              className="mb-1 w-full resize-y rounded-lg bg-raised/70 px-3 py-2 text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none"
-            />
-            <p className="mb-3 text-[12px] text-ink-secondary">This becomes the instructions every bot in here follows.</p>
-          </>
-        )}
-        {project ? (
-          <label className="mb-3 block text-[13px] font-semibold text-ink">
-            {t("project.team.label")}
-            <select
-              value={projectSection(section, teams) ?? ""}
-              onChange={(e) => setSection(e.target.value)}
-              aria-label="Project team"
-              className="mt-1 w-full rounded-lg bg-raised/70 px-3 py-2 text-[14px] font-normal text-ink focus:outline-none"
-            >
-              <option value="">{t("project.team.none")}</option>
-              {teams.map((team) => (
-                <option key={team} value={team}>
-                  {team}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : (
-        <input
-          value={section}
-          maxLength={60}
-          onChange={(e) => setSection(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") create();
-          }}
-          placeholder="Team (optional): Work, Personal, Client…"
-          aria-label={project ? "Project team" : "Channel team"}
-          className="mb-3 w-full rounded-lg bg-raised/70 px-3 py-2 text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none"
-        />
-        )}
-        <BotPickerList
-          bots={bots}
-          picked={picked}
-          onToggle={toggle}
-          emptyHint="Create a bot first. Channels are made of bots."
-          bounded={false}
-        />
-        </BoxBody>
-        <BoxFoot className="border-t border-hairline/40 px-4 py-3">
-        <button
-          onClick={create}
-          disabled={!ready}
-          className="w-full rounded-lg bg-accent py-2 text-[14px] font-medium text-white hover:brightness-110 disabled:opacity-40"
-        >
-          {project ? "Create Project" : "Create Channel"}
-          {picked.size ? ` · ${picked.size} ${picked.size === 1 ? "bot" : "bots"}` : ""}
-        </button>
-        </BoxFoot>
-      </div>
-    </div></LayerSurface>;
-}
-
-/** Move-to-section popover: existing sections as chips (checkmark on the
- * target's current one), a create field, and a remove action. Serves bots
- * and channels alike — the caller supplies the assignment. Mirrors the
- * context menu's fixed positioning + dismiss-on-outside-click contract. */
-function SectionPicker({
-  current,
-  anchor,
-  onClose,
-  onAssign,
-  allowCreate = true,
-}: {
-  /** false for a project: it may join an existing team but never invent one */
-  allowCreate?: boolean;
-  /** the target's current section; undefined = none */
-  current: string | undefined;
-  anchor: MenuAnchor;
-  onClose: () => void;
-  /** "" clears — the server drops an empty section */
-  onAssign: (section: string) => void;
-}) {
-  const { state } = useStore();
-  const [name, setName] = useState("");
-  const trimmed = name.trim();
-  const placed = useAnchoredMenu<HTMLDivElement>(anchor);
-
-  useEffect(() => {
-    const onDown = (e: MouseEvent) => {
-      if (!(e.target instanceof Element) || !e.target.closest("[data-section-picker]")) onClose();
-    };
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("blur", onClose);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("blur", onClose);
-    };
-  }, [onClose]);
-
-  // Hidden bots can carry a stale assignment; don't offer it as a context.
-  // Channels and bots share one namespace, so Work or Personal can hold both.
-  const sections = existingTeams(state.bots, state.groups);
-
-  const assign = (section: string) => {
-    onAssign(section);
-    onClose();
-  };
-
-  return (
-    <div
-      data-section-picker
-      ref={placed.ref}
-      style={placed.style}
-      className="fixed z-40 w-[236px] overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl border border-hairline/50 bg-card py-2 shadow-2xl shadow-black/60"
-    >
-      <div className="px-3.5 pb-1 text-[10px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
-        Move to team
-      </div>
-      {sections.length > 0 && (
-        <div className="flex flex-col gap-0.5 px-1.5 py-1">
-          {sections.map((section) => (
-            <button
-              key={section}
-              onClick={() => assign(section)}
-              className={cn(
-                "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px]",
-                section === current ? "bg-raised text-ink" : "text-ink hover:bg-raised/70",
-              )}
-            >
-              <span className="truncate">{section}</span>
-              {section === current && <Check size={14} className="shrink-0 text-accent" />}
-            </button>
-          ))}
-        </div>
-      )}
-      {allowCreate && (
-      <form
-        className="flex items-center gap-1.5 px-2.5 py-1"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!trimmed || trimmed.length > 60) return;
-          assign(trimmed);
-        }}
-      >
-        <input
-          autoFocus
-          maxLength={60}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="New team name…"
-          aria-label="New team name"
-          className="w-full rounded-lg bg-raised/70 px-2.5 py-1.5 text-[13px] text-ink placeholder:text-ink-secondary focus:outline-none"
-        />
-        <button
-          type="submit"
-          disabled={!trimmed || trimmed.length > 60}
-          className={cn(
-            "shrink-0 rounded-lg px-2.5 py-1.5 text-[12px] font-medium",
-            trimmed ? "bg-accent text-panel" : "bg-raised/70 text-ink-secondary",
-          )}
-        >
-          Add
-        </button>
-      </form>
-      )}
-      {current && (
-        <>
-          <div className="mx-2 my-1 border-t border-hairline/40" />
-          <button
-            onClick={() => assign("")}
-            className="flex w-full items-center gap-3 px-3.5 py-2 text-left text-[13px] text-danger hover:bg-raised/70"
-          >
-            <FolderMinus size={15} />
-            Remove from team
-          </button>
-        </>
-      )}
-    </div>
-  );
-}
-
 export { leadershipPromotionBlocked } from "@/lib/new-team";
-
-/** The + menu. Every create action starts with "New" and names what it makes;
- * the two things that are not creating sit below a line. */
-export function SidebarCreateMenu({
-  archivedCount,
-  archivedChannelCount = 0,
-  onNewChat,
-  onNewBot,
-  onNewTeam,
-  onNewChannel,
-  onNewProject,
-  showNewProject = true,
-  onExport,
-  onArchived,
-  onArchivedChannels,
-  onBrowseTemplates,
-}: {
-  archivedCount: number;
-  archivedChannelCount?: number;
-  /** Opens the bot picker that starts a fresh chat with any bot. */
-  onNewChat?: () => void;
-  /** Opens the New Bot chooser (a template, or start blank). */
-  onNewBot: () => void;
-  /** Opens the New Team chooser (a template, or pick from my bots). */
-  onNewTeam: () => void;
-  onNewChannel: () => void;
-  /** Required, not optional. A "+ New" menu that can be built without the
-   *  project item is a menu that will quietly lose it: the two belong
-   *  together, because a project IS a channel and the choice between them is
-   *  the whole point of offering both here. */
-  onNewProject: () => void;
-  showNewProject?: boolean;
-  onExport: () => void;
-  onArchived: () => void;
-  onArchivedChannels?: () => void;
-  /** The template library: every team and bot template in one place. */
-  onBrowseTemplates?: () => void;
-}) {
-  const row = "flex w-full items-center gap-3 px-3.5 py-2 text-left text-[14px] text-ink hover:bg-raised/70";
-  return (
-    <>
-      {onNewChat && <button autoFocus onClick={onNewChat} className={row}>
-        <MessageSquarePlus size={16} className="text-ink-secondary" />
-        {t("nav.newChat")}
-      </button>}
-      <button autoFocus={!onNewChat} onClick={onNewBot} className={row}>
-        <BotIcon size={16} className="text-ink-secondary" />
-        New Bot
-      </button>
-      <button onClick={onNewTeam} className={row}>
-        <Network size={16} className="text-ink-secondary" />
-        New Team
-      </button>
-      {/* Two ways to start something with bots in it, and one line each
-          saying which is which. A channel is where you talk; a project is a
-          channel that also knows what it is for. */}
-      <button onClick={onNewChannel} className={`${row} items-start`}>
-        <Users size={16} className="mt-0.5 text-ink-secondary" />
-        <span className="flex flex-col">
-          New Channel
-          <span className="text-[12px] text-ink-secondary">A chat with some bots.</span>
-        </span>
-      </button>
-      {showNewProject && <button onClick={onNewProject} className={`${row} items-start`}>
-        <Target size={16} className="mt-0.5 text-ink-secondary" />
-        <span className="flex flex-col">
-          New Project
-          <span className="text-[12px] text-ink-secondary">A place for work, files and chat. A goal is optional.</span>
-        </span>
-      </button>}
-      <div role="separator" className="mx-2 my-1 border-t border-hairline/40" />
-      {onBrowseTemplates && <button onClick={onBrowseTemplates} className={row}>
-        <LayoutTemplate size={16} className="text-ink-secondary" />
-        {t("nav.browseTemplates")}
-      </button>}
-      <button onClick={onExport} className={row}>
-        <ArrowDownToLine size={16} className="text-ink-secondary" />
-        Export bots…
-      </button>
-      {archivedCount > 0 && (
-        <button onClick={onArchived} className={row}>
-          <Archive size={16} className="text-ink-secondary" />
-          <span className="flex-1">Archived bots</span>
-          <span className="text-[11.5px] text-ink-secondary">{archivedCount}</span>
-        </button>
-      )}
-      {archivedChannelCount > 0 && onArchivedChannels && (
-        <button onClick={onArchivedChannels} className={row}>
-          <Archive size={16} className="text-ink-secondary" />
-          <span className="flex-1">Archived channels</span>
-          <span className="text-[11.5px] text-ink-secondary">{archivedChannelCount}</span>
-        </button>
-      )}
-    </>
-  );
-}
 
 export function sidebarBotVisible(bot: Pick<Bot, "hidden" | "sidebarHidden">, showHidden: boolean): boolean {
   return !bot.hidden && (showHidden || !bot.sidebarHidden);
@@ -1425,225 +772,6 @@ export function sidebarThreadOwed(threadId: string, bots: readonly Bot[], questi
   const bot = bots.find((candidate) => candidate.threadId === threadId || candidate.tasks?.some((task) => task.threadId === threadId));
   const task = bot?.tasks?.find((entry) => entry.threadId === threadId);
   return (task ? task.activity : bot?.threadId === threadId ? bot.activity : undefined) === "waiting-on-you";
-}
-
-/** Why this bot cannot be archived right now, or undefined when it can. Both roles are blocked from archiving (a team with no
- * lead is the state `create_bot` refuses to add to), but the reason has to name the role being blocked: a team leader was told
- * to choose another Chief of Staff, which is neither what happened nor something it would fix. The row menu uses this. */
-export function archiveRefusal(bot: Bot, visibleBotCount: number): string | undefined {
-  const role = botRole(bot);
-  if (role === "chief") return "Choose another Chief of Staff first";
-  if (role === "leader") return `Choose another lead for ${bot.section?.trim() || "this team"} first`;
-  if (visibleBotCount <= 1) return "Keep at least one active bot";
-  return undefined;
-}
-
-export function BotContextMenu({
-  menu,
-  onClose,
-  onArchive,
-  onToggleHidden,
-  onRequestDelete,
-  onMoveToSection,
-  onSnooze,
-  snoozable = false,
-}: {
-  menu: MenuState;
-  onClose: () => void;
-  onArchive: (bot: Bot) => void;
-  onToggleHidden: (bot: Bot) => void;
-  onRequestDelete: (bot: Bot) => void;
-  onMoveToSection: (botId: string) => void;
-  /** Snooze or wake the bot's open conversation. */
-  onSnooze?: (bot: Bot) => void;
-  /** Snooze is a desktop action; elsewhere the entry is not rendered. */
-  snoozable?: boolean;
-}) {
-  const { state, dispatch } = useStore();
-  const bot = state.bots.find((b) => b.id === menu.botId);
-  // Measured and kept inside the window. A fixed height guess put Archive and
-  // Delete below the bottom edge for a row in the lower half of the sidebar.
-  const placed = useAnchoredMenu<HTMLDivElement>(menu);
-
-  useEffect(() => {
-    const onDown = (e: MouseEvent) => {
-      if (!(e.target instanceof Element) || !e.target.closest("[data-bot-menu]")) onClose();
-    };
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("blur", onClose);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("blur", onClose);
-    };
-  }, [onClose]);
-
-  if (!bot) return null;
-  const engine = state.instances.find((instance) => instance.instanceId === bot.modelSelection.instanceId);
-  const canCoordinate = engine?.capabilities?.agentsMcp === true;
-  const visibleBotCount = state.bots.filter((candidate) => !candidate.hidden).length;
-  const role = botRole(bot);
-  const archiveHint = archiveRefusal(bot, visibleBotCount);
-  const archiveBlocked = archiveHint !== undefined;
-  const item = (
-    icon: React.ReactNode,
-    label: string,
-    onClick?: () => void,
-    opts?: { danger?: boolean; disabled?: boolean; hint?: string },
-  ) => (
-    <button
-      key={label}
-      role="menuitem"
-      disabled={opts?.disabled}
-      onClick={() => {
-        onClick?.();
-        onClose();
-      }}
-      title={opts?.hint}
-      className={cn(
-        "flex w-full items-center gap-3 px-3.5 py-2 text-left text-[14px]",
-        opts?.danger ? "text-danger" : "text-ink",
-        opts?.disabled ? "cursor-default opacity-40" : "hover:bg-raised/70",
-      )}
-    >
-      {icon}
-      {label}
-    </button>
-  );
-  const divider = (key: string) => <div key={key} role="separator" className="mx-2 my-1 border-t border-hairline/40" />;
-  // The trigger announces a menu, so the keys a menu promises work here:
-  // arrows move between the items that can be used, Escape closes.
-  const onMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") { event.preventDefault(); onClose(); return; }
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')];
-    if (!items.length) return;
-    event.preventDefault();
-    const at = items.indexOf(document.activeElement as HTMLButtonElement);
-    const next = event.key === "ArrowDown" ? (at + 1) % items.length : (at <= 0 ? items.length : at) - 1;
-    items[next]?.focus();
-  };
-
-  return (
-    <div
-      data-bot-menu
-      role="menu"
-      aria-label={`Actions for ${bot.name}`}
-      onKeyDown={onMenuKeyDown}
-      ref={placed.ref}
-      style={placed.style}
-      className="fixed z-40 w-[228px] overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl border border-hairline/50 bg-card py-1.5 shadow-2xl shadow-black/60"
-    >
-      {[
-        <PinToEdgeMenuItem key="pin-to-edge" botId={bot.id} onPinned={onClose}
-          onError={message => dispatch({ type: "error", message })} />,
-        item(
-          bot.pinned ? <PinOff size={16} className="text-ink-secondary" /> : <Pin size={16} className="text-ink-secondary" />,
-          bot.pinned ? "Unpin" : "Pin",
-          () => dispatch({ type: "updateBot", botId: bot.id, patch: { pinned: !bot.pinned } }),
-        ),
-        // Named for the role this bot actually holds. It used to say "Remove
-        // Chief of Staff" on a team leader, because it read `chiefOfStaff`
-        // raw — the field is true for both roles and `chiefScope` is what
-        // separates them. `botRole()` is the only thing allowed to make that
-        // call, here as everywhere else.
-        //
-        // The patch goes through `botRolePatch()` rather than a bare flag
-        // flip. A bare `chiefOfStaff: true` states one of three fields and
-        // leaves the other two to whatever the record already carried, which
-        // is how a bot ends up flagged as leading something with no tier
-        // saying what.
-        item(
-          role === "chief" ? (
-            <Crown size={16} className="text-accent" />
-          ) : (
-            <Users size={16} className={role === "leader" ? "text-ink" : "text-ink-secondary"} />
-          ),
-          role === "chief" || role === "leader"
-            ? `Remove ${BOT_ROLE_TITLE[role]}`
-            : "Make Team leader",
-          // CHIEF-TRANSFER D1: the workspace Chief is never demoted from here; the same sheet as "Choose new Chief" opens and no PATCH is sent
-          role === "chief"
-            ? () => openChiefTransfer({ from: bot.id, source: "sidebar" })
-            : () =>
-              dispatch({
-                type: "updateBot",
-                botId: bot.id,
-                patch:
-                  role === "leader"
-                    ? botRolePatch("member")
-                    : botRolePatch("leader"),
-              }),
-          {
-            disabled: leadershipPromotionBlocked(role, canCoordinate),
-            hint: leadershipPromotionBlocked(role, canCoordinate) ? LEADERSHIP_BLOCKED_HINT : undefined,
-          },
-        ),
-        item(<FolderPlus size={16} className="text-ink-secondary" />, "Move to team…", () => {
-          onClose();
-          onMoveToSection(bot.id);
-        }),
-        item(<BellDot size={16} className="text-ink-secondary" />, "Mark as Unread", () =>
-          dispatch({ type: "markUnread", botId: bot.id }),
-        ),
-        item(<CheckCheck size={16} className="text-ink-secondary" />, t("sidebar.markAllRead"), () => {
-          void markBotRead(bot, (threadId) => api(`/api/bots/${bot.id}/read`, { method: "POST", body: JSON.stringify({ threadId }) })).then((out) => {
-            if (out.failed) dispatch({ type: "error", message: t("sidebar.markAllReadFailed") });
-          });
-        }, { disabled: botUnreadThreadIds(bot).length === 0 }),
-        ...(snoozable && onSnooze ? [item(<BellOff size={16} className="text-ink-secondary" />, "Snooze…", () => onSnooze(bot))] : []),
-        divider("d1"),
-        // Straight to this bot's window, picker open: finding a skill never
-        // means leaving the bot you are adding it to.
-        item(<BookOpen size={16} className="text-ink-secondary" />, "Add a skill", () => {
-          dispatch({ type: "select", id: bot.id });
-          dispatch({ type: "toggleSettings", open: true, intent: { section: "skills", addSkill: true } });
-        }),
-        item(<Pencil size={16} className="text-ink-secondary" />, "Bot settings", () => {
-          dispatch({ type: "select", id: bot.id });
-          dispatch({ type: "toggleSettings", open: true });
-        }),
-        item(<Copy size={16} className="text-ink-secondary" />, "Duplicate", () =>
-          dispatch({ type: "duplicateBot", botId: bot.id }),
-        ),
-        divider("d2"),
-        item(<ClipboardCopy size={16} className="text-ink-secondary" />, "Copy conversation ID", () => {
-          void copyOrReport(bot.threadId, (message) => raiseTransientError(dispatch, message));
-        }),
-        divider("d3"),
-        item(bot.sidebarHidden ? <Eye size={16} /> : <EyeOff size={16} />,
-          bot.sidebarHidden ? "Restore to sidebar" : "Hide from sidebar", () => onToggleHidden(bot)),
-        // CHIEF-TRANSFER D1: the workspace Chief gets a way forward instead of a disabled Archive: the same sheet the role control opens
-        role === "chief" ? (
-          <div key="chief-archive-hint" data-chief-archive-hint className="px-3.5 py-2 text-[13px]">
-            <div className="font-medium text-ink">Choose a new Chief first.</div>
-            <div className="mt-0.5 text-ink-secondary">{bot.name} runs the workspace. Hand the role over, then you can archive it.</div>
-            <button
-              type="button"
-              role="menuitem"
-              className="mt-1.5 rounded-lg border border-hairline/50 px-2.5 py-1.5 text-[13px] text-ink hover:bg-raised"
-              onClick={() => { openChiefTransfer({ from: bot.id, source: "archive" }); onClose(); }}
-            >
-              Choose new Chief
-            </button>
-          </div>
-        ) : item(
-          <Archive size={16} className="text-ink-secondary" />,
-          "Archive",
-          () => onArchive(bot),
-          {
-            disabled: archiveBlocked,
-            hint: archiveHint,
-          },
-        ),
-        item(<Trash2 size={16} />, "Delete", () => onRequestDelete(bot), {
-          danger: true,
-        }),
-      ]}
-    </div>
-  );
 }
 
 /** One row of the bot list. Memoised: a row re-renders when its own bot, its
@@ -1684,9 +812,6 @@ export const BotListItem = memo(function BotListItem({
   useEffect(() => {
     if (iconOnly) setRenaming(false);
   }, [iconOnly]);
-  // Standard and the rail: 36px, Roomy: 48px (0.1.62; was 40, 44 and 56).
-  // Rows come out at 48 and 64px, so a 1440x900 window shows about 14 bots.
-  const avatarSize = density === "comfortable" ? 48 : 36;
   // the visible branch head's line, so a version switch changes the row with the chat
   const last = bot.sidebarLine;
   // A snoozed conversation's unread is held back from this row until it
@@ -1695,40 +820,22 @@ export const BotListItem = memo(function BotListItem({
   const clockNow = useRelativeNow();
   const row = sidebarBotAttention(bot, useThreadAttention(), now);
   const weighed = row.bot;
-  const rowPreview = botRole(bot) === "member" || selected || weighed.unread || bot.busy || bot.activity === "waiting-on-you"
-    ? sidebarBotPreview(bot)
-    : "";
-  const mark = sidebarBotMark(weighed);
-  // UX 1.0.13 (L2A): a running bot carries a pulse dot, and its tooltip says what and for how long.
+  const tail = bot.busy && bot.activity !== "waiting-on-you" ? tailPreview(bot) : "";
+  const rowPreview = tail ? `${sidebarMarkLabel({ kind: "working" })} · ${tail}` : sidebarBotPreview(bot);
+  // UX 1.0.13 (L2A): a running bot's tooltip says what and for how long.
   const workingItem = workingNow([bot])[0];
   const workingTip = workingItem ? railWorkingTip(workingItem, now) : undefined;
-  const markLabel = [sidebarMarkLabel(mark), questionBadgeLabel(row.questions),
+  const { own: ownMark, mark, alsoUnread } = botMarks(bot, weighed);
+  const markLabel = [sidebarMarkLabel(mark), alsoUnread && sidebarMarkLabel(ownMark), questionBadgeLabel(row.questions),
     row.snoozedUntil !== undefined ? formatSnoozedUntil(row.snoozedUntil, now, {}, row.snoozedUntilActivity) : ""].filter(Boolean).join(", ");
-  const rowClass = cn(
-    "relative flex w-full items-center rounded-lg border text-left",
-    iconOnly
-      ? "justify-center px-1 py-1.5"
-      : density === "compact"
-        // The right inset stays 8px at rest (the status slot's edge); the left keeps the 10px avatar inset.
-        ? "min-h-[52px] gap-2.5 rounded-[10px] pl-2.5 pr-2 py-[7px]"
-        // Give wide Linux system-font names 4px more room; keep touch insets.
-        : "gap-2 px-3 py-2 md:[@media(hover:hover)]:pl-2",
-    // The ⋯ + Archive cluster's width is given back by styles.css (.sb-item--bot) on hover, focus and touch.
-    !iconOnly && "sb-row",
-    // Role colour at rest (Chief orange, leader blue); the open row gets the
-    // gold selected edge from sidebar-row-tone whatever its role.
-    sidebarBotRowTone(botRole(bot), selected),
-    // The tinted row that backs the amber dot. Waiting only: it is the one
-    // state in this list that is allowed to be coloured.
-    sidebarMarkRowClass(mark),
-  );
+  const role = botRole(bot);
   const body = (
     <>
       <span data-sb-face className="pointer-events-none relative z-10 shrink-0">
       <BotAvatar
         bot={bot}
         state={stateForBot(bot)}
-        size={avatarSize}
+        size={faceSize(density)}
         motion={mascotMotion?.kind ?? "none"}
         motionKey={mascotMotion?.nonce ?? 0}
         // Motion means something is happening. A resting bot holds a resting
@@ -1737,14 +844,11 @@ export const BotListItem = memo(function BotListItem({
         // decorative; busy/unread/motion are the real signals).
         animated={isMascotAnimated({ busy: bot.busy, unread: weighed.unread }, mascotMotion?.kind)}
       />
-      {workingItem && <span aria-hidden="true" data-working-pulse className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full bg-success ring-2 ring-panel animate-status-pulse" />}
+      {iconOnly && <SidebarFaceMark mark={mark} unread={alsoUnread} />}
       </span>
-      <div className={cn("sb-row__body pointer-events-none relative z-10 min-w-0 flex-1", iconOnly && "hidden")}>
-        <div className="flex items-baseline justify-between gap-2">
-          {/* Unread is the weight of this name now — it no longer gets a dot,
-              because the dot belongs to "waiting on you" alone. */}
-          <span className={cn("flex min-w-0 items-center gap-1.5 truncate", density === "compact" ? "text-[14px] leading-5" : "text-[15px]", sidebarMarkNameClass(mark))}>
-            {bot.pinned && <Pin size={12} className="shrink-0 text-ink-secondary" />}
+      <div className={cn("sb-row__body relative z-10", !renaming && "pointer-events-none", iconOnly && "hidden")}>
+        <div className="sb-row__heading">
+          <span className={cn("sb-row__name", sidebarMarkNameClass(alsoUnread ? ownMark : mark))}>
             {bot.sidebarHidden && <EyeOff size={12} className="shrink-0 text-ink-secondary" aria-label="Hidden from sidebar" />}
             <RenameTitle
               key={iconOnly ? "icons" : "expanded"}
@@ -1757,40 +861,21 @@ export const BotListItem = memo(function BotListItem({
               title={`${bot.name}\nDouble-click to rename`}
               inputClassName="pointer-events-auto w-full rounded bg-inset px-1 py-0.5 text-[15px] font-semibold"
             />
-          </span>
-          {/* The two controls to the right are absolutely positioned over this
-              timestamp. On a hover device they fade it out as they fade in; on
-              a device with no hover at all they are visible at rest, so this
-              has to get out of the way at rest too — otherwise iPad landscape,
-              which is wide enough to miss `max-md:`, renders the archive
-              button on top of the time. */}
-          {selected && last && !renaming && (
-            <time dateTime={new Date(last.at).toISOString()} title={formatTaskMoment(last.at)} className={cn("sb-row__time shrink-0 tabular-nums text-ink-secondary transition-opacity group-hover:opacity-0 group-focus-within:opacity-0 [@media(hover:none)]:opacity-0", density === "compact" ? "text-[11.5px]" : "text-xs")}>
-              {formatRelativeListTime(last.at, clockNow)}
-            </time>
-          )}
-        </div>
-        <div className="flex items-center justify-between gap-2">
-          <span className={cn("flex min-w-0 items-center gap-1.5 truncate text-ink-secondary", density === "compact" ? "text-[12.5px] leading-[18px]" : "text-[13px]")}>
             {/* All three tiers, not just the Chief: an individual assistant
                 reports straight to the Chief and reads as an ordinary team
                 member everywhere it is unmarked. */}
-            {botRole(bot) !== "member" && (
-              <span
-                className={cn(
-                  "flex shrink-0 items-center gap-1 text-[11.5px] font-medium",
-                  botRole(bot) === "chief" ? "text-accent" : botRole(bot) === "leader" ? "text-team-lead" : "text-ink-secondary",
-                )}
-              >
-                <RoleIcon bot={bot} size={11} decorative /> {BOT_ROLE_BADGE[botRole(bot)]}
-              </span>
-            )}
+            {role !== "member" && <span title={BOT_ROLE_BADGE[role]} className="pointer-events-auto shrink-0 text-ink-secondary"><RoleIcon bot={bot} size={13} decorative /></span>}
             {bot.shared && <span className="shrink-0 rounded bg-control px-1 text-[10.5px] font-medium text-ink-secondary" title={SHARING_COPY.sharedMark}>{SHARING_COPY.sharedMark}</span>}
-            {botRole(bot) !== "member" && rowPreview && <span className="shrink-0 text-ink-secondary/60">·</span>}
-            <span dir="auto" className="truncate">{rowPreview}</span>
           </span>
-          <SidebarRowMarks snoozed={row.snoozedUntil} snoozedActivity={row.snoozedUntilActivity} now={now} questions={row.questions} mark={mark} />
+          {bot.pinned && <Pin size={12} aria-hidden="true" className="sb-pin" />}
+          {density !== "names" && selected && last && !renaming && (
+            <time dateTime={new Date(last.at).toISOString()} title={formatTaskMoment(last.at)} className="sb-row__time">
+              {formatRelativeListTime(last.at, clockNow)}
+            </time>
+          )}
+          <SidebarRowMarks unread={alsoUnread} snoozed={row.snoozedUntil} snoozedActivity={row.snoozedUntilActivity} now={now} questions={row.questions} mark={mark} />
         </div>
+        {density !== "names" && <span dir="auto" className="sb-row__line">{rowPreview}</span>}
       </div>
     </>
   );
@@ -1819,9 +904,9 @@ export const BotListItem = memo(function BotListItem({
   // reset. Selection and Rename are sibling controls, never nested buttons.
   // The rename field owns its own clicks; the avatar, body and right edge
   // still open the bot while the name is being edited.
-  const showInlineArchive = inlineArchiveAvailable({ role: botRole(bot), archiveDisabled, renaming, iconOnly });
+  const showInlineArchive = inlineArchiveAvailable({ role, archiveDisabled, renaming, iconOnly });
   return (
-    <div className="sb-item sb-item--bot group relative" title={workingTip ? `${bot.name}\n${workingTip}` : bot.name}>
+    <div className="sb-item sb-item--bot group relative" title={iconOnly ? undefined : [bot.name, workingTip ?? (density === "names" ? rowPreview : "")].filter(Boolean).join("\n")}>
       <div
         data-sidebar-bot-row={bot.id}
         data-drag-source={dragSource ? "true" : undefined}
@@ -1830,7 +915,7 @@ export const BotListItem = memo(function BotListItem({
         onDragEnd={onBotDragEnd}
         onMouseDown={(event) => {
           pressSelected.current = false;
-          if (botListItemPointerIntent(event.type, insideRenameField(event.target), renaming, event.button) !== "select") return;
+          if (event.defaultPrevented || botListItemPointerIntent(event.type, insideRenameField(event.target), renaming, event.button) !== "select") return;
           pressSelected.current = true;
           dispatch({ type: "select", id: bot.id });
           onNavigate();
@@ -1854,25 +939,25 @@ export const BotListItem = memo(function BotListItem({
           onMenuKeyDown(event);
         }}
         onContextMenu={onContextMenu}
-        className={rowClass}
+        data-density={density}
+        data-tip={iconOnly ? railTip(bot.name, markLabel) : undefined}
+        className={cn("sb-row", iconOnly && "sb-tip", sidebarRowTone(selected))}
       >
         {!renaming && <button
           type="button"
           data-sidebar-select={bot.id}
-          // Only "waiting on you" is drawn in colour now, so waiting, working
-          // and unread all have to reach a screen reader through this name.
+          data-sb-stop=""
+          // The marks are decoration, so waiting, working and unread all have
+          // to reach a screen reader through this name.
           aria-label={(iconOnly
             ? [bot.name, markLabel]
-            : [bot.name, botRole(bot) !== "member" ? BOT_ROLE_BADGE[botRole(bot)] : "", markLabel, rowPreview]
+            : [bot.name, role !== "member" ? BOT_ROLE_BADGE[role] : "", markLabel, rowPreview]
           ).filter(Boolean).join(" · ")}
           aria-pressed={selected}
           className="absolute inset-0 z-0 rounded-lg bg-transparent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
         />}
         {body}
       </div>
-      {iconOnly && mark.kind === "waiting" && (
-        <span aria-hidden="true" className="pointer-events-none absolute bottom-1.5 right-1.5 size-2 rounded-full border border-panel bg-warning" />
-      )}
       {/* Every action in the bot menu used to live behind onContextMenu alone.
           A touch device fires no `contextmenu` event, so on a phone the menu —
           pin, Chief of Staff, move, add a skill, duplicate, delete — did not
@@ -1909,6 +994,16 @@ export const BotListItem = memo(function BotListItem({
   );
 });
 
+export function botDeleteFacts(bot: Bot, groups: Group[]) {
+  const count = Math.max(1, taskCount(bot));
+  const channels = groups.filter(group => !group.dm && group.memberIds.includes(bot.id)).map(group => group.name);
+  return [
+    { label: t("ux.face-g2.delete.chats"), value: t(count === 1 ? "ux.face-g2.delete.one" : "ux.face-g2.delete.many", { n: count }) },
+    { label: t("ux.face-g2.delete.also"), value: t("ux.face-g2.delete.includes") },
+    { label: t("ux.face-g2.delete.channels"), value: channels.length ? t("ux.face-g2.delete.kept", { channels: channels.join(", ") }) : t("ux.face-g2.delete.none") },
+  ];
+}
+
 /** What deleting one archived bot takes and what it leaves. Specific on
  * purpose: the count of conversations that go, and the channels that stay
  * with the bot's lines still in them. A generic "are you sure" is exactly
@@ -1928,414 +1023,22 @@ export function botDeleteDetail(bot: Bot, groups: Group[]): string {
   return `${archivedBotDeleteDetail(bot, groups)} Archive it instead if you might want it back.`;
 }
 
-/** The bulk form of archivedBotDeleteDetail. The names go in the dialog's own list
- * (archivedBotsDeleteItems), so this paragraph carries the totals and the
- * rule for a bot that cannot be deleted right now. */
-export function archivedBotsDeleteDetail(bots: Bot[], groups: Group[]): string {
-  const conversations = bots.reduce((sum, bot) => sum + Math.max(1, taskCount(bot)), 0);
-  const channels = new Set(
-    groups.filter((group) => !group.dm && bots.some((bot) => group.memberIds.includes(bot.id))).map((group) => group.id),
-  );
-  const kept = channels.size
-    ? ` Kept: ${channels.size === 1 ? "the 1 channel" : `all ${channels.size} channels`} they were in, with every message said there.`
-    : " None of them was in a channel, so nothing else changes.";
-  return `Permanently deletes these ${bots.length} archived bots and their ${conversations} conversations, plus their files, memory, routines and skills. There is no undo and nothing to restore from.${kept} A bot that is busy, or was restored on another device meanwhile, is left alone and named afterwards.`;
-}
-
-/** Bulk delete never reads or sends an address. The Bot record carries no email field, so the line is always shown. */
-export const ARCHIVED_BULK_EMAIL_LINE = "Their email addresses stay until you choose Keep or Remove in Settings.";
-
-/** One line per bot, so the person can read every name before confirming. */
-export function archivedBotsDeleteItems(bots: Bot[]): string[] {
-  return bots.map((bot) => {
-    const conversations = Math.max(1, taskCount(bot));
-    return `${bot.name}${bot.title ? ` (${bot.title})` : ""}: ${conversations} ${conversations === 1 ? "conversation" : "conversations"}`;
-  });
-}
-
-/** The phrase typed to confirm a bulk delete: the count, so it cannot be
- * typed from muscle memory for a different list. */
-export const archivedBotsDeletePhrase = (count: number) => `delete ${count} bots`;
-
-export function ArchivedBotsPanel({
-  bots,
-  groups,
-  onClose,
-  onRestored,
-  onDeleted,
-}: {
-  bots: Bot[];
-  groups: Group[];
-  onClose: () => void;
-  onRestored: (message: string) => void;
-  onDeleted: (message: string) => void;
-}) {
-  const { dispatch } = useStore();
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [restoringAll, setRestoringAll] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  // Confirmation state lives here, like the sidebar's own, because the row
-  // that asked for it must stay mounted underneath the dialog.
-  const [pendingDelete, setPendingDelete] = useState<Bot[] | null>(null);
-  const [error, setError] = useState("");
-  const working = Boolean(busyId) || restoringAll || deleting;
-
-
-  const restore = async (bot: Bot) => {
-    setBusyId(bot.id);
-    setError("");
-    try {
-      const response = await api(`/api/bots/${bot.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ hidden: false }),
-      });
-      dispatch({ type: "botPatched", ...fromAnswer(response.bot), bot: response.bot });
-      dispatch({ type: "select", id: bot.id });
-      onRestored(`${bot.name} restored`);
-      if (bots.length === 1) onClose();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const restoreAll = async () => {
-    setRestoringAll(true);
-    setError("");
-    try {
-      const responses = await Promise.all(
-        bots.map((bot) =>
-          api(`/api/bots/${bot.id}`, {
-            method: "PATCH",
-            body: JSON.stringify({ hidden: false }),
-          }),
-        ),
-      );
-      for (const response of responses) dispatch({ type: "botPatched", ...fromAnswer(response.bot), bot: response.bot });
-      const first = bots[0];
-      if (first) dispatch({ type: "select", id: first.id });
-      onRestored(`${bots.length} ${bots.length === 1 ? "bot" : "bots"} restored`);
-      onClose();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setRestoringAll(false);
-    }
-  };
-
-  // One bot at a time, in order, each its own server-side transaction with
-  // the archived precondition. A refusal (busy, restored elsewhere) stops
-  // nothing else and is reported by name; a success drops the bot from
-  // state at once rather than waiting on the SSE frame that also carries it.
-  const deleteBots = async (targets: Bot[], emailConfirm?: string) => {
-    setPendingDelete(null);
-    setDeleting(true);
-    setError("");
-    let deleted = 0;
-    const refused: string[] = [];
-    for (const bot of targets) {
-      // The store's Delete (pending, retried until the server answers, settled by its own attempt); the list waits for each outcome.
-      const result = await new Promise<DeleteOutcome>((resolve) => dispatch({ type: "deleteBot", source: "local", botId: bot.id, attempt: newDeleteAttempt(), archived: true, ...(emailConfirm !== undefined ? { emailConfirm } : {}), ...(targets.length > 1 ? { bulk: true } : {}), onSettled: resolve }));
-      if (result.outcome === "deleted") deleted += 1;
-      else refused.push(`${bot.name}: ${result.error ?? "Not deleted."}`);
-    }
-    setDeleting(false);
-    if (deleted) onDeleted(`${deleted === 1 ? (targets.length === 1 ? `${targets[0]!.name} deleted` : "1 bot deleted") : `${deleted} bots deleted`}`);
-    if (refused.length) {
-      setError(`${refused.length === 1 ? "Not deleted" : `${refused.length} not deleted`}: ${refused.join("; ")}`);
-    } else if (deleted === bots.length) {
-      onClose();
-    }
-  };
-
-  const layer = useFocusTrap(dialogRef, true, { name: "archived-bots", kind: "dialog", initialFocus: null, onEscape: () => { if (!working && !pendingDelete) onClose(); } });
-  return <LayerSurface handle={layer}><div
-      className="overlay-inset fixed inset-0 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px] sm:p-6"
-      onMouseDown={(event) => event.target === event.currentTarget && !working && !pendingDelete && onClose()}
-    >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="archived-bots-title"
-        tabIndex={-1}
-        className={cn(BOX_FRAME, "animate-pop-in max-h-[min(680px,calc(var(--vvh,100dvh)-2rem))] w-full max-w-[760px] rounded-[24px] border border-hairline/50 bg-panel shadow-2xl shadow-black/50 outline-none")}
-      >
-        <BoxHead className="items-start gap-4 px-6 pb-4 pt-6 sm:px-8 sm:pt-7">
-          <div>
-            <h2 id="archived-bots-title" className="text-[22px] font-semibold tracking-[-0.01em] text-ink">Archived bots</h2>
-            <p className="mt-1 text-[13px] text-ink-secondary">Conversations are kept until you choose to delete a bot.</p>
-          </div>
-          <div className="flex items-center gap-1">
-            {bots.length > 1 && (
-              <button
-                onClick={() => void restoreAll()}
-                disabled={working}
-                className="flex items-center gap-1.5 rounded-full bg-raised px-3.5 py-2 text-[12.5px] text-ink hover:bg-raised-hover disabled:opacity-40"
-              >
-                {restoringAll && <Loader2 size={13} className="animate-spin" />}
-                Restore all
-              </button>
-            )}
-            {bots.length > 1 && (
-              <button
-                onClick={() => setPendingDelete(bots)}
-                disabled={working}
-                className="flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12.5px] text-danger hover:bg-danger/10 disabled:opacity-40"
-              >
-                {deleting && <Loader2 size={13} className="animate-spin" />}
-                Delete all {bots.length}
-              </button>
-            )}
-            <button
-              onClick={onClose}
-              disabled={working}
-              className="flex size-10 items-center justify-center rounded-lg text-ink-secondary hover:bg-raised hover:text-ink disabled:opacity-40"
-              aria-label="Close archived bots"
-            >
-              <X size={21} />
-            </button>
-          </div>
-        </BoxHead>
-        <BoxBody className="px-6 pb-7 pt-3 sm:px-8">
-          <div className="mb-3 text-[12px] font-medium text-ink-secondary">{bots.length} archived</div>
-          <div className="grid grid-cols-1 gap-x-8 md:grid-cols-2">
-            {bots.map((bot) => (
-              <div key={bot.id} className="flex min-h-[82px] items-center gap-3 border-b border-hairline/35 px-1 py-3">
-                <BotAvatar bot={bot} state="happy" size={42} animated={false} />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[14px] font-medium text-ink">{bot.name}</div>
-                  <div className="mt-0.5 truncate text-[12.5px] text-ink-secondary">{bot.title || "Bot"}</div>
-                </div>
-                <button
-                  onClick={() => void restore(bot)}
-                  disabled={working}
-                  className="flex min-w-[78px] items-center justify-center gap-1.5 rounded-full bg-raised px-3.5 py-2 text-[12.5px] text-ink hover:bg-raised-hover disabled:opacity-40"
-                >
-                  {busyId === bot.id && <Loader2 size={13} className="animate-spin" />}
-                  Restore
-                </button>
-                <button
-                  onClick={() => setPendingDelete([bot])}
-                  disabled={working}
-                  aria-label={`Delete ${bot.name}`}
-                  title="Delete permanently"
-                  className="flex size-9 items-center justify-center rounded-full text-ink-secondary hover:bg-danger/10 hover:text-danger disabled:opacity-40"
-                >
-                  <Trash2 size={15} />
-                </button>
-              </div>
-            ))}
-          </div>
-          {error && <div role="alert" className="mt-4 rounded-lg bg-danger/10 px-3 py-2 text-[12.5px] text-danger">{error}</div>}
-        </BoxBody>
-      </div>
-      {pendingDelete && pendingDelete.length === 1 && (
-        <ConfirmDelete
-          name={pendingDelete[0]!.name}
-          kind="bot"
-          preview={{ botId: pendingDelete[0]!.id }}
-          detail={archivedBotDeleteDetail(pendingDelete[0]!, groups)}
-          onCancel={() => setPendingDelete(null)}
-          onConfirm={(options) => void deleteBots(pendingDelete, options?.emailConfirm)}
-        />
-      )}
-      {pendingDelete && pendingDelete.length > 1 && (
-        <ConfirmDelete
-          title={`Delete all ${pendingDelete.length} archived bots?`}
-          name={archivedBotsDeletePhrase(pendingDelete.length)}
-          kind={`${pendingDelete.length} archived bots`}
-          detail={archivedBotsDeleteDetail(pendingDelete, groups)}
-          items={archivedBotsDeleteItems(pendingDelete)}
-          extraLine={ARCHIVED_BULK_EMAIL_LINE}
-          onCancel={() => setPendingDelete(null)}
-          onConfirm={() => void deleteBots(pendingDelete)}
-        />
-      )}
-    </div></LayerSurface>;
-}
-
-/** One line per archived channel, so the person can read every name before
- * confirming a bulk delete. Mirrors archivedBotsDeleteItems. */
-export function archivedChannelsDeleteItems(groups: Group[]): string[] {
-  return groups.map((group) => `${group.name}: ${heldMessageCount(group)}`);
-}
-
-/** "N messages" for a channel: the count the roster sent (`messagesTotal`). Without one, this client holds a page of a long channel
- * (upstream #1527), so the held count is a floor, and says so. */
-function heldMessageCount(group: Group): string {
-  if (group.messagesTotal !== undefined) return `${group.messagesTotal} ${group.messagesTotal === 1 ? "message" : "messages"}`;
-  const held = group.messages.length;
-  return `${held}${group.hasMore ? "+" : ""} ${held === 1 && !group.hasMore ? "message" : "messages"}`;
-}
-
-/** The way back from Archive, mirroring Archived bots: the same dialog, the
- * same Restore, the same promise that nothing was thrown away. A channel
- * archived by mistake must never feel like a channel that is gone. */
-export function ArchivedChannelsPanel({
-  groups,
-  onClose,
-  onRestored,
-}: {
-  groups: Group[];
-  onClose: () => void;
-  onRestored: (message: string) => void;
-}) {
-  const { dispatch } = useStore();
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [restoringAll, setRestoringAll] = useState(false);
-  const [pendingDelete, setPendingDelete] = useState<Group | null>(null);
-  const [error, setError] = useState("");
-  const working = Boolean(busyId) || restoringAll;
-
-
-  const restore = async (group: Group) => {
-    setBusyId(group.id);
-    setError("");
-    try {
-      const response = await api(`/api/groups/${group.id}`, { method: "PATCH", body: JSON.stringify({ hidden: false }) });
-      dispatch({ type: "groupPatched", origin: fromAnswer(response.group ?? response), group: hiddenPatchFrom(group.id, response.group) });
-      dispatch({ type: "select", id: group.id });
-      onRestored(`${group.name} is back`);
-      if (groups.length === 1) onClose();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const restoreAll = async () => {
-    setRestoringAll(true);
-    setError("");
-    try {
-      for (const group of groups) {
-        const response = await api(`/api/groups/${group.id}`, { method: "PATCH", body: JSON.stringify({ hidden: false }) });
-        dispatch({ type: "groupPatched", origin: fromAnswer(response.group ?? response), group: hiddenPatchFrom(group.id, response.group) });
-      }
-      const first = groups[0];
-      if (first) dispatch({ type: "select", id: first.id });
-      onRestored(`${groups.length} ${groups.length === 1 ? "channel" : "channels"} are back`);
-      onClose();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setRestoringAll(false);
-    }
-  };
-
-  const layer = useFocusTrap(dialogRef, true, { name: "archived-channels", kind: "dialog", initialFocus: null, onEscape: () => { if (!working && !pendingDelete) onClose(); } });
-  return <LayerSurface handle={layer}><div
-      className="overlay-inset fixed inset-0 flex items-center justify-center bg-black/55 p-4"
-      onMouseDown={(event) => event.target === event.currentTarget && !working && !pendingDelete && onClose()}
-    >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="archived-channels-title"
-        tabIndex={-1}
-        className={cn(BOX_FRAME, "animate-pop-in max-h-[min(680px,calc(var(--vvh,100dvh)-2rem))] w-full max-w-[640px] rounded-[24px] border border-hairline/50 bg-panel shadow-2xl shadow-black/50 outline-none")}
-      >
-        <BoxHead className="items-start gap-4 px-6 pb-4 pt-6">
-          <div>
-            <h2 id="archived-channels-title" className="text-[22px] font-semibold tracking-[-0.01em] text-ink">
-              Archived channels
-            </h2>
-            <p className="mt-1 text-[13px] text-ink-secondary">Every message is still here. Restore one and it comes straight back.</p>
-          </div>
-          <div className="flex items-center gap-1">
-            {groups.length > 1 && (
-              <button
-                onClick={() => void restoreAll()}
-                disabled={working}
-                className="flex items-center gap-1.5 rounded-full bg-raised px-3.5 py-2 text-[12.5px] text-ink hover:bg-raised-hover disabled:opacity-40"
-              >
-                {restoringAll && <Loader2 size={13} className="animate-spin" />}
-                Restore all
-              </button>
-            )}
-            <button
-              onClick={onClose}
-              disabled={working}
-              className="flex size-10 items-center justify-center rounded-lg text-ink-secondary hover:bg-raised hover:text-ink disabled:opacity-40"
-              aria-label="Close archived channels"
-            >
-              <X size={21} />
-            </button>
-          </div>
-        </BoxHead>
-        <BoxBody className="px-6 pb-6">
-          {error && (
-            <p role="alert" className="mb-3 text-[13px] text-danger">
-              {error}
-            </p>
-          )}
-          {!groups.length && <p className="text-[13px] text-ink-secondary">Nothing is filed away.</p>}
-          <div className="flex flex-col gap-1">
-            {groups.map((group) => (
-              <div key={group.id} className="flex items-center gap-3 rounded-xl border border-hairline/40 px-3 py-2.5">
-                {/* Through the one predicate, like the sidebar row and the
-                    context menu. Two call sites here still tested
-                    `channelProject` by hand, which is the drift that put
-                    "Delete Channel" on a project in the first place. */}
-                {conversationNoun(group) === "project" ? (
-                  <Target size={16} className="shrink-0 text-ink-secondary" aria-hidden="true" />
-                ) : (
-                  <Users size={16} className="shrink-0 text-ink-secondary" aria-hidden="true" />
-                )}
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[14.5px] text-ink">{group.name}</span>
-                  <span className="block truncate text-[12px] text-ink-secondary">
-                    {heldMessageCount(group)}
-                  </span>
-                </span>
-                <button
-                  onClick={() => void restore(group)}
-                  disabled={working}
-                  className="flex items-center gap-1.5 rounded-lg bg-raised px-3 py-2 text-[12.5px] text-ink hover:bg-raised-hover disabled:opacity-40"
-                >
-                  {busyId === group.id && <Loader2 size={13} className="animate-spin" />}
-                  Restore
-                </button>
-                <button
-                  onClick={() => setPendingDelete(group)}
-                  disabled={working}
-                  className="rounded-lg px-3 py-2 text-[12.5px] text-danger hover:bg-danger/10 disabled:opacity-40"
-                >
-                  Delete
-                </button>
-              </div>
-            ))}
-          </div>
-        </BoxBody>
-      </div>
-      {pendingDelete && (
-        <ConfirmDelete
-          name={pendingDelete.name}
-          kind={conversationNoun(pendingDelete)}
-          preview={{ groupId: pendingDelete.id }}
-          detail={`Every message in ${pendingDelete.name} goes with it. The bots stay.`}
-          onCancel={() => setPendingDelete(null)}
-          onConfirm={() => {
-            const target = pendingDelete;
-            setPendingDelete(null);
-            dispatch({ type: "deleteGroup", groupId: target.id });
-            if (groups.length === 1) onClose();
-          }}
-        />
-      )}
-    </div></LayerSurface>;
+/** When the Chief's next routine runs: the time today, else the day and the time. */
+function nextWhen(at: number): string {
+  const day = new Date(at);
+  return day.toDateString() === new Date().toDateString() ? formatClock(at) : `${day.toLocaleDateString(undefined, { weekday: "long" })} ${formatClock(at)}`;
 }
 
 /** A Sidebar mounted on its own (a spec harness, a future host) has no count and no level yet: say "not known", never a made-up zero. */
 const NO_NEEDS: Pick<NeedsSummary, "count" | "stale"> = { count: undefined, stale: false };
 const NO_HEALTH: HealthStatus = { level: "unknown", line: "" };
 
-export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health = NO_HEALTH, onLayoutChange }: {
+
+export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health = NO_HEALTH, onLayoutChange, homeSlot, onManagePlan }: {
+  /** The workspace switch, including the compact menu on the rail. */
+  homeSlot?: (element: HTMLElement | null) => void;
+  /** The Cloud plan's page, while the home switch sits in the sidebar and has no room for the link. */
+  onManagePlan?: (() => void) | null;
   onLayoutChange?: (layout: { sectionOrder: string[]; showHidden: boolean }) => void;
   open: boolean;
   onClose: () => void;
@@ -2349,6 +1052,11 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
   // Row menus and inline rename do not call this callback.
   const onNavigate = () => { if (open) onClose(); };
   const narrow = useNarrowViewport();
+  useEffect(() => {
+    const idle = window.requestIdleCallback ?? ((run: () => void) => window.setTimeout(run, 1500));
+    const handle = idle(preloadMenus);
+    return () => { if (window.cancelIdleCallback) window.cancelIdleCallback(handle as number); else window.clearTimeout(handle as number); };
+  }, []);
   // An app to sign in again: the Needs you door keeps a dot until it is, whether or not the line is put away.
   const reconnectLine = useReconnectLine();
   const asideRef = useRef<HTMLElement>(null);
@@ -2362,13 +1070,16 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
   const desktop = useDesktopSurface();
   const { capabilities } = useDesktopCapabilities();
   const importReturnRef = useRef<HTMLButtonElement>(null);  const [menu, setMenu] = useState<MenuState | null>(null);
+  // The View menu, or Groups on Pictures only: the button that opened it.
+  const [listMenu, setListMenu] = useState<HTMLElement | null>(null);
   const [sectionPicker, setSectionPicker] = useState<MenuState | null>(null);
   const [roomMenu, setRoomMenu] = useState<({ groupId: string } & MenuAnchor) | null>(null);
   // Deleting a bot or a room is irreversible and was one click. The dialog
   // lives here rather than in the context menus because those close on click,
   // which would unmount the confirmation the moment it opened.
+  const [threadMenu, setThreadMenu] = useState<ThreadMenuTarget | null>(null);
   const [pendingDelete, setPendingDelete] = useState<
-    { kind: "bot" | "room"; id: string; name: string } | null
+    { kind: "bot" | ReturnType<typeof conversationNoun>; id: string; name: string } | null
   >(null);
   const [roomSectionPicker, setRoomSectionPicker] = useState<({ groupId: string } & MenuAnchor) | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
@@ -2382,7 +1093,6 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
   const [newTeamOpen, setNewTeamOpen] = useState(false);
   /** The New Bot / New Team chooser that is open, if any. */
   const [chooser, setChooser] = useState<TemplateKind | null>(null);
-  const [hireOpen, setHireOpen] = useState(false);
   const [teamInstallUrl, setTeamInstallUrl] = useState<string | null>(null);
   const [archivedBotsOpen, setArchivedBotsOpen] = useState(false);
   const [showHidden, setShowHidden] = useState(false);
@@ -2411,16 +1121,18 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
     const open = (event: Event) => {
       if (desktop !== true) return;
       const detail = (event as CustomEvent<FilesOpenDetail>).detail ?? {};
-      if (typeof detail !== "object" || [detail.botId, detail.threadId, detail.artifactId].some(value => value !== undefined && (typeof value !== "string" || value.length > 200))) return;
-      if (state.bots.some(bot => bot.id === state.selectedId)) dispatch({ type: "workspacePane", action: { type: "show", section: "files", filesRequest: detail } });
+      if (typeof detail !== "object" || [detail.botId, detail.threadId, detail.artifactId, detail.query].some(value => value !== undefined && (typeof value !== "string" || value.length > 200))) return;
+      if (!detail.query && state.bots.some(bot => bot.id === state.selectedId)) dispatch({ type: "workspacePane", action: { type: "show", section: "files", filesRequest: detail } });
       else setFilesOpen(detail);
     };
     window.addEventListener("murage:open-files", open);
     const memory = (event: Event) => {
       const botId = (event as CustomEvent<{ botId: string }>).detail?.botId;
       if (desktop !== true || !state.bots.some(bot => bot.id === botId)) return;
-      if (botId !== state.selectedId) dispatch({ type: "select", id: botId });
-      dispatch({ type: "workspacePane", action: { type: "show", section: "memory" } });
+      leaveSettingsPage(() => {
+        if (botId !== state.selectedId) dispatch({ type: "select", id: botId });
+        dispatch({ type: "workspacePane", action: { type: "show", section: "memory" } });
+      });
     };
     window.addEventListener("murage:open-memory", memory);
     return () => { window.removeEventListener("murage:open-files", open); window.removeEventListener("murage:open-memory", memory); };
@@ -2451,7 +1163,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
   // B92: on a desktop window the sidebar's edge drags (240 to 480px, the chat keeps 320px). The width lives in a ref and
   // a CSS variable while dragging, so a drag never re-renders the whole sidebar; it is kept on this computer when it ends.
   const resizable = !narrow && density !== "icons";
-  const densityWidth = density === "compact" ? 280 : 320;
+  const densityWidth = density === "comfortable" ? 320 : 280;
   const [sidebarWidth, setSidebarWidth] = useState<number | null>(() => loadSidebarWidth());
   const widthRef = useRef<number | null>(sidebarWidth);
   const [resizing, setResizing] = useState(false);
@@ -2468,7 +1180,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
     saveSidebarWidth(width);
   };
   const shownWidth = clampSidebarWidth(sidebarWidth ?? densityWidth, typeof window === "undefined" ? 1280 : window.innerWidth);
-  const lastExpandedDensity = useRef<Exclude<SidebarDensity, "icons">>(densityPrefs.density === "icons" ? DEFAULT_SIDEBAR_DENSITY as Exclude<SidebarDensity, "icons"> : densityPrefs.density);
+  const lastExpandedDensity = useRef<Exclude<SidebarDensity, "icons">>(densityPrefs.density === "icons" ? namesAndMessageDensity() : densityPrefs.density);
   if (densityPrefs.density !== "icons") lastExpandedDensity.current = densityPrefs.density;
   const [collapsedSections, setCollapsedSections] = useState<string[]>(() => loadCollapsedSections());
   // Past eight bots a section folds (UX L6B); which folds are open is kept on this device.
@@ -2520,17 +1232,39 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
     // be overwritten by the order it is about to replace on the computer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.sidebarSectionOrder, desktop, dispatch]);
+  // The projects shown with their chats. Opening a chat from anywhere opens its project here, so the open chat is seen.
+  const [openProjects, setOpenProjects] = useState<string[]>(() => loadOpenProjects());
+  const showProjectChats = (id: string, shown: boolean) => setOpenProjects((held) => {
+    if (held.includes(id) === shown) return held;
+    const next = shown ? [...held, id] : held.filter((other) => other !== id);
+    saveOpenProjects(next);
+    return next;
+  });
+  const projectOnScreen = state.activeView === "chat" ? state.groups.find((group) => group.id === state.selectedId && group.channelProject)?.id : undefined;
+  useEffect(() => { if (projectOnScreen) showProjectChats(projectOnScreen, true); }, [projectOnScreen]);
   const [draggingSectionId, setDraggingSectionId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ id: string; place: SectionDropPlace } | null>(null);
-  // §4.1: the drag image node, and the section that just moved (one 700ms glow, A6).
-  const dragChipRef = useRef<HTMLElement | null>(null);
+  // The section that just moved (one glow, A6).
+  const { begin: beginLift, say: sayLift, place: placeLift, end: endLift, lifted, layer: liftLayer } = useSidebarLift();
   const [landedSectionId, setLandedSectionId] = useState<string | null>(null);
   const landedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => {
     clearTimeout(landedTimer.current);
-    dragChipRef.current?.remove();
   }, []);
   const [reorderAnnouncement, setReorderAnnouncement] = useState("");
+  // A project being dragged: to another place under its heading, onto a team, or back to Projects.
+  const projectDragRef = useRef<Group | null>(null);
+  const [draggingProjectId, setDraggingProjectId] = useState<string | null>(null);
+  type ProjectDrop = { heading: string } | { before: string | null; line: string; place: SectionDropPlace };
+  const [projectDrop, setProjectDrop] = useState<ProjectDrop | null>(null);
+  const projectDropRef = useRef<ProjectDrop | null>(null);
+  /** Over its own heading a project is put in order, so no other heading is marked then. */
+  const [arranging, setArranging] = useState(false);
+  const [landedProjectId, setLandedProjectId] = useState<string | null>(null);
+  const projectMoveInFlight = useRef(false);
+  // A closed team opens when a drag rests on it.
+  const restingOn = useRef<{ id: string; timer: ReturnType<typeof setTimeout> } | null>(null);
+  useEffect(() => () => clearTimeout(restingOn.current?.timer), []);
   // A bot row being dragged onto a team. Kept apart from the section drag so
   // the two gestures never read each other's drop targets.
   const botDragRef = useRef<Bot | null>(null);
@@ -2612,22 +1346,19 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
     setTeamFeedback(null);
     // CHIEF-TRANSFER D1: check before deleting any routine or group, so the undo never half-runs and then meets the 409
     if (undoTouchesChief(state.bots, result.importedBotIds)) {
-      setTeamFeedback({ error: true, text: "Choose a new Chief first. The imported Chief of Staff runs the workspace, so this undo changes nothing." });
+      setTeamFeedback({ error: true, text: "Choose a new Chief first. The imported Chief of Staff runs the workspace, so this undo changes nothing.", undo: result });
       return;
     }
     try {
-      await Promise.all([
-        ...result.importedRoutineIds.map((routineId) =>
-          api(`/api/routines/${routineId}`, { method: "DELETE" }).then(() =>
-            dispatch({ type: "routineDeleted", routineId }),
-          ),
+      // Rooms first: a room whose deletion is refused leaves the team's routines as they are
+      await undoRoomsThenRoutines(result,
+        (groupId) => api(`/api/groups/${groupId}`, { method: "DELETE" }).then((answer) =>
+          dispatch({ type: "groupDeleted", origin: fromAnswer(answer), groupId, recordSeq: answer?.recordSeq, recordEpoch: answer?.recordEpoch }),
         ),
-        ...result.importedGroupIds.map((groupId) =>
-          api(`/api/groups/${groupId}`, { method: "DELETE" }).then((answer) =>
-            dispatch({ type: "groupDeleted", origin: fromAnswer(answer), groupId, recordSeq: answer?.recordSeq, recordEpoch: answer?.recordEpoch }),
-          ),
+        (routineId) => api(`/api/routines/${routineId}`, { method: "DELETE" }).then(() =>
+          dispatch({ type: "routineDeleted", routineId }),
         ),
-      ]);
+      );
       const archiveNew = await Promise.all(
         result.importedBotIds.map((botId) =>
           api(`/api/bots/${botId}`, {
@@ -2658,7 +1389,8 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
       if (first) dispatch({ type: "select", id: first.id });
       setTeamFeedback({ error: false, text: "Previous team restored" });
     } catch (cause) {
-      setTeamFeedback({ error: true, text: cause instanceof Error ? cause.message : String(cause) });
+      // what is already undone stays so; the same Undo goes on with the rest (undoRoomsThenRoutines)
+      setTeamFeedback({ error: true, text: cause instanceof Error ? cause.message : String(cause), undo: result });
     }
   };
 
@@ -2718,7 +1450,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
     setTeamFeedback(null);
     try {
       const response = await api(`/api/groups/${group.id}`, { method: "PATCH", body: JSON.stringify({ hidden: true }) });
-      dispatch({ type: "groupPatched", origin: fromAnswer(response.group ?? response), group: hiddenPatchFrom(group.id, response.group) });
+      dispatch(roomAnswer(response.group));
       if (state.selectedId === group.id) {
         const next = state.bots.find((candidate) => !candidate.hidden);
         if (next) dispatch({ type: "select", id: next.id });
@@ -2733,7 +1465,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
     setTeamFeedback(null);
     try {
       const response = await api(`/api/groups/${group.id}`, { method: "PATCH", body: JSON.stringify({ hidden: false }) });
-      dispatch({ type: "groupPatched", origin: fromAnswer(response.group ?? response), group: hiddenPatchFrom(group.id, response.group) });
+      dispatch(roomAnswer(response.group));
       dispatch({ type: "select", id: group.id });
       setTeamFeedback({ error: false, text: `${group.name} is back` });
     } catch (cause) {
@@ -2742,7 +1474,6 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
   };
 
   const undoBotArchive = async (bot: { id: string; name: string }) => {
-    setTeamFeedback(null);
     try {
       const response = await api(`/api/bots/${bot.id}`, {
         method: "PATCH",
@@ -2750,26 +1481,17 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
       });
       dispatch({ type: "botPatched", ...fromAnswer(response.bot), bot: response.bot });
       dispatch({ type: "select", id: bot.id });
-      setTeamFeedback({ error: false, text: `${bot.name} restored` });
+      setTeamFeedback(current => current?.restoreBot === bot ? { error: false, text: `${bot.name} restored` } : current);
     } catch (cause) {
-      setTeamFeedback({ error: true, text: cause instanceof Error ? cause.message : String(cause) });
+      setTeamFeedback(current => current?.restoreBot === bot ? { error: true, text: t("ux.face-g2.toast.failed", { reason: cause instanceof Error ? cause.message : String(cause) }) } : current);
     }
   };
 
-  const macInset = capabilities.windowChrome === "mac-inset";
   const browser = capabilities.host.label === "Browser";
-  // SAFETY: Electron's documented -webkit-app-region CSS property is not in
-  // React's CSSProperties type, but the renderer accepts it as an inline style.
-  const windowDragStyle = macInset
-    ? ({ WebkitAppRegion: "drag" } as React.CSSProperties)
-    : undefined;
-  // SAFETY: Same Electron-only CSS property as windowDragStyle; interactive
-  // buttons must explicitly opt out of the draggable title-bar region.
-  const windowNoDragStyle = macInset
-    ? ({ WebkitAppRegion: "no-drag" } as React.CSSProperties)
-    : undefined;
 
   const q = query.trim().toLowerCase();
+  const searching = q.length >= 2;
+  const stops = "[data-sb-stop], [data-message-result]";
 
   // Message search rides the same box as the name filter: names match
   // instantly from local state; transcript hits are the SearchResults
@@ -2788,13 +1510,14 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
   // filed away, not gone, and the "+" menu is the way back to it.
   const archivedChannels = state.groups.filter((g) => g.hidden && !g.dm);
   const visibleGroups = state.groups.filter((g) => !g.hidden && (!q || g.name.toLowerCase().includes(q)));
+  // The Chief stands above the list and stays there while it scrolls or is searched.
+  const chief = partitionSidebarBots(state.bots.filter((bot) => sidebarBotVisible(bot, showHidden))).unsectionedChief;
   const {
-    unsectionedChief,
     pinnedBots,
     sectionChiefs,
     sectionedBots,
     unsectionedBots,
-  } = partitionSidebarBots(matchingBots);
+  } = partitionSidebarBots(matchingBots, chief?.id);
   const { botChats, sectionedRooms, unsectionedRooms } = partitionSidebarGroups(visibleGroups);
   // Projects get their own heading, because a project is a piece of work and
   // a channel is a place to talk, and a person looking for one is not
@@ -2828,16 +1551,173 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
   // Chats is last: it grows on its own, without anybody deciding it should.
   const naturalSectionIds = [
     ...(pinnedBots.length > 0 ? [PINNED_SECTION_ID] : []),
-    ...(unsectionedProjects.length > 0 ? [PROJECTS_SECTION_ID] : []),
+    // A project taken out of its team needs the heading to land on, also when no other project stands under it.
+    ...(unsectionedProjects.length > 0 || draggingProjectId ? [PROJECTS_SECTION_ID] : []),
     ...(unsectionedChannels.length > 0 ? [CHANNELS_SECTION_ID] : []),
     ...sectionNames.map(userSectionId),
     ...(unsectionedBots.length > 0 ? [BOTS_SECTION_ID] : []),
     ...(botChats.length > 0 ? [BOT_CHATS_SECTION_ID] : []),
   ];
   const sectionIds = orderedSidebarSections(naturalSectionIds, sectionOrder);
+  // Pictures only: what stands in no folder has its picture in the strip; the teams and Bot Chats are behind the Groups
+  // button. With nothing loose, the first folder's pictures stand there.
+  const looseIds = sectionIds.filter((id) => id !== BOT_CHATS_SECTION_ID && !userSectionName(id));
+  const stripIds = looseIds.length ? looseIds : sectionIds.slice(0, 1);
+  const sectionRows = (id: string) => {
+    const team = userSectionName(id);
+    return {
+      team,
+      chiefs: team ? sectionChiefs.filter((bot) => bot.section === team) : [],
+      rooms: arrangeProjects(id === PROJECTS_SECTION_ID ? unsectionedProjects
+        : id === CHANNELS_SECTION_ID ? unsectionedChannels
+          : id === BOT_CHATS_SECTION_ID ? botChats
+            : team ? sectionedRooms.filter((group) => group.section === team) : [], state.sidebarProjectOrder),
+      bots: id === PINNED_SECTION_ID ? pinnedBots
+        : id === BOTS_SECTION_ID ? unsectionedBots
+          : team ? sectionedBots.filter((bot) => bot.section === team) : [],
+    };
+  };
+  const rowsAttention = ({ chiefs, rooms, bots }: ReturnType<typeof sectionRows>) => sidebarSectionAttention(
+    [...chiefs, ...bots].map((bot) => botAtWork(bot, sidebarBotAttention(bot, threadAttention, Date.now()).bot)),
+    rooms.map((group) => ({ ...sidebarGroupAttention(group, threadAttention, Date.now()).group, needsYou: projectNeeds(group.id) })),
+  );
+  const rail = density === "icons";
+  // Pinned bots, or bots in no team, open the list right under "Your bots": that heading is then their section's own.
+  const headId = !rail && (sectionIds[0] === PINNED_SECTION_ID || sectionIds[0] === BOTS_SECTION_ID) ? sectionIds[0] : null;
   const layoutInteractive = sidebarLayoutInteractive(density, q);
   const sectionCollapsed = (id: string) =>
     sidebarSectionCollapsed(id, collapsedSections, density, q);
+  // The projects whose own row is not drawn: behind Groups on Pictures only, or in a folded section.
+  const projectNeeds = useProjectNeeds(!projectSurfaceEnabled(state.config) ? [] : sectionIds
+    .filter((id) => rail ? !stripIds.includes(id) : sectionCollapsed(id))
+    .flatMap((id) => sectionRows(id).rooms.filter((group) => group.channelProject).map((group) => group.id)));
+
+  // The projects under one heading, and their order. Search shows only some of them, and an older computer keeps no order.
+  const canArrange = layoutInteractive && state.sidebarProjectOrder !== undefined;
+  const headingOf = (group: Group) => group.section ? userSectionId(group.section) : PROJECTS_SECTION_ID;
+  const projectIds = (id: string) => sectionRows(id).rooms.filter((group) => group.channelProject).map((group) => group.id);
+  const projectSteps = (group: Group) => {
+    const ids = projectIds(headingOf(group)), at = ids.indexOf(group.id);
+    return { up: at > 0, down: at >= 0 && at < ids.length - 1 };
+  };
+  /** Shows and keeps a new order; the computer tells every other device. Answers with the order it kept, or null when it could
+   * not and the old one is back. */
+  const saveProjects = async (projects: string[]) => {
+    const before = state.sidebarProjectOrder ?? [];
+    dispatch({ type: "sidebarProjectOrder", projects });
+    try {
+      const answer = await api("/api/sidebar-sections", { method: "POST", body: JSON.stringify({ projects }) }) as { projects: string[] };
+      return answer.projects;
+    } catch (cause) {
+      dispatch({ type: "sidebarProjectOrder", projects: before });
+      showBar({ error: true, text: cause instanceof Error ? cause.message : String(cause) });
+      return null;
+    }
+  };
+  /** Puts a project before another one of its heading, or last. */
+  const reorderProject = async (group: Group, before: string | null) => {
+    const ids = projectIds(headingOf(group)), next = placeProject(ids, group.id, before);
+    if (sameSectionOrder(ids, next)) return;
+    const held = state.sidebarProjectOrder ?? [], kept = await saveProjects(keepProjectOrder(held, next));
+    if (!kept) return;
+    setReorderAnnouncement(`${group.name} moved to position ${next.indexOf(group.id) + 1} of ${next.length}. Undo available.`);
+    markProjectLanded(group.id);
+    const beside = state.groups.find((other) => other.id === (before ?? next.at(-2)))?.name ?? "";
+    showBar({ text: `Moved ${before ? "above" : "below"} ${beside}`, undo: undoing(group, async () => {
+      // The computer saves it only if its order is still the one this Undo was made from; this window may not have heard yet.
+      await api("/api/sidebar-sections", { method: "POST", body: JSON.stringify({ projects: held, from: kept }) });
+      dispatch({ type: "sidebarProjectOrder", projects: held });
+      return "";
+    }) });
+  };
+  const stepProject = (group: Group, step: -1 | 1) => {
+    const { up, down } = projectSteps(group), ids = projectIds(headingOf(group)), at = ids.indexOf(group.id);
+    if (step < 0 ? up : down) void reorderProject(group, ids[step < 0 ? at - 1 : at + 2] ?? null);
+  };
+  /** Files for a project, from its menu: copied by the road the project page's Files use. */
+  const filesInput = useRef<HTMLInputElement>(null), folderInput = useRef<HTMLInputElement>(null);
+  const filesFor = useRef<Group | null>(null);
+  const { bars, show: showBar, close: closeBar, expire: expireBar } = useSidebarBars();
+  /** The project under files being carried over the list, null = none of them, undefined = no files are carried. */
+  const [filesOn, setFilesOn] = useState<string | null | undefined>(undefined);
+  /** What Undo on the bar does: `run` answers with what to say, "" for nothing. */
+  const undoing = (group: Group, run: () => Promise<string>) => async (bar: number) => {
+    showBar({ text: "Undoing…", busy: true }, bar);
+    // The button goes with the bar: the keyboard stays with the project.
+    document.querySelector<HTMLElement>(`[data-sidebar-project="${group.id}"] [data-sb-kind]`)?.focus({ preventScroll: true });
+    try {
+      const said = await run();
+      if (said) showBar({ text: said }, bar); else closeBar(bar);
+      setReorderAnnouncement(said || `${group.name} is back in its place`);
+    } catch (cause) {
+      showBar({ text: cause instanceof Error ? cause.message : String(cause), error: true }, bar);
+    }
+  };
+  const copyToProject = async (group: Group, taken: Promise<readonly DroppedFile[]>) => {
+    const bar = showBar({ text: "Copying…", busy: true });
+    try {
+      const files = await taken;
+      if (!files.length) { showBar({ text: "There are no files in it" }, bar); return; }
+      showBar({ text: `Copying ${fileCount(files.length)}…`, busy: true }, bar);
+      const { copied, error, drop } = await copyIntoProject(group.id, files);
+      const undo = drop ? undoing(group, () => undoDrop(group.id, drop)) : undefined;
+      if (copied.length) markProjectLanded(group.id);
+      if (error) {
+        const arrived = copied.length ? `Copied ${copied.length} of ${fileCount(files.length)}: ${copied.join(", ")}. ` : "";
+        showBar({ text: arrived + error, error: true, undo, files: true }, bar);
+        return;
+      }
+      const text = `Copied ${fileCount(copied.length)}`;
+      showBar({ text, undo, files: true }, bar);
+      setReorderAnnouncement(`${text} to ${group.name}. Undo available.`);
+    } catch (cause) {
+      showBar({ text: cause instanceof Error ? cause.message : String(cause), error: true }, bar);
+    }
+  };
+  // Files from the computer over the list. A project takes them, on its row or on any of its chats; nothing else here does.
+  // With no project's row in the list the open chat takes them, as it does everywhere else in the window.
+  // The browser says how many there are, never their names, and a folder looks like a file without a type.
+  const takesFiles = desktop === true && !rail && sectionIds.some((id) => !sectionCollapsed(id) && projectIds(id).length > 0);
+  const carriedFiles = (transfer: DataTransfer) => takesFiles && carriesFiles(transfer);
+  /** What is under the pointer now. The browser names the place of its last look, which a scroll or a new order moves away. */
+  const under = (event: React.DragEvent<HTMLElement>) =>
+    document.elementFromPoint ? document.elementFromPoint(event.clientX, event.clientY) : event.target instanceof Element ? event.target : null;
+  const filesOver = (event: React.DragEvent<HTMLElement>) => {
+    if (!carriedFiles(event.dataTransfer)) return;
+    event.preventDefault(); // or the window opens the file
+    if (filesOn === undefined) {
+      const items = [...event.dataTransfer.items], what = items.every((item) => item.type) ? "file" : "item";
+      beginLift(event, { name: `${items.length} ${what}${items.length === 1 ? "" : "s"}`, files: true });
+    }
+    const at = under(event);
+    const id = at?.closest<HTMLElement>("[data-sidebar-project]")?.dataset.sidebarProject ?? null;
+    const heading = at?.closest<HTMLElement>("[data-sidebar-section-id]")?.dataset.sidebarSectionId ?? null;
+    setFilesOn(id);
+    event.dataTransfer.dropEffect = id ? "copy" : "none";
+    restOn(id ? null : heading);
+    if (id) sayLift(`Add to ${state.groups.find((group) => group.id === id)?.name ?? ""}`);
+    else if (heading && heading !== PROJECTS_SECTION_ID) cannotGo(heading);
+    else sayLift("Drop on a project", false);
+  };
+  const filesGone = (dropped = false) => {
+    if (filesOn === undefined) return;
+    setFilesOn(undefined);
+    restOn(null);
+    endLift(dropped);
+  };
+  const pickedFiles = (input: HTMLInputElement) => {
+    const files = [...(input.files ?? [])].map((file) => ({ path: file.webkitRelativePath || file.name, file }));
+    input.value = "";
+    if (filesFor.current && files.length) void copyToProject(filesFor.current, Promise.resolve(files));
+  };
+  const dropFiles = (event: React.DragEvent<HTMLElement>) => {
+    if (!carriedFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    const id = under(event)?.closest<HTMLElement>("[data-sidebar-project]")?.dataset.sidebarProject;
+    const group = state.groups.find((candidate) => candidate.id === id);
+    filesGone(true);
+    if (group) void copyToProject(group, droppedItems(event.dataTransfer).then(({ files }) => files));
+  };
 
   const toggleSection = (id: string) => {
     if (!layoutInteractive) return;
@@ -2896,13 +1776,153 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
     landedTimer.current = setTimeout(() => setLandedSectionId(null), 700);
   };
 
-  const clearDragChip = () => {
-    dragChipRef.current?.remove();
-    dragChipRef.current = null;
+  const headingName = (id: string) => id === headId ? t("nav.yourBots") : sectionLabel(id);
+  const cannotGo = (id: string) => sayLift(`Can't go into ${headingName(id)}`, false);
+  const restOn = (id: string | null) => {
+    if (restingOn.current?.id === id) return;
+    clearTimeout(restingOn.current?.timer);
+    restingOn.current = id && sectionCollapsed(id) ? { id, timer: setTimeout(() => rowHandlers.current.openSection(id), 600) } : null;
+  };
+  // The chip follows the pointer over the whole window. Off the list a drop does nothing, so nothing stays marked, and near
+  // the list's top or bottom the list scrolls.
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!lifted) return;
+    const follow = (event: DragEvent) => {
+      placeLift(event.clientX, event.clientY);
+      const list = listRef.current;
+      if (!list) return;
+      if (!list.contains(event.target as Node | null)) { rowHandlers.current.leaveList(); return; }
+      const box = list.getBoundingClientRect();
+      if (event.clientY < box.top + 32) list.scrollTop -= 10;
+      else if (event.clientY > box.bottom - 32) list.scrollTop += 10;
+    };
+    window.addEventListener("dragover", follow);
+    return () => window.removeEventListener("dragover", follow);
+  }, [lifted, placeLift]);
+  const leaveList = () => {
+    restOn(null);
+    sayLift(null);
+    sectionDragRef.current.over = null;
+    setDropTarget(null);
+    setBotDropSectionId(null);
+    markProjectDrop(null);
+    setArranging(false);
   };
 
-  const resetSectionDrag = () => {
-    clearDragChip();
+  const markProjectDrop = (next: ProjectDrop | null) => {
+    projectDropRef.current = next;
+    setProjectDrop((held) => JSON.stringify(held) === JSON.stringify(next) ? held : next);
+  };
+  const startProjectDrag = (group: Group, event: React.DragEvent<HTMLElement>) => {
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("application/x-murage-sidebar-project", group.id);
+    projectDragRef.current = group;
+    beginLift(event, { name: group.name });
+    // The row changes only after the browser took the drag: changing it at once ends the drag in Chromium.
+    setTimeout(() => { if (projectDragRef.current?.id === group.id) setDraggingProjectId(group.id); });
+  };
+  const resetProjectDrag = (dropped = false) => {
+    if (!projectDragRef.current) return;
+    projectDragRef.current = null;
+    restOn(null);
+    endLift(dropped);
+    setDraggingProjectId(null);
+    markProjectDrop(null);
+    setArranging(false);
+  };
+  const markProjectLanded = (id: string) => {
+    clearTimeout(landedTimer.current);
+    setLandedProjectId(id);
+    landedTimer.current = setTimeout(() => setLandedProjectId(null), 1200);
+  };
+  /** True while a project is carried, whatever this heading makes of it. */
+  const updateProjectDropTarget = (event: React.DragEvent<HTMLDivElement>, id: string) => {
+    const group = projectDragRef.current;
+    if (!group) return false;
+    const own = headingOf(group) === id;
+    setArranging(own);
+    restOn(own ? null : id);
+    if (!own) {
+      if (id !== PROJECTS_SECTION_ID && !userSectionName(id)) {
+        event.dataTransfer.dropEffect = "none";
+        markProjectDrop(null);
+        cannotGo(id);
+        return true;
+      }
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      markProjectDrop({ heading: id });
+      sayLift(`Move to ${headingName(id)}`);
+      return true;
+    }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    const ids = projectIds(id), at = under(event), over = at?.closest<HTMLElement>("[data-sidebar-project]") ?? null;
+    let before: string | null = over || !at?.closest(".sb-head") ? null : ids[0] ?? null;
+    if (over) {
+      const rect = over.getBoundingClientRect(), at = over.dataset.sidebarProject!;
+      before = event.clientY < rect.top + rect.height / 2 ? at : ids[ids.indexOf(at) + 1] ?? null;
+    }
+    const next = before === group.id ? ids : placeProject(ids, group.id, before);
+    if (!canArrange || sameSectionOrder(ids, next)) { markProjectDrop(null); sayLift(null); return true; }
+    const beside = before ?? ids.at(-1)!;
+    markProjectDrop({ before, line: beside, place: before ? "before" : "after" });
+    sayLift(`Move ${before ? "above" : "below"} ${state.groups.find((other) => other.id === beside)?.name ?? ""}`);
+    return true;
+  };
+  /** Files a project under a team, or back under Projects ("") . Only where it is listed changes. */
+  const moveProject = async (group: Group, section: string) => {
+    if (projectMoveInFlight.current || (group.section ?? "") === section) return;
+    projectMoveInFlight.current = true;
+    try {
+      const response = await api(`/api/groups/${group.id}`, { method: "PATCH", body: JSON.stringify({ section: section || null }) });
+      // As with a bot, the order the person was looking at stays.
+      commitSectionOrder(sectionIds);
+      dispatch(roomAnswer(response.group));
+      const to = section || sectionLabel(PROJECTS_SECTION_ID), before = group.section ?? "", held = state.sidebarProjectOrder ?? [];
+      setReorderAnnouncement(`${group.name} moved to ${to}. Undo available.`);
+      markProjectLanded(group.id);
+      showBar({ text: t("projects.page.movedTo", { name: to }), undo: undoing(group, async () => {
+        // The heading and its place in the hand-made order come back together, or neither does.
+        const back = await api(`/api/groups/${group.id}`, { method: "PATCH", body: JSON.stringify({ section: before || null, undo: { section: section || null, projects: held.filter((id) => id !== group.id), back: held } }) });
+        dispatch(roomAnswer(back.group));
+        if (held.length) dispatch({ type: "sidebarProjectOrder", projects: held });
+        return "";
+      }) });
+    } catch (cause) {
+      showBar({ error: true, text: cause instanceof Error ? cause.message : String(cause) });
+    } finally {
+      projectMoveInFlight.current = false;
+    }
+  };
+  const dropProject = (event: React.DragEvent<HTMLDivElement>) => {
+    const group = projectDragRef.current, heading = under(event)?.closest<HTMLElement>("[data-sidebar-section-id]")?.dataset.sidebarSectionId;
+    if (!group) return false;
+    if (heading) updateProjectDropTarget(event, heading); // as it stands now, not at the last move
+    const drop = heading ? projectDropRef.current : null;
+    event.preventDefault();
+    resetProjectDrag(drop !== null);
+    if (!drop) return true;
+    if ("heading" in drop) void moveProject(group, userSectionName(drop.heading) ?? "");
+    else void reorderProject(group, drop.before);
+    return true;
+  };
+  /** How a heading looks while something is carried: it can take it, it is under the pointer, or it can't. */
+  const headingMark = (id: string): "over" | "ok" | "no" | undefined => {
+    const project = projectDragRef.current, carried = botDragRef.current;
+    if (draggingProjectId && project) {
+      if (arranging || headingOf(project) === id) return undefined;
+      if (projectDrop && "heading" in projectDrop && projectDrop.heading === id) return "over";
+      return id === PROJECTS_SECTION_ID || userSectionName(id) ? "ok" : "no";
+    }
+    if (draggingBotId && carried) return botDropSectionId === id ? "over" : planSidebarBotDrop(carried, id) ? "ok" : ownBotHeading(carried, id) ? undefined : "no";
+    return undefined;
+  };
+  const ownBotHeading = (bot: Bot, id: string) => id === (bot.section ? userSectionId(bot.section) : BOTS_SECTION_ID) || (Boolean(bot.pinned) && id === PINNED_SECTION_ID);
+
+  const resetSectionDrag = (dropped = false) => {
+    if (sectionDragRef.current.from) endLift(dropped);
     sectionDragRef.current = { from: null, over: null };
     setDraggingSectionId(null);
     setDropTarget(null);
@@ -2912,11 +1932,14 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
     if (!layoutInteractive || !sectionDragRef.current.from) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
-    const rect = event.currentTarget.getBoundingClientRect();
+    const rect = (under(event)?.closest<HTMLElement>("[data-sidebar-section-id]") ?? event.currentTarget).getBoundingClientRect();
     const place: SectionDropPlace = event.clientY < rect.top + rect.height / 2 ? "before" : "after";
     const next = { id, place };
     sectionDragRef.current.over = next;
     setDropTarget(next);
+    const from = sectionDragRef.current.from, order = placeSection(sectionIds, from, id, place);
+    const after = order[order.indexOf(from) + 1];
+    sayLift(sameSectionOrder(order, sectionIds) ? null : after ? `Move above ${headingName(after)}` : `Move below ${headingName(order.at(-2)!)}`);
   };
 
   const startBotDrag = (bot: Bot, event: React.DragEvent<HTMLDivElement>) => {
@@ -2927,13 +1950,13 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
     event.dataTransfer.effectAllowed = "move";
     event.dataTransfer.setData(SIDEBAR_BOT_DRAG_TYPE, bot.id);
     botDragRef.current = bot;
-    clearDragChip();
-    dragChipRef.current = showSidebarDragChip(event, bot.name, undefined, event.currentTarget.querySelector("[data-sb-face]"));
+    beginLift(event, { name: bot.name, face: <BotAvatar bot={bot} size={20} label="" animated={false} /> });
     setDraggingBotId(bot.id);
   };
 
-  const resetBotDrag = () => {
-    clearDragChip();
+  const resetBotDrag = (dropped = false) => {
+    if (botDragRef.current) endLift(dropped);
+    restOn(null);
     setDraggingBotId(null);
     botDragRef.current = null;
     setBotDropSectionId(null);
@@ -2941,8 +1964,13 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
 
   // Rows are memoised (BotListItem), so the callbacks they receive must keep
   // their identity across renders. They call through to the latest closures.
-  const rowHandlers = useRef({ archiveBot, startBotDrag, resetBotDrag, onNavigate });
-  rowHandlers.current = { archiveBot, startBotDrag, resetBotDrag, onNavigate };
+  const openChat = (botId: string, threadId?: string) => { shellNav(dispatch, () => state).openChat(botId, threadId); onNavigate(); };
+  const openNeeds = () => { dispatch({ type: "showNeedsYou" }); onNavigate(); };
+  const openSection = (id: string) => { if (sectionCollapsed(id)) toggleSection(id); };
+  const rowHandlers = useRef({ archiveBot, startBotDrag, resetBotDrag, onNavigate, openChat, openNeeds, openSection, leaveList });
+  rowHandlers.current = { archiveBot, startBotDrag, resetBotDrag, onNavigate, openChat, openNeeds, openSection, leaveList };
+  const openChatRow = useCallback((botId: string, threadId?: string) => rowHandlers.current.openChat(botId, threadId), []);
+  const openNeedsRow = useCallback(() => rowHandlers.current.openNeeds(), []);
   const navigateRow = useCallback(() => rowHandlers.current.onNavigate(), []);
   const archiveRow = useCallback((bot: Bot) => void rowHandlers.current.archiveBot(bot), []);
   const dragStartRow = useCallback((bot: Bot, event: React.DragEvent<HTMLDivElement>) => rowHandlers.current.startBotDrag(bot, event), []);
@@ -2959,15 +1987,20 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
       if (botDropSectionId !== id) setBotDropSectionId(id);
-    } else if (botDropSectionId === id) {
-      setBotDropSectionId(null);
+      restOn(id);
+      sayLift(`Move to ${headingName(id)}`);
+    } else {
+      if (botDropSectionId) setBotDropSectionId(null);
+      restOn(null);
+      if (ownBotHeading(bot, id)) sayLift(null);
+      else { event.dataTransfer.dropEffect = "none"; cannotGo(id); }
     }
     return true;
   };
 
   const dropBot = async (event: React.DragEvent<HTMLDivElement>, id: string) => {
     const bot = botDragRef.current;
-    resetBotDrag();
+    resetBotDrag(Boolean(bot && planSidebarBotDrop(bot, id)));
     if (!bot) return false;
     event.preventDefault();
     const plan = planSidebarBotDrop(bot, id);
@@ -3000,15 +2033,17 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
       event.dataTransfer.getData("text/plain") ||
       sectionDragRef.current.from;
     const over = sectionDragRef.current.over;
+    let moved = false;
     if (from && over) {
       const next = placeSection(sectionIds, from, over.id, over.place);
       if (!sameSectionOrder(next, sectionIds)) {
         commitSectionOrder(next);
         announceSectionPosition(from, next);
         markSectionLanded(from);
+        moved = true;
       }
     }
-    resetSectionDrag();
+    resetSectionDrag(moved);
   };
   const activeBotCount = state.bots.filter((bot) => !bot.hidden).length;
   const archivedBots = state.bots.filter((bot) => bot.hidden);
@@ -3039,9 +2074,10 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
     ] : []),
     // The old Places row's Files, Connected apps and Team map (the doors took Routines).
     ...(desktop === true ? [{ key: "files", label: t("nav.files"), icon: <Folder size={17} />, onSelect: () => setFilesOpen({}) }] : []),
-    { key: "apps", label: t("settings.section.connections"), icon: <Puzzle size={17} />, onSelect: () => dispatch({ type: "togglePlugins", open: true }) },
+    { key: "apps", label: t("settings.section.connections"), icon: <Puzzle size={17} />, onSelect: () => openSettings("connections") },
     { key: "map", label: t("nav.mapName"), icon: <Network size={17} />, onSelect: () => { dispatch({ type: "showTeamMap" }); onNavigate(); } },
     ...(whatsNew.available ? [{ key: "whats-new", label: t("settings.about.whatsNewTitle"), icon: <Megaphone size={17} />, onSelect: whatsNew.reopen }] : []),
+    ...(onManagePlan ? [{ key: "manage-plan", label: cloudCopy.managePlan, icon: <CreditCard size={17} />, onSelect: onManagePlan }] : []),
     { key: "version", label: t("nav.versionItem", { version: APP_VERSION }), icon: <Info size={17} />, onSelect: () => openSettings("about") },
     // Phones have no floating "?" tab (it covered the transcript): Help opens from here.
     ...(narrow ? [{ key: "help", label: t("ux.l4a.panel.label"), icon: <CircleHelp size={17} />, onSelect: () => { onNavigate(); openHelpAfterDrawer(); } }] : []),
@@ -3052,6 +2088,166 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
     ...(desktop === true ? [{ key: "get-set-up", label: t("nav.getSetUp"), icon: <Compass size={17} />, onSelect: () => { onNavigate(); openFirstRun(); } }] : []),
     { key: "settings", label: t("settings.title"), icon: <Settings size={17} />, hint: modShortcut(","), onSelect: () => openSettings() },
   ];
+  let nextRoutine: AppState["routines"][number] | undefined;
+  for (const routine of state.routines) {
+    if (routine.botId === chief?.id && routine.enabled && routine.nextRunAt && routine.nextRunAt > Date.now() && !(nextRoutine && nextRoutine.nextRunAt! <= routine.nextRunAt)) nextRoutine = routine;
+  }
+  const chiefIdle = nextRoutine ? t("nav.chief.next", { name: nextRoutine.name, when: nextWhen(nextRoutine.nextRunAt!) }) : chief && (tailPreview(chief) || t("ux.l2a.today.tell.open"));
+  // The only thing this button does is open Settings → Phone, and that
+  // section does not exist on a phone — it is the setup screen for
+  // getting Murage ONTO one. A dot that opens an empty pane is worse
+  // than no dot. `undefined` hides it too: the neutral answer.
+  const phoneButton = desktop === true && <SidebarPhoneButton density={density} onOpen={() => dispatch(phoneSettingsAction())} />;
+  const badge = needs.count ? `${needs.count}${needs.stale ? " ?" : ""}` : null;
+
+  const railGroups = rail ? sectionIds.filter((id) => !stripIds.includes(id)).map((id) => ({ id, name: sectionLabel(id), rows: sectionRows(id) })) : [];
+  const railWaiting = railGroups.reduce((sum, group) => sum + rowsAttention(group.rows).waiting, 0);
+  const railHere = state.activeView === "chat" && railGroups.some(({ rows }) => [...rows.chiefs, ...rows.rooms, ...rows.bots].some((row) => row.id === state.selectedId));
+  const railGroupsTip = railGroups.length > 3
+    ? t("nav.groupsMore", { names: railGroups.slice(0, 2).map((group) => group.name).join(", "), n: railGroups.length - 2 })
+    : t("nav.groupsAre", { names: railGroups.map((group) => group.name).join(", ") });
+  const menuGroups = (): SidebarMenuGroup[] => railGroups.map(({ id, name, rows }) => ({ id, name, rows: [
+    ...[...rows.chiefs, ...rows.bots].map((bot) => ({ name: bot.name, id: bot.id, room: false, ...botMarks(bot, sidebarBotAttention(bot, threadAttention, Date.now()).bot) })),
+    ...rows.rooms.map((group) => ({ name: group.name, id: group.id, room: true, alsoUnread: false, mark: sidebarGroupMark({ ...sidebarGroupAttention(group, threadAttention, Date.now()).group, needsYou: projectNeeds(group.id) }) })),
+  ].map((row) => ({ id: row.id, name: row.name, room: row.room, note: [sidebarMarkLabel(row.mark), row.alsoUnread && sidebarMarkLabel(UNREAD)].filter(Boolean).join(", "), here: rowSelected(row.id) })) }));
+  // A team member's own menu, from its row under Groups: Groups makes room, and has the focus to give back.
+  const openGroupedMenu = (row: { id: string; room?: boolean }, at: MenuAnchor) => {
+    listMenu?.focus();
+    setListMenu(null);
+    if (row.room) setRoomMenu({ groupId: row.id, ...at });
+    else setMenu({ botId: row.id, ...at });
+  };
+  const closeListMenu = useCallback((back: boolean) => setListMenu((opener) => { if (back) opener?.focus(); return null; }), []);
+  const listMenuButton = {
+    "aria-haspopup": "menu" as const,
+    "aria-expanded": Boolean(listMenu),
+    "aria-controls": listMenu ? "sidebar-list-menu" : undefined,
+    onClick: (event: React.MouseEvent<HTMLButtonElement>) => { const button = event.currentTarget; setListMenu((opener) => (opener ? null : button)); },
+  };
+  // Pictures only has no View button: the focus goes to the button that brings the words back.
+  const foldRef = useRef<HTMLButtonElement>(null);
+  const [toFold, setToFold] = useState(false);
+  useLayoutEffect(() => { if (toFold && !listMenu) { setToFold(false); foldRef.current?.focus(); } }, [toFold, listMenu]);
+  const chooseLayout = (layout: SidebarDensity) => { chooseSidebarDensity(layout); if (layout === "icons") setToFold(true); };
+  const viewButton = <button type="button" data-sidebar-view {...listMenuButton} className="sb-view">{t("nav.view")}<ChevronDown size={14} aria-hidden="true" /></button>;
+  const mac = !narrow && capabilities.windowChrome === "mac-inset";
+  const macRow = mac && !rail;
+  const slot = homeSlot && <div ref={homeSlot} key={narrow ? "drawer" : "sidebar"} data-drawer={narrow ? "" : undefined} data-home-slot data-rail={rail ? "" : undefined} className="shrink-0" />;
+  const windowActions = (
+    <>
+      {/* The phone's drawer has no rail; closing the drawer is its fold. */}
+      {!narrow && <button
+        ref={foldRef}
+        type="button"
+        onClick={toggleCollapsed}
+        aria-label={rail ? t("nav.expand") : t("nav.collapse")}
+        className="sb-ib"
+        title={density === "icons" ? t("nav.tip.expand") : t("nav.tip.collapse")}
+      >
+        <PanelLeft size={16} aria-hidden="true" />
+        {rail && <UpdateDot />}
+      </button>}
+      {/* The rail hides the search field; this opens the same search (the command palette). */}
+      {density === "icons" && (
+        <button
+          type="button"
+          onClick={() => { onNavigate(); openCommandPalette(); }}
+          aria-label={t("nav.searchRail")}
+          title={t("nav.searchEverythingTitle", { keys: modShortcut("K") })}
+          data-testid="rail-search"
+          className="sb-ib"
+        >
+          <Search size={16} aria-hidden="true" />
+        </button>
+      )}
+      <div className="relative">
+        <button
+          ref={importReturnRef}
+          onClick={() => { setPlusView("menu"); setPlusOpen((o) => !o); }}
+          aria-label={t("nav.newOrShare")}
+          aria-expanded={plusOpen}
+          aria-controls="sidebar-create-options"
+          className="sb-ib"
+          title={t("nav.tip.new")}
+        >
+          <Plus size={16} aria-hidden="true" />
+        </button>
+        {plusOpen && (
+          <>
+            <div className="fixed inset-0 z-30" onMouseDown={() => setPlusOpen(false)} />
+            {/* An Esc inside the menu is its own (intake.human.spec.ts:55): it closes the menu alone, the phone
+                drawer stays and focus goes back to +. With focus outside it, the listener below closes it. */}
+            {/* Astra r3 High 2: it asks the layer registry first, so an open layer above (the empty palette
+                among them) keeps its Esc: the menu, its state and focus stay as they are. */}
+            <div id="sidebar-create-options" data-create-menu="" onKeyDown={(event) => {
+              if (event.key === "Escape" && canHandleLayerEscape(null, event.nativeEvent)) {
+                event.preventDefault();
+                event.stopPropagation();
+                setPlusOpen(false);
+                importReturnRef.current?.focus();
+              }
+            }} ref={fitCreateMenu} className={cn(
+              "lk-menu absolute top-full mt-2 w-[280px]",
+              plusView === "chat" && "p-0",
+            )}>
+              {plusView === "chat" ? (
+                <Loaded part={SidebarNewChatPanel} close={() => { setPlusOpen(false); importReturnRef.current?.focus(); }}><SidebarNewChatPanel.Component
+                  bots={state.bots}
+                  onClose={() => { setPlusOpen(false); importReturnRef.current?.focus(); }}
+                  onPick={(bot) => leaveSettingsPage(() => {
+                    setPlusOpen(false);
+                    // The same fresh-conversation path the task list's "new" uses: it makes the thread and sends nothing.
+                    dispatch({ type: "select", id: bot.id });
+                    // A bot whose current conversation is still empty is reused, not stacked with another empty one.
+                    if (!hasEmptyConversation(bot)) dispatch({ type: "newTask", botId: bot.id });
+                    onNavigate();
+                  })}
+                /></Loaded>
+              ) : <Loaded part={SidebarCreateMenu} close={() => { setPlusOpen(false); importReturnRef.current?.focus(); }}><SidebarCreateMenu.Component
+                onNewChat={() => setPlusView("chat")}
+                showNewProject={desktop !== undefined}
+                archivedCount={archivedBots.length}
+                onNewBot={() => {
+                  setPlusOpen(false);
+                  setChooser("bot");
+                }}
+                onNewTeam={() => {
+                  setPlusOpen(false);
+                  setChooser("team");
+                }}
+                onNewChannel={() => {
+                  setPlusOpen(false);
+                  setNewRoom("channel");
+                }}
+                onNewProject={() => {
+                  importReturnRef.current?.focus();
+                  setPlusOpen(false);
+                  setNewRoom("project");
+                }}
+                onExport={() => {
+                  setPlusOpen(false);
+                  setExportTeamOpen(true);
+                }}
+                onArchived={() => {
+                  setPlusOpen(false);
+                  setArchivedBotsOpen(true);
+                }}
+                archivedChannelCount={archivedChannels.length}
+                onArchivedChannels={() => {
+                  setPlusOpen(false);
+                  setArchivedChannelsOpen(true);
+                }}
+                onBrowseTemplates={() => {
+                  setPlusOpen(false);
+                  dispatch({ type: "showTeamLibrary" });
+                }}
+              /></Loaded>}
+            </div>
+          </>
+        )}
+      </div>
+    </>
+  );
   const profileName = state.config?.profile?.name?.trim() || state.config?.profile?.email?.trim() || t("nav.you");
 
   return (
@@ -3059,14 +2255,17 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
       ref={asideRef}
       aria-label="Bots and navigation"
       data-phone-drawer-open={open ? "" : undefined}
+      // the menus are their own chunks: start them on the way to the press
+      onPointerEnter={preloadMenus}
+      onFocus={preloadMenus}
       inert={closedDrawerInert(narrow, open) || undefined}
       data-native-view-overlay
       style={resizable ? ({ "--sidebar-width": `${widthRef.current ?? densityWidth}px` } as React.CSSProperties) : undefined}
       className={cn(
-        "flex h-full shrink-0 flex-col border-r border-hairline/40 bg-panel md:relative",
+        "sb-shell flex h-full shrink-0 flex-col border-r border-hairline/40 bg-panel md:relative",
         resizing ? "transition-none" : "transition-[width] duration-200",
-        // Rail 64px, Standard 280px, Roomy 320px (0.1.62; was 80, 272, 320).
-        density === "icons" ? "w-[64px]" : density === "compact" ? "w-[280px]" : "w-[320px]",
+        // Pictures only 72px, Names and Names and last message 280px; the older Roomy keeps its 320px.
+        rail ? "w-[72px]" : density === "comfortable" ? "w-[320px]" : "w-[280px]",
         // B92: a dragged width, never wider than leaves the chat its 320px.
         resizable && "md:w-[var(--sidebar-width)] md:max-w-[calc(100vw-320px)]",
         // A 320px drawer on a 390px screen left 70px of chat behind it, not
@@ -3100,7 +2299,6 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
           tabIndex={0}
           data-sidebar-resize
           className="absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize touch-none hover:bg-accent/20 focus-visible:bg-accent/30 max-md:hidden"
-          style={windowNoDragStyle}
           onPointerDown={(event) => {
             if (event.button !== 0) return;
             event.preventDefault();
@@ -3133,151 +2331,33 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
           }}
         />
       )}
-      {/* macOS owns inset traffic lights; Linux/Windows use native chrome. */}
-      <div
-        className={cn("flex items-center pt-3.5 pb-1", density === "icons" ? "flex-col gap-1 px-2" : "justify-between px-4")}
-        style={windowDragStyle}
-      >
-        {macInset ? (
-          <div className={density === "icons" ? "h-5 w-full" : "w-14"} />
-        ) : browser ? (
-          // Decoration that pays for itself beside a desktop browser's own
-          // chrome. On a phone there is no window to close, so three dots that
-          // look exactly like buttons and do nothing are a straight cost.
-          <div className="flex items-center gap-2 max-md:hidden">
-            <span className="size-3 rounded-full bg-[#ff5f57]" />
-            <span className="size-3 rounded-full bg-[#febc2e]" />
-            <span className="size-3 rounded-full bg-[#28c840]" />
-          </div>
-        ) : <div />}
-        <div
-          className={cn("relative flex items-center", density === "icons" ? "flex-col gap-1" : "gap-1")}
-          style={windowNoDragStyle}
-        >
-          <button
-            type="button"
-            onClick={toggleCollapsed}
-            aria-label={density === "icons" ? t("nav.expand") : t("nav.collapse")}
-            // The phone's drawer has no rail; closing the drawer is its fold.
-            className="relative flex size-10 items-center justify-center rounded-md text-ink-secondary hover:bg-raised hover:text-ink max-md:hidden"
-            title={density === "icons" ? t("nav.tip.expand") : t("nav.tip.collapse")}
-          >
-            {density === "icons" ? <PanelLeftOpen size={20} /> : <PanelLeftClose size={20} />}
-            {density === "icons" && <UpdateDot />}
-          </button>
-          <button
-            ref={importReturnRef}
-            onClick={() => { setPlusView("menu"); setPlusOpen((o) => !o); }}
-            aria-label={t("nav.newOrShare")}
-            aria-expanded={plusOpen}
-            aria-controls="sidebar-create-options"
-            className="flex size-10 items-center justify-center rounded-md text-ink-secondary hover:bg-raised hover:text-ink"
-            title={t("nav.tip.new")}
-          >
-            <Plus size={20} strokeWidth={2} />
-          </button>
-          {plusOpen && (
-            <>
-              <div className="fixed inset-0 z-30" onMouseDown={() => setPlusOpen(false)} />
-              {/* An Esc inside the menu is its own (intake.human.spec.ts:55): it closes the menu alone, the phone
-                  drawer stays and focus goes back to +. With focus outside it, the listener below closes it. */}
-              {/* Astra r3 High 2: it asks the layer registry first, so an open layer above (the empty palette
-                  among them) keeps its Esc: the menu, its state and focus stay as they are. */}
-              <div id="sidebar-create-options" data-create-menu="" onKeyDown={(event) => {
-                if (event.key === "Escape" && canHandleLayerEscape(null, event.nativeEvent)) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setPlusOpen(false);
-                  importReturnRef.current?.focus();
-                }
-              }} className={cn(
-                "absolute top-full z-40 mt-1 overflow-hidden",
-                plusView === "chat" ? "w-64" : "w-56",
-                "rounded-xl border border-hairline/50 bg-card py-1.5 shadow-2xl shadow-black/60",
-                density === "icons" ? "left-0" : "right-0 max-md:left-0 max-md:right-auto",
-              )}>
-                {plusView === "chat" ? (
-                  <SidebarNewChatPanel
-                    bots={state.bots}
-                    onClose={() => { setPlusOpen(false); importReturnRef.current?.focus(); }}
-                    onPick={(bot) => {
-                      setPlusOpen(false);
-                      // The same fresh-conversation path the task list's "new" uses: it makes the thread and sends nothing.
-                      dispatch({ type: "select", id: bot.id });
-                      // A bot whose current conversation is still empty is reused, not stacked with another empty one.
-                      if (!hasEmptyConversation(bot)) dispatch({ type: "newTask", botId: bot.id });
-                      onNavigate();
-                    }}
-                  />
-                ) : <SidebarCreateMenu
-                  onNewChat={() => setPlusView("chat")}
-                  showNewProject={desktop !== undefined}
-                  archivedCount={archivedBots.length}
-                  onNewBot={() => {
-                    setPlusOpen(false);
-                    setChooser("bot");
-                  }}
-                  onNewTeam={() => {
-                    setPlusOpen(false);
-                    setChooser("team");
-                  }}
-                  onNewChannel={() => {
-                    setPlusOpen(false);
-                    setNewRoom("channel");
-                  }}
-                  onNewProject={() => {
-                    importReturnRef.current?.focus();
-                    setPlusOpen(false);
-                    setNewRoom("project");
-                  }}
-                  onExport={() => {
-                    setPlusOpen(false);
-                    setExportTeamOpen(true);
-                  }}
-                  onArchived={() => {
-                    setPlusOpen(false);
-                    setArchivedBotsOpen(true);
-                  }}
-                  archivedChannelCount={archivedChannels.length}
-                  onArchivedChannels={() => {
-                    setPlusOpen(false);
-                    setArchivedChannelsOpen(true);
-                  }}
-                  onBrowseTemplates={() => {
-                    setPlusOpen(false);
-                    dispatch({ type: "showTeamLibrary" });
-                  }}
-                />}
-              </div>
-            </>
-          )}
-          {/* The rail hides the search field; this opens the same search (the command palette). */}
-          {density === "icons" && (
-            <button
-              type="button"
-              onClick={() => { onNavigate(); openCommandPalette(); }}
-              aria-label={t("nav.searchRail")}
-              title={t("nav.searchEverythingTitle", { keys: modShortcut("K") })}
-              data-testid="rail-search"
-              className="flex size-10 items-center justify-center rounded-md text-ink-secondary hover:bg-raised hover:text-ink"
-            >
-              <Search size={20} />
-            </button>
-          )}
+      {/* Row 0: the window buttons' room and the home switch, put here by App. macOS owns inset traffic lights; Linux/Windows
+          use native chrome, so the row is there only when it holds something. */}
+      {!rail && !narrow && browser && (
+        // Decoration that pays for itself beside a desktop browser's own chrome.
+        <div aria-hidden="true" className="flex h-11 shrink-0 items-center gap-2 px-4">
+          <span className="size-3 rounded-full bg-[#ff5f57]" />
+          <span className="size-3 rounded-full bg-[#febc2e]" />
+          <span className="size-3 rounded-full bg-[#28c840]" />
         </div>
-      </div>
-
-      {/* Search: names and messages, filtered in place. The key hint opens
-          the command palette, which also finds settings. */}
-      <div className={cn("pt-1 pb-1.5", density === "icons" ? "hidden" : "px-3")}>
-        <div className="flex items-center gap-2 rounded-lg bg-raised/70 px-3 py-1.5">
+      )}
+      <WindowTopInset macInset={mac}>{macRow && windowActions}</WindowTopInset>
+      {!rail && slot}
+      <div className="sb-top" data-rail={rail ? "" : undefined}>
+        {/* Search: names and messages, filtered in place. The key hint opens
+            the command palette, which also finds settings. */}
+        <div className="sb-search" hidden={rail}>
           <Search size={16} className="shrink-0 text-ink-secondary" aria-hidden="true" />
           <input
             ref={railSearchRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
+              if (searching && e.key === "ArrowDown" && !imeComposing(e.nativeEvent)) {
+                const first = e.currentTarget.closest("aside")?.querySelector<HTMLElement>(".sb-list [data-sb-stop], [data-message-result]");
+                if (first) { e.preventDefault(); first.focus(); }
+              }
+              if (!escapeCancels(e)) return;
               const next = railSearchEscape(query, openRailFolds);
               if (!next) return;
               // Handled here: the phone drawer's Esc must not also close the drawer.
@@ -3304,86 +2384,68 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
             <kbd className="font-sans">{modShortcut("K")}</kbd>
           </button>
         </div>
+        {!macRow && windowActions}
+        {rail && slot}
       </div>
 
-      {/* The four doors (UX 1.0.13, L2A): Today, Chats, Needs you with its count, Routines. They replace the
-          All chats button, the Needs you row and the Places row; Files, Connected apps and Team map moved to
-          the menu on your name. */}
-      <div className={cn("pt-1 pb-2", density === "icons" ? "flex justify-center px-2" : "px-3")}>
-        <RailDoors
-          lit={doorForView(state.activeView)}
-          needs={needs}
-          iconsOnly={density === "icons"}
-          routinesAttention={hasRoutineAttention(state.routineRuns, state.routines, state.bots, state.groups)}
-          reconnect={reconnectNotice(reconnectLine.apps)}
-          onOpen={(door) => { openDoor(door); onNavigate(); }}
+      {chief && (
+        <SidebarChiefCard
+          bot={chief}
+          groups={state.groups}
+          here={rowSelected(chief.id)}
+          rail={rail}
+          needs={badge}
+          needsTip={needsDoorName(needs.count, needs.stale)}
+          canTalk={capabilities.dictation.available}
+          idle={chiefIdle ?? ""}
+          idleThread={nextRoutine?.threadId ?? undefined}
+          onOpen={openChatRow}
+          onNeeds={openNeedsRow}
+          onMenu={setMenu}
         />
-      </div>
+      )}
 
       {/* Bot list */}
       {sidebarHiddenCount > 0 && <button type="button" aria-pressed={showHidden}
         onClick={() => setShowHidden(value => !value)}
-        className="mx-3 mb-2 rounded-lg border border-hairline/40 px-2 py-2 text-[12px] text-ink-secondary hover:bg-control focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+        className="mx-2 mb-1.5 shrink-0 rounded-lg px-2 py-2 text-[12px] text-ink-secondary hover:bg-control focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
         {showHidden ? "Hide hidden bots" : "Show hidden"} ({sidebarHiddenCount})
       </button>}
-      {/* A hairline, not padding alone, between the fixed zones and the list. */}
-      <div className="flex-1 overflow-y-auto border-t border-hairline/30 px-2 pt-2">
+      {!rail && !searching && !headId && <div className="sb-lh"><span className="min-w-0 flex-1 truncate">{t("nav.yourBots")}</span>{viewButton}</div>}
+      <div ref={listRef} className="sb-list" style={{ "--sb-face": `${faceSize(density)}px` } as React.CSSProperties} data-rail={rail ? "" : undefined} onKeyDown={(event) => {
+        if (searching && !event.defaultPrevented && escapeCancels(event)) {
+          event.preventDefault();
+          event.stopPropagation();
+          setQuery("");
+          railSearchRef.current?.focus();
+          return;
+        }
+        // Undo is the next Tab stop while its bar shows, not the one after every row.
+        const undo = event.key === "Tab" && !event.shiftKey && !event.defaultPrevented ? document.querySelector<HTMLElement>("[data-sidebar-undo]") : null;
+        if (undo) { event.preventDefault(); undo.focus(); } else arrowFocus(event, stops);
+      }}
+        data-files={filesOn !== undefined ? "" : undefined} data-bar={bars.length ? "" : undefined} data-file-drop-zone={takesFiles ? "" : undefined}
+        onDragOver={filesOver} onDrop={dropFiles}
+        onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) filesGone(true); }}>
+        {!rail && searching && <div className="sb-lh">{t("ux.face-g2.search.names")} <span>{matchingBots.filter(bot => bot.id !== chief?.id).length + visibleGroups.length}</span></div>}
         {/* No gap between sections: the space is each section's own padding (.sb-section), so every pixel between
             two sections is a drop zone (UI-SIDEBAR-PILLS-1222 §4.1.3). */}
         <div className="flex flex-col">
           {matchingBots.length === 0 && visibleGroups.length === 0 && q && q.length < MIN_QUERY && (
             <div className="px-3 py-6 text-center text-[13px] text-ink-secondary">Nothing matches “{query}”</div>
           )}
-          {unsectionedChief && (
-            <div className="mb-1.5">
-              <BotListItem
-                bot={unsectionedChief}
-                selected={rowSelected(unsectionedChief.id)}
-                mascotMotion={rowMotion(unsectionedChief.id)}
-                onNavigate={navigateRow}
-                density={density}
-                onMenu={setMenu}
-                onArchive={archiveRow}
-                archiveDisabled
-              />
-            </div>
-          )}
-          {sectionIds.map((id, index) => {
-            const sectionName = userSectionName(id);
-            const sectionChiefItems = sectionName
-              ? sectionChiefs.filter((bot) => bot.section === sectionName)
-              : [];
-            const sectionGroupItems =
-              id === PROJECTS_SECTION_ID
-                ? unsectionedProjects
-                : id === CHANNELS_SECTION_ID
-                ? unsectionedChannels
-                : id === BOT_CHATS_SECTION_ID
-                  ? botChats
-                  : sectionName
-                    ? sectionedRooms.filter((group) => group.section === sectionName)
-                    : [];
-            const sectionBotItems =
-              id === PINNED_SECTION_ID
-                ? pinnedBots
-                : id === BOTS_SECTION_ID
-                  ? unsectionedBots
-                  : sectionName
-                    ? sectionedBots.filter((bot) => bot.section === sectionName)
-                    : [];
+          {(rail ? stripIds : sectionIds).map((id, index) => {
+            const rows = sectionRows(id);
+            const { team: sectionName, chiefs: sectionChiefItems, rooms: sectionGroupItems, bots: sectionBotItems } = rows;
             const collapsed = sectionCollapsed(id);
             const foldOpen = openRailFolds.includes(id);
             const pins = id === PINNED_SECTION_ID;
             const foldLimit = id === BOTS_SECTION_ID ? railBotsLimit(sectionCollapsed(PINNED_SECTION_ID) ? 0 : pinnedBots.length) : RAIL_VISIBLE_BOTS;
             const fold = railFold(sectionBotItems, { open: Boolean(q) || foldOpen, keep: (bot) => rowSelected(bot.id), weigh: (bot) => sidebarBotAttention(bot, threadAttention, Date.now()), limit: foldLimit, rank: pins ? undefined : railRecency });
             const showFoldRow = !q && (fold.hidden.length > 0 || (foldOpen && sectionBotItems.length > foldLimit));
-            const attention = collapsed
-              ? sidebarSectionAttention(
-                  [...sectionChiefItems, ...sectionBotItems].map((bot) => sidebarBotAttention(bot, threadAttention, Date.now()).bot),
-                  sectionGroupItems.map((group) => sidebarGroupAttention(group, threadAttention, Date.now()).group),
-                )
-              : undefined;
+            const attention = collapsed ? rowsAttention(rows) : undefined;
             const rowCount = sectionChiefItems.length + sectionGroupItems.length + sectionBotItems.length;
+            const mark = headingMark(id);
             const dropLine = sectionDropLine(sectionIds, index, draggingSectionId, dropTarget);
             return (
               <div
@@ -3391,10 +2453,10 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
                 data-sidebar-section-id={id}
                 data-collapsed={String(collapsed)}
                 data-drag-source={draggingSectionId === id ? "true" : undefined}
-                data-bot-drop={botDropSectionId === id ? "true" : undefined}
+                data-place={mark}
                 data-landed={landedSectionId === id ? "true" : undefined}
                 onDragOver={(event) => {
-                  if (!updateBotDropTarget(event, id)) updateSectionDropTarget(event, id);
+                  if (!updateProjectDropTarget(event, id) && !updateBotDropTarget(event, id)) updateSectionDropTarget(event, id);
                 }}
                 onDragLeave={(event) => {
                   if (botDropSectionId === id && !event.currentTarget.contains(event.relatedTarget as Node | null)) {
@@ -3402,35 +2464,39 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
                   }
                 }}
                 onDrop={(event) => {
-                  if (botDragRef.current) void dropBot(event, id);
-                  else dropSection(event);
+                  if (carriedFiles(event.dataTransfer) || dropProject(event)) return;
+                  const target = under(event)?.closest<HTMLElement>("[data-sidebar-section-id]")?.dataset.sidebarSectionId;
+                  if (!target) { leaveList(); return; }
+                  if (botDragRef.current) void dropBot(event, target);
+                  else { updateSectionDropTarget(event, target); dropSection(event); }
                 }}
-                data-bot-drop-target={botDropSectionId === id ? "true" : undefined}
                 // UI-SIDEBAR-PILLS-1222 §4.1: the source, the bot target and the landed glow are drawn by
                 // .sb-section[data-*] in styles.css; the drop line is absolute, so nothing shifts under the pointer.
                 className={cn("relative flex flex-col gap-0.5 rounded-xl", density !== "icons" && "sb-section")}
               >
                 {dropLine && <div aria-hidden="true" className="sb-drop" data-place={dropLine} />}
-                {density !== "icons" && (
+                {density !== "icons" && (!searching || id !== headId) && (
                   <SidebarSectionHeader
-                    name={sectionLabel(id)}
+                    name={id === headId ? t("nav.yourBots") : sectionLabel(id)}
+                    aside={id === headId ? viewButton : undefined}
+                    here={collapsed && state.activeView === "chat" && [...sectionChiefItems, ...sectionGroupItems, ...sectionBotItems].some((row) => row.id === state.selectedId)}
                     collapsed={collapsed}
                     count={rowCount}
-                    moveHere={botDropSectionId === id}
+                    moveHere={mark === "over"}
+                    refuses={filesOn !== undefined ? (id === PROJECTS_SECTION_ID ? "Drop on a project." : "Files can't go here.") : mark === "no" ? (draggingProjectId ? "Projects can't go here." : "Bots can't go here.") : undefined}
                     attention={attention}
                     onToggle={layoutInteractive ? () => toggleSection(id) : undefined}
                     reorderable={layoutInteractive && sectionIds.length > 1}
                     dragging={draggingSectionId === id}
-                    onDragStart={(event) => {
+                    onDragStart={narrow ? undefined : (event) => {
                       event.dataTransfer.effectAllowed = "move";
                       event.dataTransfer.setData("application/x-murage-sidebar-section", id);
                       event.dataTransfer.setData("text/plain", id);
                       sectionDragRef.current = { from: id, over: null };
                       setDraggingSectionId(id);
-                      dragChipRef.current?.remove();
-                      dragChipRef.current = showSidebarDragChip(event, sectionLabel(id), sidebarSectionRowsLabel(id, rowCount));
+                      beginLift(event, { name: headingName(id), detail: sidebarSectionRowsLabel(id, rowCount) });
                     }}
-                    onDragEnd={resetSectionDrag}
+                    onDragEnd={() => resetSectionDrag()}
                     onMove={(direction) => moveSidebarSection(id, direction)}
                     onEditInstructions={
                       sectionName ? () => setInstructionsEditor({ section: sectionName, label: sectionName }) : undefined
@@ -3451,12 +2517,30 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
                         onMenu={setMenu}
                         onArchive={archiveRow}
                         archiveDisabled
-                        onBotDragStart={layoutInteractive ? dragStartRow : undefined}
+                        onBotDragStart={layoutInteractive && !narrow ? dragStartRow : undefined}
                         onBotDragEnd={dragEndRow}
                         dragSource={draggingBotId === bot.id}
                       />
                     ))}
-                    {sectionGroupItems.map((group) => (
+                    {sectionGroupItems.map((group) => group.channelProject && !rail ? (
+                      <Loaded key={group.id} part={SidebarProject}>
+                        <SidebarProject.Component
+                          group={group}
+                          open={openProjects.includes(group.id) && draggingProjectId !== group.id}
+                          onDragStart={layoutInteractive && !narrow ? (event) => startProjectDrag(group, event) : undefined}
+                          onDragEnd={() => resetProjectDrag()}
+                          carried={draggingProjectId === group.id}
+                          line={projectDrop && "line" in projectDrop && projectDrop.line === group.id ? projectDrop.place : undefined}
+                          files={filesOn === undefined ? undefined : filesOn === group.id ? "over" : "ok"}
+                          landed={landedProjectId === group.id}
+                          onToggle={(shown) => showProjectChats(group.id, shown)}
+                          onStep={canArrange ? (step) => stepProject(group, step) : undefined}
+                          onMenu={setRoomMenu}
+                          onThreadMenu={setThreadMenu}
+                          onNavigate={onNavigate}
+                        />
+                      </Loaded>
+                    ) : (
                       <GroupListItem
                         key={group.id}
                         onNavigate={onNavigate}
@@ -3476,14 +2560,13 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
                         onMenu={setMenu}
                         onArchive={archiveRow}
                         archiveDisabled={activeBotCount <= 1}
-                        onBotDragStart={layoutInteractive ? dragStartRow : undefined}
+                        onBotDragStart={layoutInteractive && !narrow ? dragStartRow : undefined}
                         onBotDragEnd={dragEndRow}
                         dragSource={draggingBotId === bot.id}
                       />
                     ))}
                     {showFoldRow && (
-                      <LazyBoundary inline onRetry={RailFoldRowLazy.retry}>
-                        <Suspense fallback={null}>
+                      <Loaded part={RailFoldRowLazy}>
                           <RailFoldRowLazy.Component
                             hidden={fold.hidden.length}
                             attention={fold.attention}
@@ -3491,8 +2574,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
                             iconsOnly={density === "icons"}
                             onToggle={() => toggleRailFold(id)}
                           />
-                        </Suspense>
-                      </LazyBoundary>
+                        </Loaded>
                     )}
                     {sectionName && density !== "icons" && <SidebarSharedRows section={sectionName} onNavigate={onNavigate} />}
                   </>
@@ -3500,7 +2582,19 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
               </div>
             );
           })}
-          <SearchResults query={query} onLanded={() => setQuery("")} />
+          {/* A first list: one more row says how to get another bot. */}
+          {!rail && !q && sectionIds.length <= 1 && (
+            <button type="button" data-sb-stop="" onClick={() => setChooser("bot")} className="sb-row sb-new-bot"><Plus size={16} aria-hidden="true" />{t("nav.newBot")}</button>
+          )}
+          {railGroups.length > 0 && (
+            <button type="button" data-sb-stop="" data-sidebar-groups {...listMenuButton}
+              aria-label={railWaiting ? `${railGroupsTip}, ${sidebarAttentionLabel({ waiting: railWaiting, unread: 0, working: 0 })}` : railGroupsTip}
+              data-tip={railGroupsTip} data-density="icons" className={cn("sb-row sb-tip text-ink-secondary", sidebarRowTone(railHere))}>
+              <Folder size={18} aria-hidden="true" />
+              {railWaiting > 0 && <span aria-hidden="true" className="sb-num">{railWaiting}</span>}
+            </button>
+          )}
+          {q.length >= MIN_QUERY && <Loaded part={SearchResults}><SearchResults.Component query={query} onLanded={() => setQuery("")} /></Loaded>}
           {/* This box finds bots, channels and messages; Settings live in the
               palette. One tap hands the word over, on touch too. */}
           {q && density !== "icons" && (
@@ -3518,18 +2612,42 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
           )}
         </div>
       </div>
+      {teamFeedback && <Loaded part={TeamFeedbackToast} close={() => setTeamFeedback(null)}>
+        <TeamFeedbackToast.Component
+          inDrawer={narrow && open}
+          feedback={teamFeedback}
+          onUndoTeam={(undo) => void undoTeamLoad(undo)}
+          onUndoBot={undoBotArchive}
+          onUndoGroup={(group) => void undoGroupArchive(group)}
+          onDismiss={() => setTeamFeedback(null)}
+        />
+      </Loaded>}
+      <SidebarBars bars={bars} rail={rail} onClose={closeBar} onExpire={expireBar} />
+      {liftLayer}
       <p className="sr-only" aria-live="polite" aria-atomic="true">
         {reorderAnnouncement}
       </p>
 
+      {/* The four places (UX 1.0.13, L2A): Today, Chats, Needs you with its count, Routines. In a chat its own row is the one marked. */}
+      <RailDoors
+        lit={state.activeView === "chat" ? null : doorForView(state.activeView)}
+        needs={needs}
+        iconsOnly={rail}
+        routinesAttention={hasRoutineAttention(state.routineRuns, state.routines, state.bots, state.groups)}
+        reconnect={reconnectNotice(reconnectLine.apps)}
+        onOpen={(door) => { openDoor(door); onNavigate(); }}
+      />
+
       {/* Footer. Below md the drawer runs to the bottom of the screen, so the
           last row owes the home indicator its inset. */}
-      <div data-update-popup-anchor="" ref={updatePopupAnchorRef} className={cn("relative pb-3 pt-2 max-md:pb-[calc(0.75rem+var(--inset-bottom))]", density === "icons" ? "px-2" : "px-3")}>
+      <div data-update-popup-anchor="" ref={updatePopupAnchorRef} className="relative shrink-0 px-[var(--sb-edge)] pb-[10px] pt-[4px] max-md:pb-[calc(0.75rem+var(--inset-bottom))]">
         {/* Announcements: an info notice is a banner here; an important or
             security one opens as a card, after What's new has closed. */}
         <LazyAnnouncementsHost desktop={desktop} request={api} showBanner={density !== "icons"} suspended={whatsNew.open} onNavigate={onNavigate} />
-        <div className={cn("flex items-center border-t border-hairline/30 pt-2", density === "icons" && "flex-col gap-1")}>
-          <span className={cn("relative flex min-w-0", density !== "icons" && "flex-1")} data-you-health={health.level}>
+        {/* The phone's state in words, on its own thin line; pictures only keeps the button in the foot. */}
+        {!rail && phoneButton}
+        <div className="sb-foot" data-rail={rail ? "" : undefined}>
+          <span className={cn("relative flex min-w-0", rail ? "order-last" : "flex-1")} data-you-health={health.level}>
             <SidebarYouMenu
               rail={density === "icons"}
               name={profileName}
@@ -3538,19 +2656,9 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
               triggerRef={youTriggerRef}
             />
             {/* Sean 10-30: the Health dot on your name, only when there is something for you to do. */}
-            {health.level === "act" && <StatusDot level="act" spoken={false} className="pointer-events-none absolute left-7 top-1" />}
+            {health.level === "act" && <StatusDot level="act" spoken={false} className="pointer-events-none absolute left-[28px] top-[5px]" />}
           </span>
-          {/* The only thing this button does is open Settings → Phone, and that
-              section does not exist on a phone — it is the setup screen for
-              getting Murage ONTO one. A dot that opens an empty pane is worse
-              than no dot. `undefined` hides it too: the neutral answer. */}
-          {/* Not on the rail, where the column is short: the You menu has Phone. */}
-          {desktop === true && density !== "icons" && (
-            <SidebarPhoneButton
-              density={density}
-              onOpen={() => dispatch(phoneSettingsAction())}
-            />
-          )}
+          {rail && phoneButton}
           <SidebarUpdateControl density={density} />
           {/* The "?" tab's own room (HelpHost.tsx draws it here), so it lies over no message and no button. */}
           <span ref={helpTabSlot.ref} className="contents" />
@@ -3558,16 +2666,21 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
             type="button"
             onClick={() => dispatch({ type: "toggleAppSettings", open: true })}
             aria-label={t("nav.appSettings")}
-            className="flex size-10 shrink-0 items-center justify-center rounded-md text-ink-secondary hover:bg-raised hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"
+            className="sb-ib"
             title={t("nav.tip.settings", { keys: modShortcut(",") })}
           >
-            <Settings size={18} />
+            <Settings size={16} />
           </button>
         </div>
       </div>
 
-      {menu && (
-        <BotContextMenu
+      {listMenu && (
+        <Loaded part={SidebarMenusLazy} close={() => closeListMenu(true)}>
+            <SidebarMenusLazy.Component id="sidebar-list-menu" opener={listMenu} close={closeListMenu} layout={density} phone={narrow} groups={rail ? menuGroups() : undefined} onOpen={openChatRow} onMenu={openGroupedMenu} onLayout={chooseLayout} />
+          </Loaded>
+      )}
+      {menu && <Loaded part={BotContextMenu} close={() => setMenu(null)}>
+        <BotContextMenu.Component
           menu={menu}
           onClose={() => setMenu(null)}
           onArchive={(bot) => void archiveBot(bot)}
@@ -3577,9 +2690,9 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
           snoozable={desktop === true}
           onSnooze={(bot) => setSnoozeTarget({ threadId: bot.threadId, name: bot.name, x: menu.x, y: menu.y, anchorTop: menu.anchorTop })}
         />
-      )}
-      {snoozeTarget && (
-        <SnoozePopover
+      </Loaded>}
+      {snoozeTarget && <Loaded part={SnoozePopover} close={() => setSnoozeTarget(null)}>
+        <SnoozePopover.Component
           key={snoozeTarget.threadId}
           {...snoozeTarget}
           until={sidebarSnoozedUntil(snoozeTarget.threadId, threadAttention.snoozes)}
@@ -3588,7 +2701,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
           onDone={() => undefined}
           onClose={() => setSnoozeTarget(null)}
         />
-      )}
+      </Loaded>}
       {exportTeamOpen && <LazyOverlay opener={importReturnRef.current} name="team-export" kind="dialog" covers="while-loading" onRetry={TeamExportDialog.retry} onDismiss={() => setExportTeamOpen(false)}>{loadedLayer => (<TeamExportDialog.Component layerLifecycle={loadedLayer} initialBotIds={state.groups.find(group => group.id === state.selectedId)?.memberIds ?? (state.bots.some(bot => bot.id === state.selectedId) ? [state.selectedId!] : [])} onClose={loadedLayer.dismiss} onExported={exported => {
         setTeamFeedback({ error: false, text: `${exported.members} bots exported` });
       }} />)}</LazyOverlay>}
@@ -3603,46 +2716,78 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
           {layer => <SectionContextDialog.Component {...instructionsEditor} layerLifecycle={layer} onClose={layer.dismiss} />}
         </LazyOverlay>
       )}
-      {sectionPicker && (
-        <SectionPicker
+      {sectionPicker && <Loaded part={SectionPicker} close={() => setSectionPicker(null)}>
+        <SectionPicker.Component
           current={state.bots.find((b) => b.id === sectionPicker.botId)?.section}
           anchor={sectionPicker}
           onClose={() => setSectionPicker(null)}
           onAssign={(section) => dispatch({ type: "updateBot", botId: sectionPicker.botId, patch: { section } })}
         />
-      )}
-      {roomMenu && (
-        <RoomContextMenu
+      </Loaded>}
+      <input ref={filesInput} type="file" multiple hidden data-project-files="" onChange={(event) => {
+        pickedFiles(event.target);
+      }} />
+      {/* A picker chooses files or a folder, never both. */}
+      <input ref={folderInput} type="file" hidden data-project-folder="" {...{ webkitdirectory: "" }} onChange={(event) => {
+        pickedFiles(event.target);
+      }} />
+      {roomMenu && state.groups.find((group) => group.id === roomMenu.groupId)?.channelProject && <Loaded part={ProjectMenu} close={() => setRoomMenu(null)}>
+        <ProjectMenu.Component
+          key={roomMenu.groupId}
+          menu={roomMenu}
+          phone={narrow}
+          steps={canArrange ? projectSteps(state.groups.find((group) => group.id === roomMenu.groupId)!) : undefined}
+          onClose={() => setRoomMenu(null)}
+          onTeam={(group, section) => void moveProject(group, section)}
+          onAddFiles={desktop === true ? (group, folder) => { filesFor.current = group; (folder ? folderInput : filesInput).current?.click(); } : undefined}
+          onStep={stepProject}
+          onSnooze={desktop === true ? (group) => setSnoozeTarget({ threadId: group.threadId, name: group.name, x: roomMenu.x, y: roomMenu.y, anchorTop: roomMenu.anchorTop }) : undefined}
+          onArchive={(group) => void archiveGroup(group)}
+          onDelete={(group) => setPendingDelete({ kind: conversationNoun(group), id: group.id, name: group.name })}
+        />
+      </Loaded>}
+      {roomMenu && !state.groups.find((group) => group.id === roomMenu.groupId)?.channelProject && <Loaded part={RoomContextMenu} close={() => setRoomMenu(null)}>
+        <RoomContextMenu.Component
           key={roomMenu.groupId}
           menu={roomMenu}
           onClose={() => setRoomMenu(null)}
-          onRequestDelete={(group) => setPendingDelete({ kind: "room", id: group.id, name: group.name })}
+          onRequestDelete={(group) => setPendingDelete({ kind: conversationNoun(group), id: group.id, name: group.name })}
           onMoveToSection={(groupId) => setRoomSectionPicker({ groupId, x: roomMenu.x, y: roomMenu.y, anchorTop: roomMenu.anchorTop })}
           onArchive={(group) => void archiveGroup(group)}
           snoozable={desktop === true}
           onSnooze={(group) => setSnoozeTarget({ threadId: group.threadId, name: group.name, x: roomMenu.x, y: roomMenu.y, anchorTop: roomMenu.anchorTop })}
         />
-      )}
-      {roomSectionPicker && (
-        <SectionPicker
+      </Loaded>}
+      {threadMenu && <Loaded part={ThreadContextMenu} close={() => setThreadMenu(null)}>
+        <ThreadContextMenu.Component
+          key={threadMenu.threadId}
+          menu={threadMenu}
+          onClose={() => setThreadMenu(null)}
+          onSnooze={desktop === true ? (name) => setSnoozeTarget({ threadId: threadMenu.threadId, name, x: threadMenu.x, y: threadMenu.y, anchorTop: threadMenu.anchorTop }) : undefined}
+        />
+      </Loaded>}
+      {roomSectionPicker && <Loaded part={SectionPicker} close={() => setRoomSectionPicker(null)}>
+        <SectionPicker.Component
           current={state.groups.find((g) => g.id === roomSectionPicker.groupId)?.section}
-          allowCreate={!state.groups.find((g) => g.id === roomSectionPicker.groupId)?.channelProject}
           anchor={roomSectionPicker}
           onClose={() => setRoomSectionPicker(null)}
           onAssign={(section) =>
             dispatch({ type: "patchGroup", groupId: roomSectionPicker.groupId, patch: { section } })
           }
         />
-      )}
+      </Loaded>}
       {pendingDelete && (
-        <ConfirmDelete
+        <Loaded part={ConfirmDelete} close={() => setPendingDelete(null)}><ConfirmDelete.Component
           name={pendingDelete.name}
-          kind={pendingDelete.kind === "bot" ? "bot" : "conversation"}
+          kind={pendingDelete.kind === "bot" ? t("ux.face-g2.delete.bot") : t(`ux.face-g2.menu.${pendingDelete.kind}`)}
+          canArchive={pendingDelete.kind === "bot"}
+          lead={pendingDelete.kind === "bot" ? t("ux.face-g2.delete.lead", { kind: t("ux.face-g2.delete.bot"), name: pendingDelete.name }) : undefined}
+          facts={pendingDelete.kind === "bot" ? botDeleteFacts(state.bots.find(bot => bot.id === pendingDelete.id) ?? { id: pendingDelete.id } as Bot, state.groups) : undefined}
           preview={pendingDelete.kind === "bot" ? { botId: pendingDelete.id } : { groupId: pendingDelete.id }}
           detail={
             pendingDelete.kind === "bot"
               ? botDeleteDetail(state.bots.find((bot) => bot.id === pendingDelete.id) ?? ({ id: pendingDelete.id, name: pendingDelete.name } as Bot), state.groups)
-              : "Every message in this conversation is removed. The bots themselves are not deleted. This cannot be undone."
+              : t("ux.face-g2.delete.roomDetail")
           }
           onCancel={() => setPendingDelete(null)}
           onConfirm={(options) => {
@@ -3650,18 +2795,17 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
             else dispatch({ type: "deleteGroup", groupId: pendingDelete.id });
             setPendingDelete(null);
           }}
-        />
+        /></Loaded>
       )}
-      {newRoom === "channel" && <NewRoomPanel kind="channel" onClose={() => setNewRoom(null)} />}
-      {newRoom === "project" && desktop === false && <NewRoomPanel kind="project" onClose={() => setNewRoom(null)} />}
+      {(newRoom === "channel" || (newRoom === "project" && desktop === false)) && <LazyOverlay name="new-room-load" kind="dialog" covers="while-loading" onRetry={NewRoom.retry} onDismiss={() => setNewRoom(null)}>{loadedLayer => (<NewRoom.Component layerLifecycle={loadedLayer} kind={newRoom} onClose={loadedLayer.dismiss} />)}</LazyOverlay>}
       {newRoom === "project" && desktop === true && <LazyOverlay name="new-project" kind="dialog" covers="while-loading" opener={importReturnRef.current} onRetry={NewProject.retry} onDismiss={dismissNewProject}>{loadedLayer => (<NewProject.Component layerLifecycle={loadedLayer} returnFocusRef={importReturnRef} onClose={loadedLayer.dismiss} />)}</LazyOverlay>}
-      {whatsNew.open && createPortal(<WhatsNewHost whatsNew={whatsNew} onNavigate={onNavigate} />, document.body)}
+      {whatsNew.open && createPortal(<Loaded part={WhatsNewHost}><WhatsNewHost.Component whatsNew={whatsNew} onNavigate={onNavigate} /></Loaded>, document.body)}
       {archivedChannelsOpen && (
-        <ArchivedChannelsPanel
+        <LazyOverlay name="archived-channels-load" kind="dialog" covers="while-loading" onRetry={ArchivedChannels.retry} onDismiss={() => setArchivedChannelsOpen(false)}>{loadedLayer => (<ArchivedChannels.Component layerLifecycle={loadedLayer}
           groups={archivedChannels}
-          onClose={() => setArchivedChannelsOpen(false)}
+          onClose={loadedLayer.dismiss}
           onRestored={(message) => setTeamFeedback({ error: false, text: message })}
-        />
+        />)}</LazyOverlay>
       )}
       <TeamSettingsHost onRenamed={renameTeamLayout} />
       {newTeamOpen && (
@@ -3674,26 +2818,18 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
         />)}</LazyOverlay>
       )}
       {archivedBotsOpen && (
-        <ArchivedBotsPanel
+        <LazyOverlay name="archived-bots-load" kind="dialog" covers="while-loading" onRetry={ArchivedBots.retry} onDismiss={() => setArchivedBotsOpen(false)}>{loadedLayer => (<ArchivedBots.Component layerLifecycle={loadedLayer}
           bots={archivedBots}
           groups={state.groups}
-          onClose={() => setArchivedBotsOpen(false)}
+          onClose={loadedLayer.dismiss}
           onRestored={(message) => setTeamFeedback({ error: false, text: message })}
           onDeleted={(message) => setTeamFeedback({ error: false, text: message })}
-        />
-      )}
-      {hireOpen && (
-        <LazyOverlay opener={importReturnRef.current} name="hire-bot-sidebar" kind="dialog" covers="while-loading" onRetry={HireBotDialog.retry} onDismiss={() => setHireOpen(false)}>{loadedLayer => (<HireBotDialog.Component layerLifecycle={loadedLayer}
-          onClose={loadedLayer.dismiss}
-          returnFocusTo={importReturnRef.current}
-          onBrowseTemplates={() => { setHireOpen(false); setChooser("bot"); }}
         />)}</LazyOverlay>
       )}
       {chooser && (
         <LazyOverlay opener={importReturnRef.current} name="new-from-template" kind="dialog" covers="while-loading" onRetry={NewFromTemplateDialog.retry} onDismiss={() => setChooser(null)}>{loadedLayer => (<NewFromTemplateDialog.Component layerLifecycle={loadedLayer}
           kind={chooser}
           onClose={loadedLayer.dismiss}
-          onHire={() => { setChooser(null); setHireOpen(true); }}
           onBlank={() => {
             const kind = chooser;
             setChooser(null);
@@ -3729,17 +2865,6 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
           }}
         /></LazyOverlay>
       )}
-      {teamFeedback &&
-        createPortal(
-          <TeamFeedbackToast
-            feedback={teamFeedback}
-            onUndoTeam={(undo) => void undoTeamLoad(undo)}
-            onUndoBot={(bot) => void undoBotArchive(bot)}
-            onUndoGroup={(group) => void undoGroupArchive(group)}
-            onDismiss={() => setTeamFeedback(null)}
-          />,
-          document.body,
-        )}
     </aside>
   );
 }

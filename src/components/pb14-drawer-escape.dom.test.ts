@@ -45,6 +45,7 @@ describe('pb14 (c): the open drawer and its inner Escape owners', () => {
     mount(h(Sidebar, { open: true, onClose })); await settle();
     const opener = document.querySelector<HTMLButtonElement>('[aria-label="New or share"]')!;
     act(() => { opener.focus(); opener.click(); });
+    await vi.waitFor(() => expect(document.querySelector('#sidebar-create-options button')).not.toBeNull());
     const item = document.querySelector<HTMLButtonElement>('#sidebar-create-options button')!;
     act(() => { item.focus(); });
     press('Escape', item);
@@ -59,6 +60,7 @@ describe('pb14 (c): the open drawer and its inner Escape owners', () => {
     mount(h(Sidebar, { open: true, onClose })); await settle();
     const opener = document.querySelector<HTMLButtonElement>('[aria-label="New or share"]')!;
     act(() => { opener.focus(); opener.click(); });
+    await vi.waitFor(() => expect(document.querySelector('#sidebar-create-options button')).not.toBeNull());
     const item = document.querySelector<HTMLButtonElement>('#sidebar-create-options button')!;
     act(() => { item.focus(); });
     press('Escape', item);
@@ -106,9 +108,12 @@ describe('pb14 (c): the open drawer and its inner Escape owners', () => {
     mount(h(Sidebar, { open: true, onClose })); await settle();
     const opener = document.querySelector<HTMLButtonElement>('[aria-label="New or share"]')!;
     act(() => { opener.focus(); opener.click(); });
+    await vi.waitFor(() => expect(document.querySelector('#sidebar-create-options button')).not.toBeNull());
     if (view === 'chat') {
-      const newChat = Array.from(document.querySelectorAll<HTMLButtonElement>('#sidebar-create-options button')).find(node => node.textContent?.trim() === 'New chat')!;
-      act(() => { newChat.click(); }); await settle();
+      const newChat = Array.from(document.querySelectorAll<HTMLButtonElement>('#sidebar-create-options [role="menuitem"]')).find(node =>
+        document.getElementById(node.getAttribute('aria-labelledby')!)?.textContent === 'New chat')!;
+      act(() => { newChat.click(); });
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="new-chat-panel"]')).not.toBeNull());
     }
     const target = view === 'chat' ? document.querySelector<HTMLInputElement>('[data-testid="new-chat-panel"] input')! : document.querySelector<HTMLButtonElement>('#sidebar-create-options button')!;
     expect(target).not.toBeNull();

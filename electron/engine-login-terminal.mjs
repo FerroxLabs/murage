@@ -74,7 +74,7 @@ export function windowsConsoleLine(recipe) {
 }
 
 const MAC_PID_WAIT_MS = 30_000;
-const MAC_STOP_WAIT_MS = 3_000;
+const STOP_WAIT_MS = 3_000;
 const MAC_PID_POLL_MS = 500;
 
 /**
@@ -93,7 +93,15 @@ export async function launchRecipeTerminal(recipe, { platform = process.platform
     let closed = false;
     child.once("exit", () => { closed = true; });
     child.unref?.();
-    return { ok: true, supervisor: { alive: () => !closed, stop: async () => { try { kill(-child.pid, "SIGTERM"); } catch { /* gone */ } } } };
+    return { ok: true, supervisor: { alive: () => !closed, stop: async () => {
+      if (closed) return;
+      try { kill(-child.pid, "SIGTERM"); } catch { return; }
+      for (let elapsed = 0; !closed && elapsed < STOP_WAIT_MS; elapsed += 100) await wait(100);
+      if (!closed) {
+        try { kill(-child.pid, "SIGKILL"); } catch { return; }
+        for (let elapsed = 0; !closed && elapsed < 1000; elapsed += 100) await wait(100);
+      }
+    } } };
   }
   if (platform === "win32") {
     const line = windowsConsoleLine(recipe);
@@ -106,6 +114,7 @@ export async function launchRecipeTerminal(recipe, { platform = process.platform
     child.once("exit", () => { closed = true; });
     child.unref?.();
     return { ok: true, supervisor: { alive: () => !closed, stop: async () => {
+      if (closed) return;
       await new Promise((resolve) => { try { const killer = start("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", shell: false }); killer.once("exit", resolve); killer.once("error", resolve); } catch { resolve(); } });
     } } };
   }
@@ -137,7 +146,7 @@ export async function launchRecipeTerminal(recipe, { platform = process.platform
     // The script execs the sign-in, so this pid is the sign-in. Stopping waits for it to leave, so the next attempt finds its port free.
     return { ok: true, supervisor: { alive: () => pidAlive(pid), stop: async () => {
       try { kill(pid, "SIGTERM"); } catch { return; }
-      for (let waited = 0; waited < MAC_STOP_WAIT_MS && pidAlive(pid); waited += MAC_PID_POLL_MS) await wait(MAC_PID_POLL_MS);
+      for (let waited = 0; waited < STOP_WAIT_MS && pidAlive(pid); waited += MAC_PID_POLL_MS) await wait(MAC_PID_POLL_MS);
       if (pidAlive(pid)) { try { kill(pid, "SIGKILL"); } catch { /* gone */ } }
     } } };
   }

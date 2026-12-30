@@ -18,6 +18,7 @@ import {
 } from "./project-settings.ts";
 import { createProjectGoal, startProjectGoal } from "./project-goals.ts";
 import { createProjectCard, enqueueCardRun } from "./project-cards.ts";
+import { insertRoomRequest } from "./room-requests.ts";
 import { currentProjectBrief, projectCardById, projectGoalById, projectSettingsFor } from "./project-records.ts";
 
 const NOW = 1_700_400_000_000;
@@ -126,6 +127,21 @@ describe("End project (5.7)", () => {
     expect((db.prepare("SELECT state FROM room_requests WHERE id=?").get(queued.requestId) as { state: string }).state).toBe("cancelled");
     // the JSON step copies the current brief rules back into the bulletin
     expect(result.ok && result.bulletin).toBe("");
+    db.close();
+  });
+
+  it("a waiting message of the owner's goes back to them, also when it belongs to the active goal", () => {
+    const db = freshDb();
+    const goal = createProjectGoal(db, { groupId: "grp", title: "Run", now: NOW });
+    if (!goal.ok) throw new Error("setup");
+    startProjectGoal(db, { goalId: goal.goal.id, now: NOW, tz: "UTC" });
+    for (const [key, projectGoalId] of [["with", goal.goal.id], ["without", null]] as const) {
+      insertRoomRequest(db, { groupId: "grp", targetThreadId: "room", projectGoalId, verb: "owner_send", fromKind: "owner", payloadText: `words ${key} a goal`, admissionKey: `send:${key}`, now: NOW,
+        lineage: { origin: "desktop", rootThreadId: "room", audienceFingerprint: "owner" } } as never);
+    }
+    const back: string[] = [];
+    expect(endProjectRows(db, { groupId: "grp", now: NOW + 9, ownerWords: (_db, request) => back.push(request.payloadText!) }).ok).toBe(true);
+    expect(back.sort()).toEqual(["words with a goal", "words without a goal"]);
     db.close();
   });
 

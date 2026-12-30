@@ -11,6 +11,7 @@ import { useState } from "react";
 
 import { claudeUpdateCommand } from "@/lib/claude-update";
 import { api, useStore, type InstanceInfo } from "@/state/store";
+import type { ListOrder } from "@/state/hydrate-bodies";
 import { useCopyFeedback } from "@/lib/copy-text";
 import { t } from "@/lib/i18n";
 
@@ -34,8 +35,8 @@ export default function ClaudeUpdatePrompt({ instance, onRetry }: { instance: In
         const { version } = (await api(`/api/instances/${encodeURIComponent(instance.instanceId)}/claude-update`, { method: "POST", body: "{}" })) as { version: string };
         setPhase({ kind: "updated", version });
         try {
-          const { instances } = (await api("/api/instances")) as { instances: InstanceInfo[] };
-          dispatch({ type: "instances", instances });
+          const { instances, listed } = (await api("/api/instances")) as { instances: InstanceInfo[]; listed?: ListOrder };
+          dispatch({ type: "instances", instances, listed });
         } catch { /* the Engines list refreshes on its own later */ }
       } catch (error) {
         // The route's CLAUDE_NOT_STARTABLE (server/claude-update.ts): Murage could not start Claude Code at all, so the

@@ -6,6 +6,7 @@ import { launchVerificationServer } from "../scripts/control-murage.ts";
 import { ProviderConnectionsService } from "./provider-connections.ts";
 import { transformSync } from "esbuild";
 import ts from "typescript";
+import { wiring } from "./decision-wiring/fixture.ts";
 import { TurnSubmissionBoundary } from "./turn-dispatch-guard.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { fixturePropertyCalls } from "./testing/runtime-source-fixture.ts";
@@ -67,12 +68,13 @@ const LIVE_ROOM_NAMES = ["abandoned", "isCancelled", "internalTurnOwners", "inte
 // The callback bodies are lifted from index.ts as written, TypeScript included (the direct one casts `error as { code?: string }`):
 // esbuild erases the types first, so the real body runs and not a syntax error.
 const BODY_PARAMS = ["providerRouteIsCurrent", "providerRoute", "memoryReceipt", "opts", "trace", ...LIVE_ROOM_NAMES, "limitTurns", "ownerSend", "validateOwnerLimitDispatch", "dispatchClaimId",
-  "directMemoryModeMoved", "roomMemoryModeMoved", "submissionBoundary", "recallHeld", "directFence", "readsSettledView",
+  "requestEndedBeforeSubmission", "directMemoryModeMoved", "roomMemoryModeMoved", "submissionBoundary", "recallHeld", "directFence", "readsSettledView",
   "directFencePreparing", "directFencePreflight", "roomFencePreparing", "roomFencePreflight", "assertMemoryPinsAtSubmissionOrRevoked",
   // H76: the room asks the continuation-aware check; with no active selection it is the exact revision check
   "activeProviderRouteIsCurrent"];
 const compileBody = (body: string) => new Function(...BODY_PARAMS,
   `${transformSync(`function liftedBody(${BODY_PARAMS.join(", ")}) {${body}\n}`, { loader: "ts" }).code}\nreturn liftedBody(${BODY_PARAMS.join(", ")});`);
+const { requestEndedBeforeSubmission } = wiring(["requestEndedBeforeSubmission"], { turnRequestByGeneration: new Map() });
 // `revoked`: the attempt's capability generation was revoked (CANCEL-TREE-104 R1: its request cancelled) while the turn owner still reads live
 const liveRoom = (stopped: { abandoned?: boolean; cancelled?: boolean; generation?: number; revoked?: boolean } = {}) =>
   [stopped.abandoned === true, () => stopped.cancelled === true, new Map([["room-t", { generation: stopped.generation ?? 1 }]]),
@@ -82,7 +84,7 @@ const liveRoom = (stopped: { abandoned?: boolean; cancelled?: boolean; generatio
     // U22 G20: a turn on the bot's own engine (no backup provenance) passes the dispatch gate
     () => {}, { selection: { instanceId: "engine", model: "m" } }, undefined, { assertCurrent() {} }, { assertCanSubmit() {} }, undefined, () => {}, "generation-1",
     // The fixture uses a stable memory mode, a settled direct reader, and no held recall.
-    () => false, () => false, new TurnSubmissionBoundary(), false, { reader: undefined }, () => true,
+    requestEndedBeforeSubmission, () => false, () => false, new TurnSubmissionBoundary(), false, { reader: undefined }, () => true,
     false, false, false, false, () => {}];
 
 it("U29 + CANCEL-TREE-104 R1: the room's one pre-submit check refuses a turn stopped after setup or whose generation was revoked, before the engine call and before memory acceptance", () => {

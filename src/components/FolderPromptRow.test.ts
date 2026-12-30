@@ -10,7 +10,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { FolderPromptRow } from "./FolderPromptRow";
-import { groupActivityRuns } from "../lib/activity-runs";
+import { groupTranscript } from "../lib/activity-runs";
 import { timelineEvents } from "../lib/taskTimeline";
 import type { Message } from "../state/store";
 import { macFolderPromptLine } from "../../shared/mac-folder-prompt";
@@ -41,8 +41,8 @@ describe("the folder prompt row", () => {
   });
 
   it.each([[false], [true]])("is never folded into a run (done %s)", (done) => {
-    const items = groupActivityRuns([tool("a", "Edit"), tool("b", "Bash"), row(done)]);
-    expect(items.map((item) => item.kind)).toEqual(["run", "message"]);
+    const items = groupTranscript([tool("a", "Edit"), tool("b", "Bash"), row(done)]);
+    expect(items.map((item) => item.kind)).toEqual(["steps", "message"]);
   });
 
   it("is not a step of the task timeline", () => {

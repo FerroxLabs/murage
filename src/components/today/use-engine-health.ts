@@ -6,6 +6,7 @@
 // answer, refreshed once a minute, on window focus and when the network comes
 // back. Until the route is wired (or on an older server: 404), the answer is
 // null and callers fall back to the engine list the app already holds.
+import { healthEngineLabel } from "../../../shared/local-models";
 import { useEffect, useSyncExternalStore } from "react";
 import { api, useStoreIfAny } from "@/state/store";
 import { engineState, healthEngine, primaryEngine } from "@/lib/today-model";
@@ -86,7 +87,7 @@ export function useEngineReading(): EngineReadingAnswer {
   const flux: FluxHealthState = keyState === "refused" || keyState === "not-flux" ? "key-problem" : state.config?.flux?.configured ? "ok" : "none";
   const counts = new Map<string, number>();
   for (const id of used) counts.set(id, (counts.get(id) ?? 0) + 1);
-  const rows: EngineHealthRow[] = engines.map((e) => ({ id: e.instanceId, label: e.displayName, state: engineState(e), line: "", usedBy: counts.get(e.instanceId) ?? 0 }));
+  const rows: EngineHealthRow[] = engines.map((e) => ({ id: e.instanceId, label: healthEngineLabel(e), state: engineState(e), line: "", usedBy: counts.get(e.instanceId) ?? 0 }));
   return { engine: primaryEngine(engines, used), health: healthEngine(rows, null), flux, fromServer: false };
 }
 

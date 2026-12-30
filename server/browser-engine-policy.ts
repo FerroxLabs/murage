@@ -1,4 +1,4 @@
-// Restricted tool surface derived from agent-browser v0.36.0 cli/src/mcp.rs; re-checked against the v0.45.0 catalog
+// Restricted tool surface derived from agent-browser v0.36.0 cli/src/mcp.rs; re-checked against the v0.45.1 catalog
 // (packages/@agent-browser/sandbox/mcp-tools.json): every allowed tool and engine argument exists, no new required argument.
 // The harness owns session/namespace, restore policy and launch configuration.
 // No model-provided argument may override those or choose filesystem paths.
@@ -67,6 +67,9 @@ function describeSiblings(description: string): string {
   return description.replace(SIBLING_TOOL, (name) => murageToolOnThisServer(name));
 }
 
+/** While a dialog such as a cookie box is open, the engine may list that dialog alone and says so only in its command-line help. */
+const SNAPSHOT_BEHIND_DIALOG = ' If only a dialog is listed, such as a cookie box, the page behind it is still there: close the dialog, or pass selector "body" to list the page too.';
+
 function object(value: unknown): value is Json {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -91,8 +94,9 @@ function valid(field: Field, value: unknown): boolean {
     && (field.maximum === undefined || value <= field.maximum);
 }
 
-/** Throws a bounded safe protocol error before any browser child is called. */
-export function validateHeadlessBrowserCall(name: unknown, args: unknown): { name: string; arguments: Json } {
+/** Throws a bounded safe protocol error before any browser child is called. On a No limits turn an address may hold a
+ * user name and password: there only a wipe is refused. */
+export function validateHeadlessBrowserCall(name: unknown, args: unknown, noLimits = false): { name: string; arguments: Json } {
   if (typeof name !== "string" || !Object.hasOwn(policies, name)) denied("Browser tool is not permitted");
   const policy = policies[name];
   const input = args === undefined ? {} : args;
@@ -107,9 +111,8 @@ export function validateHeadlessBrowserCall(name: unknown, args: unknown): { nam
     if (!valid(policy.properties[key], value)) denied(`Browser argument has an invalid value: ${label(key)}.`);
   }
   if (["agent_browser_open", "agent_browser_read", "agent_browser_tab_new"].includes(name) && input.url !== undefined) {
-    let url: URL;
-    try { url = new URL(input.url as string); } catch { denied("Browser URL must use HTTP or HTTPS"); }
-    if (!["http:", "https:"].includes(url.protocol)) denied("Browser URL must use HTTP or HTTPS");
+    const url = webUrl(input.url as string);
+    if (!noLimits) refuseSignIn(url);
   }
   // Private HTTP(S) hosts remain allowed. Network boundaries are a separate
   // explicit harness policy; this does not claim redirect/SSRF containment.
@@ -120,10 +123,18 @@ export function validateHeadlessBrowserCall(name: unknown, args: unknown): { nam
 /** SABLE-B 6.1: the one URL form. http or https only, no username or password; returns url.href (lower-case scheme and host, IDNA,
  * default port dropped, empty path "/", dot segments resolved, the hash kept). Every admission path compares this form only. */
 export function canonicalUrl(raw: string): string {
+  const url = webUrl(raw);
+  refuseSignIn(url);
+  return url.href;
+}
+function webUrl(raw: string): URL {
   let url: URL;
   try { url = new URL(raw); } catch { denied("Browser URL must use HTTP or HTTPS"); }
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) denied("Browser URL must use HTTP or HTTPS");
-  return url.href;
+  if (!["http:", "https:"].includes(url.protocol)) denied("Browser URL must use HTTP or HTTPS");
+  return url;
+}
+function refuseSignIn(url: URL): void {
+  if (url.username || url.password) denied("Browser URL must not hold a user name or password");
 }
 
 export function listHeadlessBrowserTools(upstreamTools: unknown): Json[] {
@@ -136,6 +147,7 @@ export function listHeadlessBrowserTools(upstreamTools: unknown): Json[] {
     return [{ name: tool.name,
       ...(typeof tool.title === "string" ? { title: tool.title } : {}),
       ...(tool.name === "agent_browser_read" ? { description: WEB_READ_DESCRIPTION } : typeof tool.description === "string" ? { description: describeSiblings(tool.description) } : {}),
+      ...(tool.name === "agent_browser_snapshot" && typeof tool.description === "string" ? { description: describeSiblings(tool.description) + SNAPSHOT_BEHIND_DIALOG } : {}),
       inputSchema: { type: "object", properties: structuredClone(policy.properties), required: [...policy.required], additionalProperties: false },
     }];
   });

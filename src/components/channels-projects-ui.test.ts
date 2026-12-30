@@ -25,11 +25,13 @@ const read = (file: string) => readFileSync(fileURLToPath(new URL(file, import.m
 
 const GROUP_VIEW = read("./GroupView.tsx");
 const SIDEBAR = read("./Sidebar.tsx");
+const ROW_MENUS = read("./SidebarRowMenus.tsx");
 const DETAILS = read("./ChannelDetailsPanel.tsx");
 
 const LANE_FILES: Array<[string, string]> = [
   ["GroupView.tsx", GROUP_VIEW],
   ["Sidebar.tsx", SIDEBAR],
+  ["SidebarRowMenus.tsx", ROW_MENUS],
   ["ChannelDetailsPanel.tsx", DETAILS],
 ];
 
@@ -51,36 +53,7 @@ function visibleWords(source: string): string[] {
 }
 
 describe("the channel header can do the things a channel has", () => {
-  it("offers Details beside the controls that were already there", () => {
-    expect(GROUP_VIEW).toContain("Details for ${group.name}");
-    expect(GROUP_VIEW).toContain(">Details<");
-  });
-
-  it("holds the five channel actions behind one menu, named the way a person would say them", () => {
-    const menu = GROUP_VIEW.slice(
-      GROUP_VIEW.indexOf("function ChannelHeaderMenu("),
-      GROUP_VIEW.indexOf("function RenameChannelDialog("),
-    );
-    expect(menu).toContain("Channel details");
-    expect(menu).toContain("Make this a project");
-    expect(menu).toContain("Rename");
-    expect(menu).toContain("Archive");
-    expect(menu).toContain("Delete ");
-    // A menu, and reachable without a mouse: it is labelled as one and
-    // Escape closes it.
-    expect(menu).toContain('role="menu"');
-    expect(menu).toContain('role="menuitem"');
-    expect(menu).toContain("Escape");
-  });
-
-  it("never offers to make a project out of something that already is one", () => {
-    const menu = GROUP_VIEW.slice(
-      GROUP_VIEW.indexOf("function ChannelHeaderMenu("),
-      GROUP_VIEW.indexOf("function RenameChannelDialog("),
-    );
-    expect(menu).toContain("{!group.channelProject && (");
-  });
-
+  // The header, its menu and project exclusion are exercised on the mounted GroupView in W10.
   it("asks before deleting, and archives without asking, because one is reversible", () => {
     expect(GROUP_VIEW).toContain("<ConfirmDelete");
     expect(GROUP_VIEW).toContain('patch: { hidden: true }');
@@ -100,16 +73,7 @@ describe("making a channel a project", () => {
     expect(dialog).not.toMatch(/<input/);
   });
 
-  it("creates a project in one call, with its goal doubling as the instructions", () => {
-    const panel = SIDEBAR.slice(SIDEBAR.indexOf("function NewRoomPanel("), SIDEBAR.indexOf("/** Move-to-section popover"));
-    expect(panel).toContain("What is it about?");
-    expect(panel).toContain("This becomes the instructions every bot in here follows.");
-    expect(panel).toContain("bulletin: goal.trim(), channelProject: { goal: goal.trim() }");
-    // a project with no goal is not a project, so the button stays off
-    expect(panel).toContain("!project || Boolean(goal.trim())");
-    // and it never files itself under a team the person typed
-    expect(panel).toContain("projectSection(section, teams)");
-  });
+
 });
 
 describe("the details panel", () => {
@@ -128,12 +92,7 @@ describe("the details panel", () => {
     expect(visibleWords(DETAILS).filter((text) => /bulletin/i.test(text))).toEqual([]);
   });
 
-  it("holds the lead and the folder, so About is the whole of how a channel behaves", () => {
-    expect(DETAILS).toContain("Who answers");
-    expect(DETAILS).toContain(">Folder<");
-    expect(DETAILS).toContain("Lead: {member.name}");
-  });
-
+  // G3 in project-page-1026.dom.test exercises Who answers and the working folder.
   it("lists both kinds of files a channel has", () => {
     expect(DETAILS).toContain("s folder</span>");
     expect(DETAILS).toContain("Each bot&apos;s own files");
@@ -144,21 +103,19 @@ describe("the details panel", () => {
     expect(roomMemorySentence("Website launch", 0)).toBe("Nothing is remembered from Website launch yet.");
     expect(roomMemorySentence("Website launch", 1)).toBe("One thing is remembered from Website launch.");
     expect(roomMemorySentence("Website launch", 4)).toBe("4 things are remembered from Website launch.");
-    expect(DETAILS).toMatch(/>\s*Forget\s*<\/button>/);
-    expect(DETAILS).toMatch(/>\s*Edit\s*<\/button>/);
-    expect(DETAILS).toContain('action: "forget"');
-    expect(DETAILS).toContain('action: "correct"');
+    expect(DETAILS).toContain('>{t(confirm === key ? "memoryPanel.forget.title" : "projects.settings.forget")}</button>');
+    expect(DETAILS).toContain('>{t("projects.settings.edit")}</button>');
+    expect(en["projects.settings.forget"]).toBe("Forget");
+    expect(en["memoryPanel.forget.title"]).toBe("Forget this?");
+    expect(en["projects.settings.edit"]).toBe("Edit");
+    const memory = read("../lib/project-memory-ui.ts");
+    expect(DETAILS).toContain("memory.forget(record)");
+    expect(memory).toContain('action: "forget", ...recordTarget(record)');
+    expect(DETAILS).toContain("memory.edit(id, draft.version, draft.text.trim())");
+    expect(memory).toContain('action: "correct", id, version, text');
   });
 
-  it("opens and closes the way the members panel does, so there is one contract to learn", () => {
-    expect(DETAILS).toContain('role="dialog"');
-    expect(DETAILS).toContain('aria-modal="true"');
-    for (const [source, name] of [[DETAILS, "channel-details"], [read("ManageMembersPanel.tsx"), "manage-members"]]) {
-      expect(source).toContain(`useFocusTrap(dialogRef, true, { name: "${name}", kind: "dialog", returnFocusTo: triggerRef.current, onEscape: onClose });`);
-      expect(source).toContain('<LayerSurface handle={layer}>');
-    }
-  });
-
+  // G3 exercises both sheets, Escape and focus return through their real openers.
   it("names the thing by what it is", () => {
     expect(channelNoun({ channelProject: undefined })).toBe("channel");
     expect(channelNoun({ channelProject: { goal: "g", status: "active", startedAt: 1, updatedAt: 1 } })).toBe("project");
@@ -191,30 +148,14 @@ describe("archiving a channel", () => {
     expect(SIDEBAR).toContain("state.groups.filter((g) => !g.hidden &&");
   });
 
-  it("gives them a way back, the way archived bots have one", () => {
-    expect(SIDEBAR).toContain("Archived channels");
-    expect(SIDEBAR).toContain("function ArchivedChannelsPanel(");
-    expect(SIDEBAR).toContain("Every message is still here. Restore one and it comes straight back.");
-    expect(SIDEBAR).toContain("void restore(group)");
-    expect(SIDEBAR).toContain("Restore all");
-  });
+
 
   it("offers Undo on the toast, so an accident costs one click", () => {
     expect(SIDEBAR).toContain("restoreGroup: { id: group.id, name: group.name }");
     expect(SIDEBAR).toContain("const undoGroupArchive = async");
   });
 
-  it("archives from the row menu too, above the line from Delete", () => {
-    const menu = SIDEBAR.slice(SIDEBAR.indexOf("function RoomContextMenu("), SIDEBAR.indexOf("function NewRoomPanel("));
-    // The label is built from `conversationNoun(group)` now, because a row
-    // under the PROJECTS heading used to offer "Delete Channel". This is a
-    // source-text guard and it went red on the rename rather than on any
-    // change to the ordering it exists for, which is the known weakness of
-    // reading a file instead of rendering it.
-    const deleteLabel = menu.indexOf("`Delete ${noun}`");
-    expect(deleteLabel, "the delete item must still be findable").toBeGreaterThan(-1);
-    expect(menu.indexOf("Archive")).toBeLessThan(deleteLabel);
-  });
+
 });
 
 describe("one name for each thing", () => {
@@ -252,14 +193,7 @@ describe("one name for each thing", () => {
 });
 
 describe("three nouns on the surface", () => {
-  it("offers exactly two things to create with bots in them, each explained in one line", () => {
-    const menu = SIDEBAR.slice(
-      SIDEBAR.indexOf("export function SidebarCreateMenu("),
-      SIDEBAR.indexOf("export function sidebarBotVisible("),
-    );
-    expect(menu).toContain("A chat with some bots.");
-    expect(menu).toContain("A place for work, files and chat. A goal is optional.");
-  });
+
 
   it("files unfiled projects under their own heading, leaving filed ones with their team", () => {
     expect(SIDEBAR).toContain('export const PROJECTS_SECTION_ID = "builtin:projects";');

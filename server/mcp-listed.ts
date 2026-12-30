@@ -1,3 +1,4 @@
+import { completeCatalogParameters, isChatClient } from "./mcp-tool-schema.ts";
 import { releaseProxyFrame } from "./proxy-turn-release.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -229,6 +230,7 @@ const DEFAULT_PUBLICATION_FAILURE = publicationFailureFrame;
 /** Direct proxy output uses the same observer as the generic bridge. */
 export function createMcpCatalogWriter(env: Record<string, string | undefined> = process.env, output: Writable = process.stdout, releaseRole?: string) {
   const observer = createMcpCatalogObserver(env);
+  let chat = false;
   const write = (line: string, done: (error?: Error | null) => void) => {
     if (releaseRole) { void releaseProxyFrame(releaseRole, line.replace(/\n$/, "")).then(() => done(), error => done(error instanceof Error ? error : new Error("MEMORY_CONTEXT_REVOKED"))); return; }
     output.write(line, done);
@@ -251,7 +253,7 @@ export function createMcpCatalogWriter(env: Record<string, string | undefined> =
         logCatalog("a response whose catalog record failed was replaced by its error");
       }
       let line: string;
-      try { line = lineOf(out); } catch {
+      try { line = lineOf(ok && !chat && bound?.method === "tools/list" ? completeCatalogParameters(out) : out); } catch {
         // A frame that cannot be serialised is not an output failure. A response is answered with its error, anything else is dropped.
         t.abort();
         if (!response) { logCatalog("a frame that cannot be serialised was dropped"); return; }
@@ -281,6 +283,7 @@ export function createMcpCatalogWriter(env: Record<string, string | undefined> =
     observeRequest(frame: unknown): McpRequest {
       const { entry, published } = observer.observeRequest(frame);
       const shape = plainFrame(frame);
+      if (shape?.method === "initialize") chat = isChatClient(shape.params);
       // A frame that is not a request (an engine answer, a notification) gets an inert handle: no request state, nothing it can write.
       if (!shape || typeof shape.method !== "string" || !rpcId(shape.id)) return { published, respond: () => { logCatalog("a response through an inert handle was dropped"); return Promise.resolve(); }, cancel: noop };
       let claimed = false;

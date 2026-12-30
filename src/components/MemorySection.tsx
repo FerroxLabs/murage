@@ -7,11 +7,12 @@ import { LEARNING_LIMIT_ANCHOR, learningStillPaused } from "@/lib/learning-limit
 import { useDesktopSurface } from "@/lib/use-surface";
 import { useAction } from "@/lib/use-action";
 import { openDeepLink } from "@/lib/deep-link";
+import { useMemoryRows } from "@/lib/memory-rows";
 import { useMemoryWaiting } from "@/lib/use-memory-waiting";
 import { useUpgradeContext } from "@/lib/memory-integrity-feed";
 import type { SettingsPage } from "@/lib/settings-pages";
 import {
-  learnAsWeTalk, learnAsWeTalkPatch, learningConnectionLabel, raisedCeiling, requestLearningAction, skippedSliceRetry,
+  ceilingState, learnAsWeTalk, learnAsWeTalkPatch, learningConnectionLabel, raisedCeiling, requestLearningAction, skippedSliceRetry,
   type LearningAction, type LearningEvent, type LearningPage, type LearningSource, type MemoryLearning,
 } from "@/lib/memory-learning";
 import { ceilingStatusLine, learningEventLabel, learningRequestError, learningStatusLine, semanticPhrase, skippedSliceMessage } from "@/lib/memory-learning-text";
@@ -108,6 +109,9 @@ export function MemorySectionContent({ status, bots, rosterLoaded = true, events
   const selected = stored === "@murage/flux-fast" ? "" : stored ?? "";
   const ceiling = learning?.ceiling, ceilingLine = ceiling ? ceilingStatusLine(ceiling) : null;
   const composite = settings ? learnAsWeTalk(settings) : null;
+  const memoryOn = status.mode === "active" || status.mode === "capture";
+  const limited = ceiling && ceilingState(ceiling) !== "open";
+  const canLearn = status.mode === "active" && composite?.on && learning?.connection.source !== "none" && !limited;
   const memories = status.records?.active ?? 0;
   return <div className="min-w-0 space-y-4" data-testid="memory-section">
     <Part id="memory.overview">
@@ -115,9 +119,9 @@ export function MemorySectionContent({ status, bots, rosterLoaded = true, events
       <div className="flex flex-wrap items-center justify-between gap-2"><h2 id="memory-status-heading" className="text-[15px] font-medium">{t("memoryPage.title")}</h2><ActionBtn label={t("memoryPage.refresh")} pending={t("memoryPage.refreshing")} blocked={busy || historyBusy} success={t("memoryPage.upToDate")} failure={t("memoryPage.refreshFailed")} run={onRefresh} /></div>
       <p className="mt-1 text-[13px] text-ink-secondary">{t("memoryPage.subtitle")}</p>
       <div className="mt-3 text-[13px]">
-        <ActionSwitch settingControl="memory-heading" id="memory-on-label" label={t("memoryPage.on.label")} hint={status.mode === "capture" ? t("memoryPage.on.captureHint") : undefined} checked={status.mode === "active"} disabled={busy}
-          run={setMode(status.mode === "active" ? "paused" : "active")} success={status.mode === "active" ? t("memoryPage.on.pausedDone") : t("memoryPage.on.onDone")} />
-        <p role="status" className="mt-3 text-[13px] text-ink-secondary">{t(memories === 1 && !status.recordsMore?.active ? "memorySettings.savedOne" : "memorySettings.savedOther", { count: countText(memories, status.recordsMore?.active), waiting })}. {overviewMode ?? modeSentence(status.mode)} {status.semantic && semanticPhrase(status.semantic)}{(!learning || !settings) && <> {t("memoryPage.learningUnavailable")}</>}</p>
+        <ActionSwitch settingControl="memory-heading" id="memory-on-label" label={t("memoryPage.on.label")} hint={status.mode === "capture" ? modeSentence(status.mode) : undefined} checked={memoryOn} disabled={busy}
+          run={setMode(memoryOn ? "paused" : "active")} success={memoryOn ? t("memoryPage.on.pausedDone") : t("memoryPage.on.onDone")} />
+        <p role="status" className="mt-3 text-[13px] text-ink-secondary">{t(memories === 1 && !status.recordsMore?.active ? "memorySettings.savedOne" : "memorySettings.savedOther", { count: countText(memories, status.recordsMore?.active), waiting })}. {overviewMode ?? modeSentence(status.mode)} {status.semantic && semanticPhrase(status.semantic, !!canLearn)}{(!learning || !settings) && <> {t("memoryPage.learningUnavailable")}</>}</p>
         {learning && settings && <div className="mt-3 space-y-2">
           {ceilingLine && <p className="flex flex-wrap items-center gap-2 text-ink-secondary">{ceilingLine.text}
             {ceilingLine.follow === "raise" && <ActionBtn pauseOnResult label={t("memoryPage.ceiling.raise")} pending={t("memoryPage.ceiling.raising")} blocked={busy} success={t("memoryPage.ceiling.raised")} failure={t("memoryPage.ceiling.raiseFailed")} run={() => onAction({ action: "configure", ceiling: raisedCeiling(ceiling!), learningRevision: learning.revision })} />}
@@ -129,7 +133,7 @@ export function MemorySectionContent({ status, bots, rosterLoaded = true, events
     </Part>
     <Part id="memory.how-it-learns">
     {learning && settings && composite && <section aria-label={t("memoryPage.learn.title")}><Card><h2 id="memory-how-title" className="text-[15px] font-medium">{t("memoryPage.learn.title")}</h2><div className="mt-3 space-y-1 text-[13px]">
-      <p role="status" className="text-ink-secondary">{learningStatusLine(status.mode, learning)}</p>
+      {!limited && <p role="status" className="text-ink-secondary">{learningStatusLine(status.mode, learning)}</p>}
       <p className="text-[12px] text-ink-secondary">Memory learning uses Flux to pick out what to remember from your chats when you have a Flux key.</p>
       <ActionSwitch settingControl="memory-how-heading" id="memory-learn-label" label={t("memoryPage.learn.asWeTalk")} hint={composite.partial ? t("memoryPage.learn.partly", { what: composite.partial }) : t("memoryPage.learn.asWeTalkHint")} checked={composite.on} disabled={busy}
         run={configure(learnAsWeTalkPatch(settings))} success={composite.on ? t("memoryPage.learn.asWeTalkOff") : t("memoryPage.learn.asWeTalkOn")} />
@@ -152,7 +156,7 @@ export function MemorySectionContent({ status, bots, rosterLoaded = true, events
       <label className="block space-y-1 text-[13px]">{t("memoryPage.history.filter")}<select data-setting-control="memory-learned-heading" className={`${memoryInputClass} min-h-11`} value={filter} disabled={busy} onChange={event => onFilter(event.target.value)}><option value="">{t("memoryPage.history.allBots")}</option>{bots.map(bot => <option key={bot.id} value={bot.id}>{bot.name}</option>)}</select></label>
       {historyBusy && <p role="status" className="text-[13px] text-ink-secondary">{t("memoryPage.history.loading")}</p>}
       <ul aria-label={t("memoryPage.history.listLabel")} className="space-y-3">{events.map(event => <EventRow key={event.id} event={event} busy={busy} refusal={refusals[event.id]} retried={retried?.has(event.id)} onRetried={() => onRetried?.(event.id)} onAction={onAction} onOpen={onOpen} />)}</ul>
-      {!historyBusy && !events.length && <p className="text-[13px] text-ink-secondary">{t("memoryPage.history.empty")}</p>}
+      {!historyBusy && !events.length && <p className="text-[13px] text-ink-secondary">{t(!filter && status.records?.active === 0 ? "memoryPage.history.empty" : "memoryHealth.noActivity")}</p>}
       {cursor && <ActionBtn label={t("memoryPage.history.seeAll")} pending={t("memoryPage.loading")} blocked={busy || historyBusy} success={null} failure={t("memoryPage.history.moreFailed")} run={onMore} />}
     </div></Card></section>
     </Part>
@@ -194,7 +198,7 @@ export default function MemorySection({ advanced, cards = false }: { advanced?: 
   const waiting = useMemoryWaiting();
   const [localOpen, setLocalOpen] = useState(false);
   const adv = advanced ?? { section: "memory" as SettingsPage, open: localOpen, onOpenChange: setLocalOpen };
-  const [status, setStatus] = useState<MemoryStatus | null>(null), [events, setEvents] = useState<LearningEvent[]>([]), [cursor, setCursor] = useState<string | null>(null), [filter, setFilter] = useState("");
+  const [status, setStatus] = useState<MemoryStatus | null>(null), [events, setEvents] = useMemoryRows<LearningEvent[]>([]), [cursor, setCursor] = useState<string | null>(null), [filter, setFilter] = useState("");
   const [working, setWorking] = useState(false), [historyBusy, setHistoryBusy] = useState(false), [error, setError] = useState<string | null>(null), [conflict, setConflict] = useState(false), [refusals, setRefusals] = useState<Record<string, string>>({}), [memoryRevision, setMemoryRevision] = useState(0), [retried, setRetried] = useState<ReadonlySet<string>>(() => new Set());
   const mounted = useRef(false), historyGeneration = useRef(0), inFlight = useRef(false);
   // A save disables the controls, and the browser drops focus from a disabled
@@ -217,7 +221,7 @@ export default function MemorySection({ advanced, cards = false }: { advanced?: 
       if (!mounted.current || generation !== historyGeneration.current) return;
       setEvents(previous => next ? [...previous, ...page.events.filter(row => !previous.some(item => item.id === row.id))] : page.events); setCursor(page.nextCursor);
     } finally { if (!quiet && mounted.current && generation === historyGeneration.current) setHistoryBusy(false); }
-  }, []);
+  }, [setEvents]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; historyGeneration.current++; }; }, []);
   useEffect(() => {
     if (desktop !== true) return;
@@ -272,7 +276,11 @@ export default function MemorySection({ advanced, cards = false }: { advanced?: 
     {!status ? <><p role="status" className="text-[13px] text-ink-secondary">{t("memoryPage.settingsLoading")}</p>{error && <ActionBtn label={t("memoryPage.refreshSettings")} pending={t("memoryPage.refreshing")} blocked={working} success={t("memoryPage.settingsUpToDate")} failure={t("memoryPage.refreshFailed")} run={refresh} />}</> : <MemorySectionContent status={status} bots={state.bots.filter(bot => !bot.hidden)} rosterLoaded={state.hydrated} events={events} cursor={cursor} filter={filter} busy={working || conflict} historyBusy={historyBusy} refusals={refusals} waiting={waiting.total}
       overviewMode={memoryModeDescription(upgradeContext, status)} retried={retried} onRetried={id => setRetried(previous => new Set(previous).add(id))} onAction={act} onFilter={setFilter} onRefresh={refresh} onOpenAdvanced={openAdvanced}
       onMore={async () => { if (!cursor) return; try { await loadHistory(filter, cursor); } catch { throw new Error(t("memoryPage.history.moreFailed")); } }}
-      onOpen={source => { if (openDeepLink({ threadId: source.threadId, ...(source.messageId ? { messageId: source.messageId } : {}) }, state, dispatch)) dispatch({ type: "toggleAppSettings", open: false }); else setError(t("memoryPage.conversationGone")); }}
+      onOpen={source => {
+        const placed = openDeepLink({ threadId: source.threadId, messageId: source.messageId ?? undefined }, state, dispatch);
+        if (!placed) setError(t("memoryPage.conversationGone"));
+        else if (!state.settingsFrame) dispatch({ type: "toggleAppSettings", open: false });
+      }}
       workspace={<MemorySettings refreshToken={memoryRevision} sharedStatus={status} onStatusChange={setStatus} onMutation={workspaceMutated} onNavigate={() => dispatch({ type: "toggleAppSettings", open: false })} cards={cards} />} />}
     {!cards && <AdvancedSection {...adv} summary={t("settings.l2.advanced.memory")}><AdvancedSlotTarget /></AdvancedSection>}
   </div>;

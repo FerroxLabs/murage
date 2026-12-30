@@ -62,7 +62,14 @@ export interface NativeBrowser {
   ownerReached?(address: string): void;
   close(): Promise<void>;
 }
-export function browserInputEvents(event: Record<string, unknown>): Record<string, unknown>[] {
+const MODIFIER_CTRL = 2, MODIFIER_META = 4;
+/** `platform`: the computer the browser runs on, which is this one. Select all, copy, paste, cut and undo are Cmd keys on a
+ * Mac and Ctrl keys everywhere else, and only this side knows both the owner's key and the browser's computer.
+ * Only the plain pair changes: with Shift, Alt or Ctrl held too it is another shortcut, and goes as it is. */
+export function browserInputEvents(event: Record<string, unknown>, platform: NodeJS.Platform = process.platform): Record<string, unknown>[] {
+  if (platform !== "darwin" && event.type === "input_keyboard" && Number(event.modifiers) === MODIFIER_META && /^[acvxz]$/iu.test(String(event.key))) {
+    return [{ ...event, modifiers: MODIFIER_CTRL }];
+  }
   return event.type === "input_keyboard" && event.eventType === "char" && typeof event.text === "string"
     ? Array.from(event.text).map(text => ({ type: "input_keyboard", eventType: "keyDown", key: text, text, modifiers: event.modifiers ?? 0 }))
     : [event];

@@ -8,10 +8,10 @@ vi.mock("@/lib/use-project",()=>({projectClient:{close:vi.fn(async()=>({ok:true}
 import CloseProjectDialog from "./CloseProjectDialog";
 import EndProjectDialog from "./EndProjectDialog";
 import { projectClient } from "@/lib/use-project";
-function nodes(n:unknown):ReactElement<Record<string,any>>[]{ if(!n||typeof n!=="object")return []; if(Array.isArray(n))return n.flatMap(nodes);const e=n as ReactElement<Record<string,any>>;return[e,...nodes(e.props?.children)]; }
+function nodes(n:unknown):ReactElement<Record<string,any>>[]{ if(!n||typeof n!=="object")return []; if(Array.isArray(n))return n.flatMap(nodes);const e=n as ReactElement<Record<string,any>>;return[e,...nodes(e.props?.children),...nodes(e.props?.actions)]; }
 it("requires the explicit stop-and-close button for paused goals",async()=>{
   const tree=nodes(CloseProjectDialog({groupId:"g",goalState:"paused",onClose:vi.fn()}));
-  const button=tree.find(n=>n.type==="button"&&n.props.children==="Stop the goal and close")!;
+  const button=tree.find(n=>n.type==="button"&&n.props.children==="Stop and close")!;
   expect(button).toBeDefined(); await button.props.onClick();
   expect(projectClient.close).toHaveBeenCalledWith("g",true);
 });
@@ -40,4 +40,16 @@ it('C11 closing banner names the lead and offers no lifecycle writes', async () 
   expect(JSON.stringify(tree)).toContain("Closing: waiting for Finch's summary");
   expect(tree.filter(n=>n.type==='button')).toHaveLength(0);
   expect(JSON.stringify(nodes(ProjectLifecycleBanner({closing:true,closed:false,reopening:false})))).toContain('Closing');
+});
+
+it.each([CloseProjectDialog, EndProjectDialog])("G3 Keep working cancels without a lifecycle write", Dialog => {
+  vi.clearAllMocks();
+  const onClose = vi.fn();
+  const tree = nodes(Dialog({ groupId: "g", onClose }));
+  const cancel = tree.find(n => n.type === "button" && n.props.children === "Keep working");
+  expect(cancel).toBeDefined();
+  cancel!.props.onClick();
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(projectClient.close).not.toHaveBeenCalled();
+  expect(projectClient.end).not.toHaveBeenCalled();
 });

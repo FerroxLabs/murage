@@ -76,3 +76,30 @@ it("Not now with no answer at all shows the plain line, never a raw network erro
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   expect(host.querySelector("[role=alert]")?.textContent ?? "").toBe(FIRST_RUN_COPY.moveGrok.failure);
 });
+
+it("offers the move without a count and reports the bots after one tap", async () => {
+  server(() => json(200, { moved: ["Helper"], notes: [] }));
+  await act(async () => root.render(<FirstRunMoveGrokCard settled={false} />));
+  expect(host.textContent).toContain("Exports include skills and routines");
+  expect(host.textContent).not.toMatch(/\d+ Bots?\b/);
+  expect(host.textContent).toContain("Downloads");
+  expect(posts).toEqual([]);
+  expect(await pressMove()).toBe("");
+  expect(posts).toEqual(["/api/move-in/grok", "/api/setup/card"]);
+  await act(async () => root.render(<FirstRunMoveGrokCard settled />));
+  expect(host.textContent).toContain("Helper");
+  expect(host.querySelector("button")).toBeNull();
+});
+
+it("continues a held move without asking for a second tap", async () => {
+  let first = true;
+  server(() => {
+    if (!first) return json(200, { moved: ["Helper"], notes: [] });
+    first = false;
+    return json(503, { pending: "held", error: "Still waiting for the folder." });
+  });
+  expect(await pressMove()).toBe("");
+  expect(posts).toEqual(["/api/move-in/grok", "/api/move-in/grok", "/api/setup/card"]);
+  const moves = vi.mocked(fetch).mock.calls.filter(([url]) => url === "/api/move-in/grok");
+  expect(moves.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([{}, { pending: "held" }]);
+});

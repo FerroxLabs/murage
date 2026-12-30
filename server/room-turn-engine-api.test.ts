@@ -207,7 +207,8 @@ describe("the turn engine: queue, durable sends, wakes, caps", () => {
     try {
       expect((await api("POST", `/api/groups/${desk.id}/messages`, { text: "Hold this turn in setup." })).status).toBe(202);
       await expect.poll(() => existsSync(`${hold}.waiting`), { timeout: 15000 }).toBe(true);
-      expect((await api("POST", `/api/groups/${desk.id}/interrupt`, {})).status).toBe(200);
+      // the engine was already being asked, and could not confirm yet: the Stop is taken and says so
+      expect(await api("POST", `/api/groups/${desk.id}/interrupt`, {})).toEqual({ status: 200, body: { ok: true, unconfirmed: true } });
       rmSync(`${hold}.waiting`);
       const warning = async () => (await messages(desk.threadId)).some(m => /termination is unconfirmed/.test(m.tool?.name ?? ""));
       await expect.poll(async () => await idle(desk.id) || await warning(), { timeout: 20000 }).toBe(true);

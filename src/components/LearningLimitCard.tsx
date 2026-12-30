@@ -4,6 +4,7 @@
 // Monthly learning limit (usage.learning-limit, was memory.limit; SETTINGS-LOCKED-1019.md 3.16): how much memory learning may
 // read and write in a month, in millions of tokens. It reads and saves through the same /api/memory routes the Memory page
 // used (`configure` with the learning revision), so nothing about the stored limit changed when the card moved to Usage.
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { useEffect, useState } from "react";
 import { learningRequestError } from "@/lib/memory-learning-text";
 import { ceilingPercent } from "@/lib/learning-limit";
@@ -27,6 +28,7 @@ type Ceiling = NonNullable<MemoryLearning["ceiling"]>;
 /** Change the monthly limit: two numbers in millions of tokens. */
 function CeilingEditor({ ceiling, blocked, onSave, onCancel }: { ceiling: { input: number; output: number }; blocked: boolean; onSave: (next: { input: number; output: number }) => Promise<unknown>; onCancel: () => void }) {
   const [read, setRead] = useState(millions(ceiling.input)), [written, setWritten] = useState(millions(ceiling.output));
+  useFrameDraft(read !== millions(ceiling.input) || written !== millions(ceiling.output));
   const input = parseMillions(read), output = parseMillions(written), valid = input !== null && output !== null;
   const save = useAction(async () => { await onSave({ input: input!, output: output! }); onCancel(); }, { idle: t("memoryPage.ceiling.save"), pending: t("memoryPage.saving"), success: t("memoryPage.ceiling.saved"), failure: t("memoryPage.didNotWork"), slowHint: t("memoryPage.stillSaving") });
   // Refresh replaces the server snapshot, never either draft field or the editor itself.

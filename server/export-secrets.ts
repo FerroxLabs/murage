@@ -14,7 +14,7 @@ import { MAX_SCAN_FILE_BYTES, redactSecrets } from "./bot-package-scan.ts";
  * and a last segment whose name stem reads like a sign-in store with any
  * extension (client_secret.json, _netrc). A matching file is left out whole: it
  * is never read, parsed or cleaned (MAIN-RULING heartbeat 07:14 (1)). */
-export const SECRET_EXPORT_FILE = /(?:^|\/)(?:\.[^/]*|id_[^/]*|[^/]*\.(?:pem|key|p12|pfx|jks|kdbx|env)|(?:credentials?|tokens?|oauth|auth|secrets?|cookies?)[^/]*\.(?:json|ya?ml|toml|txt|ini)|node_modules|__pycache__)(?:\/|$)|(?:^|\/)(?:[^/]*[_-])?(?:credentials?|tokens?|oauth[^/.]*|auth|secrets?|cookies?|passwords?|api[_-]?keys?|netrc|pgpass|npmrc|git-credentials|id_(?:rsa|dsa|ecdsa|ed25519))(?:\.[^/]*)?$/i;
+export const SECRET_EXPORT_FILE = /(?:^|\/)(?:\.[^/]*|id_[^/]*|[^/]*\.(?:pem|key|p8|p12|pfx|ppk|jks|keystore|kdbx?|gpg|env)|(?:credentials?|tokens?|oauth|auth|secrets?|cookies?)[^/]*\.(?:json|ya?ml|toml|txt|ini)|node_modules|__pycache__)(?:\/|$)|(?:^|\/)(?:[^/]*[_-])?(?:credentials?|tokens?|oauth[^/.]*|auth|secrets?|cookies?|passwords?|api[_-]?keys?|netrc|pgpass|npmrc|git-credentials|id_(?:rsa|dsa|ecdsa|ed25519))(?:\.[^/]*)?$/i;
 
 /** True for a skill file that is never exported. `path` is relative to the
  * skill folder or the package root; both work. */

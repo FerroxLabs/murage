@@ -538,6 +538,11 @@ export const forgetClosureSql = (seed: string) => `WITH RECURSIVE seed(id,versio
     UNION SELECT s.id,d.child_id FROM seed s JOIN memory_derivations d ON d.parent_id=s.id AND d.parent_version=s.version
     UNION SELECT m.root,d.child_id FROM member m JOIN memory_derivations d ON d.parent_id=m.id
   ) SELECT DISTINCT id FROM member WHERE id<>root`;
+/** LIVE-1: the owner's edits of a forgotten record version: each later version of the SAME id an edge chain of that id leads to from it
+ * (authority.ts editMemory writes P@v -> P@v+1), any depth, any state. The closure above leaves the forgotten id out, so forget.ts ends
+ * these in its commit as it ends the named version; a version no chain leads to (its own evidence, no edge) stays. `?1` id, `?2` version. */
+export const EDIT_CHAIN_SQL = `WITH RECURSIVE chain(v) AS (SELECT ?2 UNION SELECT d.child_version FROM chain JOIN memory_derivations d
+    ON d.parent_id=?1 AND d.parent_version=chain.v AND d.child_id=?1) SELECT v FROM chain WHERE v<>?2`;
 export const FORGET_CLOSURE_SQL = forgetClosureSql("SELECT id,version FROM memory_records WHERE id=?1 AND (?2 IS NULL OR version=?2)");
 /** The bring-in sources a closure member (a record tombstoned 'forgotten-copy', every version) rests on: forgetClosure's `sources`. */
 export const MEMBER_BRING_IN_SQL = `SELECT DISTINCT e.source_id AS id FROM memory_evidence e JOIN memory_sources s ON s.id=e.source_id AND s.kind='bring-in'
@@ -2245,3 +2250,9 @@ export function resetMemoryRevocationStats(): void {
 setFlipWake(wakeIfStarted);
 
 setSendFenceDeps({ drain: db => { drainRevokeMarkerBounded(db); } });
+
+// Tests only (inert outside vitest): a runner a row left working must not live into the next row, where it opens that row's database
+// and does its work first. The suite's cleanup between rows ends it; a cleanup of one directory (dir set) leaves it alone.
+registerTestHandle("flush", dir => { if (dir === undefined) stopMemoryRevocation(); });
+// (imported here so that no line above moves: migration-v2-killsuite-inventory.test.ts pins source lines)
+import { registerTestHandle } from "../test-handle-registry.ts";

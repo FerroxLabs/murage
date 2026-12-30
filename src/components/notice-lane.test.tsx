@@ -21,7 +21,7 @@ import { createUndoHost, type UndoHost } from "@/lib/undo";
 import { UndoToastHost } from "./ui/UndoToast";
 import { UpdateStaleNotice } from "./UpdateStaleNotice";
 import { UpdateBanner } from "./UpdateBanner";
-import { TeamFeedbackToast } from "./Sidebar";
+import { TeamFeedbackToast } from "./TeamFeedbackToast";
 import { CallOverlaySlot } from "./CallControls";
 import { InstallPrompt } from "./InstallPrompt";
 import { dismissCallBudgetEnded, endCall, startCall } from "@/lib/call";
@@ -45,7 +45,7 @@ function Corner() {
     createElement(InstallPrompt));
 }
 const callState = { bots: [], groups: [], activeView: "chat", selectedId: null } as unknown as ComponentProps<typeof CallOverlaySlot>["state"];
-const BUDGET_STOP = "The call ended because this Flux key has reached its budget.";
+const BUDGET_STOP = "This Flux key has reached its budget.";
 
 /** The Flux budget ends a call, through the real call store. */
 async function budgetEndsCall() {
@@ -121,7 +121,7 @@ it("the call-budget stop and the home-screen invitation wait their turn in the s
   expect(drawn()).toEqual(["undo"]);
   await act(async () => { host.dismiss(); });
   expect(drawn()).toEqual(["call-budget"]);
-  const budgetClose = [...document.querySelectorAll<HTMLButtonElement>("[role=status] button")].find(button => button.closest("[role=status]")?.textContent?.includes(BUDGET_STOP) && button.textContent === "Dismiss")!;
+  const budgetClose = document.querySelector<HTMLButtonElement>('[data-testid="call-budget-notice"] button[aria-label="Close"]')!;
   expect(budgetClose).toBeTruthy();
   await act(async () => { budgetClose.click(); });
   expect(drawn()).toEqual(["stale"]);
@@ -198,4 +198,13 @@ it("while a card of the first start is on screen nothing Murage wants to tell ta
   expect(drawn()).toEqual(["undo"]);
   await act(async () => { host.dismiss(); done(); });
   expect(drawn()).toEqual(["stale"]);
+});
+
+it("announces a budget stop separately from the reset instructions and lets the owner close it", async () => {
+  await budgetEndsCall();
+  const notice = document.querySelector("[data-testid=call-budget-notice]")!;
+  expect(notice?.querySelector("p")?.textContent).toBe("The call ended");
+  expect(notice.textContent).toContain("This Flux key has reached its budget. You can start another call when the budget resets or changes.");
+  await act(async () => notice.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click());
+  expect(document.querySelector("[data-testid=call-budget-notice]")).toBeNull();
 });

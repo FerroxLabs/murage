@@ -13,7 +13,7 @@
 // staged: Baileys lists it only as an (optional) peer, and falls back to jimp.
 // No network, install scripts, global environment or user profile mutations.
 import { excludedPackage, generateInventory } from "./whatsapp-inventory.mjs";
-import { createHoistedStager, packageRoot, wipeStagedTree } from "./stage-hoisted.mjs";
+import { createHoistedStager, wipeStagedTree } from "./stage-hoisted.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -32,13 +32,6 @@ wipeStagedTree(join(root, "dist-server"), root);
 const stager = createHoistedStager({ distRoot: join(root, "dist-server"), excluded: excludedPackage, licenseFor });
 for (const name of TOP_LEVEL) stager.stage(name, root);
 
-// Baileys imports `long` (lib/Socket/messages-recv.js) without declaring it; it
-// resolves in a flat npm tree only because protobufjs depends on it. Provide the SAME installed copy
-// where Baileys resolves it, found from protobufjs itself (as stage-memory-runtime does for
-// onnxruntime-common). In the hoisted tree this is normally the one shared copy; it is nested under
-// Baileys only when protobufjs' own `long` was shadowed by a different version.
-const baileysDestination = join(root, "dist-server", "node_modules", "baileys");
-stager.stage("long", packageRoot("protobufjs", packageRoot("baileys", root)), baileysDestination);
 const records = stager.records();
 
 // The bridge bundle's build record: path, size and sha256 of the bytes just built. runtime-pin.test.ts recomputes

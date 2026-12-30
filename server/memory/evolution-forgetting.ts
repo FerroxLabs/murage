@@ -1,6 +1,6 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { learningLocalPath } from "../bot-learning.ts";
@@ -293,6 +293,7 @@ function learningLocalBotDir(dataDir: string, botId: string): string {
  * bot's learning-local folder. The conversations themselves are untouched. */
 export function forgetBotLearningData(db: DatabaseSync, dataDir: string, botId: string): { rows: number; localRemoved: boolean } {
   const dir = learningLocalBotDir(dataDir, botId);
+  const localRemoved = lstatSync(dir, { throwIfNoEntry: false }) !== undefined;
   let rows = 0;
   // SR07 H2: the place first: the bot and its lessons, whose ids a copy handed to another bot names as its parent (set-aside.ts)
   cleanSetAside([botId, ...hasTable(db, "memory_lessons") ? (db.prepare("SELECT id FROM memory_lessons WHERE bot_id=?").all(botId) as Array<{ id: string }>).map(row => row.id) : []], { dir: dataDir, db });
@@ -303,7 +304,6 @@ export function forgetBotLearningData(db: DatabaseSync, dataDir: string, botId: 
     if (hasTable(db, "memory_learning_events")) rows += Number(db.prepare("DELETE FROM memory_learning_events WHERE bot_id=?").run(botId).changes);
     rows += Number(db.prepare("DELETE FROM memory_scope_bindings WHERE subject_type='system' AND subject_id IN ('procedure-review-pending','procedure-review') AND json_extract(intent,'$.botId')=?").run(botId).changes);
   }
-  const localRemoved = existsSync(dir);
   if (localRemoved) rmSync(dir, { recursive: true, force: true });
   return { rows, localRemoved };
 }

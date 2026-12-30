@@ -136,7 +136,9 @@ describe("the step back refuses while a restore has not finished", () => {
     await expect(downgradeInstallationMemorySchema(DATA_DIR, 13)).resolves.toBeDefined();
     rmSync(journal());
     writeFileSync(journal(), job("aborted"));
-    expect(() => downgradeApplicationSchemaTo101(new DatabaseSync(join(DATA_DIR, "messages.db")), DATA_DIR)).not.toThrow();
+    const db = new DatabaseSync(join(DATA_DIR, "messages.db"));
+    try { expect(() => downgradeApplicationSchemaTo101(db, DATA_DIR)).not.toThrow(); }
+    finally { db.close(); }
   });
 
   it("(c) captured journal: after the refusal, opening the current version (boot recovery) aborts the job and the downgrade then succeeds", async () => {

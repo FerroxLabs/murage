@@ -162,3 +162,24 @@ test("B35 canonical offscreen approval survives reload and outage, opens exact t
   sidebar = await openSidebar(page);
   await expect(sidebar.locator("[data-needs-you-count]")).toHaveText("0", { timeout: 12000 });
 });
+
+test("a stopped reply opens its chat with Retry and never asks for approval", async ({ page }, info) => {
+  const bot = (await api("/api/bots", "POST", { name: "Draft writer", modelSelection: { instanceId: "verification", model: "sonnet" } })).bot;
+  await api(`/api/bots/${bot.id}/messages`, "POST", { text: "__fixture_fail_turn__" });
+  await expect.poll(async () => (await api(`/api/threads/${bot.threadId}/messages`)).messages.some((m: any) => m.tool?.ok === false)).toBe(true);
+  await page.addInitScript(() => { localStorage.setItem("murage-email-gate", "skipped"); localStorage.setItem("murage-flux-invite-dismissed", "1"); });
+  await page.goto(origin);
+  await (await openSidebar(page)).locator("[data-sidebar-needs-you]").click();
+  const needs = page.getByRole("main", { name: "Needs you" });
+  await expect(needs.getByRole("button", { name: /^Needs you/ }).first()).toBeVisible();
+  for (const width of [1440, 390]) for (const skin of ["light", "dark"]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.evaluate(value => { document.documentElement.dataset.skin = value; }, skin);
+    await page.evaluate(() => document.fonts.ready);
+    await page.screenshot({ path: info.outputPath(`needs-${width}-${skin}.png`), animations: "disabled" });
+  }
+  expect(await needs.getByText(/Draft writer/).count()).toBe(1);
+  await expect(needs.getByRole("button", { name: /^Approve all/ })).toHaveCount(0);
+  await needs.getByRole("button", { name: "Open chat", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
+});

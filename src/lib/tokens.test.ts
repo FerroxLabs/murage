@@ -176,7 +176,7 @@ describe("token drift", () => {
     // bare word. The lookbehind rejects a hyphen as well as a word character:
     // without it `switch-to-bot` parses as the utility `to-bot`.
     const utility =
-      /(?<![\w-])(?:ring-offset|placeholder|decoration|divide|outline|shadow|accent|border|stroke|caret|from|fill|ring|text|via|bg|to)-([a-z][a-z0-9-]*)(?![\w-])/g;
+      /(?<![\w-])(?:ring-offset|placeholder|decoration|divide|outline|shadow|accent|border-[tblrxy]|border|stroke|caret|from|fill|ring|text|via|bg|to)-([a-z][a-z0-9-]*)(?![\w-])/g;
     // Tailwind's own vocabulary for these prefixes — sizes, sides, widths,
     // keywords and its built-in palette. Each entry is a real utility whose
     // suffix is not a colour, so it can never name a token.
@@ -253,7 +253,8 @@ describe("token drift", () => {
     const bad: string[] = [];
     for (const file of sourceFiles()) {
       const source = readFileSync(file, "utf8");
-      for (const [, name] of withoutArbitraryOffsets(source).matchAll(utility)) {
+      for (const [match, name] of withoutArbitraryOffsets(source).matchAll(utility)) {
+        if (match === "text-balance") continue; // text-wrap, not colour
         if (colorTokens.has(`--color-${name}`)) continue;
         if (NOT_A_TOKEN.has(name) || NOT_A_CLASS.has(name) || TAILWIND_PALETTE.test(name)) continue;
         bad.push(`${relative(root, file)}: -${name}`);
@@ -296,7 +297,7 @@ describe("token drift", () => {
         "the same QR, on the Phone and other devices page — a scanner needs pure black on pure white",
       "src/components/FirstRunPhoneCard.tsx":
         "the same QR again, in the first-run chat — a scanner needs pure black on pure white",
-      "src/components/RoutineCalendarPage.tsx":
+      "src/components/routines/CalendarGrid.tsx":
         "calendar chip gradients mixed from EMBER_COLORS; theme-invariant like the mascot",
       "src/e2e/fixtures/cloud-trusted-types/entry.tsx":
         "e2e fixture page for the Trusted Types check; its literal colour is test scaffolding, not shipped UI",
@@ -322,12 +323,14 @@ describe("token drift", () => {
     for (const file of files) {
       // Comments are stripped first: `issue #527` in a ChatView comment is a
       // ticket number, not a colour.
-      const source = readFileSync(file, "utf8")
+      const name = relative(root, file).replace(/\\/g, "/");
+      let source = readFileSync(file, "utf8")
         .replace(/\/\*[\s\S]*?\*\//g, "")
         .replace(/^[ \t]*\/\/.*$/gm, "");
+      // Only the floating avatar has this black shadow in both skins.
+      if (name === "src/float/float.css") source = source.replace(/\.float-bubble \.float-avatar \{ box-shadow:[^;{}#]* 0 3px 8px #0004;/, "");
       const hits = source.match(/#[0-9a-fA-F]{3,8}\b/g);
       if (!hits) continue;
-      const name = relative(root, file).replace(/\\/g, "/");
       if (!(name in ALLOWED)) offenders.push(`${name} (${hits.length}: ${hits[0]})`);
     }
     expect(offenders).toEqual([]);

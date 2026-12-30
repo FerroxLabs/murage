@@ -554,9 +554,11 @@ it("R2-06: every connection that opens messages.db for writing installs the revi
   // the log, installation-restore.ts drops restore_boot_wait from the set-aside original, flux-forget-carry.ts writes Flux forget rows,
   // highlevel/thread-marks-restore.ts writes highlevel_thread_marks, memcore/restore-forgets.ts reads (:159) and writes forget ledger rows
   // (keepHiddenLines :177, tombstones) and ends 1.0.24 records by UPDATE, memory/legacy-forget-keys.ts writes tombstones and keys and empties
-  // record text by UPDATE, memory-reset-hidden-rules.ts finishes Forget jobs offline, which end rows by state and tombstone, never by delete.
+  // record text by UPDATE, memory-reset-hidden-rules.ts finishes Forget jobs offline, which end rows by state and tombstone, never by delete,
+  // phones/shared-mark.ts carries one row of transcript_index_state into a stopped folder and touches no message or record.
   for (const file of ["sqlite-file-checkpoint.ts", "installation-restore.ts", "flux-forget-carry.ts",
-    "highlevel/thread-marks-restore.ts", "memcore/restore-forgets.ts", "memory/legacy-forget-keys.ts", "memory-reset-hidden-rules.ts"]) otherFiles.add(file);
+    "highlevel/thread-marks-restore.ts", "memcore/restore-forgets.ts", "memory/legacy-forget-keys.ts", "memory-reset-hidden-rules.ts",
+    "phones/shared-mark.ts"]) otherFiles.add(file);
   // Proven read-only (MAIN-RULING :35287 (3)): the Signal park downgrade check, the read-only index gate and the folder trust lookups.
   for (const file of ["channels/signal/park-downgrade-authority.ts", "read-only-index-gate.ts", "trust-fs.ts"]) readOnlyOpeners.add(file);
   // MAIN-RULING :15169 moved openers onto the shared opener: the scan still finds them (checked before the loop, which stops at its first error)

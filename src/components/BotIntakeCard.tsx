@@ -46,10 +46,9 @@ import {
  *  on screen with a focused input above it — and `100vh` does not. The `var()`
  *  fallback covers the browsers with no visualViewport at all.
  *
- *  52% leaves the composer and a readable slice of transcript below it. The
- *  absolute cap stops the card growing into a wall on a tall monitor, where a
- *  percentage alone would hand three checkboxes 700px of card. */
-const CARD_MAX_HEIGHT = "min(560px, calc(var(--vvh, 100vh) * 0.52))";
+ *  The settings header and footer can leave less than 52% for the page.
+ *  Keep room for the question, input and one action even when the page itself must scroll. */
+const CARD_MAX_HEIGHT = "min(560px, calc(var(--vvh, 100vh) * 0.52), max(15rem, 100cqh))";
 
 const FIELD =
   "w-full rounded-lg border border-hairline/40 bg-inset px-3 py-2.5 text-[15px] text-ink placeholder:text-ink-secondary focus:border-hairline focus:outline-none";
@@ -251,7 +250,7 @@ function IntakeQuestion({
               type="button"
               onClick={() => void ask()}
               disabled={!intakeQuery(answer) || busy !== ""}
-              className={PRIMARY}
+              className={cn(PRIMARY, "shrink-0")}
             >
               {busy === "searching" ? "Looking…" : "Find it"}
             </button>

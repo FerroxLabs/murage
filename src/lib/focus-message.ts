@@ -6,10 +6,11 @@ import { chatsEligible, type ChatsGen } from "./chats-gen";
 // enclosing `.transcript-row` is marked `data-flash` for the flash, so a seen
 // row's paint containment does not clip the ring (styles.css).
 import { useEffect } from "react";
-import { api, useStore, type Action, type AppState } from "@/state/store";
+import { api, roomAnswer, useStore, type Action, type AppState } from "@/state/store";
 import { fromAnswer } from "@/state/answer-tag";
 import { requestPage } from "@/state/page-intent";
 import type { SearchHit } from "@/lib/search-hit";
+import { focusApprovalPanel } from "@/lib/approval-focus";
 import { MESSAGE_PAGE_SIZE } from "@/lib/scrollback";
 
 /** Select and prepare the exact conversation represented by a search hit. */
@@ -35,7 +36,7 @@ export async function landOnSearchHit(
   }
   if (group && group.threadId !== hit.threadId) {
     const result = await api(`/api/groups/${group.id}/tasks/${hit.threadId}?messages=${MESSAGE_PAGE_SIZE}`, { method: "POST" });
-    if (result?.group) dispatch({ type: "groupPatched", origin: fromAnswer(result.group), group: result.group });
+    if (result?.group) dispatch(roomAnswer(result.group));
   }
   if (bot && !hit.onActivePath) {
     const branch = await api(`/api/bots/${bot.id}/active-branch`, {
@@ -88,7 +89,8 @@ export function flashMessage(
   let row: HTMLElement | null = null;
   const find = () => {
     const wrapper = root.querySelector<HTMLElement>(`[data-mid="${CSS.escape(messageId)}"]`);
-    return { wrapper, bubble: (wrapper?.lastElementChild as HTMLElement | null) ?? null };
+    // a row that holds only its words (a note in the steps list) is its own bubble
+    return { wrapper, bubble: (wrapper?.lastElementChild as HTMLElement | null) ?? (wrapper?.textContent ? wrapper : null) };
   };
   const unmark = () => {
     target?.removeAttribute(FLASH_TARGET);
@@ -170,11 +172,22 @@ export function highlightSentence(root: Pick<Document, "querySelector" | "create
   }
 }
 
-export function useFocusMessage(threadId: string, ready: boolean) {
+/** Land on a held approval: its box at the composer, which loads with the first card that waits. The box is always in view, so the
+ * link is used up even when it takes too long to come. */
+export function landOnApprovalBox(requestId: string, onLanded: () => void): () => void {
+  let tries = 0;
+  const attempt = () => { if (focusApprovalPanel(requestId) || tries++ >= 20) onLanded(); else timer = setTimeout(attempt, 100); };
+  let timer = setTimeout(attempt, 0);
+  return () => clearTimeout(timer);
+}
+
+/** `heldRequestId`: the message in focus is an approval the composer's box holds, so it has no row to land on. */
+export function useFocusMessage(threadId: string, ready: boolean, heldRequestId?: string) {
   const { state, dispatch } = useStore();
   const focus = state.focusMessage;
   useEffect(() => {
     if (!focus || focus.consumed || focus.threadId !== threadId || !ready) return;
+    if (heldRequestId) return landOnApprovalBox(heldRequestId, () => dispatch({ type: "focusMessageConsumed", nonce: focus.nonce }));
     // Consume only after the target is mounted and the flash has begun.
     // `consumed` is intentionally not an effect dependency, so this active
     // flash survives the bookkeeping update while future remounts ignore it.
@@ -184,5 +197,5 @@ export function useFocusMessage(threadId: string, ready: boolean) {
       dispatch({ type: "focusMessageConsumed", nonce: focus.nonce });
     });
     return () => { stop(); clearSentence(); };
-  }, [dispatch, focus?.nonce, focus?.threadId, focus?.messageId, threadId, ready]);
+  }, [dispatch, focus?.nonce, focus?.threadId, focus?.messageId, threadId, ready, heldRequestId]);
 }

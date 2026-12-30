@@ -82,6 +82,8 @@ ${countControlSource(`command=>{
  const message=db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES(?,?,1,'user','text','fixture',?)");
  for(let i=first;i<command.seed;i++){for(let j=0;j<25;j++){const id='eld-r'+i+'-'+j;record.run(id,'eld-s'+i,1700000000000+i*64+j);message.run('eld-t'+i,id,JSON.stringify({id,at:1,role:'user',kind:'text',text:'fixture'}));}}
  db.exec('COMMIT');seededThrough=command.seed;}catch(e){db.exec('ROLLBACK');throw e;}
+ // Keep the bulk fixture writes below WAL admission pressure before measuring real turns.
+ db.exec('PRAGMA wal_checkpoint(PASSIVE)');
  }
  if(command.start){
  fixtureCitation=command.start;
@@ -92,13 +94,19 @@ ${countControlSource(`command=>{
  const rows=database().prepare("SELECT count(*) AS n FROM messages WHERE thread_id GLOB 'eld-t[0-9]*'").get().n;
  if(rows!==seededThrough*25)throw Error('seed row count mismatch');
  counts=newCounts();profiler.post('Profiler.start');}
+ // The reader treats any change as a receipt, including truncation during an in-place write.
+ const publish=()=>{
+  const file=path.join(process.env.MURAGE_DATA_DIR,'eld-result.json');
+  fs.writeFileSync(file+'.tmp',JSON.stringify({seq:command.seq,counts:{...counts,seededMessages:seededThrough*25}}));
+  fs.renameSync(file+'.tmp',file);
+ };
  if(command.dump){profiler.post('Profiler.stop',(error,result)=>{
   if(error)throw error;const p=result.profile,nodes=new Map(p.nodes.map(n=>[n.id,n])),parents=new Map();for(const n of p.nodes)for(const c of n.children??[])parents.set(c,n.id);
   const samples={total:p.samples.length,learningSourceBot:0,threadIsBotsOwn:0};
   for(const id of p.samples){const names=new Set();for(let n=id;n;n=parents.get(n))names.add(nodes.get(n).callFrame.functionName);for(const name of ['learningSourceBot','threadIsBotsOwn'])if(names.has(name))samples[name]++;}
-  counts.profile=samples;fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR,'eld-result.json'),JSON.stringify({seq:command.seq,counts:{...counts,seededMessages:seededThrough*25}}));
+  counts.profile=samples;publish();
  });return;}
- fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR,'eld-result.json'),JSON.stringify({seq:command.seq,counts:{...counts,seededMessages:seededThrough*25}}));
+ publish();
 }`)}
 `;
 async function command(c:object) {

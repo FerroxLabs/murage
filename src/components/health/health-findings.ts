@@ -87,6 +87,9 @@ function engineFinding(row: EngineHealthRow, primaryId: string | null): HealthFi
 /** Flux Router findings: the key, the allowance used up, and the two early warnings (80% used, expiring within 7 days). */
 export function fluxFindings(flux: FluxHealthState, info: FluxHealthInfo | null | undefined, desktop: boolean, now: number, cloud: boolean = isCloudHome()): HealthFinding[] {
   const base = { area: 1 };
+  if (flux === "key-blocked") {
+    return [{ ...base, key: "flux-key", level: "act", title: t("ux.l2b.health.doc.fluxKey.title"), matters: t("ux.l2b.health.doc.fluxStops.matters"), fix: { kind: "step", step: "connectedApps.flux.tokenBlocked", then: "flux-recheck" } }];
+  }
   if (flux === "key-problem" && cloud) {
     // We deliver a Cloud home's key, so the customer has no key to check and no Models page to open.
     return [{ ...base, key: "flux-key", level: "act", title: FLUX_NOT_READY_COPY, matters: t("ux.l2b.health.doc.fluxStops.matters"), fix: { kind: "step", step: "ux.l2b.health.doc.fluxNotReady.step", then: "flux-recheck" } }];
@@ -190,6 +193,7 @@ export const engineStateWord = (row: EngineHealthRow): string => t(STATE_WORD[ro
 /** The Flux Router line in the What was checked card. "Checking" while no valid figures came in, never a stale number. */
 export function fluxPanelLine(flux: FluxHealthState, info: FluxHealthInfo | null | undefined, cloud: boolean = isCloudHome()): string {
   if (flux === "none") return t("ux.l2a.health.flux.none");
+  if (flux === "key-blocked") return t("connectedApps.flux.tokenBlocked");
   if (flux === "key-problem") return cloud ? FLUX_NOT_READY_COPY : t("ux.l2a.health.flux.keyProblem");
   if (flux === "allowance-used-up") return t("ux.l2a.health.flux.usedUp");
   if (!info) return t("ux.l2a.health.flux.checking");

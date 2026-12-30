@@ -100,21 +100,21 @@ describe("rememberedMomentsForJob", () => {
   });
 });
 
-describe("Remembered chips never nag (at most one per 5 bot replies per thread)", () => {
+describe("Remembered chips merge only on the same reply", () => {
   /** Owner message uN then bot reply bN, for N = 2..9 (u1/b1 exist already). */
   const turns = () => { for (let n = 2; n <= 9; n += 1) { message(`u${n}`, "user", n * 10, `Owner ${n}`); message(`b${n}`, "bot", n * 10 + 1, `Reply ${n}`); } };
-  it("folds a memory that lands within 4 replies of the last chip into the count: no chip, no frame", () => {
+  it("CB10 delivers each eligible memory once even within four replies", () => {
     turns();
     const first = activation({ n: 1, text: "Board meets monthly", messageId: "u1" });
     expect(rememberedMomentsForJob(db, "job1", T0 - 1).map(m => m.eventId)).toEqual([first]);
     const near = activation({ n: 2, text: "Q4 deadline is Nov 15", messageId: "u5" }); // reply b5: four replies after b1
-    expect(rememberedMomentsForJob(db, "job2", T0 - 1)).toEqual([]);
-    expect(chipItemsForThread(db, { botId: "ember", threadId: "th", now: T0 }).map(item => item.eventId)).toEqual([first]);
+    expect(rememberedMomentsForJob(db, "job2", T0 - 1).map(m => [m.eventId, m.replyMessageId])).toEqual([[near, "b5"]]);
+    expect(chipItemsForThread(db, { botId: "ember", threadId: "th", now: T0 }).map(item => item.eventId).sort()).toEqual([first, near].sort());
     // delivered once and never retried: asking again still gives nothing
     expect(rememberedMomentsForJob(db, "job2", T0 - 1)).toEqual([]);
     // the Learning screen still counts it
     expect(learningCounts(db, { botId: "ember", now: T0 }).memories).toBe(2);
-    expect(JSON.parse(row(near).detail).chip).toBe(0);
+    expect(JSON.parse(row(near).detail).chip).toBe(1);
   });
   it("allows the next chip once five replies have passed, and a chip on the same reply merges", () => {
     turns();
@@ -123,8 +123,8 @@ describe("Remembered chips never nag (at most one per 5 bot replies per thread)"
     expect(rememberedMomentsForJob(db, "job1", T0 - 1).map(m => m.eventId)).toEqual([sameReply]);
     const later = activation({ n: 3, text: "C", messageId: "u6" }); // reply b6: five replies after b1
     expect(rememberedMomentsForJob(db, "job3", T0 - 1).map(m => m.eventId)).toEqual([later]);
-    activation({ n: 4, text: "D", messageId: "u8" }); // b8 is two after b6
-    expect(rememberedMomentsForJob(db, "job4", T0 - 1)).toEqual([]);
+    const next = activation({ n: 4, text: "D", messageId: "u8" }); // b8 is two after b6
+    expect(rememberedMomentsForJob(db, "job4", T0 - 1).map(m => m.eventId)).toEqual([next]);
   });
   it("is per thread: another conversation of the same bot has its own allowance", () => {
     turns();
@@ -260,5 +260,45 @@ describe("praise and win chips keep their own rate", () => {
     rememberedMomentsForJob(db, "job1", T0 - 1);
     const first = recordKeptMoment(db, { botId: "ember", threadId: "th", replyMessageId: "b1", label: "short openers", variant: "win", exemplarKey: "outcome:1", now: T0 + 5 }, { turnsSince: () => 0 });
     expect(first).toMatchObject({ shown: true });
+  });
+});
+
+describe("reply endings", () => {
+  const chips = () => chipItemsForThread(db, { botId: "ember", threadId: "th" });
+  const exclude = () => db.exec(`INSERT INTO memory_scope_bindings VALUES('memory-owner-settings','sc','system','owner-settings',1,'granted','{"excludedThreadIds":["th"]}')`);
+  it("does not display earlier chips after a chat becomes private", () => {
+    activation({ n: 1, text: "Friday", messageId: "u1" });
+    rememberedMomentsForJob(db, "job1", T0 - 1);
+    expect(chips()).toHaveLength(1);
+    exclude();
+    expect(chips()).toEqual([]);
+  });
+  it("does not announce an earlier job in a private chat", () => {
+    activation({ n: 1, text: "Friday", messageId: "u1" });
+    exclude();
+    expect(rememberedMomentsForJob(db, "job1", T0 - 1)).toEqual([]);
+  });
+  it("does not keep a way of working from a private chat", () => {
+    activation({ n: 1, text: "Friday", messageId: "u1" });
+    exclude();
+    const result = addLesson(db, { botId: "ember", spec: { kind: "lead-with", value: "decision" }, where: "everywhere", auto: true, origin: "feedback", learning: DEFAULT_BOT_LEARNING, chip: { threadId: "th", replyMessageId: "b1" } });
+    expect(result.status).toBe("refused");
+    expect(db.prepare("SELECT count(*) n FROM memory_lessons").get()?.n).toBe(0);
+  });
+  it("never shows a tombstoned fact while erasure is pending", () => {
+    activation({ n: 1, text: "Friday", messageId: "u1" });
+    rememberedMomentsForJob(db, "job1", T0 - 1);
+    db.exec("INSERT INTO memory_tombstones(id,target_type,target_id,revision,epoch,reason,created_at) VALUES('gone','record','rec1',1,1,'forget',1)");
+    expect(chips()).toEqual([]);
+  });
+  it("does not keep a praise or win chip from a private chat", () => {
+    activation({ n: 1, text: "Friday", messageId: "u1" });
+    exclude();
+    expect(recordKeptMoment(db, { botId: "ember", threadId: "th", replyMessageId: "b1", label: "short openers", variant: "win", exemplarKey: "outcome:1" }).shown).toBe(false);
+  });
+  it("does not announce a forgotten fact from a late job", () => {
+    activation({ n: 1, text: "Friday", messageId: "u1" });
+    db.exec("INSERT INTO memory_tombstones(id,target_type,target_id,revision,epoch,reason,created_at) VALUES('gone','record','rec1',1,1,'forget',1)");
+    expect(rememberedMomentsForJob(db, "job1", T0 - 1)).toEqual([]);
   });
 });

@@ -1,0 +1,295 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "stuck-words-reader",
+    "account": "gpt-6.3-astra read-only, codex acct7"
+  },
+  "author": "cl-1028-facetrain",
+  "date": "2026-12-29",
+  "base": "041eb1a72ed58ccdf85afbea155eacd748ff8156",
+  "scope": "Failed replies, saved files, file questions and Help",
+  "strings": {
+    "de:filesWorkspace.saved": {
+      "text": "Diese Version von {name} wurde gespeichert. Die Kopie in der Liste der gespeicherten Dateien behält den Inhalt genau so, wie du ihn gespeichert hast.",
+      "en": "Saved this version of {name}. The copy in the saved files list keeps the contents exactly as saved.",
+      "verdict": "pass"
+    },
+    "de:filesWorkspace.state.legacy.allBots": {
+      "text": "Murage kann hier nichts auflisten. Gespeicherte Kopien findest du unter „{library}“. Bei einer neuen Aufgabe kann Murage den Ordnerinhalt auflisten.",
+      "en": "Murage has nothing to list for it. Find saved copies in {library}. A new task has a folder Murage can list.",
+      "verdict": "pass"
+    },
+    "de:filesWorkspace.state.remote.allBots": {
+      "text": "Von hier aus kannst du die Dateien weder lesen noch neue hinzufügen. Bereits zurückgeholte Kopien findest du unter „{library}“.",
+      "en": "They can't be read from here, and nothing can be added from here. Find copies already brought back in {library}.",
+      "verdict": "pass"
+    },
+    "de:filesWorkspace.state.unavailable.allBots": {
+      "text": "Vielleicht wurde der Ordner verschoben oder umbenannt oder das Laufwerk ist nicht angeschlossen. Frühere Kopien findest du unter „{library}“.",
+      "en": "It may have been moved or renamed, or the drive is unplugged. Find earlier copies in {library}.",
+      "verdict": "pass"
+    },
+    "de:filesWorkspace.allBotsSaved": {
+      "text": "Gespeicherte Dateien aller Bots",
+      "en": "All bots’ saved files",
+      "verdict": "pass"
+    },
+    "de:workspacePane.add.askCountOne": {
+      "text": "{bot} zu 1 Datei fragen",
+      "en": "Ask {bot} about 1 file",
+      "verdict": "pass"
+    },
+    "de:workspacePane.add.askCount": {
+      "text": "{bot} zu {count} Dateien fragen",
+      "en": "Ask {bot} about {count} files",
+      "verdict": "pass"
+    },
+    "de:inbox.replyFailed": {
+      "text": "Antwort fehlgeschlagen",
+      "en": "Reply failed",
+      "verdict": "pass"
+    },
+    "de:ux.l4a.screen.files.tip1": {
+      "text": "Klicke auf eine Datei, um sie neben dem Chat anzusehen. Wähle „Gespeicherte Dateien aller Bots“, um die gespeicherten Kopien aus allen Chats zu sehen.",
+      "en": "Click a file to preview it beside the chat. Choose All bots’ saved files to see saved copies across chats.",
+      "verdict": "pass"
+    },
+    "es:filesWorkspace.saved": {
+      "text": "Se guardó esta versión de {name}. La copia de la lista de archivos guardados conserva el contenido tal como lo guardaste.",
+      "en": "Saved this version of {name}. The copy in the saved files list keeps the contents exactly as saved.",
+      "verdict": "pass"
+    },
+    "es:filesWorkspace.state.legacy.allBots": {
+      "text": "Murage no tiene nada que mostrar aquí. Busca las copias guardadas en «{library}». Las tareas nuevas tienen una carpeta cuyo contenido Murage puede mostrar.",
+      "en": "Murage has nothing to list for it. Find saved copies in {library}. A new task has a folder Murage can list.",
+      "verdict": "pass"
+    },
+    "es:filesWorkspace.state.remote.allBots": {
+      "text": "Desde aquí no puedes leerlos ni añadir archivos. Busca las copias que ya recuperaste en «{library}».",
+      "en": "They can't be read from here, and nothing can be added from here. Find copies already brought back in {library}.",
+      "verdict": "pass"
+    },
+    "es:filesWorkspace.state.unavailable.allBots": {
+      "text": "Puede que la carpeta se haya movido o cambiado de nombre, o que la unidad esté desconectada. Busca las copias anteriores en «{library}».",
+      "en": "It may have been moved or renamed, or the drive is unplugged. Find earlier copies in {library}.",
+      "verdict": "pass"
+    },
+    "es:filesWorkspace.allBotsSaved": {
+      "text": "Archivos guardados de todos los bots",
+      "en": "All bots’ saved files",
+      "verdict": "pass"
+    },
+    "es:workspacePane.add.askCountOne": {
+      "text": "Preguntar a {bot} por 1 archivo",
+      "en": "Ask {bot} about 1 file",
+      "verdict": "pass"
+    },
+    "es:workspacePane.add.askCount": {
+      "text": "Preguntar a {bot} por {count} archivos",
+      "en": "Ask {bot} about {count} files",
+      "verdict": "pass"
+    },
+    "es:inbox.replyFailed": {
+      "text": "Error al responder",
+      "en": "Reply failed",
+      "verdict": "pass"
+    },
+    "es:ux.l4a.screen.needs-you.tip3": {
+      "text": "Pulsa S para posponer una solicitud. Volverá a contar cuando reaparezca. En «Vale la pena mirar», abre la respuesta fallida en su chat para volver a intentarlo o descarta el aviso.",
+      "en": "S snoozes a request. It counts again when it returns. Under Worth a look, open a failed reply in its chat to try again, or dismiss the notice.",
+      "verdict": "pass"
+    },
+    "es:ux.l4a.screen.files.tip1": {
+      "text": "Haz clic en un archivo para verlo junto al chat. Elige «Archivos guardados de todos los bots» para ver las copias guardadas en todos los chats.",
+      "en": "Click a file to preview it beside the chat. Choose All bots’ saved files to see saved copies across chats.",
+      "verdict": "pass"
+    },
+    "fr:filesWorkspace.saved": {
+      "text": "Cette version de {name} a été enregistrée. La copie dans la liste des fichiers enregistrés conserve le contenu tel que tu l’as enregistré.",
+      "en": "Saved this version of {name}. The copy in the saved files list keeps the contents exactly as saved.",
+      "verdict": "pass"
+    },
+    "fr:filesWorkspace.state.legacy.allBots": {
+      "text": "Murage n’a rien à afficher ici. Retrouve les copies enregistrées dans « {library} ». Une nouvelle tâche a un dossier dont Murage peut afficher le contenu.",
+      "en": "Murage has nothing to list for it. Find saved copies in {library}. A new task has a folder Murage can list.",
+      "verdict": "pass"
+    },
+    "fr:filesWorkspace.state.remote.allBots": {
+      "text": "Tu ne peux ni les lire ni ajouter de fichiers ici. Retrouve les copies déjà récupérées dans « {library} ».",
+      "en": "They can't be read from here, and nothing can be added from here. Find copies already brought back in {library}.",
+      "verdict": "pass"
+    },
+    "fr:filesWorkspace.state.unavailable.allBots": {
+      "text": "Le dossier a peut-être été déplacé ou renommé, ou le disque est débranché. Retrouve les copies précédentes dans « {library} ».",
+      "en": "It may have been moved or renamed, or the drive is unplugged. Find earlier copies in {library}.",
+      "verdict": "pass"
+    },
+    "fr:filesWorkspace.allBotsSaved": {
+      "text": "Fichiers enregistrés de tous les bots",
+      "en": "All bots’ saved files",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.add.askCountOne": {
+      "text": "Interroger {bot} sur 1 fichier",
+      "en": "Ask {bot} about 1 file",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.add.askCount": {
+      "text": "Interroger {bot} sur {count} fichiers",
+      "en": "Ask {bot} about {count} files",
+      "verdict": "pass"
+    },
+    "fr:inbox.replyFailed": {
+      "text": "Échec de la réponse",
+      "en": "Reply failed",
+      "verdict": "pass"
+    },
+    "hi:filesWorkspace.state.legacy.allBots": {
+      "text": "Murage के पास यहाँ दिखाने के लिए कुछ नहीं है। सहेजी गई प्रतियाँ “{library}” में देखें। नए कार्य के फ़ोल्डर की सामग्री Murage दिखा सकता है।",
+      "en": "Murage has nothing to list for it. Find saved copies in {library}. A new task has a folder Murage can list.",
+      "verdict": "pass"
+    },
+    "hi:filesWorkspace.state.remote.allBots": {
+      "text": "यहाँ से इन फ़ाइलों को न तो पढ़ा जा सकता है और न ही नई फ़ाइलें जोड़ी जा सकती हैं। पहले वापस लाई गई प्रतियाँ “{library}” में देखें।",
+      "en": "They can't be read from here, and nothing can be added from here. Find copies already brought back in {library}.",
+      "verdict": "pass"
+    },
+    "hi:filesWorkspace.state.unavailable.allBots": {
+      "text": "हो सकता है फ़ोल्डर को कहीं और रखा गया हो, उसका नाम बदला गया हो या ड्राइव निकली हुई हो। पहले सहेजी गई प्रतियाँ “{library}” में देखें।",
+      "en": "It may have been moved or renamed, or the drive is unplugged. Find earlier copies in {library}.",
+      "verdict": "pass"
+    },
+    "hi:filesWorkspace.allBotsSaved": {
+      "text": "सभी बॉट की सहेजी गई फ़ाइलें",
+      "en": "All bots’ saved files",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.add.askCountOne": {
+      "text": "{bot} से 1 फ़ाइल के बारे में पूछें",
+      "en": "Ask {bot} about 1 file",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.add.askCount": {
+      "text": "{bot} से {count} फ़ाइलों के बारे में पूछें",
+      "en": "Ask {bot} about {count} files",
+      "verdict": "pass"
+    },
+    "hi:ux.l4a.screen.needs-you.tip3": {
+      "text": "अनुरोध स्नूज़ करने के लिए S दबाएँ। लौटने पर इसे फिर से गिना जाएगा। “एक नज़र डालें” में जिस चैट में जवाब पूरा नहीं हो सका, उसे खोलकर फिर से कोशिश करें या सूचना हटा दें।",
+      "en": "S snoozes a request. It counts again when it returns. Under Worth a look, open a failed reply in its chat to try again, or dismiss the notice.",
+      "verdict": "pass"
+    },
+    "hi:ux.l4a.screen.files.tip1": {
+      "text": "चैट के बगल में पूर्वावलोकन के लिए किसी फ़ाइल पर क्लिक करें। सभी चैट की सहेजी गई प्रतियाँ देखने के लिए “सभी बॉट की सहेजी गई फ़ाइलें” चुनें।",
+      "en": "Click a file to preview it beside the chat. Choose All bots’ saved files to see saved copies across chats.",
+      "verdict": "pass"
+    },
+    "ja:filesWorkspace.saved": {
+      "text": "{name} のこのバージョンを保存しました。保存済みファイルの一覧にあるコピーの内容は、保存したときのままです。",
+      "en": "Saved this version of {name}. The copy in the saved files list keeps the contents exactly as saved.",
+      "verdict": "pass"
+    },
+    "ja:filesWorkspace.state.legacy.allBots": {
+      "text": "Murage が一覧に表示できるものはありません。保存したコピーは「{library}」にあります。新しいタスクのフォルダなら、Murage で中身を一覧表示できます。",
+      "en": "Murage has nothing to list for it. Find saved copies in {library}. A new task has a folder Murage can list.",
+      "verdict": "pass"
+    },
+    "ja:filesWorkspace.state.remote.allBots": {
+      "text": "ここからは読み込むことも追加することもできません。取得済みのコピーは「{library}」にあります。",
+      "en": "They can't be read from here, and nothing can be added from here. Find copies already brought back in {library}.",
+      "verdict": "pass"
+    },
+    "ja:filesWorkspace.allBotsSaved": {
+      "text": "すべてのボットの保存済みファイル",
+      "en": "All bots’ saved files",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.add.askCountOne": {
+      "text": "1 件のファイルについて {bot} に聞く",
+      "en": "Ask {bot} about 1 file",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.add.askCount": {
+      "text": "{count} 件のファイルについて {bot} に聞く",
+      "en": "Ask {bot} about {count} files",
+      "verdict": "pass"
+    },
+    "ja:inbox.replyFailed": {
+      "text": "返信に失敗しました",
+      "en": "Reply failed",
+      "verdict": "pass"
+    },
+    "ja:ux.l4a.screen.files.tip1": {
+      "text": "ファイルをクリックすると、チャットの横にプレビューが表示されます。「すべてのボットの保存済みファイル」を選ぶと、すべてのチャットで保存したコピーを確認できます。",
+      "en": "Click a file to preview it beside the chat. Choose All bots’ saved files to see saved copies across chats.",
+      "verdict": "pass"
+    },
+    "pt-br:filesWorkspace.saved": {
+      "text": "Esta versão de {name} foi salva. A cópia na lista de arquivos salvos mantém o conteúdo exatamente como você o salvou.",
+      "en": "Saved this version of {name}. The copy in the saved files list keeps the contents exactly as saved.",
+      "verdict": "pass"
+    },
+    "pt-br:filesWorkspace.state.legacy.allBots": {
+      "text": "O Murage não tem nada para listar aqui. Encontre as cópias salvas em “{library}”. Uma nova tarefa tem uma pasta cujo conteúdo o Murage pode listar.",
+      "en": "Murage has nothing to list for it. Find saved copies in {library}. A new task has a folder Murage can list.",
+      "verdict": "pass"
+    },
+    "pt-br:filesWorkspace.state.remote.allBots": {
+      "text": "Daqui, não é possível ler esses arquivos nem adicionar outros. Encontre as cópias já recuperadas em “{library}”.",
+      "en": "They can't be read from here, and nothing can be added from here. Find copies already brought back in {library}.",
+      "verdict": "pass"
+    },
+    "pt-br:filesWorkspace.state.unavailable.allBots": {
+      "text": "A pasta pode ter sido movida ou renomeada, ou a unidade pode estar desconectada. Encontre as cópias anteriores em “{library}”.",
+      "en": "It may have been moved or renamed, or the drive is unplugged. Find earlier copies in {library}.",
+      "verdict": "pass"
+    },
+    "pt-br:filesWorkspace.allBotsSaved": {
+      "text": "Arquivos salvos de todos os bots",
+      "en": "All bots’ saved files",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.add.askCountOne": {
+      "text": "Perguntar a {bot} sobre 1 arquivo",
+      "en": "Ask {bot} about 1 file",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.add.askCount": {
+      "text": "Perguntar a {bot} sobre {count} arquivos",
+      "en": "Ask {bot} about {count} files",
+      "verdict": "pass"
+    },
+    "pt-br:inbox.replyFailed": {
+      "text": "Falha na resposta",
+      "en": "Reply failed",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l4a.screen.files.tip1": {
+      "text": "Clique em um arquivo para ver uma prévia ao lado do chat. Escolha “Arquivos salvos de todos os bots” para ver as cópias salvas em todos os chats.",
+      "en": "Click a file to preview it beside the chat. Choose All bots’ saved files to see saved copies across chats.",
+      "verdict": "pass"
+    },
+    "zh:filesWorkspace.state.remote.allBots": {
+      "text": "无法从这里读取或添加文件。请在“{library}”中查找已取回的副本。",
+      "en": "They can't be read from here, and nothing can be added from here. Find copies already brought back in {library}.",
+      "verdict": "pass"
+    },
+    "zh:filesWorkspace.state.unavailable.allBots": {
+      "text": "文件夹可能已被移动或重命名，也可能是磁盘已断开连接。请在“{library}”中查找之前的副本。",
+      "en": "It may have been moved or renamed, or the drive is unplugged. Find earlier copies in {library}.",
+      "verdict": "pass"
+    },
+    "zh:inbox.replyFailed": {
+      "text": "回复失败",
+      "en": "Reply failed",
+      "verdict": "pass"
+    },
+    "zh:ux.l4a.screen.needs-you.tip3": {
+      "text": "按 S 推迟请求。请求再次出现时会重新计入。在“值得一看”中，你可以打开失败回复所在的聊天重试，也可以忽略这条通知。",
+      "en": "S snoozes a request. It counts again when it returns. Under Worth a look, open a failed reply in its chat to try again, or dismiss the notice.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

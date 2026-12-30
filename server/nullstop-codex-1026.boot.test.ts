@@ -6,6 +6,7 @@
 // null) and ACP (drivers/acp/core.ts:6014 settleClean -> settle(true, null, "turn_complete") -> :4832). Through the booted server and
 // the repository fake engine (POST /api/bots/:id/messages), an owner turn with nothing to mask stores its strict row as the reply byte
 // for byte; the held-back line in the stored row fails here.
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
@@ -103,12 +104,36 @@ describe.skipIf(process.platform === "win32")("W-NULLSTOP-DRIVERS", () => {
   // finished box run with stopReason null (boxagent.ts:364). The booted server runs the real driver; only the box provider's HTTP API
   // is a scripted fake inside the server process (the same shape cloud-computer-boot-105.test.ts scripts), so the row runs offline.
   // The owner turn provisions its box, the box finishes with a reply, and the stored strict row must be that reply, not the held line.
-  it("W-NULLSTOP-BOX an ordinary Computer (box) owner turn stores its reply byte for byte, not the held-back line", async () => {
+  it("W-NULLSTOP-BOX an ordinary Computer (box) owner turn stores its reply byte for byte, not the held-back line", () => boxTurn(false), 240_000);
+  it("keeps a second chat on the new Box when viewer lookup fails", () => boxTurn(true), 240_000);
+
+  async function boxTurn(panelFirst: boolean) {
     const REPLY = "done from the fixture box";
     const { fixture, api } = await bootEngine("boxAgent", "fake-codex-app-server.ts", { BOX_TOKEN: "box-fixture-key" }, `
       cfg.box = { token: 'box-fixture-key' };
       cfg.instances.enginefake.config = { pollMs: 50 };
       const realFetch = globalThis.fetch;
+      let joins = 0;
+      const panelFirst = ${panelFirst};
+      const trace = join(process.env.MURAGE_DATA_DIR, 'box-requests');
+      const record = line => writeFileSync(trace, line + '\\n', { flag: 'a' });
+      const prompt = Promise.withResolvers();
+      const retry = Promise.withResolvers();
+      if (panelFirst) {
+        const dns = (await import('node:dns/promises')).default;
+        const lookup = dns.lookup;
+        dns.lookup = async (host, opts) => {
+          if (host !== 'desktop.example') return lookup(host, opts);
+          if (joins === 1) {
+            await prompt.promise;
+            record('lookup failed');
+            throw new Error('no address');
+          }
+          retry.resolve();
+          return [{ address: '1.1.1.1' }];
+        };
+        (await import('node:module')).syncBuiltinESMExports();
+      }
       const fakeBox = { id: 'box-fixture', name: '', state: 'ready' };
       const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
       globalThis.fetch = async (input, init) => {
@@ -117,14 +142,22 @@ describe.skipIf(process.platform === "win32")("W-NULLSTOP-DRIVERS", () => {
         if (!href.startsWith(prefix)) return realFetch(input, init);
         const path = href.slice(prefix.length).split('?')[0];
         const method = String(init?.method ?? 'GET').toUpperCase();
+        if (panelFirst) record(method + ' ' + path);
         if (path === '/boxes' && method === 'GET') return reply({ boxes: fakeBox.name ? [fakeBox] : [] });
         if (path === '/boxes' && method === 'POST') return reply({ box: fakeBox });
         if (path === '/boxes/box-fixture' && method === 'PATCH') { fakeBox.name = JSON.parse(String(init.body)).name; return reply({ box: fakeBox }); }
         if (path === '/boxes/box-fixture') return reply({ box: fakeBox });
         if (path === '/boxes/box-fixture/commands') return reply({ exitCode: 0, stdout: '', stderr: '' });
-        if (path === '/boxes/box-fixture/desktop') return reply({ desktopUrl: 'https://desktop.invalid/fixture' });
+        if (path === '/boxes/box-fixture/desktop') {
+          joins++;
+          return reply({ desktopUrl: joins > (panelFirst ? 2 : 1) ? '/api/bots' : panelFirst ? 'https://desktop.example/view' : 'https://1.1.1.1/fixture' });
+        }
         if (path === '/boxes/box-fixture/events') return reply({ events: [] });
-        if (path === '/boxes/box-fixture/prompt') return reply({ promptRun: { id: 'prompt-fixture' } });
+        if (path === '/boxes/box-fixture/prompt') {
+          prompt.resolve();
+          return reply({ promptRun: { id: 'prompt-fixture' } });
+        }
+        if (panelFirst && path === '/boxes/box-fixture/prompts/prompt-fixture') await retry.promise;
         if (path === '/boxes/box-fixture/prompts/prompt-fixture') return reply({ promptRun: { status: 'finished', result: ${JSON.stringify(REPLY)} } });
         if (path === '/boxes/box-fixture/interrupt') return reply({ ok: true });
         return reply({ error: 'not scripted' }, 404);
@@ -135,15 +168,32 @@ describe.skipIf(process.platform === "win32")("W-NULLSTOP-DRIVERS", () => {
       expect(made.status, JSON.stringify(made.body)).toBe(201);
       const bot = made.body.bot as { id: string; threadId: string };
       expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "cloud", browser: false, composio: false })).status).toBe(200);
+      const computer = `/api/bots/${bot.id}/computer`;
+      const requests = () => readFileSync(join(fixture.info.dataDir, "box-requests"), "utf8").trim().split("\n");
+      const panel = panelFirst && api("POST", computer + "/provision", {});
+      if (panel) await expect.poll(requests, { timeout: 15_000 }).toContain("POST /boxes/box-fixture/desktop");
       expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "say done", threadId: bot.threadId })).status).toBeLessThan(300);
+      if (panel) {
+        const result = await panel;
+        expect(requests().filter(line => line.startsWith("DELETE ") || line.endsWith("/stop"))).toEqual([]);
+        expect(requests()).toContain("lookup failed");
+        expect(result.body.error).toMatch(/desktop link could not be created/);
+        expect(result.body.joinUrl).toBeUndefined();
+        expect(await api("POST", computer + "/join", {})).toMatchObject({
+          status: 200, body: { joinUrl: "https://desktop.example/view", state: "ready" },
+        });
+        expect(requests().filter(line => line === "POST /boxes")).toHaveLength(1);
+      }
       const ownerRead = async () => (await api("GET", `/api/threads/${bot.threadId}/messages?limit=50`)).body.messages
         .filter((row: { role: string; kind: string }) => row.role === "bot" && row.kind === "text").map((row: { text: string }) => row.text) as string[];
       await expect.poll(ownerRead, { timeout: 60_000 }).toContain(REPLY);
       await expect.poll(async () => (await api("GET", "/api/bots")).body.bots.find((row: { id: string }) => row.id === bot.id)?.busy, { timeout: 30_000 }).toBeFalsy();
       // the stored (strict) row is released at the box run's end, not left as the held-back line
       await expect.poll(() => storedRows(fixture.info.dataDir, bot.threadId), { timeout: 15_000 }).toEqual([{ text: REPLY, ownerMasked: undefined }]);
+      const joined = await api("POST", `/api/bots/${bot.id}/computer/join`, {});
+      expect(joined).toMatchObject({ status: 200, body: { joinUrl: null, state: "ready" } });
     } finally { await fixture.close(); }
-  }, 240_000);
+  }
 });
 
 /** The thread's stored (strict) bot text rows, Murage's own lines left out. */

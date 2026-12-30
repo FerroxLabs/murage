@@ -5,7 +5,7 @@
 const SAID: Record<string, string> = {
   "Europe/London": "UK time", "Europe/Belfast": "UK time", "America/Phoenix": "Arizona time", "Asia/Dubai": "UAE time",
 };
-const UNIVERSAL = /^(?:Etc\/)?(?:UTC|UCT|GMT|Universal|Zulu|Greenwich)(?:[+-]0)?$/i;
+const UNIVERSAL = /^(?:Etc\/)?(?:UTC|UCT|GMT|Universal|Zulu|Greenwich)(?:[+-]?0)?$/i;
 const ABBREVIATION = /^(?:[A-Z]{1,5}|GMT.*|UTC.*)$/;
 
 function zoneName(zone: string, locale: string, style: "shortGeneric" | "longGeneric"): string | null {
@@ -27,6 +27,9 @@ export function plainTimeZone(zone: string, locale = "en"): string {
     if (!trimmed) return "UTC";
     const english = locale.toLowerCase().startsWith("en");
     if (UNIVERSAL.test(trimmed)) return "UTC";
+    // The fixed zones carry the opposite sign (POSIX): Etc/GMT+5 is five hours behind UTC.
+    const fixed = /^Etc\/GMT([+-])(\d{1,2})$/i.exec(trimmed);
+    if (fixed) return `UTC${fixed[1] === "+" ? "-" : "+"}${Number(fixed[2])}`;
     if (english && SAID[trimmed]) return SAID[trimmed]!;
     const name = zoneName(trimmed, locale, "shortGeneric") ?? zoneName(trimmed, locale, "longGeneric");
     if (name) return english ? name.replace(/ Time$/, " time") : name;

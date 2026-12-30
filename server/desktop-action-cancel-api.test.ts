@@ -22,12 +22,7 @@ import { fakeHostDescriptorSource } from "./testing/fake-host-descriptor.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { persistentBoundProxyClient } from "./testing/persistent-agents-client.ts";
 
-/** Windows never mounts the host desktop, so there is nothing to cancel.
- * macOS and Linux each mount the fake driver through their own real
- * descriptor (server/testing/fake-host-descriptor.ts). */
-// DESIGN 1022-cua-windows D7 makes "This computer" mount on win32 too, but the fake host fixture
-// (server/testing/fake-host-descriptor.ts) never publishes a win32 descriptor, so these cells stay off on Windows.
-const HOST_COMPUTER = shouldMountLocalComputer({ requested: "local", hostPlatform: process.platform, providerSupportsLocal: true }) && process.platform !== "win32";
+const HOST_COMPUTER = shouldMountLocalComputer({ requested: "local", hostPlatform: process.platform, providerSupportsLocal: true });
 
 const fakeDriverSource = `import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';

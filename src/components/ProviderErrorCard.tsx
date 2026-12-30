@@ -1,6 +1,10 @@
-import { useId, useState, type ReactNode } from "react";
+import { FluxMark } from "./ProviderIcons";
+import { EngineChoice } from "./LazyChatCards";
+import { ErrorDetails } from "./RuntimeErrorCard";
+import { ErrorCard } from "./ui/ErrorCard";
+import { useState, type ReactNode } from "react";
 import { EngineSignInAgain, signInAgainCopy, signInAgainEnv, signInAgainPlan } from "@/components/cloud/EngineSignInAgain";
-import { AlertTriangle, ArrowUpRight, RefreshCw, Settings2 } from "lucide-react";
+import { Wallet, ArrowUpRight, RefreshCw, Settings2 } from "lucide-react";
 import { cloudEngineAccountCopy, cloudEngineSignInCopy, FLUX_NOT_READY_COPY, PROVIDER_SAID_MAX, providerErrorPresentation, providerSaidNote, XAI_BILLING_PAGE, type ProviderErrorInfo } from "../../shared/provider-error";
 import { serviceIdentity, type ServiceIdentity } from "../../shared/provider-service";
 import { CLOUD_REFUSED_LINE } from "../../shared/flux-refusal-copy";
@@ -11,7 +15,7 @@ import { namedProviderVariant, providerErrorCategory, providerErrorTitle, type P
 import { DiagnosticDetails,type IncidentMessageSelection } from "./DiagnosticDetails";
 import { parseRuntimeErrorDiagnostic } from "../../shared/error-diagnostic";
 import { opensPurchasePages, storeSafeText } from "@/lib/native-shell";
-import { offersFuigo, runFuigoTap } from "./engine/UseFuigoInstead";
+import { fuigoCredit, offersFuigo, runFuigoTap } from "./engine/UseFuigoInstead";
 import type { FuigoWall } from "./engine/SignInWall";
 
 /** The one fix the card leads with (ERRORS-NAME-THE-SERVICE): the provider's billing page for a payment or credit reply, the
@@ -41,16 +45,9 @@ export function providerErrorLead(info: ProviderErrorInfo, service: ServiceIdent
  * billing advice, no status number, no technical details (the server's own details name the status and the engine). */
 export const FLUX_REFUSAL_STATUSES: readonly number[] = [401, 402, 403];
 export function FluxNotReadyCard({ onRetry, retryLabel, copy = FLUX_NOT_READY_COPY, extra }: { onRetry?: () => void; retryLabel?: string; copy?: string; /** The sign-in again button, for the customer's own engine. */ extra?: ReactNode }) {
-  const focus = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
-  return <div className="flex justify-start">
-    <section role="alert" data-flux-not-ready className="w-full max-w-[42rem] rounded-xl border border-danger/30 bg-card p-4 text-ink shadow-sm sm:p-5">
-      <p className="text-[14px] leading-relaxed">{copy}</p>
-      {extra}
-      {onRetry && <div className="mt-3"><button type="button" onClick={onRetry}
-        className={"inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[13px] font-medium text-ink-secondary hover:bg-raised hover:text-ink " + focus}>
-        <RefreshCw size={14} aria-hidden="true" /> {retryLabel ?? t("providerError.retry")}
-      </button></div>}
-    </section>
+  return <div role="alert" data-flux-not-ready className="w-full max-w-[42rem]">
+    <ErrorCard icon={Wallet} tone="warn" title={copy} text={extra}
+      action={onRetry && <button type="button" onClick={onRetry} className="lk-btn"><RefreshCw size={14} aria-hidden="true" /> {retryLabel ?? t("providerError.retry")}</button>} />
   </div>;
 }
 
@@ -71,7 +68,6 @@ export function ProviderErrorCard({ info, details, diagnostic, turnId, incident,
   fuigoWall?: FuigoWall;
   botName?: string;
 }) {
-  const titleId = useId();
   // Hooks first, so the Cloud early return below never skips one (rules of hooks).
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
@@ -84,7 +80,9 @@ export function ProviderErrorCard({ info, details, diagnostic, turnId, incident,
     }
     const own = info.httpStatus !== 402;
     const label = engineName?.trim() || "engine";
-    const button = own && signInAgain ? <EngineSignInAgain bot={signInAgain.bot} engine={signInAgain.engine} label={label} /> : undefined;
+    const instance = fuigoWall?.instances.find(i => i.driverKind === signInAgain?.engine);
+    const button = own && fuigoWall && instance ? <EngineChoice bot={fuigoWall.bot} messageId={fuigoWall.messageId} instance={instance} />
+      : own && signInAgain ? <EngineSignInAgain bot={signInAgain.bot} engine={signInAgain.engine} label={label} /> : undefined;
     // A line that says "sign in again" only where the page has a button for it; else the plain place to go, or just the news.
     const ownCopy = signInAgain ? signInAgainCopy(signInAgainPlan(signInAgain.engine, signInAgainEnv()), label, cloudEngineSignInCopy(engineName)) : cloudEngineSignInCopy(engineName);
     return <FluxNotReadyCard onRetry={onRetry} retryLabel={retryLabel} copy={own ? ownCopy : cloudEngineAccountCopy(engineName)} extra={button} />;
@@ -108,55 +106,42 @@ export function ProviderErrorCard({ info, details, diagnostic, turnId, incident,
   const hasHttpStatus = Number.isInteger(info.httpStatus) && info.httpStatus >= 100 && info.httpStatus <= 599;
   const parsedDiagnostic = parseRuntimeErrorDiagnostic(diagnostic);
   const hasDiagnostic = parsedDiagnostic?.turnId === turnId && parsedDiagnostic !== undefined;
-  const focus = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
-  const primary = "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-[13px] font-medium text-accent-ink disabled:opacity-50 " + focus;
-  const quiet = "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-hairline/70 bg-control px-3 py-2 text-[13px] font-medium text-ink hover:bg-raised " + focus;
   const tap = async () => {
     if (!fuigoWall) return;
     setBusy(true); setNote("");
     try { setNote(await runFuigoTap(fuigoWall.bot)); } finally { setBusy(false); }
   };
-  return <div className="flex justify-start">
-    <section role="alert" aria-labelledby={titleId} data-provider-lead={lead.kind} className="w-full max-w-[42rem] rounded-xl border border-danger/30 bg-card p-4 text-ink shadow-sm sm:p-5">
-      <div className="flex items-start gap-3">
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-danger/10 text-danger" aria-hidden="true"><AlertTriangle size={19} /></span>
-        <div className="min-w-0 flex-1">
-          <p className="text-[11px] font-medium uppercase tracking-wide text-ink-secondary">{service?.name ?? (info.provider === "flux-router" ? "Flux Router" : t("providerError.label"))}</p>
-          <h3 id={titleId} className="mt-1 break-words text-[16px] font-semibold leading-snug">{saidNote ? t("providerError.said.xaiSpendLimit.title") : providerErrorTitle(info)}</h3>
-        </div>
-      </div>
-      <p className="mt-3 text-[13px] leading-relaxed text-ink-secondary">{summary}{service?.account ? <> {t(`providerError.account.${service.account}`, params)}</> : null}</p>
-      <div className="mt-3 rounded-lg bg-inset px-3 py-2.5">
-        <p className="text-[12px] font-semibold text-ink">{t("providerError.continue")}</p>
-        <p className="mt-1 text-[13px] leading-relaxed text-ink-secondary">{resolution}</p>
-      </div>
-      {(said || team) && <div data-provider-said className="mt-3 rounded-lg border border-hairline/50 px-3 py-2.5">
-        <p className="text-[12px] font-semibold text-ink">{service ? t("providerError.said.heading", params) : t("providerError.said.headingUnnamed")}</p>
-        {said && <p className="mt-1 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-ink-secondary">{said}</p>}
-        {team && <p className="mt-1 break-all text-[12px] text-ink-secondary">{t("providerError.said.team", { team })}</p>}
-      </div>}
-      <div className="mt-4 flex flex-wrap items-center gap-2">
-        {lead.kind === "billing" && <a href={lead.url} target="_blank" rel="noopener noreferrer" data-provider-primary className={primary}>
+  return <div role="alert" data-provider-lead={lead.kind} className="w-full max-w-[42rem]">
+    <ErrorCard icon={Wallet} tone="warn" title={saidNote ? t("providerError.said.xaiSpendLimit.title") : providerErrorTitle(info)}
+      text={<>
+        <p>{t("ux.face-g6c.err.kept")} {lead.kind === "fuigo" && t("ux.face-g6c.err.otherAi")}</p>
+        <p>{(service?.account === "flux" || (!service && info.provider === "flux-router")) && <FluxMark className="me-1 inline-block align-middle" />}{service?.name ?? (info.provider === "flux-router" ? "Flux Router" : t("providerError.label"))} · {summary}{service?.account ? <> {t(`providerError.account.${service.account}`, params)}</> : null}</p>
+        <p>{resolution}</p>
+      </>}
+      action={<>
+        {lead.kind === "billing" && <a href={lead.url} target="_blank" rel="noopener noreferrer" data-provider-primary className="lk-btn">
           {lead.label} <ArrowUpRight size={15} aria-hidden="true" />
         </a>}
-        {lead.kind === "fuigo" && <button type="button" data-provider-primary disabled={busy} onClick={() => void tap()} className={primary}>
-          {t("providerError.switchToFuigo", { bot: botName ?? "" })}
+        {lead.kind === "fuigo" && <button type="button" data-provider-primary disabled={busy} onClick={() => void tap()} className="lk-btn">
+          {t("providerError.switchToFuigo", { bot: botName ?? "" })}{fuigoCredit(fuigoWall?.instances ?? [])}
         </button>}
-        <button type="button" onClick={onOpenProviderSettings} {...(lead.kind === "settings" ? { "data-provider-primary": "" } : {})} className={lead.kind === "settings" && service ? primary : quiet}>
+        <button type="button" onClick={onOpenProviderSettings} {...(lead.kind === "settings" ? { "data-provider-primary": "" } : {})} className="lk-btn" data-kind={lead.kind === "settings" ? undefined : "quiet"}>
           <Settings2 size={15} aria-hidden="true" /> {t("providerError.settings")}
         </button>
         {onRetry && <button type="button" onClick={onRetry}
-          className={"inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[13px] font-medium text-ink-secondary hover:bg-raised hover:text-ink " + focus}>
+          className="lk-btn">
           <RefreshCw size={14} aria-hidden="true" /> {retryLabel ?? t("providerError.retry")}
         </button>}
-      </div>
-      {note ? <p role="status" className="mt-2 text-[12px] text-ink-secondary">{note}</p> : null}
-      {(hasHttpStatus || shownDetails || hasDiagnostic) && <details className="mt-3 text-[11px] text-ink-secondary">
-        <summary className={"w-fit cursor-pointer rounded py-1 " + focus}>{t("providerError.details")}</summary>
-        {hasHttpStatus && <p className="mt-1">{t("providerError.status", { status: info.httpStatus })}</p>}
-        {shownDetails && <pre className="mt-2 max-h-64 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px]">{shownDetails}</pre>}
-        <DiagnosticDetails diagnostic={diagnostic} turnId={turnId} incident={incident} />
-      </details>}
-    </section>
+        {note ? <p role="status" className="mt-2 text-[12px] text-ink-secondary">{note}</p> : null}
+        {(said || team || hasHttpStatus || shownDetails || hasDiagnostic) && <ErrorDetails text={shownDetails}>
+        {(said || team) && <div data-provider-said className="mt-3 rounded-lg border border-hairline/50 px-3 py-2.5">
+          <p className="text-[12px] font-semibold text-ink">{service ? t("providerError.said.heading", params) : t("providerError.said.headingUnnamed")}</p>
+          {said && <p className="mt-1 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-ink-secondary">{said}</p>}
+          {team && <p className="mt-1 break-all text-[12px] text-ink-secondary">{t("providerError.said.team", { team })}</p>}
+        </div>}
+          {hasHttpStatus && <p className="mt-1">{t("providerError.status", { status: info.httpStatus })}</p>}
+          <DiagnosticDetails diagnostic={diagnostic} turnId={turnId} incident={incident} />
+        </ErrorDetails>}
+      </>} />
   </div>;
 }

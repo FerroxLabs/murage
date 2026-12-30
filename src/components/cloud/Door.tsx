@@ -4,6 +4,9 @@
 // The Cloud home door. Wraps the app on a Cloud home (the server tells the page it is one with a murage-home-id meta tag):
 // a browser that holds this home's device key signs in with it; "/enter#t=" spends a one-time link made for that key; a browser
 // with no sign-in goes back to murage.ai, which mints a link for its key. No sign-in form exists, so there is nothing here to type a password into.
+import { ErrorCard } from "../ui/ErrorCard";
+import { CloudOff } from "lucide-react";
+import { t } from "@/lib/i18n";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { StorageBlocked, StorageRefused, bindOf, bounceUrl, doorCopy, enterWithTicket, ensureDevice, homeMeta, onBackRestore, refreshRefusedIdle, refreshSession, reportDoorProblem, ticketFromHash, type EnterResult, type StoredDevice } from "@/lib/cloud-door";
 
@@ -102,12 +105,16 @@ async function runDoorSteps(env: DoorEnv): Promise<DoorState | null> {
 export function CloudDoorView({ state, onGo, onRetry, slow = false, going = false, goFailed = false }: { state: Exclude<DoorState, { kind: "app" }>; onGo(): void; onRetry?(): void; slow?: boolean; going?: boolean; goFailed?: boolean }) {
   const text = state.kind === "openFromSite" ? doorCopy.openFromSite : state.kind === "blocked" ? doorCopy.tabOpen : state.text;
   return (
-    <main className="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center gap-4 p-6 text-center text-ink" aria-live="polite" data-murage-door={state.kind === "openFromSite" ? "continue" : state.kind}>
-      <p className="text-[15px]">{text}</p>
-      {state.kind === "working" && slow ? <p className="text-[13px] text-ink-secondary">{doorCopy.stillOpening}</p> : null}
-      {state.kind === "openFromSite" && state.button ? <button type="button" className="rounded-md bg-control px-4 py-2 text-[14px] font-medium hover:bg-inset disabled:opacity-60" disabled={going} aria-busy={going || undefined} onClick={onGo}>{going ? doorCopy.goBusy : doorCopy.goButton}</button> : null}
-      {state.kind === "openFromSite" && state.button && goFailed && !going ? <p role="alert" className="text-[14px]">{doorCopy.goFailed}</p> : null}
-      {state.kind === "blocked" ? <button type="button" className="rounded-md bg-control px-4 py-2 text-[14px] font-medium hover:bg-inset" onClick={onRetry}>{doorCopy.tryAgain}</button> : null}
+    <main className="mx-auto flex min-h-screen w-full max-w-[488px] flex-col items-center justify-center gap-4 p-6 text-center text-ink" aria-live="polite" data-murage-door={state.kind === "openFromSite" ? "continue" : state.kind}>
+      {state.kind === "blocked" ? <div className="text-left">
+        <ErrorCard tone="warn" icon={CloudOff} title={t("ux.face-g6c.err.page.title")} text={text}
+          action={<button type="button" className="lk-btn" onClick={onRetry}>{doorCopy.tryAgain}</button>} />
+      </div> : <h1 className="text-[22px] font-semibold leading-7">{text}</h1>}
+      {state.kind === "working" && slow ? <p className="text-[13.5px] text-ink-secondary">{doorCopy.stillOpening}</p> : null}
+      {state.kind === "openFromSite" && state.button && <>
+        <button type="button" className="lk-btn" data-kind="primary" disabled={going} aria-busy={going || undefined} onClick={onGo}>{going ? doorCopy.goBusy : doorCopy.goButton}</button>
+        {goFailed && !going && <div className="text-left"><ErrorCard tone="warn" icon={CloudOff} title={t("ux.face-g6c.err.page.title")} text={<p role="alert">{doorCopy.goFailed}</p>} /></div>}
+      </>}
     </main>
   );
 }

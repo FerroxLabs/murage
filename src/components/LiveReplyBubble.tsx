@@ -1,7 +1,8 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 import { cn } from "../lib/cn";
 import { bubbleWidth } from "../lib/reply-width";
+import { selectionWithin, type KeptSelection } from "../lib/kept-selection";
 import { paintDelay, paintedText } from "../lib/stream-paint";
 import { ChatMarkdown } from "./ChatMarkdown";
 
@@ -37,13 +38,24 @@ export const LiveReplyBubble = memo(function LiveReplyBubble({
   text,
   scope,
   className,
+  selectionRef,
 }: {
   text: string;
   scope: { botId: string; threadId: string };
   className?: string;
+  /** Where the reader's selection is left when this bubble goes, for the finished message to take over. */
+  selectionRef?: RefObject<KeptSelection | null>;
 }) {
+  const bubble = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const shown = bubble.current;
+    if (!shown || !selectionRef) return;
+    // runs while the bubble is still in the page
+    return () => { selectionRef.current = selectionWithin(shown); };
+  }, [selectionRef]);
   return (
     <div
+      ref={bubble}
       data-testid="live-reply"
       aria-hidden="true"
       className={cn(bubbleWidth(text, false), "max-md:max-w-full rounded-2xl bg-card px-4 py-2.5 text-[15px] leading-relaxed text-ink", className)}

@@ -9,7 +9,7 @@ import { createServer, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
 import { launchVerificationServer, type VerificationServer } from "../../scripts/control-murage.ts";
 import { expect, test as browserTest } from "./page-error-guard";
-import { openSidebar } from "./fixtures";
+import { openProjectMain, openSidebar } from "./fixtures";
 import tailwindcss from "./scoped-tailwind";
 
 let fixture: VerificationServer | undefined;
@@ -88,7 +88,7 @@ async function createProject(page: Page, name: string, folder?: string) {
   if (folder) await usePicker(page, folder);
   const sidebar = await openSidebar(page);
   await button(sidebar, "New or share").click();
-  await sidebar.getByRole("button", { name: /^New Project/i }).click();
+  await sidebar.getByRole("menuitem", { name: /^New project/i }).click();
   const dialog = page.getByRole("dialog", { name: "New project", ...exact });
   await dialog.getByLabel("What's it for?").fill(name);
   if (folder) await dialog.getByRole("button", { name: /Add folder/ }).click();
@@ -136,7 +136,7 @@ async function showDropped(page: Page, info: TestInfo, work: string, directory: 
   expect(readFileSync(join(folder, ...(directory ? ["Fieldwork"] : []), "notes.txt"), "utf8")).toBe(dropText);
   if (reload) {
     await page.reload();
-    await (await openSidebar(page)).getByText(name, exact).click();
+    await openProjectMain(page, name);
     await openContext(page, name);
   }
   if (directory) {
@@ -162,7 +162,7 @@ test("Files upload uses the same folder and immediately shows the file", async (
   const folder = join(work, "project");
   await createProject(app, "Files upload", folder);
   const files = filesArea(app);
-  const uploadButton = button(files, "＋ Upload");
+  const uploadButton = button(files, "Copy into project");
   await expect(uploadButton).toBeVisible();
   const choosing = app.waitForEvent("filechooser");
   await uploadButton.click();
@@ -188,7 +188,7 @@ test("a same-name drop adds a numbered copy and preserves the original", async (
 
 async function upload(page: Page, sources: Locator) {
   const choosing = page.waitForEvent("filechooser");
-  await sources.getByRole("menuitem", { name: /Upload files/ }).click();
+  await sources.getByRole("menuitem", { name: /Copy into project/ }).click();
   await (await choosing).setFiles({ name: "reference.txt", mimeType: "text/plain", buffer: Buffer.from("Added reference.") });
   await expect(sources.getByRole("status")).toContainText("Copied 1 file");
 }
@@ -211,30 +211,30 @@ test("a default project accepts folder, app, link and upload sources", async ({ 
     apps: { notion: { label: "Notion" } },
   } }));
   const name = "Default project sources";
+  await usePicker(app, join(work, "Reference folder"));
   await createProject(app, name);
   const sources = sourcesArea(app);
   await expect(sources.getByText("Saves here", exact)).toBeVisible();
   const add = sources.getByRole("button", { name: /Add$/ });
   const menu = sources.getByRole("menu");
-  await usePicker(app, join(work, "Reference folder"));
   await add.click();
-  await menu.getByRole("menuitem", { name: /Folder on this computer/ }).click();
+  await menu.getByRole("menuitem", { name: /Use original folder/ }).click();
   await expect(source(sources, "Reference folder")).toBeVisible();
   await add.click();
   await menu.getByRole("menuitem", { name: /connected app/ }).click();
-  await sources.getByRole("button", { name: /Notion/ }).click();
+  await menu.getByRole("group", { name: "From a connected app" }).getByRole("menuitem", { name: /^Notion/ }).click();
   await expect(source(sources, "Notion")).toBeVisible();
   await add.click();
   await menu.getByRole("menuitem", { name: /A link/ }).click();
-  await menu.getByLabel("Link address").fill("https://example.test/fixture");
-  await button(menu, "Add link").click();
+  await sources.getByLabel("Link address").fill("https://example.test/fixture");
+  await button(sources, "Add link").click();
   await expect(source(sources, "https://example.test/fixture")).toBeVisible();
   await expect(sources.getByText("Saves here", exact)).toBeVisible();
   await add.click();
   await upload(app, sources);
   await expect(source(sources, "reference.txt")).toBeVisible();
   await app.reload();
-  await (await openSidebar(app)).getByText(name, exact).click();
+  await openProjectMain(app, name);
   await openContext(app, name);
   for (const label of ["Reference folder", "Notion", "https://example.test/fixture", "reference.txt"]) {
     await expect(source(sources, label)).toBeVisible();

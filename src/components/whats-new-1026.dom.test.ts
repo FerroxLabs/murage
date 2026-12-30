@@ -15,13 +15,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
-import { setLocale } from "@/lib/i18n";
+import { setLocale, t } from "@/lib/i18n";
 import { localeChoices } from "@/locales";
 
 vi.mock("../../package.json", () => ({ version: "1.0.26", default: { version: "1.0.26" } }));
 // What the server answers for this install's What's new check ("already seen" unless a test says not),
 // and every path the app asked for.
-const server = vi.hoisted(() => ({ show: false, asked: [] as string[] }));
+const server = vi.hoisted(() => ({ show: false, asked: [] as string[], available: false }));
 vi.mock("@/state/store", async (original) => {
   const real = await original<typeof import("@/state/store")>();
   return {
@@ -31,10 +31,17 @@ vi.mock("@/state/store", async (original) => {
     useStoreIfAny: () => null,
     api: async (path: string) => {
       server.asked.push(String(path));
+      if (path === "/api/claude-code-import") return { available: server.available };
       return String(path).startsWith("/api/whats-new?") ? { version: "1.0.26", show: server.show } : {};
     },
   };
 });
+
+// Vite rewrites `new URL("./look.css", import.meta.url)` to a web address in a jsdom test; the same stylesheet is read by its path here.
+vi.mock("../../electron/look.mjs", async (original) => ({
+  ...(await original<Record<string, unknown>>()),
+  windowStyles: () => readFileSync(join(process.cwd(), "electron/look.css"), "utf8"),
+}));
 
 // jsdom has no modal dialogs; the What's new dialog opens with showModal and closes on unmount.
 HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };
@@ -82,7 +89,8 @@ let highlights = "";
 async function fullList() {
   for (const card of ["hero", "highlights"]) {
     if (card === "highlights") highlights = document.querySelector('[data-whats-new-card="highlights"]')?.textContent ?? "";
-    const next = [...document.querySelectorAll<HTMLElement>(`[data-whats-new-card="${card}"] button`)].find((button) => button.textContent === "Next");
+    const next = [...document.querySelectorAll<HTMLElement>(`[data-whats-new-card="${card}"] button`)].find((button) => button.textContent === t("ux.face-g5.news.next"));
+    expect(next).toBeDefined();
     await act(async () => next!.click());
   }
   return [...document.querySelectorAll('[data-whats-new-card="more"] [data-whats-new-all] li')].map((row) => row.textContent);
@@ -94,18 +102,20 @@ it("opens 1.0.26's own page from the What's new row of the Sidebar's You menu", 
   const trigger = await vi.waitFor(() => { const el = document.querySelector<HTMLButtonElement>("[data-sidebar-you-trigger]"); expect(el).not.toBeNull(); return el!; }, settle);
   await act(async () => trigger.click());
   // The row is there once the harness has said this is the desktop.
+  const more = await vi.waitFor(() => { const el = youMenuRow("More"); expect(el).toBeDefined(); return el!; }, settle);
+  await act(async () => more.click());
   const row = await vi.waitFor(() => { const el = youMenuRow("What's new"); expect(el).toBeDefined(); return el!; }, settle);
-  expect(shown()).not.toContain("NEW IN MURAGE");
+  expect(shown()).not.toContain("New in Murage");
   await act(async () => row.click());
-  await vi.waitFor(() => expect(shown()).toContain("NEW IN MURAGE 1.0.26"), settle);
+  await vi.waitFor(() => expect(shown()).toContain("New in Murage 1.0.26"), settle);
 });
 
 it("opens 1.0.26's own page when Settings > About & updates asks for it (the open-What's-new event the Sidebar listens for)", async () => {
   await mountSidebar();
   await vi.waitFor(() => expect(document.querySelector("[data-sidebar-you-trigger]")).not.toBeNull(), settle);
-  expect(shown()).not.toContain("NEW IN MURAGE");
+  expect(shown()).not.toContain("New in Murage");
   await act(async () => openWhatsNew());
-  await vi.waitFor(() => expect(shown()).toContain("NEW IN MURAGE 1.0.26"), settle);
+  await vi.waitFor(() => expect(shown()).toContain("New in Murage 1.0.26"), settle);
 });
 
 /**
@@ -135,6 +145,22 @@ function bootDesktopBridge() {
   return startup;
 }
 
+it("A13 an update offers a found setup only once across reopens", async () => {
+  localStorage.clear();
+  server.show = true;
+  server.available = true;
+  try {
+    await mountSidebar();
+    await vi.waitFor(() => expect(shown()).toContain("Claude Code found. Open import settings"), settle);
+    const dialog = document.querySelector("dialog[open]")!;
+    await act(async () => dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click());
+    await act(async () => { openWhatsNew(); });
+    await vi.waitFor(() => expect(shown()).toContain("New in Murage"), settle);
+    expect(shown()).not.toContain("Claude Code found");
+    expect(server.asked.filter(path => path === "/api/claude-code-import")).toHaveLength(1);
+  } finally { server.available = false; localStorage.clear(); }
+});
+
 it("is built as 1.0.26", () => {
   expect(APP_VERSION).toBe("1.0.26");
 });
@@ -142,7 +168,7 @@ it("is built as 1.0.26", () => {
 it("opens 1.0.26's page by itself when the server says this install has not seen it", async () => {
   server.show = true;
   await mountSidebar();
-  await vi.waitFor(() => expect(shown()).toContain("NEW IN MURAGE 1.0.26"), settle);
+  await vi.waitFor(() => expect(shown()).toContain("New in Murage 1.0.26"), settle);
   expect(server.asked).toContain("/api/whats-new?version=1.0.26");
 });
 
@@ -208,7 +234,7 @@ it("opens 1.0.26's page from the What's new button pressed on the update screen 
   const startup = bootDesktopBridge();
   startup.requestWhatsNew();
   await mountSidebar();
-  await vi.waitFor(() => expect(shown()).toContain("NEW IN MURAGE 1.0.26"), settle);
+  await vi.waitFor(() => expect(shown()).toContain("New in Murage 1.0.26"), settle);
   await vi.waitFor(() => expect(startup.pending).toBe(false), settle);
 });
 
@@ -217,9 +243,9 @@ it("opens 1.0.26's page when the update screen's button is pressed after the app
   await mountSidebar();
   await vi.waitFor(() => expect(document.querySelector("[data-sidebar-you-trigger]")).not.toBeNull(), settle);
   await new Promise((resolve) => setTimeout(resolve, 200));
-  expect(shown()).not.toContain("NEW IN MURAGE");
+  expect(shown()).not.toContain("New in Murage");
   await act(async () => startup.requestWhatsNew());
-  await vi.waitFor(() => expect(shown()).toContain("NEW IN MURAGE 1.0.26"), settle);
+  await vi.waitFor(() => expect(shown()).toContain("New in Murage 1.0.26"), settle);
   await vi.waitFor(() => expect(startup.pending).toBe(false), settle);
 });
 
@@ -259,8 +285,8 @@ it("opens 1.0.26's page when the What's new button on the update screen itself i
   await mountSidebar();
   await vi.waitFor(() => expect(document.querySelector("[data-sidebar-you-trigger]")).not.toBeNull(), settle);
   await new Promise((resolve) => setTimeout(resolve, 200));
-  expect(shown()).not.toContain("NEW IN MURAGE");
+  expect(shown()).not.toContain("New in Murage");
   await act(async () => updateScreen.press());
-  await vi.waitFor(() => expect(shown()).toContain("NEW IN MURAGE 1.0.26"), settle);
+  await vi.waitFor(() => expect(shown()).toContain("New in Murage 1.0.26"), settle);
   await vi.waitFor(() => expect(startup.pending).toBe(false), settle);
 });

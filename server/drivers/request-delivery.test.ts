@@ -93,3 +93,17 @@ it('the registry exposes strict delivery from the same session and dedup map',as
  expect(await strict.respondToRequest('t','registry-request',{behavior:'deny'},{answerId:'different-answer'})).toEqual({state:'failed'});
  await f.instance.dispose();
 });
+
+it.each([['allow','deny',{state:'accepted',refused:true},'rejected'],['allow','allow',{state:'accepted'},'allowed-once'],['deny','deny',{state:'accepted'},'rejected']] as const)(
+ 'a delivered %s that the driver resolved as %s says what the engine received',async(pressed,received,receipt,outcome)=>{
+ const listeners=new Set<(e:RuntimeEvent)=>void>();const transport=new RequestTransport();
+ const emit=(event:Record<string,unknown>)=>{for(const f of [...listeners])f({threadId:'t',turnId:'g',...event} as RuntimeEvent);};
+ const instance=delivery.withRequestDelivery({instanceId:'refusal',driverKind:'fake',adapter:{onEvent:(f:any)=>{listeners.add(f);return()=>listeners.delete(f);},respondToRequest:async(t:string,r:string,d:{behavior:string})=>{
+  transport.confirm(t,r,Promise.resolve(true));emit({type:'request.resolved',requestId:r,behavior:received,source:'system'});
+  return d.behavior==='allow'?'allowed-once':'rejected';
+ }},dispose:async()=>{}} as unknown as ProviderInstance,transport);
+ emit({type:'turn.started'});emit({type:'request.opened',requestId:'a'});emit({type:'request.opened',requestId:'b'});
+ expect(await instance.decisionAdapter!.respondToRequest('t','a',{behavior:pressed},{answerId:'x'})).toEqual(receipt);
+ expect(await instance.adapter.respondToRequest('t','b',{behavior:pressed})).toBe(outcome);
+ await instance.dispose();
+});

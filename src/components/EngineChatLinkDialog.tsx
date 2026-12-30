@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // What a press on a chat link shows (ENGINE-SIGNIN-SIMPLE-1014). It loads on the first press, not with the first paint
-// (src/first-paint.test.ts). Showing is all it does: only the press inside the dialog starts anything.
+// (src/first-paint.test.ts). Arbitrary link text opens a preview.
 import { useNativeDialogLayer } from "@/lib/native-dialog-layer";
 import type { LoadedLayerProps } from "@/components/LazyOverlay";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
@@ -13,7 +13,7 @@ import { t } from "@/lib/i18n";
 import type { LocalEngineLoginBridge } from "@/lib/local-engine-login";
 import { useStore, type InstanceInfo } from "@/state/store";
 import { EngineSetup } from "./EngineSetup";
-import { EngineSignInDialog } from "./EngineSignInDialog";
+import { EngineSignInDialog, signInName } from "./EngineSignInDialog";
 import { BOX_DIALOG, BoxBody, BoxFoot, BoxHead } from "./ui/BoxShell";
 
 const quiet = "rounded-md bg-control px-3 py-1.5 text-[13px] font-medium text-ink hover:bg-inset focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus";
@@ -32,15 +32,19 @@ function LinkDialog({ layerLifecycle, title, onClose: requestedClose, children }
 }
 
 /** What one press shows for one instance. */
-export function EngineChatLinkDialog({ layerLifecycle, show, instance, bridge, onClose }: { show: "sign-in" | "signed-in" | "set-up"; instance: InstanceInfo; bridge: LocalEngineLoginBridge; onClose(): void } & { layerLifecycle?: LoadedLayerProps }) {
+export function EngineChatLinkDialog({ layerLifecycle, show, instance, bridge, onClose, pressedLabel }: { pressedLabel?: string; show: "sign-in" | "signed-in" | "set-up"; instance: InstanceInfo; bridge: LocalEngineLoginBridge; onClose(): void } & { layerLifecycle?: LoadedLayerProps }) {
   const name = instance.displayName;
-  if (show === "sign-in") return <EngineSignInDialog layerLifecycle={layerLifecycle} bridge={bridge} instanceId={instance.instanceId} name={name} command={instance.install?.signInCommand} onClose={onClose} />;
+  if (show === "sign-in") {
+    const brand = signInName(instance.driverKind, name);
+    const autoStart = [name, brand].some(name => pressedLabel === t("engineSignIn.button", { name }));
+    return <EngineSignInDialog layerLifecycle={layerLifecycle} autoStart={autoStart} command={instance.install?.signInCommand} bridge={bridge} instanceId={instance.instanceId} name={name} onClose={onClose} />;
+  }
   if (show === "signed-in") return <LinkDialog layerLifecycle={layerLifecycle} title={t("engineSignIn.title", { label: name })} onClose={onClose}><p role="status" className="text-[13px] text-ink">{t("engineChatLink.signedIn", { name })}</p></LinkDialog>;
   return <LinkDialog layerLifecycle={layerLifecycle} title={t("engineChatLink.setUpTitle", { name })} onClose={onClose}><EngineSetup instance={instance} setUp /></LinkDialog>;
 }
 
 /** Reads the instances for a press and shows the one thing it asks for. */
-export function EngineChatLinkPress({ layerLifecycle, onClose, press }: { press: { href: string } } & { layerLifecycle?: LoadedLayerProps; onClose?: () => void }) {
+export function EngineChatLinkPress({ layerLifecycle, onClose, press }: { press: { href: string; label?: string } } & { layerLifecycle?: LoadedLayerProps; onClose?: () => void }) {
   const { state, dispatch, refreshInstances } = useStore();
   const instances = useRef(state.instances);
   instances.current = state.instances;
@@ -56,5 +60,5 @@ export function EngineChatLinkPress({ layerLifecycle, onClose, press }: { press:
   const instance = shown ? state.instances.find((candidate) => candidate.instanceId === shown.instanceId) : undefined;
   const bridge = currentLocalEngineLogin();
   if (!shown || !instance || !bridge) return null;
-  return <EngineChatLinkDialog layerLifecycle={layerLifecycle} show={shown.show} instance={instance} bridge={bridge} onClose={close} />;
+  return <EngineChatLinkDialog layerLifecycle={layerLifecycle} show={shown.show} pressedLabel={press.label} instance={instance} bridge={bridge} onClose={close} />;
 }

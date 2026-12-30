@@ -26,7 +26,7 @@ const spaceWait = input({ phase: "waiting", waiting: { cause: "space", neededByt
 const WAITS: Array<[keyof typeof BACKUP_WAIT_SENTENCES, Record<string, unknown>]> = [
   ["space", { cause: "space", neededBytes: 1_400_000_000, drive: "backup" }], ["data", { cause: "space", neededBytes: 1_400_000_000, drive: "data" }],
   ["spaceUnknown", { cause: "space", drive: "backup" }], ["dataUnknown", { cause: "space", drive: "data" }],
-  ["drive", { cause: "drive" }], ["busy", { cause: "busy" }], ["interrupted", { cause: "interrupted" }],
+  ["recovery", { cause: "drive", code: "BACKUP_RECOVERY_KEY_MISSING" }], ["drive", { cause: "drive" }], ["busy", { cause: "busy" }], ["interrupted", { cause: "interrupted" }],
 ];
 
 describe("backup sentences in the person's language", () => {

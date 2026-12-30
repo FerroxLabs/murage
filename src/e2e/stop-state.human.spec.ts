@@ -16,6 +16,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { launchVerificationServer, type VerificationServer } from "../../scripts/control-murage.ts";
+import { openSidebarPlace } from "./sidebar-nav";
 import { openSidebar, SEND_KEY } from "./fixtures.ts";
 
 const BOT = "STOP1 chat fixture";
@@ -51,7 +52,14 @@ const createBot = async (name: string) => {
 };
 
 test.beforeAll(async () => {
-  fixture = await launchVerificationServer(process.env);
+  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+    const { join } = await import("node:path"), fs = await import("node:fs");
+    const dir = process.env.MURAGE_DATA_DIR, file = join(dir, "config.json");
+    const config = JSON.parse(fs.readFileSync(file, "utf8"));
+    config.instances.muse = { driver: "museCode", config: { cli: ${JSON.stringify(fileURLToPath(new URL("../../server/testing/fake-muse-cli.ts", import.meta.url)))} },
+      environment: { META_API_KEY: "fixture", FAKE_MUSE_LOG: join(dir, "muse.log"), FAKE_MUSE_TURN: "hang", FAKE_MUSE_GRANT: "sessionMcp" } };
+    fs.writeFileSync(file, JSON.stringify(config));
+  ` });
   const proof = await api("GET", "/api/desktop-secret");
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
   const bot = await createBot(BOT);
@@ -80,6 +88,16 @@ async function open(page: Page, name: string) {
   await sidebar.getByText(name, { exact: true }).click();
   const invitation = page.getByRole("complementary", { name: "Let your bots pick the right model", exact: true });
   if (await invitation.count()) await invitation.getByRole("button", { name: "Not now", exact: true }).last().click();
+}
+/** The bot list while Routines is open. A phone's Routines page has Back and the tabs at the bottom but no bot list button: a person
+ * goes through the Chats tab, whose page has one. A wide window keeps the list beside Routines. */
+async function openSidebarFromRoutines(page: Page) {
+  await expect(page.getByRole("heading", { name: "Routines", level: 1 })).toBeVisible();
+  if (page.viewportSize()!.width < 768) {
+    await page.locator('[data-phone-tab="chats"]').click();
+    await expect(page.getByRole("main", { name: /^All chats/ })).toBeVisible();
+  }
+  return openSidebar(page);
 }
 /** Pick a task thread and wait until the renderer has switched to it. The
  * composer is keyed on the bot's current thread, so text typed before the
@@ -114,9 +132,8 @@ test("Stop on a running Claude chat turn shows the normal stopped state, not an 
   expect(response.status()).toBe(202);
   expect(response.request().postDataJSON().threadId).toBe(botThreadId);
   await engineHolds(text);
-  // A running chat shows Stop twice: the header chip and the composer button
-  // (both labelled "Stop this turn"). Press the composer's, as in the smoke.
-  await expect(page.getByTitle("Stop this turn", { exact: true })).toBeVisible();
+  // A running chat shows one Stop, in the message box.
+  await expect(page.getByRole("button", { name: "Stop this turn", exact: true })).toHaveCount(1);
   const stop = page.getByTitle("Stop", { exact: true });
   await expect(stop).toHaveAccessibleName("Stop this turn");
   await page.screenshot({ path: evidencePath(info, "chat-running") });
@@ -166,7 +183,7 @@ test("a host stop shows why the turn ended in a 1:1 thread with Tool calls off",
   expect(response.status()).toBe(202);
   expect(response.request().postDataJSON().threadId).toBe(hostThreadId);
   await engineHolds(text);
-  await expect(page.getByTitle("Stop this turn", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop this turn", exact: true })).toBeVisible();
   // The host stop: the person points the bot at this computer and switches
   // it off again while the turn runs. Nobody presses Stop.
   await api("PATCH", `/api/bots/${botId}`, { computer: "local" });
@@ -187,4 +204,127 @@ test("a host stop shows why the turn ended in a 1:1 thread with Tool calls off",
   // the bot list's one-line preview reads the same, not the raw notice name
   const sidebar = await openSidebar(page);
   await expect(sidebar.getByText("Stopped: this computer was switched off for the bot", { exact: true })).toBeVisible();
+});
+
+test("the Chief's sidebar Stop reaches the running routine from another chat before words", async ({ page }) => {
+  await api("GET", "/api/setup");
+  const chief = (await api("GET", "/api/bots?messages=0")).bots.find((b: any) => b.chiefOfStaff && b.chiefScope === "workspace");
+  const botId = chief.id;
+  const modelSelection = (await api("GET", "/api/instances")).instances.find((e: any) => e.instanceId === "verification");
+  await api("PATCH", `/api/bots/${botId}`, { computer: "off", browser: false, composio: false,
+    modelSelection: { instanceId: "verification", model: modelSelection.models.options[0].id } });
+  const { task } = await api("POST", `/api/bots/${botId}/tasks`, { title: "Other chat" });
+  const { routine } = await api("POST", "/api/routines", { botId, name: "Report", prompt: "__fixture_hold_authority__ Prepare the report",
+    schedule: { type: "once", at: Date.now() - 1000 }, permissionMode: "auto", runNow: true });
+  const run = async () => (await api("GET", "/api/routines")).runs.find((r: any) => r.routineId === routine.id);
+  await expect.poll(async () => (await run())?.threadId).toBeTruthy();
+  const { threadId } = await run();
+  await open(page, chief.name);
+  await selectThread(page, "Other chat");
+  expect(threadId).not.toBe(task.threadId);
+  await openSidebarPlace(await openSidebar(page), "routines");
+  await openSidebarFromRoutines(page);
+  const stop = page.getByRole("button", { name: `Stop ${chief.name}`, exact: true });
+  await expect(stop).toBeVisible();
+  await page.route(`**/api/bots/${botId}/interrupt`, route => route.fulfill({ status: 409, json: { error: "The engine did not confirm the stop." } }), { times: 1 });
+  await stop.click();
+  await expect.soft(page.getByText("The engine did not confirm the stop.")).toBeVisible();
+  const interrupted = page.waitForResponse(r => r.url().endsWith(`/api/bots/${botId}/interrupt`));
+  await stop.click();
+  const response = await interrupted;
+  expect(response.request().postDataJSON().threadId).toBe(threadId);
+  expect(response.request().postDataJSON().queueIds).toEqual([]);
+  expect(response.request().postDataJSON().turnStartedAt).toBeGreaterThan(0);
+  expect(response.status()).toBe(200);
+  await expect.poll(async () => (await run()).status).toBe("cancelled");
+  await expect(stop).toHaveCount(0);
+});
+
+test("a stale Stop tells the owner that this turn already ended", async ({ page }) => {
+  await open(page, BOT);
+  await selectThread(page, TASK);
+  await api("POST", `/api/bots/${botId}/messages`, { threadId: botThreadId, text: "__fixture_hold_authority__ First reply" });
+  const stop = page.getByRole("button", { name: "Stop this turn", exact: true });
+  await expect(stop).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(stop).toBeVisible();
+  await page.route(`**/api/bots/${botId}/interrupt`, route => route.continue({ postData: JSON.stringify({ ...route.request().postDataJSON(), turnStartedAt: 1 }) }));
+  try {
+    await stop.click();
+    await expect(page.getByText("That turn already ended.")).toBeVisible();
+  } finally { await api("POST", `/api/bots/${botId}/interrupt`, { threadId: botThreadId }); }
+});
+
+test("room Stop gives immediate progress and then the result", async ({ page }) => {
+  await open(page, ROOM);
+  await api("POST", `/api/groups/${roomId}/messages`, { threadId: roomThreadId, text: "__fixture_hold_authority__ Room progress" });
+  await engineHolds("Room progress");
+  const stop = page.getByRole("button", { name: "Stop this turn", exact: true });
+  await expect(stop).toBeVisible();
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route(`**/api/groups/${roomId}/interrupt`, async route => { await pending; await route.continue(); });
+  const result = page.locator("[data-stop-result]");
+  try {
+    await stop.click();
+    await expect.soft(result).toHaveText("Stopping…");
+  } finally { release(); }
+  await expect(result).toHaveText("Stopped.");
+});
+
+test("the sidebar stops the Chief's room from Routines and leaves the idle chat alone", async ({ page }) => {
+  await api("GET", "/api/setup");
+  const chief = (await api("GET", "/api/bots?messages=0")).bots.find((b: any) => b.chiefOfStaff && b.chiefScope === "workspace");
+  const model = (await api("GET", "/api/instances")).instances.find((e: any) => e.instanceId === "verification").models.options[0].id;
+  await api("PATCH", `/api/bots/${chief.id}`, { settingsScope: "defaults", computer: "off", browser: false, composio: false, modelSelection: { instanceId: "verification", model } });
+  const { group } = await api("POST", "/api/groups", { name: "Team report", memberIds: [chief.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: chief.id } } });
+  await open(page, chief.name);
+  await openSidebarPlace(await openSidebar(page), "routines");
+  await api("POST", `/api/groups/${group.id}/messages`, { text: "__fixture_hold_authority__ Wait for the room" });
+  await engineHolds("Wait for the room");
+  await openSidebarFromRoutines(page);
+  const stop = page.getByRole("button", { name: `Stop ${chief.name}`, exact: true });
+  await expect(stop).toBeVisible();
+  const response = page.waitForResponse(r => r.url().endsWith("/interrupt"));
+  await stop.click();
+  const answer = await response;
+  expect(answer.url()).toContain(`/api/groups/${group.id}/interrupt`);
+  expect(answer.request().postDataJSON()).toMatchObject({ threadId: group.threadId, turnStartedAt: expect.any(Number) });
+  expect(answer.status()).toBe(200);
+  await expect(stop).toHaveCount(0);
+});
+
+test("Muse acknowledgement leaves Stopping visible until the host ends", async ({ page }) => {
+  const { bot } = await api("POST", "/api/bots", { name: "Music", modelSelection: { instanceId: "muse", model: "muse-spark-1.3" } });
+  await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false });
+  await open(page, bot.name);
+  const log = join(fixture.info.dataDir, "muse.log");
+  const saw = (method: string) => existsSync(log) && readFileSync(log, "utf8").includes(`"method":"${method}"`);
+  await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Wait for the next note" });
+  await expect.poll(() => saw("turn/start")).toBe(true);
+  const response = page.waitForResponse(r => r.url().endsWith(`/api/bots/${bot.id}/interrupt`));
+  await page.getByRole("button", { name: "Stop this turn", exact: true }).click();
+  await expect.poll(() => saw("turn/interrupt")).toBe(true);
+  const status = page.locator("[data-stop-result]");
+  // Sample inside Muse's five-second grace period, after its immediate acknowledgement.
+  expect(await Promise.race([response.then(() => "answered"), new Promise(resolve => setTimeout(() => resolve("pending"), 1000))])).toBe("pending");
+  await expect(status).toHaveText("Stopping…");
+  expect((await response).status()).toBe(200);
+  await expect(status).toHaveText("Stopped.");
+});
+
+test("an unconfirmed direct interrupt reaches the owner", async ({ page }) => {
+  await open(page, BOT);
+  await selectThread(page, TASK);
+  await api("POST", `/api/bots/${botId}/messages`, { threadId: botThreadId, text: "__fixture_hold_authority__ Unconfirmed answer" });
+  await engineHolds("Unconfirmed answer");
+  await page.route(`**/api/bots/${botId}/interrupt`, route => route.fulfill({ json: { ok: true, unconfirmed: true } }));
+  try {
+    const response = page.waitForResponse(r => r.url().endsWith(`/api/bots/${botId}/interrupt`));
+    await page.getByRole("button", { name: "Stop this turn", exact: true }).click();
+    await response;
+    const result = page.locator("[data-stop-result]");
+    await expect(result).not.toHaveText("Stopping…");
+    expect(await result.textContent()).toBe("The engine did not confirm the stop.");
+  } finally { await api("POST", `/api/bots/${botId}/interrupt`, { threadId: botThreadId }); }
 });

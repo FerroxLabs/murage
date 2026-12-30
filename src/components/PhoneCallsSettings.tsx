@@ -9,6 +9,9 @@
 // audio recording off, by default), and the line about Vapi's own connector. Then scheduled calls frozen on older settings, with
 // Cancel, and the result cards: "View in Vapi", the transcript one tap away, and "Share transcript with bot", which puts the
 // fenced transcript in the chat's draft for the owner to send. Outside the desktop app the screen says only that it needs it.
+import { useFrameDraft } from "@/lib/settings-drafts";
+import { settingsCover } from "@/lib/settings-frame";
+import { leaveSettingsPage } from "@/lib/settings-leave";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Phone } from "lucide-react";
 import { Card, Switch } from "./SettingsPrimitives";
@@ -92,9 +95,11 @@ function Setup({ copy, status, onChanged }: { copy: PhoneCopy; status: PhoneStat
   const chief = chiefFor(state.bots ?? []);
   const askBot = () => {
     if (!chief) return;
-    dispatch({ type: "select", id: chief.id });
-    prefillBotChat({ botId: chief.id, threadId: chief.threadId }, copy("phoneCalls.askBotPrompt"));
-    dispatch({ type: "toggleAppSettings", open: false });
+    leaveSettingsPage(() => {
+      dispatch({ type: "select", id: chief.id });
+      prefillBotChat({ botId: chief.id, threadId: chief.threadId }, copy("phoneCalls.askBotPrompt"));
+      dispatch({ type: "toggleAppSettings", open: false });
+    });
   };
   const history = !status.storeUnavailable;
   if (!status.keyPresent) return (
@@ -147,6 +152,7 @@ function OwnerHistory({ copy, status, onChanged }: { copy: PhoneCopy; status: Ph
 
 function KeyBox({ copy, keyPresent, onChanged }: { copy: PhoneCopy; keyPresent: boolean; onChanged: () => Promise<void> }) {
   const [value, setValue] = useState("");
+  useFrameDraft(value.length > 0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<PhoneCopyKey | null>(null);
   const act = async (action: "save" | "remove") => {
@@ -193,6 +199,8 @@ export function SettingsSteps({ copy, status, ownerName, onChanged }: { copy: Ph
   const [finding, setFinding] = useState(false);
   const [error, setError] = useState<PhoneCopyKey | null>(null);
   const [form, setForm] = useState<PhoneSettings>(() => status.active?.settings ?? defaultPhoneSettings("", ownerName));
+  const [baseline, setBaseline] = useState(form);
+  useFrameDraft(JSON.stringify(form) !== JSON.stringify(baseline));
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState<number | null>(null);
   const language = editLanguage(languageCode());
@@ -208,7 +216,7 @@ export function SettingsSteps({ copy, status, ownerName, onChanged }: { copy: Ph
   };
   const save = async () => {
     setSaving(true); setError(null); setSaved(null);
-    try { setSaved(await savePhoneSettings(api, { ...form, ownerName: form.ownerName.trim() })); await onChanged(); }
+    try { setSaved(await savePhoneSettings(api, { ...form, ownerName: form.ownerName.trim() })); setBaseline(form); await onChanged(); }
     catch (e) { setError(phoneErrorKey(e)); } finally { setSaving(false); }
   };
   const picked = numbers?.find((n) => n.id === form.phoneNumberId && n.canCallOut);
@@ -458,24 +466,30 @@ export function ResultCard({ copy, card: initialCard, keyPresent = true, onRefre
     : rowState === "cancelling" ? (keyPresent ? "phoneCalls.delete.cancelPending" : "phoneCalls.delete.needKey") : null;
   const reasonKey = resultReasonKey(card.reason);
   const language = card.language ? languageName(card.language) : null;
-  const share = async () => {
-    setShareLine(null);
+  const share = () => {
     // the chat on screen, else the Chief's chat
     const chief = chiefFor(state.bots ?? []);
     const onScreen = composerReferenceTarget();
     const target: ComposerReferenceTarget | undefined = onScreen ?? (chief ? { botId: chief.id, threadId: chief.threadId, draftId: `bot:${chief.id}:${chief.threadId}` } : undefined);
-    try {
-      const result = await shareTranscript(api, card.id, target);
-      if (result.status === "added") {
+    if (!target) { setShareLine("phoneCalls.calls.noChat"); return; }
+    leaveSettingsPage(async () => {
+      const fail = (key: PhoneCopyKey) => {
+        if (settingsCover(state)) dispatch({ type: "error", message: copy(key) }); else setShareLine(key);
+      };
+      setShareLine(null);
+      try {
+        const result = await shareTranscript(api, card.id, target);
+        if (result.status !== "added") {
+          fail(result.status === "none" ? "phoneCalls.calls.noTranscript" : "phoneCalls.error.generic");
+          return;
+        }
         setShareLine("phoneCalls.calls.shared");
-        if (!onScreen && result.target.botId) dispatch({ type: "select", id: result.target.botId });
-        dispatch({ type: "toggleAppSettings", open: false });
         const botId = result.target.botId;
+        if (!onScreen && botId) dispatch({ type: "select", id: botId });
+        if (!settingsCover(state)) dispatch({ type: "toggleAppSettings", open: false });
         requestAnimationFrame(() => requestAnimationFrame(() => window.dispatchEvent(new CustomEvent(FOCUS_COMPOSER_EVENT, { detail: botId ? { botId } : {} }))));
-      } else if (result.status === "no-chat") setShareLine("phoneCalls.calls.noChat");
-      else if (result.status === "none") setShareLine("phoneCalls.calls.noTranscript");
-      else setShareLine("phoneCalls.error.generic");
-    } catch (error) { setShareLine(phoneErrorKey(error)); }
+      } catch (error) { fail(phoneErrorKey(error)); }
+    });
   };
   return (
     <div data-testid="phone-result-card" data-call-id={card.id} className="rounded-lg border border-hairline/40 p-3 text-[13px] text-ink">
@@ -501,7 +515,7 @@ export function ResultCard({ copy, card: initialCard, keyPresent = true, onRefre
         {canDelete && <button type="button" className={secondary} disabled={cancelling} onClick={() => void remove()}>{copy("phoneCalls.delete.action")}</button>}
         {dashboard && <a className={link} href={dashboard} target="_blank" rel="noreferrer">{copy("phoneCalls.viewInVapi")}</a>}
         <button type="button" className={link} aria-expanded={open} onClick={() => setOpen(!open)}>{copy(open ? "phoneCalls.calls.hideTranscript" : "phoneCalls.calls.showTranscript")}</button>
-        {card.transcript && <button type="button" className={secondary} onClick={() => void share()}>{copy("phoneCalls.shareTranscript")}</button>}
+        {card.transcript && <button type="button" className={secondary} onClick={share}>{copy("phoneCalls.shareTranscript")}</button>}
       </div>
       {open && (card.transcript
         ? <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded bg-control/40 p-2 text-[12px]">{card.transcript}</pre>

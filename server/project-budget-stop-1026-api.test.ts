@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // 1.0.26 P10d (MAIN-RULING :23911 terms (1) and (4); ASTRA :24269 (2) and (3)). Booted server, real routes, the verification engine's hold marker.
 // Owners: build + witnesses = q1026-proj-core; ruling + ledger = MAIN.
+import { selfKillExit } from "./testing/self-kill.ts";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -244,13 +245,14 @@ it.each(["normal", "lock", "kill", "takeover", "delete", "stop all"] as const)("
   if (fault !== "normal") writeFileSync(gate, fault === "kill" ? "kill" : "lock");
   const holdRetry = fault === "takeover" || fault === "delete" || fault === "stop all";
   if (holdRetry) writeFileSync(gate + ".hold-retry", "");
-  const stopped = fault === "kill" ? new Promise((resolve) => fixture.child.once("close", (_code, signal) => resolve(signal))) : undefined;
+  const stopped = fault === "kill" ? new Promise((resolve) => fixture.child.once("close", (code, signal) => resolve({ code, signal }))) : undefined;
   finish(turn);
   const requests = () => rows("SELECT verb, state, target_thread_id FROM room_requests WHERE id=?", taskId);
   const messages = async () => (await api("GET", `/api/threads/${threadId}/messages?limit=20`)).body?.messages ?? [];
   try {
     if (stopped) {
-      expect(await Promise.race([stopped, new Promise(resolve => setTimeout(() => resolve("still running"), 12_000))])).toBe("SIGKILL");
+      expect(await Promise.race([stopped, new Promise(resolve => setTimeout(() => resolve("still running"), 12_000))])).toEqual(selfKillExit);
+      expect(readFileSync(gate + ".prepared", "utf8")).toBe(threadId);
       await fixture.restart(); await signIn();
       await waitForIdle(groups);
       expect(await snapshot()).toEqual({ ...noHandoff, threads: 2 });

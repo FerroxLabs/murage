@@ -1,3 +1,5 @@
+import { presetInfo } from "./provider-connections.ts";
+import type { KnownConnection } from "../shared/provider-connections.ts";
 import { cloudIdentity, ownerBrowserActs } from "./cloud-request-identity.ts";
 import { isDesktopApp } from "./cloud-owner-surface.ts";
 // Who may see which SSE frame.
@@ -341,6 +343,7 @@ export const KNOWN_FRAME_KINDS = [
   "computer-control",
   "bot.deleted",
   "group.deleted",
+  "thread.deleted",
   "config",
   "room.requests",
   "project.board",
@@ -349,6 +352,7 @@ export const KNOWN_FRAME_KINDS = [
   "inbox.changed",
   "chief-transfer",
   "emailStatus",
+  "instances.changed",
   "learning.flux-sent",
   "learning.remembered",
   "learning.improved",
@@ -438,6 +442,7 @@ export function frameSubject(payload: Record<string, unknown>): FrameSubject {
     // frame carries an opaque id and no content, so it goes to everyone.
     case "bot.deleted":
     case "group.deleted":
+    case "thread.deleted":
       // `audience: "remote"` is the same removal sent when a record is hidden
       // or archived (S1b review R4): the scoped streams stop showing it, and
       // the desktop, which keeps showing archived records, is not told.
@@ -458,6 +463,8 @@ export function frameSubject(payload: Record<string, unknown>): FrameSubject {
     case "chief-transfer":
       return { scope: "desktop" };
     // Content-free ({kind} only): any app reads email status again when it lands; a stream without status access gets a 403 and keeps its last status.
+    // Content-free too (its order, and whether an address moved): a saved local server moved or went, so a page asks for its engine list again, in the shape it may read.
+    case "instances.changed":
     case "emailStatus":
     case "learning.flux-sent":
       return WORKSPACE;
@@ -479,7 +486,7 @@ export function frameSubject(payload: Record<string, unknown>): FrameSubject {
     // A chat preview lost a forgotten line (no ids, no text): All chats asks again. Desktop only, like the previews it refreshes.
     case "chats.forgot":
       return { scope: "chats-readers" };
-    // H211 (b2): the Forget stamp, a random value and nothing else. Owner streams only: index.ts wants() checks SseClient.ownerSurface.
+    // H211 (b2): the Forget stamp, a random value (or null: none could be written) and nothing else. Owner streams only: index.ts wants() checks SseClient.ownerSurface and chatsReader.
     case "forget.stamp":
       return WORKSPACE;
     // A routine and its run carry the prompt, the instruction history and the
@@ -605,6 +612,8 @@ export function scopedConfig<T extends { profile?: unknown; vps?: unknown }>(con
   const out: Record<string, unknown> = { ...config };
   delete out.noLimitsTerms; // the desktop's to read, and its alone to accept
   delete out.spend; // the monthly limit and the Flux key fingerprint (UX-L2C): the desktop's alone
+  // whose account a connection is, never what the owner called it
+  if (Array.isArray(out.modelConnections)) out.modelConnections = out.modelConnections.map(({ id, preset, alias }: KnownConnection) => ({ id, preset, label: presetInfo(preset).label, ...(alias === true ? { alias } : {}) }));
   if (out.features && typeof out.features === "object") {
     const { botsSharedAcrossTeams: _sharing, ...features } = out.features as Record<string, unknown>;
     out.features = features;

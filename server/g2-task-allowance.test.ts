@@ -12,6 +12,7 @@ it.each(['open-allow', 'replayed-allow', 'open-deny', 'unoffered-scope', 'failed
   const card = { taskAllowKey: 'stop:delete:fixture-folder', cardClass: 'stop-line', requestId: 'request' };
   const row = { id: 'card', card };
   const grant = vi.fn(() => true), recipients = vi.fn();
+  const bulkAnsweredCards = new Set([row.id]);
   const hits = new Map([['thread:request', { path: 'fixture-folder' }]]);
   const original = hits.get('thread:request');
   const registered = { state: mode === 'replayed-allow' ? 'answered' : 'open', ref: {} };
@@ -19,7 +20,7 @@ it.each(['open-allow', 'replayed-allow', 'open-deny', 'unoffered-scope', 'failed
   onTestFinished(async () => { await flushDecisionLog(DATA_DIR); await removeTempDir(DATA_DIR); });
   // f2ced4a628: a failed delivery first asks the real renewedSince whether the card was renewed (this card has no approvalId: it was not).
   const { deliverAnswer } = wiring(['deliverAnswer', 'noteUnreachableAnswer', 'renewedSince'], {
-    DATA_DIR, appendDecision,
+    DATA_DIR, appendDecision, bulkAnsweredCards,
     HIGHLEVEL_REQUEST_PREFIX: 'highlevel-', RELEASE_SUPERSEDED: 'superseded', publishAnswerAllowed: () => true,
     homeExecutionGate: undefined, assertWorkResume: () => {}, askMessageByRequest: new Map([['thread:request', 'card']]),
     store: { messageById: () => row, patchMessage: vi.fn(), appendMessage: vi.fn() },
@@ -35,6 +36,7 @@ it.each(['open-allow', 'replayed-allow', 'open-deny', 'unoffered-scope', 'failed
   });
   const receipt: { taskAdded?: string[] } = {};
   expect(await deliverAnswer('thread', 'provider', 'request', mode === 'open-deny' ? 'deny' : 'allow', undefined, { id: 'bot', name: 'Fixture' }, undefined, { allowForTask: true, receipt })).toBe(mode === 'failed-delivery' ? 'unavailable' : mode === 'open-deny' ? 'rejected' : 'allowed-once');
+  expect(bulkAnsweredCards.has(row.id)).toBe(mode === 'replayed-allow');
   if (mode === 'open-allow') {
     expect(grant).toHaveBeenCalledExactlyOnceWith('bot', 'thread', card.taskAllowKey);
     expect(recipients).toHaveBeenCalledExactlyOnceWith('bot', original, 'thread');

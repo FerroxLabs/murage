@@ -3,10 +3,14 @@
 // Image generation v2 (A.1 to A.7, delivery): per-model limits refused
 // before the card with numbers, size by intent, quality aliases, n, formats,
 // the Flux catalogue, streaming and jobs. No real key, no network.
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FluxBudgetReached } from "./voice/flux-budget.ts";
+import { parseFluxImageCatalogue } from "../shared/image-capabilities.ts";
 import { IMAGE_RESPONSE_MAX_BYTES, ImageGenerationService, imageApprovalSubtitle, imageModelsForBots, imageResultSummary, imageResponseCap, type ImageConnection, type ImageProvider, type ImageOperationDetails } from "./image-generation.ts";
 
+// These use flux-image-fast, which Flux ends on 2027-01-04.
+beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-28T12:00:00Z") }); });
+afterEach(() => { vi.useRealTimers(); });
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 /** A PNG whose header says `width` x `height` (enough for the header reader). */
 function pngOf(width: number, height: number): Buffer {
@@ -81,8 +85,14 @@ describe("A.4 size by intent", () => {
     expect(result.metadata.summary).toContain("1152x2048 asked, 1024x1024 rendered.");
   });
   it("refuses a portrait on a square-only Flux model, naming the nearest and the models that render it natively", async () => {
-    const message = await refused(fixture("flux"), { model: "flux-image-gpt25-sunburst", aspectRatio: "9:16" }, "unsupported-size", "The nearest it can do is 1024x1024.");
-    expect(message).toContain('fit: "exact"'); expect(message).toContain("Models on this connection that render it natively: flux-image-fast.");
+    const unlisted = await refused(fixture("flux"), { model: "flux-image-gpt25-sunburst", aspectRatio: "9:16" }, "unsupported-size", "The nearest it can do is 1024x1024.");
+    expect(unlisted).toContain('fit: "exact"'); // FLUXIMAGEFAST: the one that could ends in January, so it is suggested to nobody
+    expect(unlisted).not.toContain("flux-image-fast");
+    const wide = { contract: 1, kind: "image-catalogue", data: [{ id: "flux-image-wide", operations: ["generate"], maxPromptChars: 2000, sizeRule: { kind: "free", multiple: 32, minRatio: 1 / 3, maxRatio: 3, maxPixels: 4_194_304, maxEdge: 4096, minPixels: 65_536 } }] };
+    const f = fixture("flux", { fluxCatalogue: true });
+    f.fetcher.mockImplementation(async () => json(wide));
+    const message = await refused(f, { model: "flux-image-gpt25-sunburst", aspectRatio: "9:16" }, "unsupported-size", "The nearest it can do is 1024x1024.");
+    expect(message).toContain('fit: "exact"'); expect(message).toContain("Models on this connection that render it natively: flux-image-wide.");
     await refused(fixture(), { aspectRatio: "1:8" }, "unsupported-size", "1:8 is outside this model's 1:3 to 3:1 range. The nearest it can do is 1:3.");
   });
   it("renders the nearest size and crops and resizes it here for fit exact", async () => {
@@ -99,6 +109,18 @@ describe("A.4 size by intent", () => {
     expect(f.body().generationConfig).toEqual({ responseModalities: ["IMAGE"], imageConfig: { aspectRatio: "9:16", imageSize: "2K" }, seed: 7 });
     await f.service.generate({ ...f.request, aspectRatio: "1:8", resolution: "max" }, f.hooks);
     expect((f.body(1).generationConfig as { imageConfig: unknown }).imageConfig).toEqual({ aspectRatio: "1:8", imageSize: "4K" });
+  });
+});
+
+// FLUXIMAGEFAST: Flux ends flux-image-fast about 5 January. A saved or named pick still runs until Flux refuses it.
+describe("the image model Flux is ending", () => {
+  it("runs when it is named, and a fetched list that makes it the default falls back to flux-image", async () => {
+    const f = fixture("flux");
+    await f.service.generate({ ...f.request, model: "flux-image-fast" }, f.hooks);
+    expect(f.body()).toMatchObject({ model: "flux-image-fast" });
+    const catalogue = parseFluxImageCatalogue({ contract: 1, kind: "image-catalogue", default_model: "flux-image-fast", data: [{ id: "flux-image-fast", operations: ["generate"] }, { id: "flux-image", operations: ["generate"] }] })!;
+    expect(catalogue.entries.map(entry => entry.id)).toContain("flux-image-fast");
+    expect(catalogue.defaultModel).toBeUndefined();
   });
 });
 
@@ -137,19 +159,19 @@ describe("A.7 n, formats, background, seed and negative prompt", () => {
     expect(f.body()).toMatchObject({ n: 4 }); expect(f.body()).not.toHaveProperty("stream");
     expect(f.publish).toHaveBeenCalledTimes(4); expect(result.artifacts).toHaveLength(4);
     expect(f.publish.mock.calls.map(call => (call[1] as { imageIndex: number }).imageIndex)).toEqual([0, 1, 2, 3]);
-    expect(imageApprovalSubtitle(f.reserve.mock.calls[0]![0])).toMatch(/^4 images · openai · gpt-image-2/);
-    expect(imageResultSummary(result.metadata)).toMatch(/^4 images with gpt-image-2/);
+    expect(imageApprovalSubtitle(f.reserve.mock.calls[0]![0])).toMatch(/^4 images · openai · gpt-image-2.6-flare/);
+    expect(imageResultSummary(result.metadata)).toMatch(/^4 images with gpt-image-2.6-flare/);
   });
   it("refuses what a model does not take, plainly and before the card", async () => {
     await refused(fixture("flux"), { n: 2 }, "unsupported-parameter", "flux-image makes at most 1 image per request.");
     await refused(fixture("flux"), { outputFormat: "jpeg" }, "unsupported-parameter", "returns png, not jpeg");
-    await refused(fixture(), { background: "transparent" }, "unsupported-parameter", "does not take a transparent background");
+    await refused(fixture("xai"), { model: "grok-imagine-image-2.0", background: "transparent" }, "unsupported-parameter", "does not take a transparent background");
     await refused(fixture("flux"), { seed: 42 }, "unsupported-parameter", "This model does not take a seed. Nothing was sent. Leave seed out or no other model on this connection takes one.");
     await refused(fixture(), { outputCompression: 50 }, "unsupported-parameter", "needs output_format jpeg or webp");
   });
   it("sends format, compression and background where supported", async () => {
-    const f = fixture(); await f.service.generate({ ...f.request, model: "gpt-image-1", outputFormat: "webp", outputCompression: 80, background: "transparent" }, f.hooks);
-    expect(f.body()).toMatchObject({ model: "gpt-image-1", output_format: "webp", output_compression: 80, background: "transparent" });
+    const f = fixture(); await f.service.generate({ ...f.request, model: "gpt-image-2.5-flare", outputFormat: "webp", outputCompression: 80, background: "transparent" }, f.hooks);
+    expect(f.body()).toMatchObject({ model: "gpt-image-2.5-flare", output_format: "webp", output_compression: 80, background: "transparent" });
     expect(imageApprovalSubtitle(f.reserve.mock.calls[0]![0])).toContain("Format: webp, compression 80. Transparent background.");
   });
   it("adds a negative prompt as an Avoid: line, counts it and says so", async () => {
@@ -289,7 +311,8 @@ describe("list_image_models for bots", () => {
     }
     const flux = imageModelsForBots(await fixture("flux").service.getCatalog("flux")) as Array<Record<string, unknown>>;
     expect(flux.find(model => model.id === "flux-image-gpt25-sunburst-med")).toEqual(expect.objectContaining({ aliasOf: "flux-image-gpt25-sunburst", quality: "medium", sizes: ["1024x1024"] }));
-    expect(flux.find(model => model.id === "flux-image-fast")).toMatchObject({ capabilities: { maxPromptChars: 2000, sizeRuleText: expect.stringContaining("multiples of 32"), supports: { n: 1 } } });
+    expect(flux.find(model => model.id === "flux-image-lite")).toMatchObject({ capabilities: { maxPromptChars: 32000, supports: { n: 1 } } });
+    expect(flux.some(model => model.id === "flux-image-fast")).toBe(false); // Flux ends it on 2027-01-04
   });
 });
 
@@ -297,7 +320,7 @@ describe("coordinator additions", () => {
   it("names the connection by its label on the card, never its raw id", async () => {
     const f = fixture(); await f.service.generate(f.request, { ...f.hooks, connectionLabel: "Studio OpenAI" });
     const subtitle = imageApprovalSubtitle(f.reserve.mock.calls[0]![0]);
-    expect(subtitle).toMatch(/^One image · Studio OpenAI · gpt-image-2/); expect(f.reserve.mock.calls[0]![0].connectionId).toBe("openai");
+    expect(subtitle).toMatch(/^One image · Studio OpenAI · gpt-image-2.6-flare/); expect(f.reserve.mock.calls[0]![0].connectionId).toBe("openai");
     expect(imageApprovalSubtitle({ connectionId: "model:1234", provider: "openai", model: "m", operation: "generate", count: 1, referenceCount: 0 })).not.toContain("model:1234");
   });
   it("says plainly why Gemini returned no image, with the provider's reason code", async () => {
@@ -403,8 +426,8 @@ describe("review fixes: delivery and sizes", () => {
 describe("review round 2", () => {
   it("does not treat the daily check preference as a settings change for a running render", async () => {
     const { imageSettingsIdentity } = await import("./image-generation.ts");
-    expect(imageSettingsIdentity({ enabled: true, connectionId: "openai", model: "gpt-image-2", dailyProbe: false }))
-      .toBe(imageSettingsIdentity({ enabled: true, connectionId: "openai", model: "gpt-image-2", dailyProbe: true }));
+    expect(imageSettingsIdentity({ enabled: true, connectionId: "openai", model: "gpt-image-2.6-flare", dailyProbe: false }))
+      .toBe(imageSettingsIdentity({ enabled: true, connectionId: "openai", model: "gpt-image-2.6-flare", dailyProbe: true }));
     expect(imageSettingsIdentity({ enabled: true, model: "a" })).not.toBe(imageSettingsIdentity({ enabled: true, model: "b" }));
   });
 });

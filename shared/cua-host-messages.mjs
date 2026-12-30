@@ -6,6 +6,7 @@
 export const HOST_DESKTOP = "murage:host-desktop";
 export const HOST_DESKTOP_READY = "murage:host-desktop-ready";
 export const CUA_GENERATION = "murage:cua-generation";
+export const CUA_PREVIOUS = "murage:cua-previous";
 export const CUA_STUCK = "murage:cua-stuck";
 export const CUA_INTEGRITY = "murage:cua-integrity";
 
@@ -47,6 +48,7 @@ export function parseHostMessage(message) {
         return { type: CUA_GENERATION, retired: message.retired, exitConfirmed: true };
       }
       return null;
+    case CUA_PREVIOUS:
     case CUA_STUCK:
     case CUA_INTEGRITY:
       return keys === "generation,type" && GENERATION.test(message.generation) ? { type: message.type, generation: message.generation } : null;

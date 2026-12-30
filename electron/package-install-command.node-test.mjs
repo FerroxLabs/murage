@@ -11,14 +11,18 @@ import test from "node:test";
 import {
   HAND_OFF_PACKAGE_TYPES,
   linuxPackageType,
+  commandOnSystem,
   packageInstallCommand,
   shellQuote,
   stagedInstallFile,
 } from "./package-install-command.mjs";
 import { safeWipeSync } from "../server/testing/safe-wipe.mjs";
 
+// These run on Windows, macOS and Linuxes without apt too: the system's own answer is not what they test.
+const withApt = (name) => name === "apt-get";
+
 test("the Ubuntu command resolves dependencies", () => {
-  const command = packageInstallCommand("deb", "/home/u/.cache/murage-updater/pending/x.deb");
+  const command = packageInstallCommand("deb", "/home/u/.cache/murage-updater/pending/x.deb", withApt);
 
   assert.equal(
     command,
@@ -32,7 +36,7 @@ test("the Ubuntu command resolves dependencies", () => {
 
 test("every hand-off package type has a command", () => {
   for (const packageType of HAND_OFF_PACKAGE_TYPES) {
-    assert.match(packageInstallCommand(packageType, "/tmp/pkg"), /^sudo \S+/);
+    assert.match(packageInstallCommand(packageType, "/tmp/pkg", withApt), /^sudo \S+/);
   }
   assert.throws(() => packageInstallCommand("snap", "/tmp/pkg"), /No install command/);
 });
@@ -97,7 +101,7 @@ test("the quoted path survives a shell round-trip", { skip: posixShell }, () => 
 
 test("the whole command parses into the arguments apt-get would receive", { skip: posixShell }, () => {
   const file = "/home/o'brien/.cache/murage-updater/pending/Murage-0.1.44-amd64.deb";
-  const command = packageInstallCommand("deb", file);
+  const command = packageInstallCommand("deb", file, withApt);
 
   // Replace the privileged verb with a printer, then confirm the shell hands
   // it exactly the flags and the one path.
@@ -181,4 +185,19 @@ test("a build with nothing to identify it keeps the restart path", () => {
     }),
     null,
   );
+});
+
+// up2-1225 #8517: our .deb unpacked on a Linux without apt.
+test("no apt-get command is handed over on a system without apt", () => {
+  const without = () => false;
+  assert.throws(() => packageInstallCommand("deb", "/tmp/Murage.deb", without), /no apt.*AppImage/);
+  assert.match(packageInstallCommand("deb", "/tmp/Murage.deb", (name) => name === "apt-get"), /^sudo apt-get install/);
+  assert.match(packageInstallCommand("rpm", "/tmp/Murage.rpm", without), /^sudo rpm/);
+});
+
+test("a command is looked for in every PATH folder and the system folders", () => {
+  const seen = [];
+  assert.equal(commandOnSystem("apt-get", "/opt/a:/opt/b", (path) => (seen.push(path), path === "/usr/bin/apt-get")), true);
+  assert.deepEqual(seen.slice(0, 2), ["/opt/a/apt-get", "/opt/b/apt-get"]);
+  assert.equal(commandOnSystem("apt-get", undefined, () => false), false);
 });

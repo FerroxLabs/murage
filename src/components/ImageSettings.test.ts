@@ -84,6 +84,13 @@ describe("imageModelOptionLabel", () => {
 });
 
 describe("ImageSettingsView", () => {
+  it("offers no model that is about to end, keeps a saved one shown, and says in one line what happens to it", () => {
+    const ending: ImageModel = { ...flux, id: "flux-image-fast", label: "FLUX.2 (fast)", ending: true };
+    expect(render(snapshot("flux", "flux", [flux, ending], flux.id))).not.toContain("flux-image-fast");
+    const saved = render({ ...snapshot("flux", "flux", [flux, ending], ending.id), modelNotice: "Flux ends it." });
+    expect(saved).toContain('value="flux-image-fast" selected');
+    expect(saved).toMatch(/<p role="status"[^>]*>Flux ends it\.<\/p>/);
+  });
   it("shows OpenAI as create-and-edit with the shared reference cap", () => {
     const html = render(snapshot("openai", "openai", [openai], "gpt-image-2"));
     expect(capabilityLine(html)[1]).toBe("edits");
@@ -94,6 +101,9 @@ describe("ImageSettingsView", () => {
   });
   it("keeps Flux usable for generation while naming why editing is unavailable", () => {
     const html = render(snapshot("flux", "flux", [flux], "flux-image-gpt2"));
+    // 1.0.28: a choice that spends Flux credit says so, and only that one.
+    expect(html).toContain(">flux label · Flux credit</option>");
+    expect(render(snapshot("openai", "openai", [openai], "gpt-image-2"))).not.toContain("Flux credit");
     expect(capabilityLine(html)[1]).toBe("generates");
     expect(html).toContain("Creates images only. Flux Router offers image generation only. It has no reference-edit contract.");
     expect(html).not.toContain("Creates and edits");
@@ -202,9 +212,11 @@ describe("review round 2: size rules in the reader's language", () => {
   it("says every size rule through the catalogue, word for word with the server's English", async () => {
     const { imageSizeRuleWords } = await import("./ImageSettings");
     const shared = await import("../../shared/image-capabilities");
-    for (const [provider, id] of [["openai", "gpt-image-2"], ["google", "gemini-3.1-flash-image"], ["xai", "grok-imagine-image-2.0"], ["openai", "gpt-image-1"]] as const) {
+    for (const [provider, id] of [["openai", "gpt-image-2"], ["google", "gemini-3.1-flash-image"], ["xai", "grok-imagine-image-2.0"], ["openai", "gpt-image-2.6-flare"]] as const) {
       const capabilities = shared.builtInImageCapabilities(provider, id)!;
       expect(imageSizeRuleWords(capabilities.sizeRule)).toBe(shared.describeSizeRule(capabilities.sizeRule));
     }
+    const list = shared.fluxBuiltInModels().find((model) => model.capabilities.sizeRule.kind === "list")!.capabilities.sizeRule;
+    expect(imageSizeRuleWords(list)).toBe(shared.describeSizeRule(list));
   });
 });

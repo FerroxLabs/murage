@@ -40,6 +40,13 @@ afterEach(async () => {
 });
 
 describe("missing Muse admission (isolated, no inference)", () => {
+  it("Muse present but unable to start offers repair", async () => {
+    const cli = join(scratch(), "broken");
+    writeFileSync(cli, "#!/usr/bin/env node\nprocess.exit(1);\n", { mode: 0o755 });
+    const instance = await make(cli);
+    expect(await instance.snapshot()).toMatchObject({ state: "unavailable", setupAction: "repair" });
+  });
+
   it("one hour: concurrent status, catalog and session requests never spawn or warn while not installed", async () => {
     let now = Date.now(); vi.spyOn(Date, "now").mockImplementation(() => now);
     const spawn = vi.spyOn(procs, "spawnCli");
@@ -213,4 +220,16 @@ describe("missing Muse admission (isolated, no inference)", () => {
     expect(last).toContain("(deny mach-lookup"); expect(last).toContain("(deny iokit-open"); expect(last).not.toContain("appleevent-send");
     expect(profiles.length).toBeGreaterThan(1);
   }, 40000);
+});
+
+it.each(["setInterval(() => {}, 1000)", "process.exit(0)"])("an unanswered Muse version probe retries without Repair (%s)", async script => {
+  const cli = join(scratch(), "muse");
+  writeFileSync(cli, `#!/usr/bin/env node\nif (process.argv.includes("--version")) ${script};\n`, { mode: 0o755 });
+  const instance = await make(cli);
+  const reading = await instance.snapshot();
+  writeFileSync(cli, '#!/usr/bin/env node\nconsole.log("1.2.3");\n');
+  expect(await instance.snapshot()).toMatchObject({ state: "available", version: "1.2.3" });
+  expect(reading).toMatchObject({ state: "unavailable", authUnverified: true });
+  expect(reading.setupAction).toBeUndefined();
+  expect(reading.authenticated).toBeUndefined();
 });

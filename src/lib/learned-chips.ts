@@ -6,7 +6,7 @@
 // learning events (GET /api/bots/:id/lessons?threadId=), so nothing here
 // invents one.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "@/state/store";
+import { api, useStore, visibleMessages } from "@/state/store";
 import { REMEMBERED_EVENT, TEMPLATE_COUNTS, type ChipItem } from "../../shared/learned-chip";
 import { requestLearningAction } from "./memory-learning";
 
@@ -17,10 +17,13 @@ export const chipsPath = (botId: string, threadId: string) => `/api/bots/${encod
 /** The chips under one thread's replies, by reply id, in the order stored. */
 export async function fetchChips(request: Request, botId: string, threadId: string): Promise<Map<string, ChipItem[]>> {
   const answer = await request(chipsPath(botId, threadId));
+  if (!Array.isArray(answer?.chips)) throw new Error("Missing reply details");
   const out = new Map<string, ChipItem[]>();
-  for (const item of Array.isArray(answer?.chips) ? answer.chips as ChipItem[] : []) {
+  for (const item of answer.chips as ChipItem[]) {
     if (!item?.eventId || !item.replyMessageId) continue; // no stored event, no chip
-    out.set(item.replyMessageId, [...(out.get(item.replyMessageId) ?? []), item]);
+    const list = out.get(item.replyMessageId);
+    if (list) list.push(item);
+    else out.set(item.replyMessageId, [item]);
   }
   return out;
 }
@@ -54,7 +57,7 @@ export function rememberedItemFromFrame(frame: unknown): { botId: string; thread
 /** The list with one more item under its reply. An item already there (same event) is not added twice,
  * so a reply keeps one chip and the chip merges its items. */
 export function withChipItem(map: ReadonlyMap<string, readonly ChipItem[]>, item: ChipItem): Map<string, readonly ChipItem[]> {
-  const next = new Map<string, readonly ChipItem[]>(Array.from(map, ([reply, items]) => [reply, [...items]] as const));
+  const next = new Map(map);
   const list = next.get(item.replyMessageId) ?? [];
   if (!list.some(existing => existing.eventId === item.eventId)) next.set(item.replyMessageId, [...list, item]);
   return next;
@@ -77,11 +80,22 @@ export interface LearnedChipHandlers {
 export function chipHandlers(request: Request, botId: string): LearnedChipHandlers {
   const act = async (action: "learning-undo" | "learning-keep", item: ChipItem) => { await requestLearningAction(request, { action, eventId: item.eventId }); };
   return {
-    // Forget on an entry the owner has edited since: the activation no longer matches it, so archive what is there now.
-    undo: item => item.kind === "remembered" && item.edited && item.recordId && item.recordVersion !== undefined
-      ? request("/api/memory/action", { method: "POST", body: JSON.stringify({ action: "archive", id: item.recordId, version: item.recordVersion }) }).then(() => undefined)
-      : act("learning-undo", item),
-    keep: item => act("learning-keep", item),
+    async undo(item) {
+      if (item.kind === "lesson") {
+        if (!item.lessonId || item.lessonVersion === undefined) throw new Error("Missing lesson version");
+        await request(`/api/bots/${encodeURIComponent(botId)}/lessons/${encodeURIComponent(item.lessonId)}`, {
+          method: "DELETE", headers: { "Idempotency-Key": newKey() }, body: JSON.stringify({ expectedRevision: item.lessonVersion }),
+        });
+      } else if (item.kind === "remembered" && item.edited) {
+        if (!item.recordId || !item.recordVersion) throw new Error("Missing memory version");
+        await request("/api/memory/action", { method: "POST", body: JSON.stringify({ action: "archive", id: item.recordId, version: item.recordVersion }) });
+      } else await act("learning-undo", item);
+    },
+    async keep(item) {
+      if (item.kind !== "remembered") return act("learning-keep", item);
+      if (!item.recordId || !item.recordVersion) throw new Error("Missing memory version");
+      await request("/api/memory/action", { method: "POST", body: JSON.stringify({ action: "restore-archive", id: item.recordId, version: item.recordVersion }) });
+    },
     async keepSuggestion(item) {
       if (!item.lessonId || item.lessonVersion === undefined) throw new Error("This cannot be kept here.");
       await request(`/api/bots/${encodeURIComponent(botId)}/learning/suggestions/${encodeURIComponent(item.lessonId)}/apply`, {
@@ -106,49 +120,15 @@ export interface ThreadChips {
   byReply: ReadonlyMap<string, readonly ChipItem[]>;
   handlers: LearnedChipHandlers;
   reload(): void;
+  readBack(item: ChipItem): Promise<ChipItem | null | undefined>;
+  botId?: string;
+  scope: string;
+  latest?: string;
+  speakers: ReadonlyMap<string, string>;
 }
 
-/** Reads this conversation's chips when it opens and again each time the bot
- * settles (a lesson or a kept moment is stored during or right after a turn).
- * A memory the worker stores seconds or minutes later arrives as a live event
- * and is attached under its own reply at once; `hold` lets the chat keep the
- * reader's place first, because the chip must never scroll the view.
- * A failed read is an empty list: no stored event, no chip. */
 export function useThreadChips(botId: string, threadId: string, busy: boolean, hold?: { before(): void }): ThreadChips {
-  const [byReply, setByReply] = useState<ReadonlyMap<string, readonly ChipItem[]>>(new Map());
-  const current = useRef({ botId, threadId });
-  current.current = { botId, threadId };
-  const holdRef = useRef(hold);
-  holdRef.current = hold;
-  // Chips that arrived live, with when. A read that began before one arrived may not know it yet.
-  const live = useRef(new Map<string, { item: ChipItem; at: number }>());
-  const reload = useCallback(() => {
-    const startedAt = Date.now();
-    fetchChips(api, botId, threadId).then(map => {
-      if (current.current.botId !== botId || current.current.threadId !== threadId) return;
-      let merged = map as ReadonlyMap<string, readonly ChipItem[]>;
-      for (const [eventId, entry] of live.current) {
-        if (entry.at <= startedAt) live.current.delete(eventId);
-        else merged = withChipItem(merged, entry.item);
-      }
-      setByReply(merged);
-    }, () => { /* an empty list is the honest fallback */ });
-  }, [botId, threadId]);
-  useEffect(() => { setByReply(new Map()); live.current.clear(); }, [botId, threadId]);
-  useEffect(() => { if (!busy) reload(); }, [reload, busy]);
-  useEffect(() => {
-    const onRemembered = (event: Event) => {
-      const parsed = rememberedItemFromFrame((event as CustomEvent).detail);
-      if (!parsed || parsed.botId !== botId || parsed.threadId !== threadId) return;
-      live.current.set(parsed.item.eventId, { item: parsed.item, at: Date.now() });
-      holdRef.current?.before();
-      setByReply(map => withChipItem(map, parsed.item));
-    };
-    window.addEventListener(REMEMBERED_EVENT, onRemembered);
-    return () => window.removeEventListener(REMEMBERED_EVENT, onRemembered);
-  }, [botId, threadId]);
-  const handlers = useMemo(() => chipHandlers(api, botId), [botId]);
-  return useMemo(() => ({ byReply, handlers, reload }), [byReply, handlers, reload]);
+  return useChips([botId], threadId, busy, hold, botId);
 }
 
 // ---- Rooms: several member bots share one thread; the ledger is per bot. ----
@@ -160,8 +140,17 @@ export function tagChipItems(map: ReadonlyMap<string, readonly ChipItem[]>, botI
 
 /** Several members' chip maps as one, by reply id; an event already there is not added twice. */
 export function mergeChipMaps(maps: ReadonlyArray<ReadonlyMap<string, readonly ChipItem[]>>): Map<string, readonly ChipItem[]> {
-  let out = new Map<string, readonly ChipItem[]>();
-  for (const map of maps) for (const items of map.values()) for (const item of items) out = withChipItem(out, item);
+  const out = new Map<string, ChipItem[]>();
+  const seen = new Set<string>();
+  for (const map of maps) for (const [reply, items] of map) {
+    const list = out.get(reply) ?? [];
+    for (const item of items) {
+      if (seen.has(item.eventId)) continue;
+      seen.add(item.eventId);
+      list.push(item);
+    }
+    out.set(reply, list);
+  }
   return out;
 }
 
@@ -181,42 +170,103 @@ export function roomChipHandlers(request: Request, fallbackBotId: string): Learn
   return { undo: item => forItem(item).undo(item), keep: item => forItem(item).keep(item), edit: (item, text) => forItem(item).edit(item, text), keepSuggestion: item => forItem(item).keepSuggestion(item) };
 }
 
-/** `useThreadChips` for a room: the chips of every member under the room's replies. */
 export function useRoomChips(memberBotIds: readonly string[], threadId: string, busy: boolean, hold?: { before(): void }): ThreadChips {
-  const [byReply, setByReply] = useState<ReadonlyMap<string, readonly ChipItem[]>>(new Map());
-  const idsKey = memberBotIds.join("|");
-  const ids = useMemo(() => (idsKey ? idsKey.split("|") : []), [idsKey]);
-  const current = useRef({ idsKey, threadId });
-  current.current = { idsKey, threadId };
+  return useChips(memberBotIds, threadId, busy, hold);
+}
+
+const empty = new Map<string, readonly ChipItem[]>();
+function useChips(members: readonly string[], threadId: string, busy: boolean, hold?: { before(): void }, botId?: string): ThreadChips {
+  const { state } = useStore();
+  const scope = JSON.stringify([threadId, botId, members]);
+  const ids = useMemo(() => [...members], [scope]);
+  const bot = botId && state.bots.find(b => b.id === botId && b.threadId === threadId);
+  const messages = bot ? visibleMessages(bot) : state.groups.find(g => g.threadId === threadId)?.messages;
+  const speakers = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of messages ?? []) {
+      const id = botId ?? m.from?.botId;
+      if (m.role === "bot" && id && ids.includes(id) && !m.withheldFromBots) map.set(m.id, id);
+    }
+    return map;
+  }, [botId, ids, messages]);
+  let last;
+  for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) {
+    const row = messages![i]!;
+    if (row.role === "user" || row.kind === "text") { last = row; break; }
+  }
+  const latest = last && speakers.has(last.id) ? last.id : undefined;
+  const [shown, setShown] = useState({ scope, map: empty });
+  const sequence = useMemo(() => ({ current: 0, live: true }), [scope]);
   const holdRef = useRef(hold);
   holdRef.current = hold;
-  const live = useRef(new Map<string, { item: ChipItem; at: number }>());
-  const reload = useCallback(() => {
-    const startedAt = Date.now();
-    fetchRoomChips(api, ids, threadId).then(map => {
-      if (current.current.idsKey !== idsKey || current.current.threadId !== threadId) return;
-      let merged = map as ReadonlyMap<string, readonly ChipItem[]>;
-      for (const [eventId, entry] of live.current) {
-        if (entry.at <= startedAt) live.current.delete(eventId);
-        else merged = withChipItem(merged, entry.item);
+  const read = useCallback(async (item?: ChipItem) => {
+    if (!sequence.live) return;
+    const ticket = ++sequence.current;
+    const owner = item?.botId ?? botId;
+    try {
+      const unavailable = new Set<string>();
+      const lists = await Promise.all(ids.map(async id => {
+        try {
+          const map = await fetchChips(api, id, threadId);
+          return botId ? map : tagChipItems(map, id);
+        } catch (error) {
+          if (owner === id) throw error;
+          unavailable.add(id);
+          return empty;
+        }
+      }));
+      if (ticket !== sequence.current) return;
+      const map = botId ? lists[0]! : mergeChipMaps(lists);
+      let current = item && map.get(item.replyMessageId)?.find(row => row.eventId === item.eventId && row.botId === item.botId);
+      if (!current && item?.kind === "remembered" && item.recordId && item.recordVersion) {
+        const { record } = await api("/api/memory/action", { method: "POST", body: JSON.stringify({ action: "inspect", id: item.recordId, version: item.recordVersion }) });
+        if (ticket !== sequence.current || record?.id !== item.recordId || record.version !== item.recordVersion) return;
+        if (record.state === "archived" && record.text) {
+          current = { ...item, text: "", state: "undone", actions: { ...item.actions, restorable: true } };
+        }
       }
-      setByReply(merged);
-    }, () => { /* an empty list is the honest fallback */ });
-  }, [ids, idsKey, threadId]);
-  useEffect(() => { setByReply(new Map()); live.current.clear(); }, [idsKey, threadId]);
-  useEffect(() => { if (!busy && ids.length) reload(); }, [reload, busy, ids.length]);
-  useEffect(() => {
-    const onRemembered = (event: Event) => {
-      const parsed = rememberedItemFromFrame((event as CustomEvent).detail);
-      if (!parsed || !roomFrameAccepted(parsed, ids, threadId)) return;
-      const item = { ...parsed.item, botId: parsed.botId };
-      live.current.set(item.eventId, { item, at: Date.now() });
       holdRef.current?.before();
-      setByReply(map => withChipItem(map, item));
+      setShown(previous => {
+        if (!unavailable.size || previous.scope !== scope) return { scope, map };
+        // A failed read says nothing about removal. Keep only those members' last known rows.
+        const kept = new Map<string, ChipItem[]>();
+        for (const [reply, items] of previous.map) {
+          const rows = items.filter(row => row.botId && unavailable.has(row.botId));
+          if (rows.length) kept.set(reply, rows);
+        }
+        return { scope, map: mergeChipMaps([map, kept]) };
+      });
+      return current ?? null;
+    } catch { return undefined; }
+  }, [ids, botId, threadId, scope, sequence]);
+  const reload = useCallback(() => { void read(); }, [read]);
+  useEffect(() => {
+    sequence.live = true;
+    const invalidate = () => {
+      ++sequence.current;
+      setShown({ scope, map: empty });
+      reload();
     };
-    window.addEventListener(REMEMBERED_EVENT, onRemembered);
-    return () => window.removeEventListener(REMEMBERED_EVENT, onRemembered);
-  }, [ids, threadId]);
-  const handlers = useMemo(() => roomChipHandlers(api, ids[0] ?? ""), [ids]);
-  return useMemo(() => ({ byReply, handlers, reload }), [byReply, handlers, reload]);
+    const remembered = (event: Event) => {
+      const parsed = rememberedItemFromFrame((event as CustomEvent).detail);
+      if (!parsed) return;
+      if (botId) {
+        if (parsed.botId !== botId || parsed.threadId !== threadId) return;
+      } else if (!roomFrameAccepted(parsed, ids, threadId)) return;
+      reload();
+    };
+    window.addEventListener(REMEMBERED_EVENT, remembered);
+    window.addEventListener("murage:memory-forgotten", invalidate);
+    window.addEventListener("focus", reload);
+    return () => {
+      sequence.live = false;
+      ++sequence.current;
+      window.removeEventListener(REMEMBERED_EVENT, remembered);
+      window.removeEventListener("murage:memory-forgotten", invalidate);
+      window.removeEventListener("focus", reload);
+    };
+  }, [ids, scope, botId, threadId, reload, sequence]);
+  useEffect(() => { if (!busy) reload(); }, [busy, reload]);
+  const handlers = useMemo(() => botId ? chipHandlers(api, botId) : roomChipHandlers(api, ids[0] ?? ""), [botId, ids]);
+  return { scope, botId, speakers, latest, byReply: shown.scope === scope ? shown.map : empty, handlers, reload, readBack: read };
 }

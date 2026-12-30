@@ -121,14 +121,13 @@ posixOnly("q1026-proj-ui through the booted server", () => {
   });
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-  it("S1 New project: the server holds a chat-mode project named from what it is for, led by the one bot, saving in the picked folder", async () => {
+  it("A15 S1 New project: the server holds a chat-mode project named from what it is for, led by the one bot, saving in the picked folder", async () => {
     vi.stubGlobal("muragebox", { pickFolder: vi.fn(async () => folder) });
     const before = new Set((await roster()).groups.map((group) => group.id));
     mount(h(NewProjectDialog, { onClose: vi.fn() }));
     await vi.waitFor(() => { if (!document.querySelector("#project-new-form")?.textContent?.includes("Lead fixture")) throw new Error("options not loaded"); }, { timeout: 10000 }).catch(() => {});
     const form = document.querySelector<HTMLFormElement>("#project-new-form")!;
-    const add = button("+ Add folder", form);
-    if (add) await click(add);
+    await click(button("Add folder", form));
     const what = form.querySelector<HTMLInputElement | HTMLTextAreaElement>("input:not([type]), input[type=text], textarea")!;
     const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(what), "value")!.set!;
     await act(async () => { setter.call(what, "Plan the Lisbon book launch"); what.dispatchEvent(new Event("input", { bubbles: true })); });
@@ -138,8 +137,8 @@ posixOnly("q1026-proj-ui through the booted server", () => {
     await vi.waitFor(async () => { created = (await roster()).groups.find((group) => !before.has(group.id)); if (!created) throw new Error("not created yet"); }, { timeout: 10000 }).catch(() => {});
     expect(created, "Create reached the server and made a project").toBeTruthy();
     const project = await remote("GET", `/api/groups/${created!.id}/project`);
-    // The create route keeps chat mode as a "conversation" project with no board (server/project-new.ts createProjectRows).
-    expect(project.settings, "chat mode, led by the one bot").toMatchObject({ mode: "conversation", parts: { board: false }, leadBotId: leadId });
+    // The create route keeps chat mode as a "conversation" project with its board (server/project-new.ts createProjectRows).
+    expect(project.settings, "chat mode, led by the one bot").toMatchObject({ mode: "conversation", parts: { board: true, review: true, digest: false }, leadBotId: leadId });
     expect(created!.name, "named from what it is for").toBe("Lisbon book launch");
     expect(created!.memberIds).toEqual([leadId]);
     expect(project.settings.workRoots.map((root: { path: string }) => root.path), "saves in the picked folder").toEqual([realpathSync(folder)]);
@@ -176,16 +175,20 @@ posixOnly("q1026-proj-ui through the booted server", () => {
     expect(group, "the seeded project on the server").toBeTruthy();
     mount(h(GroupView, { group: group! }));
     await flush();
-    const name = seeded.split("/").pop();
-    await vi.waitFor(() => { if (!button(`📁 ${name}`)) throw new Error("project not read yet"); }, { timeout: 5000 }).catch(() => {});
+    const name = seeded.split(/[\\/]/).pop()!;
+    const folderChip = () => [...document.querySelectorAll<HTMLButtonElement>('header button')].find(el =>
+      el.getAttribute("aria-label") === name && el.title === seeded && Boolean(el.querySelector("svg")));
+    await vi.waitFor(() => expect(folderChip()).toBeTruthy(), { timeout: 5000 });
     const seen = {
       headerRows: document.querySelectorAll("h1").length,
       oldBoardTab: [...document.querySelectorAll('[role="tab"]')].some((el) => el.textContent?.trim() === "Board"),
       sideTabs: [...(panel()?.querySelectorAll('[role="tab"]') ?? [])].map((el) => el.textContent),
       mainListed: [...(panel()?.querySelectorAll('[role="tabpanel"] button') ?? [])].some((el) => /^Main/.test(el.textContent?.trim() ?? "")),
-      folderChip: Boolean(button(`📁 ${name}`)),
+      folderChip: Boolean(folderChip()),
       contextSavesHere: false,
     };
+    await click(folderChip());
+    expect(panel()?.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Context");
     await openContext();
     seen.contextSavesHere = (panel()?.querySelector('section[aria-label="Sources"]')?.textContent ?? "").includes(`${name} Saves here`);
     // One behavioural read of the page the server's project gets; a page without the side panel fails here, not at a missing control.
@@ -217,6 +220,8 @@ posixOnly("q1026-proj-ui through the booted server", () => {
     expect(list()?.textContent ?? "", "Project settings > Memory lists the server's project memory").toContain(held[0]!.text);
     const row = [...list()!.querySelectorAll("li")].find((li) => li.textContent?.includes(held[0]!.text))!;
     await click(button("Forget", row));
+    expect((await partition("seeded-project")).map(record => record.id)).toContain(held[0]!.id);
+    await click(button("Forget this?", row));
     await vi.waitFor(async () => { if ((await partition("seeded-project")).some((record) => record.id === held[0]!.id)) throw new Error("still held"); }, { timeout: 5000 }).catch(() => {});
     expect((await partition("seeded-project")).map((record) => record.id), "forgotten on the server").not.toContain(held[0]!.id);
     expect(list()?.textContent ?? "", "and gone from the list").not.toContain(held[0]!.text);
@@ -235,13 +240,19 @@ posixOnly("q1026-proj-ui through the booted server", () => {
     try {
       mount(h(ProjectSettingsDialog, { group, members: fixture.state.bots, project: null, initialTab: "memory",
         onClose: vi.fn(), onContext: vi.fn(), onDelete: vi.fn() }));
-      await vi.waitFor(() => expect(button("Forget")).toBeTruthy(), { timeout: 5000 });
-      await click(button("Forget"));
-      await vi.waitFor(() => expect(button("Forget")).toBeUndefined(), { timeout: 5000 });
+      await vi.waitFor(() => expect(dialog()?.querySelector("li")?.textContent).toContain(text), { timeout: 5000 });
+      const row = dialog()!.querySelector("li")!;
+      await click(button("Forget", row));
+      await vi.waitFor(() => expect(button("Forget this?", row)).toBeTruthy(), { timeout: 5000 });
+      await click(button("Forget this?", row));
+      await vi.waitFor(() => expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain(place), { timeout: 5000 });
+      expect(button("Forget")).toBeUndefined();
+      expect(button("Forget this?")).toBeUndefined();
+      expect(dialog()!.textContent).not.toContain(text);
       expect(await partition(group.id)).toEqual([]);
       const shown = dialog()?.textContent ?? "";
       expect({ pending: shown.includes("A forget isn't finished"), named: shown.includes(place),
-        finished: shown.includes("Forgotten."), kept: readFileSync(place, "utf8") }, "H130-project")
+        finished: shown.includes("Forgotten.") || shown.includes("Forgotten wherever") || shown.includes("Memory forgotten."), kept: readFileSync(place, "utf8") }, "H130-project")
         .toEqual({ pending: true, named: true, finished: false, kept: text });
     } finally { rmSync(place, { force: true }); }
   }, 60000);
@@ -253,6 +264,7 @@ posixOnly("q1026-proj-ui through the booted server", () => {
     mount(h(GroupView, { group: groups.find((row) => row.id === "seeded-project")! }));
     await flush();
     const results = () => document.querySelector('[role="listbox"][aria-label="Search results"]')?.textContent ?? "";
+    await act(async () => document.querySelector<HTMLButtonElement>('header button[aria-label="Search this project"]')!.click());
     const input = document.querySelector<HTMLInputElement>('header input[aria-label="Search this project"]');
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
     // Typed again until the message is indexed; a build without the box fails at the expect, not here.

@@ -212,3 +212,9 @@ describe("startup republish of the committed state", () => {
     expect(on.phase).not.toBe("verified");
   });
 });
+
+it("the published schedule uses the first legal minute of the spring gap",()=>{
+ const now=T("2026-03-08T06:55:00Z");
+ const projected=projectBackupStatus({installationId:INSTALL,now,state:state({configuredAt:now,schedule:schedule({time:"02:30",timezone:"America/New_York"})})});
+ expect(projected.nextDueAt).toBe(T("2026-03-08T07:00:00Z"));
+});

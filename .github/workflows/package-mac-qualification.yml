@@ -38,6 +38,7 @@ jobs:
       SOURCE_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.source_sha || github.sha }}
       # Production-only type-check budget; full test types run in the Linux gate.
       NODE_OPTIONS: --max-old-space-size=4300
+      MURAGE_REQUIRE_BUNDLED_MODEL: "1"
     steps:
       - name: Admit only the exact reviewed workflow commit
         env:
@@ -101,10 +102,8 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Murage for Chrome: the store item ID and public key when the owner has
-      # set them (plan 2.3); until then this build carries no extension identity.
-      - name: Murage for Chrome identity, when set
-        run: node scripts/release-guard.mjs browser-extension-optional extensions/murage-browser/release.json >> "$GITHUB_ENV"
+      - name: Murage for Chrome release identity
+        run: node scripts/release-guard.mjs browser-extension extensions/murage-browser/release.json >> "$GITHUB_ENV"
       - name: Prepare using the existing Mac package chain
         run: |
           set -euo pipefail
@@ -126,6 +125,19 @@ jobs:
           cat dist-native/engine-exclusion/darwin-arm64/build.json
           lipo dist-native/engine-exclusion/darwin-arm64/engine-exclusion.node -verify_arch arm64
           pnpm build:cua
+      - name: Restore the memory model download cache
+        # Keyed by the pinned revision (the manifest hash). Staging re-verifies every cached file.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/memory-model-cache
+          key: memory-model-release-${{ hashFiles('shared/memory-model-manifest.json') }}
+      - name: Stage the bundled local memory model
+        # Fetches the exact pinned revision, fails on any size or SHA-256 mismatch.
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/stage-memory-model.mjs --target darwin-arm64 --out dist-native/memory-model --cache "$RUNNER_TEMP/memory-model-cache"
+          node scripts/stage-memory-model.mjs --target darwin-x64 --out dist-native/memory-model --cache "$RUNNER_TEMP/memory-model-cache"
       - name: Import the existing Developer ID into a throwaway keychain
         env:
           MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
@@ -169,7 +181,7 @@ jobs:
           set -euo pipefail
           test -f "release/mac-arm64/Murage.app/Contents/Resources/browser-extension/build.json"
           test -f "release/mac-arm64/Murage.app/Contents/Resources/browser-extension/native-host.mjs"
-          if [ -n "${MURAGE_BROWSER_EXTENSION_RELEASE_CONFIG:-}" ]; then node scripts/release-guard.mjs browser-extension-build "release/mac-arm64/Murage.app/Contents/Resources/browser-extension/build.json" "$MURAGE_BROWSER_EXTENSION_RELEASE_CONFIG"; fi
+          node scripts/release-guard.mjs browser-extension-build "release/mac-arm64/Murage.app/Contents/Resources/browser-extension/build.json" "$MURAGE_BROWSER_EXTENSION_RELEASE_CONFIG"
       - name: "Gate: no binary asks for a newer macOS than this app allows"
         run: bash scripts/mac-minos-gate.sh release/mac-arm64/Murage.app qualification-evidence/minos-arm64.json
       - name: Notarize only the two exact arm64 artifacts
@@ -224,6 +236,9 @@ jobs:
           codesign --verify --deep --strict release/mac/Murage.app
           test "$(lipo -archs release/mac/Murage.app/Contents/MacOS/Murage)" = x86_64
           test ! -e release/mac/Murage.app/Contents/Resources/gepa-worker
+          test -f "release/mac/Murage.app/Contents/Resources/browser-extension/build.json"
+          test -f "release/mac/Murage.app/Contents/Resources/browser-extension/native-host.mjs"
+          node scripts/release-guard.mjs browser-extension-build "release/mac/Murage.app/Contents/Resources/browser-extension/build.json" "$MURAGE_BROWSER_EXTENSION_RELEASE_CONFIG"
       - name: Notarize and staple the two exact x64 artifacts
         if: ${{ inputs.include_x64 == true }}
         env:
@@ -246,6 +261,8 @@ jobs:
           xcrun stapler staple release/mac/Murage.app
           xcrun stapler validate "release/Murage-$v-x64.dmg"
           xcrun stapler validate release/mac/Murage.app
+          rm "release/Murage-${v:?}-x64.zip"
+          ditto -c -k --sequesterRsrc --keepParent release/mac/Murage.app "release/Murage-$v-x64.zip"
           shasum -a 256 "release/Murage-$v-x64.dmg" "release/Murage-$v-x64.zip" >> qualification-evidence/SHA256SUMS
       - name: Preserve sanitized GEPA stage evidence
         if: always()

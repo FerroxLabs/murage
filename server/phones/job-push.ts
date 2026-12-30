@@ -10,7 +10,7 @@ import type { PhoneJobInfo, PhoneJobsDeps } from "./jobs.ts";
 export interface DeviceJobPushDeps {
   /** The push binding of a phone, by its device id (push_bindings.device_id). */
   bindingIdForDevice(deviceId: string): string | null;
-  outbox: Pick<PushOutbox, "enqueueDeviceJob" | "resolve">;
+  outbox: Pick<PushOutbox, "enqueueDeviceJob" | "resolve" | "flush">;
   warn?(hook: string, error: unknown): void;
 }
 
@@ -20,11 +20,12 @@ export function deviceJobPush(deps: DeviceJobPushDeps): PhoneJobsDeps["push"] {
     park(job: PhoneJobInfo): void {
       try {
         const bindingId = deps.bindingIdForDevice(job.deviceId);
-        if (bindingId) deps.outbox.enqueueDeviceJob({ bindingId, botId: job.botId, threadId: job.threadId, operationId: job.operationId, expiresAt: job.expiresAt });
+        if (bindingId) deps.outbox.enqueueDeviceJob({ bindingId, botId: job.botId, threadId: job.threadId, operationId: job.operationId, eventRef: job.eventRef, expiresAt: job.expiresAt });
       } catch (error) { warn("device-job-park", error); }
     },
     withdraw(job: PhoneJobInfo): void {
-      try { deps.outbox.resolve(job.threadId, job.operationId, "elsewhere"); } catch (error) { warn("device-job-withdraw", error); }
+      // A stop or a removed phone withdraws several in one go. Drop them all before sending replacements.
+      try { if (deps.outbox.resolve(job.threadId, job.operationId, "elsewhere") > 0) void Promise.resolve().then(() => deps.outbox.flush()).catch((error: unknown) => warn("device-job-withdraw", error)); } catch (error) { warn("device-job-withdraw", error); }
     },
   };
 }

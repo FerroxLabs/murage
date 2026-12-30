@@ -268,6 +268,13 @@ export class SendAttemptStore {
       this.setEligibility(this.byId(attemptId)!);
     });
   }
+  /** Murage closed before any engine got this room line, and only the owner's press sends it: from here no turn reads it (arrivedInRoom, undone). */
+  leftInRoom(attemptId: string): void {
+    this.transaction(() => {
+      this.db.prepare("UPDATE send_attempts SET replay_policy='exclude',revision=revision+1,updated_at=? WHERE attempt_id=? AND delivery='not_submitted'").run(Date.now(), attemptId);
+      this.setEligibility(this.byId(attemptId)!);
+    });
+  }
   bind(attemptIds: string[], binding: { generation: string; providerInstanceId: string; providerTurnId?: string }): BindingKey[] {
     return this.transaction(() => {
       if (!attemptIds.length || new Set(attemptIds).size !== attemptIds.length) throw attemptError("invalid_batch");
@@ -473,10 +480,15 @@ export class SendAttemptStore {
     this.db.prepare("DELETE FROM turn_cleanup_owed WHERE thread_id=? AND generation=? AND kind='publication' AND status='owner_stop'")
       .run(threadId, generation);
   }
+  /** A Send again (send-actions) was accepted for this receipt: its line, or that replacement's own "Not sent" message, holds the words now. */
+  resent(attemptId: string): boolean {
+    return this.db.prepare("SELECT 1 FROM send_actions WHERE target_attempt_id=? AND kind='resend' AND status='done' LIMIT 1").get(attemptId) !== undefined;
+  }
   /** Receivers use (thread,generation,kind,terminalRevision) as their idempotency
    * key. Publication includes the attempt/revision explanation key. A false
    * result (e.g. F5 not_ready) leaves ownership owed. Release is always last. */
   flushEffects(threadId: string, generation: string, run: (effect: CleanupEffect) => boolean | void): boolean {
+    const nested = this.db.isTransaction;
     for (const kind of effects) {
       const effect = this.owed(threadId, generation).find(item => item.kind === kind);
       if (!effect) continue;
@@ -488,7 +500,10 @@ export class SendAttemptStore {
           return true;
         });
         if (!done) return false;
-      } catch { return false; }
+      } catch (error) {
+        if (nested && !this.db.isTransaction) throw error; // the caller's transaction is gone with it (a full disk): "still owed" would hide that
+        return false;
+      }
     }
     this.db.prepare("UPDATE send_attempts SET cleanup_owed=0 WHERE attempt_id IN (SELECT attempt_id FROM send_attempt_bindings WHERE thread_id=? AND generation=?) AND phase='terminal'").run(threadId, generation);
     return true;

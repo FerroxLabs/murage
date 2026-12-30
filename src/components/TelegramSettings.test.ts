@@ -1,10 +1,11 @@
 // TENJOBS-APP-GAPS (1.0.17), ten-jobs job 7 "Connect Telegram": the token field takes the cursor on an empty
-// setup and Save token goes straight on to the pairing code. Source contracts, as UsagePopover.test.ts: the
+// setup and Save token goes straight on to the pairing code. Source contracts, as usage-and-skill-removal.test.ts: the
 // renderer suite runs in node with no DOM.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
+import { deriveSidebarPhoneStatus } from "./SidebarPhoneButton";
 
 const read = (file: string) => readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8");
 const src = read("./TelegramSettings.tsx");
@@ -60,8 +61,7 @@ describe("job 9: Pair the phone from the sidebar phone button", () => {
     const job9 = paths.slice(paths.indexOf("id: 9,"), paths.indexOf("id: 10,"));
     expect(job9).toContain("name: PHONE_BUTTON }");
     expect(job9).not.toContain("role: \"menuitem\", name: \"Phone\"");
-    const button = read("./SidebarPhoneButton.tsx");
-    expect(button).toContain("label: \"Phone access off\"");
-    expect(button).toContain("label: \"Pair a phone\"");
+    expect(deriveSidebarPhoneStatus({ enabled: false, devices: [] }, 0).label).toBe("Phone access off");
+    expect(deriveSidebarPhoneStatus({ enabled: true, devices: [] }, 0).label).toBe("Pair a phone");
   });
 });
