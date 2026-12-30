@@ -910,6 +910,7 @@ export function TeamLibraryPanel({
     return [...groups].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
   })();
 
+  const browsingSkills = !pending && tab === "explore" && view === "skills";
   return (
     <LayerSurface>
     {/* Dim only: avoid full-window backdrop blur without a GPU. */}
@@ -923,7 +924,8 @@ export function TeamLibraryPanel({
         aria-modal="true"
         aria-labelledby="team-library-title"
         tabIndex={-1}
-        data-size="720" className={cn(BOX_FRAME, "lk-dialog h-[min(640px,calc(var(--vvh,100dvh)-2rem))] w-full max-w-[720px] outline-none")}
+        data-size={browsingSkills ? "1040" : "720"}
+        className={cn(BOX_FRAME, "lk-dialog h-[min(640px,calc(var(--vvh,100dvh)-2rem))] w-full outline-none", browsingSkills ? "max-w-[1040px]" : "max-w-[720px]")}
       >
         <BoxHead className="lk-dialog-head">
           {pending && <IconButton icon={ArrowLeft} name={t("ux.face-g2.library.back")} disabled={importing} onClick={() => { setPending(null); setError(""); }} />}
@@ -1071,7 +1073,7 @@ export function TeamLibraryPanel({
                   count: value === "skills" ? totalSkills || undefined : catalog?.teams.filter(entry => matchesLibraryView(entry.members, value)).length,
                 }))} />
             </div>}
-            <BoxBody className={cn("lk-dialog-body", tab === "explore" && view === "skills" && "flex flex-col overflow-clip p-0!")}>
+            <BoxBody className={cn("lk-dialog-body", browsingSkills && "flex flex-col overflow-clip p-0!")}>
               {tab === "explore" && (
                 <div className={cn(view === "skills" && "flex min-h-0 flex-1 flex-col")}>
                   {/* Say whose skill this is about BEFORE any search — a

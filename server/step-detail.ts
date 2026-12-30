@@ -39,6 +39,8 @@ const rowOf = (threadId: string, messageId: string): string => `${threadId}\n${m
 export class StepDetailStore {
   /** The steps that ended, oldest first, as JSON: a text cut from a long output would keep all of it in memory. */
   #kept = new Map<string, { threadId: string; body: string; check?: () => boolean }>();
+  // A missing detail can also mean eviction or restart. Only these ids were actually cleared by Forget.
+  #cleared = new Set<string>();
   #bytes = 0;
   /** The calls that run now. `call` until the fold of its start made it a `detail`. */
   #pending = new Map<string, { threadId: string; turnId?: string; call?: StepCall; messageId?: string; detail?: StepDetail; result?: ReturnType<typeof resultWords>; bytes: number }>();
@@ -113,7 +115,20 @@ export class StepDetailStore {
     const held = this.#kept.get(row);
     return held && (JSON.parse(held.body) as StepDetail);
   }
+  pending(threadId: string, messageId: string, turnId: string): StepDetail | undefined {
+    for (const held of this.#pending.values()) {
+      if (held.threadId === threadId && held.messageId === messageId && held.turnId === turnId) return held.detail;
+    }
+  }
+  cleared(threadId: string, messageId: string): boolean { return this.#cleared.has(rowOf(threadId, messageId)); }
+  forget(): void {
+    for (const row of this.#kept.keys()) this.#cleared.add(row);
+    for (const held of this.#pending.values()) if (held.messageId) this.#cleared.add(rowOf(held.threadId, held.messageId));
+    while (this.#cleared.size > STEP_DETAIL_MAX + PENDING_MAX) this.#cleared.delete(this.#cleared.values().next().value!);
+    this.clear();
+  }
   drop(threadId: string): void {
+    for (const row of this.#cleared) if (row.startsWith(threadId + "\n")) this.#cleared.delete(row);
     this.endTurn(threadId, undefined);
     for (const [key, held] of this.#kept) if (held.threadId === threadId) this.#remove(key);
   }
@@ -140,6 +155,6 @@ export function runStepDetails(dataDir: string): StepDetailStore {
 export function stepCalled(at: StepAt, call: { tool: unknown; input: unknown } | undefined): void { if (typeof call?.tool === "string" && at.itemId) running?.called(at, { tool: call.tool, input: call.input }); }
 export const stepReturned = (at: StepAt, result: unknown): void => running?.returned(at, result);
 /** Every live Forget calls this: a detail may hold the words that are being forgotten. */
-export const clearStepDetails = (): void => running?.clear();
+export const clearStepDetails = (): void => running?.forget();
 /** A deleted chat. */
 export const dropStepDetails = (threadId: string): void => running?.drop(threadId);

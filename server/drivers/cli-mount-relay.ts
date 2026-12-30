@@ -29,6 +29,7 @@ import { CRED_FILE_ENV, CRED_SERVER_ENV } from "../turn-credential.ts";
 import { unavailableLabels } from "./mcp-readiness.ts";
 import { isConnectedAppsServer } from "../../shared/connected-app-names.ts";
 import { admittedMcpMount, assertConsumingMountAdmission, type AdmittedMcpMount } from "./mcp-mounts.ts";
+import { ownMcpEntry } from "../../shared/mount-identity.ts";
 import { bindCredentialPath, type TurnCredentialStore, type TurnSecrets } from "./turn-credentials.ts";
 import { ChatMcpDescendants, chatMcpTeardown, chatMcpChildEnv } from "./chat-mcp-client.ts";
 /** The most bytes read from a connection before it has shown its ticket (the one small line the relay client writes first). It bounds a
@@ -438,7 +439,7 @@ function heldMounts(turn: SendTurnInput): Array<{ name: string; launch: string }
  * run under the server uid; custom commands keep the existing power block. */
 const spawnMount = (command: string, args: string[], env: Record<string, string>, cwd: string, ownerTurn = false): ChildProcess =>
   spawnCli(command, args, { cwd, env, stdio: env.MURAGE_RELEASE_INSTANCE ? ["pipe", "pipe", "pipe", "ipc"] : ["pipe", "pipe", "pipe"] },
-    engineJob({ posixHostPower: !env.MURAGE_RELEASE_INSTANCE, ownerTurn }), { serverTool: "mcp" }); // OVERREACH #5: the owner's own turn mounts unwrapped
+    engineJob({ posixHostPower: !env.MURAGE_RELEASE_INSTANCE || args[0] === SPAWNED_PROXIES.wipeMcp, ownerTurn }), { serverTool: "mcp" }); // OVERREACH #5: the owner's own turn mounts unwrapped
 
 declare const preparedMountBrand: unique symbol;
 export interface PreparedCliMounts { readonly [preparedMountBrand]: true }
@@ -455,7 +456,7 @@ function allocateMounts(turn: SendTurnInput, servers: Record<string, unknown>, s
     if (!name || Buffer.byteLength(name) > 128) refuseEngineOwnTurn(turn.releaseBinding!);
     const spec = entry as Record<string, unknown>;
     if (spec?.env !== undefined && (!spec.env || typeof spec.env !== "object" || Array.isArray(spec.env) || Object.values(spec.env).some(value => typeof value !== "string"))) refuseEngineOwnTurn(turn.releaseBinding!);
-    entries.set(name, turn.mountAdmission!.mount({ ...spec, env: { ...(spec?.env as Record<string, string> ?? {}), ...secrets[name] } }));
+    entries.set(name, turn.mountAdmission!.mount({ ...spec, env: { ...(spec?.env as Record<string, string> ?? {}), ...ownMcpEntry(secrets, name) } }));
   }
   return entries;
 }
@@ -698,7 +699,7 @@ export class CliMountRelay {
       const bootstrap = { MURAGE_RELAY_TICKET: relay.ticket, MURAGE_RELAY_SOCKET: relay.socketPath };
       const fileSecrets = { ...secrets };
       for (const [name, entry] of relay.#entries) {
-        fileSecrets[name] = { ...secrets[name], ...bootstrap };
+        fileSecrets[name] = { ...ownMcpEntry(secrets, name), ...bootstrap };
         relay.servers[name] = { command: process.execPath, args: [SPAWNED_PROXIES.cliMountShim, "--server", name],
           ...(entry.timeout !== undefined ? { timeout: entry.timeout } : {}),
           ...(entry.scope !== undefined ? { scope: entry.scope } : {}),

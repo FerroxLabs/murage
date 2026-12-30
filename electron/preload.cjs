@@ -256,6 +256,7 @@ contextBridge.exposeInMainWorld("muragebox", {
     listBots: homeId => invokeShown("cloud-home:list-bots", homeId),
     listEngines: homeId => invokeShown("cloud-home:list-engines", homeId),
     /** BUYCONNECT: "buy" (Get Murage Cloud) or "cloud" (Connect my Cloud); nothing for the plain Connect. */
+    joinWaitlist: email => invokeShown("cloud-home:join-waitlist", email),
     connectStart: via => invokeShown("cloud-home:connect-start", ...(via === "buy" || via === "cloud" ? [via] : [])),
     connectCancel: (op) => invokeShown("cloud-home:connect-cancel", op),
     /** "Use copied link": no arguments. Main reads the clipboard itself; the link never passes through this window. */

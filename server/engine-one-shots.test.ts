@@ -5,7 +5,7 @@
 // deletion pauses them first: new starts wait, running ones are stopped, and a stopped one starts again afterwards. An owner's turn is
 // never stopped by this: while one is live the deletion stays pending, as before.
 import { EventEmitter } from "node:events";
-import { mkdtempSync, realpathSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -15,11 +15,13 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ConversationDeletions, runConversationDeletion } from "./conversation-deletion.ts";
 import { engineHistoryTestHooks, type EngineHistoryJob } from "./engine-history-offthread.ts";
 import { runEngineHistoryJob } from "./engine-history-run.ts";
-import { OneShotGate } from "./engine-one-shots.ts";
+import { OneShotGate, oneShots } from "./engine-one-shots.ts";
+import { ClaudeDriver } from "./drivers/claude.ts";
 import { useFakeExclusion, type FakeExclusion } from "./testing/engine-exclusion-fake.ts";
 import { buildFixture, canaryHits, THREAD, type Fixture } from "./testing/engine-history-fixtures.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
+const FAKE_CLAUDE = join(import.meta.dirname, "testing", "fake-claude-cli.ts");
 const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "murage-oneshots-")));
 const openDatabases: DatabaseSync[] = [];
 afterAll(() => { for (const db of openDatabases) db.close(); removeTempDirSync(scratch); });
@@ -100,13 +102,13 @@ describe("the gate", () => {
 });
 
 describe("a conversation deletion with the gate wired as the server does", () => {
-  async function deleteWith(fx: Fixture, gate: OneShotGate) {
+  async function deleteWith(fx: Fixture, gate: OneShotGate, graceMs = 20) {
     const data = join(fx.root, "data");
     const db = new DatabaseSync(join(data, "messages.db"));
     openDatabases.push(db);
     const deletions = new ConversationDeletions({
       dataDir: data, database: () => db,
-      pauseBackgroundRuns: async (engines) => (await gate.pause(engines, 20, 2_000)).release,
+      pauseBackgroundRuns: async (engines) => (await gate.pause(engines, graceMs, 2_000)).release,
     });
     const out = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: fx.homes }, () => true);
     const pending = deletions.pending().length;
@@ -128,6 +130,30 @@ describe("a conversation deletion with the gate wired as the server does", () =>
     expect(await run.result).toBe("ok");
     expect(log).toEqual(["start", "stopped", "start", "finished"]);
   });
+
+  // DELETECLAUDECHECK-1027: the app asks `claude --version` and `claude auth status` by itself, mostly just after a start.
+  it("a chat deleted while the app is checking Claude waits for the check, and a check asked for during the deletion starts no program", async () => {
+    const fx = buildFixture("claude", scratch), gate = join(fx.root, "auth-gate"), log = join(fx.root, "probes");
+    chmodSync(FAKE_CLAUDE, 0o755);
+    const instance = await ClaudeDriver.create({ instanceId: "claude-check", displayName: "Claude", enabled: true,
+      environment: { FAKE_CLAUDE_AUTH_GATE: gate, FAKE_CLAUDE_PROBE_LOG: log }, config: { cli: FAKE_CLAUDE, permissionMode: "acceptEdits" } });
+    const probes = () => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).length : 0;
+    try {
+      const open = fake.openEngine("claude", process.pid), check = instance.snapshot().finally(open);
+      await expect.poll(probes, { timeout: 20_000 }).toBe(2);
+      setTimeout(() => writeFileSync(gate, ""), 500);
+      const { out, pending } = await deleteWith(fx, oneShots, 5_000);
+      expect({ failed: out.report.failed, pending, hits: canaryHits(fx.root, fx.canaries) }).toEqual({ failed: [], pending: 0, hits: [] });
+      const known = await check;
+      expect(known.state).toBe("available");
+      const paused = await oneShots.pause(["claude"]);
+      try {
+        const answer = await Promise.race([instance.snapshot(), new Promise(resolve => setImmediate(() => resolve("waiting for deletion")))]);
+        expect(answer).toEqual(known);
+        expect(probes()).toBe(2);
+      } finally { paused.release(); }
+    } finally { writeFileSync(gate, ""); await instance.dispose(); }
+  }, 60_000);
 
   it("without the pause the same one-shot keeps the home pending (the cause)", async () => {
     const fx = buildFixture("claude", scratch);

@@ -117,8 +117,8 @@ entries:
       Reply with [Sign in to Grok](murage://engine/sign-in?engine=grok) or
       [Set up Kimi Code](murage://engine/set-up?engine=kimi). Engine words: claude, codex, grok, kimi,
       cursor. Never run the login. Without a button: press Install if it shows; it needs no Terminal.
-      Terminal is a window for typed commands. Open install in Terminal copies the command and opens
-      a blank one; nothing has started yet. Paste (Cmd V on a Mac, right click elsewhere), press
+      Terminal is a window for typed commands. Open setup window copies the install command and opens
+      a blank Terminal window. Nothing has started yet. Paste (Cmd V on a Mac, right click elsewhere), press
       Enter, wait, then press Check again. Press Sign in and follow the steps. No button?
       Tell your bot what shows.
     limits: >
@@ -130,7 +130,7 @@ entries:
     anchors:
       - settings-card:models/engines
       - "file:electron/main.mjs#clipboard.writeText(result.command);"
-      - "file:src/locales/en.json#\"setup.openInstall\": \"Open install in Terminal\""
+      - "file:src/locales/en.json#\"setup.openInstall\": \"Open setup window\""
       - "file:src/locales/en.json#\"engineInstall.install\": \"Install {name}\""
       - "file:src/locales/en.json#\"signInWindow.again\": \"Open the page again\""
       - "file:src/components/EngineSetup.tsx#setup.getNode"
@@ -253,11 +253,11 @@ entries:
       - Can Command Code see images in Murage?
       - Is Command Code on Murage Cloud?
     answer: >
-      Yes, in the desktop app. Install Command Code (npm install -g command-code, which needs Node.js), then run
-      cmd login in a terminal or set COMMAND_CODE_API_KEY. Command Code bills your own account. Murage
+      Yes, in the desktop app. In Settings, Models & engines, press Install Command Code. It needs Node.js
+      with npm. Then press Sign in, run cmd login in a terminal, or set COMMAND_CODE_API_KEY. Command Code bills your own account. Murage
       always runs it in its ask mode at every level, so each write or command reaches Murage's approvals. A bot can
       send it images, and your Murage tools and MCP servers are handed to it.
-    limits: Not on Murage Cloud yet. Murage lists the models Command Code offers; a reasoning level shows only when Command Code offers one with a model. Install and update it yourself.
+    limits: Not on Murage Cloud yet. Murage lists the models Command Code offers; a reasoning level shows only when Command Code offers one with a model. Use Update Command Code for a copy installed by Murage. For a separate copy, use its original installer.
     settings_path: Settings → Models & engines → Engines
     platforms: [mac, windows, linux]
     engines: [commandcode]

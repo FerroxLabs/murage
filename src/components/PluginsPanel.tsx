@@ -1304,6 +1304,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
       trail={connected ? <><Badge tone={unchecked ? undefined : "ok"}>{t(unchecked ? "ux.face-g6a.apps.unchecked" : "ux.face-g6a.apps.state.connected")}</Badge><ChevronRight className="lk-ico" /></> : included ? <Badge>{t("ux.face-g6a.apps.included")}</Badge> : undefined}
       onOpen={accounts.length > 0 && tab !== "connected" && !embedded && !pending ? () => setOpened(opened === card.slug ? null : card.slug) : undefined}
       actions={reconnect && !expanded ? reconnectButton(reconnect, accounts.indexOf(reconnect)) : !connected && !included && (inventoryPhase !== "loading" || pending) ? primary : undefined}>
+      {card.slug === "outlook" && !connected && <p className="lk-meta">{t("botEmail.outlookAdmin")}</p>}
       {card.signIn === "own" && !accounts.length && !pending && <p className="lk-meta" title="Connecting opens a page where you enter them.">{NEEDS_OWN_SIGN_IN_SHORT}</p>}
       {expanded && accounts.length > 0 && <div className="space-y-2 py-2">
         {!CONNECTOR_SAFE_READS[card.slug] && <p className="lk-meta">{t("ux.face-g6a.apps.check")}</p>}

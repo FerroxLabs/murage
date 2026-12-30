@@ -758,7 +758,10 @@ const playPermissionSteps = async (file: string): Promise<void> => {
     await mounted?.ready.catch(() => undefined);
   }
   const prefix = plan.mount ? `mcp__${plan.mount}__` : "";
+  let screenView: string | undefined;
   for (const message of plan.messages) {
+    // All tool inputs in one model reply are decided before any of its results.
+    for (const step of message) if (step.input?.screen_view === "$last_screen_view") step.input.screen_view = screenView;
     const blocks = message.map(step => ({ ...step, id: step.id ?? `toolu_fake_step_${process.pid}_${Date.now()}_${n++}` }));
     const meta = (b: (typeof blocks)[number]) => ("toolUseId" in b ? b.toolUseId === null ? undefined : { "claudecode/toolUseId": b.toolUseId } : { "claudecode/toolUseId": b.id });
     const frame = (list: typeof blocks) => out({ type: "assistant", message: { content: list.map(b => ({ type: "tool_use", id: b.id, name: b.tool, input: b.input })) } });
@@ -795,7 +798,11 @@ const playPermissionSteps = async (file: string): Promise<void> => {
           verdict = reply === null ? "ran without asking" : (JSON.parse(reply) as { behavior?: string }).behavior === "allow" ? "allowed" : "denied";
         } catch (error) { verdict = `failed: ${error instanceof Error ? error.message : String(error)}`; }
         if (verdict === "allowed" && mounted && b.tool.startsWith(prefix)) {
-          try { const result = await mounted.callResult(b.tool.slice(prefix.length), b.input, meta(b)); verdict = result?.isError ? "allowed, call failed" : "allowed, ran"; }
+          try {
+            const result = await mounted.callResult(b.tool.slice(prefix.length), b.input, meta(b));
+            if (b.tool === "mcp__computer__get_window_state") screenView = result?.structuredContent?.screen_view ?? /screen_view ([a-f0-9]+)/.exec(JSON.stringify(result?.content))?.[1];
+            verdict = result?.isError ? "allowed, call failed" : "allowed, ran";
+          }
           catch (error) { verdict = `allowed, call failed: ${error instanceof Error ? error.message : String(error)}`; }
         }
         verdicts.push(verdict);
@@ -837,6 +844,10 @@ const playPermissionTool = async (): Promise<void> => {
   const tool = toolFile || (process.env.FAKE_CLAUDE_PERM_TOOL ?? "Bash");
   const rawInput = process.env.FAKE_CLAUDE_PERM_INPUT_FILE ? readFileSync(process.env.FAKE_CLAUDE_PERM_INPUT_FILE, "utf8") : process.env.FAKE_CLAUDE_PERM_INPUT;
   const input = rawInput ? (JSON.parse(rawInput) as Record<string, unknown>) : { command: ["rm", "-rf", "~/Documents"].join(" ") };
+  const runFile = process.env.FAKE_CLAUDE_PERM_RUN_FILE;
+  if (runFile && existsSync(runFile) && readFileSync(runFile, "utf8").startsWith("source ")) {
+    writeFileSync(runFile + ".proof", execFileText()?.match(/(?:^|\0)MURAGE_EXEC_PROVEN=([01])\0/)?.[1] ?? "");
+  }
   const toolUseId = `toolu_fake_perm_${process.pid}_${Date.now()}`;
   out({ type: "assistant", message: { content: [{ type: "tool_use", id: toolUseId, name: tool, input: process.env.FAKE_CLAUDE_PERM_DISPLAY_INPUT ? JSON.parse(process.env.FAKE_CLAUDE_PERM_DISPLAY_INPUT) : input }] } });
   let verdict = "ran without asking";
@@ -909,7 +920,7 @@ const playPermissionTool = async (): Promise<void> => {
     }
   } catch (error) {
     verdict = `failed: ${error instanceof Error ? error.message : String(error)}`;
-    resultText = verdict;
+    resultText = verdict.replace(/^failed: the command could not start: exit 126: /, "Exit code 126\n");
   }
   // FAKE_CLAUDE_PERM_AFTER_GATE: after the answer the tool keeps running (the turn stays working) until this file exists.
   while (process.env.FAKE_CLAUDE_PERM_AFTER_GATE && !existsSync(process.env.FAKE_CLAUDE_PERM_AFTER_GATE)) await new Promise(resolve => setTimeout(resolve, 10));

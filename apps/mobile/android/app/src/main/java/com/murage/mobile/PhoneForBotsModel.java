@@ -33,9 +33,10 @@ final class PhoneForBotsModel {
             write(workspace, c);
         }
         /** N4 re-reads this AND OS permission at the commit point. */
-        default boolean readForCommit(WorkspaceOrigin workspace, String providerId, String capability) throws Exception {
+        default boolean readForCommit(WorkspaceOrigin workspace, PhoneJobsContract.Offer offer) throws Exception {
             Consent c = read(workspace);
-            return c.enabled && c.sharing && (UNKNOWN_PROVIDER.equals(providerId) || c.providers.contains(providerId)) && c.rows.contains(capability);
+            return c.enabled && c.sharing && c.rows.contains(offer.capability)
+                && (offer.noPhoneData || UNKNOWN_PROVIDER.equals(offer.provider.id) || c.providers.contains(offer.provider.id));
         }
     }
     interface Done { void finish(Exception error); }

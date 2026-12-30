@@ -76,7 +76,7 @@ async function setup(opts: { holdBrowser?: boolean; holdLease?: boolean; holdSto
   // own interrupt raised (closeStopRaisedRefusal, a0643e9823). Both are production functions the Stop calls; unextracted, every Stop threw.
   const g = wiring(["admitLedgerLease", "interruptDirectThread", "stopDirectThreadForOwner", "refusedTurnOf", "ownedRefusalOf", "closeStopRaisedRefusal", "joinRefusedStop", "keptCloseConfirmed", "endKeptPasses"], {
     // Sean 12-12 (gateway-busy-resend.ts): Stop first cancels a pending busy resend; these Stop schedules have none
-    cancelBusyResend: noop,
+    cancelBusyResend: noop, followUpStops: new Map(),
     recordStopForThread, dropAskerWakes: noop, markSendsStopped: noop, botCalls: { cancel: noop }, stopHeldVenuePosts: () => [],
     settleVenuePostCard: noop, routines: { activeBotRunForThread: () => undefined },
     // index.ts:81 imports trustCaptureStop (q1025-trustemit 21dc547dbc); the real one, off while trust capture is not installed
@@ -96,7 +96,7 @@ async function setup(opts: { holdBrowser?: boolean; holdLease?: boolean; holdSto
     drainConnectorResumes: noop, drainSecretResumes: noop,
     // STOP-CHIP (2b9c9831d5): the real owner-stop terminal tracker (index.ts:1916); its one line goes through this harness's store
     stopWithoutEngineTurn: createOwnerStopTerminals({ hostStopNoted: () => false, writeLine: threadId => { appendMessage(threadId, { text: "stopped" }); }, warn: noop }),
-    projectTurnLeases: { abandon: noop, markStopAsked: noop, releaseClosed: noop, markStopRequested: noop }, trackStopAskedInterrupt: noop, closeTurnLineage: noop, directRuns,
+    projectTurnLeases: { abandon: noop, markStopAsked: noop, releaseClosed: noop, markStopRequested: noop }, trackStopAskedInterrupt: noop, holdFollowUps: noop, confirmFollowUpStop: noop, followUpStopFailed: noop, closeTurnLineage: noop, directRuns,
     replySpeakerTurns: { ended: noop }, retryDelegationsWaitingOn: noop, drainQueuedSends: noop,
     botForDirectThread: () => ({ modelSelection: { instanceId: "inst-1" } }), ownerLimitContinuations: { cancel: noop },
     noteStopPressed: noop, limitApplications: { cancel: noop }, sealDirectAttempts: noop, settleDirectAttempts: noop, finishDirectAttemptEffects: noop,

@@ -13,9 +13,11 @@ enum PhoneJobStrings {
 
 /// Memory-only presentation state, shared by the native view and model tests.
 @MainActor final class PhoneJobCardModel {
-    enum State { case offer, waiting, used, handled, dismissed }
+    enum State { case offer, waiting, used, handled, notice, dismissed }
     private(set) var state: State = .offer
-    let bot: String, capability: String, say: String, workspace: String?
+    let bot: String, capability: String, workspace: String?
+    private(set) var say: String
+    private(set) var settings = false
     let destinations: [String]
     var details: [String] = []
     private var answer: ((Bool) -> Void)?
@@ -32,7 +34,6 @@ enum PhoneJobStrings {
     }
     convenience init(offer: PhoneJobsContract.Offer, enabledWorkspaces: Int, offscreen: Bool = false, answer: @escaping (Bool) -> Void) {
         let destinations: [String]
-    var details: [String] = []
         switch offer.decodedArgs {
         case .callsDial(let args): destinations = [args.number]
         case .messagesCompose(let args): destinations = args.to
@@ -40,7 +41,7 @@ enum PhoneJobStrings {
         }
         self.init(bot: offer.bot.name, capability: offer.capability, say: offer.say,
                   workspace: offer.workspace, enabledWorkspaces: enabledWorkspaces, offscreen: offscreen, destinations: destinations, answer: answer)
-        if let args = offer.decodedArgs { details = Self.details(args) }
+        if let args = offer.decodedArgs { describe(args) }
     }
     convenience init(offer: PhoneJobsContract.Offer, args: PhoneJobsContract.Args, currentTitle: String? = nil, enabledWorkspaces: Int, answer: @escaping (Bool) -> Void) {
         let destinations: [String]
@@ -51,9 +52,9 @@ enum PhoneJobStrings {
         }
         self.init(bot: offer.bot.name, capability: offer.capability, say: offer.say, workspace: offer.workspace,
                   enabledWorkspaces: enabledWorkspaces, destinations: destinations, answer: answer)
-        details = Self.details(args, currentTitle: currentTitle)
+        describe(args, currentTitle: currentTitle)
     }
-    static func details(_ args: PhoneJobsContract.Args, currentTitle: String? = nil) -> [String] {
+    private func describe(_ args: PhoneJobsContract.Args, currentTitle: String? = nil) {
         var rows: [String] = []
         func add(_ key: String, _ value: String?) {
             guard let value else { return }
@@ -69,12 +70,32 @@ enum PhoneJobStrings {
             add("start", a.start); add("end", a.end); add("location", a.location); add("notes", a.notes)
         case .remindersAdd(let a): add("title", a.title); add("due", a.due ?? PhoneJobStrings.text("phone_detail_none")); add("notes", a.notes)
         case .remindersComplete(let a): add("current_item", currentTitle); add("id", a.id); add("completed", PhoneJobStrings.text("phone_detail_yes"))
-        case .alarmsSet(let a): add("time", String(format: "%02d:%02d", a.hour, a.minute)); add("label", a.label)
-        case .alarmsTimer(let a): add("seconds", String(a.seconds)); add("label", a.label)
+        case .alarmsSet(let a):
+            say = String(format: PhoneJobStrings.text("phone_alarm_request"), PhoneAlarmCard.time(hour: a.hour, minute: a.minute))
+            add("label", a.label)
+        case .alarmsTimer(let a):
+            say = String(format: PhoneJobStrings.text("phone_timer_request"), PhoneAlarmCard.duration(a.seconds))
+            add("label", a.label)
         case .messagesCompose(let a): add("message", a.body)
         default: break
         }
-        return rows
+        details = rows
+    }
+    func alarmNotice(timer: Bool, reason: PhoneAlarmCard.Notice, closed: @escaping () -> Void) {
+        guard state != .dismissed else { return }
+        state = .notice; answer = nil; self.closed = closed
+        say = PhoneJobStrings.text(reason.title(timer: timer))
+        settings = reason == .permission
+        switch reason {
+        case .delivery, .handoff: details = []
+        case .connection:
+            details = [PhoneJobStrings.text("phone_clock_connection"), String(format: PhoneJobStrings.text("phone_clock_connect"), bot)]
+        case .permission:
+            details = [PhoneJobStrings.text("phone_clock_permission"), String(format: PhoneJobStrings.text("phone_clock_enable"), bot)]
+        case .failed, .consent:
+            let why = reason == .consent ? "phone_clock_consent" : "phone_clock_failed"
+            details = [PhoneJobStrings.text(why), PhoneJobStrings.text("phone_clock_manual")]
+        }
     }
     func choose(_ allow: Bool) {
         guard state == .offer, let callback = answer else { return }
@@ -90,7 +111,7 @@ enum PhoneJobStrings {
         state = .handled; answer = nil; self.closed = closed
     }
     func close() {
-        guard state == .used || state == .handled else { return }
+        guard state == .used || state == .handled || state == .notice else { return }
         let callback = closed
         dismiss(); callback?()
     }

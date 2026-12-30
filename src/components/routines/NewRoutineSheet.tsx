@@ -11,7 +11,7 @@ import "@/lib/face-g1b-words";
 import { imeComposing } from "@/lib/composer-enter";
 import { useCalendarLayer, type CalendarLayerProps } from "@/components/CalendarLayer";
 import { LayerSurface } from "@/components/LayerSurface";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { BotAvatar } from "@/components/Avatar";
 import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "@/components/ui/BoxShell";
@@ -29,9 +29,11 @@ import type { RoutineLevelChoice } from "../RoutineApprovals";
 import { ownerBotPermissions, permissionModeOf } from "@/lib/permission-mode";
 import { defaultOnceMoment } from "@/lib/routine-calendar";
 import { routineInstructionsLimit } from "@/lib/routine-instructions-limit";
-import type { RoutineSchedule } from "@/lib/routines";
+import { pickerKey, unavailableSelectionLabel } from "@/lib/provider-model-picker";
+import type { RoutineRunOn, RoutineSchedule } from "@/lib/routines";
 import { nextOccurrence, parseScheduleWords, scheduleFromWhen } from "@/lib/schedule-words";
-import { useStore, type Bot } from "@/state/store";
+import { findTask } from "@/lib/task-window";
+import { api, useStore, type Bot, type ModelSelection } from "@/state/store";
 
 /** Longest routine name the sheet makes from the task (the server takes 255). */
 export const SENTENCE_NAME_MAX = 60;
@@ -91,6 +93,30 @@ export interface SentenceChange {
 export const NEW_ROUTINE_BACKDROP = "overlay-inset fixed inset-x-0 top-0 flex h-[var(--vvh,100dvh)] items-end justify-center bg-black/50 p-0 md:items-center md:p-3";
 export const NEW_ROUTINE_BOX = "max-h-[min(85dvh,calc(var(--vvh,100dvh)-0.5rem))] w-full max-w-[560px] rounded-t-2xl md:max-h-[calc(var(--vvh,100dvh)-1.5rem)] md:rounded-2xl lk-dialog";
 
+/** Routines follow the saved profile even when the owner has pinned the open chat. */
+export function RoutineModel({ botId, runOn, setup, afterReset }: { botId?: string; runOn?: RoutineRunOn; setup?: ModelSelection | null; afterReset?: ModelSelection }) {
+  const { state } = useStore();
+  const bot = state.bots.find(candidate => candidate.id === botId);
+  if (!bot?.modelSelection) return null;
+  const label = ({ instanceId, model, connectionId }: ModelSelection) => {
+    const engine = state.instances.find(item => item.instanceId === instanceId);
+    const id = model || engine?.models?.default || "";
+    const name = engine?.models?.options.find(option => option.id === id)?.label || unavailableSelectionLabel(id);
+    const connection = connectionId && state.config?.modelConnections?.find(row => row.id === connectionId);
+    return [name, engine?.displayName, connection && (connection.label || connection.preset)].filter(Boolean).join(" · ");
+  };
+  const cloud = runOn === "cloud" ? state.instances.find(item => item.driverKind === "boxAgent") : undefined;
+  const backup = runOn !== "cloud" && bot.limitBackup?.routines ? bot.limitBackup.selection : undefined;
+  const same = setup && !afterReset && pickerKey(setup) === pickerKey(bot.modelSelection);
+  return <span className="mt-1 block break-words text-[12px] text-ink-secondary">
+    {setup && <span className="block">{t(same ? "ux.face-g1b.setupAndRuns" : "ux.face-g1b.setupChat")} · {afterReset
+      ? t("ux.face-g1b.setupBackup", { current: label(setup), next: label(afterReset) }) : label(setup)}</span>}
+    {!same && <span className="block">{t(setup === undefined ? "settings.bot.model.title" : "ux.face-g1b.routineRuns")} · {runOn !== "cloud" ? label(bot.modelSelection)
+      : cloud ? label({ instanceId: cloud.instanceId, model: cloud.models.default }) : "Box"}</span>}
+    {backup && <span className="block">{t("slik.backupTitle")} · {label(backup)}</span>}
+  </span>;
+}
+
 export function RoutineBotSelect({ bots, value, onChange, locked, label = t("ux.face-g1b.who") }: {
   bots: Bot[]; value?: string; onChange: (id: string) => void; locked?: boolean; label?: string;
 }) {
@@ -132,6 +158,22 @@ export function NewRoutineSheet({ lifecycle, examples,
   const layer = useCalendarLayer(dialogRef, "new-routine-sheet", () => dirty.closeWithAsk(onClose), lifecycle, "textarea");
   const visible = state.bots.filter(b => !b.hidden);
   const bot = visible.find(b => b.id === picked);
+  // Only the turn resolver knows whether a saved pin will be restored or replaced.
+  const previewUrl = bot && !chatOnly ? `/api/bots/${bot.id}?routineSetup=${encodeURIComponent(bot.threadId)}` : undefined;
+  const [attempt, retry] = useState(0);
+  const choice = JSON.stringify([previewUrl, bot?.modelSelection, findTask(bot, bot?.threadId)?.modelSelection, attempt]);
+  const [preview, setPreview] = useState<{ choice: string; model?: ModelSelection; afterReset?: ModelSelection }>();
+  useEffect(() => {
+    setPreview(undefined);
+    if (!previewUrl) return;
+    let active = true;
+    api(previewUrl).then(result => {
+      if (active) setPreview({ choice, model: result.setupModel, afterReset: result.afterReset });
+    }).catch(() => { if (active) setPreview({ choice }); });
+    return () => { active = false; };
+  }, [choice, previewUrl]);
+  const current = preview?.choice === choice ? preview : undefined;
+  const canAsk = chatOnly || Boolean(bot?.modelSelection && current?.model);
   const noBot = addBotFirst[localeCode()] ?? t("ux.face-last2.addBot");
   if (picked && !bot) setPicked(undefined);
   const level = bot ? levelName(permissionModeOf(ownerBotPermissions(bot, state.bots, state.config?.newBots?.permissionLevel))) : "";
@@ -149,7 +191,7 @@ export function NewRoutineSheet({ lifecycle, examples,
   };
 
   const askInChat = () => {
-    if (!bot || !hasWords || limit?.over) return;
+    if (!bot || !canAsk || !hasWords || limit?.over) return;
     if (chatOnly) routeSentenceToChat(bot, sentence);
     else {
       const requested = permissionMode === "inherit" ? t("ux.face-g1b.same", { bot: bot.name, level }) : levelName(permissionMode);
@@ -184,6 +226,12 @@ export function NewRoutineSheet({ lifecycle, examples,
               <div>
                 <p className="mb-1.5 text-[13px] font-medium">{t("ux.face-g1b.who")}</p>
                 <RoutineBotSelect bots={visible} value={bot?.id} locked={!visible.length} onChange={id => { setPicked(id); setPermissionMode("inherit"); }} />
+                {bot && <div role="status">
+                  {!canAsk && <span className="text-[12px]">{t("ux.face-g1b.setupChat")} · {current
+                    ? <Button kind="quiet" onClick={() => retry(n => n + 1)}>{t("gatewayBusy.tryAgain")}</Button>
+                    : t("common.checking")}</span>}
+                  <RoutineModel botId={bot.id} setup={chatOnly ? undefined : current?.model ?? null} afterReset={current?.afterReset} />
+                </div>}
               </div>
               {bot && <div>
                 <p className="mb-1.5 text-[13px] font-medium">{t("ux.l5b.level.label")}</p>
@@ -201,7 +249,7 @@ export function NewRoutineSheet({ lifecycle, examples,
         <BoxFoot className="lk-dialog-foot">
           {bot && !chatOnly && <Button kind="quiet" className="mr-auto" disabled={!hasWords} onClick={pickTime}>{t("ux.face-g1b.pick")}</Button>}
           <Button kind="quiet" onClick={() => dirty.closeWithAsk(onClose)}>{t("ux.face-g1b.cancel")}</Button>
-          {bot && <Button kind="primary" disabled={!hasWords || Boolean(limit?.over)} onClick={askInChat}>{chatOnly ? t("ux.face-g1b.continue") : t("ux.l5b.new.ask", { bot: bot.name })}</Button>}
+          {bot && <Button kind="primary" disabled={!canAsk || !hasWords || Boolean(limit?.over)} onClick={askInChat}>{chatOnly ? t("ux.face-g1b.continue") : t("ux.l5b.new.ask", { bot: bot.name })}</Button>}
         </BoxFoot>
       </div>
     </div></LayerSurface>;

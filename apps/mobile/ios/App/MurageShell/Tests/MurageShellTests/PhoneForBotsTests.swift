@@ -108,10 +108,19 @@ import XCTest
         XCTAssertFalse(try r.store.needsProviderSheet(workspace: r.origin, providerId: "first"))
     }
 
+    private func contactsOffer(_ provider: String) throws -> PhoneJobsContract.Offer {
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: Self.mobile.appendingPathComponent("contract/phone-jobs.json"))) as? [String: Any])
+        let job = try XCTUnwrap(json["job"] as? [String: Any])
+        var offer = try XCTUnwrap((job["offers"] as? [[String: Any]])?.first)
+        offer["provider"] = ["id": provider, "name": "Service"]
+        offer["capability"] = "contacts"; offer["action"] = "contacts.search"; offer["args"] = ["query": "A"]
+        return try XCTUnwrap(PhoneJobsContract.Offer.parse(offer))
+    }
+
     func testProviderConsentIsPerWorkspaceAndReReadAtCommit() async throws {
         let r = Rig(); try await r.enable(); try await r.model.setRow("contacts", on: true)
         XCTAssertTrue(try r.store.needsProviderSheet(workspace: r.origin, providerId: "first"))
-        XCTAssertFalse(try r.store.readForCommit(workspace: r.origin, providerId: "first", capability: "contacts"))
+        XCTAssertFalse(try r.store.readForCommit(workspace: r.origin, offer: contactsOffer("first")))
         // Not now makes no write and leaves the provider pending.
         XCTAssertTrue(try r.store.needsProviderSheet(workspace: r.origin, providerId: "first"))
         try r.store.recordProviderConsent(workspace: r.origin, providerId: "first")
@@ -119,9 +128,9 @@ import XCTest
         XCTAssertTrue(try r.store.needsProviderSheet(workspace: r.origin, providerId: "second"))
         let other = WorkspaceOrigin(string: "https://other.example.ts.net")!
         XCTAssertTrue(try r.store.needsProviderSheet(workspace: other, providerId: "first"))
-        XCTAssertTrue(try r.store.readForCommit(workspace: r.origin, providerId: "first", capability: "contacts"))
+        XCTAssertTrue(try r.store.readForCommit(workspace: r.origin, offer: contactsOffer("first")))
         var c = try r.model.state(); c.sharing = false; try r.store.write(c, workspace: r.origin)
-        XCTAssertFalse(try r.store.readForCommit(workspace: r.origin, providerId: "first", capability: "contacts"))
+        XCTAssertFalse(try r.store.readForCommit(workspace: r.origin, offer: contactsOffer("first")))
         XCTAssertTrue(try r.caps().isEmpty)
     }
 
@@ -179,7 +188,7 @@ import XCTest
         var c = PhoneConsent(); c.enabled = true; c.sharing = true; c.rows = ["contacts"]
         try store.write(c, workspace: origin)
         try store.recordProviderConsent(workspace: origin, providerId: "service")
-        XCTAssertTrue(try store.readForCommit(workspace: origin, providerId: "service", capability: "contacts"))
+        XCTAssertTrue(try store.readForCommit(workspace: origin, offer: contactsOffer("service")))
     }
 
     func testBridgeTakesNoArgumentsReturnsVoidAndOnlyPresents() throws {

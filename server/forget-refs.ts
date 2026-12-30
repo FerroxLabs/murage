@@ -70,6 +70,33 @@ export interface ForgottenForEngine {
 }
 const NOTHING: ForgottenForEngine = { any: false, message: () => false, card: () => false, chat: false, send: () => false };
 
+/** Owner display only. Match the engine's exact message refs and deny-read's point and open turn range.
+ * A policy change, deleted chat or other denial is not an owner Forget. */
+export function forgottenReplies(db: DatabaseSync, threadId: string, ids: string[]): Set<string> {
+  const prefix = nameOf({ kind: "message", threadId, id: "" });
+  // Sweep starts and replies in LSN order. At equal LSN the reply comes first (the range is open).
+  const rows = db.prepare(`SELECT j.value AS id, l.lsn AS position, coalesce(l.turn_lsn,0) AS turn,
+      EXISTS (SELECT 1 FROM transcript_index_state WHERE name=?||j.value)
+      OR EXISTS (SELECT 1 FROM memory_tombstones WHERE target_type='source' AND target_id=?||j.value
+                   AND reason IN ('owner-forget','forgotten-supporting-source'))
+      OR EXISTS (SELECT 1 FROM memory_deny_point WHERE thread_id=? AND lsn=l.lsn AND reason GLOB 'forget*') AS marked
+    FROM json_each(?) j
+    LEFT JOIN memory_line_lineage l INDEXED BY memory_line_lineage_msg
+      ON l.thread_no=(SELECT no FROM memory_thread_no WHERE thread_id=?) AND l.message_id=j.value
+    UNION ALL
+    SELECT NULL, from_lsn, until_turn_lsn, 0 FROM memory_deny_range
+      WHERE thread_id=? AND (reason GLOB 'forget*' OR reason GLOB 'kept:forget*')
+    ORDER BY position, id DESC`)
+    .all(prefix, `message:${threadId}:`, threadId, JSON.stringify(ids), threadId, threadId);
+  const forgotten = new Set<string>();
+  let until = -Infinity;
+  for (const row of rows) {
+    if (row.id === null) until = Math.max(until, Number(row.turn));
+    else if (row.marked || Number(row.turn) < until) forgotten.add(String(row.id));
+  }
+  return forgotten;
+}
+
 /** THE read filter (ADDENDUM 3 item 3): every engine and bot reader of a chat asks it. One indexed range read of the chat's refs (no schema
  * probe first: a missing table answers "nothing recorded", any other failure is thrown to the reader, which fails closed). */
 export function forgottenForEngine(db: DatabaseSync, threadId: string): ForgottenForEngine {

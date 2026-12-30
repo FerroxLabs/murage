@@ -4,6 +4,7 @@
 import { act, createElement } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import App from "@/App";
+import { EngineSetup } from "../EngineSetup";
 import { useStore, type AppSettingsSection } from "@/state/store";
 import { settingsDrafts } from "@/lib/settings-drafts";
 import { SETTINGS_FRAME_KEY } from "@/lib/settings-frame";
@@ -19,7 +20,9 @@ import { cleanup, installDOMHarness, mount, press, settle } from "../../testing/
 // Observe the real store from the shell without rendering a transcript.
 let store: ReturnType<typeof useStore>;
 vi.mock("../ChatView", () => ({ ChatView: () => null }));
-vi.mock("../ServerLifecycleBanner", () => ({ ServerLifecycleBanner: () => { store = useStore(); return null; } }));
+vi.mock("../ServerLifecycleBanner", () => ({ ServerLifecycleBanner: () => { store = useStore();
+  const instance = store.state.instances.find(row => row.instanceId === "fuigo-setup");
+  return instance ? createElement(EngineSetup, { instance }) : null; } }));
 
 const bot = { id: "blue", name: "Blue", color: "blue", threadId: "chat", title: "", description: "", createdAt: 1,
   messages: [], skills: [], resumeCursors: {}, tasksEpoch: "E", tasksSeq: 1, recordSeq: 1, chiefOfStaff: true, chiefScope: "workspace",
@@ -341,4 +344,17 @@ it("asks before a Storage search replaces an unsaved off-site destination", asyn
   await click(leave);
   await ready("#storage-heading");
   expect(field.isConnected).toBe(false);
+});
+
+it("Fuigo setup opens the Flux key editor in Models", async () => {
+  await act(async () => store.dispatch({ type: "instances", instances: [{
+    instanceId: "fuigo-setup", driverKind: "fuigoAgent", displayName: "Fuigo",
+    models: { default: "", options: [] }, snapshot: { state: "available", authenticated: false },
+  }] }));
+  const button = [...document.querySelectorAll("button")].find(node => node.textContent === "Open Flux Router in Models");
+  expect(button).toBeDefined();
+  await act(async () => button!.click());
+  await ready('[data-account="flux"] button[aria-expanded]');
+  await settle();
+  expect(!!find('input[name="flux-router-key"]')).toBe(true);
 });

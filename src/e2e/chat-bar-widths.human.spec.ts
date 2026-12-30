@@ -1151,7 +1151,10 @@ for (const [form, column] of [["a narrow chat beside the bot list", COLUMNS[0]],
     await shot(page, "find-with-request");
     await expect(find).toBeFocused();
   }
-  await expectReachable(find, `window ${column.window}: find`);
+  await expectReachable(find, `window ${column.window}: find`, 72);
+  await find.fill("project");
+  await expect(find).toHaveValue("project");
+  await expectReachable(find, `window ${column.window}: typing in Find`, 72);
   await expectReachable(page.getByRole("button", { name: "Close find", exact: true }), `window ${column.window}: find's last button`);
   expect((await page.getByRole("button", { name: "Close find", exact: true }).boundingBox())!.height, `window ${column.window}: find's last button`).toBeGreaterThanOrEqual(32);
   await expectBehindFind(panel);

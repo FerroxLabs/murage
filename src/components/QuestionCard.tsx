@@ -74,6 +74,8 @@ export type QuestionCardState = "open" | "answered" | "skipped" | "expired" | "s
 /** Where a question card stands, from the persisted card alone. */
 export function questionCardState(card: OptionCardData): QuestionCardState {
   if (card.sentAsMessage) return "sent";
+  const outcome = card.settledOutcome;
+  if (outcome === "expired" || outcome === "skipped" || outcome === "closed" || outcome === "answered") return outcome;
   if (card.expired || card.answered === "expired") return "expired";
   if (!card.answered) return "open";
   if (card.answered === "skipped" || card.answered === "deny") return "skipped";

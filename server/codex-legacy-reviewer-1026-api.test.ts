@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -16,6 +16,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     ? { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'counter', version: '1' } }
     : { content: [{ type: 'text', text: 'counter called' }] } }));
 }`;
+// where a send can be waiting when the owner presses Stop; "reply" holds nothing before the first token
+const stopSteps = { status: "login/status", initialize: "initialize", thread: "thread/start", turn: "turn/start", reply: "reply", models: "model/list", room: "model/list" };
 let fixture: VerificationServer;
 let desktopSecret: string;
 const file = (name: string) => join(fixture.info.dataDir, name);
@@ -42,6 +44,20 @@ beforeAll(async () => {
     const configPath = join(data, 'config.json');
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
     config.mcpServers = { counter: { command: process.execPath, args: [script, join(data, 'counter.log')] } };
+    const message = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses";
+    for (const [id, mode] of Object.entries({ coldchat: "logged-out", coldroom: "logged-out", refused: "terminal-error", notices: "flux-notices", handshake: "unauthorized", othercause: "terminal-error", unread: "status-fails", proxy: "terminal-error", proxystart: "proxy-auth", proxyserver: "terminal-error", switched: "rejected-key", warm: "happy" })) {
+      config.instances[id] = { driver: "codex", config: { cli: ${JSON.stringify(cli)} }, environment: {
+        FAKE_CODEX_MODE: mode, FAKE_CODEX_MODE_FILE: join(data, id + ".mode"), FAKE_CODEX_CALL_LOG: join(data, id + ".calls"),
+        FAKE_CODEX_LIMIT_TEXT: id === "othercause" ? "401 Unauthorized: Your account was deactivated" : id === "switched" ? "401 Unauthorized: Incorrect API key provided"
+          : id === "proxy" ? "407 Proxy Authentication Required" : id.startsWith("proxy") ? "407: Proxy server authentication required" : message,
+        FAKE_CODEX_REPLY_GATE: join(data, id + ".release"),
+        FAKE_CODEX_NOTICES: JSON.stringify([{ error: { message: "Reconnecting... 5/5", additionalDetails: message }, willRetry: true }, { error: { message }, willRetry: false }]),
+      } };
+    }
+    for (const [id, step] of Object.entries(${JSON.stringify(stopSteps)})) config.instances["stop" + id] = { driver: "codex", config: { cli: ${JSON.stringify(cli)} }, environment: {
+      FAKE_CODEX_MODE: "room-hold", FAKE_CODEX_MODE_FILE: join(data, id + ".mode"), FAKE_CODEX_CALL_LOG: join(data, id + ".calls"),
+      FAKE_CODEX_REPLY_GATE: join(data, id + ".release"), FAKE_CODEX_HOLD: step + " " + join(data, id + ".gate"),
+    } };
     config.instances.legacy = { driver: 'codex', config: { cli: ${JSON.stringify(cli)}, fullAuto: false }, environment: {
       CODEX_HOME: home, FAKE_CODEX_VERSION: 'codex-cli 0.147.0', FAKE_CODEX_MODE: 'mcp-elicitation',
       FAKE_CODEX_USE_CONFIG_REVIEWER: '1', FAKE_CODEX_NO_WEB_SEARCH: '1', FAKE_CODEX_MCP_DISPATCH: '1',
@@ -106,6 +122,150 @@ it("legacy Codex moved from Automatic to Ask during a turn asks the owner before
   await expect.poll(async () => (await api("GET", "/api/bots")).body.bots.find((bot: { id: string }) => bot.id === id)?.busy, { timeout: 30_000 }).toBe(false);
   expect(calls() - before).toBe(0);
   expect(readFileSync(file("codex-owner/config.toml"), "utf8")).toBe(reviewer);
+}, 90_000);
+
+it.each(["coldchat", "coldroom", "refused", "notices", "handshake", "othercause", "unread", "proxy", "proxystart", "proxyserver"])("first Codex message keeps the question and offers sign-in only on a known failure (%s)", async instanceId => {
+  const create = async (name: string) => (await api("POST", "/api/bots", { name, modelSelection: { instanceId, model: "fake-model" } })).body.bot;
+  const bot = await create(instanceId);
+  const room = instanceId === "coldroom" || instanceId === "notices"
+    ? (await api("POST", "/api/groups", { name: "Team " + instanceId, setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } }, memberIds: [bot.id, (await create("Peer " + instanceId)).id] })).body.group
+    : undefined;
+  const threadId = (room ?? bot).threadId;
+  const sent = await api("POST", room ? `/api/groups/${room.id}/messages` : `/api/bots/${bot.id}/messages`,
+    { text: "hello", sendId: crypto.randomUUID(), ...(room ? { mode: "chat", responderId: bot.id } : { threadId }) });
+  expect(sent.status, sent.body.error).toBe(202);
+  const messages = async () => (await api("GET", `/api/threads/${threadId}/messages?limit=30`)).body.messages as any[];
+  await expect.poll(async () => (await messages()).some(m => m.tool?.ok === false || m.text === "done from fake codex"), { timeout: 30_000 }).toBe(true);
+  await expect.poll(async () => {
+    const { bots, groups } = (await api("GET", "/api/bots?messages=0")).body;
+    return room ? groups.find((g: any) => g.id === room.id)?.busyBotId : bots.find((b: any) => b.id === bot.id).busy;
+  }, { timeout: 30_000 }).toBeFalsy();
+  const rows = await messages();
+  expect(rows.filter(m => m.role === "user").map(m => m.text)).toEqual(["hello"]);
+  if (instanceId === "unread") {
+    expect(rows.some(m => m.text === "done from fake codex")).toBe(true);
+    return;
+  }
+  if (instanceId.startsWith("proxy")) {
+    expect(rows.some(m => m.tool?.setup || m.tool?.authRequired)).toBe(false);
+    expect((await api("GET", "/api/instances")).body.instances.find((e: any) => e.instanceId === instanceId).snapshot.authenticated).toBe(true);
+    return;
+  }
+  // another cause of a 401 keeps its own words on the card
+  const shown = instanceId === "othercause" ? "401 Unauthorized: Your account was deactivated" : "Sign in to Codex to continue.";
+  expect(rows.filter(m => m.tool?.ok === false).map(m => m.tool)).toEqual([
+    expect.objectContaining({ setup: true, name: `error: ${shown}` }),
+    ...(room ? [expect.objectContaining({ name: `${bot.name} could not answer: Sign in to Codex to continue.` })] : []),
+  ]);
+  expect(JSON.stringify(rows)).not.toMatch(instanceId === "othercause" ? /done from fake codex/ : /401 Unauthorized|Missing bearer|api\.openai\.com|Reconnecting|done from fake codex/);
+  const card = rows.find(m => m.tool?.setup);
+  expect(card.turnId).toBe(rows.at(-1).turnId);
+  if (!room) expect(card.tool.sourceMessageId).toBe(rows.find(m => m.role === "user").id);
+  const engine = (await api("GET", "/api/instances")).body.instances.find((e: any) => e.instanceId === instanceId);
+  expect(engine.snapshot.authenticated).toBe(false);
+
+  const log = file(instanceId + ".calls");
+  const starts = () => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(line => line.endsWith(" turn/start")).length : 0;
+  const before = starts();
+  expect(before).toBe(1);
+  const messageId = rows.find(m => m.role === "user").id;
+  for (const mode of ["happy", "api-key-configured"]) {
+    writeFileSync(file(instanceId + ".mode"), mode);
+    const probe = await api("POST", "/api/engine-signin-probe", { instanceId, signedIn: true, ...(room ? {} : { threadId, botId: bot.id, messageId }) });
+    expect(probe.status).toBe(200);
+    expect(probe.body.authenticated).toBe(true);
+    expect(!!probe.body.apiKeyConfigured).toBe(mode === "api-key-configured");
+    expect(probe.body.resumed).not.toBe(true);
+    expect(starts() - before).toBe(0);
+  }
+  const kept = await messages();
+  expect(kept.find(m => m.id === messageId)?.text).toBe("hello");
+  if (!room) expect(kept.at(-1).tool.name).toBe("Your message was not sent again.");
+  const retry = await api("POST", room ? `/api/groups/${room.id}/messages` : `/api/bots/${bot.id}/messages/${messageId}/edit`,
+    { text: "hello", sendId: crypto.randomUUID(), ...(room ? { mode: "chat", responderId: bot.id } : { threadId }) });
+  expect(retry.status, retry.body?.error).toBe(202);
+  await expect.poll(async () => (await messages()).some(m => m.text === "done from fake codex"), { timeout: 30_000 }).toBe(true);
+  expect(starts() - before).toBe(1);
+}, 90_000);
+
+it.each(["switched", "warm"])("Codex waits for Send again across a busy room and a change of payer (%s)", async instanceId => {
+  const create = async (name: string) => (await api("POST", "/api/bots", { name, modelSelection: { instanceId, model: "fake-model" } })).body.bot;
+  const bot = await create(instanceId);
+  const { threadId } = bot;
+  const mode = (value: string) => writeFileSync(file(instanceId + ".mode"), value);
+  const starts = () => readFileSync(file(instanceId + ".calls"), "utf8").split("\n").filter(line => line.endsWith(" turn/start")).length;
+  const messages = async () => (await api("GET", `/api/threads/${threadId}/messages?limit=30`)).body.messages as any[];
+  const state = async () => (await api("GET", "/api/bots?messages=0")).body;
+  const idle = async () => !(await state()).bots.find((b: any) => b.id === bot.id).busy;
+  async function send(text: string, edit = "") {
+    const reply = await api("POST", `/api/bots/${bot.id}/messages${edit}`, { threadId, text, sendId: crypto.randomUUID() });
+    expect(reply.status, reply.body?.error).toBe(202);
+    await expect.poll(async () => {
+      const rows = await messages();
+      const last = rows.findLastIndex(m => m.role === "user" && m.text === text);
+      return last >= 0 && rows.slice(last + 1).some(m => edit ? m.text === "done from fake codex" : m.tool?.ok === false || m.text === "done from fake codex");
+    }, { timeout: 30_000 }).toBe(true);
+    await expect.poll(idle, { timeout: 30_000 }).toBe(true);
+  }
+  await send("first");
+  expect(starts()).toBe(1);
+  if (instanceId === "switched") expect.soft((await messages()).at(-1).tool).toMatchObject({ authRequired: true });
+  mode(instanceId === "switched" ? "logged-out" : "unauthorized");
+  await send("second");
+  const rows = await messages();
+  expect(rows.filter(m => m.role === "user").map(m => m.text)).toEqual(["first", "second"]);
+  const messageId = rows.find(m => m.role === "user" && m.text === "second").id;
+  expect.soft(rows.at(-1).tool).toMatchObject({ setup: true, sourceMessageId: messageId });
+  expect.soft(starts()).toBe(2);
+  const room = (await api("POST", "/api/groups", { name: "Team " + instanceId, setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } }, memberIds: [bot.id, (await create("Peer " + instanceId)).id] })).body.group;
+  mode("room-hold");
+  const before = starts();
+  expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "hold", sendId: crypto.randomUUID(), mode: "chat", responderId: bot.id })).status).toBe(202);
+  await expect.poll(starts, { timeout: 30_000 }).toBe(before + 1);
+  const busy = async () => (await state()).groups.find((g: any) => g.id === room.id).busyBotId;
+  expect(await busy()).toBe(bot.id);
+  mode("happy");
+  const probe = await api("POST", "/api/engine-signin-probe", { instanceId, signedIn: true, threadId, botId: bot.id, messageId });
+  expect(probe.body).toMatchObject({ authenticated: true });
+  expect(probe.body.apiKeyConfigured).toBeUndefined();
+  expect(await busy()).toBe(bot.id);
+  mode("api-key-configured");
+  expect((await api("POST", "/api/engine-signin-probe", { instanceId })).body.apiKeyConfigured).toBe(true);
+  writeFileSync(file(instanceId + ".release"), "go");
+  await expect.poll(busy, { timeout: 30_000 }).toBeFalsy();
+  await expect.poll(idle, { timeout: 30_000 }).toBe(true);
+  expect({ resumed: !!probe.body.resumed, sends: starts() - before - 1 }).toEqual({ resumed: false, sends: 0 });
+  expect((await messages()).at(-1).tool?.name).toBe("Your message was not sent again.");
+  await send("second", `/${messageId}/edit`);
+  expect(starts() - before - 1).toBe(1);
+  expect((await messages()).some(m => m.text === "done from fake codex" && m.at > rows.at(-1).at)).toBe(true);
+}, 90_000);
+
+it.each(Object.keys(stopSteps))("Stop frees the chat wherever the Codex send is waiting (%s)", async id => {
+  const { body: { bot } } = await api("POST", "/api/bots", { name: "Stop " + id, modelSelection: { instanceId: "stop" + id, model: "fake-model" } });
+  const room = id === "room" ? (await api("POST", "/api/groups", { name: "Stop room", setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } }, memberIds: [bot.id] })).body.group : undefined;
+  const { threadId } = room ?? bot;
+  const base = room ? `/api/groups/${room.id}` : `/api/bots/${bot.id}`;
+  const send = async (text: string) => expect((await api("POST", base + "/messages", { text, sendId: crypto.randomUUID(), ...(room ? { mode: "chat", responderId: bot.id } : { threadId }) })).status).toBe(202);
+  const starts = () => existsSync(file(id + ".calls")) && readFileSync(file(id + ".calls"), "utf8").includes(" turn/start");
+  writeFileSync(file(id + ".gate.arm"), "");
+  if (stopSteps[id as keyof typeof stopSteps] === "model/list") utimesSync(cli, new Date(), new Date(Date.now() + (room ? 120_000 : 60_000))); // an updated Codex is asked for its models again
+  await send("hello");
+  await expect.poll(() => existsSync(file(id + ".gate.waiting")) || starts(), { timeout: 30_000 }).toBe(true);
+  const stopped = api("POST", base + "/interrupt", { threadId });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  writeFileSync(file(id + ".gate"), "");
+  await stopped;
+  await expect.poll(async () => {
+    const { bots, groups } = (await api("GET", "/api/bots?messages=0")).body;
+    return room ? groups.find((g: any) => g.id === room.id).busyBotId : bots.find((b: any) => b.id === bot.id).busy;
+  }, { timeout: 20_000 }).toBeFalsy();
+  writeFileSync(file(id + ".mode"), "happy");
+  const count = () => existsSync(file(id + ".calls")) ? readFileSync(file(id + ".calls"), "utf8").split(" turn/start").length : 1;
+  const before = count();
+  await send("next");
+  await expect.poll(async () => (await api("GET", `/api/threads/${threadId}/messages?limit=30`)).body.messages.some((m: any) => m.text === "done from fake codex"), { timeout: 20_000 }).toBe(true);
+  expect(count() - before, "only the next question goes out").toBe(1);
 }, 90_000);
 
 it("Codex 401 overrides local login status in Health, setup and instances until a turn succeeds", async () => {

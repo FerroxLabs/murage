@@ -5,6 +5,8 @@ description: Connect an existing browser to Murage with explicit permissions and
 
 Murage for Chrome is in the Chrome Web Store. A release build of Murage shows an **Open Chrome Web Store** button in the setup card and in a bot's Browser panel, so you can add it in one step. It has been exercised in isolated Chromium fixtures and fresh Windows Chrome, Edge and Brave profiles through the native helper.
 
+In the small browser window, **Stop** asks the bot to stop the chat turn using that browser. Switching chats in the main window doesn’t change which turn the button targets. The button appears when Murage can identify a single chat using the browser.
+
 ## Connect your browser
 
 Ask a bot to use your browser. It can offer a setup card in the conversation with **Set up** and **Not now**. Your original request stays in that conversation. After connecting, choose **Check connection and continue**; reconnection by itself never repeats the task.

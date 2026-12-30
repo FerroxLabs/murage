@@ -16,7 +16,7 @@ import { replayBrowserRead } from "../../scripts/web-read-replay/run.mjs";
 //                     until FAKE_CODEX_ASYNC_QUESTION_GATE exists; FAKE_CODEX_ASYNC_QUESTIONS replaces its questions;
 //                     with FAKE_CODEX_ASYNC_QUESTION_ONCE, a marker path, only the first turn asks; with
 //                     FAKE_CODEX_ASYNC_QUESTION_ONLY=1 no command or search runs first and the message has no text, so the question is the turn's only output) |
-//                     logged-in-stdout | logged-out | status-fails | unauthorized
+//                     logged-in-stdout | logged-out | logged-out-custom | status-fails | unauthorized
 //   FAKE_CODEX_DUMP   path to write {argv, env, calls, decision} as JSON
 //   FAKE_CODEX_DUMP_ON_TERM  "1": the dump is flushed synchronously in the SIGTERM handler, then the default signal exit is re-raised, so
 //                     the dump is complete before the kill is acknowledged (no race between the dump and the stop)
@@ -63,6 +63,8 @@ import { replayBrowserRead } from "../../scripts/web-read-replay/run.mjs";
 //                     sent first); notify-error: one turn notification, then a transient 503 error answer
 //   FAKE_CODEX_TURNSTART_SILENT_ONCE  marker path: with FAKE_CODEX_TURNSTART_SILENT, only the first turn/start is silent (later ones answer)
 //   FAKE_CODEX_START_SILENT_ONCE  marker path: the first thread/start is never answered (written once); later ones answer
+//   FAKE_CODEX_HOLD   "<step> <path>": while `<path>.arm` exists, that request (or `login status`) is answered only once `<path>` exists (writes `<path>.waiting`)
+//   FAKE_CODEX_STATUS_LOG  file: one line per `login status` read
 //   FAKE_CODEX_MODELLIST_HOLD  path: while `<path>.arm` exists, model/list is answered only once `<path>` exists (writes `<path>.waiting`)
 //   FAKE_CODEX_TURNSTART_LATE  "1": turn/start is not answered; the SIGTERM is ignored, and the ACK plus one turn notification are
 //                     written only then (a late answer while the process holds its shutdown; the kill escalates)
@@ -186,13 +188,21 @@ if (process.argv[2] === "--version") {
   process.stdout.write(`${process.env.FAKE_CODEX_VERSION ?? "codex-cli 0.147.0"}\n`);
   process.exit(0);
 }
+const [holdStep, holdGate] = (process.env.FAKE_CODEX_HOLD ?? "").split(" ");
+const heldAt = (step: string) => {
+  if (step !== holdStep || !existsSync(`${holdGate}.arm`) || existsSync(holdGate)) return false;
+  writeFileSync(`${holdGate}.waiting`, "held");
+  return true;
+};
 if (process.argv[2] === "login" && process.argv[3] === "status") {
+  if (process.env.FAKE_CODEX_STATUS_LOG) appendFileSync(process.env.FAKE_CODEX_STATUS_LOG, "read\n");
+  if (heldAt("login/status")) await waitForGate(holdGate, 7_000);
   refreshMode(); // a sign-in can change between two status checks
-  if (mode === "api-key-configured") {
+  if (mode === "api-key-configured" || mode === "rejected-key") {
     process.stderr.write("API key configured - fixture\nAuthentication is checked when you send a request.\n");
     process.exit(0);
   }
-  if (mode === "logged-out") {
+  if (mode === "logged-out" || mode === "logged-out-custom") {
     process.stderr.write("Not logged in\n");
     process.exit(1);
   }
@@ -690,6 +700,11 @@ process.stdin.on("data", (chunk) => {
       continue;
     }
 
+    if (heldAt(msg.method)) {
+      const held = msg;
+      void waitForGate(holdGate, 60_000).then(() => process.stdin.emit("data", Buffer.from(`${JSON.stringify(held)}\n`)));
+      continue;
+    }
     if (msg.method) calls.push({ method: msg.method, params: msg.params ?? null });
     if (msg.method && process.env.FAKE_CODEX_CALL_LOG) appendFileSync(process.env.FAKE_CODEX_CALL_LOG, `${process.pid} ${msg.method}\n`);
     refreshMode();
@@ -983,13 +998,13 @@ process.stdin.on("data", (chunk) => {
           out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "429 request blocked by our safety systems" } });
           break;
         }
-        if (mode === "unauthorized") {
+        if (mode === "unauthorized" || mode === "proxy-auth") {
           out({
             jsonrpc: "2.0",
             id: msg.id,
             error: {
               code: -32603,
-              message: "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header",
+              message: mode === "proxy-auth" ? process.env.FAKE_CODEX_LIMIT_TEXT : "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header",
             },
           });
           break;
@@ -1014,7 +1029,21 @@ process.stdin.on("data", (chunk) => {
           notify("turn/completed", { turn: { status: "failed", error: { message: text } } });
           break;
         }
-        if (mode === "terminal-error" || mode === "terminal-error-duplicate") {
+        if (mode === "room-hold") {
+          out({ jsonrpc: "2.0", id: msg.id, result: turnResult() });
+          void waitForGate(process.env.FAKE_CODEX_REPLY_GATE!).then(() => finishTurn());
+          break;
+        }
+        if (mode === "logged-out") {
+          // codex-cli 0.167.0 with an empty CODEX_HOME: retry notices carry the 401, then the turn fails with it
+          const message = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses";
+          out({ jsonrpc: "2.0", id: msg.id, result: turnResult() });
+          notify("error", { error: { message: "Reconnecting... 5/5", additionalDetails: message }, willRetry: true });
+          notify("error", { error: { message }, willRetry: false });
+          notify("turn/completed", { turn: { status: "failed", error: { message } } });
+          break;
+        }
+        if (mode === "rejected-key" || mode === "terminal-error" || mode === "terminal-error-duplicate") {
           out({ jsonrpc: "2.0", id: msg.id, result: turnResult() });
           const message = process.env.FAKE_CODEX_LIMIT_TEXT ?? "Provider rejected the request";
           if (mode === "terminal-error-duplicate") notify("error", { message });
@@ -1052,6 +1081,19 @@ process.stdin.on("data", (chunk) => {
         if (process.env.FAKE_CODEX_TOOLS) { void playScriptedTurn(); break; }
         // the SessionStart handlers run as the first turn of a session begins, on every turn shape (once per session)
         void fakeSessionStart();
+        if (mode === "plan-gateway") {
+          const arg = process.argv.find(value => value.includes(".base_url=") && value.includes("/api/model-gateway/"));
+          const base = JSON.parse(arg!.split("=")[1]);
+          if (new URL(base).hostname !== "127.0.0.1") throw new Error("Expected loopback gateway");
+          void fetch(base + "/responses", { method: "POST", redirect: "error",
+            headers: { authorization: `Bearer ${process.env.MURAGE_PROVIDER_API_KEY}`, "content-type": "application/json" },
+            body: JSON.stringify({ model: "gpt-5.5", input: "hello" }) }).then(async response => {
+            if (!response.ok) return notify("turn/completed", { turn: { status: "failed", error: { message: await response.text() } } });
+            notify("item/completed", { item: { id: "answer", type: "agentMessage", text: "first account" } });
+            notify("turn/completed", { turn: { status: "completed" } });
+          });
+          break;
+        }
         // Bounded-ingress fixtures (A4), keyed on the prompt text.
         const promptText = String(msg.params?.input?.[0]?.text ?? "");
         // FAKE_ENGINE_END_DIR (fake-engine-end.ts): the turn stays open with its text block unfinished ("text"), or finished with a command running ("tool")

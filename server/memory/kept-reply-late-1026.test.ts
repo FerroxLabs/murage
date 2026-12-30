@@ -10,6 +10,7 @@ import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database, transaction } from "../database.ts";
 import { appendMessage } from "../message-db.ts";
 import { promptQuoteTargets } from "../prompt-quotes.ts";
+import { ROOM_REPLY_CHECKING, ROOM_REPLY_WITHHELD } from "../room-context.ts";
 import type { Message } from "../store.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { voiceRowsShown } from "../voice/voice-shown.ts";
@@ -108,6 +109,18 @@ it("a failed read keeps back every reply and every prompt another bot wrote, and
   const { file } = watched(/memory_deny_point/);
   expect([...repliesKeptFromChat(file, "asks", rows)]).toEqual(["a1", "c1", "c2"]);
   expect([...repliesKeptFromChat(file, "work", [{ id: "x", role: "bot" }, { id: "y", role: "user" }, { id: "t", role: "user", handoffFrom: "asks" }, { id: "k", role: "user", automation: { kind: "ask" } }])], "A TASK LINE").toEqual(["x", "t", "k"]);
+});
+
+it("a quoted reply whose read failed says it is still being checked, never that something was deleted; once read, the kept one says withheld and the clean one its words", () => {
+  const { rows } = handOff();
+  const quotes = (file: DatabaseSync) => promptQuoteTargets({ messageById: (_t, id) => rows.find(row => row.id === id) }, file, "asker", "asks", true);
+  const failing = watched(/^SELECT 1 AS x WHERE EXISTS \(SELECT 1 FROM memory_deny_point/).file;
+  for (const [when, act] of [["nothing deleted", () => {}], ["after the delete", remove]] as const) {
+    act();
+    for (const id of ["a1", "c1"]) expect(quotes(failing).get(id)?.text, `${when} ${id}`).toContain(ROOM_REPLY_CHECKING);
+  }
+  expect(quotes(db()).get("c1")?.text).toContain(ROOM_REPLY_WITHHELD);
+  expect(quotes(db()).get("a1")?.text).toBe("words of a1");
 });
 
 it("a memory file from before the marks keeps nothing back", () => {

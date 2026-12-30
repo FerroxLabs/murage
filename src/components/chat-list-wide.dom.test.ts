@@ -9,6 +9,7 @@
 // all-chats-app-door.dom.test.ts and star-ask-open-chat.dom.test.ts. jsdom has no layout, so the chat pane's width is a
 // fixture: the <main> takes the pane less the docked column, as the shell's flex row does.
 import { act, createElement } from "react";
+import { SETTINGS_FRAME_KEY } from "@/lib/settings-frame";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -55,6 +56,8 @@ vi.mock("@/state/store", async (original) => {
         const chats = ids.map((threadId) => ({ threadId, title: threadId, createdAt: 1, lastActivityAt: 2, snippet: fixture.server.snippets[threadId], lastRole: "assistant" }));
         return { gen: { ...fixture.server.gen }, chats, next: null, total: chats.length };
       }
+      if (path === "/api/bots/ann/access") return { accounts: [], pending: [], catalog: [], policy: { mode: "restricted", allowWrites: false, grants: [], requests: [] } };
+      if (path.startsWith("/api/folder-trust?")) return { gated: false, sources: [], record: null };
       // The message search answers with the hits it has now (the chats view drops a forgotten line).
       if (path.startsWith("/api/search")) return { gen: { ...fixture.server.gen }, hits: fixture.server.hits.map((hit) => ({ ...hit })), next: null };
       return { connections: [], outcomes: [], items: [], bots: [], templates: [] };
@@ -366,15 +369,23 @@ it("W7f (e) a message hit in the column's search shows only the server's hits; a
   expect(column(), "a hit pick keeps the column").not.toBeNull();
 }, 60_000);
 
-it("W7b (M1) Settings over Wide: Escape closes Settings and the column stays, even when the key starts in the column", async () => {
+for (const windowed of [true, false]) it(windowed
+  ? "W7b (M1) Settings over Wide: Escape closes Settings and the column stays, even when the key starts in the column"
+  : "W7b (M1) Settings over Wide: Escape from the focused Settings page returns to the column", async () => {
+  if (windowed) localStorage.setItem(SETTINGS_FRAME_KEY, "off");
+  await (await import("@/lib/preload-bot-settings")).loadBotSettings();
   await draw();
   await dockNow();
+  await act(async () => { row("Ann chat 1")!.focus(); });
   await act(async () => { fixture.store.dispatch({ type: "toggleSettings", open: true }); });
   await draw(); await settle();
   expect(fixture.store.state.settingsOpen, "Settings is open over the column").toBe(true);
   expect(column(), "opening Settings keeps the column").not.toBeNull();
-  // An Escape that starts on a column row while Settings is the top layer belongs to Settings, not to Wide.
-  await key(row("Ann chat 1")!, { key: "Escape" }); await settle();
+  // The desktop page makes the column inert and takes focus. The floating window still accepts Escape from the row.
+  const target = windowed ? row("Ann chat 1")! : document.activeElement!;
+  if (windowed) expect(document.querySelector(".settings-dialog[role=dialog]")).not.toBeNull();
+  else expect(target.closest("[data-settings-frame]")).not.toBeNull();
+  await key(target, { key: "Escape" }); await settle();
   expect(column(), "Escape with Settings on top keeps the column").not.toBeNull();
   expect(localStorage.getItem("murage.chatListMode")).toBe("wide");
   expect(fixture.store.state.settingsOpen, "that Escape closed Settings, the top layer").toBe(false);

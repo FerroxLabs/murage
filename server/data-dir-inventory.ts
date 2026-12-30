@@ -7,9 +7,8 @@
 // (installation-fidelity-snapshot.ts) and the damaged-installation export
 // (installation-damaged-export.ts) all read it.
 //
-// Why one list: a backup refuses any top-level name it does not know
-// (BACKUP_UNCLASSIFIED_COMPONENT), because silently skipping an unknown file
-// could lose owner work. Until 0.1.60 the classification lived in three
+// Unknown names stay out and are reported. Classify owner work here or a
+// successful backup can lose it. Until 0.1.60 the classification lived in three
 // separate hand-kept lists, and each new feature that wrote a file at the
 // root (setup.json, queued-messages.json, What's New, House Rules, then About
 // me, the skill collection, the stop line, Telegram) paused every backup of
@@ -107,6 +106,11 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   // Nothing in it is ever sent again (the prompts themselves, cloud-computer-turns.json above, never travel).
   "cloud-computer-archive.json": { backup: "owner-file", why: BOX_STATE },
   "cloud-computer-calls.json": { backup: "owner-file", why: BOX_STATE },
+  "setup-job.json": ownerFile(), "morning-papers": ownerFolder(),
+  "morning-brief.db": { backup: "database", why: APPLICATION },
+  "morning-brief.db-wal": { backup: "sidecar", why: APPLICATION },
+  "morning-brief.db-shm": { backup: "sidecar", why: APPLICATION },
+  "morning-brief.db-journal": { backup: "sidecar", why: APPLICATION },
   "setup.json": ownerFile(), "queued-messages.json": ownerFile(), "whats-new.json": ownerFile(),
   "announcements.json": ownerFile(), "house-rules.md": ownerFile(), "house-rules.json": ownerFile(),
   "about-me.md": ownerFile(), "chief-transfer.json": ownerFile(), "remote-control.json": ownerFile(),
@@ -125,6 +129,11 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   // The owner's own choices that follow them across the desktop and the phone, such as the Approve all caution
   // being turned off (owner-prefs.ts, APPROVE-ALL-1016 section 4). Restored, so a restore does not show it again.
   "owner-prefs.json": ownerFile(),
+  // The trust file only vetoes banners after damaged preferences. Losing it would turn that veto into consent.
+  "notify-origin.json": ownerFile(), "notify-surfaces.json": ownerFile(), "notify-trust.json": ownerFile(),
+  // A downgrade can leave these denials as the only copy until the phone tables are initialized again.
+  "phone-revocations.tombstone.json": ownerFile(), "phone-ask-revocations.tombstone.json": ownerFile(),
+  "limit-state.json": excluded("Engine reset times belong to this sign-in and are checked again after restore"),
   // Whether the first-run news ask happened and how it ended (news-signup.ts). An address sits in it only while
   // its one delivery is still owed, so it never travels in a backup. A restore still never re-asks in the chat:
   // the hello step's own latch is the saved name in config.json and setup.json.
@@ -271,6 +280,7 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   "claude-signin-answers.json": excluded("Remembered answers to the Claude sign-in card, keyed by this install's own secret salt; not restored, the card asks again"),
   "models": excluded(RUNTIME), "logs": excluded(RUNTIME), "tmp": excluded(RUNTIME), "connector-tools-cache": excluded(DOWNLOADED), "browser-profiles": excluded(RUNTIME),
   "browser-engine": excluded(RUNTIME),
+  "flux-memory-choice": excluded(RUNTIME),
   "run": excluded(RUNTIME), "engine-compaction-marks.json": excluded(RUNTIME), "hosted-custody.jsonl": excluded(RUNTIME),
   "skills-bulk": excluded(RUNTIME), "skill-first-seen.db": excluded(RUNTIME), "backup-runs.json": excluded(RUNTIME),
   "model-catalogs": excluded("Cached engine model and thinking discovery per engine environment, refreshed from the installed engine at startup; never restored"),
@@ -461,7 +471,7 @@ export const DATA_DIR_PATTERNS: ReadonlyArray<{ pattern: RegExp; entry: DataDirE
   // two leaves that name; it is a partial copy of a file that is backed up.
   // The sign-in answers file's own write-then-rename temp (claude-signin-answers.ts): `<name>.<8 hex>.tmp`; it holds the install's salt.
   { pattern: /^claude-signin-answers\.json\.[a-f0-9]{8}\.tmp$/, entry: excluded(LEFTOVER), example: "claude-signin-answers.json.0f8e2b1a.tmp" },
-  { pattern: /^(?:config|startup-background)\.json\.\d+\.tmp$/, entry: excluded(LEFTOVER), example: "startup-background.json.48213.tmp" },
+  { pattern: /^(?:config|startup-background|notify-origin|notify-surfaces|notify-trust)\.json\.\d+\.tmp$/, entry: excluded(LEFTOVER), example: "startup-background.json.48213.tmp" },
   // Connector notice receipts use the desktop's same pid-and-rename format.
   { pattern: /^connector-notice-receipts\.json\.\d+\.tmp$/, entry: excluded(LEFTOVER), example: "connector-notice-receipts.json.4242.tmp" },
   // A bot-package import's per-file replacement (package-import-transaction.ts).

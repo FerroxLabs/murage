@@ -79,14 +79,15 @@ export function browser() {
       intake.push(JSON.parse(String(init.body)).text);
       return device.answer();
     }
+    if (path.endsWith("/api/routines/daily") && init?.method === "PATCH") return device.save();
     if (path.endsWith("/tasks/main") && init?.method === "PATCH") return device.save();
     if (path.endsWith("/engine-commands")) return Response.json({
       status: "ready", commands: ["run", "inspect"].map((label, index) => ({ label, handle: "c." + "a".repeat(16) + "." + index, takesArguments: label === "run" })),
     });
     if (path.endsWith("/api/instances")) return Response.json({ instances: [] });
-    if (path.endsWith("/api/routines")) return Response.json({ routines: [], runs: [] });
+    if (path.endsWith("/api/routines")) return Response.json({ routines: device.routine ? [{ id: "daily", name: "Daily", botId: bot.id, threadId: bot.threadId, permissionMode: "full" }] : [], runs: [] });
     if (path.endsWith("/api/webhooks")) return Response.json({ webhooks: [] });
-    if (path.includes("/api/bots?view=sidebar")) return Response.json({ bots: [bot], groups: [group], pendingSends: device.pendingSends });
+    if (path.includes("/api/bots?view=sidebar")) return Response.json({ bots: [device.automatic ? { ...bot, autoApprove: true, fullAccess: true } : bot], groups: [group], pendingSends: device.pendingSends });
     if (path.endsWith("/session")) return device.revoked ? new Response(null, { status: 401 }) : Response.json({ device: { name: "Fixture" } });
     if (path.endsWith("/api/terms")) return Response.json({ accepted: true, version: TERMS_VERSION });
     if (path.endsWith("/session/device") && init?.method === "DELETE") {
@@ -105,6 +106,7 @@ export function browser() {
   });
 
   const device = {
+    automatic: false, routine: false,
     pendingSends: undefined as Record<string, object[]> | undefined,
     /** Another window signed this device out: the door answers 401 from now on. */
     revoked: false,
@@ -139,7 +141,7 @@ export function browser() {
       const pending = deferred<ReturnType<typeof config>>();
       nextConfig = subject ? Promise.resolve(config(subject)) : pending.promise;
       let dispatch!: (action: Action) => void;
-      const target = device.surface === "desktop" ? { ...bot, messages: [question], activeLeafId: question.id } as unknown as Bot : bot;
+      const target = device.automatic ? { ...bot, autoApprove: true, fullAccess: true } : device.surface === "desktop" ? { ...bot, messages: [question], activeLeafId: question.id } as unknown as Bot : bot;
       const conversation = kind === "group" ? { group, members: [bot] } : { bot: target };
       let messages: string[] = [];
       let owner: string | undefined;

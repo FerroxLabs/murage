@@ -9,7 +9,7 @@ export const LOCAL_COPY: Readonly<Record<string, string>>;
 export type LocalEngineLoginKind = "headless" | "terminal" | "none";
 export type LocalEngineLoginResult = "signed-in" | "not-finished" | "stopped" | "failed" | "timeout" | "api-key-configured";
 export type LocalEngineLoginRefusal = { ok: false; code: string; message: string };
-export type LocalEngineLoginPreview = { ok: true; kind: LocalEngineLoginKind; driverKind?: string; label: string; accountRoot: string } | LocalEngineLoginRefusal;
+export type LocalEngineLoginPreview = { ok: true; kind: LocalEngineLoginKind; driverKind?: string; label: string; accountRoot: string; accountCommand?: string } | LocalEngineLoginRefusal;
 export type LocalEngineLoginStart = { ok: true; id: string } | LocalEngineLoginRefusal;
 export type LocalEngineLoginAck = { ok: true } | LocalEngineLoginRefusal;
 
@@ -37,6 +37,7 @@ export interface LocalEngineLoginRunner {
 }
 export function createLocalEngineLogin(deps: {
   platform?: NodeJS.Platform;
+  native?: Pick<import("../server/engine-exclusion").ExclusionAddon, "processes" | "processStart" | "terminateIfStart" | "processPresence"> | null;
   api: (path: string, body?: unknown, options?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<{ status: number; body: any }>;
   spawn: (...args: any[]) => any;
   killTree: (child: any, signal: string) => void;

@@ -64,7 +64,7 @@ entries:
       An email you ask for can go to someone new without a card.
       At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe.
       To be asked more often, click the arrow next to the level under the message box and choose Ask first.
-      Bot settings → Permissions → Level for new chats: Ask (Ask first), Auto, Full access, No limits.
+      Click Auto or No limits for the menu.
       An update keeps every bot's level.
     settings_path: Bot settings → Permissions → Level for new chats
     platforms: [mac, windows, linux]

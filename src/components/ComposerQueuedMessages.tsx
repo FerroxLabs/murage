@@ -33,7 +33,7 @@ export interface QueuedComposerItem {
   text: string;
   sending?: boolean;
   /** The bot or room could not start this message: the words wait for "Send again" or "Dismiss". */
-  refused?: { notice: SendNoticeCode; stopGen?: string };
+  refused?: { notice: SendNoticeCode; stopGen?: string; restoreGen?: string; forgetUnreadable?: true };
   /** Accepted and waiting, with a word from the server about it (the server is restarting: saved, runs when it is back). */
   saved?: { notice: SendNoticeCode };
 }
@@ -90,7 +90,9 @@ function refusedQueuedRow(
   onCancel: (queueId: string) => void,
   onResend?: (item: QueuedComposerItem) => void,
 ) {
-  const notice = item.refused?.notice === "notConfirmed" && item.refused.stopGen
+  const notice = item.refused?.forgetUnreadable ? t("sendNotice.forgetUnreadable")
+    : item.refused?.notice === "forgotten" && item.refused.restoreGen && item.text ? t("sendNotice.restoredHold")
+    : item.refused?.notice === "notConfirmed" && item.refused.stopGen
     ? t("sendNotice.stopped") : item.refused && sendNoticeText(item.refused.notice);
   // item.text is the composed prompt (attachment tags, pasted-text
   // wrappers). Show it the way the transcript bubble does: words as

@@ -115,6 +115,13 @@ function knownDirs(): string[] {
   ];
 }
 
+function scoopRoots(): string[] {
+  const custom = process.env.SCOOP;
+  const roots = [join(homedir(), "scoop")];
+  if (custom && isAbsolute(custom) && !/^[\\/]{2}/.test(custom)) roots.push(custom);
+  return roots;
+}
+
 /** Windows equivalents of knownDirs. A GUI app inherits the user PATH at
  * launch, but only at launch: a CLI installed while the app is running is
  * invisible until it restarts, because Windows never pushes PATH changes
@@ -134,6 +141,8 @@ function windowsKnownDirs(): string[] {
     join(home, ".grok", "bin"), // x.ai installer
     join(home, ".fuigo", "bin"), // fuigo installer (npm postinstall target)
     join(home, ".kimi-code", "bin"), // kimi-code installer
+    join(home, ".omp", "bin"),
+    join(localAppData, "Programs", "Antigravity", "bin"),
     join(localAppData, "agy", "bin"), // Antigravity installer
     join(localAppData, "Programs", "muse"), // Meta's Muse Code installer
     join(home, ".local", "bin"), // claude native installer
@@ -149,7 +158,7 @@ function windowsKnownDirs(): string[] {
     join(home, ".rbenv", "shims"),
     join(home, ".rbenv", "bin"),
     ...["miniconda3", "anaconda3", "miniforge3"].flatMap((root) => [join(home, root), join(home, root, "Scripts"), join(home, root, "Library", "bin")]),
-    join(home, "scoop", "shims"),
+    ...scoopRoots().map(root => join(root, "shims")),
   ];
 }
 
@@ -160,12 +169,14 @@ let scanDirsOverride: readonly string[] | null = null;
 /** The install locations augmentedPath() scans on this platform. The ONLY
  * place either list is read, so the test seam below has exactly one place to
  * take effect and cannot drift away from what production scans. */
+export const managedBins = new Map<string, string>();
+
 function installScanDirs(): string[] {
   if (scanDirsOverride !== null) return [...scanDirsOverride];
   // Both platforms scan their standard install locations; only the
   // login-shell probe stays unix-only, since Windows has no equivalent
   // rc file to source.
-  return process.platform === "win32" ? windowsKnownDirs() : knownDirs();
+  return [...(process.platform === "win32" ? windowsKnownDirs() : knownDirs()), ...managedBins.values()];
 }
 
 /**
@@ -266,6 +277,7 @@ function mergePaths(parts: string[]): string {
 // environment, captured the way the owner's terminal gets it, once per server
 // process per account shell, awaited before the first engine spawn.
 
+const NOT_UNDER_TEST = "not captured under test";
 /** One validated capture: the whole exported map, and where it came from. */
 export interface OwnerEnv {
   env: Readonly<Record<string, string>>;
@@ -444,7 +456,7 @@ function readKept(shell: string): Record<string, string> | null {
  * on it) and the capture resolves at once, never waiting for a pipe that a
  * daemonised rc-file child may hold open. Only the group this call spawned
  * is ever signalled. */
-function runCapture(shell: string): Promise<{ env: Record<string, string> } | { cause: string }> {
+function runCapture(shell: string, timeout = CAPTURE_MS): Promise<{ env: Record<string, string> } | { cause: string }> {
   const mark = `__MURAGE_ENV_${randomBytes(12).toString("hex")}__`;
   const script = `printf '%s' "$MURAGE_ENV_MARK"; env -0; printf '%s' "$MURAGE_ENV_MARK"`;
   // H110 H3: the owner's login shell and rc files never receive a secret Murage holds, so the capture cannot carry one back.
@@ -453,7 +465,7 @@ function runCapture(shell: string): Promise<{ env: Record<string, string> } | { 
   if (process.platform === "win32") {
     // reached only with a named shell (tests): Windows has no terminal job control, and detached would open a console
     return new Promise((resolve) => {
-      const child = execFile(shell, ["-l", "-i", "-c", script], withHideInherit({ timeout: CAPTURE_MS, maxBuffer: CAPTURE_BYTES, encoding: "utf8", env }), (error, stdout) => {
+      const child = execFile(shell, ["-l", "-i", "-c", script], withHideInherit({ timeout, maxBuffer: CAPTURE_BYTES, encoding: "utf8", env }), (error, stdout) => {
         if (error) return resolve({ cause: error.killed ? "it took too long" : `the shell exited with ${String((error as { code?: unknown }).code ?? "an error")}` });
         const read = readCapture(stdout, mark);
         resolve(read ? { env: read } : { cause: "its output could not be read whole" });
@@ -490,7 +502,7 @@ function runCapture(shell: string): Promise<{ env: Record<string, string> } | { 
       settle({ env: read });
       stopCapture();
     };
-    const timer = setTimeout(() => { stopCapture(); settle({ cause: "it took too long" }); }, CAPTURE_MS);
+    const timer = setTimeout(() => { stopCapture(); settle({ cause: "it took too long" }); }, timeout);
     try {
       child = spawn(shell, ["-l", "-i", "-c", script], withHideInherit({ detached: true, stdio: ["ignore", "pipe", "pipe"], env }));
     } catch (error) {
@@ -523,7 +535,7 @@ function runCapture(shell: string): Promise<{ env: Record<string, string> } | { 
  * live on every spawn (as 1.0.2 did), never kept from the first one: a frozen
  * copy would hand later engines names Murage has since changed or removed.
  */
-export async function captureOwnerEnv(options: { shell?: string } = {}): Promise<OwnerEnv> {
+export async function captureOwnerEnv(options: { shell?: string; deadline?: number } = {}): Promise<OwnerEnv> {
   const at = generation;
   if (process.platform === "win32" && !options.shell) {
     const env = { ...(process.env as Record<string, string>), PATH: augmentedPath() };
@@ -532,11 +544,16 @@ export async function captureOwnerEnv(options: { shell?: string } = {}): Promise
     return current;
   }
   if (current?.capture === "session" && current.generation === at) return current;
-  if (pending && pending.generation === at) return pending.run;
+  if (pending && pending.generation === at) {
+    const result = await pending.run;
+    // A discovery already in flight can use a shorter budget than the installer.
+    if (result.capture !== "fallback" || !options.deadline || Date.now() >= options.deadline) return result;
+    return captureOwnerEnv(options);
+  }
   const run: Promise<OwnerEnv> = (async (): Promise<OwnerEnv> => {
     const shell = options.shell ?? accountShell();
     // under test only a named shell is run: never the account's real startup files
-    const result = process.env.VITEST && !options.shell ? { cause: "not captured under test" } : await runCapture(shell);
+    const result = process.env.VITEST && !options.shell ? { cause: NOT_UNDER_TEST } : await runCapture(shell, options.deadline ? Math.max(1, options.deadline - Date.now()) : CAPTURE_MS);
     // invalidated while it ran: this capture is discarded unpublished, and the caller gets one from the new generation
     if (generation !== at) return captureOwnerEnv(options);
     if ("env" in result) {
@@ -560,6 +577,22 @@ export async function captureOwnerEnv(options: { shell?: string } = {}): Promise
   })().finally(() => { if (pending?.run === run) pending = null; });
   pending = { generation: at, run };
   return run;
+}
+
+/** The capture for a question about the account (status, model list, sign-in): one that failed is not run again here. The next
+ *  engine launch and Check again do that. */
+export async function ownerEnvOnce(): Promise<OwnerEnv> {
+  return process.platform !== "win32" && current?.generation === generation && current.cause !== NOT_UNDER_TEST ? current : captureOwnerEnv();
+}
+
+/** The login shell is being read right now. */
+export function ownerEnvPending(): boolean {
+  return pending?.generation === generation;
+}
+
+/** The login shell could not be read, so which account a later chat gets is not known for sure. */
+export function ownerEnvUnread(owner: OwnerEnv): boolean {
+  return owner.capture !== "session" && owner.cause !== NOT_UNDER_TEST;
 }
 
 /** The last capture's state, for the Engines panel line. */
@@ -761,8 +794,26 @@ export function cmdShimTargets(text: string, shimName: string): string[] {
   return [...(entry ? [entry[1]!] : []), ...quoted];
 }
 
+// Scoop alone forwards from shims to a sibling apps tree. Recognise the entire launcher and resolve every junction.
+function scoopTarget(shim: string, text: string): string | undefined {
+  const dir = dirname(shim);
+  const root = scoopRoots().find(base => relative(join(base, "shims"), dir) === "");
+  if (!root || !insideFolder(root, dir) || !insideFolder(dir, shim)) return;
+  const absolute = /^@rem ([^"\r\n%]+)\r?\n@"\1" +%\*$/i.exec(text.trim())?.[1];
+  const sibling = /^@echo off\r?\n"%~dp0\.\.\\(apps\\[^"\r\n%]+)" +%\*$/i.exec(text.trim())?.[1];
+  const target = sibling ? join(root, ...sibling.split("\\")) : absolute;
+  if (!target || !isAbsolute(target) || /[\\/]\.{1,2}[\\/]/.test(sibling ?? target)) return;
+  const path = relative(root, target);
+  const match = /^apps[\\/]([\w.-]+)[\\/]current[\\/](?:[\w. -]+[\\/])*[\w. -]+\.(?:cmd|bat|exe)$/i.exec(path);
+  if (!match || !isFile(target)) return;
+  const apps = join(root, "apps");
+  const app = join(apps, match[1]!);
+  const current = join(app, "current");
+  if (insideFolder(root, apps) && insideFolder(apps, app) && insideFolder(app, current) && insideFolder(current, target)) return target;
+}
+
 /** Whatever target of a .cmd shim exists on disk is what the shim runs. */
-function parseCmdShim(shim: string): ResolvedSpawn | null {
+function parseCmdShim(shim: string, allowScoop = true): ResolvedSpawn | null {
   let text: string;
   try {
     text = readFileSync(shim, "utf8");
@@ -770,6 +821,8 @@ function parseCmdShim(shim: string): ResolvedSpawn | null {
     return null;
   }
   const dir = dirname(shim);
+  const forward = allowScoop && process.platform === "win32" && scoopTarget(shim, text);
+  if (forward) return /\.exe$/i.test(forward) ? { command: forward, args: [] } : parseCmdShim(forward, false);
   const targets = cmdShimTargets(text, shim)
     .filter(shimTargetStaysInside)
     .map((target) => join(dir, target))

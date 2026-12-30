@@ -112,6 +112,10 @@ for (const [kind, offFirst] of [["source", false], ["record", false], ["source",
       await expect.poll(() => query<{ n: number }>("SELECT count(*) AS n FROM memory_disclosures WHERE thread_id=? AND state='revoked' AND output_message_ids LIKE ?", room.threadId, `%${xPrime.id}%`)[0]!.n, { timeout: 10000 }).toBeGreaterThan(0);
     }
     for (const id of given) expect((await api("POST", "/api/memory/action", { action: "forget", kind, id })).status).toBe(200);
+    const ownerReplies = await botReplies(room.threadId);
+    expect.soft(ownerReplies.map(row => [row.text, row.withheldFromBots]), "owner sees the notice only under the citing reply").toEqual([
+      [unrelated.text, undefined], [xPrime.text, "forgotten"],
+    ]);
     // QUEUED AT FORGET: X' was queued when the Forget committed (see OFF-QUEUED above)
     if (offFirst === "queued") expect(queuedAtForget(), "QUEUED AT FORGET").toEqual({ forgetCommitted: true, xPrimeQueuedAtForget: true });
     if (offFirst !== true) expect((await api("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);

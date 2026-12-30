@@ -557,7 +557,7 @@ describe("win32 descriptor", () => {
   it("readCuaConnection(win32) mounts a valid pinned descriptor through the production reader", () => {
     const userData = privateUserData("win32-reader");
     writeFileSync(join(userData, "cua-connection.json"), JSON.stringify(valid()));
-    expect(readCuaConnection({ platform: "win32", userData, resourcesPath, windowsPin: pin })).toMatchObject({ platform: "win32", command: driverPath, generation: "0123456789ab" });
+    expect(readCuaConnection({ platform: "win32", userData, resourcesPath, windowsPin: pin })).toMatchObject({ platform: "win32", command: driverPath, generation: "0123456789ab", daemonPid: 4242 });
   });
   it("accepts only matching bundled paths, contracts and hashes through the Windows reader", () => {
     const userData = privateUserData("win32-versions");

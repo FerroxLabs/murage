@@ -10,6 +10,12 @@ Connected apps (Gmail, GitHub, Slack, Calendar and hundreds more) run through Fl
 
 The Connected tab lists every account separately. **Disconnect** revokes only the account named on that row, and a new sign-in never silently replaces an existing connection. Each app is capped at five usable accounts.
 
+## Routine decisions
+
+A report uses the accounts selected when it starts. A later report for those accounts replaces unanswered suggestions. If an account couldn’t be read, new suggestions appear alongside the old ones. A check with nothing new leaves the Desk unchanged. Your saved choices and notes stay with the original wording, even if you switch accounts. Choose the original accounts again to see them.
+
+**Follows your earlier decision** shows your earlier choice and note beside a new suggestion. The new suggestion has its own choice. Each new report for the routine marks pending drafts **Changed**, even if you selected different accounts or one couldn’t be read. Review and save a draft again before using **Go**. Go prepares drafts for review and never sends them.
+
 ## If you used a key of your own before
 
 Connected apps no longer use a key you saved yourself. Your saved value is kept, untouched, but nothing reads or sends it. Add your Flux Router key and connect your apps again from the Connected apps page.

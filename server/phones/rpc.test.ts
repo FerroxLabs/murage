@@ -61,7 +61,7 @@ describe("phoneRpc", () => {
       const r = rig({ grant: { alarms: "set" }, outcome: { kind: "done", result, phoneName: "Phone" } });
       if (android) expect(r.registry.put(DEVICE, { ...fx.registration.valid, platform: "android" }).ok).toBe(true);
       const out = await phoneRpc(claim(), { tool, args: tool === "phone_timer_set" ? { seconds: 60 } : { hour: 7, minute: 5 } }, r.deps);
-      expect(JSON.parse(out.text)).toEqual({ result, ...(android ? { note: "The Clock app opened with the request. Ask the owner to check whether the timer or alarm is there. Do not say it was set." } : {}), phone: "Phone" });
+      expect(JSON.parse(out.text)).toEqual({ result, ...(android ? { note: "The Clock app opened with the request. Ask the owner to check whether the timer or alarm is there. Do not say it was set." } : {}) });
     }
   });
   it("puts the phone name last in the bot's result (plan 4.4)", async () => {
@@ -178,10 +178,10 @@ describe("only the owner's private chat, and one line when nobody answered (PHON
     const out = await phoneRpc(claim(), READ, r.deps);
     expect(out).toEqual({ ok: false, code: "timeout", text: PHONE_COPY.mayHaveRun });
   });
-  it("nobody answered: one owner line, by whether the phone had taken it; nothing else posts one", async () => {
+  it("the call posts a timeout line only before the phone takes the request", async () => {
     const lineFor = async (outcome: unknown, change?: (r: Rig) => void) => { const r = rig({ outcome }); if (change) { r.deps.jobs = { request: () => ({ operationId: "op", outcome: Promise.resolve().then(() => { change(r); return outcome; }) }) } as any; } await phoneRpc(claim(), READ, r.deps); return r.lines; };
     expect(await lineFor({ kind: "did_not_run", line: "x", reason: "timeout" })).toEqual(["thread: Your phone didn't answer in time, so nothing was done. Ask again with Murage open on your phone."]);
-    expect(await lineFor({ kind: "may_have_run", line: "x", reason: "timeout" })).toEqual(["thread: Your phone started this but didn't report back. Check your phone before asking again."]);
+    expect(await lineFor({ kind: "may_have_run", line: "x", reason: "timeout" })).toEqual([]);
     for (const outcome of [{ kind: "declined", line: "x" }, { kind: "did_not_run", line: "x" }, { kind: "may_have_run", line: "x" }, undefined]) expect(await lineFor(outcome)).toEqual([]);
     expect(await lineFor({ kind: "did_not_run", line: "x", reason: "timeout" }, (r) => { r.privateChat.value = false; })).toEqual([]);
   });

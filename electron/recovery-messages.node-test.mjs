@@ -9,6 +9,7 @@ const { messages, captureMessages, fallback, sentence, undoRetry, restoreRetry }
 
 test("backup folder permissions and invalid key locations have plain actionable copy", () => {
   for (const action of [undefined, "backup", "backup-encrypted"]) {
+    assert.match(sentence("BACKUP_PATH_TOO_LONG", { action }), /too long.*shorter.*folder/i);
     assert.equal(sentence("BACKUP_FOLDER_NOT_WRITABLE", { action }), "Murage can't write a file the backup needs. Choose a backup folder you can write to, or fix the permissions on that folder and on the folder that holds Murage's data.");
     assert.equal(sentence("BACKUP_RECOVERY_KEY_LOCATION_INVALID", { action }), "That location can't be used. Choose another folder; nothing was saved.");
   }
@@ -177,5 +178,15 @@ test("core carry refusals give retry guidance for a busy file and support guidan
       assert.match(support, /^This installation's older memory file/);
       assert.match(support, /Keep using the restored copy/);
     } else assert.match(support, /^The backup's older memory file/);
+  }
+});
+
+test("deep backups and held restore folders say how to continue", () => {
+  assert.match(sentence("BACKUP_FOLDER_TOO_LONG", { action: "backup-encrypted" }), /folder.*too long.*shorter/i);
+  assert.match(sentence("RESTORE_FOLDER_BUSY", { action: "restore" }), /2 seconds.*original.*try again/i);
+  assert.match(sentence("RESTORE_FOLDER_BUSY_UNDO", { action: "restore" }), /2 seconds.*original.*Undo a restore/i);
+  assert.match(sentence("RESTORE_FOLDER_BUSY_UNDO", { action: "rollback" }), /Undo a restore/);
+  for (const action of ["restore-separate", "restore-encrypted-new"]) {
+    assert.doesNotMatch(sentence("RESTORE_FOLDER_BUSY_UNDO", { action }), /Undo a restore/);
   }
 });

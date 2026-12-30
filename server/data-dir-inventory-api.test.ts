@@ -13,11 +13,15 @@
 // wrote about-me.md, and every backup after it stopped with
 // BACKUP_UNCLASSIFIED_COMPONENT (Mac customer re-test 2, 2026-09-26).
 // Synthetic fixture text only; loopback server, no network or credentials.
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createNotifySurfaces } from "../electron/notify-surfaces.mjs";
+import { SURFACE_IDS } from "../shared/notify-surfaces.mjs";
+import { restoreEncryptedInstallationNew, writeEncryptedInstallationBackup } from "./installation-encrypted-backup.ts";
+import { testAgeKeys } from "./testing/backup-fixture.ts";
 import { ZipFile } from "yazl";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { dataDirWriteRecorder, unclassifiedDataDirNames } from "./testing/data-dir-guard.ts";
@@ -68,6 +72,8 @@ posixOnly("a real server's data folder stays backup-classified", () => {
     fixture = await launchVerificationServer(process.env, undefined, { whatsNew: "pending", separateHome: true, instrumentationSource: `
 process.env.FAKE_CLAUDE_DUMP_EACH_TURN = "1";
 ${dataDirWriteRecorder(log)}
+const { createNotifySurfaces } = await import(${JSON.stringify(new URL("../electron/notify-surfaces.mjs", import.meta.url).href)});
+createNotifySurfaces({ profileDir: process.env.MURAGE_DATA_DIR, platform: "darwin" });
 const crashArm = ${JSON.stringify(crashArm)};
 const renameRoster = fs.renameSync;
 fs.renameSync = function (from, to) {
@@ -94,6 +100,20 @@ syncBuiltinESMExports();
     await api("PUT", "/api/about-me", { text: "I run a small candle shop and like short answers." });
     await api("PUT", "/api/house-rules", { text: "Always answer in plain English.", enabled: true });
     await api("POST", "/api/whats-new/seen", { version: "0.1.60" });
+    await api("POST", "/api/sidebar-sections", { order: ["builtin:pinned"] });
+    await api("POST", "/api/owner-prefs/today-view", { view: "detailed" });
+    const notifications = { attention: false, completion: false, failures: false, memories: false, previewContent: false,
+      quietHours: { enabled: true, start: "20:30", end: "08:00", timeZone: "UTC" } };
+    await api("PATCH", "/api/config", { notifications, spend: { monthlyLimitUsd: 75 } });
+    const desktop = { profileDir: fixture.info.dataDir, platform: "darwin" };
+    const prefs = createNotifySurfaces(desktop);
+    for (const id of SURFACE_IDS) prefs.set(`surfaces.${id}`, !prefs.get().surfaces[id]);
+    for (const [key, value] of Object.entries({
+      notifyActions: false, quietSummary: false, badgeCount: "unread", chiefHome: true, receiptMinMinutes: 5, nudgeMinutes: 15,
+      hideFullscreen: false, respectFocus: false, pinnedBotId: moss.id, dockBots: [moss.id], shortcut: "Control+Alt+K",
+      chooser: "kept-inside", "asks.backgroundApproval": true, "asks.longJob": true,
+    })) prefs.set(key, value);
+    for (const id of SURFACE_IDS) if (prefs.get().surfaces[id]) prefs.set(`surfaces.${id}`, false);
     // A conversation, a room, a routine run and a webhook.
     let tag = `INVENTORY_TURN_${++sequence}`;
     await api("POST", `/api/bots/${moss.id}/messages`, { threadId: moss.threadId, text: `Please answer briefly. ${tag}` });
@@ -110,6 +130,7 @@ syncBuiltinESMExports();
     expect((await call("POST", "/api/skills/import", { zip: await skillZip(), label: "invoice-chaser.zip" })).status).toBe(201);
     await api("PUT", `/api/skills/collection:invoice-chaser/bots/${moss.id}`, { on: true });
     await api("PUT", `/api/thread-snoozes/${moss.threadId}`, { until: Date.now() + 3_600_000 });
+    await api("PATCH", "/api/config", { automationsPaused: true });
     // Startup and shutdown write too.
     await fixture.restart();
     headers["x-murage-surface-secret"] = (await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string }).secret;
@@ -121,7 +142,7 @@ syncBuiltinESMExports();
     const present = readdirSync(data);
     // The recorder must actually see writes, or this test proves nothing.
     expect(created).toEqual(expect.arrayContaining(["about-me.md", "house-rules.md", "whats-new.json", "bots.json", "skill-collection"]));
-    expect(unclassifiedDataDirNames([...created, ...present].filter(name => !HARNESS.has(name)))).toEqual([]);
+
 
     for (const name of HARNESS) removeTempDirSync(join(data, name));
     const parent = mkdtempSync(join(tmpdir(), "murage-data-dir-stage-"));
@@ -133,6 +154,20 @@ syncBuiltinESMExports();
         for (const name of ["about-me.md", "house-rules.md", "whats-new.json", "bots.json"]) expect(stage.manifest.files.map(file => file.path), name).toContain(name);
         expect(stage.manifest.files.some(file => file.path.split(/[\\/]/)[0] === "skill-collection")).toBe(true);
       });
+
+      const keys = testAgeKeys(), archive = join(parent, "settings.age"), restored = join(parent, "restored");
+      const result = await writeEncryptedInstallationBackup(data, archive, { ...keys, selection: { scope: "application-data", credentialPolicy: "preserve-in-encrypted-fidelity" } });
+      await restoreEncryptedInstallationNew(restored, archive, result.sha256, keys);
+      const config = (dir: string) => JSON.parse(readFileSync(join(dir, "config.json"), "utf8"));
+      expect(config(data)).toMatchObject({ notifications, automationsPaused: true, spend: { monthlyLimitUsd: 75 }, settingsDefaultMode: expect.any(String) });
+      expect.soft(config(restored)).toMatchObject({ notifications, automationsPaused: true, spend: { monthlyLimitUsd: 75 }, settingsDefaultMode: config(data).settingsDefaultMode });
+      for (const name of ["about-me.md", "house-rules.md", "house-rules.json", "owner-prefs.json", "sidebar-order.json", "whats-new.json", "notify-origin.json", "notify-surfaces.json"]) {
+        const file = join(restored, name);
+        expect.soft(existsSync(file) && readFileSync(file, "utf8"), name).toBe(readFileSync(join(data, name), "utf8"));
+      }
+      expect.soft(createNotifySurfaces({ ...desktop, profileDir: restored }).get()).toEqual(prefs.get());
+      expect.soft(result.skipped.items.filter(item => item.reason === "unrecognised")).toEqual([]);
+      expect(unclassifiedDataDirNames([...created, ...present].filter(name => !HARNESS.has(name)))).toEqual([]);
     } finally { removeTempDirSync(parent); }
   }, 180000);
 

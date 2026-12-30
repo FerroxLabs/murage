@@ -332,6 +332,7 @@ export const KNOWN_FRAME_KINDS = [
   "speech.invalidate",
   "message",
   "message.patch",
+  "message.retracted",
   "sends",
   "thread",
   "runtime",
@@ -391,6 +392,7 @@ export function frameSubject(payload: Record<string, unknown>): FrameSubject {
     }
     case "message":
     case "message.patch":
+    case "message.retracted":
     // A thread's open cards became exact (the upgrade prepared it): ids only, the client asks again.
     case "open-cards.ready":
     case "thread": {

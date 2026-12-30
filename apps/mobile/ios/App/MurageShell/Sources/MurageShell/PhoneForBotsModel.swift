@@ -32,10 +32,10 @@ extension PhoneConsentStorage {
     }
 
     /// N4 must call at the commit point, then re-read OS permission too.
-    func readForCommit(workspace: WorkspaceOrigin, providerId: String, capability: String) throws -> Bool {
+    func readForCommit(workspace: WorkspaceOrigin, offer: PhoneJobsContract.Offer) throws -> Bool {
         let consent = try read(workspace: workspace)
-        return consent.enabled && consent.sharing
-            && (providerId == PhoneConsent.unknownProvider || consent.providers.contains(providerId)) && consent.rows.contains(capability)
+        return consent.enabled && consent.sharing && consent.rows.contains(offer.capability)
+            && (offer.noPhoneData || offer.provider.id == PhoneConsent.unknownProvider || consent.providers.contains(offer.provider.id))
     }
 }
 

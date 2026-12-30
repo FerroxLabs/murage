@@ -125,7 +125,7 @@ ${BROKER}
     expect((await api('POST', '/api/memory/action', { action: 'configure', mode: 'off' })).status).toBe(200);
     expect((await api('PATCH', '/api/config', { features: { phoneTools: true } })).status).toBe(200);
     const registration = JSON.parse(readFileSync(join(SERVER_DIR, '..', 'apps', 'mobile', 'contract', 'phone-jobs.json'), 'utf8')).registration.valid;
-    expect((await phone('PUT', '/api/phones/self', registration)).status).toBe(200);
+    expect((await phone('PUT', '/api/phones/self', { ...registration, name: 'Blue phone' })).status).toBe(200);
   }
   beforeAll(() => boot(), 120000);
   afterAll(async () => { await fixture?.close(); });
@@ -439,15 +439,20 @@ ${BROKER}
       const own = v.ownCards()[0].card;
       allowed = api('POST', `/api/threads/${t}/respond`, { threadId: t, requestId: own.requestId, behavior: 'allow', stateRevision: own.writer.stateRevision });
       for (const permission of [undefined, 'run', 'run']) {
-        const offer = (await phone('GET', '/api/phones/self/jobs')).body.jobs?.[0];
+        const offer = (await phone('GET', '/api/phones/self/jobs?alarmNotice=1')).body.jobs?.[0];
         expect(offer, seen(v)).toBeDefined();
         expect(offer.permission).toBe(permission);
+        expect.soft(offer.noPhoneDataFor).toBe(offer.offerId);
         const path = `/api/phones/self/jobs/${offer.operationId}`;
         const lease = (await phone('POST', path + '/lease', { offerId: offer.offerId })).body;
         expect(lease.active).toBe(true);
         expect((await phone('POST', path + '/result', { leaseToken: lease.leaseToken, ok: true, result: { outcome: 'set' } })).status).toBe(200);
       }
       await v.poll(() => v.steps().length === 3);
+      for (const step of v.steps()) {
+        expect(step.answer).toContain("set");
+        expect(step.answer).not.toContain("Blue phone");
+      }
       expect(v.ownCards()).toHaveLength(1);
       const rows = (await api('GET', `/api/threads/${t}/messages?limit=200`)).body.messages;
       expect(rows.filter((m: any) => m.murageLine === true && /^(Started a timer|Set an alarm) for /.test(m.tool?.name))).toHaveLength(3);

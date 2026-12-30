@@ -184,3 +184,51 @@ test("a refused backup carries the database object it was about to the recovery 
   // the page hands it to the sentence
   assert.match(readFileSync(new URL("./recovery/renderer.js", import.meta.url), "utf8"), /object: state\.errorObject/);
 });
+
+for (const stage of ["choose", "restore", "confirm backup", "confirm restore", "preview"]) {
+  test(`encrypted recovery rechecks a lost tool at ${stage}`, async () => {
+    let ready = stage !== "choose", restored = false;
+    const checks = [];
+    const f = fixture({
+      encryptedAvailable: () => ready,
+      verifyEncrypted: async () => { checks.push("verified"); ready = true; },
+      chooseEncryptedDestination: () => "/copy.age",
+      chooseEncryptedBackup: () => ({ path: "/copy.age", name: "copy" }),
+      chooseRecoveryIdentity: () => ({ recipient: "fixture" }),
+      planSeparate: () => ({ dataDirectory: "/copy" }),
+      confirm: () => { if (stage.startsWith("confirm")) ready = false; return true; },
+      run: operation => {
+        if (stage === "preview") ready = false;
+        return { operation, ok: true, activationAvailable: false, sha256: "a".repeat(64) };
+      },
+      runEncryptedSeparate: () => {
+        restored = ready;
+        return { status: "restored-review-required", activationAvailable: false };
+      },
+    });
+    const act = (action, selectionId) => f.controller.handle(f.event, { action, ...(selectionId && { selectionId }) });
+    if (stage === "confirm backup") assert.equal((await act("backup-encrypted")).result?.ok, true);
+    else {
+      const selected = await act("choose-encrypted-backup");
+      assert.equal(selected.selection?.encrypted, true);
+      if (stage === "restore") ready = false;
+      await act("restore-encrypted-new", selected.selection.id);
+      assert.equal(restored, true);
+    }
+    assert.deepEqual(checks, ["verified"]);
+  });
+}
+
+for (const loss of ["sender", "owner", "tool"]) {
+  test(`encrypted check refuses loss of ${loss} before opening a dialog`, async () => {
+    let checked = false, picked = false;
+    const f = fixture({
+      isTrustedSender: () => !checked || loss !== "sender", isAvailable: () => !checked || loss !== "owner",
+      encryptedAvailable: () => checked && loss !== "tool", verifyEncrypted: async () => { checked = true; },
+      chooseEncryptedDestination: () => { picked = true; return null; },
+    });
+    const answer = await f.controller.handle(f.event, { action: "backup-encrypted" });
+    assert.deepEqual({ checked, picked, error: answer.error }, { checked: true, picked: false,
+      error: { sender: "UNTRUSTED_RECOVERY_SENDER", owner: "RECOVERY_OWNERSHIP_REQUIRED", tool: "BACKUP_UNAVAILABLE" }[loss] });
+  });
+}

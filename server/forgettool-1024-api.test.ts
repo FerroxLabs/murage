@@ -155,6 +155,7 @@ async function startServer(version = '0.100.0', coreOn = false) {
       if (url.endsWith('/server/workspace.ts')) return patch(url, [[/^function saveNotebookFile\\(.*\\{$/m, " if(globalThis.__fwNotebookFail())throw Object.assign(new Error('injected notebook write failure'),{code:'EIO'});"]]);
       if (url.endsWith('/server/database.ts')) return patch(url, [['const result = operation(db);', ' if(!nested)globalThis.__fwBotEdit(db);']]);
       if (url.endsWith('/memory/memory-revocation.ts')) return patch(url, [
+        ['export function startRevocationJob(db: DatabaseSync, job: RevocationJob, inline: { rows: number; ms: number }): boolean {', ' if(globalThis.__memremovePark())inline={rows:1,ms:0};'],
         ['export function wakeMemoryRevocation(getDb: () => DatabaseSync, next?: RevocationRunnerOptions, resume = next !== undefined): void {', ' if(globalThis.__memremovePark())return;'],
         ['export function drainRevokeMarkerBounded(db: DatabaseSync, budget: { rows: number; ms: number } = SEND_FENCE_DRAIN, options: { background?: boolean } = {}): boolean {', ' if(globalThis.__memremovePark())return false;'],
       ]);
@@ -232,6 +233,24 @@ async function forgetNow(b: Bot, line: string, step: Record<string, unknown>, mo
   return results()[before]!;
 }
 
+it('F1b the tool reports the state of a saved record', async () => {
+  const b = await bot('Record fixture', { fullAccess: true, acknowledgeFullAccess: true });
+  const x = await save(b, 'My kite is orange.', 'My kite is orange.', 'kite-record');
+  expect(x.result.state).toBe('active');
+  const target = { id: x.result.candidateId, version: 1 };
+  const park = dataFile('memremove-park');
+  writeFileSync(park, '');
+  try {
+    for (const line of ['Forget my kite.', 'Forget my kite again.']) {
+      const reply = await ordered(b, line, '/api/internal/memory/forget', target);
+      expect(reply.status).toBe(200);
+      expect(tombstoned(target.id)).toBe(true);
+      expect(row("SELECT 1 AS owed FROM memory_scope_bindings WHERE subject_type='system' AND subject_id='memory-revocation' AND state IN ('granted','revoked') LIMIT 1")).toMatchObject({ owed: 1 });
+      expect(reply.result).toMatchObject({ forgotten: false, stored: true, done: false, pending: ['engine-sessions', 'derived-cleanup'] });
+    }
+  } finally { rmSync(park, { force: true }); }
+}, 120000);
+
 it('F1-OWNER the owner asks the bot to forget one memory: that one is forgotten, the other stays', async () => {
   const b = await bot('Forgettool owner', { fullAccess: true, acknowledgeFullAccess: true });
   const x = await save(b, 'My locker code is 4417.', 'My locker code is 4417.', 'f1-x');
@@ -239,8 +258,8 @@ it('F1-OWNER the owner asks the bot to forget one memory: that one is forgotten,
   expect([x.result?.state, y.result?.state], 'setup: both owner lines are active memories').toEqual(['active', 'active']);
   expect(await searchIds(b, 'What is my locker code?', 'locker code'), 'setup: X is recalled before the forget').toContain(x.result.candidateId);
   const forgot = await forgetNow(b, 'Please forget my locker code.', { body: { id: x.result.candidateId, version: 1 } });
-  // read right after the door's answer, the asking turn still running: X is already forgotten (FORGET-SIMPLE S1)
-  expect({ status: forgot.status, forgotten: forgot.result?.forgotten, error: forgot.result?.error, tombstoned: tombstoned(x.result.candidateId) }, 'F1-OWNER memory_forget, forgotten when it answers').toEqual({ status: 200, forgotten: true, error: undefined, tombstoned: true });
+  // read right after the door's answer, the asking turn still running: X is already excluded (FORGET-SIMPLE S1)
+  expect({ status: forgot.status, forgotten: forgot.result?.forgotten, stored: forgot.result?.stored, done: forgot.result?.done, error: forgot.result?.error, tombstoned: tombstoned(x.result.candidateId) }, 'F1-OWNER memory_forget, excluded when it answers').toEqual({ status: 200, forgotten: false, stored: true, done: false, error: undefined, tombstoned: true });
   expect(await busy(b), 'F1-OWNER the asking turn was still running at that read').toBe(true);
   await idleBot(b);
   expect(await searchIds(b, 'Do you remember my locker code?', 'locker code'), 'F1-OWNER X is no longer recalled').not.toContain(x.result.candidateId);
@@ -362,7 +381,7 @@ it('F2-HANDLE the bot forgets the line it was shown by its turn-local handle', a
   // the next owner turn is framed with the remembered line as m1 (MEMJSON2) and names it by that handle
   const forgot = await forgetNow(b, 'Forget who my dentist is.', { handleFor: 'Dr Okafor' });
   // the handle the frame gave the dentist line, resolved through this turn's frame: that one memory is forgotten, when the door answers
-  expect({ status: forgot.status, forgotten: forgot.result?.forgotten, handle: /^m\d+$/.test(String(forgot.result?.handle)), id: forgot.result?.record?.id, tombstoned: tombstoned(x.result.candidateId) }, 'F2-HANDLE memory_forget by handle').toEqual({ status: 200, forgotten: true, handle: true, id: x.result.candidateId, tombstoned: true });
+  expect({ status: forgot.status, forgotten: forgot.result?.forgotten, stored: forgot.result?.stored, done: forgot.result?.done, handle: /^m\d+$/.test(String(forgot.result?.handle)), id: forgot.result?.record?.id, tombstoned: tombstoned(x.result.candidateId) }, 'F2-HANDLE memory_forget by handle').toEqual({ status: 200, forgotten: false, stored: true, done: false, handle: true, id: x.result.candidateId, tombstoned: true });
   await idleBot(b);
 }, 300000);
 
@@ -402,8 +421,8 @@ it('W-P04B-TOOLFORGET the owner\'s own forget turn removes the project update co
   expect(existsSync(join(copy, 'project-updates.json')) && readFileSync(join(copy, 'project-updates.json'), 'utf8'), 'W-P04B-TOOL403 keeps the copy bytes').toBe('{}\n');
   expect({ status: refused.status, code: String(refused.result?.error ?? '').split(':')[0], copy: existsSync(join(copy, 'project-updates.json')) }, 'W-P04B-TOOLFORGET a refused room forget keeps the copy').toEqual({ status: 403, code: 'MEMORY_FORGET_OWNER_ONLY', copy: true });
   const forgot = await forgetNow(b, 'Please forget my boat.', { body: { id: x.result.candidateId, version: 1 } });
-  expect({ status: forgot.status, forgotten: forgot.result?.forgotten, error: forgot.result?.error, tombstoned: tombstoned(x.result.candidateId), copy: existsSync(copy), aside: existsSync(`${copy}.removing`) },
-    'W-P04B-TOOLFORGET the owner\'s forget removes the copy and answers forgotten').toEqual({ status: 200, forgotten: true, error: undefined, tombstoned: true, copy: false, aside: false });
+  expect({ status: forgot.status, forgotten: forgot.result?.forgotten, stored: forgot.result?.stored, done: forgot.result?.done, error: forgot.result?.error, tombstoned: tombstoned(x.result.candidateId), copy: existsSync(copy), aside: existsSync(`${copy}.removing`) },
+    'W-P04B-TOOLFORGET the owner\'s forget removes the copy and records the removal').toEqual({ status: 200, forgotten: false, stored: true, done: false, error: undefined, tombstoned: true, copy: false, aside: false });
   await idleBot(b);
   // a copy that cannot go (its backups folder read-only): the owner's forget answers Not finished: rescue-copy naming it, and the copy stays whole
   const y = await save(b, 'My kayak is the Thornbeck.', 'My kayak is the Thornbeck.', 'p04b-y');
@@ -707,8 +726,8 @@ it('FW26 the {handle} forget also takes the memory\'s line out of the bot\'s own
   await setNotebook(b, '- My dentist is Dr Okafor.\n- Bike: green Brompton\n');
   const forgot = await forgetNow(b, 'Forget who my dentist is.', { handleFor: 'Dr Okafor' });
   const text = await notebookText(b);
-  expect({ forgotten: forgot.result?.forgotten, tombstoned: tombstoned(x.result.candidateId), notebookX: text.includes('Okafor'), notebookY: text.includes('green Brompton') },
-    'FW26 by handle, when the door answers').toEqual({ forgotten: true, tombstoned: true, notebookX: false, notebookY: true });
+  expect({ forgotten: forgot.result?.forgotten, stored: forgot.result?.stored, done: forgot.result?.done, tombstoned: tombstoned(x.result.candidateId), notebookX: text.includes('Okafor'), notebookY: text.includes('green Brompton') },
+    'FW26 by handle, when the door answers').toEqual({ forgotten: false, stored: true, done: false, tombstoned: true, notebookX: false, notebookY: true });
   await idleBot(b);
 }, 300000);
 
@@ -720,8 +739,8 @@ it('FW26b the {handle}/{id} forget of a short memory (a name) also takes the not
   // the {handle} and {id} forms share this path after the handle is resolved (memory/routes.ts)
   const forgot = await forgetNow(b, 'Forget my brother\'s name.', { body: { id: x.result.candidateId, version: 1 } });
   const text = await notebookText(b);
-  expect({ forgotten: forgot.result?.forgotten, tombstoned: tombstoned(x.result.candidateId), notebookX: text.includes('Kai Lund'), notebookY: text.includes('green Brompton') },
-    'FW26b by handle, a short memory, when the door answers').toEqual({ forgotten: true, tombstoned: true, notebookX: false, notebookY: true });
+  expect({ forgotten: forgot.result?.forgotten, stored: forgot.result?.stored, done: forgot.result?.done, tombstoned: tombstoned(x.result.candidateId), notebookX: text.includes('Kai Lund'), notebookY: text.includes('green Brompton') },
+    'FW26b by handle, a short memory, when the door answers').toEqual({ forgotten: false, stored: true, done: false, tombstoned: true, notebookX: false, notebookY: true });
   await idleBot(b);
 }, 300000);
 
@@ -732,8 +751,8 @@ it('FW26c the {id} forget of a memory under 3 characters (a name) also takes the
   await setNotebook(b, '- Brother: Li\n- Friend: Lisa\n- Bike: green Brompton\n');
   const forgot = await forgetNow(b, 'Forget my brother\'s name.', { body: { id: x.result.candidateId, version: 1 } });
   const text = await notebookText(b);
-  expect({ forgotten: forgot.result?.forgotten, tombstoned: tombstoned(x.result.candidateId), notebookX: text.includes('Brother: Li\n'), lisa: text.includes('Friend: Lisa'), notebookY: text.includes('green Brompton') },
-    'FW26c by id, a two-letter memory, when the door answers').toEqual({ forgotten: true, tombstoned: true, notebookX: false, lisa: true, notebookY: true });
+  expect({ forgotten: forgot.result?.forgotten, stored: forgot.result?.stored, done: forgot.result?.done, tombstoned: tombstoned(x.result.candidateId), notebookX: text.includes('Brother: Li\n'), lisa: text.includes('Friend: Lisa'), notebookY: text.includes('green Brompton') },
+    'FW26c by id, a two-letter memory, when the door answers').toEqual({ forgotten: false, stored: true, done: false, tombstoned: true, notebookX: false, lisa: true, notebookY: true });
   await idleBot(b);
 }, 300000);
 
@@ -771,8 +790,8 @@ it('FW28 a {handle} forget whose notebook write fails: the memory is forgotten a
   let forgot: { status: number; result: any };
   try { forgot = await forgetNow(b, 'Forget who my dentist is.', { handleFor: 'Dr Mbeki' }); } finally { failNotebook(false); }
   const text = await notebookText(b);
-  expect({ status: forgot.status, forgotten: forgot.result?.forgotten, tombstoned: tombstoned(x.result.candidateId), notebookCleaned: forgot.result?.notebookCleaned, said: /could not be cleaned/.test(String(forgot.result?.note)), notebookY: text.includes('green Brompton') },
-    'FW28 a failed notebook write after the commit, by handle').toEqual({ status: 200, forgotten: true, tombstoned: true, notebookCleaned: false, said: true, notebookY: true });
+  expect({ status: forgot.status, forgotten: forgot.result?.forgotten, stored: forgot.result?.stored, done: forgot.result?.done, tombstoned: tombstoned(x.result.candidateId), notebookCleaned: forgot.result?.notebookCleaned, said: /could not be cleaned/.test(String(forgot.result?.note)), notebookY: text.includes('green Brompton') },
+    'FW28 a failed notebook write after the commit, by handle').toEqual({ status: 200, forgotten: false, stored: false, done: false, tombstoned: true, notebookCleaned: false, said: true, notebookY: true });
   await idleBot(b);
 }, 300000);
 
@@ -806,8 +825,8 @@ it('FW29 a bot edit of the notebook made while a forget runs survives a forget w
   await idleBot(b);
   const again = await forgetNow(b, 'Please forget my safe code, again.', { body: { id: x.result.candidateId, version: 1 } });
   const after = await notebookText(b);
-  expect({ forgotten: again.result?.forgotten, tombstoned: tombstoned(x.result.candidateId), botEdit: after.includes('Gym: Thursdays at seven'), notebookX: after.includes('6093'), notebookY: after.includes('green Brompton') },
-    'FW29 the next forget: X gone, the bot edit stays').toEqual({ forgotten: true, tombstoned: true, botEdit: true, notebookX: false, notebookY: true });
+  expect({ forgotten: again.result?.forgotten, stored: again.result?.stored, done: again.result?.done, tombstoned: tombstoned(x.result.candidateId), botEdit: after.includes('Gym: Thursdays at seven'), notebookX: after.includes('6093'), notebookY: after.includes('green Brompton') },
+    'FW29 the next forget: X gone, the bot edit stays').toEqual({ forgotten: false, stored: true, done: false, tombstoned: true, botEdit: true, notebookX: false, notebookY: true });
   await idleBot(b);
 }, 300000);
 
@@ -821,8 +840,8 @@ it('FW30 a {id} forget repeated after its notebook write failed says plainly the
   await idleBot(b);
   // the store forgot it and the notebook still holds it (a crash between the commit and the notebook write leaves the same state)
   const repeat = await forgetNow(b, 'Forget who my dentist is, again.', { body: { id: x.result.candidateId, version: 1 } });
-  expect({ status: repeat.status, forgotten: repeat.result?.forgotten, tombstoned: tombstoned(x.result.candidateId), notebook: /already forgotten\. .*may still be in your notebook\./.test(String(repeat.result?.note)), namesWords: /memory_forget with words/.test(String(repeat.result?.note)) },
-    'FW30 the repeated forget answer (FORGETOFFER :32233: no words call with the core off)').toEqual({ status: 200, forgotten: true, tombstoned: true, notebook: true, namesWords: false });
+  expect({ status: repeat.status, forgotten: repeat.result?.forgotten, stored: repeat.result?.stored, done: repeat.result?.done, tombstoned: tombstoned(x.result.candidateId), notebook: /already removed\. .*may still be in your notebook\./.test(String(repeat.result?.note)), namesWords: /memory_forget with words/.test(String(repeat.result?.note)) },
+    'FW30 the repeated forget answer (FORGETOFFER :32233: no words call with the core off)').toEqual({ status: 200, forgotten: false, stored: false, done: false, tombstoned: true, notebook: true, namesWords: false });
   await idleBot(b);
   // and the words call is refused there (forget-one.ts:216): the notebook keeps the line until the owner removes it in Settings > Memory
   const words = await forgetWordsNow(b, 'Please forget my dentist\'s name.', ['Achebe']);
@@ -903,15 +922,16 @@ for (const kind of ['record', 'empty', 'replay']) {
       finally { db.close(); }
     }
     const ask = () => ordered(b, 'Forget the paint colour.', '/api/internal/memory/forget', { id, version: 1 });
-    if (kind === 'replay') expect((await ask()).result?.forgotten).toBe(true);
+    if (kind === 'replay') expect((await ask()).result).toMatchObject({ stored: true, done: false, forgotten: false });
     const place = dataFile('memcore.db.corrupt-1740000000000');
     writeFileSync(place, text);
     try {
       const reply = await ask();
-      expect({ status: reply.status, gone: tombstoned(id), replay: /already forgotten/.test(reply.result?.note) })
+      expect({ status: reply.status, gone: tombstoned(id), replay: /already removed/.test(reply.result?.note) })
         .toEqual({ status: 200, gone: true, replay: kind === 'replay' });
-      expect({ pending: reply.result?.pending, copies: reply.result?.rescueCopies, original: readFileSync(place, 'utf8') }, `H130-legacy-${kind}`)
-        .toEqual({ pending: ['rescue-copy'], copies: [{ place }], original: text });
+      expect([['engine-sessions', 'rescue-copy'], ['engine-sessions', 'derived-cleanup', 'rescue-copy']]).toContainEqual(reply.result?.pending);
+      expect({ stored: reply.result?.stored, done: reply.result?.done, forgotten: reply.result?.forgotten, copies: reply.result?.rescueCopies, original: readFileSync(place, 'utf8') }, `H130-legacy-${kind}`)
+        .toEqual({ stored: false, done: false, forgotten: false, copies: [{ place }], original: text });
     } finally { rmSync(place, { force: true }); await api('DELETE', `/api/bots/${b.id}`); }
   }, 120000);
 }
@@ -1045,7 +1065,7 @@ it('FW46 a finished forget of a number, then an older backup restored: its longe
     const { sha256 } = recovery('backup', '--output', backup);
     await restarted();
     const forgot = await forgetNow(b, 'Forget my gate code.', { body: { id: x.result.candidateId, version: 1 } });
-    expect(forgot.result?.forgotten, 'setup: forgotten').toBe(true);
+    expect(forgot.result, 'setup: record removed').toMatchObject({ stored: true, done: false, forgotten: false });
     await idleBot(b);
     expect(await notebookText(b), 'setup: the live notebook').toBe(rest);
     // what 1.0.26 needs to keep the longer line out of a restore after a step back (downgrade-1026-gate.test.ts runs that restore)

@@ -43,6 +43,29 @@ describe("QueuedComposerMessages", () => {
     expect(html).not.toContain("Remove queued message");
   });
 
+  it("distinguishes a stopped message from a restored reply held after Forget", () => {
+    const html = renderToStaticMarkup(createElement(QueuedComposerMessages, {
+      items: [
+        { queueId: "stopped", text: "Still waiting", refused: { notice: "notConfirmed", stopGen: "stop" } },
+        { queueId: "restored", text: "Saved reply", refused: { notice: "forgotten", restoreGen: "restore" } },
+      ], onCancel: vi.fn(),
+    }));
+    expect(html).toContain("You stopped the turn. This message was still waiting.");
+    expect(html).toContain("Your reply is saved here and won’t be sent.");
+  });
+
+  it("explains an unreadable Forget record without offering to resend", () => {
+    const refused = { notice: "forgotten", forgetUnreadable: true } as const;
+    const html = renderToStaticMarkup(createElement(QueuedComposerMessages, {
+      items: [{ queueId: "held", text: "My unsent reply", refused }], onCancel: vi.fn(), onResend: vi.fn(),
+    }));
+    expect(html).toContain("Murage couldn’t check what you asked it to forget. Only you can see this message. It won’t be sent.");
+    expect(html).toContain("My unsent reply");
+    expect(html).toContain("Dismiss");
+    expect(html).not.toContain("Send again");
+    expect(html).not.toContain("Some words in this message were forgotten");
+  });
+
   it("renders nothing at all when the queue is empty", () => {
     expect(renderToStaticMarkup(createElement(QueuedComposerMessages, {
       items: [],

@@ -32,6 +32,7 @@ it.each(ROWS)("H06: %s: owner turn Flux memory is %s", async (_label, want, memo
       const req = typeof input === 'string' || input instanceof URL ? null : input;
       const url = new URL(req ? req.url : String(input));
       if (url.hostname === 'api.fluxrouter.ai' || url.hostname === 'fluxrouter.ai') {
+        if (url.pathname === '/v1/memory/status') return Response.json({ status: 'on', account: 'a'.repeat(16) });
         if (url.pathname === '/v1/chat/completions') {
           const h = new Headers(req ? req.headers : init?.headers);
           fs.appendFileSync(wire, JSON.stringify({ kind: 'chat', inject: h.get('x-flux-memory-inject') }) + '\\n');
@@ -77,7 +78,7 @@ it.each(ROWS)("H06: %s: owner turn Flux memory is %s", async (_label, want, memo
     const captures = wire().filter(row => row.kind === "capture").length;
     expect({ settingsSwitch: state.external, ownerTurn: state.ownerTurn, chatInject: chat.inject ?? "on", captured: captures > 0 }, "owner turn Flux memory")
       .toEqual(want === "on"
-        ? { settingsSwitch: true, ownerTurn: { capture: "on", inject: "on" }, chatInject: "on", captured: true }
+        ? { settingsSwitch: true, ownerTurn: { capture: "on", inject: "on" }, chatInject: "off", captured: true }
         : { settingsSwitch: false, ownerTurn: { capture: "off", inject: "off" }, chatInject: "off", captured: false });
   } finally { await fixture.close(); }
 }, 240_000);

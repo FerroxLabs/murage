@@ -5,8 +5,9 @@
 // upgrade copies of messages.db and names them in its answer, or refuses with their cause. Entered the way the owner does: the server process (server/index.ts) boots on
 // a data dir and the Memory screen POSTs /api/memory/action forget. Its notebook free-space rows (FC1f/g/i) went with the notebook sweep
 // (fd-forgetsimple3-ARB, MAIN :17234 (1); q1025-forgetblank fold onto v6b).
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -18,7 +19,7 @@ import { resetDataRootsForTest } from "../data-roots.ts";
 import { closeDatabase, database } from "../database.ts";
 import { InternalCapabilities } from "../internal-capabilities.ts";
 import { groupDeletionKey, recordOwnerDeletion } from "../owner-deletions.ts";
-import { migrateChannelProjects } from "../project-migration.ts";
+import { migrateChannelProjects, snapshotProjectRows } from "../project-migration.ts";
 import { Store } from "../store.ts";
 import { removeTempDirSync, waitForExit } from "../testing/cleanup.ts";
 import { freePortBlock } from "../testing/ports.ts";
@@ -112,7 +113,52 @@ it("FC2d-boot POST forget on a record already forgotten is refused 409 with the 
   expect({ status: again.status, error: again.body.error }).toEqual({ status: 409, error: "MEMORY_UPGRADE_COPY_UNREMOVABLE" });
 }, 120_000);
 
-it("PRUNECOPY-FORGET names the boot-time safety copy until the owner removes it", async () => {
+it.each(["listed", "missing", "empty", "another room"])("interrupted project deletion on restart with %s roster", async roster => {
+  const { store, botId } = seed();
+  const group = store.createGroup("Closing", [botId]);
+  const keep = roster === "another room" ? store.createGroup("Remaining", [botId]) : undefined;
+  const at = Date.now();
+  for (const room of store.groups) store.patchGroup(room.id, { channelProject: { goal: room.name, status: "active", startedAt: at, updatedAt: at } });
+  migrateChannelProjects(store);
+  closeDatabase();
+
+  // Cut before the roster save, after it, or inside the transaction after the settings row has gone.
+  const cut = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { Store } from "./server/store.ts";
+    import { database } from "./server/database.ts";
+    const store = new Store();
+    const crash = () => process.kill(process.pid, "SIGKILL");
+    if (process.env.CUT === "listed") store.saveGroups = crash;
+    if (process.env.CUT === "another room") {
+      database().function("crash", crash);
+      database().exec("CREATE TEMP TRIGGER cut AFTER DELETE ON project_settings BEGIN SELECT crash(); END");
+    }
+    store.deleteGroup(process.env.ROOM, { committed: process.env.CUT === "empty" || process.env.CUT === "missing" ? crash : undefined });
+  `], { cwd: root, encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home, MURAGE_DATA_DIR: DATA_DIR, ROOM: group.id, CUT: roster } });
+  expect(cut.signal === "SIGKILL" || (process.platform === "win32" && cut.status === 1 && !cut.stderr.trim()), cut.stderr).toBe(true);
+  const file = join(DATA_DIR, "groups.json");
+  expect(JSON.parse(readFileSync(file, "utf8")).map((g: { id: string }) => g.id)).toEqual(keep ? [keep.id] : roster === "listed" ? [group.id] : []);
+  if (roster === "missing") unlinkSync(file);
+
+  function projectState() {
+    const db = new DatabaseSync(join(DATA_DIR, "messages.db"), { readOnly: true });
+    try {
+      return {
+        settings: !!db.prepare("SELECT 1 FROM project_settings WHERE group_id=?").get(group.id),
+        words: db.prepare("SELECT description FROM project_goals ORDER BY description").all().map(row => row.description),
+        copies: readdirSync(DATA_DIR).filter(name => name.startsWith("project-rows-before-prune-")),
+      };
+    } finally { db.close(); }
+  }
+  const other = keep ? [keep.name] : [];
+  expect(projectState()).toEqual({ settings: true, words: [group.name, ...other], copies: [] });
+  await boot("");
+  await stop();
+  const retained = roster === "listed" || roster === "missing";
+  expect(projectState()).toEqual({ settings: retained, words: retained ? [group.name] : other, copies: [] });
+}, 120_000);
+
+it("PRUNECOPY-FORGET names a legacy boot-time safety copy until the owner removes it", async () => {
   const { store, botId, record } = seed();
   const group = store.createGroup("Closing", [botId]);
   const at = Date.now();
@@ -121,9 +167,10 @@ it("PRUNECOPY-FORGET names the boot-time safety copy until the owner removes it"
   // Recover the state after a confirmed room deletion left its project rows behind.
   recordOwnerDeletion(database(), groupDeletionKey(group.id));
   writeFileSync(join(DATA_DIR, "groups.json"), "[]");
+  expect(snapshotProjectRows(database(), at)).toBe(true);
   await boot("");
   const names = readdirSync(DATA_DIR).filter(name => /^project-rows-before-prune-\d+\.db$/.test(name));
-  expect(names).toHaveLength(1);
+  expect(names).toEqual([`project-rows-before-prune-${at}.db`]);
   const place = join(DATA_DIR, names[0]!);
   const snapshot = readFileSync(place);
   expect(snapshot.includes("My locker code is 4417.")).toBe(true);

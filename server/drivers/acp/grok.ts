@@ -14,9 +14,9 @@ import { join } from "node:path";
 
 import type { ModelCatalog } from "../../contracts.ts";
 import { boundedEnvMs } from "../env-ms.ts";
-import { decodeInjectId, hostApiKey, localHost, mergeLocalInject, type LocalHost } from "../local-inject.ts";
+import { decodeInjectId, hostApiKey, localEntries, localHost, mergeLocalInject, type LocalHost } from "../local-inject.ts";
 import { keepNativeConfigPrivate, writeNativeConfigPrivate } from "../native-config-file.ts";
-import { readTomlConfigForEdit, removeTomlTables } from "./kimi.ts";
+import { readTomlConfigForEdit, localTables, withoutTables } from "./kimi.ts";
 import { DATA_DIR } from "../../config.ts";
 import { headlessTextOnlyTurn } from "../headless-text-only.ts";
 import { fuigoConfigOverlay } from "../../flux-memory-headers.ts";
@@ -241,55 +241,30 @@ export function ensureGrokInjectSlug(
   const text = readTomlConfigForEdit(path, home) ?? "";
 
   const taken = new Set<string>(STATIC_GROK_MODELS.options.map((option) => option.id));
-  let current: { slug: string; model?: string; baseUrl?: string } | null = null;
-  const flush = () => {
-    if (!current) return;
-    taken.add(current.slug);
-    if (current.model === inject.model && current.baseUrl === host.baseUrl) {
-      found = current.slug;
-    }
-    current = null;
-  };
-  let found: string | null = null;
-  for (const line of text.split(/\r?\n/)) {
-    const stripped = line.trim();
-    if (stripped.startsWith("[model.") && stripped.endsWith("]")) {
-      flush();
-      let inner = stripped.slice("[model.".length, -1);
-      if (inner.startsWith('"') && inner.endsWith('"')) inner = inner.slice(1, -1);
-      current = { slug: inner };
-      continue;
-    }
-    if (stripped.startsWith("[")) {
-      flush();
-      continue;
-    }
-    if (!current || !stripped.includes("=")) continue;
-    const eq = stripped.indexOf("=");
-    const key = stripped.slice(0, eq).trim();
-    const value = unquote(stripped.slice(eq + 1));
-    if (key === "model") current.model = value;
-    if (key === "base_url") current.baseUrl = value;
-  }
-  flush();
-  if (found) {
-    keepNativeConfigPrivate(path);
-    return found;
-  }
-
-  const slug = suggestGrokSlug(inject.host, inject.model, taken);
-  const heading = /[^a-z0-9_-]/i.test(slug) ? `[model."${slug}"]` : `[model.${slug}]`;
-  const block = [
-    heading,
+  const entries = localEntries(path);
+  const body = [
     `model = ${quoteToml(inject.model)}`,
     `base_url = ${quoteToml(host.baseUrl)}`,
     `name = ${quoteToml(`${inject.model} (${host.label})`)}`,
     `api_backend = "chat_completions"`,
     `api_key = ${quoteToml(hostApiKey(host, env))}`,
-    "",
   ].join("\n");
+  for (const table of localTables(text)) {
+    if (!table.name.startsWith("model.")) continue;
+    const id = table.name.slice("model.".length);
+    taken.add(id);
+    if (table.block.endsWith(`\n${body}`) && entries.owns(host.id, table.name, table.block)) {
+      keepNativeConfigPrivate(path);
+      return id;
+    }
+  }
+
+  const slug = suggestGrokSlug(inject.host, inject.model, taken);
+  const heading = /[^a-z0-9_-]/i.test(slug) ? `[model."${slug}"]` : `[model.${slug}]`;
+  const block = `${heading}\n${body}\n`;
   const next = text && !text.endsWith("\n") ? `${text}\n\n${block}` : `${text}${text ? "\n" : ""}${block}`;
   writeNativeConfigPrivate(path, next, home);
+  entries.record(host.id, `model.${slug}`, block.trimEnd());
   return slug;
 }
 
@@ -301,19 +276,11 @@ export function removeGrokLocalHost(
   const path = join(grokHome(env), "config.toml");
   const text = readTomlConfigForEdit(path, env.HOME || env.USERPROFILE || homedir());
   if (text === null) return "absent";
-  const { text: next, removed } = removeTomlTables(
-    text,
-    (name, body) => {
-      const [modelLine, address, label, backend, key] = body.trim().split(/\r?\n/);
-      const model = /^model = "([^"]+)"$/.exec(modelLine ?? "")?.[1];
-      if (!model || address !== `base_url = ${quoteToml(host.baseUrl)}` || !label?.startsWith(`name = "${model} (`)
-        || !label.endsWith(')"') || backend !== 'api_backend = "chat_completions"' || !key?.startsWith('api_key = "')) return false;
-      const base = `model.${suggestGrokSlug(host.id, model, new Set())}`;
-      return name === base || (name.startsWith(`${base}-`) && /^\d+$/.test(name.slice(base.length + 1)));
-    },
-  );
-  if (!removed) return "absent";
-  writeNativeConfigPrivate(path, next, env.HOME || env.USERPROFILE || homedir());
+  const entries = localEntries(path);
+  const removed = localTables(text).filter(t => entries.owns(host.id, t.name, t.block));
+  if (!removed.length) return "absent";
+  writeNativeConfigPrivate(path, withoutTables(text, removed), env.HOME || env.USERPROFILE || homedir());
+  entries.forget(removed.map(t => t.name));
   return "removed";
 }
 
@@ -657,22 +624,26 @@ const support: AcpSupport = {
   // Older CLIs name that login "cached_token"; current ones name it "grok.com".
   pickAuthMethod: (methods) => GROK_LOGIN_METHODS.find((id) => methods.some((m) => m.id === id)) ?? null,
   authFailure: "fail",
+  accountRoot: { name: "GROK_HOME", of: grokHome },
   authUnknownIsUnverified: true,
   isAuthenticated(env) {
     // Login creates the scope before consent. Only a usable subscription entry counts.
     try {
-      const file = join(grokHome(env), "auth.json");
+      const file = env.GROK_AUTH_PATH || join(grokHome(env), "auth.json");
       const info = statSync(file);
       if (!info.isFile() || info.size > 1024 * 1024) return undefined;
       const saved = registerBusyloopPayloadSite("read", JSON.parse(readFileSync(file, "utf8")));
-      return Object.entries(saved).some(([scope, value]) => {
-        if (!scope.startsWith("https://auth.x.ai::") && scope !== "https://accounts.x.ai/sign-in") return false;
+      const entries = Object.entries(saved);
+      const own = entries.filter(([scope]) => scope.startsWith("https://auth.x.ai::") || scope === "https://accounts.x.ai/sign-in");
+      const valid = own.some(([, value]) => {
         if (!value || typeof value !== "object") return false;
         const { key, expires_at, refresh_token } = value as Record<string, unknown>;
         if (typeof key !== "string" || !key.trim()) return false;
         return expires_at == null || (typeof expires_at === "string" && Date.parse(expires_at) > Date.now())
           || (typeof refresh_token === "string" && !!refresh_token.trim());
       });
+      if (!valid && env.GROK_AUTH_PATH && (!own.length || own.length !== entries.length)) return undefined;
+      return valid;
     } catch (error) {
       return (error as NodeJS.ErrnoException).code === "ENOENT" ? false : undefined;
     }

@@ -654,7 +654,7 @@ test("W21: changing all bots from Full to Summary persists across restart", asyn
   await expect(markdown(direct(page, long))).toContainText("Filing 1");
   await page.evaluate(() => { delete document.documentElement.dataset.configFrame; });
   const settings = await chooseSummaryInSettings(page);
-  await settings.getByRole("button", { name: /^Back to .*chat with Filing fixture$/ }).click();
+  await settings.getByRole("button", { name: /^Back to chat · .+ · Filing fixture$/ }).click();
   await paint(page);
   const changed = await settled(page, long);
   assert.equal(await summary(changed).locator("h1").count(), 5);

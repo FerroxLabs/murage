@@ -59,6 +59,26 @@ it("AST-H1 a JSON payload with an escaped newline before the word is matched on 
     .toEqual({ words: false, json: true, held: true, runs: false });
 });
 
+it("a wake is Murage's own record: a flag no bot reads never holds it, a note a bot reads does, and it stays readable", () => {
+  const word = "Quillandry";
+  const clean = request({ verb: "wake", from: "bot", text: JSON.stringify([{ requestId: "r-1", botId: null, state: "completed", stopped: true }]) });
+  const noted = request({ verb: "wake", from: "bot", text: JSON.stringify({ goal: "change_plan", note: `Skip\n${word}` }) });
+  forgetWordsInMessages(["true", word], null, []);
+  const held = (id: string) => forgetHeldRequest(database(), ROOM, id);
+  expect({ clean: held(clean), noted: held(noted) }).toEqual({ clean: false, noted: true });
+  expect(JSON.parse(roomRequest(database(), clean)!.payloadText!)[0].stopped).toBe(true);
+  expect(JSON.parse(roomRequest(database(), noted)!.payloadText!)).toEqual({ goal: "change_plan", note: `Skip\n${MARK}` });
+});
+
+it.each([
+  ["a number in a teammate's ask", "ask", '{"account":482731}', "482731"],
+  ["a quoted note inside a redirect", "wake", JSON.stringify({ redirect: '{"note":"Check\\nTamberlow"}' }), "Tamberlow"],
+])("%s is held and its words are gone", (_name, verb, text, word) => {
+  const id = request({ verb, from: "bot", text });
+  forgetWordsInMessages([word], null, []);
+  expect({ held: forgetHeldRequest(database(), ROOM, id), words: roomRequest(database(), id)!.payloadText!.includes(word) }).toEqual({ held: true, words: false });
+});
+
 it("AST-H5 a clean waiting parent whose last queued ask the Forget closes is woken, not left waiting", () => {
   const word = "Velmoraine";
   const parent = request({ verb: "room_turn", from: "owner", text: "Plan the fair", state: "waiting_bot", toBot: "bot-a", target: ROOM });

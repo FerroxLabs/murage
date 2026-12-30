@@ -79,6 +79,22 @@ const sent = async (tab: Tab, text: string, id = D) => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetModules(); });
 
 describe("U36 draft and send state", () => {
+  it("restores only the last unsubmitted model choice to an empty box", async () => {
+    const tab = await openTab(sharedStorage(), sharedLocks());
+    const first = await sent(tab, "first");
+    await tab.mod.settleDraftSend(D, first.sendId, undefined, "acked");
+    const second = await sent(tab, "second");
+    await tab.mod.settleDraftSend(D, second.sendId, undefined, "acked");
+    const restore = (id: string, text: string) => tab.mod.restoreComposerDraftIfEmpty(D, () => ({ text, attachments: [] }), id);
+    await restore(first.sendId, "first");
+    expect(tab.mod.readComposerDraft(D).text).toBe("");
+    await restore(second.sendId, "second");
+    expect(tab.mod.readComposerDraft(D).text).toBe("second");
+    tab.mod.setComposerDraftText(D, "new words");
+    await restore(second.sendId, "second");
+    expect(tab.mod.readComposerDraft(D).text).toBe("new words");
+  });
+
   it("F1 two tabs, one draft: the second tab is held and adopts the words; the first ack clears, the second finds nothing", async () => {
     const storage = sharedStorage(), locks = sharedLocks();
     const a = await openTab(storage, locks);

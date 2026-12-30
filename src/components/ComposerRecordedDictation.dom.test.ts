@@ -83,6 +83,8 @@ async function record() {
 
 beforeAll(async () => {
   restore = installDOMHarness();
+  // jsdom 31 has pointer capture and refuses the made-up pointer a test dispatches; a browser holds a real one.
+  delete (window.Element.prototype as { setPointerCapture?: unknown }).setPointerCapture;
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
   server = createServer(async (req, res) => {
     await handleTranscribeRoute(req.method ?? 'GET', new URL(req.url ?? '/', base), req, res, {

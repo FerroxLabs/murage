@@ -56,6 +56,12 @@ Electron main process
 
 ## Local desktop use: CUA only — Electron owns the driver lifecycle
 
+Stop answers the owner immediately. On macOS, Windows and Linux, the host
+broker keeps a cancelled action's connection and exclusive input claim for
+150 ms after the driver answers so it can release keys and mouse buttons.
+Quit and updates drain the same work. A driver restart waits for any time
+left in that interval.
+
 **Decision (Milind, 2026-08-12): CUA is the ONLY local desktop-control provider.
 No cliclick, no robotjs/nut.js, no Python computer-server, no fallbacks.**
 All local desktop-control and input actions go through the validated
@@ -63,6 +69,18 @@ All local desktop-control and input actions go through the validated
 user-initiated XDG portal capture path and is not a control provider. This rule
 does not replace remote/cloud boxes or the isolated Local VM provider. Local
 alternatives evaluated and rejected:
+
+On local X11, Stop returns immediately. A private display connection
+pairs background button and key events from the supervised driver.
+On cancellation or driver exit Murage sends any missing release to the
+original window. It never uses the physical keyboard or pointer state
+for this cleanup. Foreground and Wayland input stay with the driver.
+
+The Linux build compiles a small display adapter for the driver only.
+It keeps the original display environment for apps the driver launches.
+The private connection uses regular X11 image transfers instead of shared
+memory. Remote displays and installations without the adapter retain the
+driver's normal behavior.
 
 The Ubuntu GNOME beta uses the same official CUA provider with the Phase 5
 supply-chain contract tracked in [#113](https://github.com/milind-soni/Murage/issues/113): pinned archive
@@ -77,6 +95,28 @@ GNOME/Wayland additionally requires WinRects v8 plus the exact Cua health-report
 | cua `computer-server` (Python/FastAPI) | ✗ 200MB+ frozen Python, second TCC prompt under wrong identity |
 | axstream / cliclick / robotjs-class | ✗ rejected — CUA-only policy |
 | **cua-driver binary, embedded mode** | ✓ THE provider: one contract, 20+ tools, its own stdio MCP proxy + socket daemon + TS SDK (`@trycua/cua-driver`), agent-cursor overlay, permission tooling |
+
+### Sharing the local screen
+
+Murage takes the shared screen lock when a bot first sends input or changes an app or window.
+Lists and read-only views leave the screen free. Other Murage bots wait their turn.
+On every handoff, even without a wait, Murage discards input chosen before the bot took
+control. Select the window with `bring_to_front`, then call `get_window_state`. In a new
+model reply, copy the returned `screen_view` into the first input, even when opening a URL
+with `launch_app`. Window and keyboard actions must target the window you just read.
+If the app has several windows, include `window_id` with the key press. Both the text and
+`structuredContent.screen_view` carry the same value. Murage rejects stale input before
+its per-action approval card and removes the field before sending input to the driver.
+Later actions on that lease work as usual. After Continue, read the window you want to use.
+Then every first input needs that `screen_view`, also `bring_to_front` and opening an app by name.
+If the sign-in dialog closed, read the main window and use its new `screen_view`.
+A new title on the same window is fine once read. On Windows, a browser value write
+still requires a foreground click before Enter, even across a pause.
+If Fuigo or Take the Wheel already has control, the chat tells you who is using the screen.
+Try again after the other program finishes. Taking control back pauses input. Handing it
+back checks the lock again. Stop and turn completion return control after any action in progress ends.
+The lock is per system account and requires a local home folder. Linux needs util-linux (flock).
+Leave the lock file in place, even after a crash. Only an open handle holds the lock.
 
 ### The rules (from `cua/libs/cua-driver/rust/Skills/cua-driver/EMBEDDING.md` — read it end to end)
 

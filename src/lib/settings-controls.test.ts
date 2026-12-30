@@ -87,6 +87,15 @@ function buildControls() {
 }
 
 const GENERATED = new URL("./settings-controls.generated.json", import.meta.url);
+if (process.env.SETTINGS_CONTROLS_WRITE === "1") {
+  const remove = APP_CARDS.cards["companion.pairing"]!.controls.find(row => row.key === "muragebox.companion.revoke(deviceId)")!;
+  const previous = `companion.pairing::${remove.control}`;
+  const words = readJson<Record<string, string>>("../locales/en-settings/settings.json");
+  remove.control = words["settings.phone.removeName"]!.replace("{name}", "{device}");
+  APP_CARDS.knownGaps = Object.fromEntries(Object.entries(APP_CARDS.knownGaps).map(([id, gaps]) =>
+    [id === previous ? `companion.pairing::${remove.control}` : id, gaps]));
+  writeFileSync(path("./settings-controls.appcards.json"), `${JSON.stringify(APP_CARDS, null, 1)}\n`);
+}
 const built = buildControls();
 if (process.env.SETTINGS_CONTROLS_WRITE === "1") writeFileSync(GENERATED, `${JSON.stringify(built, null, 2)}\n`);
 

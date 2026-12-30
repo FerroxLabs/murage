@@ -315,13 +315,18 @@ describe("C11 v3.1 P-2: the bridge, caller-level, with its first catalog POST re
     const marker = join(mkdtempSync(join(tmpdir(), "c11-p2-")), "generation.mount");
     const bridge = spawn(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], {
       stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, MURAGE_MCP_LISTED_FILE: marker, MURAGE_MCP_LISTED_URL: s.url, MURAGE_MCP_TOKEN: "t" } });
-    let output = ""; bridge.stdout.on("data", (chunk) => { output += chunk; });
+    let output = "";
+    const firstReply = new Promise<void>(resolve => {
+      bridge.stdout.on("data", chunk => { output += chunk; if (output.includes("\n")) resolve(); });
+    });
     const frames = () => output.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
     const closed = new Promise<number | null>((resolve) => bridge.on("close", resolve));
     const timer = setTimeout(() => bridge.kill("SIGKILL"), 25_000);
     try {
       bridge.stdin.write('{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n');
-      await new Promise(r => setTimeout(r, 400));
+      // Overlapping lists deliberately leave the catalog incomplete. Start the new list after the refusal.
+      await Promise.race([firstReply, closed]);
+      expect(frames()).toEqual([publicationFailureFrame(1)]);
       bridge.stdin.end('{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n{"jsonrpc":"2.0","id":3,"method":"ping"}\n');
       expect(await closed).toBe(0);
       const byId = new Map<number, any[]>(); for (const f of frames()) byId.set(f.id, [...(byId.get(f.id) ?? []), f]);

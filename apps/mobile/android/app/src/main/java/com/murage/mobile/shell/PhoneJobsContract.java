@@ -1314,7 +1314,7 @@ public final class PhoneJobsContract {
 
     public static final class Offer {
         public final String operationId, offerId, workspace, capability, action, say;
-        public final boolean permissionRun;
+        public final boolean permissionRun, noPhoneData;
         public final NamedParty bot, provider;
         public final long expiresAt;
         public final int leaseMs;
@@ -1328,7 +1328,13 @@ public final class PhoneJobsContract {
             bot = new NamedParty((JSONObject) o.opt("bot")); provider = new NamedParty((JSONObject) o.opt("provider"));
             expiresAt = positiveInteger(o.opt("expiresAt")); leaseMs = ((Number) o.opt("leaseMs")).intValue();
             argsJson = o.opt("args").toString();
+            noPhoneData = offerId.equals(o.opt("noPhoneDataFor")) && "alarms".equals(capability)
+                && ("alarms.set".equals(action) || "alarms.timer".equals(action))
+                && named(provider.id) && named(provider.name);
             decodedArgs = action.substring(0, action.indexOf('.')).equals(capability) ? approvalArgs(action, args()) : null;
+        }
+        private static boolean named(String value) {
+            return !value.trim().isEmpty() && !"unknown".equalsIgnoreCase(value.trim());
         }
         public JSONObject args() { return jsonObject(argsJson); }
         /** Mirrors offerSchema. Use decodedArgs before executing an action. */
@@ -1336,6 +1342,7 @@ public final class PhoneJobsContract {
             if (!(any instanceof JSONObject)) return null;
             JSONObject o = (JSONObject) any;
             JSONObject fieldsOnly = jsonObject(o.toString());
+            fieldsOnly.remove("noPhoneDataFor"); // An unusable proof leaves the normal notice in place.
             if (fieldsOnly.has("permission") && !"run".equals(fieldsOnly.remove("permission"))) return null;
             if (!keys(fieldsOnly, "operationId", "offerId", "workspace", "bot", "capability", "action", "args", "say", "provider", "expiresAt", "leaseMs")) return null;
             if (!matches(o.opt("operationId"), UUID4) || !matches(o.opt("offerId"), UUID4) || !text(1, 120).accepts(o.opt("workspace"))) return null;

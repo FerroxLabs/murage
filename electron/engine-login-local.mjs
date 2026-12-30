@@ -1,3 +1,4 @@
+import { stopLoginChild } from "./engine-login-terminal.mjs";
 import { withHideInherit } from "../shared/win-hide-child-process.mjs";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -59,7 +60,7 @@ const newSession = (id, instanceId, sender, kind) => ({ id, instanceId, sender, 
  * @param deps.spawn node's spawn. @param deps.killTree (child, signal) => void: the child's whole owned tree.
  * @param deps.launchTerminal (recipe) => Promise<{ ok, supervisor?, code? }>.
  */
-export function createLocalEngineLogin({ platform = process.platform, api, spawn, killTree, launchTerminal, timers = globalThis, log = () => {}, limits: overrides = {}, newId = randomUUID }) {
+export function createLocalEngineLogin({ platform = process.platform, native, api, spawn, killTree, launchTerminal, timers = globalThis, log = () => {}, limits: overrides = {}, newId = randomUUID }) {
   if (typeof api !== "function" || typeof spawn !== "function" || typeof killTree !== "function") throw new TypeError("api, spawn and killTree are required");
   const limits = { ...LOCAL_ENGINE_LOGIN_LIMITS, ...overrides };
   const sendTo = (sender, channel, payload) => { try { if (sender && !sender.isDestroyed?.()) sender.send(channel, payload); } catch { /* window gone */ } };
@@ -124,19 +125,27 @@ export function createLocalEngineLogin({ platform = process.platform, api, spawn
     } catch { return false; }
   }
 
-  function endChild(session) {
+  async function endChild(session) {
     const child = session.child;
-    if (!child || session.exited) return Promise.resolve();
-    return new Promise((resolve) => {
-      let force = null, last = null;
-      const finished = () => { if (force) timers.clearTimeout(force); if (last) timers.clearTimeout(last); resolve(); };
-      session.onExit.push(finished);
-      try { killTree(child, "SIGTERM"); } catch { /* gone */ }
-      force = timers.setTimeout(() => {
-        try { killTree(child, "SIGKILL"); } catch { /* gone */ }
-        last = timers.setTimeout(finished, limits.killForceMs);
+    if (!child || session.exited) return true;
+    const closed = new Promise(resolve => {
+      let last;
+      const force = timers.setTimeout(() => {
+        try {
+          if (platform === "darwin") killTree(child, "SIGKILL");
+          else child.kill("SIGKILL");
+        } catch { /* only the exit confirms success */ }
+        last = timers.setTimeout(resolve, limits.killForceMs);
       }, limits.killGraceMs);
+      session.onExit.push(() => { timers.clearTimeout(force); if (last) timers.clearTimeout(last); resolve(); });
     });
+    let stopped = true;
+    try {
+      if (platform === "darwin") killTree(child, "SIGTERM");
+      else stopped = await stopLoginChild(child, session.recipe, native, platform);
+    } catch { stopped = false; }
+    await closed;
+    return stopped && session.exited;
   }
 
   async function checkLogin(session, outcome) {
@@ -201,12 +210,12 @@ export function createLocalEngineLogin({ platform = process.platform, api, spawn
       session.over = true;
       for (const timer of [session.totalTimer, session.settleTimer]) if (timer) timers.clearTimeout(timer);
       if (session.watchTimer) timers.clearInterval(session.watchTimer);
-      await endChild(session);
+      let stopped = await endChild(session);
       if (session.launching) { try { await session.launching; } catch { /* reported at the launch */ } }
-      if (session.supervisor && outcome !== "exited") { try { await session.supervisor.stop(); } catch { /* gone */ } }
-      const answer = await resultOf(session, outcome);
-      const result = session.interrupted && session.interrupted !== "deadline" ? "stopped" : answer;
-      if (session.recipe?.attempt && (result === "stopped" || result === "timeout" || session.interrupted)) {
+      if (session.supervisor && outcome !== "exited") { try { await session.supervisor.stop(); } catch { stopped = false; } }
+      const answer = stopped && await resultOf(session, outcome);
+      const result = !stopped ? "failed" : session.interrupted && session.interrupted !== "deadline" ? "stopped" : answer;
+      if (session.recipe?.attempt && (!stopped || result === "stopped" || result === "timeout" || session.interrupted)) {
         try {
           await tracked(api("/api/engine-signin-recipe", { instanceId: session.instanceId, cancelAttempt: session.recipe.attempt }, { timeoutMs: limits.killGraceMs }));
         } catch { /* The next start also retires this attempt. */ }
@@ -251,7 +260,11 @@ export function createLocalEngineLogin({ platform = process.platform, api, spawn
     try { child = spawn(recipe.argv[0], [...recipe.argv.slice(1)], withHideInherit({ env, stdio: ["ignore", "ignore", "ignore"], windowsHide: true, shell: false, detached: process.platform !== "win32" })); }
     catch { return false; }
     session.child = child;
-    child.once("error", () => { session.exited = true; for (const done of session.onExit.splice(0)) done(); void finish(session, "failed"); });
+    child.on("error", () => {
+      // A failed kill also emits error. Only close proves that a spawned process left.
+      if (!child.pid) session.exited = true;
+      if (!session.over) void finish(session, "failed");
+    });
     child.once("close", (code) => {
       session.exited = true; session.exitCode = code;
       for (const done of session.onExit.splice(0)) done();
@@ -265,7 +278,8 @@ export function createLocalEngineLogin({ platform = process.platform, api, spawn
     if (typeof instanceId !== "string" || instanceId.length === 0 || instanceId.length > 180) return { ok: false, code: "bad-request", message: LOCAL_COPY.badRequest };
     const { recipe, code } = await readRecipe(instanceId);
     if (!recipe) return { ok: false, code, message: LOCAL_COPY.unreachable };
-    return { ok: true, kind: recipe.kind, ...(recipe.driverKind && { driverKind: recipe.driverKind }), label: typeof recipe.label === "string" ? recipe.label : "", accountRoot: typeof recipe.accountRoot === "string" ? recipe.accountRoot : "" };
+    return { ok: true, kind: recipe.kind, ...(recipe.driverKind && { driverKind: recipe.driverKind }), label: typeof recipe.label === "string" ? recipe.label : "", accountRoot: typeof recipe.accountRoot === "string" ? recipe.accountRoot : "",
+      ...(typeof recipe.accountCommand === "string" ? { accountCommand: recipe.accountCommand } : {}) };
   }
 
   /** The press inside the dialog. @returns {{ ok: true, id } | { ok: false, code, message }} */
@@ -299,7 +313,7 @@ export function createLocalEngineLogin({ platform = process.platform, api, spawn
   async function stop({ sender, id }) {
     const session = active && active.id === id && active.sender === sender ? active : null;
     if (!session) return { ok: false, code: "not-open", message: LOCAL_COPY.notOpen };
-    await finish(session, "stopped");
+    if (await finish(session, "stopped") === "failed") return { ok: false, code: "stop-failed", message: LOCAL_COPY.busy };
     return { ok: true };
   }
 
@@ -311,7 +325,7 @@ export function createLocalEngineLogin({ platform = process.platform, api, spawn
     if (active) {
       const same = active.instanceId === instanceId && active.child && (!sender || active.sender === sender);
       if (!same) return { ok: false, code: "busy", message: LOCAL_COPY.busy };
-      await finish(active, "handoff");
+      if (await finish(active, "handoff") === "failed") return { ok: false, code: "stop-failed", message: LOCAL_COPY.busy };
     }
     if (active || quitting) return { ok: false, code: "busy", message: LOCAL_COPY.busy };
     const session = newSession(newId(), instanceId, sender, "terminal");
@@ -328,8 +342,10 @@ export function createLocalEngineLogin({ platform = process.platform, api, spawn
       await finish(session, "failed");
       return { ok: false, code: "api-key-configured", message: LOCAL_COPY.apiKeyConfigured };
     }
+    // A device code works even when another program owns the browser callback port.
+    const terminal = recipe.driverKind === "codex" && recipe.deviceAuth === true ? { ...recipe, argv: [...recipe.argv, "--device-auth"] } : recipe;
     // Quit and Cancel await this launch through finish, then stop what it opened.
-    session.launching = (async () => launchTerminal(recipe))().catch(() => ({ ok: false, code: "failed" }));
+    session.launching = (async () => launchTerminal(terminal))().catch(() => ({ ok: false, code: "failed" }));
     const launched = await session.launching;
     session.launching = null;
     if (launched?.ok) session.supervisor = launched.supervisor;

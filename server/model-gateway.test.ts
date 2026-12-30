@@ -559,6 +559,27 @@ describe("the model gateway", () => {
     expect(g.calls[0].headers.authorization).toBe("Bearer grok-token");
   });
 
+  it("keeps an unknown plan reset unknown through a second request and rejects lookalike limits", async () => {
+    const errors = [
+      { type: "rate_limit_exceeded", message: "usage limit", resets_in_seconds: 900 },
+      { message: "plan limit" },
+      { resets_at: 2_000_000_000 },
+      { type: "usage_limit_reached", resets_in_seconds: true },
+    ];
+    const g = await gateway({ upstream: (_, n) => Response.json({ error: errors[n - 1] }, { status: 429 }) });
+    const results = [];
+    for (let i = 0; i <= errors.length; i++) {
+      const response = await fetch(`${g.base()}/responses`, { method: "POST", headers: g.auth(), body: JSON.stringify({ model: "gpt-5.5", input: "hi" }) });
+      const { error } = await response.json() as Body;
+      results.push([response.status, error.code, response.headers.get("retry-after"), error.resets_at,
+        g.signIns.info("signin-chatgpt")?.pausedUntil, /reset time is unknown/i.test(error.message)]);
+    }
+    const rate = [429, "rate_limited", null, undefined, undefined, false];
+    const plan = [429, "plan_limit_reached", null, undefined, undefined, true];
+    expect(results).toEqual([rate, rate, rate, plan, plan]);
+    expect(g.calls).toHaveLength(4);
+  });
+
   it("a plan usage limit pauses the connection with a clear line, no retry and no fallback", async () => {
     const g = await gateway({ upstream: () => Response.json({ error: { type: "usage_limit_reached", message: "The usage limit has been reached", resets_in_seconds: 600 } }, { status: 429 }) });
     const first = await fetch(`${g.base()}/responses`, { method: "POST", headers: g.auth(), body: JSON.stringify({ model: "gpt-5.5", input: "hi" }) });
@@ -681,5 +702,49 @@ describe("the connection list", () => {
     const { mutateProviderBank } = await import("../electron/provider-connections.mjs");
     expect(() => mutateProviderBank("[]", { action: "create", preset: "chatgpt", key: "sk-proj-abcdefghijk" }, () => "id")).toThrow();
     expect(normalizeProviderModels({ id: "signin-grok", preset: "supergrok", label: "Grok", enabled: true, key: "", revision: "r" }, { data: [{ id: "grok-4" }, { id: "grok-imagine-image" }] }, 0).map(model => [model.id, model.chatEligible])).toEqual([["grok-4", true], ["grok-imagine-image", false]]);
+  });
+});
+
+describe("the account that reached a plan limit", () => {
+  const request = (g: Awaited<ReturnType<typeof gateway>>) => fetch(g.base() + "/responses", {
+    method: "POST", headers: g.auth(), body: JSON.stringify({ model: "gpt-5.5", input: "Describe the harbour" }),
+  });
+
+  it.each([
+    ["expiry", { revision: "replacement" }],
+    ["expiry", { accountId: "replacement" }],
+    ["401", { revision: "replacement" }],
+    ["401", { accountId: "replacement" }],
+    ["401", { plan: "business" }],
+  ] as const)("keeps the original question off a replacement sign-in during %s refresh %j", async (phase, change) => {
+    const g = await gateway({
+      entries: [entry(phase === "expiry" ? { expiresAt: Date.now() } : {})],
+      upstream: (_, n) => phase === "401" && n === 1 ? new Response("{}", { status: 401 }) : sse([]),
+      requestRefresh: signIns => {
+        queueMicrotask(() => signIns.apply(message(entry({ ...change, accessToken: "rotated" }))));
+        return true;
+      },
+    });
+    const response = await request(g);
+    expect({ attempts: g.calls.length, status: response.status }).toEqual({ attempts: phase === "401" ? 1 : 0, status: 409 });
+  });
+
+  it("does not apply a late limit to a new login", async () => {
+    const g = await gateway({ upstream: () => {
+      g.signIns.apply(message(entry({ revision: "replacement", accountId: "second" })));
+      return Response.json({ error: { type: "usage_limit_reached", resets_in_seconds: 600 } }, { status: 429 });
+    } });
+    const response = await request(g);
+    expect({ status: response.status, paused: g.signIns.pausedUntil("signin-chatgpt") }).toEqual({ status: 409, paused: undefined });
+  });
+
+  it("retires the old plan pause on an account change during token rotation", async () => {
+    const g = await gateway({ upstream: (_, n) => n === 1
+      ? Response.json({ error: { type: "usage_limit_reached", resets_in_seconds: 600 } }, { status: 429 })
+      : sse([{ type: "response.completed", response: { status: "completed", output: [] } }]) });
+    expect((await request(g)).status).toBe(429);
+    g.signIns.apply(message(entry({ accountId: "second", accessToken: "rotated" })));
+    g.auth("signin-chatgpt", true);
+    expect((await request(g)).status).toBe(200);
   });
 });

@@ -923,10 +923,35 @@ describe("fuigo model pick over the wire", () => {
         FUIGO_FAKE_MODELS: "- " + model, FUIGO_FAKE_NEW_LISTED: JSON.stringify([model]),
         FUIGO_FAKE_SET_MODEL_REFUSAL: JSON.stringify({ result: { _meta: { model: "one" } } }),
       } });
-      expect(dump("models").env.FUIGO_HOME).toBe(home);
+      expect(dump("models").env.FUIGO_HOME).toBe(join(home, "other")); // the list is the one of the account a chat gets
       expect(dump("agent").env.FUIGO_HOME).toBe(join(home, "other"));
       expect(orderOf()).not.toContain("prompt");
       expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: false });
+    } finally { vi.unstubAllEnvs(); resetPathCacheForTests(); }
+  });
+
+  it.skipIf(process.platform === "win32")("a short plan answer cannot confirm the account of a list read before the login shell changed", async () => {
+    const shell = join(home, "shell"), model = "chatgpt/one";
+    mkdirSync(join(home, "other"));
+    const says = (folder: string) => writeFileSync(shell, `#!/bin/sh\nexport FUIGO_HOME='${folder}'\nexec /bin/sh -c "$4"\n`, { mode: 0o755 });
+    vi.stubEnv("FUIGO_HOME", home);
+    resetPathCacheForTests();
+    try {
+      says(join(home, "other"));
+      await captureOwnerEnv({ shell });
+      instance = await FuigoAgentDriver.create({ instanceId: "fuigo-test", displayName: "Fuigo", enabled: true, config: { cli: fakeCli, fullAuto: false }, environment: {
+        HOME: home, FUIGO_FAKE_DUMP_DIR: dumps, FUIGO_FAKE_MODELS: "- " + model, FUIGO_FAKE_NEW_LISTED: JSON.stringify([model]),
+        FUIGO_FAKE_SET_MODEL_REFUSAL: JSON.stringify({ result: { _meta: { model: "one" } } }),
+      } });
+      says(home);
+      resetPathCacheForTests();
+      await captureOwnerEnv({ shell });
+      recorder = recordEvents(instance.adapter);
+      await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-fuigo", text: "hi", model });
+      await recorder.until(e => e.type === "turn.completed");
+      expect([dump("models").env.FUIGO_HOME, dump("agent").env.FUIGO_HOME]).toEqual([join(home, "other"), home]);
+      expect(orderOf()).not.toContain("prompt");
+      expect(recorder.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: false });
     } finally { vi.unstubAllEnvs(); resetPathCacheForTests(); }
   });
 
@@ -1011,6 +1036,15 @@ describe("fuigo model pick over the wire", () => {
   // The cold path confirms nothing with the engine, so a model change before the prompt write must still stop the prompt.
   const BUNDLED = ["flux-auto", "claude-opus", "gpt-5", "gemini-pro"];
   const COLD_REFUSAL = { FUIGO_API_BASE_URL: "http://127.0.0.1/v1", FUIGO_FAKE_SET_MODEL_REFUSAL: JSON.stringify({ error: { code: -32602, message: "unknown model id" } }) };
+  it("checks the selected model with an empty list and a different current model", async () => {
+    const rec = await runTurn({ model: "flux-auto", environment: {
+      ...COLD_REFUSAL, FUIGO_FAKE_NEW_LISTED: "[]", FUIGO_FAKE_NEW_MODEL: "flux-standard",
+    } });
+    expect(orderOf()).not.toContain("prompt");
+    expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: false });
+    expect(rec.events.find(e => e.type === "runtime.error")?.message).toContain("flux-auto");
+  });
+
   const HANDED = { agents: { command: process.execPath, args: [IDLE_MCP], env: {} } };
 
   it.each([
@@ -1482,6 +1516,8 @@ describe("fuigo auth gate", () => {
     writeFileSync(join(home, ".fuigo", "auth.json"), "{}");
     const events = await runTurn({ model: "flux-auto" });
     expect(events.events.find((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
+    expect(events.events.filter(e => e.type === "runtime.error" || e.type === "request.opened" || e.type === "question.async")).toEqual([]);
+    expect(JSON.parse(readFileSync(join(dumps, "prompts.log"), "utf8")).prompt).toEqual([{ type: "text", text: `${TURN_ASK_FENCE_RULES}\n\nhi` }]);
     expect(existsSync(join(dumps, "agent.json"))).toBe(true);
   });
 
@@ -1598,6 +1634,16 @@ describe("fuigo never aims a credential that is not a Flux key at Flux", () => {
       expect(instance.models.options.map((o) => o.id)).not.toContain("gemini-pro");
     });
   }
+
+  it("a Fuigo file alone does not confirm sign-in", async () => {
+    delete process.env.FLUX_API_KEY;
+    mkdirSync(join(home, ".fuigo"), { recursive: true });
+    writeFileSync(join(home, ".fuigo", "auth.json"), "{}");
+    instance = await create();
+    const status = await instance.snapshot();
+    expect(status).toMatchObject({ state: "available", authUnverified: true });
+    expect(status.authenticated).toBeUndefined();
+  });
 
   it("runs no catalog spawn at all when there is no key", async () => {
     delete process.env.FLUX_API_KEY;
@@ -2355,6 +2401,12 @@ describe("steer (fuigo/interject)", () => {
     return instance.adapter;
   }
 
+  it("keeps the default session control separate", async () => {
+    const adapter = await startHeld({ FUIGO_FAKE_HOLD_MS: "1500" });
+    await adapter.interruptTurn("t-fuigo");
+    expect(JSON.parse(readFileSync(join(dumps, "cancels.log"), "utf8"))).toEqual({ sessionId: "fake-fuigo-session" });
+  });
+
   it("declares queueing and steer for Fuigo only", async () => {
     instance = await FuigoAgentDriver.create({ instanceId: "fuigo-test", displayName: "Fuigo", enabled: true, environment: { HOME: home }, config: { cli: fakeCli, fullAuto: false } });
     expect(instance.adapter.capabilities.queueing).toBe(true);
@@ -2901,6 +2953,7 @@ describe("1.0.18 (f): a Flux refusal in Fuigo's own retry notice is sent exactly
     const rec = await turn([retrying(FREE_CAP, 1)]);
     expect(log("prompts.log")).toHaveLength(1);
     expect(log("cancels.log")).toHaveLength(1);
+    expect(JSON.parse(log("cancels.log")[0]!)).toEqual({ sessionId: SID });
     expect(rec.events.find((e) => e.type === "runtime.error")).toMatchObject({ gatewayCode: "free_cap_reached" });
     expect(rec.events.find((e) => e.type === "turn.completed")).toMatchObject({ ok: false });
     expect(rec.events.filter((e) => e.type === "turn.completed")).toHaveLength(1);

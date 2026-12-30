@@ -177,10 +177,10 @@ public final class PhoneNativeExecutorsTest {
         assertEquals(Intent.ACTION_DIAL, dial.action); assertEquals("tel", dial.scheme); assertEquals("+15555550100", dial.recipient);
         output(r.run("alarms.set", PhoneJobRunner.json("hour", 8, "minute", 30, "label", "Wake up")), "alarms.set");
         PhoneSystemIntents.Request alarm = r.intents.opened.get(2);
-        assertEquals(AlarmClock.ACTION_SET_ALARM, alarm.action); assertEquals(8, alarm.extras.get(AlarmClock.EXTRA_HOUR)); assertEquals(30, alarm.extras.get(AlarmClock.EXTRA_MINUTES)); assertEquals(false, alarm.extras.get(AlarmClock.EXTRA_SKIP_UI));
+        assertEquals(AlarmClock.ACTION_SET_ALARM, alarm.action); assertEquals(8, alarm.extras.get(AlarmClock.EXTRA_HOUR)); assertEquals(30, alarm.extras.get(AlarmClock.EXTRA_MINUTES)); assertEquals(true, alarm.extras.get(AlarmClock.EXTRA_SKIP_UI));
         output(r.run("alarms.timer", PhoneJobRunner.json("seconds", 90, "label", "Tea")), "alarms.timer");
         PhoneSystemIntents.Request timer = r.intents.opened.get(3);
-        assertEquals(AlarmClock.ACTION_SET_TIMER, timer.action); assertEquals(90, timer.extras.get(AlarmClock.EXTRA_LENGTH)); assertEquals(false, timer.extras.get(AlarmClock.EXTRA_SKIP_UI));
+        assertEquals(AlarmClock.ACTION_SET_TIMER, timer.action); assertEquals(90, timer.extras.get(AlarmClock.EXTRA_LENGTH)); assertEquals(true, timer.extras.get(AlarmClock.EXTRA_SKIP_UI));
         for (PhoneSystemIntents.Request request : r.intents.opened) { assertNotEquals(Intent.ACTION_CALL, request.action); assertNotEquals(Intent.ACTION_SEND, request.action); }
     }
     @Test public void allWritesDoneReplayPendingNoResaveExpiryAndNoPayloadStorage() throws Exception {
@@ -275,5 +275,13 @@ public final class PhoneNativeExecutorsTest {
         JSONArray slots = result.getJSONArray("slots"); assertEquals(2, slots.length());
         assertEquals("2026-10-27T10:00:00Z", slots.getJSONObject(0).getString("start")); assertEquals("2026-10-27T10:30:00Z", slots.getJSONObject(0).getString("end"));
         assertEquals("2026-10-27T11:00:00Z", slots.getJSONObject(1).getString("start")); assertEquals("2026-10-27T12:00:00Z", slots.getJSONObject(1).getString("end"));
+    }
+
+    @Test public void aLedgerFailureAfterClockLaunchDoesNotUndoTheHandoff() throws Exception {
+        Rig r = new Rig();
+        r.memory.beforeWrite = () -> r.memory.fail = !r.intents.opened.isEmpty();
+        JSONObject result = output(r.run("alarms.timer", PhoneJobRunner.json("seconds", 90)), "alarms.timer");
+        assertEquals("clock_app_opened", result.getString("outcome"));
+        assertEquals(1, r.intents.opened.size());
     }
 }

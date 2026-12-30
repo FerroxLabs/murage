@@ -166,7 +166,8 @@ const INVENTORY: ReadonlyArray<readonly [string, string, number, string]> = [
   // "desktop" (requestSurface) and the route table refuses a route with no rule (route-policy.ts rememberedOwnerDecision).
   ["}", "requestSurface(req.headers,url.searchParams)", 1, "admits"],
   [")=>desktopSurfaceSecret()===credential&&", "requestSurface(req.headers,url.searchParams)", 1, "admits"],
-  ["functionhiddenReplyGate", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
+  ["/^\\/api\\/bots\\/([\\w-]+)$/", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "scoping"],
+  ["/api/setup", "requestSurface(req.headers,url.searchParams)", 1, "scoping"],
   ["functionownerSurfaceReader", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
   ["ntsAsPresenceInput(method,req.url)&&(", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "admits"],
   ["/api/cloud/backup-runs", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "table"],

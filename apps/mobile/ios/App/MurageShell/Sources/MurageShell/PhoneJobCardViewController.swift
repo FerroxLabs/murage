@@ -61,6 +61,17 @@ import MurageShellCore
             notNowButton = button("phone_job_not_now") { [weak self] in self?.choose(false, displayed: displayed) }
             allowButton?.isEnabled = model.state == .offer
             notNowButton?.isEnabled = model.state == .offer
+        case .notice:
+            label(model.bot, style: .title2)
+            label(model.say, style: .headline)
+            if let workspace = model.workspace { label(workspace, style: .subheadline) }
+            for detail in model.details { label(detail, style: .body) }
+            if model.settings {
+                _ = button("phone_settings") {
+                    UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
+                }
+            }
+            _ = button("phone_clock_close") { displayed.close() }
         case .used:
             label(PhoneJobStrings.used(bot: model.bot, capability: model.capability), style: .footnote)
             if let workspace = model.workspace { label(workspace, style: .subheadline) }
@@ -146,6 +157,13 @@ import MurageShellCore
         }
         self.sheet = sheet
         if !present(workspace, sheet) { dismissAll(); failed() }
+    }
+    func alarmNotice(workspace: WorkspaceOrigin, offer: PhoneJobsContract.Offer, reason: PhoneAlarmCard.Notice, closed: @escaping () -> Void) {
+        let model = PhoneJobCardModel(bot: offer.bot.name, capability: offer.capability, say: "", workspace: offer.workspace,
+                                      enabledWorkspaces: enabledWorkspaces()) { _ in }
+        let unavailable = reason == .permission && !AlarmKitAccess().supported
+        model.alarmNotice(timer: offer.action == "alarms.timer", reason: unavailable ? .failed : reason, closed: closed)
+        if !display(model, workspace: workspace, operationId: offer.operationId) { closed() }
     }
     func used(workspace: WorkspaceOrigin, offer: PhoneJobsContract.Offer, closed: @escaping () -> Void) {
         if deferUsed(closed) { return }

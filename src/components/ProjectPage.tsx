@@ -243,7 +243,7 @@ function ThreadMenu({ group, onSettings, onMoved, onFind, folded, actions }: { f
     if (task && title && title !== task.title) dispatch({ type: "renameGroupTask", groupId: group.id, threadId: task.threadId, title });
     close();
   };
-  const find = onFind && <MenuRow icon={Search} label={t("ux.face-g3.find")} keys={modShortcut("F")} onSelect={onFind} />;
+  const find = onFind && <MenuRow icon={Search} label={t("chatHeader.find")} keys={modShortcut("F")} onSelect={onFind} />;
   return <>
     <ToolButton icon={MoreHorizontal} ref={trigger} title={t("projects.page.threadMenu")} aria-label={t("projects.page.threadMenu")}
       aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => open ? close() : setOpen(true)} />

@@ -2260,6 +2260,8 @@ export async function relayConnectedAppCall(
     /** Throws when the bot may no longer use what a stored action used. */
     authorizeStored?: (used: ConnectedAppProvenance) => void;
     /** Called when an action's answer from the app is handed to the bot (first, joined or collected). */
+    /** A refusal can stop subsequent reads even if delivery of this operation is unknown. */
+    onPaymentRequired?: (freeCap: boolean) => void;
     onAnswered?: ConnectedAppAnswered;
     /** Who is making this call; kept with an action it starts, for its receipt. */
     origin?: ConnectedAppOrigin;
@@ -2389,6 +2391,11 @@ export async function relayConnectedAppCall(
             if (slugs.length) connectorHealthStore().learnRoutine(owner, options.routineId, options.routineRevision, slugs);
           }
         }, { timeoutMs: options.lifetimeMs ?? CONNECTED_APP_OPERATION_LIFETIME_MS });
+        if (reply.status === 402 && options.onPaymentRequired) {
+          const body = replyMessage(reply);
+          const code = body?.code ?? (body?.error as { code?: unknown } | undefined)?.code;
+          options.onPaymentRequired(code === "free_cap_reached" || code === "daily_call_ceiling");
+        }
         const reading = readAppAnswer(toolsNamedBy(payload), action.id, reply.bytes);
         const failed = reading.errors.size ? reconnectAppsForCall(cfg, payload) : [];
         if (reading.brokerAuth) return { ...reply, ...textReply(action.id, BROKER_UNREACHABLE, true) };

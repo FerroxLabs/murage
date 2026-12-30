@@ -196,7 +196,7 @@ function foldFixture(policy?: ConstructorParameters<typeof EventBus>[1]) {
     fluxSpend: { markStale: noop }, spendGate: { endTurn: noop, onSettled: noop },
     // index.ts module declarations the terminal fold reads (1.0.23 queuedsend): the background-cap stop reason, and the line-requeue
     // step (its own witnesses are in the queuedsend lane's tests; this fixture owns no send queue).
-    BACKGROUND_CAP_STOP_REASON: "background_wait_cap", requeueUnansweredSteers: noop,
+    BACKGROUND_CAP_STOP_REASON: "background_wait_cap", endFollowUps: noop, confirmFollowUpStop: noop,
     // index.ts releaseDirect now also retries connector and credential cards answered while the bot was busy; this fixture holds none
     drainConnectorResumes: noop, drainSecretResumes: noop,
     drainQueuedSends: noop, finishDirectAttemptEffects: noop, retryDelegationsWaitingOn: noop, finalizeDelegationWatch: noop,

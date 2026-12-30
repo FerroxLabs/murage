@@ -18,7 +18,7 @@ import { droppedUnsent } from "../memory/learning-send.ts";
 import { buildTurnContext, replaysTranscriptNatively } from "../turn-context.ts";
 import { sourced } from "../testing/bot-row.ts";
 import { MemorySendFenced, isMemorySendFenced } from "../memory/learning-send-fence.ts";
-import { chmodSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { BotFolderUnavailableError } from "../bot-folder.ts";
@@ -671,6 +671,16 @@ describe("Muse Code's process", () => {
   }, 60_000);
 
   // SWEEP-1210 SE27: Murage signs Muse Code in itself, so the not-signed-in state points at that sign-in, not a terminal.
+  it("a Muse Code file alone does not confirm sign-in", async () => {
+    const { instance } = await start();
+    vi.stubEnv("HOME", root); vi.stubEnv("USERPROFILE", root); vi.stubEnv("XDG_CONFIG_HOME", root);
+    mkdirSync(join(root, "muse"), { recursive: true });
+    writeFileSync(join(root, "muse", "auth.json"), "{}");
+    const status = await instance.snapshot();
+    expect(status).toMatchObject({ state: "available", authUnverified: true });
+    expect(status.authenticated).toBeUndefined();
+  });
+
   it("SE27 a Muse Code with no sign-in says so and points at the in-app sign-in", async () => {
     const { instance } = await start();
     vi.stubEnv("HOME", root); vi.stubEnv("USERPROFILE", root); vi.stubEnv("XDG_CONFIG_HOME", join(root, "config"));

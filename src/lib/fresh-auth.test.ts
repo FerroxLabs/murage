@@ -481,3 +481,10 @@ describe("server refusals that end a spoken yes (SEC-006 Decision 7)", () => {
     expect(freshAuthSpoken("gone")).toContain("no longer waiting");
   });
 });
+
+it("an Allow delivered as a rejection reports failure to the card", async () => {
+  const onSuccess = vi.fn(), onError = vi.fn();
+  await decideWithFreshAuth(async () => ({ ok: true, outcome: "rejected" }), ctx, { showError: () => {}, onError, onSuccess });
+  expect([onSuccess.mock.calls.length, onError.mock.calls.length]).toEqual([0, 1]);
+  expect(onError.mock.calls[0][0]).toMatch(/couldn.t start/);
+});

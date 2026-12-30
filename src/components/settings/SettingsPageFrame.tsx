@@ -166,7 +166,10 @@ export function SettingsPageFrame(props: SettingsPageFrameProps) {
     event.preventDefault();
     (document.activeElement === cell.current ? murage : cell).current?.focus();
   };
-  const backLabel = sw(back.label.key, back.label.params), backName = sw(back.name.key, back.name.params);
+  const backLabel = sw(back.label.key, back.label.params);
+  const backName = back.name.params?.title
+    ? [backLabel, back.name.params.title, back.name.params.name].join(" · ")
+    : sw(back.name.key, back.name.params);
   const content = (
     <section ref={root} data-settings-frame="" role={botId ? "dialog" : undefined} aria-modal={botId ? true : undefined} aria-label={botId ? title : t("settings.title")}
       className={cn("@container/settings flex min-h-0 min-w-0 flex-col bg-app text-ink", botId

@@ -3,8 +3,8 @@
 //
 // 1.0.12: the real thing, not a stand-in. Run with MURAGE_TEST_SMALL_VOLUME_A and
 // _B naming two small, separate, empty volumes (a Linux tmpfs of 48 MB and 6 MB).
-import { randomBytes } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
@@ -34,7 +34,17 @@ function installationOn(volume: string, databaseMegabytes: number, padding: "fre
   db.close();
   mkdirSync(join(data, "workspaces"));
   writeFileSync(join(data, "workspaces", "video.bin"), randomBytes(fileMegabytes * 1024 ** 2));
-  return { parent, data, cleanup: () => { f.db.close(); removeTempDirSync(f.parent); removeTempDirSync(parent); } };
+  const digest = () => {
+    const hash = createHash("sha256");
+    for (const file of ["messages.db", "workspaces/video.bin"]) hash.update(readFileSync(join(data, file)));
+    return hash.digest("hex");
+  };
+  const original = digest();
+  function intact(folder = parent) {
+    expect(readdirSync(folder)).not.toContain("x.age");
+    expect(digest()).toBe(original);
+  }
+  return { parent, data, intact, cleanup: () => { f.db.close(); removeTempDirSync(f.parent); removeTempDirSync(parent); } };
 }
 
 describe.skipIf(!volumeA || !volumeB)("a backup on a drive that really fills up", () => {
@@ -43,6 +53,7 @@ describe.skipIf(!volumeA || !volumeB)("a backup on a drive that really fills up"
     try {
       const caught = await writeEncryptedInstallationBackup(f.data, join(f.parent, "x.age"), { ...keys, selection }).catch(error => error);
       expect(caught).toMatchObject({ code: "BACKUP_DISK_FULL", captureStep: "stage" });
+      f.intact();
     } finally { f.cleanup(); }
   });
   it("during the clean-up pass over the copied database", async () => {
@@ -50,6 +61,7 @@ describe.skipIf(!volumeA || !volumeB)("a backup on a drive that really fills up"
     try {
       const caught = await writeEncryptedInstallationBackup(f.data, join(f.parent, "x.age"), { ...keys, selection }).catch(error => error);
       expect(caught).toMatchObject({ code: "BACKUP_DISK_FULL", captureStep: "stage" });
+      f.intact();
     } finally { f.cleanup(); }
   });
   it("during encryption, on the backup folder's drive", async () => {
@@ -58,6 +70,7 @@ describe.skipIf(!volumeA || !volumeB)("a backup on a drive that really fills up"
       const folder = mkdtempSync(join(volumeB!, "backups-"));
       const caught = await writeEncryptedInstallationBackup(f.data, join(folder, "x.age"), { ...keys, selection }).catch(error => error);
       expect(caught).toMatchObject({ code: "BACKUP_DISK_FULL", captureStep: "encrypt" });
+      f.intact(folder);
       removeTempDirSync(folder);
     } finally { f.cleanup(); }
   });

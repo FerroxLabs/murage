@@ -289,7 +289,7 @@ describe("every registered owner-only surface", () => {
   const admittedContext = <T>(store: unknown, bot: { id: string; threadId: string }, directRuns: IndependentThreadRuns<T>, extra: Record<string, unknown>) => ({
     Error, Object, Boolean, Set, Map, Promise, structuredClone, process: { platform: "fixture" },
     rebuildOf: undefined, botId: bot.id, threadId: bot.threadId, humanIsOwner: true, directOwnerAudience: true,
-    profile: bot, store, storedSender, directRuns, MAX_CONCURRENT_BOT_THREADS, DRAFT_ONLY_HANDOFF_REFUSAL: "fixture draft-only refusal",
+    profile: bot, draftRun: false, store, storedSender, directRuns, MAX_CONCURRENT_BOT_THREADS, DRAFT_ONLY_HANDOFF_REFUSAL: "fixture draft-only refusal",
     directThreadBusy: wiring(["directThreadBusy"], { store, directRuns }).directThreadBusy,
     spendKeyForSelection: () => null, SpendGateRefusal: class extends Error {}, activeGroupTurnForBot: () => false, isOwnerOrigin: () => true,
     directRunInputs: new Map<string, readonly string[]>(), directTurnReadmitted,

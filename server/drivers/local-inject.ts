@@ -33,6 +33,8 @@ import { codexProviderTableArgs } from "../flux-routing.ts";
 import { checkLocalServerUrl } from "../local-address-guard.ts";
 import { cachedLocalToolTest, localAddressGeneration, localAddressOwner, localServerMoved, readLocalServers, userLocalServer, type StoredLocalServer } from "../local-servers.ts";
 
+export { localEntries } from "../local-servers.ts";
+
 export interface LocalHost {
   id: string;
   label: string;
@@ -85,7 +87,8 @@ function hostFromStored(server: StoredLocalServer): LocalHost {
 
 /** Built-in loopback hosts plus every valid user-added server. */
 export function allLocalHosts(): LocalHost[] {
-  return [...LOCAL_HOSTS, ...readLocalServers().map(hostFromStored)];
+  const added = readLocalServers().map(hostFromStored);
+  return [...LOCAL_HOSTS.filter(host => !added.some(row => row.baseUrl === host.baseUrl)), ...added];
 }
 
 // Loaded-context readings (spec T2). Filled by every probe and by the Local
@@ -210,22 +213,40 @@ export function encodeInjectId(host: string, model: string): string {
   return `${host}${INJECT_SEP}${model}`;
 }
 
-export function decodeInjectId(id: string | null | undefined): { host: string; model: string } | null {
+function resolveInject(id: string | null | undefined) {
   if (!id) return null;
   const sep = id.indexOf(INJECT_SEP);
   if (sep <= 0) return null;
-  const host = id.slice(0, sep);
+  const provider = id.slice(0, sep);
   const model = id.slice(sep + INJECT_SEP.length);
-  if (!MODEL_ID.test(model) || !localHost(host)) return null;
-  return { host, model };
+  if (!MODEL_ID.test(model)) return null;
+  const host = localHost(provider);
+  return host ? { provider, host, model } : null;
+}
+
+/** Bind the original picker id before any startup wait. An engine alias is never a picker id. */
+export function localTurnModel(id: string | null | undefined) {
+  const inject = resolveInject(id);
+  if (!inject) return null;
+  const { owner, generation } = contextFence(inject.host);
+  return { ...inject, current: () => localAddressGeneration(owner) === generation };
+}
+
+export function modelUnavailable(model: string) {
+  return { message: `${model.slice(0, 200)}: unavailable`, errorKind: "model_unavailable", nothingSent: true as const };
+}
+
+export function decodeInjectId(id: string | null | undefined): { host: string; model: string } | null {
+  const inject = resolveInject(id);
+  return inject ? { host: inject.host.id, model: inject.model } : null;
 }
 
 /** A fixed loopback host, or a user-added server re-validated on this read. */
 export function localHost(id: string): LocalHost | undefined {
   const builtIn = HOST_BY_ID.get(id);
-  if (builtIn) return builtIn;
-  const stored = userLocalServer(id);
-  return stored ? hostFromStored(stored) : undefined;
+  // Existing automatic picks follow the saved server only while it owns this exact address.
+  const stored = builtIn ? readLocalServers().find(server => server.apiBase === builtIn.baseUrl) : userLocalServer(id);
+  return stored ? hostFromStored(stored) : builtIn;
 }
 
 export function injectedApiModel(id: string | null | undefined): string | null {
@@ -281,14 +302,14 @@ export async function codexLocalProviderArgs(
   env: Record<string, string | undefined>,
   modelId: string | null | undefined,
 ): Promise<string[]> {
-  const inject = decodeInjectId(modelId);
-  if (!inject || CODEX_RESERVED_PROVIDERS.has(inject.host)) return [];
-  const host = localHost(inject.host);
-  if (!host) return [];
+  // Codex selects the bot's original provider on start and resume, even after its address gets a saved server id.
+  const inject = resolveInject(modelId);
+  if (!inject || CODEX_RESERVED_PROVIDERS.has(inject.provider)) return [];
+  const { provider, host } = inject;
   if (!(await checkLocalServerUrl(host.baseUrl)).ok) return [];
-  const envKey = `MURAGE_LOCAL_${host.id.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_API_KEY`;
+  const envKey = `MURAGE_LOCAL_${provider.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_API_KEY`;
   env[envKey] = hostApiKey(host, env);
-  return codexProviderTableArgs(host.id, { name: host.label, baseUrl: host.baseUrl, envKey });
+  return codexProviderTableArgs(provider, { name: host.label, baseUrl: host.baseUrl, envKey });
 }
 
 function firstUnslothToken(row: unknown): string | null {

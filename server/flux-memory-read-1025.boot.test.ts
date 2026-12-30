@@ -49,6 +49,7 @@ beforeAll(async () => {
       const req = typeof input === 'string' || input instanceof URL ? null : input;
       const url = new URL(req ? req.url : String(input));
       if (url.hostname === 'api.fluxrouter.ai' || url.hostname === 'fluxrouter.ai') {
+        if (url.pathname === '/v1/memory/status') return Response.json({ status: 'on', account: 'a'.repeat(16) });
         const hdrs = Object.fromEntries(new Headers(init?.headers ?? req?.headers).entries());
         const text = init?.body ? String(init.body) : '';
         if (url.pathname === '/v1/chat/completions') {
@@ -76,6 +77,12 @@ beforeAll(async () => {
       }
       if (url.hostname === '127.0.0.1' || url.hostname === 'localhost') return original(input, init);
       throw new Error('external fetch refused by the isolated read-back fixture');
+    };
+    // Exercise the driver contract with an explicitly stamped turn through the registry.
+    const { FluxMemoryCapture } = await import(${JSON.stringify(new URL("./flux-memory-capture.ts", import.meta.url).href)});
+    FluxMemoryCapture.prototype.prepareRecall = async function (turn) {
+      const space = this.readSpace(turn);
+      return space ? { fluxReadSpaces: [space] } : {};
     };
   ` });
   const proof = await api("GET", "/api/desktop-secret", undefined);
@@ -170,7 +177,9 @@ it("W5: first-token samples of real openai-chat turns open the breaker, and the 
   // inject-on turns now take two seconds to the first token, over the window of 20
   await setInject("on");
   writeFileSync(join(fixture.info.dataDir, "flux-slow.txt"), "1");
-  for (let i = 0; i < 20; i++) expect((await chatTurn(bot, `slow ${i}`)).headers["x-flux-memory-inject"]).toBeUndefined();
+  for (let i = 0; i < 20; i++) {
+    expect((await chatTurn(bot, `slow ${i}`)).headers["x-flux-memory-inject"]).toBeUndefined();
+  }
   rmSync(join(fixture.info.dataDir, "flux-slow.txt"));
   await expect.poll(async () => (await chatTurn(bot, "after the window")).headers["x-flux-memory-inject"], { timeout: 30_000 }).toBe("off");
   const open = chats().at(-1)!;

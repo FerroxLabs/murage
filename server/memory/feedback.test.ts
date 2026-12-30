@@ -379,6 +379,17 @@ describe("the hook (detectFeedback)", () => {
     const row = rows(db)[0] as Record<string, unknown>;
     expect(row).toMatchObject({ bot_id: "bot-a", thread_id: "th", message_id: msg.id, target_message_id: thread[1].id, target_turn_id: "tt", state: "lesson", scope: "bot", polarity: "-", strength: 2 });
   });
+  it.each([undefined, "turn"])("keeps local clock activity out of the learning connection (turn %s)", async turnId => {
+    const db = memoryDb(), msg = user("good job");
+    const local = { ...tool("Started a timer on Blue phone", "turn", { phoneAlarm: true }), murageLine: true, turnId };
+    const thread = [tool("send_email", "turn"), local, bot("Done", { turnId }), msg];
+    const classifier = new FakeClassifier(() => "throw");
+    await detectFeedback(db, "th", msg, deps(thread, { classifier }));
+    expect(classifier.calls).toHaveLength(1);
+    expect(classifier.calls[0].turn?.actions.map(action => action.label)).toEqual(["send_email"]);
+    expect(JSON.stringify(classifierMessages(classifier.calls[0]))).not.toContain("Blue phone");
+  });
+
   it("uses the learning connection when there is one, and falls back when it fails", async () => {
     const db = memoryDb(), { thread, msg } = scene("good job");
     const fake = new FakeClassifier(() => "throw");

@@ -208,3 +208,18 @@ it.each([true, false])("V56 holds backup progress over an approval until the poi
     expect(backingUp()).toBe(pending);
   } finally { vi.unstubAllGlobals(); }
 });
+
+it("reports three routines for four runs, even when two attempts fail", async () => {
+  const now = Date.now();
+  fixture.state.routinesLoaded = true;
+  fixture.state.routineRuns = ["a", "b", "c", "c"].map((routineId, i) => ({
+    id: String(i), routineId, routineName: "Report", botId: "bot", target: "bot", runOn: "ember",
+    scheduledFor: now, finishedAt: now, status: i < 2 ? "completed" : "failed", manual: false, createdAt: now,
+  }));
+  let app!: ReturnType<typeof mount>;
+  await act(async () => {
+    app = mount(h(TodayView, { needs: { count: 0, stale: false, top: [], rows: [] },
+      health: { level: "ok", line: "" }, firstRun: false, chiefBotId: null, remote: false }));
+  });
+  expect(app.container.querySelector('[data-today="lead"]')?.textContent).toBe("3 routines ran, 1 did not finish.");
+});

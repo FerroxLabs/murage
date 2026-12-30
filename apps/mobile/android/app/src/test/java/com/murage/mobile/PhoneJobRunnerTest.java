@@ -39,11 +39,15 @@ public class PhoneJobRunnerTest {
             Request r = new Request(); r.workspace = w; r.token = token; r.method = method; r.suffix = suffix;
             r.body = body; r.timeout = timeout; r.done = done; requests.add(r); return () -> r.cancelled = true;
         }
+        private String expected(String suffix) {
+            if (suffix.equals("/jobs")) return suffix + "?alarmNotice=1";
+            return suffix.startsWith("/jobs?eventRef=") ? suffix + "&alarmNotice=1" : suffix;
+        }
         Request take(String suffix) {
-            for (Request r : requests) if (!r.taken && r.suffix.endsWith(suffix)) { r.taken = true; return r; }
+            for (Request r : requests) if (!r.taken && r.suffix.endsWith(expected(suffix))) { r.taken = true; return r; }
             throw new AssertionError("Missing request: " + suffix);
         }
-        long count(String suffix) { return requests.stream().filter(r -> r.suffix.endsWith(suffix)).count(); }
+        long count(String suffix) { return requests.stream().filter(r -> r.suffix.endsWith(expected(suffix))).count(); }
     }
     static final class Cards implements PhoneJobRunner.Cards {
         final List<PhoneJobsContract.Offer> offers = new ArrayList<>();
@@ -61,6 +65,10 @@ public class PhoneJobRunnerTest {
         }
         @Override public void showProvider(WorkspaceOrigin w, PhoneJobsContract.NamedParty provider, String name, Consumer<Boolean> answer, Runnable failed) {
             if (failPresentation) failed.run(); else showProvider(w, provider, name, answer);
+        }
+        PhoneJobRunner.AlarmNotice reason;
+        @Override public void alarmNotice(WorkspaceOrigin w, PhoneJobsContract.Offer offer, PhoneJobRunner.AlarmNotice reason, Runnable closed) {
+            this.reason = reason; close = closed; displayed = true;
         }
         int handled, dismissals, used; boolean displayed, holdUsed;
         @Override public void show(WorkspaceOrigin w, PhoneJobsContract.Offer o, Consumer<Boolean> answer) { offerWorkspaces.add(w); offers.add(o); this.answer = answer; displayed = true; }
@@ -87,9 +95,9 @@ public class PhoneJobRunnerTest {
             @Override public void write(WorkspaceOrigin w, PhoneForBotsModel.Consent c) { values.put(w, c); }
         };
         @Override public boolean needsProvider(WorkspaceOrigin w, String p) { try { return store.needsProviderSheet(w, p); } catch (Exception e) { return true; } }
-        @Override public boolean recordProvider(WorkspaceOrigin w, String p) { values.get(w).providers.add(p); return true; }
+        @Override public boolean recordProvider(WorkspaceOrigin w, String p) { try { store.recordProviderConsent(w, p); return true; } catch (Exception e) { return false; } }
         @Override public boolean consent(WorkspaceOrigin w, PhoneJobsContract.Offer o) {
-            try { return store.readForCommit(w, o.provider.id, o.capability); } catch (Exception e) { return false; }
+            try { return store.readForCommit(w, o); } catch (Exception e) { return false; }
         }
         @Override public boolean preciseConsent(WorkspaceOrigin w) { return values.get(w).rows.contains("precise"); }
         @Override public boolean permission(PhoneJobsContract.Offer o) { return permission; }
@@ -315,6 +323,84 @@ public class PhoneJobRunnerTest {
         }
     }
     static JSONObject unnamed(JSONObject offer) throws Exception { return offer.put("provider", PhoneJobRunner.json("id", "unknown", "name", "another AI service")); }
+    static JSONObject clockOffer(boolean timer) throws Exception {
+        JSONObject job = offer().put("action", timer ? "alarms.timer" : "alarms.set").put("capability", "alarms")
+            .put("args", timer ? PhoneJobRunner.json("seconds", 90) : PhoneJobRunner.json("hour", 7, "minute", 30));
+        return job.put("noPhoneDataFor", job.getString("offerId"));
+    }
+
+    @Test public void clockApprovalNeverGrantsDataAccess() throws Exception {
+        for (boolean timer : new boolean[]{true, false})
+        for (String step : Arrays.asList("allow", "decline", "master", "sharing", "row", "permission", "saved", "quiet")) {
+            Rig r = new Rig();
+            PhoneForBotsModel.Consent c = r.env.values.get(r.w);
+            c.rows.add("alarms");
+            if (!step.equals("saved")) c.providers.clear();
+            JSONObject job = clockOffer(timer);
+            if (step.equals("quiet")) job.put("permission", "run");
+            r.executors.output = new PhoneJobRunner.Execution(timer ? new PhoneJobsContract.AlarmsTimerResult("clock_app_opened")
+                : new PhoneJobsContract.AlarmsSetResult("clock_app_opened"), null);
+            r.start(); r.http.take("/jobs").reply(jobs(job)); r.serial.drain();
+            assertTrue(r.cards.providers.isEmpty());
+            assertEquals(step.equals("quiet") ? 0 : 1, r.cards.offers.size());
+            if (step.equals("decline")) {
+                r.cards.answer.accept(false); r.serial.drain();
+                r.http.take("/decline").reply(new JSONObject()); r.serial.drain();
+                assertEquals(0, r.http.count("/lease"));
+                assertEquals(0, r.executors.runs);
+            } else {
+                Request target = r.active(step.equals("quiet") ? r.http.take("/lease") : r.lease());
+                if (step.equals("master")) c.enabled = false;
+                if (step.equals("sharing")) c.sharing = false;
+                if (step.equals("row")) c.rows.remove("alarms");
+                if (step.equals("permission")) r.env.permission = false;
+                r.commit(target);
+                boolean allowed = Arrays.asList("allow", "saved", "quiet").contains(step);
+                assertEquals(allowed ? 1 : 0, r.executors.runs);
+                r.result(allowed ? null : "denied").reply(new JSONObject()); r.serial.drain();
+            }
+            assertEquals(step.equals("saved") ? Collections.singleton("anthropic") : Collections.emptySet(), c.providers);
+            if (step.equals("allow") || step.equals("decline")) {
+                r.tick();
+                JSONObject calendar = offer().put("operationId", UUID.randomUUID().toString()).put("offerId", UUID.randomUUID().toString());
+                r.http.take("/jobs").reply(jobs(calendar)); r.serial.drain();
+                assertEquals(Collections.singletonList("Anthropic"), r.cards.providers);
+                assertEquals(1, r.cards.offers.size());
+            }
+            r.stop();
+        }
+    }
+
+    @Test public void missingOrUnusableClockProofShowsTheProviderSheet() throws Exception {
+        for (String why : Arrays.asList("old", "false", "invalid", "stale", "calendar", "unknown", "blank")) {
+            Rig r = new Rig(); r.env.values.get(r.w).providers.clear(); r.env.values.get(r.w).rows.add("alarms");
+            JSONObject job = clockOffer(true);
+            switch (why) {
+                case "old": job.remove("noPhoneDataFor"); break;
+                case "false": job.put("noPhoneDataFor", false); break;
+                case "invalid": job.put("noPhoneDataFor", JSONObject.NULL); break;
+                case "stale": job.put("offerId", UUID.randomUUID().toString()); break;
+                case "calendar": job = offer().put("noPhoneDataFor", job.getString("offerId")); break;
+                case "unknown": unnamed(job); break;
+                case "blank": job.getJSONObject("provider").put("name", " "); break;
+            }
+            r.start(); r.http.take("/jobs").reply(jobs(job)); r.serial.drain();
+            assertEquals(why, 1, r.cards.providers.size());
+            assertTrue(r.cards.offers.isEmpty());
+            if (why.equals("unknown")) {
+                r.cards.providerAnswer.accept(true); r.serial.drain();
+                r.cards.answer.accept(false); r.serial.drain();
+                r.http.take("/decline").reply(new JSONObject()); r.serial.drain(); r.tick();
+                JSONObject alarm = unnamed(clockOffer(false)).put("operationId", UUID.randomUUID().toString())
+                    .put("offerId", UUID.randomUUID().toString());
+                r.http.take("/jobs").reply(jobs(alarm.put("noPhoneDataFor", alarm.getString("offerId")))); r.serial.drain();
+                assertEquals(2, r.cards.providers.size());
+                assertTrue(r.env.values.get(r.w).providers.isEmpty());
+            }
+            r.stop();
+        }
+    }
+
     @Test public void unnamedServiceIsAskedForEachJobAndAComputerApprovedRunCannotUseIt() throws Exception {
         // Asked even when an older version stored it; this Allow runs this job.
         Rig r = new Rig(); r.env.values.get(r.w).providers.add("unknown"); r.start();
@@ -405,7 +491,7 @@ public class PhoneJobRunnerTest {
         r.runner.registration(r.w, "PUT", oldToken, new JSONObject(), status -> assertEquals(Integer.valueOf(403), status));
         r.serial.drain(); assertEquals(calls, r.http.requests.size());
         r.env.enable(r.w, 'b'); r.runner.refresh(r.w); r.serial.drain();
-        Request fresh = r.http.requests.get(r.http.requests.size() - 1); assertEquals(r.env.token(r.w), fresh.token); assertEquals("/jobs", fresh.suffix);
+        Request fresh = r.http.requests.get(r.http.requests.size() - 1); assertEquals(r.env.token(r.w), fresh.token); assertEquals("/jobs?alarmNotice=1", fresh.suffix);
     }
 
     @Test public void invalidResultAndExecutorErrorUseContractCodes() throws Exception {
@@ -464,7 +550,7 @@ public class PhoneJobRunnerTest {
             }
             r.serial.drain();
             if (outcome.equals("decode")) { r.http.take("/decline").reply(new JSONObject()); r.serial.drain(); }
-            Request poll = r.http.take("/jobs"); assertEquals("/jobs", poll.suffix);
+            Request poll = r.http.take("/jobs"); assertEquals("/jobs?alarmNotice=1", poll.suffix);
             r.cards.failPresentation = false; r.cards.onScreen = null; r.env.values.get(r.w).providers.add("anthropic");
             poll.reply(jobs(offer())); r.serial.drain(); assertEquals(1, r.cards.offers.size());
             assertEquals(0, r.http.count("/lease")); r.stop();
@@ -477,4 +563,75 @@ public class PhoneJobRunnerTest {
         r.serial.drain(); r.result(null); assertEquals(1, r.executors.runs);
     }
 
+    @Test public void clockJobsKeepOnlyActionableNoticesAndPostAtMostOnce() throws Exception {
+        for (boolean timer : new boolean[]{true, false}) for (boolean automatic : new boolean[]{true, false})
+        for (String step : Arrays.asList("success", "lease", "check", "consent", "permission", "executor", "delivery",
+                "server", "inactive", "handled", "conflict", "stop", "removed", "decline")) {
+            if (automatic && step.equals("decline")) continue;
+            Rig r = new Rig();
+            r.env.values.get(r.w).rows.add("alarms");
+            r.executors.output = new PhoneJobRunner.Execution(timer ? new PhoneJobsContract.AlarmsTimerResult("clock_app_opened")
+                : new PhoneJobsContract.AlarmsSetResult("clock_app_opened"), null);
+            JSONObject job = offer().put("action", timer ? "alarms.timer" : "alarms.set").put("capability", "alarms")
+                .put("args", timer ? PhoneJobRunner.json("seconds", 90) : PhoneJobRunner.json("hour", 7, "minute", 30));
+            if (automatic) job.put("permission", "run");
+            r.start(); r.http.take("/jobs").reply(jobs(job)); r.serial.drain();
+            assertEquals(automatic ? 0 : 1, r.cards.offers.size());
+            if (!automatic) { r.cards.answer.accept(!step.equals("decline")); r.serial.drain(); }
+            int posts = 0;
+            if (step.equals("decline")) r.http.take("/decline").reply(new JSONObject());
+            else if (step.equals("inactive")) r.http.take("/lease").reply(PhoneJobRunner.json("active", false));
+            else if (step.equals("lease")) r.http.take("/lease").fail();
+            else {
+                posts = 1;
+                Request target = r.active(r.http.take("/lease"));
+                if (step.equals("check")) target.fail();
+                else if (step.equals("handled")) target.reply(PhoneJobRunner.json("handled", true, "reason", "ended"));
+                else {
+                    if (step.equals("permission")) r.env.permission = false;
+                    if (step.equals("consent")) r.env.values.get(r.w).rows.clear();
+                    if (step.equals("executor")) r.executors.output = PhoneJobRunner.Execution.error("unsupported");
+                    r.commit(target);
+                }
+                r.serial.drain();
+                boolean denied = Arrays.asList("check", "handled", "permission", "consent").contains(step);
+                assertEquals(denied ? 0 : 1, r.executors.runs);
+                Request result = r.result(denied ? "denied" : step.equals("executor") ? "unsupported" : null);
+                if (step.equals("stop")) r.stop();
+                if (step.equals("delivery") || step.equals("stop")) result.fail();
+                else result.reply(PhoneJobRunner.json("ok", true), step.equals("server") ? 503 :
+                    step.equals("removed") ? 403 : step.equals("conflict") ? 409 : 200);
+            }
+            r.serial.drain();
+            assertEquals(step, 0, r.cards.used);
+            assertEquals(step, step.equals("conflict") ? 1 : 0, r.cards.handled);
+            boolean visible = Arrays.asList("lease", "check", "permission", "consent", "executor", "delivery", "server", "conflict").contains(step);
+            PhoneJobRunner.AlarmNotice expected = null;
+            switch (step) {
+                case "lease": case "check": expected = PhoneJobRunner.AlarmNotice.CONNECTION; break;
+                case "permission": expected = PhoneJobRunner.AlarmNotice.PERMISSION; break;
+                case "consent": expected = PhoneJobRunner.AlarmNotice.CONSENT; break;
+                case "executor": expected = PhoneJobRunner.AlarmNotice.FAILED; break;
+                case "delivery": case "server": expected = PhoneJobRunner.AlarmNotice.DELIVERY; break;
+            }
+            assertEquals(step, expected, r.cards.reason);
+            assertEquals(step, visible, r.cards.displayed);
+            if (visible) { assertNotNull(r.cards.close); r.cards.close.run(); r.cards.close.run(); r.serial.drain(); }
+            assertFalse(r.cards.displayed); assertEquals(step, posts, r.http.count("/result"));
+        }
+    }
+
+    @Test public void leavingAnUnleasedNoticeReleasesTheNextOffer() throws Exception {
+        Rig r = new Rig();
+        r.start();
+        r.http.take("/jobs").reply(jobs(offer().put("action", "alarms.timer").put("capability", "alarms")
+            .put("args", PhoneJobRunner.json("seconds", 1))));
+        r.serial.drain(); r.lease().fail(); r.serial.drain();
+        assertEquals(PhoneJobRunner.AlarmNotice.CONNECTION, r.cards.reason);
+        Runnable stale = r.cards.close;
+        r.stop(); r.show(); stale.run(); r.serial.drain();
+        assertEquals(2, r.cards.offers.size());
+        r.lease().reply(PhoneJobRunner.json("active", false)); r.serial.drain();
+        assertFalse(r.cards.displayed);
+    }
 }

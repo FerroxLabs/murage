@@ -216,6 +216,23 @@ describe("SP01 Grok on Windows without the symlink right: the owner's login by G
     expect(env.GROK_AUTH_PATH).toBe(realpathSync(join(elsewhere, "auth.json")));
   });
 
+  it.each([true, false])("checks the Windows turn's GROK_AUTH_PATH with a login there: %s", async present => {
+    const o = owner(false);
+    const path = join(o.home, "selected.json");
+    writeFileSync(present ? path : o.auth, JSON.stringify({ "https://accounts.x.ai/sign-in": { key: "fixture" } }));
+    const environment = { HOME: o.home, USERPROFILE: o.home, GROK_AUTH_PATH: path, FAKE_ACP_VERSION: "grok 1.0.106" };
+    const env = { ...environment };
+    scoped(env, "chosen");
+    expect(env.GROK_AUTH_PATH).toBe(path);
+    const instance = await GrokAgentDriver.create({ instanceId: "chosen", displayName: "Grok", enabled: true,
+      config: GrokAgentDriver.decodeConfig({ cli, fullAuto: true }), environment });
+    try {
+      const snapshot = await instance.snapshot();
+      expect(snapshot.state).toBe("available");
+      expect(snapshot.authenticated).toBe(present);
+    } finally { await instance.dispose(); }
+  });
+
   it("W15: a GROK_AUTH_PATH the owner set is left as set", () => {
     const o = owner();
     const env: Record<string, string | undefined> = { HOME: o.home, GROK_AUTH_PATH: join(o.home, "kept", "auth.json") };
