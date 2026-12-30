@@ -14,7 +14,7 @@ import type { ChannelProjectSource } from "../shared/project.ts";
 import type { GroupRecord } from './store.ts';
 import { channelToProjectRows } from './project-settings.ts';
 import { createProjectGoal } from './project-goals.ts';
-import { createDefaultGoalBudget, createDefaultPeriodBudget } from './project-defaults.ts';
+import { createDefaultGoalBudget, createDefaultPeriodBudget, DEFAULT_PROJECT_PARTS } from './project-defaults.ts';
 import { currentProjectBrief, insertProjectActivity, projectSettingsFor } from './project-records.ts';
 import { canonicalProjectRoots } from './project-work-profile.ts';
 import { DATA_DIR } from './config.ts';
@@ -247,7 +247,7 @@ export function createProjectRows(db:DatabaseSync,input:unknown,members:ProjectM
   try {
     channelToProjectRows(db,{groupId,bulletin:body.brief?.rules ?? body.purpose,leadBotId:lead,now});
     db.prepare('UPDATE project_briefs SET summary=?,done_means=? WHERE group_id=? AND version=1').run(body.brief?.summary ?? body.purpose.slice(0,200),body.brief?.doneMeans ?? '',groupId);
-    db.prepare('UPDATE project_settings SET mode=?,parts=?,work_roots=? WHERE group_id=?').run(body.mode==='ongoing'?'ongoing':'conversation',JSON.stringify({board:body.mode!=='chat',review:true,digest:false}),JSON.stringify(roots),groupId);
+    db.prepare('UPDATE project_settings SET mode=?,parts=?,work_roots=? WHERE group_id=?').run(body.mode==='ongoing'?'ongoing':'conversation',JSON.stringify(DEFAULT_PROJECT_PARTS),JSON.stringify(roots),groupId);
     // H52 part 2: the work folder is wipe-protected once the create commits, as the work-roots route does (project-routes.ts:193).
     if (roots.length) afterCommit(()=>workRootsCommitted?.(groupId,roots.map(root=>root.path)));
     let budgetId: string | undefined;

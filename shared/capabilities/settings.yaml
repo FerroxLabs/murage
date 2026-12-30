@@ -66,7 +66,7 @@ entries:
     platforms: [mac, windows, linux]
     engines: [all]
     anchors:
-      - 'file:src/components/BotReviewSheet.tsx#aria-label="Bot review"'
+      - 'file:src/components/BotReviewSheet.tsx#aria-label={t("ux.face-g4.review")}'
       - 'file:server/store.ts#pendingRevision?: import'
       - 'file:src/components/ApproveAll.tsx#approveAllLabel'
     verified: 1.0.19

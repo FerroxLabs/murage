@@ -1,5 +1,5 @@
 // C4 (MAIN r416): what the bot is told when it lists windows or apps. The fixture is the real driver's own answer (cua-driver
-// 0.73.7): one plain sentence naming every window title, plus the list in structuredContent. The booted server's route over the
+// 0.84.1): one plain sentence naming every window title, plus the list in structuredContent. The booted server's route over the
 // same fixture is server/host-computer-owner-path.test.ts "C4".
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -8,7 +8,7 @@ import { BROWSER_TAB_CLOSED, BROWSER_TAB_REPLACED } from "./browser-lock.ts";
 import { judgeWithRead, judgeWithoutRead, listedRows, opensScreen, screenVerdict, windowKind, windowRows, type ScreenTurn } from "./screen-bind.ts";
 
 type Reply = { content: { type: string; text: string }[]; structuredContent: Record<string, Record<string, unknown>[]> };
-const recorded = JSON.parse(readFileSync(new URL("./testing/cua-lists-0.73.7.json", import.meta.url), "utf8")) as Record<"list_windows" | "list_apps", Reply>;
+const recorded = JSON.parse(readFileSync(new URL("./testing/cua-lists-0.84.1.json", import.meta.url), "utf8")) as Record<"list_windows" | "list_apps", Reply>;
 const WORKING: ScreenTurn = { noLimits: false, browser: "working" };
 const LISTED = (reply: unknown) => listedRows(reply, WORKING);
 const WORD = { pid: 4242, window_id: 7, app_name: "Microsoft Word", title: "Letter" };
@@ -16,7 +16,7 @@ const CHROME = { pid: 5151, window_id: 21, app_name: "Google Chrome", title: "In
 const SENTENCE = { type: "text", text: 'Found 2 windows:\n  window_id=21 pid=5151 "Inbox - Google Chrome" app=Google Chrome' };
 const answered = (list: unknown) => ({ content: [{ type: "text", text: JSON.stringify(list) }], structuredContent: list });
 
-describe("the real driver's lists (0.73.7)", () => {
+describe("the real driver's lists (0.84.1)", () => {
   it("gives the bot its app windows, as the list and as text", () => {
     const reply = listedRows(recorded.list_windows, WORKING) as Reply | null;
     expect(reply?.structuredContent.windows.map(row => row.title)).toEqual(["Plain no pid", "xclock", "Shopping list"]);
@@ -142,10 +142,10 @@ describe("when the screen may be used on a window", () => {
     frame_mask_unavailable frames_unavailable gate_reentry gate_token grant_full grant_off handoff_use_continue handover_required host_lost_uncertain human_handover
     incognito_denied incompatible_capabilities invalid_action invalid_approval invalid_command invalid_config_alias invalid_deadline invalid_file invalid_id invalid_origin
     invalid_params invalid_path invalid_record invalid_request_sequence invalid_rule invalid_runtime_document invalid_runtime_state invalid_service_configuration
-    invalid_service_state invalid_state keyboard_type masking_unavailable method_denied newer_state newer_version not_full not_handoff not_paused not_stopped
+    invalid_service_state invalid_state keyboard_type masking_unavailable method_denied newer_state newer_version not_full not_handoff not_paused not_newest not_stopped
     owner_action_required persistence_failed persistence_unavailable presence_unavailable profile_busy profile_handshake_required reconnect_required release_pending
     replayed_request request_replay request_sequence_gap request_sequence_mismatch reshare_required response_binding_mismatch response_too_large resume_failed
-    resume_in_flight resume_unconfirmed revision_changed site_consent_required site_denied socket_path_too_long stale_binding stale_document stale_generation
+    resume_in_flight resume_unconfirmed revision_changed share_changed site_consent_required site_denied socket_path_too_long stale_binding stale_document stale_generation
     storage_unavailable tab_not_shared tab_owned takeover_unavailable too_many_sites uncertain unexpected_browser_message unknown_binding unknown_ref unknown_state_version
     unsafe_file unsafe_state_directory unsafe_state_file unsupported_operation update_extension update_murage update_required wrong_profile`.trim().split(/\s+/u);
   const MAKERS = ["browser-turn-execution", "browser-lock", "browser-control", "browser-native-relay", "browser-document-guard", "browser-sandbox", "browser-engine", "browser-session-gate", "browser-binding-registration",

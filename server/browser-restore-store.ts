@@ -20,11 +20,12 @@
 // 90 days is forgotten, and the store keeps at most the 500 most recently seen. The engine itself only ever kept what it visited
 // in its last run, so this keeps more of the bot's sign-ins, never fewer.
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import { writeFileAtomic } from "./atomic.ts";
+import { basename, dirname, join, relative } from "node:path";
+import { renameWithRetry, syncDirectory, writeFileAtomic } from "./atomic.ts";
 import type { AgentBrowserSpec } from "./browser-engine.ts";
+import { assertFileWriteAdmission } from "./read-only-start.ts";
 
 /** What the store needs of a browser spec: the environment that names the session, its key and its home.
  * `limits` (the Cloud launcher's step) bounds what one call may read: each file, and all files together. A file
@@ -85,19 +86,50 @@ export function engineSessionDirs(spec: RestoreSpec): string[] {
   return [...new Set(dirs)];
 }
 
+/** Only "it does not exist" means there is nothing. Any other refusal (a virus scan, a full handle table, a bad
+ * sector) says nothing about what is stored, so it is thrown: the caller leaves the store alone and asks again next time. */
+const absent = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
+
 /** The file the engine restores at launch: the newest `<session>-*.json` or `.json.enc` (state.rs find_auto_state_file). */
 export function newestEngineState(dir: string, session: string): string | undefined {
   let best: { path: string; at: number } | undefined;
   let names: string[];
-  try { names = readdirSync(dir); } catch { return undefined; }
+  try { names = readdirSync(dir); } catch (error) { if (absent(error)) return undefined; throw error; }
   for (const name of names) {
     if (!name.startsWith(`${session}-`) || !(name.endsWith(".json") || name.endsWith(".json.enc"))) continue;
     const path = join(dir, name);
     let at: number;
-    try { at = statSync(path).mtimeMs; } catch { continue; }
+    try { at = statSync(path).mtimeMs; } catch (error) { if (absent(error)) continue; throw error; }
     if (!best || at > best.at) best = { path, at };
   }
   return best?.path;
+}
+
+/** The engine saves by renaming its last good file to `<name>.previous`, then the new one into place, then removing the
+ * old one (state.rs promote_auto_state_candidate). Cut between the two renames, only `.previous` is left, which neither
+ * the engine nor newestEngineState reads: it gets its own name back, as the engine does itself when the second rename
+ * fails. A file already in place is the newer one and is never replaced. Only while no engine runs. */
+function putBackPrevious(dir: string, session: string, key: string, budget: ReadBudget) {
+  const recovered = new Map<string, Buffer>();
+  let names: string[];
+  try { names = readdirSync(dir); } catch (error) { if (absent(error)) return recovered; throw error; }
+  for (const name of names) {
+    if (!name.startsWith(`${session}-`) || !name.endsWith(".json.enc.previous")) continue;
+    const path = join(dir, name.slice(0, -".previous".length));
+    try { lstatSync(path); continue; } catch (error) { if (!absent(error)) throw error; }
+    // Older releases reused partition names. Only a split save records its partition-derived session inside the ciphertext.
+    const previous = join(dir, name);
+    if (!lstatSync(previous).isFile()) continue;
+    const bytes = readBounded(previous, budget);
+    try {
+      if ((decode(path, bytes, key) as { murageSession?: unknown } | null)?.murageSession !== session) continue;
+    } catch { continue; }
+    assertFileWriteAdmission(path);
+    renameWithRetry(previous, path);
+    // Charge each file once against the launcher's total read limit.
+    recovered.set(path, budget ? Buffer.from(bytes) : bytes);
+  }
+  return recovered;
 }
 
 function entries(value: unknown): StorageEntry[] {
@@ -126,10 +158,9 @@ function readBounded(path: string, budget: ReadBudget): Buffer {
     return bytes.subarray(0, length);
   } finally { closeSync(fd); }
 }
-function readJson(path: string, key: string, budget?: ReadBudget): { bytes: Buffer; value: unknown } {
-  const bytes = readBounded(path, budget);
-  const text = path.endsWith(".enc") ? decryptEngineData(bytes, key).toString("utf8") : bytes.toString("utf8");
-  return { bytes, value: JSON.parse(text) };
+/** What the bytes of a saved file say. Throws only when they cannot be understood: reading them comes before. */
+function decode(path: string, bytes: Buffer, key: string): unknown {
+  return JSON.parse(path.endsWith(".enc") ? decryptEngineData(bytes, key).toString("utf8") : bytes.toString("utf8"));
 }
 function writeJson(path: string, key: string, value: unknown): Buffer {
   const text = Buffer.from(JSON.stringify(value, null, 2), "utf8");
@@ -140,24 +171,31 @@ function writeJson(path: string, key: string, value: unknown): Buffer {
 }
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
-function readSidecar(path: string, key: string, now: number, budget?: ReadBudget): Sidecar {
-  const empty: Sidecar = { version: 1, origins: {}, visited: [], written: "" };
-  if (!existsSync(path)) return empty;
-  // A store Murage cannot read is replaced by the next launch's save, never trusted. One over the size
-  // bound is refused instead: it is left as it is, never replaced by an empty one.
-  try {
-    const value = readJson(path, key, budget).value as (Partial<Sidecar> & { restored?: unknown }) | null;
-    if (!value || value.version !== 1 || !value.origins || typeof value.origins !== "object") return empty;
-    const origins: Record<string, StoredOrigin> = {};
-    for (const [origin, storage] of Object.entries(value.origins)) {
-      // A copy written before seenAt existed counts as seen now.
-      const seenAt = typeof storage?.seenAt === "number" && Number.isFinite(storage.seenAt) ? storage.seenAt : now;
-      origins[origin] = { localStorage: entries(storage?.localStorage), sessionStorage: entries(storage?.sessionStorage), seenAt };
-    }
-    // `restored` is the list's earlier name.
-    const visited: unknown = value.visited ?? value.restored;
-    return { version: 1, origins, visited: Array.isArray(visited) ? visited.filter((o): o is string => typeof o === "string") : [], written: typeof value.written === "string" ? value.written : "" };
-  } catch (error) { if (error instanceof RestoreInputTooLarge) throw error; return empty; }
+const emptySidecar = (): Sidecar => ({ version: 1, origins: {}, visited: [], written: "" });
+/** The store on disk: an empty one only when the file does not exist, "unreadable" when its content cannot be
+ * understood. A file that could not be read, or is over the size bound, throws: it is left as it is. */
+function readSidecar(path: string, key: string, now: number, budget?: ReadBudget): Sidecar | "unreadable" {
+  let bytes: Buffer;
+  try { bytes = readBounded(path, budget); } catch (error) { if (absent(error)) return emptySidecar(); throw error; }
+  let value: (Partial<Sidecar> & { restored?: unknown }) | null;
+  try { value = decode(path, bytes, key) as typeof value; } catch { return "unreadable"; }
+  if (!value || value.version !== 1 || !value.origins || typeof value.origins !== "object") return "unreadable";
+  const origins: Record<string, StoredOrigin> = {};
+  for (const [origin, storage] of Object.entries(value.origins)) {
+    // A copy written before seenAt existed counts as seen now.
+    const seenAt = typeof storage?.seenAt === "number" && Number.isFinite(storage.seenAt) ? storage.seenAt : now;
+    origins[origin] = { localStorage: entries(storage?.localStorage), sessionStorage: entries(storage?.sessionStorage), seenAt };
+  }
+  // `restored` is the list's earlier name.
+  const visited: unknown = value.visited ?? value.restored;
+  return { version: 1, origins, visited: Array.isArray(visited) ? visited.filter((o): o is string => typeof o === "string") : [], written: typeof value.written === "string" ? value.written : "" };
+}
+/** A store nobody can understand is kept beside the new one, never written over. The name keeps the store's ending
+ * (the credential rules cover it) and does not start with the session (the engine and the Cloud size bound pass it by). */
+function keepAside(path: string, now: number): void {
+  const aside = join(dirname(path), `unreadable-${now}-${basename(path)}`);
+  assertFileWriteAdmission(aside);
+  renameWithRetry(path, aside);
 }
 
 /** Forgets origins not seen for MAX_AGE_MS, then all but the MAX_ORIGINS most recently seen. Returns how many went. */
@@ -230,22 +268,29 @@ function prepareStore(spec: RestoreSpec, log: (line: string) => void, strict = f
   if (!session || !key || spec.env.AGENT_BROWSER_RESTORE_SAVE !== "auto") return undefined;
   const started = Date.now();
   const dirs = engineSessionDirs(spec);
+  // The Windows fallback is shared across installations. A matching name there proves no ownership.
+  const budget = budgetOf(spec);
+  const recovered = spec.env.HOME ? putBackPrevious(join(spec.env.HOME, ".agent-browser", "sessions"), session, key, budget) : undefined;
   let dir = dirs.find(candidate => newestEngineState(candidate, session));
   dir ??= dirs.find(candidate => existsSync(join(candidate, `${session}${SIDECAR_SUFFIX}`)));
   if (!dir) return undefined;
   const sidecarPath = join(dir, `${session}${SIDECAR_SUFFIX}`);
-  const budget = budgetOf(spec);
-  const sidecar = readSidecar(sidecarPath, key, started, budget);
+  const stored = readSidecar(sidecarPath, key, started, budget);
+  if (stored === "unreadable") {
+    keepAside(sidecarPath, started);
+    log("[browser] restore store could not be understood; it is kept aside and a new one is started");
+  }
+  const sidecar = stored === "unreadable" ? emptySidecar() : stored;
   const enginePath = newestEngineState(dir, session);
   let cookies = 0;
   let pruned = 0;
   let wrote = false;
   if (enginePath) {
     let read: { bytes: Buffer; value: unknown } | undefined;
-    // An engine file Murage cannot read is left exactly as it is; the engine reports it itself.
+    const bytes = recovered?.get(enginePath) ?? readBounded(enginePath, budget);
+    // An engine file Murage cannot understand is left exactly as it is; the engine reports it itself.
     // A fixed phrase only: a parse error's message can quote the file, which holds sign-ins.
-    try { read = readJson(enginePath, key, budget); } catch (error) {
-      if (error instanceof RestoreInputTooLarge) throw error;
+    try { read = { bytes, value: decode(enginePath, bytes, key) }; } catch {
       log("[browser] saved session could not be read; the engine restores it as before");
     }
     const state = read?.value as { cookies?: unknown; origins?: unknown } | null | undefined;
@@ -266,7 +311,7 @@ function prepareStore(spec: RestoreSpec, log: (line: string) => void, strict = f
       }
       sidecar.visited = [];
       pruned = prune(sidecar, started);
-      const split = { ...state, origins: [] };
+      const split = { ...state, origins: [], murageSession: session };
       // The new file's digest is recorded first, so a stop between the two writes only repeats the merge.
       const text = Buffer.from(JSON.stringify(split, null, 2), "utf8");
       const bytes = enginePath.endsWith(".enc") ? encryptEngineData(text, key) : text;
@@ -319,6 +364,7 @@ export function readBrowserRestoreSnapshot(spec: RestoreSpec): RestoreSnapshot |
   const found = sidecarFor(spec);
   if (!found || !existsSync(found.path)) return undefined;
   const sidecar = readSidecar(found.path, found.key, Date.now(), budgetOf(spec));
+  if (sidecar === "unreadable") return { origins: {}, cookies: 0 };
   const visited = new Set(sidecar.visited);
   const origins: Record<string, OriginStorage> = {};
   for (const [origin, { localStorage, sessionStorage }] of Object.entries(sidecar.origins)) if (!visited.has(origin)) origins[origin] = { localStorage, sessionStorage };
@@ -333,8 +379,35 @@ export function markBrowserRestoreVisited(spec: RestoreSpec, origin: string): bo
   if (!found) return false;
   const now = Date.now();
   const sidecar = readSidecar(found.path, found.key, now, budgetOf(spec));
+  if (sidecar === "unreadable") throw new Error("Saved browser storage could not be understood");
   if (noteVisit(sidecar, origin, now)) writeJson(found.path, found.key, sidecar);
   return true;
+}
+
+/** Removes everything saved for one browser session: the engine's file, its last good copy and a save cut short (in
+ * `.tmp`), Murage's store, a store kept aside. Only names of exactly this session (no session's name is another one's
+ * beginning, see browserSessionId), and never through a link: a folder reached through one that holds such a file is
+ * refused. Only while no engine of this session runs. Any refusal throws; asking again goes on where it stopped. */
+export function removeSavedSession(dataDir: string, home: string, session: string): void {
+  if (!/^murage-[0-9a-f]{32}$/u.test(session)) throw new Error("Not a saved browser session");
+  const aside = new RegExp(`^unreadable-\\d+-${session}\\.murage-storage\\.enc$`, "u");
+  if (process.platform === "win32") console.warn("[browser] Files in the shared sessions folder are left alone because they may belong to another installation");
+  const sessions = join(home, ".agent-browser", "sessions");
+  for (const dir of [sessions, join(sessions, ".tmp")]) {
+    let names: string[];
+    try { names = readdirSync(dir); } catch (error) { if (absent(error)) continue; throw error; }
+    names = names.filter(name => name.startsWith(`${session}-`) || name.startsWith(`${session}.`) || aside.test(name));
+    if (!names.length) continue;
+    if (realpathSync(dir) !== join(realpathSync(dataDir), relative(dataDir, dir))) throw new Error("The saved browser session is behind a link");
+    for (const name of names) {
+      const path = join(dir, name);
+      if (lstatSync(path).isDirectory()) continue;
+      assertFileWriteAdmission(path);
+      unlinkSync(path);
+    }
+    // The caller forgets the deletion next: the names are gone for good before that.
+    syncDirectory(dir, process.platform, true);
+  }
 }
 
 /** The script that puts one origin's storage back, run on a page of that origin. It does

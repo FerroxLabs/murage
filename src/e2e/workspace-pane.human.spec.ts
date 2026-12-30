@@ -98,7 +98,7 @@ const state={...initialState,bots,selectedId:'research',config:{features:{},box:
 const listeners=new Set();window.subscribeFixture=fn=>{listeners.add(fn);return()=>listeners.delete(fn);};
 function dispatch(action){if(action.type==='workspacePane')state.workspacePane=workspacePaneReducer(state.workspacePane,action.action);if(action.type==='select')state.selectedId=action.id;publish();}
 function publish(){window.fixtureStore={state:{...state},dispatch,refreshInstances:async()=>{}};listeners.forEach(fn=>fn());}publish();
-function Joined(){const [,force]=useReducer(n=>n+1,0);useEffect(()=>window.subscribeFixture(force),[]);const bot=state.bots.find(bot=>bot.id===state.selectedId);const compact=state.workspacePane.open&&state.workspacePane.compact&&state.workspacePane.compactView==='workspace';return React.createElement('div',{style:{display:'flex',height:'100vh'}},React.createElement(Sidebar,{open:false,onClose:()=>{}}),React.createElement('main',{style:{display:'flex',position:'relative',flex:1,minWidth:0}},React.createElement('div',{'data-testid':'joined-chat-column',style:{flex:1,minWidth:0,visibility:compact?'hidden':undefined},inert:compact||undefined,hidden:state.workspacePane.open&&state.workspacePane.expanded},React.createElement(ChatHeader,{bot,messages:[],mascotMotion:null,findOpen:false,onToggleFind:()=>{}}),React.createElement(ArtifactCard,{artifact:window.savedFixture,onPreview:()=>openFiles({botId:'research',threadId:'task',artifactId:'saved-old'}),onDownload:()=>{}})),React.createElement(WorkspacePane,{bot})));}
+function Joined(){const [,force]=useReducer(n=>n+1,0);useEffect(()=>window.subscribeFixture(force),[]);const bot=state.bots.find(bot=>bot.id===state.selectedId);const compact=state.workspacePane.open&&state.workspacePane.compact&&(state.workspacePane.covers||state.workspacePane.expanded)&&state.workspacePane.compactView==='workspace';return React.createElement('div',{style:{display:'flex',height:'100vh'}},React.createElement(Sidebar,{open:false,onClose:()=>{}}),React.createElement('main',{style:{display:'flex',position:'relative',flex:1,minWidth:0}},React.createElement('div',{'data-testid':'joined-chat-column',style:{flex:1,minWidth:0,visibility:compact?'hidden':undefined},inert:compact||undefined,hidden:state.workspacePane.open&&state.workspacePane.expanded},React.createElement(ChatHeader,{bot,messages:[],mascotMotion:null,findOpen:false,onToggleFind:()=>{}}),React.createElement(ArtifactCard,{artifact:window.savedFixture,onPreview:()=>openFiles({botId:'research',threadId:'task',artifactId:'saved-old'}),onDownload:()=>{}})),React.createElement(WorkspacePane,{bot})));}
 function Harness(){
   const [pane, dispatch]=useReducer(workspacePaneReducer,{...initialWorkspacePaneState, open:true, compactView:'workspace'});
   useEffect(()=>{window.__pane={dispatch, state:pane};},[pane]);
@@ -126,10 +126,10 @@ createRoot(document.getElementById('root')).render(React.createElement(joined?Jo
           if (url.pathname === "/api/desktop-secret") { res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ secret: proof })); return; }
           if (url.pathname !== WORKSPACE_FILES_ROUTE_PREFIX && !url.pathname.startsWith(`${WORKSPACE_FILES_ROUTE_PREFIX}/`)) return next();
           const desktop = req.headers["x-murage-surface"] === "desktop" && req.headers["x-murage-surface-secret"] === proof;
-          let body = ""; for await (const chunk of req) { body += String(chunk); if (body.length > 1_000_000) { res.statusCode = 413; res.end(); return; } }
+          let body = ""; if (url.pathname !== WORKSPACE_FILES_ROUTES.add) for await (const chunk of req) { body += String(chunk); if (body.length > 1_000_000) { res.statusCode = 413; res.end(); return; } }
           try {
             const result = await workspaceFilesRoute({
-              method: req.method ?? "GET", path: url.pathname, url, headers: req.headers, desktop,
+              method: req.method ?? "GET", path: url.pathname, url, headers: req.headers, desktop, body: req,
               readBody: async () => (body ? JSON.parse(body) as unknown : undefined),
             }, deps);
             // The write has happened by now; only its acknowledgement waits.
@@ -160,23 +160,74 @@ async function open(page: Page, { width = 1440, skin = "light" } = {}) {
   await expect(page.getByTestId("workspace-pane")).toBeVisible();
   await expect(page.getByRole("button", { name: "Open report.md" })).toBeVisible();
 }
-const tabs = (page: Page) => page.getByTestId("workspace-tab");
-const tabNamed = (page: Page, name: string) => page.getByTestId("workspace-tab").filter({ has: page.getByRole("tab", { name: new RegExp(`^${name.replace(".", "\\.")}`) }) });
+// Every open file: its tab, or, for the only one, which has no tab, the file itself.
+const OPEN_FILES = '[data-testid="workspace-tab"], [data-testid="workspace-pane"]:not(:has([data-testid="workspace-tab"])) [data-testid="workspace-document"]';
+const tabs = (page: Page) => page.locator(OPEN_FILES);
+const tabNamed = (page: Page, name: string) => page.getByTestId("workspace-tab").filter({ has: page.getByRole("tab", { name: new RegExp("^" + name.replaceAll(".", "\\.") + "(?:$|[, ])") }) })
+  .or(page.locator('[data-testid="workspace-pane"]:not(:has([data-testid="workspace-tab"])) [data-testid="workspace-document"]').filter({ has: page.locator(`h3 [title$="${name}"]`) }));
+/** Beside the chat an open file takes the list's place; "‹ Files" brings the list back. */
+async function toList(page: Page) { const back = page.getByTestId("workspace-pane-list"); if (await back.isVisible()) await back.click(); }
+async function openFile(page: Page, name: string) { await toList(page); await page.getByRole("button", { name: `Open ${name}`, exact: true }).click(); }
+/** Edit is on the row under the pointer; on a phone it is on the opened file. */
+async function editFile(page: Page, name: string) {
+  await toList(page);
+  if (await page.getByTestId("workspace-pane").getAttribute("data-layout") === "compact") { await openFile(page, name); await page.getByTestId("workspace-document-edit").click(); return; }
+  await page.locator(`li[data-workspace-path$="${name}"]`).hover();
+  await page.getByRole("button", { name: `Edit ${name}`, exact: true }).click();
+}
+async function fromDots(page: Page, name: string) { await page.getByTestId("workspace-pane").locator("header").getByRole("button", { name: "More", exact: true }).click(); await page.getByRole("menuitem", { name, exact: true }).click(); }
 const sourceBox = (page: Page) => page.getByRole("textbox", { name: "Markdown text" });
 async function editInSource(page: Page) {
-  await page.getByRole("button", { name: "Edit report.md" }).click();
+  await editFile(page, "report.md");
   await expect(page.getByTestId("workspace-document")).toHaveAttribute("data-mode", "edit");
   await page.getByRole("button", { name: "Markdown text", exact: true }).click();
   await expect(sourceBox(page)).toHaveValue(REPORT);
 }
 
+for (const width of [390, 1440]) for (const skin of ["light", "dark"]) test(`mixed adds and all bots’ saved files ${width} ${skin}`, async ({ page }, info) => {
+  await page.setViewportSize({ width, height: 900 });
+  await page.addInitScript(saved => { (window as any).muragebox = {}; (window as any).savedFixture = saved; }, SAVED);
+  await page.route("**/api/config", route => route.fulfill({ json: { surface: "desktop", features: {}, box: { configured: false } } }));
+  await page.route("**/api/artifacts?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    const items = params.has("botId") || params.has("threadId") ? [] : [{ ...SAVED, botId: "other", botName: "Other bot", threadId: "other-task", name: "Other report" }];
+    return route.fulfill({ json: { items, total: items.length, pageSize: 25 } });
+  });
+  await page.goto(`${origin}/__pane?joined=1`);
+  await page.evaluate(value => { document.documentElement.dataset.skin = value; }, skin);
+  const tools = page.locator("[data-chat-header-tools]");
+  await expect(page.getByRole("button", { name: "More actions", exact: true })).toBeVisible();
+  if (await tools.isVisible()) await tools.getByRole("button", { name: /^Open files/ }).click();
+  else {
+    await page.getByRole("button", { name: "More actions", exact: true }).click();
+    await page.getByRole("menuitemcheckbox", { name: /^Open files/ }).click();
+  }
+  const pane = page.getByTestId("workspace-pane");
+  const count = skin === "dark" ? 1 : 2;
+  const names = [`notes-${width}-${skin}.txt`, `plan-${width}.txt`].slice(0, count);
+  await pane.getByTestId("workspace-add-input").setInputFiles([...names, ".hidden"].map(name => ({ name, buffer: Buffer.from("notes"), mimeType: "text/plain" })));
+  const ask = pane.getByRole("button", { name: /^Ask Research bot/ });
+  await expect(ask).toBeVisible();
+  for (const name of names) expect(disk(name)).toBe("notes");
+  await page.screenshot({ path: info.outputPath("mixed.png") });
+  expect.soft(await ask.innerText()).toBe(`Ask Research bot about ${count} file${count === 1 ? "" : "s"}`);
+  if (width === 390) await pane.locator("header").getByRole("button", { name: "More", exact: true }).click();
+  await page.screenshot({ path: info.outputPath("folder.png") });
+  const library = page.getByRole(width === 390 ? "menuitem" : "button", { name: "All bots’ saved files", exact: true });
+  expect(await library.isVisible()).toBe(true);
+  await library.click();
+  await expect(pane.getByText("Other report", { exact: true })).toBeVisible();
+  await expect(pane.getByTestId("files-effective-root")).toContainText("Research bot");
+  await page.screenshot({ path: info.outputPath("library.png") });
+});
+
 for (const width of [390, 820, 1440]) for (const skin of ["light", "dark"]) test(`joined Files Memory panel ${width} ${skin}`, async ({ page }, info) => {
   const errors: string[] = [], actions: Array<Record<string, unknown>> = [];
   const accessibility: unknown[] = [];
-  const audit = async () => {
+  const audit = async (pane = "workspace-pane") => {
     if (!process.env.MURAGE_AXE_SCRIPT) { accessibility.push({ unavailable: "MURAGE_AXE_SCRIPT was not supplied" }); return; }
     await page.addScriptTag({ path: process.env.MURAGE_AXE_SCRIPT });
-    const result = await page.evaluate(async () => (window as any).axe.run(document.querySelector('[data-testid="workspace-pane"]'), { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"] } }));
+    const result = await page.evaluate(async id => (window as any).axe.run(document.querySelector(`[data-testid="${id}"]`), { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"] } }), pane);
     accessibility.push(result.violations);
     writeFileSync(info.outputPath(`axe-${accessibility.length}.json`), JSON.stringify(result, null, 2));
     expect(result.violations.filter((violation: { impact: string }) => ["serious", "critical"].includes(violation.impact))).toEqual([]);
@@ -186,57 +237,91 @@ for (const width of [390, 820, 1440]) for (const skin of ["light", "dark"]) test
   await page.setViewportSize({ width, height: 900 });
   await page.addInitScript(saved => { (window as any).muragebox = {}; (window as any).savedFixture = saved; }, SAVED);
   const mode = width === 390 ? "off" : width === 820 ? "paused" : "active";
-  const record = (botId: string) => ({ id: `memory-${botId}`, version: 1, scopeId: botId, text: `Private note for ${botId}`, state: "active", assertion: "owner-statement", validFrom: 1, ownerPinned: true });
+  const record = (botId: string) => ({ id: `memory-${botId}`, version: 1, kind: "fact", scopeId: botId, text: `Private note for ${botId}`, state: "active", assertion: "owner-statement", validFrom: 1, ownerPinned: true });
   // The joined panel is desktop-only; the harness says which surface asked
   // (src/lib/surface.ts), so the stub answers as it does for the desktop app.
   await page.route("**/api/config", route => route.fulfill({ json: { surface: "desktop", features: {}, box: { configured: false } } }));
   // The server now returns v3 learning settings and a monthly ceiling, with no cost block.
-  await page.route("**/api/memory/status", route => route.fulfill({ json: { mode, configuration: { excludedThreadIds: [], extractorInstanceId: null }, scopes: [{ id: "research", kind: "bot", ownerKey: "research", label: "Research bot" }, { id: "other", kind: "bot", ownerKey: "other", label: "Other bot" }], model: { state: "missing" }, records: { active: 2 }, backlog: { pending: 0, leased: 0, deferred: 0, failed: 0 }, learning: {revision:0,settings:{version:3,automaticFacts:true,automaticProcedures:true,reviewMode:false,perCallOutputTokens:{extraction:2000,grounding:64,reflection:8000},ceiling:{input:100000000,output:15000000},callsPerMinute:6,learnFrom:{chats:true,channels:true},botsPaused:[]},connection:{instanceId:null,label:"No connection",source:"none"},ceiling:{month:"2026-10",input:100000000,output:15000000,inputUsed:0,outputUsed:0,paused:false},defaultOn:false}, deletion: {}, extractors: [], workerError: null } }));
+  await page.route("**/api/memory/status", route => route.fulfill({ json: { mode, capture: mode === "active" ? "on" : "off", recall: mode === "active" ? "on" : "off", configuration: { excludedThreadIds: [], extractorInstanceId: null }, scopes: [{ id: "research", kind: "bot", ownerKey: "research", label: "Research bot" }, { id: "other", kind: "bot", ownerKey: "other", label: "Other bot" }], model: { state: "missing" }, records: { active: 2 }, backlog: { pending: 0, leased: 0, deferred: 0, failed: 0 }, learning: {revision:0,settings:{version:3,automaticFacts:true,automaticProcedures:true,reviewMode:false,perCallOutputTokens:{extraction:2000,grounding:64,reflection:8000},ceiling:{input:100000000,output:15000000},callsPerMinute:6,learnFrom:{chats:true,channels:true},botsPaused:[]},connection:{instanceId:null,label:"No connection",source:"none"},ceiling:{month:"2026-10",input:100000000,output:15000000,inputUsed:0,outputUsed:0,paused:false},defaultOn:false}, deletion: {}, extractors: [], workerError: null } }));
   await page.route("**/api/memory/action", async route => {
     const body = route.request().postDataJSON(); actions.push(body);
     if (body.action === "list" && body.query === "delayed") await new Promise<void>(resolve => { releaseOld = resolve; });
-    if (body.action === "list") return route.fulfill({ json: { records: [record(body.botId)], scopeIds: [body.botId] } });
+    if (body.action === "list") return route.fulfill({ json: { records: body.kinds?.includes("checkpoint") ? [] : [record(body.botId)], scopeIds: [body.botId] } });
     if (body.action === "import-review-list") return route.fulfill({ json: { links: [] } });
     if (body.action === "waiting-summary") return route.fulfill({ json: { subjects: [], total: 0, later: 0 } });
     if (body.action === "inspect") return route.fulfill({ json: { record: record(String(body.id).replace("memory-", "")), evidence: [], lineage: [] } });
+    if (body.action === "waiting-list") return route.fulfill({ json: { items: [], summary: { subjects: [], total: 0, later: 0 } } });
+    // the new memory store is off here: the server does not know this question (server/memory/settings.ts)
+    if (body.action === "notes-list") return route.fulfill({ status: 400, json: { error: "INVALID_MEMORY_ARGUMENTS" } });
     return route.fulfill({ status: 400, json: { error: "Unexpected memory mutation" } });
   });
   await page.route("**/api/artifacts?*", route => route.fulfill({ json: { items: [SAVED], total: 1, pageSize: 25 } }));
   await page.route("**/api/artifacts/saved-old/preview", route => route.fulfill({ json: { artifact: SAVED, mode: "text", content: "Historical saved bytes" } }));
   await page.goto(`${origin}/__pane?joined=1`);
   await page.evaluate(value => { document.documentElement.dataset.skin = value; }, skin);
-  const folder = page.locator('[data-header-labelled="folder"]');
-  if (await folder.isVisible()) await folder.click();
-  else { await page.getByRole("button", { name: "More actions", exact: true }).click(); await page.getByRole("menuitem", { name: /Open files/i }).click(); }
+  // 1.0.28 bar: Files is a button beside the model on a wide window, and a checkable row of the "..." menu on a phone.
+  await expect(page.getByRole("button", { name: "More actions", exact: true })).toBeVisible();
+  const tools = page.locator("[data-chat-header-tools]");
+  const openFolder = async () => { if (await tools.isVisible()) await tools.getByRole("button", { name: /^Open files/ }).click();
+  else { await page.getByRole("button", { name: "More actions", exact: true }).click(); await page.getByRole("menuitemcheckbox", { name: /^Open files/ }).click(); }
+  };
+  await openFolder();
   await expect(page.getByTestId("workspace-pane")).toBeVisible();
-  await page.getByRole("button", { name: "Open notes.txt", exact: true }).click();
+  await openFile(page, "notes.txt");
   await expect(page.getByTestId("workspace-text-preview")).toBeVisible();
-  await page.getByRole("tab", { name: /^notes\.txt/ }).focus(); await page.keyboard.press("Delete");
-  await expect(page.getByRole("tab", { name: "Files", exact: true })).toBeFocused();
+  await page.getByTestId("workspace-pane-list").click();
+  await expect(page.getByRole("button", { name: "Open notes.txt", exact: true })).toBeFocused();
   await editInSource(page);
+  // Beside the chat the row's Edit left the looked-at file open; on a phone the opened file took its place.
+  if (await page.getByRole("button", { name: "Close notes.txt", exact: true }).count()) await page.getByRole("button", { name: "Close notes.txt", exact: true }).click();
   await sourceBox(page).fill("# Unsaved owner draft");
-  await page.getByRole("tab", { name: "Memory", exact: true }).click();
-  await expect(page.getByTestId("memory-settings")).toHaveAttribute("data-compact", "true");
-  await expect(page.getByText(`Private note for research`, { exact: true })).toBeVisible();
-  // MAIN-RULING 2026-11-28T22:44:58Z (q1025-memforget2): the Settings line says "Memory is paused for new messages."
-  await expect(page.getByTestId("memory-settings")).toContainText(mode === "active" ? "Memory is on." : mode === "off" ? "Memory is off." : "Memory is paused for new messages. Your chats work as usual.");
-  for (const view of ["Important", "Recent", "Waiting"]) { await page.getByRole("button", { name: view, exact: true }).click(); await expect(page.getByRole("button", { name: view, exact: true })).toBeEnabled(); }
-  await page.getByRole("button", { name: "Inspect memory", exact: true }).click();
-  await page.getByRole("checkbox", { name: "Confirm forgetting this memory" }).check();
-  await page.getByRole("button", { name: "Close details", exact: true }).click();
-  expect(actions.every(action => ["list", "inspect", "import-review-list", "waiting-summary", "waiting-list", "waiting-sources"].includes(String(action.action)))).toBe(true);
-  await page.getByRole("tab", { name: "Memory", exact: true }).focus(); await page.keyboard.press("Home");
-  await expect(page.getByRole("tab", { name: "Files", exact: true })).toBeFocused();
+  await fromDots(page, "Memory");
+  // Memory has its own panel (memory-panel/MemoryPane.tsx, slice M7): over the chat or beside it, the whole screen on a phone.
+  const memory = page.getByTestId("memory-pane");
+  await expect(memory).toBeVisible(); await expect(page.getByTestId("workspace-pane")).toBeHidden();
+  await expect(memory).toHaveAttribute("data-place", width === 390 ? "phone" : width === 820 ? "over" : "beside");
+  await expect(memory.getByRole("heading", { name: "Research bot's memory", exact: true })).toBeVisible();
+  // over the chat it starts right under the top bar, also after the bar has changed its height
+  if (width === 820) await expect.poll(async () => { const bar = (await page.locator("[data-chat-header]").boundingBox())!; return Math.abs((await memory.boundingBox())!.y - bar.y - bar.height); }).toBeLessThanOrEqual(1);
+  await expect(memory.getByRole("button", { name: /^Private note for research/ })).toBeVisible();
+  await expect(memory).toContainText(mode === "active" ? "Research bot isn't learning right now" : mode === "off" ? "Memory is off" : "Learning is paused for Research bot");
+  for (const view of ["Put away", "Waiting for you", "Current"]) {
+    await memory.getByRole("button", { name: /^Show: / }).click(); await page.getByRole("menuitemradio", { name: view, exact: true }).first().click();
+    await expect(memory.getByRole("button", { name: /^Show: / })).toBeEnabled();
+  }
+  await memory.getByRole("button", { name: /^Private note for research/ }).click();
+  await memory.getByRole("button", { name: "Forget", exact: true }).click();
+  await expect(memory.getByRole("alertdialog")).toBeVisible();
+  await memory.getByRole("button", { name: "Cancel", exact: true }).click();
+  await memory.getByRole("button", { name: "Back to everything Research bot knows", exact: true }).click();
+  await expect(memory.getByRole("button", { name: /^Private note for research/ })).toBeFocused();
+  expect(actions.every(action => ["list", "inspect", "import-review-list", "waiting-summary", "waiting-list", "waiting-sources", "notes-list", "scope-labels"].includes(String(action.action)))).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(memory).toBeHidden();
+  const question = page.getByTestId("workspace-pane-close-question");
+  await expect(question).toContainText("report.md");
+  await question.getByRole("button", { name: "Keep editing", exact: true }).click();
+  await expect(question).toHaveCount(0);
+  const more = page.getByTestId("workspace-pane").locator("header").getByRole("button", { name: "More", exact: true });
+  await more.click();
+  await page.getByRole("menuitem", { name: "Memory", exact: true }).press("Home");
+  await expect(page.getByRole("menuitem").first()).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(more).toBeFocused();
   await expect(sourceBox(page)).toHaveValue("# Unsaved owner draft");
+  // The only open file has no tab; in the list, its unsaved text gives it one, with the way to close it.
   const fileTabs = page.getByRole("tablist", { name: "Open files", exact: true });
+  await expect(fileTabs).toHaveCount(0);
+  await toList(page);
   await expect(fileTabs.getByRole("button")).toHaveCount(0);
   await page.getByRole("button", { name: "Close report.md", exact: true }).click();
   await expect(page.getByTestId("workspace-pane-close-question")).toBeVisible();
   await page.getByRole("button", { name: "Keep editing", exact: true }).click();
-  await page.getByRole("button", { name: "Open notes.txt", exact: true }).click();
+  await openFile(page, "notes.txt");
   await page.getByRole("tab", { name: /^notes\.txt/ }).focus(); await page.keyboard.press("Delete");
-  await expect(fileTabs.getByRole("tab")).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Files", exact: true })).toBeFocused();
   await expect(sourceBox(page)).toHaveValue("# Unsaved owner draft");
+  await toList(page);
   await fileTabs.getByRole("tab").focus(); await page.keyboard.press("Delete");
   await expect(page.getByTestId("workspace-pane-close-question")).toBeVisible();
   await page.getByRole("button", { name: "Keep editing", exact: true }).click();
@@ -260,18 +345,17 @@ for (const width of [390, 820, 1440]) for (const skin of ["light", "dark"]) test
   await audit();
   await page.screenshot({ path: info.outputPath(`joined-saved-${width}-${skin}.png`) });
   await page.getByRole("button", { name: "Close preview", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Saved versions", exact: true })).toBeVisible();
-  await page.getByRole("tab", { name: "Memory", exact: true }).click();
-  await page.getByLabel("Search memory", { exact: true }).fill("delayed");
-  await page.getByTestId("memory-settings").getByRole("button", { name: "Search", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Older versions", exact: true })).toBeVisible();
+  await fromDots(page, "Memory");
+  await memory.getByRole("searchbox", { name: "Search what Research bot knows", exact: true }).fill("delayed");
   try {
     await expect.poll(() => Boolean(releaseOld)).toBe(true);
     await page.evaluate(() => (window as any).fixtureStore.dispatch({ type: "select", id: "other" }));
-    await expect(page.getByTestId("workspace-pane-scope")).toContainText("Other bot");
+    await expect(memory.getByRole("heading", { name: "Other bot's memory", exact: true })).toBeVisible();
     await expect(page.getByText("Private note for other", { exact: true })).toBeVisible();
   } finally { releaseOld?.(); }
   await expect(page.getByText("Private note for research", { exact: true })).toHaveCount(0);
-  await audit();
+  await audit("memory-pane");
   await page.screenshot({ path: info.outputPath(`joined-memory-${width}-${skin}.png`) });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
   expect(errors).toEqual([]);
@@ -281,7 +365,7 @@ for (const width of [390, 820, 1440]) for (const skin of ["light", "dark"]) test
 
 test("a single click previews a file and the next click reuses the tab; Keep open and Edit make tabs stay", async ({ page }) => {
   await open(page);
-  await page.getByRole("button", { name: "Open report.md" }).click();
+  await openFile(page, "report.md");
   await expect(tabs(page)).toHaveCount(1);
   await expect(tabs(page).first()).toHaveAttribute("data-preview", "true");
   await expect(page.getByTestId("workspace-markdown-preview")).toContainText("Weekly report");
@@ -290,22 +374,21 @@ test("a single click previews a file and the next click reuses the tab; Keep ope
   // A preview writes nothing.
   expect(disk("report.md")).toBe(REPORT);
 
-  await page.getByRole("button", { name: "Open notes.txt" }).click();
+  await openFile(page, "notes.txt");
   await expect(tabs(page)).toHaveCount(1);
-  await expect(page.getByRole("tab", { name: /^notes\.txt/ })).toBeVisible();
+  await expect(tabNamed(page, "notes.txt")).toBeVisible();
   await expect(page.getByTestId("workspace-text-preview")).toHaveText(NOTES.trimEnd());
 
-  await page.getByTestId("workspace-document").locator("summary").click();
   await page.getByRole("button", { name: "Keep open", exact: true }).click();
   await expect(tabs(page).first()).not.toHaveAttribute("data-preview", "true");
-  await page.getByRole("button", { name: "Open report.md" }).click();
+  await openFile(page, "report.md");
   await expect(tabs(page)).toHaveCount(2);
-  await page.getByRole("button", { name: "Edit report.md" }).click();
+  await editFile(page, "report.md");
   await expect(tabs(page)).toHaveCount(2);
   await expect(page.getByTestId("workspace-document")).toHaveAttribute("data-mode", "edit");
-  await page.getByRole("button", { name: "Open deck.pptx" }).click();
+  await openFile(page, "deck.pptx");
   await expect(tabs(page)).toHaveCount(3);
-  await expect(page.getByText("No preview for this format.")).toBeVisible();
+  await expect(page.getByText("Murage can't show this kind of file here")).toBeVisible();
   await page.screenshot({ path: test.info().outputPath("pane-tabs-light.png") });
 });
 
@@ -339,8 +422,7 @@ test("Save writes the bytes; typing during a held save leaves the newer text uns
 
 test("switching tabs during a held save settles only the saving tab, and the draft survives the switch", async ({ page, request }) => {
   await open(page);
-  await page.getByRole("button", { name: "Open notes.txt" }).click();
-  await page.getByTestId("workspace-document").locator("summary").click();
+  await openFile(page, "notes.txt");
   await page.getByRole("button", { name: "Keep open", exact: true }).click();
   await editInSource(page);
   await request.get(`${origin}/__control/hold`);
@@ -366,7 +448,7 @@ test("switching tabs during a held save settles only the saving tab, and the dra
 
 test("an external change reloads a clean preview and raises a conflict for a dirty editor", async ({ page }) => {
   await open(page);
-  await page.getByRole("button", { name: "Open notes.txt" }).click();
+  await openFile(page, "notes.txt");
   await expect(page.getByTestId("workspace-text-preview")).toHaveText(NOTES.trimEnd());
   writeFileSync(file("notes.txt"), "line one\nline two\nline three from outside\n");
   await expect(page.getByTestId("workspace-text-preview")).toHaveText("line one\nline two\nline three from outside");
@@ -439,16 +521,18 @@ test("closing a dirty tab asks first; the answer is honoured either way", async 
   await open(page);
   await editInSource(page);
   await sourceBox(page).fill("# Weekly report\n\nNot saved.\n");
+  await toList(page);
   await page.getByRole("button", { name: "Close report.md" }).click();
   await expect(page.getByRole("alertdialog")).toContainText("Close without saving?");
   await page.getByRole("button", { name: "Keep editing" }).click();
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
   await expect(tabs(page)).toHaveCount(1);
   await expect(sourceBox(page)).toHaveValue("# Weekly report\n\nNot saved.\n");
+  await toList(page);
   await page.getByRole("button", { name: "Close report.md" }).click();
   await page.getByRole("button", { name: "Close anyway" }).click();
   await expect(tabs(page)).toHaveCount(0);
-  await expect(page.getByTestId("workspace-pane-empty")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open report.md" })).toBeVisible();
   expect(disk("report.md")).toBe(REPORT);
 });
 
@@ -469,11 +553,11 @@ test("the rail resizes by drag and keyboard, and never squeezes the chat below i
   await page.keyboard.press("ArrowLeft");
   expect(Math.round((await pane.boundingBox())!.width)).toBe(616);
   await page.keyboard.press("End");
-  // 1440 wide: the chat keeps 360.
-  expect(Math.round((await pane.boundingBox())!.width)).toBe(1440 - 360);
-  expect(Math.round((await page.getByTestId("chat").boundingBox())!.width)).toBe(360);
+  // 1440 wide: the chat keeps 720 (design memory-files-2, 3.7).
+  expect(Math.round((await pane.boundingBox())!.width)).toBe(1440 - 720);
+  expect(Math.round((await page.getByTestId("chat").boundingBox())!.width)).toBe(720);
   await page.keyboard.press("Home");
-  expect(Math.round((await pane.boundingBox())!.width)).toBe(320);
+  expect(Math.round((await pane.boundingBox())!.width)).toBe(360);
   await page.getByTestId("workspace-pane-expand").click();
   await expect(pane).toHaveAttribute("data-layout", "expanded");
   expect(Math.round((await pane.boundingBox())!.width)).toBe(1440);
@@ -508,7 +592,7 @@ test("an HTML report previews inside the protected frame and lets nothing out", 
   const before = leakedRequests;
   await open(page);
   await page.getByRole("button", { name: "Open folder site" }).click();
-  await page.getByRole("button", { name: "Open index.html" }).click();
+  await openFile(page, "index.html");
   const frame = page.frameLocator('iframe[title="Preview of index.html"]');
   await expect(frame.getByRole("heading", { name: "Site report" })).toBeVisible();
   await expect(frame.locator("script,img[src]")).toHaveCount(0);
@@ -517,8 +601,9 @@ test("an HTML report previews inside the protected frame and lets nothing out", 
   expect(await page.evaluate(() => (window as unknown as { __probe?: number }).__probe)).toBeUndefined();
   expect(leakedRequests).toBe(before);
   // The folder crumb leads back to the root; Open Files hands off to Files.
+  await toList(page);
   await page.getByRole("navigation", { name: "Workspace folders" }).getByRole("button", { name: "workspace", exact: true }).click();
   await expect(page.getByRole("button", { name: "Open report.md" })).toBeVisible();
-  await page.getByRole("button", { name: "Saved versions", exact: true }).click();
+  await page.getByRole("button", { name: "All bots’ saved files", exact: true }).click();
   expect(await page.evaluate(() => (window as unknown as { __filesOpened?: number }).__filesOpened)).toBe(1);
 });

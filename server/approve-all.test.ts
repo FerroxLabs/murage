@@ -197,6 +197,7 @@ describe("source: one responder, refusals before every resolver", () => {
     return index.slice(start, end);
   };
   const respond = between("async function respondToCard(", "\n}\n");
+  const recheck = respond.indexOf("bulkRecheck(threadDeps(), threadId, requestId)");
 
   it("each special resolver in respondToCard is preceded by its bulk refusal", () => {
     const pairs: Array<[resolver: string, refusal: string]> = [
@@ -219,7 +220,8 @@ describe("source: one responder, refusals before every resolver", () => {
       expect(guard, `${refusal} before ${resolver}`).toBeLessThan(at);
     }
     // the live card is re-read and re-judged before any branch, and fresh auth in bulk does not await
-    expect(respond.indexOf("bulkEligibility(cardByRequest(threadId, requestId)?.card, requestId)")).toBeLessThan(respond.indexOf("taskGrantRefusal("));
+    expect(recheck).toBeGreaterThan(-1);
+    expect(recheck).toBeLessThan(respond.indexOf("taskGrantRefusal("));
     expect(respond).toContain("bulk ? freshAuthRefusalBulk(");
     // CHIEF-TRIAGE-1023: the batch option now also carries the live door check of a triage apply (stillVisible)
     expect(respond).toContain("{ batch: { batchId: bulk.batchId, batchSize: bulk.batchSize }, stillVisible: bulk.stillVisible }");
@@ -230,11 +232,15 @@ describe("source: one responder, refusals before every resolver", () => {
     expect(fence).toBeGreaterThan(-1);
     expect(respond.slice(fence - 40, fence)).toContain("if (bulk) {");
     expect(respond.slice(fence, fence + 120)).toContain("if (specialRefusal) return bulkSkip(res, specialRefusal);");
-    expect(fence).toBeGreaterThan(respond.indexOf("bulkEligibility(cardByRequest(threadId, requestId)?.card, requestId)"));
-    for (const later of ["answerLimitCard(", "answerEmailCard(", "answeredWhere.attempt(", "answerAsSendReply(", "questionReply(", "resolveSkillRequest(", "resolvePeerComms(", "answerCard(", "resolveHostComputerConsent(", "freshAuthRefusalBulk(", "await "]) {
+    expect(fence).toBeGreaterThan(recheck);
+    for (const later of ["answerLimitCard(", "answerEmailCard(", "answeredWhere.attempt(", "answerAsSendReply(", "questionReply(", "resolveSkillRequest(", "resolvePeerComms(", "answerCard(", "resolveHostComputerConsent(", "freshAuthRefusalBulk("]) {
       const at = respond.indexOf(later);
       expect(at, later).toBeGreaterThan(fence);
     }
+    // Send again can suspend only inside the display-handle branch, which rejects bulk on entry.
+    const display = between("if (body.requestHandle !== undefined) {", "\n  }");
+    expect(display).toMatch(/^.*\n\s*if \(bulk \|\| [^\n]+\) return json\(res, 400,/);
+    expect(respond.slice(0, fence).replace(display, "")).not.toContain("await ");
     expect(respond.slice(0, fence)).not.toMatch(/\btry\s*\{/);
   });
 
@@ -287,7 +293,7 @@ describe("source: one responder, refusals before every resolver", () => {
 
   // MAIN RULING 1115-SOURCE-PINS-GROK A2: a real registered offer survives bulk
   // and is successfully answered through the production limit handler/registry.
-  it("a limit offer skips bulk resolution and remains answerable one by one", async () => {
+  it("a limit offer skips bulk resolution before any await and remains answerable one by one", async () => {
     const store = new Store(() => ({ instanceId: "fixture", model: "model" }));
     const bot = store.createBot(), threadId = bot.threadId, requestId = "offer-fixture";
     const producer = serviceQueueFixture(store, { persisted: true, cancelAtEnd: true });
@@ -312,13 +318,14 @@ describe("source: one responder, refusals before every resolver", () => {
     const accepted = vi.fn();
     queue.presentNow(opened, opened.outcome.ref, accepted);
     const cardByRequest = (...args: Parameters<Store["cardForRequest"]>) => store.cardForRequest(...args);
+    const bulkSkip = vi.fn((_res: unknown, reason: string) => ({ skipped: reason }));
     const { respondToCard } = wiring(["respondToCard", "answerLimitCard", "answerRegisteredApproval"], {
       APPROVE_ALL_THREAD, HIGHLEVEL_REQUEST_PREFIX: "highlevel-", RELEASE_SUPERSEDED: "superseded",
       requestBehavior: (value: unknown) => value, mayApprove: () => true, store, cardByRequest,
       isQuestionCard, questionsForCard, recordableAnswers, isEmailRequestId: () => false,
       peerApprovalHolder: () => undefined, browserExtension: undefined, hostComputerConsentPending: () => false,
       threadDeps: () => ({}), bulkRecheck: () => ({ ok: true }), bulkSpecialRefusal,
-      bulkSkip: (_res: unknown, reason: string) => ({ skipped: reason }),
+      bulkSkip,
       json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
       limitAnswersInFlight: new Set(), limitCardPhoneCarry: new Map(), limitCardAnswer, LIMIT_WAIT_OPTION,
       lookupApproval: decision.lookupApproval, readApproval: decision.readApproval, answerApproval: decision.answerApproval,
@@ -327,7 +334,9 @@ describe("source: one responder, refusals before every resolver", () => {
     });
     const io = { req: { headers: {} }, url: new URL("http://fixture.invalid"), res: {} };
     const body = { requestId, behavior: "answer", message: LIMIT_WAIT_OPTION };
-    expect(await respondToCard(io, threadId, { ...body, behavior: "allow" }, {})).toEqual({ skipped: "special-card:limit" });
+    const pending = respondToCard(io, threadId, { ...body, behavior: "allow" }, {});
+    expect(bulkSkip).toHaveBeenCalledWith(io.res, "special-card:limit");
+    expect(await pending).toEqual({ skipped: "special-card:limit" });
     expect(accepted).not.toHaveBeenCalled();
     expect(decision.readApproval(opened.outcome.ref.approvalId)?.state).toBe("open");
     expect(store.cardForRequest(threadId, requestId)?.card?.answered).toBeUndefined();

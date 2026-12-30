@@ -10,6 +10,9 @@ import {
 
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
+import { Button } from "./ui/Button";
+import { Row, Rows } from "./ui/Row";
+import { Card } from "./ui/Card";
 import { routineErrorText } from "@/lib/routine-error";
 import { CLOUD_ROUTINE_NOT_YET, CLOUD_ROUTINE_NOT_YET_EARLIER, PROJECT_CLOSED_COPY, type RoutineRunCardData } from "../../shared/routine-run";
 import type { Message } from "@/state/store";
@@ -18,30 +21,30 @@ import { ArtifactCards } from "./LazyChatCards";
 const DETAIL_LIMIT = 280;
 
 const COPY = {
-  queued: { label: "Queued", tone: "text-ink-secondary", border: "border-hairline/45" },
-  running: { label: "Running", tone: "text-accent", border: "border-accent/30" },
-  waiting: { label: "Needs your input", tone: "text-warning", border: "border-warning/35" },
-  "needs-you": { label: "Waiting on you", tone: "text-warning", border: "border-warning/35" },
-  completed: { label: "Completed", tone: "text-success", border: "border-success/30" },
-  failed: { label: "Failed", tone: "text-danger", border: "border-danger/35" },
-  cancelled: { label: "Cancelled", tone: "text-ink-secondary", border: "border-hairline/45" },
-  missed: { label: "Missed", tone: "text-danger", border: "border-danger/35" },
+  queued: { label: "Queued", tone: "text-ink-secondary" },
+  running: { label: "Running", tone: "text-ink" },
+  waiting: { label: "Needs your input", tone: "text-warning" },
+  "needs-you": { label: "Waiting on you", tone: "text-warning" },
+  completed: { label: "Completed", tone: "text-success" },
+  failed: { label: "Failed", tone: "text-danger" },
+  cancelled: { label: "Cancelled", tone: "text-ink-secondary" },
+  missed: { label: "Missed", tone: "text-danger" },
 } satisfies Record<
   RoutineRunCardData["status"],
-  { label: string; tone: string; border: string }
+  { label: string; tone: string }
 >;
 
 const GOAL_COPY = {
   completed: COPY.completed,
-  "needs-input": { label: "Needs your input", tone: "text-warning", border: "border-warning/35" },
-  blocked: { label: "Blocked", tone: "text-danger", border: "border-danger/35" },
-  "limit-reached": { label: "Turn limit reached", tone: "text-warning", border: "border-warning/35" },
-  paused: { label: "Paused", tone: "text-warning", border: "border-warning/35" },
-  stopped: { label: "Stopped", tone: "text-ink-secondary", border: "border-hairline/45" },
+  "needs-input": { label: "Needs your input", tone: "text-warning" },
+  blocked: { label: "Blocked", tone: "text-danger" },
+  "limit-reached": { label: "Turn limit reached", tone: "text-warning" },
+  paused: { label: "Paused", tone: "text-warning" },
+  stopped: { label: "Stopped", tone: "text-ink-secondary" },
   failed: COPY.failed,
 } satisfies Record<
   NonNullable<RoutineRunCardData["goalStatus"]>,
-  { label: string; tone: string; border: string }
+  { label: string; tone: string }
 >;
 
 function goalVisualStatus(run: RoutineRunCardData): RoutineRunCardData["status"] {
@@ -55,7 +58,7 @@ function goalVisualStatus(run: RoutineRunCardData): RoutineRunCardData["status"]
 
 function compactDetail(value: string | undefined): string {
   const clean = value?.replace(/\s+/g, " ").trim() ?? "";
-  return clean.length > DETAIL_LIMIT ? `${clean.slice(0, DETAIL_LIMIT - 1).trimEnd()}…` : clean;
+  return clean.length > DETAIL_LIMIT ? `${clean.slice(0, DETAIL_LIMIT - 1).replace(/[\uD800-\uDBFF]$/, "").trimEnd()}…` : clean;
 }
 
 /** A lifecycle receipt can outlive its isolated execution task. Only offer
@@ -77,7 +80,7 @@ function StatusIcon({ status }: { status: RoutineRunCardData["status"] }) {
   const className = "size-4 shrink-0";
   switch (status) {
     case "running":
-      return <Loader2 aria-hidden="true" className={cn(className, "animate-spin text-accent")} />;
+      return <Loader2 aria-hidden="true" className={cn(className, "animate-spin text-ink")} />;
     case "waiting":
     case "needs-you":
       return <ShieldAlert aria-hidden="true" className={cn(className, "text-warning")} />;
@@ -124,52 +127,31 @@ export function RoutineRunCard({
   const asking = run.status === "waiting" || run.status === "needs-you";
   const actionLabel = asking ? "Review" : "Open run";
 
+  const state = visualStatus === "completed" ? t("ux.l5b.run.completed")
+    : visualStatus === "failed" && !run.goalStatus ? t("ux.l5b.run.cancelled") : copy.label;
+  const result = detail === CLOUD_ROUTINE_NOT_YET || detail === CLOUD_ROUTINE_NOT_YET_EARLIER
+    ? t("routines.cloudAskOnly") : detail === PROJECT_CLOSED_COPY ? t("routines.projectClosed") : detail;
   return (
-    <section
-      aria-label={`${run.routineName} routine run: ${copy.label}`}
-      className={cn(
-        "w-full max-w-[680px] rounded-2xl border bg-card px-3.5 py-3 shadow-sm",
-        copy.border,
-      )}
-    >
-      <div className="flex items-start gap-3">
-        <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl bg-inset">
-          <StatusIcon status={visualStatus} />
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-            <h3 className="truncate text-[13.5px] font-semibold text-ink">{run.routineName}</h3>
-            <span aria-live="polite" className={cn("text-[11.5px] font-medium", copy.tone)}>
-              {copy.label}
-            </span>
+    <section aria-label={`${run.routineName} routine run: ${copy.label}`} className="w-full max-w-[680px]">
+      <Card>
+        <Rows>
+          <Row title={run.routineName}
+            lead={<span className="grid size-8 place-items-center rounded-lg bg-inset"><StatusIcon status={visualStatus} /></span>}
+            meta={result && <span title={result}>{result}</span>}
+            trail={<span aria-live="polite" className={copy.tone}>{state}</span>}
+            actions={onOpen && run.executionThreadId && (
+              <Button onClick={onOpen} aria-label={`${actionLabel} for ${run.routineName}`} after={ExternalLink}>{actionLabel}</Button>
+            )}>
+            {run.nextStep && <p className="text-[12.5px] text-ink">{run.nextStep}</p>}
+          </Row>
+        </Rows>
+        {message.artifactIds?.length ? (
+          <div className="p-3">
+            <ArtifactCards ids={message.artifactIds} />
+            {run.moreFiles && <p className="mt-1 text-[11.5px] text-ink-secondary">More files from this run are in Files.</p>}
           </div>
-          {detail && <p className="mt-1 line-clamp-2 text-[12.5px] leading-relaxed text-ink-secondary">{detail === CLOUD_ROUTINE_NOT_YET || detail === CLOUD_ROUTINE_NOT_YET_EARLIER ? t("routines.cloudAskOnly") : detail === PROJECT_CLOSED_COPY ? t("routines.projectClosed") : detail}</p>}
-          {run.nextStep && <p className="mt-1 text-[12px] leading-relaxed text-ink">{run.nextStep}</p>}
-        </div>
-        {onOpen && run.executionThreadId && (
-          <button
-            type="button"
-            onClick={onOpen}
-            aria-label={`${actionLabel} for ${run.routineName}`}
-            className={cn(
-              "flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium transition-colors",
-              asking
-                ? "bg-warning/15 text-warning hover:bg-warning/25"
-                : "bg-raised text-ink-secondary hover:bg-raised-hover hover:text-ink",
-            )}
-          >
-            {actionLabel}
-            <ExternalLink aria-hidden="true" size={12} />
-          </button>
-        )}
-      </div>
-      {/* ROUTINE-DELIVER-1010: the files and images the run saved, drawn as a normal turn draws them */}
-      {message.artifactIds?.length ? (
-        <div className="mt-2.5">
-          <ArtifactCards ids={message.artifactIds} />
-          {run.moreFiles && <p className="mt-1 text-[11.5px] text-ink-secondary">More files from this run are in Files.</p>}
-        </div>
-      ) : null}
+        ) : null}
+      </Card>
     </section>
   );
 }

@@ -121,7 +121,9 @@ test("a send carries its draft's id, and only what is known about its delivery r
   const sends = []; let answer;
   const f = fixture({ sendToChief: (text, sendId) => { sends.push([text, sendId]); return answer; } });
   for (const [given, expected] of [[{ ok: true }, { ok: true }], [{ ok: false, reason: "arrived" }, { ok: false, reason: "arrived" }],
-    [{ ok: false, reason: "delivery-unknown" }, { ok: false, reason: "delivery-unknown" }], [{ ok: false, reason: "/private/path" }, { ok: false, reason: "refused" }], [{ ok: false }, { ok: false, reason: "refused" }]]) {
+    [{ ok: false, reason: "delivery-unknown" }, { ok: false, reason: "delivery-unknown" }],
+    [{ ok: false, reason: "taken-back" }, { ok: false, reason: "taken-back" }],
+    [{ ok: false, reason: "held" }, { ok: false, reason: "held" }], [{ ok: false, reason: "gone" }, { ok: false, reason: "gone" }], [{ ok: false, reason: "/private/path" }, { ok: false, reason: "refused" }], [{ ok: false }, { ok: false, reason: "refused" }]]) {
     answer = given; assert.deepEqual(await f.host.sendToChief(info, "yes", "draft-1"), expected);
   }
   assert.deepEqual(sends[0], ["yes", "draft-1"]);

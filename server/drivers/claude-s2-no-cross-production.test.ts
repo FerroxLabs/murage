@@ -40,7 +40,10 @@ beforeEach(() => {
       child.stdin.write = ((...values: Parameters<typeof write>) => {
         let frame: any; try { frame = JSON.parse(String(values[0])); } catch {}
         if (!wire.held && frame?.type === "control_response" && frame.response?.response?.action === "accept") {
-          wire.held = () => { write(...values); };
+          // The pipe took the answer, so its write succeeded; only the CLI reads it late.
+          wire.held = () => { write(values[0]); };
+          const written = values.findLast(value => typeof value === "function") as ((error?: Error | null) => void) | undefined;
+          if (written) queueMicrotask(() => written());
           return true;
         }
         return write(...values);

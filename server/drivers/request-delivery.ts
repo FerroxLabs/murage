@@ -12,7 +12,7 @@ export const __visits = { count: 0 };
 export function withRequestDelivery<T extends ProviderInstance>(instance: T, transport?: RequestTransport): T {
  const adapter = instance.adapter, answers = new AnswerDelivery();
  const generation = new Map<string, string>();
- const open = new Map<string, { generation: string; deliveryGeneration?:string; explicit: boolean; resolved?: boolean; delivery?: Promise<RequestDelivery> }>();
+ const open = new Map<string, { generation: string; deliveryGeneration?:string; explicit: boolean; resolved?: boolean; denied?: boolean; refused?: boolean; delivery?: Promise<RequestDelivery> }>();
  const byGeneration = new Map<string, Set<string>>();
  const closed = new Map<string, string>();
  const key = (t: string, r: string) => JSON.stringify([t, r]);
@@ -64,7 +64,10 @@ export function withRequestDelivery<T extends ProviderInstance>(instance: T, tra
    let bucket = byGeneration.get(g); if (!bucket) byGeneration.set(g,bucket=new Set()); bucket.add(k);
    tap({ type: 'request', generation: g, requestId: event.requestId, tool: event.toolCall?.name ?? event.tool ?? '', inputHash: inputHash(event.toolCall?.input ?? event.toolInput ?? null) },event.threadId);
   }
-  if (event.type === 'request.resolved' && event.requestId) close(key(event.threadId,event.requestId));
+  if (event.type === 'request.resolved' && event.requestId) {
+   const entry = open.get(key(event.threadId,event.requestId)); if (entry) entry.denied = event.behavior === 'deny';
+   close(key(event.threadId,event.requestId));
+  }
   if (event.type === 'turn.completed' && event.turnId) {
    retire(event.turnId); if (generation.get(event.threadId) === event.turnId) generation.delete(event.threadId);
   }
@@ -101,7 +104,13 @@ export function withRequestDelivery<T extends ProviderInstance>(instance: T, tra
   open.set(k,{generation:prior.generation,deliveryGeneration:`${prior.generation}:retry:${++retryEpoch}`,explicit:false});
   return true;
  };
- const original = adapter.respondToRequest.bind(adapter);
+ const native = adapter.respondToRequest.bind(adapter);
+ // A driver may have to turn an Allow into a rejection (Hermes: an ask it cannot bind to the approved action). What the engine
+ // received is what its request.resolved says, so an Allow resolved as a deny is a rejection, whatever the driver returned.
+ const original = async (t: string, r: string, decision: Parameters<ProviderAdapter['respondToRequest']>[2]): Promise<RequestOutcome> => {
+  const entry = open.get(key(t,r)), result = await native(t,r,decision);
+  return result === 'allowed-once' && entry?.denied ? 'rejected' : result;
+ };
  function respond(t: string, r: string, decision: Parameters<ProviderAdapter['respondToRequest']>[2]): Promise<RequestOutcome>;
  function respond(t: string, r: string, decision: Parameters<ProviderAdapter['respondToRequest']>[2], options: RequestAnswerOptions): Promise<RequestDelivery>;
  function respond(t: string, r: string, decision: Parameters<ProviderAdapter['respondToRequest']>[2], options?: RequestAnswerOptions): Promise<RequestOutcome | RequestDelivery> {
@@ -116,6 +125,7 @@ export function withRequestDelivery<T extends ProviderInstance>(instance: T, tra
     try { result = await original(t,r,decision); }
     catch (error) { if ((error as {reason?:string})?.reason !== 'delivery_pending') throw error; }
     const accepted = result! !== 'unavailable' && result! !== 'card' && (receipt ? await receipt.done : false);
+    entry.refused = accepted && decision.behavior === 'allow' && (result! === 'rejected' || entry.denied === true);
     tap({type:'answer',generation:g,requestId:r,answerId:options.answerId,state:accepted?'accepted':'failed'},t);
     return accepted;
    } finally { receipt?.close(); }
@@ -124,7 +134,7 @@ export function withRequestDelivery<T extends ProviderInstance>(instance: T, tra
   // the outstanding native delivery that a synchronous resolution must await.
   entry.delivery ??= done;
   void done.then(result => { if (result.state === 'failed' && entry.delivery === done) entry.delivery = undefined; });
-  return done;
+  return done.then(result => entry.refused ? {...result, refused: true as const} : result);
  }
  adapter.respondToRequest = respond;
  // The strict capability uses the same live session and AnswerDelivery map.

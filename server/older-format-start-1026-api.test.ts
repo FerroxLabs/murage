@@ -229,7 +229,7 @@ it.each(RELEASES)("a %s data folder remains usable across an interrupted memory 
     { id: "fixture-proposal", state: "candidate", text: "The lamp is green." },
   ]);
   const before = memoryObjects(home);
-  const line = 'migrateMemorySchema(db, freshInstallation ? "active" : "off", {';
+  const line = 'migrateMemorySchema(db, neverFinished ? "active" : "off", {';
   const fault = preload(version, "server/database.ts", line, `if (process.env.NODE_ENV === "test") throw new Error("MEMORY_STEP_NOT_FINISHED"); ${line}`);
   const server = await start(HERE, home, fault); opened(server);
   const health = (await server.api("GET", "/api/health")).body.memoryIntegrity;

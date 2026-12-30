@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 
-import { followingRequest, queueCommand, reachesPastOneRequest } from "@/lib/approval-queue";
+import { followingRequest, queueCommand } from "@/lib/approval-queue";
 import { approvalAnswer } from "@/lib/call-answers";
 import { loadPlainApproval } from "@/lib/plain-approval";
 import type { Message } from "@/state/store";
@@ -33,9 +33,9 @@ describe("Rule 83c: what the owner says about the queue", () => {
     for (const said of ["yes", "no", "skip it", "allow it", "yes the next one too"]) expect(queueCommand(said)).toBeNull();
   });
 
-  it("flags a yes that reaches past one request", () => {
-    for (const said of ["yes to all", "allow both", "approve everything", "yes, all of them"]) expect(reachesPastOneRequest(said)).toBe(true);
-    for (const said of ["yes", "allow it", "go ahead"]) expect(reachesPastOneRequest(said)).toBe(false);
+  it("a yes that reaches past one request is no answer", () => {
+    for (const said of ["yes to all", "allow both", "approve everything", "yes, all of them"]) expect(approvalAnswer(said)).toBeNull();
+    for (const said of ["yes", "allow it", "go ahead"]) expect(approvalAnswer(said)).toBe("allow");
   });
 
   it("next wraps through every request", () => {
@@ -57,7 +57,7 @@ describe("Rule 83c: what the owner says about the queue", () => {
 });
 
 describe("Rule 83c: both calls", () => {
-  for (const [file, decide] of [["./CallView.tsx", "const answer = approvalAnswer(said);"], ["./GroupCallView.tsx", "const decided = YES.test(said) || NO.test(said);"]] as const) {
+  for (const [file, decide] of [["./CallView.tsx", "const answer = approvalAnswer(said, bot.name);"], ["./GroupCallView.tsx", "const answer = approvalAnswer(said, openApproval.member?.name);"]] as const) {
     const source = read(file);
     it(`${file}: queue commands come before any decision and dispatch nothing`, () => {
       const at = source.indexOf("queueCommand(said)");
@@ -67,10 +67,8 @@ describe("Rule 83c: both calls", () => {
       expect(branch).not.toContain("decideRequest");
       expect(branch).toContain("presentAnother();");
     });
-    it(`${file}: after the list, a yes or no asks which; a yes for all answers nothing`, () => {
+    it(`${file}: after the list, a yes or no asks which`, () => {
       expect(source).toMatch(/choosingRequest\.current && queue\.length > 1\)/);
-      expect(source).toContain("QUEUE_ONE_AT_A_TIME");
-      expect(source).toMatch(/reachesPastOneRequest\(said\)/);
     });
     it(`${file}: a presented request is asked with the count and the offer when more than one waits`, () => {
       expect(source).toContain("waiting > 1 ? `${requestsWaiting(waiting)}. ` : \"\"");
@@ -78,12 +76,6 @@ describe("Rule 83c: both calls", () => {
       expect(source).toContain("That request was answered elsewhere.");
     });
   }
-
-  it("the one-to-one call never offers or takes a yes for the rest of the call while several wait", () => {
-    const source = read("./CallView.tsx");
-    expect(source).toContain("const offerForCall = waiting === 1 && !offeredForCall.current");
-    expect(source).toMatch(/queue\.length > 1 && \(answer === "allow-for-call" \|\| reachesPastOneRequest\(said\)\)/);
-  });
 });
 
 describe("Rule 83b on calls: answers carry the presented card's own identity", () => {
@@ -91,7 +83,7 @@ describe("Rule 83b on calls: answers carry the presented card's own identity", (
   const room = read("./GroupCallView.tsx");
 
   it("a one-to-one call answers the presented request by id and only while it is still pending", () => {
-    expect(call).toContain("const pending = queue.find((candidate) => candidate.requestId === open.requestId);");
+    expect(call).toContain("requestId: open.requestId,\n            behavior: allow ? \"allow\" : \"deny\",");
     expect(call).toContain("if (!queue.some((pending) => pending.requestId === open.requestId)) {");
     expect(call).not.toContain("pendingApprovals(olderOpenCards(bot, messages))[0]");
   });

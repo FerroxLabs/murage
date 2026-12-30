@@ -2,6 +2,9 @@
 // Copyright 2026 Ferrox Labs
 // SE15 (SWEEP-1210): POST /api/move-in/grok answered 200 { moved: [] } when no Grok Bot export could be read, and the card then
 // settled on "Your bots are here." with nothing moved. A real server with an empty Downloads now answers a sentence the card shows.
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { moveInAccessSource } from "./testing/move-in-hold.ts";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 
@@ -15,12 +18,87 @@ async function call(method: string, path: string, body?: unknown) {
   return { status: response.status, body: await response.json() as Record<string, any> };
 }
 beforeAll(async () => {
-  fixture = await launchVerificationServer(process.env, undefined, { terms: "accepted", separateHome: true });
+  fixture = await launchVerificationServer(process.env, undefined, { terms: "accepted", whatsNew: "pending", separateHome: true, instrumentationSource: moveInAccessSource() });
+  await connect();
+}, 180_000);
+async function connect() {
+  desktop = {};
   const proof = await call("GET", "/api/desktop-secret");
   expect(proof.status).toBe(200);
   desktop = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.body.secret };
-}, 180_000);
+}
 afterAll(async () => { await fixture?.close(); });
+
+const data = (name: string) => join(fixture.info.dataDir, name);
+const accesses = () => existsSync(data("downloads-access")) ? readFileSync(data("downloads-access"), "utf8").trim().split("\n") : [];
+
+it("leaves Downloads untouched at boot, on passive reads and after restart until Move my bots", async () => {
+  const root = readFileSync(data("downloads-root"), "utf8");
+  const file = join(root, "grok-bot-a.json");
+  writeFileSync(file, JSON.stringify({ name: "Helper", instructions: "Help.", skills: [], routines: [] }));
+  try {
+    for (const start of ["boot", "restart"]) {
+      if (start === "restart") {
+        await fixture.restart();
+        await connect();
+        const before = accesses();
+        expect((await call("GET", "/api/move-in/found")).status).toBe(200);
+        expect.soft(accesses(), "the desktop count route").toEqual(before);
+      }
+      expect.soft(accesses(), start).toEqual([]);
+      for (const path of ["/api/setup?peek=1", "/api/setup", "/api/setup", "/api/desktop/tray", "/api/desktop/attention", "/api/whats-new?version=1.0.28", "/api/move-in/found"]) {
+        const response = await call("GET", path);
+        expect(response.status, path).toBe(200);
+        expect.soft(accesses(), start + path).toEqual([]);
+      }
+    }
+    const moved = await call("POST", "/api/move-in/grok", {});
+    expect(moved).toMatchObject({ status: 200, body: { moved: ["Helper"] } });
+    expect(accesses()).toEqual(expect.arrayContaining(["lstatSync", "readdirSync", "lstat", "open"]));
+    const after = accesses();
+    expect((await call("GET", "/api/setup")).status).toBe(200);
+    expect(accesses()).toEqual(after);
+  } finally { unlinkSync(file); }
+}, 90_000);
+
+it("offers Move my bots once after Hello even without any exports, and respects Not now", async () => {
+  const { chiefBotId } = (await call("GET", "/api/setup")).body;
+  expect(chiefBotId).toBeTruthy();
+  const before = accesses();
+  const key = "detect:move-grok";
+  const offers = async () => {
+    const bots = (await call("GET", "/api/bots")).body.bots;
+    const chief = bots.find((bot: { id: string }) => bot.id === chiefBotId);
+    return chief.messages.filter((m: { card?: { setup?: { key: string } } }) => m.card?.setup?.key === key);
+  };
+  expect((await call("POST", "/api/setup/skip", { step: "hello" })).status).toBe(200);
+  expect(await offers()).toHaveLength(1);
+  expect((await call("POST", "/api/setup/card", { key, action: "settle" })).status).toBe(200);
+  expect((await call("GET", "/api/setup")).status).toBe(200);
+  expect(await offers()).toMatchObject([{ card: { setup: { settled: true } } }]);
+  expect(accesses()).toEqual(before);
+}, 60_000);
+
+it("reports a refused Downloads listing separately from an empty folder", async () => {
+  writeFileSync(data("deny-list"), "");
+  try {
+    const answer = await call("POST", "/api/move-in/grok", {});
+    expect(answer.body.error).toContain("could not look in your Downloads folder");
+    expect(answer.status).toBe(403);
+  } finally { unlinkSync(data("deny-list")); }
+}, 60_000);
+
+it("keeps a readable export and reports a refused sibling", async () => {
+  const root = readFileSync(data("downloads-root"), "utf8");
+  const files = ["grok-bot-a.json", "grok-bot-b.json"].map(name => join(root, name));
+  for (const file of files) writeFileSync(file, JSON.stringify({ name: "Assistant", instructions: "Help.", skills: [], routines: [] }));
+  try {
+    const answer = await call("POST", "/api/move-in/grok", {});
+    expect(answer.body.moved).toEqual(["Assistant"]);
+    expect(answer.body.failed).toContain("could not read");
+    expect(answer.status).toBe(200);
+  } finally { for (const file of files) unlinkSync(file); }
+}, 60_000);
 
 it("Move my bots with nothing to move answers a sentence, never an empty success", async () => {
   const answer = await call("POST", "/api/move-in/grok", {});

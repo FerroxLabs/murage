@@ -128,7 +128,7 @@ it.each(["darwin", "win32"])("%s: every download goes through the signed-build c
   try {
     const api = await import("./updater.mjs");
     api.registerUpdaterIpc();
-    api.startUpdater();
+    api.startUpdater({isMetered: async () => false});
     fakeDownload();
     await handlers.get("update:download")();
     expect(created).toEqual([expect.objectContaining({ currentVersion: "9.8.7-fixture" })]);
@@ -428,4 +428,48 @@ it("the registered launch pause takes the timed jobs down before quitAndInstall"
   try { await handlers.get("update:install")(); }
   finally { if (process.platform === "win32") for (const key of Object.keys(windows)) delete updater[key]; }
   expect(order).toEqual([...(process.platform === "win32" ? ["publisher"] : []), "pause", "quitAndInstall"]);
+});
+
+// Fake timers start the check. Windows also reads the installer stage asynchronously.
+async function scheduledCheck(metered) {
+  await vi.advanceTimersByTimeAsync(15000);
+  expect(updater.checkForUpdates).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(handlers.get("update:get-state")()).toMatchObject(
+    metered ? { status: "available", action: "metered" } : { status: "downloaded" },
+  ));
+}
+
+it.each([false, true])("a published update respects metering (%s) and never stages an install on quit", async (metered) => {
+  const api = await import("./updater.mjs");
+  updater.checkForUpdates.mockImplementationOnce(async () => {
+    emit("update-available", { version: "2.0.0" });
+    return { isUpdateAvailable: true, updateInfo: { version: "2.0.0" } };
+  });
+  const beforeInstall = vi.fn();
+  fakeDownload();
+  api.registerUpdaterIpc();
+  api.startUpdater({ beforeInstall, isMetered: async () => metered });
+  await scheduledCheck(metered);
+  expect(updater.downloadUpdate).toHaveBeenCalledTimes(metered ? 0 : 1);
+  expect(handlers.get("update:get-state")().status).toBe(metered ? "available" : "downloaded");
+  expect(updater.autoInstallOnAppQuit).toBe(false);
+  expect(beforeInstall).not.toHaveBeenCalled();
+});
+
+it.each(["manual","unavailable"])("metering allows download for %s",async mode=>{
+  const api=await import("./updater.mjs");
+  updater.checkForUpdates.mockImplementationOnce(async()=>{
+    emit("update-available",{version:"2.0.0"});
+    return {isUpdateAvailable:true,updateInfo:{version:"2.0.0"}};
+  });
+  fakeDownload();
+  api.registerUpdaterIpc();
+  api.startUpdater({isMetered:async()=>{if(mode==="unavailable")throw Error("addon unavailable");return true;}});
+  await scheduledCheck(mode === "manual");
+  if(mode==="manual"){
+    expect(updater.downloadUpdate).not.toHaveBeenCalled();
+    await handlers.get("update:download")();
+  }
+  expect(updater.downloadUpdate).toHaveBeenCalledTimes(1);
+  expect(handlers.get("update:get-state")().status).toBe("downloaded");
 });

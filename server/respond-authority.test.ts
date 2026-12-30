@@ -299,7 +299,8 @@ describe.skipIf(process.platform === "win32")("answering a card needs the owner'
         expect(sent.status, JSON.stringify(sent.body)).toBe(202);
         const card = await poll(() => liveCard(bot.threadId), 20_000);
         expect(card).not.toBeNull();
-        await request("POST", `/api/threads/${bot.threadId}/respond`, { requestId: card.card.requestId, behavior: "skip" });
+        // the owner skips: a caller who proves nothing is not shown another reader's card (409)
+        expect(await desktopApi("POST", `/api/threads/${bot.threadId}/respond`, { requestId: card.card.requestId, behavior: "skip" })).toMatchObject({ status: 200 });
         expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
       }
       // Recorded: the thread's stored rows, not the display, which since 3ad2b8f428 shows words no owner surface proved as a

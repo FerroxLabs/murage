@@ -89,6 +89,8 @@ describe("a first start whose Downloads question is still unanswered", () => {
     expect(accept.ms).toBeLessThan(QUICK_MS);
     expect(accept.body.accepted).toBe(true);
 
+    expect(holds()).toEqual([]);
+    const started = call("POST", "/api/move-in/grok", {}, 10_000);
     const view = call("GET", "/api/setup?peek=1", undefined, 30_000);
     await vi.waitFor(() => expect(holds()).toHaveLength(1), { timeout: 5000 });
 
@@ -112,6 +114,7 @@ describe("a first start whose Downloads question is still unanswered", () => {
     expect(again.body.moveIn).toEqual({ grok: 0 });
     // The owner's own requests end too, on their own bound, with the server free meanwhile (never a hang for the length of the hold).
     const step = await call("GET", "/api/move-in/found", undefined, 10_000);
+    expect((await started).status).toBe(503);
     expect(step.status).toBe(200);
     expect(step.body).toMatchObject({ grok: { count: 0 }, pending: true });
     expect(step.ms).toBeLessThan(MOVE_IN_WAIT_MS + 3000);
@@ -135,6 +138,8 @@ describe("a first start whose Downloads question is still unanswered", () => {
   it("still offers the Grok bots when discovery finishes after Hello", async () => {
     const opened = await call("GET", "/api/setup");
     expect(opened.status).toBe(200);
+    expect(holds()).toEqual([]);
+    const press = call("POST", "/api/move-in/grok", {}, 10_000);
     await vi.waitFor(() => expect(holds()).toEqual(["worker"]), { timeout: 5000 });
     const chiefId = opened.body.chiefBotId;
     expect(chiefId).toBeTruthy();
@@ -159,6 +164,7 @@ describe("a first start whose Downloads question is still unanswered", () => {
     const flux = "flux:key";
     expect(whileHeld).not.toContain(move);
 
+    expect((await press).status).toBe(503);
     writeFileSync(join(fixture.info.dataDir, "downloads-listing-released"), "");
     await vi.waitFor(async () => {
       const updated = await call("GET", "/api/setup");
@@ -172,3 +178,21 @@ describe("a first start whose Downloads question is still unanswered", () => {
     expect(holds()).toEqual(["worker"]);
   }, 30_000);
 });
+
+it("resumes a held move after the OS answers without listing Downloads again", async () => {
+  await fixture.close();
+  await launch();
+  const { version } = (await call("GET", "/api/terms")).body;
+  expect((await call("POST", "/api/terms/accept", { version, ageConfirmed: true })).body.accepted).toBe(true);
+  const held = await call("POST", "/api/move-in/grok", {}, 10_000);
+  expect(held.status).toBe(503);
+  expect(holds()).toEqual(["worker"]);
+  writeFileSync(join(fixture.info.dataDir, "downloads-listing-released"), "");
+  await vi.waitFor(async () => expect((await call("GET", "/api/setup")).body.moveInReading).toBeUndefined(), { timeout: 5000 });
+  const again = await call("POST", "/api/move-in/grok", { pending: held.body.pending }, 10_000);
+  expect(again).toMatchObject({ status: 200, body: { moved: ["Fixture Helper"] } });
+  expect(holds()).toEqual(["worker"]);
+  expect(typeof held.body.pending).toBe("string");
+  expect((await call("POST", "/api/move-in/grok", { pending: held.body.pending })).status).toBe(409);
+  expect(holds()).toEqual(["worker"]);
+}, 90_000);

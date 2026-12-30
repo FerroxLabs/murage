@@ -11,13 +11,13 @@
 // No mock of the code under test.
 // The flag module is loaded at run time, so on a build without it the cells still run through the same driver.
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ensureDirs } from "../../config.ts";
+import { ensureDirs, NATIVE_DIR } from "../../config.ts";
 import type { ProviderInstance, RuntimeEvent, SendTurnInput } from "../../contracts.ts";
 import { removeTempDir } from "../../testing/cleanup.ts";
 import { recordAdmittedEvents as recordEvents, type EventRecorder } from "../../testing/admitted-events.ts";
@@ -45,6 +45,7 @@ const SUPPORT: AcpSupport = {
   authFailure: "continue",
   isAuthenticated: () => true,
   mcpReadyNotification: "_fuigo/mcp_initialized",
+  interjection: { method: "_fuigo/interject", echoes: ["_fuigo/session/interjection"], queueChanged: ["_fuigo/queue/changed"] },
   pooledSessions: true,
 };
 const Driver = createAcpDriver(SUPPORT);
@@ -102,6 +103,7 @@ describe.skipIf(process.platform === "win32")("WARM-FUIGO-1022 B3 first byte: a 
     infoSpy = vi.spyOn(console, "info").mockImplementation((...args: unknown[]) => { infoLines.push(args.map(String).join(" ")); });
   });
   afterEach(async () => {
+    vi.unstubAllEnvs();
     flagModule?.setWarmAcpReuseSource(() => undefined);
     for (const name of ["FAKE_ACP_SPAWN_LOG", "FAKE_ACP_LATE_REPLY_LOG", "FAKE_ACP_MCP_READY", "MURAGE_ACP_POOL", "FAKE_ACP_PROMPT_SCOPE", "FAKE_ACP_PSCOPE_SPLIT"]) delete process.env[name];
     infoSpy?.mockRestore();
@@ -115,17 +117,63 @@ describe.skipIf(process.platform === "win32")("WARM-FUIGO-1022 B3 first byte: a 
   });
 
   /** Turn 1 leaves half a frame on the wire; turn 2 adopts the process and the frame's newline arrives during turn 2. */
-  const splitAcrossHandoff = async (shape: "request" | "status" | "replay" | "foreign-status") => {
-    process.env.FAKE_ACP_PSCOPE_SPLIT = shape;
-    instance = await Driver.create({ instanceId: "warm-fuigo-split", displayName: "Split", environment: {}, enabled: true, config: { cli: FAKE_CLI, fullAuto: false } });
+  const splitAcrossHandoff = async (shape: "request" | "status" | "replay" | "foreign-status" | "model" | "queue" | "queue-old", driver = Driver, parked?: () => Promise<void>) => {
+    if (shape === "queue" || shape === "queue-old") vi.stubEnv("FAKE_ACP_PSCOPE_TURN2", shape);
+    else process.env.FAKE_ACP_PSCOPE_SPLIT = shape;
+    instance = await driver.create({ instanceId: "warm-fuigo-split", displayName: "Split", environment: {}, enabled: true, config: { cli: FAKE_CLI, fullAuto: false } });
     recorder = recordEvents(instance.adapter);
-    const first = await turn({ text: "one" });
+    const model = shape === "model" ? "m-one" : undefined;
+    const first = await turn({ text: "one", model });
     expect(first.done).toMatchObject({ ok: true });
-    const second = await turn({ text: "two", resumeCursor: SESSION });
+    await parked?.();
+    const second = await turn({ text: "two", model, resumeCursor: SESSION });
     // turn 2 really ran on turn 1's process (generation 2), so the frame's newline reached turn 2's owner
     expect(spawns(), "turn 2 reused turn 1's process").toHaveLength(1);
     return second;
   };
+
+  it.each(["before submission", "during the answer"])("a split idle model change %s revokes the pin without stopping an answer", async phase => {
+    const gate = join(scratch, "parked");
+    const before = phase === "before submission";
+    if (before) vi.stubEnv("FAKE_ACP_GATE_FILE", gate);
+    const log = join(NATIVE_DIR, THREAD + ".ndjson");
+    const offset = existsSync(log) ? readFileSync(log, "utf8").length : 0;
+    const trace = () => readFileSync(log, "utf8").slice(offset);
+    const driver = createAcpDriver({ ...SUPPORT,
+      spawnArgs: () => ["agent", "--no-leader", "-m", "m-one", "stdio"],
+      async configureSession({ request, sessionId, turn }) {
+        const answer = await request("session/set_model", { sessionId, modelId: turn.model });
+        expect(answer._meta.model).toBe("m-one");
+        return answer._meta.model;
+      },
+      prePrompt: { notice: () => undefined, refusal: "Missing split frame", async apply({ turn }) {
+        if (!before || turn.text !== "two") return;
+        writeFileSync(gate + ".finish", "");
+        await until(() => trace().includes('"config_notice"'), "the frame after the split change");
+      } },
+    });
+    const second = await splitAcrossHandoff("model", driver, before ? async () => {
+      writeFileSync(gate, "");
+      await until(() => trace().includes('"session_summary_generated"'), "the parked frame prefix");
+    } : undefined);
+    if (!before) {
+      expect(second.done).toMatchObject({ ok: true });
+      expect(JSON.stringify(second.events)).toContain("SPLIT CURRENT TEXT");
+      expect((await turn({ text: "three", model: "m-one", resumeCursor: SESSION })).done).toMatchObject({ ok: true });
+      expect(spawns()).toHaveLength(1);
+    }
+    const calls = trace().trim().split("\n").map(line => JSON.parse(line))
+      .filter(row => row.dir === "out" && (row.msg?.method === "session/set_model" || row.msg?.method === "session/prompt"))
+      .map(row => row.msg.method);
+    expect(calls).toEqual(before ? ["session/set_model", "session/prompt"] : ["session/set_model", "session/prompt", "session/prompt", "session/set_model", "session/prompt"]);
+    if (before) expect(second.events).toContainEqual(expect.objectContaining({ type: "runtime.error", message: expect.stringContaining("changed model before the prompt") }));
+  });
+
+  it.each(["queue", "queue-old"] as const)("%s gives silence credit only to the running prompt on reuse", async shape => {
+    vi.stubEnv("MURAGE_FUIGO_SILENT_MS", "800");
+    const second = await splitAcrossHandoff(shape);
+    expect(second.done).toMatchObject(shape === "queue" ? { ok: true } : { ok: false, stopReason: "no_first_response" });
+  });
   /** Turn 3: a process the split frame marked unfit in turn 2 was not parked, so turn 3 spawns. */
   const thirdSpawned = async () => {
     const third = await turn({ text: "three", resumeCursor: SESSION });

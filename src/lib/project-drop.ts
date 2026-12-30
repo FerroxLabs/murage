@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Ferrox Labs
 // Drops and uploads into a project (D7/D8): what was dropped, as files with their paths inside any dropped
-// folder, and the copy of each into the project folder through PUT /project/files (never overwrites).
+// folder, and the copy of each into the project through PUT /project/files (never overwrites).
 import { api } from "@/state/store";
 
 export interface DroppedFile { path: string; file: File }
@@ -51,44 +51,52 @@ export function droppedFolders(transfer: DataTransfer | null): DroppedFolder[] {
   });
 }
 
-/** Copies in order. Only a confirmed name clash can be retried under a new name. */
-export async function copyIntoProject(groupId: string, files: readonly DroppedFile[]): Promise<{ copied: string[]; error: string | null }> {
+/** Each PUT answers with the name already in the folder. Stop at the first refusal and name the rest. */
+export async function copyIntoProject(groupId: string, files: readonly DroppedFile[], how: { sources?: true } = {}) {
   const copied: string[] = [];
-  for (const { path, file } of files) {
-    const dot = path.lastIndexOf(".");
-    const suffix = dot > path.lastIndexOf("/") + 1 ? dot : path.length;
-    for (let attempt = 1; ; attempt++) {
-      const name = attempt === 1 ? path : `${path.slice(0, suffix)} (${attempt})${path.slice(suffix)}`;
-      try {
-        const answer = await api(`/api/groups/${encodeURIComponent(groupId)}/project/files?path=${encodeURIComponent(name)}`, { method: "PUT", headers: { "content-type": "application/octet-stream" }, body: file }) as { path: string };
-        copied.push(answer.path);
-        break;
-      } catch (cause) {
-        const refused = cause as { status?: number; body?: { code?: string } };
-        if (refused?.status === 409 && refused.body?.code === "file_exists" && attempt < 100) continue;
-        return { copied, error: cause instanceof Error ? cause.message : String(cause) };
-      }
+  let drop: string | null = null;
+  for (const [index, { path, file }] of files.entries()) {
+    try {
+      const answer = await api(`/api/groups/${encodeURIComponent(groupId)}/project/files?path=${encodeURIComponent(path)}&drop=${drop ?? "new"}&left=${files.length - index - 1}${how.sources ? "&sources=1" : ""}`, { method: "PUT", headers: { "content-type": "application/octet-stream" }, body: file }) as { path: string; drop: string; error?: string };
+      if (!answer.path || !answer.drop) throw new Error("Murage couldn’t confirm the copy. Check the project folder.");
+      copied.push(answer.path);
+      drop = answer.drop;
+      if (answer.error) return { copied, drop, error: answer.error };
+    } catch (cause) {
+      const names = files.slice(index).map(file => file.path).join(", ");
+      if ((cause as { body?: { code?: string } })?.body?.code === "drop_ended") drop = null;
+      return { copied, drop, error: `${names}: ${cause instanceof Error ? cause.message : String(cause)}` };
     }
   }
-  return { copied, error: null };
+  return { copied, drop, error: null };
 }
 
-export const copiedSentence = (count: number, folder: string) => `Copied ${count} file${count === 1 ? "" : "s"} into ${folder}`;
+export const fileCount = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
+export async function undoDrop(groupId: string, drop: string) {
+  const { removed, left } = await api(`/api/groups/${encodeURIComponent(groupId)}/project/files/undo`, { method: "POST", body: JSON.stringify({ drop }) }) as { removed: number; left?: string[] };
+  if (!removed && !left?.length) throw new Error("Murage couldn’t confirm the removal. Check the project folder.");
+  const done = removed ? `${fileCount(removed)} removed.` : "";
+  if (left?.length) throw new Error(`${done ? done + " " : ""}Couldn’t remove ${left.join(", ")}. Check the project folder.`);
+  return done;
+}
+
+export const copiedSentence = (count: number, folder: string) => `Copied ${fileCount(count)} into ${folder}`;
 
 type ProjectRoots = { settings: { revision: number; workRoots?: Array<{ path: string; label: string }>; workProfile?: "ask" | "auto-in-roots" } };
-// Added folders are the project's work roots, written with the revision just read and only as {path, label}: the
-// route takes nothing else. Removing one never shifts a slot an old card holds; the route keeps it (design r4 6.4).
-export async function changeProjectRoots(groupId: string, change: (roots: Array<{ path: string; label?: string }>) => Array<{ path: string; label?: string }>) {
+// Only an explicit pick can renew the first root. Echoing the list to edit another folder keeps its identity.
+export async function changeProjectRoots(groupId: string, change: ((roots: Array<{ path: string; label?: string }>) => Array<{ path: string; label?: string }>) | null, picked: string[] = []) {
   const base = `/api/groups/${encodeURIComponent(groupId)}`;
   const { settings } = (await api(`${base}/project`)) as ProjectRoots;
   const roots = (settings.workRoots ?? []).map(({ path, label }) => ({ path, label }));
-  await api(`${base}/project/work-roots`, { method: "PUT", body: JSON.stringify({ expectedRevision: settings.revision, roots: change(roots) }) });
+  const repicked = picked.find(path => path === roots[0]?.path);
+  if (!change && !repicked) return settings.workProfile;
+  await api(`${base}/project/work-roots`, { method: "PUT", body: JSON.stringify({ expectedRevision: settings.revision, roots: change?.(roots) ?? roots, repicked }) });
   return settings.workProfile;
 }
 
 /** Adds folders where they are (Sources and the chat use this one path), skipping ones already added. */
 export const addProjectFolders = async (groupId: string, paths: string[]) =>
-  (await changeProjectRoots(groupId, (roots) => [...roots, ...paths.filter((path) => !roots.some((root) => root.path === path)).map((path) => ({ path }))])) === "auto-in-roots" ? "Added. Bots work there without asking." : "Added.";
+  (await changeProjectRoots(groupId, (roots) => [...roots, ...paths.filter((path) => !roots.some((root) => root.path === path)).map((path) => ({ path }))], paths)) === "auto-in-roots" ? "Added. Bots work there without asking." : "Added.";
 
 export const MEMORY_DROP_FOLDER_LINE = "Drop a file, or add the folder as a source";
 export type MemoryDropAnswer = { kept: number; line: string; undo?: Record<string, unknown> };

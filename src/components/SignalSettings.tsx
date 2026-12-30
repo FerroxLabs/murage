@@ -1,3 +1,4 @@
+import { leaveSettingsPage } from "@/lib/settings-leave";
 import { signalKeptCopy } from "../../shared/signal-kept-copy.ts";
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -52,8 +53,10 @@ export function SignalSettings({ client: injected, enabled = signalSettingsEnabl
         await api("/api/signal/show-folder", { method: "POST", body: "{}" }, 0);
       } else {
         const { target } = await api("/api/signal/open-in-murage", { method: "POST", body: JSON.stringify(payload) }, 0);
-        store?.dispatch({ type: "toggleAppSettings", open: false });
-        store?.dispatch({ type: "select", id: target.botId, threadId: target.threadId });
+        leaveSettingsPage(() => {
+          store?.dispatch({ type: "toggleAppSettings", open: false });
+          store?.dispatch({ type: "select", id: target.botId, threadId: target.threadId });
+        });
       }
     },
   }, [injected, store?.dispatch]);

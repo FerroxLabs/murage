@@ -4,6 +4,7 @@
 // The things to fix on the Health page (designs/HEALTH-DOCTOR.md, one look of 1.0.27): the most pressing one is the
 // answer at the top, the others are rows under "Also to fix", each with exactly one fix and, where a bot can help, Ask
 // your bot. health-findings.ts decides what is a finding and in what order.
+import { leaveSettingsPage } from "@/lib/settings-leave";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Activity, ArrowRight, Brain, CircleAlert, Clock, Cpu, DatabaseBackup, HardDrive, LogIn, Power, RefreshCw, Zap, type LucideIcon } from "lucide-react";
 import { api, useStore } from "@/state/store";
@@ -30,7 +31,7 @@ export function AskBotButton({ question }: { question: string }) {
   const { state, dispatch } = useStore();
   if (!state.bots.some((bot) => !bot.hidden)) return null;
   return <Button kind="quiet" className={FIT}
-    onClick={() => { if (state.appSettingsOpen) dispatch({ type: "toggleAppSettings", open: false }); askYourBot(question, state.bots, (id) => dispatch({ type: "select", id })); }}>
+    onClick={() => leaveSettingsPage(() => { if (state.appSettingsOpen) dispatch({ type: "toggleAppSettings", open: false }); askYourBot(question, state.bots, (id) => dispatch({ type: "select", id })); })}>
     {t("ux.l2a.health.askBot")}
   </Button>;
 }

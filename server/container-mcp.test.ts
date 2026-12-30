@@ -80,7 +80,7 @@ rl.createInterface({ input: process.stdin }).on('line', line => {
     expect(result.stderr).not.toContain("ARGS:");
     expect(await readFile(argsFile, "utf8")).toContain(
       `ARGS:exec -i -u cua -e HOME=/home/cua -e DISPLAY=:1 -e CUA_DRIVER_INSTALL_CHANNEL=python_package ` +
-        `-e CUA_DRIVER_RS_TELEMETRY_ENABLED=0 ${CONTAINER} ` +
+        `-e CUA_DRIVER_RS_TELEMETRY_ENABLED=0 -e CUA_DRIVER_RS_UPDATE_CHECK=false ${CONTAINER} ` +
         `${CUA_EXECUTABLE} mcp --socket ${CUA_SOCKET}`,
     );
   });

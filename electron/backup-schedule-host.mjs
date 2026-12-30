@@ -1,18 +1,24 @@
 import {spaceRequirement, volumeLayout, floorFor, implicatedVolumes} from "../shared/backup-space.mjs";
 import { normalizeBackupAgeDiagnostic } from "./backup-age-attestation.mjs";
 import { createHash, randomUUID } from "node:crypto";
-import { constants, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, readdirSync, statfsSync } from "node:fs";
+import { constants, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, readdirSync, statfsSync } from "node:fs";
 import path from "node:path";
 import { readBackupIdentity } from "./backup-mode.mjs";
 import { pathWithin, samePath } from "../shared/path-identity.mjs";
 import { parseUpdateCandidate, canonicalUpdateDescriptor } from "../shared/update-candidate.mjs";
 import { BACKUP_CAPTURE_CODES, BACKUP_CAPTURE_STAGES, backupWaitCause, captureFailureObject, captureFailurePath, normalizeCaptureCause } from "../shared/backup-capture-failure.mjs";
 import { createBackupStepLog } from "../shared/backup-progress.mjs";
-import { backupBudgetArgument, decideBackupBudget, readBackupBudgetArgument, validStoredDuration } from "../shared/backup-budget.mjs";
+import { MAX_BACKUP_DURATION_MS, backupBudgetArgument, decideBackupBudget, readBackupBudgetArgument, validStoredDuration } from "../shared/backup-budget.mjs";
 import { offlineCeilingFor } from "./backup-offline-return.mjs";
 import { readSetupBackupRecord } from "../shared/setup-backup-record.mjs";
+import { compareVersions } from "../shared/rings-manifest.mjs";
 
 export const BACKUP_SCHEDULE_BINDINGS_KEY = "backupScheduleBindings";
+/** The record of the last attempt speaks only while every version that ran here keeps it. After a step back to one before 1.0.28 and
+ * forward again it ends: a press refused there left no trace. The file is written by every version once its window is up. */
+export function forgetAttemptOfOlderVersion(coordinator,{userData,appVersion}){
+  try{const last=readFileSync(path.join(userData,"last-started-version"),"utf8").trim();if(last!==appVersion&&/^\d+\.\d+\.\d+$/.test(last)&&compareVersions(last,"1.0.28")<0)coordinator.forgetAttempt();}catch{/* No version on record: nothing else ran here. */}
+}
 /** Settings L5: where the first run's backup step stands when the backup
  * host itself could not start. Nothing can be verified without it, but a
  * step the harness says is owed is still reported, so the card keeps its
@@ -125,7 +131,7 @@ export function createBackupScheduleHost(host) {
   // Who the last refused backup was waiting on, when it was a person's
   // answer (electron/backup-waiting.mjs). A due daily backup keeps trying
   // every minute, so `since` is when it first had to wait.
-  let heldBy=null;
+  let heldBy=null, newBinding;
   const holdFor=(error,occasion)=>{
     if(error?.message!=="BACKUP_WAITING_ON_YOU"||!Array.isArray(error.waitingOnYou)||!error.waitingOnYou.length)return false;
     heldBy={occasion,since:heldBy?.occasion===occasion?heldBy.since:now(),bots:error.waitingOnYou};return true;
@@ -179,13 +185,27 @@ export function createBackupScheduleHost(host) {
   const setupRecord=()=>{try{return readSetupBackupRecord(host.installation());}catch{return {kind:"unreadable"};}};
   /** The receipt was checked against the folder and key backups use now. */
   const receiptCurrent=(s,b)=>Boolean(s.lastVerified&&b&&s.lastVerified.installationRef===b.installationRef&&s.lastVerified.destinationRef===b.destinationRef&&s.schedule.installationRef===b.installationRef&&s.schedule.destinationRef===b.destinationRef&&s.schedule.recoveryRef===b.recoveryRef);
+  /** Are the folder, the key file and Murage's data folder still the ones of set-up? The same checks as a backup run.
+   * "unknown" when a check fails for another reason. */
+  function bindingState(b){
+    const missing=file=>{try{lstatSync(file);return false;}catch(error){if(["ENOENT","ENOTDIR"].includes(error?.code))return true;throw error;}};
+    try{
+      if(b.installationIdentity!==currentIdentity(b.installationIdentity,b.stableIdentity?.installation,host.installation()))return "changed";
+      if(missing(b.destination))return "folder-missing";
+      if(missing(b.keyFile))return "key-missing";
+      if(!keyCurrent(b)||!lstatSync(b.destination).isDirectory()||realpathSync(b.destination)!==b.destination||currentIdentity(b.destinationIdentity,b.stableIdentity?.destination,b.destination)!==b.destinationIdentity)return "changed";
+      return "current";
+    }catch(error){return ["ENOENT","ENOTDIR"].includes(error?.code)||error?.message==="BACKUP_REFERENCE_CHANGED"?"changed":"unknown";}
+  }
+  // Do not close a first-time workspace again after a crash without an idle check.
+  const canRetryHere=s=>s.lastVerified||s.reviewReason!=="interrupted"||typeof host.idleSeconds==="function";
   async function firstRunState(){
     const s=coordinator.status(),record=firstRunRecord(),server=setupRecord();
     let b=null,bindingsKnown=true;try{b=await read();}catch{bindingsKnown=false;}
     let keyKnown=false;try{keyKnown=Boolean(host.recoveryKeyKnown?.());}catch{keyKnown=true;}
     const serverEnding=server.kind==="record"?server.record.ending:null;
-    // "verified" is only ever now; "off" stands wherever it was recorded.
-    const completed=s.enabled&&receiptCurrent(s,b)?"verified":record?.state==="off"||serverEnding==="off"?"off":null;
+    // A past opt-out cannot describe a schedule the owner has since enabled.
+    const completed=s.enabled?(receiptCurrent(s,b)?"verified":null):record?.state==="off"||serverEnding==="off"?"off":null;
     const owedByServer=server.kind==="unreadable"||(server.kind==="record"&&server.record.owed);
     const eligible=server.kind==="record"&&server.record.owed&&server.record.ending===null&&!record&&bindingsKnown&&!b&&s.revision===0&&!s.lastVerified&&!s.job&&!keyKnown;
     // Owed: setup still waits on this step, so the card keeps its way out.
@@ -221,8 +241,10 @@ export function createBackupScheduleHost(host) {
     if(offline)offline.stopped=true;
     host.stopCapture?.();
   }
+  /** Is the last checked backup's file in the chosen folder now, with its size? Only a look: nothing is read or decrypted. */
+  const fileState=(b,receipt)=>{try{const s=lstatSync(path.join(b.destination,receipt.jobId+".age"));return s.isFile()&&s.size===receipt.bytes?"there":"changed";}catch(error){return error?.code==="ENOENT"?"gone":"unknown";}};
   const publicStatus=async()=>{
-    const s=internalStatus();let refs;try{const b=await read();if(b)refs={installationRef:b.installationRef,destinationRef:b.destinationRef,recoveryRef:b.recoveryRef,destinationLabel:path.basename(b.destination),recoveryLabel:path.basename(b.keyFile)};}catch{lastError="BACKUP_BINDINGS_UNAVAILABLE";}
+    const s=internalStatus();let refs,recoveryFolder,binding,file,bindingError=null;try{const b=await read();if(b){binding=bindingState(b);if(s.lastVerified)file=fileState(b,s.lastVerified);refs={installationRef:b.installationRef,destinationRef:b.destinationRef,recoveryRef:b.recoveryRef,destinationLabel:path.basename(b.destination),recoveryLabel:path.basename(b.keyFile)};recoveryFolder=path.basename(path.dirname(b.keyFile));}}catch{binding="unknown";bindingError="BACKUP_BINDINGS_UNAVAILABLE";}
     let preUpgradeSupported=false;try{await assertUpgradeAllowed();preUpgradeSupported=true;}catch{/* Static capability refusal is not a schedule failure. */}
     let closedAppSupported=false;try{await assertClosedAllowed();closedAppSupported=true;}catch{/* Static capability refusal is not a schedule failure. */}
     const supported=host.supported(),checking=!supported&&Boolean(host.checking?.());
@@ -240,11 +262,19 @@ export function createBackupScheduleHost(host) {
     let firstRun;try{firstRun=await firstRunState();}catch{firstRun={eligible:false,completed:null,owed:false};}
     let waiting=s.waiting;
     if(waiting)try{const b=await read();if(b)waiting={...waiting,...spaceRequirement(await spaceInputs(s,b))};}catch{/* Preserve the wait when its folder is unreadable. */}
-    return {supported,firstRun,...(waiting?{waiting}:{}),...(restartBlocked?{relaunchBlocked:restartBlocked}:{}),...(heldBy?{heldBy}:{}),...(checking?{checking:true}:{}),...(unavailable?{unavailable}:{}),preUpgradeSupported,closedAppSupported,pending:running,enabled:s.enabled,restoreDeferred:s.restoreDeferred,revision:s.revision,phase:s.phase,schedule:s.schedule,lastVerified:s.lastVerified,lastClosedResult:s.lastClosedResult,...(s.reviewReason?{reviewReason:s.reviewReason}:{}),...(s.captureFailure?{captureFailure:s.captureFailure}:{}),...(s.lastSkipped?{lastSkipped:s.lastSkipped}:{}),refs,error:lastError};
+    const firstIdle=s.enabled&&!s.lastVerified&&typeof host.setupView==="function"&&typeof host.idleSeconds==="function";
+    return {supported,firstRun,firstIdle,...(s.retry&&canRetryHere(s)?{retryAt:s.retry.nextAt}:{}),...(waiting?{waiting}:{}),...(restartBlocked?{relaunchBlocked:restartBlocked}:{}),...(heldBy?{heldBy}:{}),...(checking?{checking:true}:{}),...(unavailable?{unavailable}:{}),preUpgradeSupported,closedAppSupported,pending:running,enabled:s.enabled,restoreDeferred:s.restoreDeferred,revision:s.revision,phase:s.phase,schedule:s.schedule,lastVerified:s.lastVerified,lastClosedResult:s.lastClosedResult,...(s.reviewReason?{reviewReason:s.reviewReason}:{}),...(s.captureFailure?{captureFailure:s.captureFailure}:{}),...(s.lastSkipped?{lastSkipped:s.lastSkipped}:{}),...(binding?{binding}:{}),...(file?{file}:{}),lastAttempt:s.lastAttempt,dueBy:coordinator.dueBy?.(),refs,...(recoveryFolder?{recoveryFolder}:{}),error:bindingError??lastError};
   };
-  const stopPolling=()=>{if(timer)clearInterval(timer);timer=null;};
-  const start=()=>{stopPolling();let s;try{s=coordinator.status();}catch{return;}
-    if(!s.enabled&&s.phase!=="waiting")return;timer=setInterval(()=>{void tick();},60000);timer.unref?.();void tick();};
+  let warning=null;
+  function clearWarning(){
+    if(!warning)return;
+    clearTimeout(warning.timer);
+    warning=null;
+    void host.firstNotice({kind:"clear"});
+  }
+  const stopPolling=()=>{clearWarning();if(timer)clearInterval(timer);timer=null;};
+  const start=(immediate=true)=>{stopPolling();let s;try{s=coordinator.status();}catch{return;}
+    if(!s.enabled&&s.phase!=="waiting")return;timer=setInterval(()=>{void tick();},60000);timer.unref?.();if(immediate&&(s.lastVerified||!host.setupView))void tick();};
   /** How long this run may take, decided before anything closes. `before` is
    * the status from before a new job replaced the last one, the only place
    * the last run's length still shows. Never written down (shared/backup-budget.mjs). */
@@ -252,7 +282,9 @@ export function createBackupScheduleHost(host) {
     const storedMs=s.schedule.maxDurationMs;
     if(!validStoredDuration(storedMs))throw Error("INVALID_BACKUP_BUDGET");
     try{
-      const job=before.job,lastRunMs=job?.receipt&&job.attemptAt!==undefined?job.receipt.verifiedAt-job.attemptAt:undefined;
+      const job=before.job,timeoutMs=before.retry?.lastRunMs;
+      let lastRunMs=timeoutMs===undefined?undefined:Math.min(MAX_BACKUP_DURATION_MS,timeoutMs);
+      if(job?.receipt&&job.attemptAt!==undefined)lastRunMs=job.receipt.verifiedAt-job.attemptAt;
       const database=path.join(host.installation(),"messages.db");
       // An absent file has no size; any other failure is a wrong input, and the catch below answers.
       const size=file=>{try{return lstatSync(file).size;}catch(error){if(error?.code==="ENOENT")return undefined;throw error;}};
@@ -261,7 +293,11 @@ export function createBackupScheduleHost(host) {
     }catch{return storedMs;}
   }
   const carriedBudget=s=>readBackupBudgetArgument(host.argv?.()??[],s.job?.handoff?.id,s.schedule.maxDurationMs);
-  const assertUpgradeAllowed=async candidate=>{if(!host.supported()||typeof host.assertUpgradeAllowed!=="function")throw Error("BACKUP_PREUPGRADE_UNAVAILABLE");await host.assertUpgradeAllowed(candidate);};
+  const assertUpgradeAllowed=async(candidate,bypass=false)=>{
+    if(typeof host.assertUpgradeAllowed!=="function")throw Error("BACKUP_PREUPGRADE_UNAVAILABLE");
+    await host.assertUpgradeAllowed(candidate);
+    if(!bypass&&!host.supported())throw Error("BACKUP_TOOL_UNAVAILABLE");
+  };
   // Every in-app backup restarts Murage; refuse before closing anything where
   // that restart would crash instead of coming back.
   // The Windows backup helper refuses an elevated Murage by design; say so
@@ -273,16 +309,22 @@ export function createBackupScheduleHost(host) {
   const assertRelaunchPossible=()=>{const blocked=captureBlocked();if(blocked)throw Error(blocked);};
   const assertClosedAllowed=async()=>{if(!host.supported()||typeof host.assertClosedAllowed!=="function")throw Error("BACKUP_CLOSED_UNAVAILABLE");await host.assertClosedAllowed();};
   function pendingUpgrade(){const s=coordinator.status(),candidate=s.job?.handoff?.upgrade;return candidate&&!["needs-review","upgrade-complete","upgrade-cancelled"].includes(s.phase)?{candidate,handoffId:s.job.handoff.id,phase:s.phase,offerInvalid:s.offerInvalid,hopsInvalid:s.hopsInvalid,hop:s.landedHops?.[candidate.candidateId]}:null;}
-  async function verifyUpgrade(candidate){
-    candidate=checkedCandidate(candidate);await assertUpgradeAllowed(candidate);
-    const b=await checked(),s=coordinator.status(),intent=s.job?.handoff;
-    if(!intent)throw Error("BACKUP_UPGRADE_REJECTED");
+  async function verifyUpgrade(candidate,settling=false){
+    candidate=checkedCandidate(candidate);
+    if(!settling)await assertUpgradeAllowed(candidate);
+    const b=settling?await read():await checked(),s=coordinator.status(),intent=s.job?.handoff;
+    if(!b||!intent||(settling&&s.phase!=="install-requested"))throw Error("BACKUP_UPGRADE_REJECTED");
     coordinator.validateUpgrade(intent.id,candidate,hash(b),currentIdentity(b.installationIdentity,b.stableIdentity?.installation,host.installation()));
-    const r=s.job.receipt,artifact=verifiedArtifact(path.join(b.destination,s.job.id+".age"),s.schedule.maxBytes);
-    if(artifact.sha256!==r.sha256||artifact.bytes!==r.bytes)throw Error("BACKUP_RECEIPT_MISMATCH");
+    const file=path.join(b.destination,s.job.id+".age");
+    // A landed update needs no removable media. Still reject a changed archive when present.
+    if(!settling||lstatSync(file,{throwIfNoEntry:false})){
+      if(settling&&(realpathSync(b.destination)!==b.destination||currentIdentity(b.destinationIdentity,b.stableIdentity?.destination,b.destination)!==b.destinationIdentity))throw Error("BACKUP_REFERENCE_CHANGED");
+      const r=s.job.receipt,artifact=verifiedArtifact(file,s.schedule.maxBytes);
+      if(artifact.sha256!==r.sha256||artifact.bytes!==r.bytes)throw Error("BACKUP_RECEIPT_MISMATCH");
+    }
     return {candidate,handoffId:intent.id,phase:s.phase,bindingRevision:hash(b),installationIdentity:b.installationIdentity};
   }
-  function requestUpgrade(input){
+  function requestUpgrade(input,choice){
     const current=coordinator.status();
     if(!upgradeRequest&&pendingUpgrade())return Promise.reject(Error("BACKUP_UPGRADE_PENDING"));
     if(!current.enabled||!current.schedule.preUpgrade)return Promise.resolve({status:"continue"});
@@ -293,20 +335,53 @@ export function createBackupScheduleHost(host) {
       const s=coordinator.status();
       if(pendingUpgrade())throw Error("BACKUP_UPGRADE_PENDING");
       if(running)throw Error("BACKUP_BUSY");
-      running=true;let intent;
+      running=true;let intent,attemptingBackup=false;
       const token={cancelled:false,internalCleanup:false,committed:false,upgrade:true};operation=token;
       try{
-        checkStop(token);await assertUpgradeAllowed(candidate);checkStop(token);assertRelaunchPossible();const b=await checked();checkStop(token);
-        if(s.job&&!["waiting","local-verified","skipped","returned","upgrade-complete","upgrade-cancelled"].includes(s.phase))throw Error("BACKUP_REVIEW_REQUIRED");
+        const retry=choice?.candidateId===candidate.candidateId&&choice.revision===s.revision&&choice.jobId===s.job?.id;
+        const bypass=retry&&choice.proceed&&!activePhases.has(s.phase)&&s.phase!=="claiming"&&!s.restoreDeferred;
+        checkStop(token);await assertUpgradeAllowed(candidate,bypass);checkStop(token);
+        if(bypass){
+          if(s.phase==="needs-review"&&s.job.handoff?.upgrade?.candidateId===candidate.candidateId)coordinator.clearReview(s.revision);
+          return {status:"continue"};
+        }
+        attemptingBackup=true;
+        let b;
+        try{assertRelaunchPossible();b=await checked();}
+        catch(error){coordinator.beginAttempt?.();throw error;}
+        checkStop(token);
+        if(s.job&&!["waiting","local-verified","skipped","returned","upgrade-complete","upgrade-cancelled"].includes(s.phase)&&!(retry&&["needs-review","due","waiting-idle","waiting-backup-mode"].includes(s.phase)))throw Error("BACKUP_REVIEW_REQUIRED");
+        const age=now()-s.lastVerified?.verifiedAt;
+        if(age>=0&&age<=86400000&&receiptCurrent(s,b)){
+          let verified;
+          try{verified=await currentArtifact();}catch{/* Missing or changed archive needs a new copy. */}
+          checkStop(token);
+          if(verified?.receipt.jobId===s.lastVerified.jobId)return {status:"continue"};
+        }
+        coordinator.beginAttempt?.();
+        // Do not displace a pending daily copy if the workspace refuses to close.
+        if(s.job?.occurrence.includes(":daily:")&&(duePhases.includes(s.phase)||s.phase==="needs-review")){
+          token.release=await host.prepare("manual",token);checkStop(token);
+        }
         const budgetMs=chooseBudget(s);
         intent={version:1,id:randomUUID(),bindingRevision:hash(b),installationIdentity:b.installationIdentity,expiresAt:now()+30*60000,upgrade:candidate};
         // D5a: preserving the old wait ends at the durable upgrade commit.
         token.intent=intent;checkStop(token);
-        const prepared=coordinator.prepareUpgrade(candidate,intent);token.committed=true;token.jobId=prepared.job.id;
+        const previous=coordinator.committedState();
+        const prepared=coordinator.prepareUpgrade(candidate,intent,retry?s.job?.id:undefined);
+        token.committed=true;token.jobId=prepared.job.id;
         checkStop(token);
-        const requirement=spaceRequirement(await spaceInputs(s,b));checkStop(token);
-        if(requirement.short){coordinator.recordCaptureFailure?.({stage:"precondition",code:"BACKUP_DISK_FULL"});throw Error("BACKUP_DISK_FULL");}
-        token.release=await host.prepare("manual",token);checkStop(token);stopPolling();
+        try{
+          const requirement=spaceRequirement(await spaceInputs(s,b));checkStop(token);
+          if(requirement.short){coordinator.recordCaptureFailure?.({stage:"precondition",code:"BACKUP_DISK_FULL"});throw Error("BACKUP_DISK_FULL");}
+          token.release??=await host.prepare("manual",token);checkStop(token);
+        }catch(error){
+          // A refused start did not capture anything. Stop still owns its durable interruption marker.
+          const manualSpaceFailure=error?.message==="BACKUP_DISK_FULL"&&s.waiting&&s.job?.occurrence.includes(":manual:");
+          if(!stopped(token)&&!manualSpaceFailure){coordinator.withdrawUpgrade(intent.id,previous);token.committed=false;}
+          throw error;
+        }
+        stopPolling();
         const exit=await armBackup(intent,budgetMs,token.release,token);if(exit?.status==="stopped")return exit;
         return {status:"deferred",message:"Backup restart prepared before installing this update."};
       }catch(error){
@@ -314,8 +389,12 @@ export function createBackupScheduleHost(host) {
         lastError="BACKUP_UPGRADE_DEFERRED";
         if(stopped(token))await retireAdmission(token);
         else{
-          if(token.committed)try{coordinator.failHandoff(intent.id);}catch{/* Preserve authoritative state. */}
+          if(token.committed)try{
+            if(!token.release&&["BACKUP_WORK_ACTIVE","BACKUP_WAITING_ON_YOU","BACKUP_ACTIVITY_UNAVAILABLE"].includes(error?.message))coordinator.refuseUpgrade(intent.id);
+            else coordinator.failHandoff(intent.id);
+          }catch{/* Preserve authoritative state. */}
           if(token.release)try{await token.release();}catch{lastError="BACKUP_RELEASE_UNCONFIRMED";}
+          if(attemptingBackup)throw Object.assign(error,{backupFailed:true});
         }
         throw error;
       }finally{if(operation===token)operation=null;running=false;}
@@ -357,10 +436,35 @@ export function createBackupScheduleHost(host) {
       try{coordinator.failHandoff(token.intent.id);}catch{/* Marker prevents a later armed capture. */}
     }else if(token.manualId)try{coordinator.cancelManual(token.manualId);}catch{/* A stale or refused cancellation never grants capture authority. */}
   }
+  let zeroSince,hasIdleClock=false;
+  function idle(){
+    if(host.hasWindow?.()===false)return true;
+    const seconds=host.idleSeconds();
+    if(seconds>0)hasIdleClock=true;
+    if(host.hasWindow?.()&&(seconds==null||seconds===0&&!hasIdleClock))return null;
+    if(host.recentInput?.())return false;
+    if(seconds==null)return true;
+    if(seconds!==0||hasIdleClock||(host.platform??process.platform)!=="linux")return seconds>=120;
+    // Wayland without an idle provider returns zero even on an unattended desktop.
+    zeroSince??=now();
+    return now()-zeroSince>=120000;
+  }
   async function admit(entry,expectedRevision,upgradeId,onStage=()=>{},onStep=()=>{}){
     const token={cancelled:false,internalCleanup:false,committed:false};operation=token;
     try{
       const before=coordinator.status();let s=before,b,referenceError;
+      if(entry==="automatic"&&before.retry&&!canRetryHere(before))return {kind:"no-work"};
+      const automatic=entry==="automatic"&&!upgradeId&&typeof host.idleSeconds==="function";
+      const first=automatic&&before.enabled&&!before.lastVerified&&typeof host.setupView==="function";
+      const background=automatic&&host.hasWindow?.()===false;
+      const quiet=automatic?idle():true;
+      if(quiet===false)return {kind:"no-work"};
+      // The welcome card can stay in the thread forever. Bound the hold across restarts.
+      const age=now()-before.configuredAt;
+      if(first&&age>=0&&age<2*3600000){
+        const view=await host.setupView();checkStop(token);
+        if(view?.firstRun!==false&&view?.next!==null&&view?.conversationLive!==false)return {kind:"no-work"};
+      }
       if(entry==="manual"){
         if(before.revision!==expectedRevision)throw Error("BACKUP_SCHEDULE_CHANGED");
         const binding=await read();checkStop(token);
@@ -376,10 +480,13 @@ export function createBackupScheduleHost(host) {
           // A manual commit transfers ownership before any asynchronous preparation.
           if(s.job?.id!==before.job?.id&&s.job?.occurrence.startsWith(s.revision+":manual:"))token.manualId=s.job.id;
         }
-      }else{s=await coordinator.tick(upgradeId);checkStop(token);}
+      }else{s=await coordinator.tick(upgradeId,first&&!background?before.revision:undefined);checkStop(token);}
       checkStop(token);
       if(!duePhases.includes(s.phase))return {kind:"no-work"};
+      // Closing during the warning leaves an early job until the daily occurrence replaces it.
+      if(background&&s.job.occurrence.includes(":daily:first"))return {kind:"no-work"};
       token.jobId=s.job.id;token.revision=s.revision;
+      if(s.waiting?.attempts>=3&&entry!=="manual")return {kind:"still-waiting"};
       if(entry==="closed"&&s.phase==="waiting"){
         checkStop(token);const claim=coordinator.claimClosedCheck(s.job.id,s.waiting.nextAt);
         if(claim.outcome!=="durable")return {kind:"waited"};token.closedClaim=claim;
@@ -395,17 +502,42 @@ export function createBackupScheduleHost(host) {
       checkStop(token);
       if(referenceError){
         const code=referenceError?.message;
-        if(code==="BACKUP_FOLDER_MISSING"){coordinator.waitJob(s.job.id,{cause:"drive",code,drive:"backup"});lastError=null;return {kind:"waited"};}
+        if(backupWaitCause(code)==="drive"){
+          coordinator.waitJob(s.job.id,{cause:"drive",code,drive:"backup"});
+          if(code==="BACKUP_RECOVERY_KEY_MISSING"&&s.waiting?.code!==code)try{await host.announceFailure?.();}catch{/* Startup also reads the durable wait. */}
+          lastError=null;return {kind:"waited"};
+        }
         if(REFERENCE_FAILURES.has(code)){stopForReferences(s.job.id,referenceError);lastError=code;return {kind:"review"};}
         throw referenceError;
       }
       if(entry==="closed"&&b.allowClosedApp!==true)throw Error("BACKUP_CLOSED_CONSENT_REQUIRED");
       const requirement=spaceRequirement(await spaceInputs(s,b));checkStop(token);
       if(requirement.short){coordinator.waitJob(s.job.id,{cause:"space",code:"BACKUP_DISK_FULL",drive:requirement.drive});lastError=null;return {kind:"waited"};}
+      if(quiet===null){
+        if(!warning?.waiting){
+          clearWarning();
+          if(await host.firstNotice({kind:"waiting"})!==false)warning={waiting:true};
+        }
+        return {kind:"warned"};
+      }
+      if(first&&!background&&host.firstNotice){
+        if(warning?.jobId!==s.job.id){
+          const id=randomUUID();
+          if(await host.firstNotice({kind:"warning",id})!==false){
+            const timer=setTimeout(()=>void tick(),60000);
+            timer.unref?.();
+            warning={id,jobId:s.job.id,at:now(),timer};
+          }
+          return {kind:"warned"};
+        }
+        if(now()-warning.at<60000)return {kind:"warned"};
+        clearWarning();
+      }
       onStep("prepare");if(entry!=="closed"){token.release=await host.prepare(entry==="manual"?"manual":"daily",token);checkStop(token);heldBy=null;}
       if(!host.supported())throw Error("BACKUP_UNAVAILABLE");
       const budgetMs=await (host.chooseBudget?.(s,before)??chooseBudget(s,before));checkStop(token);
       const current=coordinator.status();if(current.revision!==s.revision||current.job?.id!==s.job.id)throw Error("BACKUP_HANDOFF_CHANGED");
+      if(automatic&&(!idle()||background&&host.hasWindow())){await retireAdmission(token);return {kind:"no-work"};}
       const intent={version:1,id:randomUUID(),bindingRevision:hash(b),installationIdentity:b.installationIdentity,expiresAt:now()+30*60000};token.intent=intent;
       checkStop(token);const prepared=coordinator.prepareHandoff(s.job.id,intent);token.committed=true;token.jobId=prepared.job.id;
       if(entry==="closed"){checkStop(token);coordinator.armHandoff(intent.id);checkStop(token);onStage("capture");await captureArmed(true,budgetMs);}
@@ -420,8 +552,10 @@ export function createBackupScheduleHost(host) {
     try{
       if(!reconciled&&reconcileStartup().blocked)return;
       const before=coordinator.status();if(!before.enabled&&before.phase!=="waiting"){stopPolling();return;}
-      const result=await admit("automatic",undefined,upgradeId);if(result.kind==="stopped")return {status:"stopped"};
-    }catch(error){if(error?.stopped)return {status:"stopped",error:error.code};lastError=holdFor(error,"daily")?"BACKUP_WAITING_ON_YOU":error?.message??"BACKUP_HANDOFF_DEFERRED";}
+      const result=await admit("automatic",undefined,upgradeId);
+      if(result.kind!=="warned")clearWarning();
+      if(result.kind==="stopped")return {status:"stopped"};
+    }catch(error){clearWarning();if(error?.stopped)return {status:"stopped",error:error.code};lastError=holdFor(error,"daily")?"BACKUP_WAITING_ON_YOU":error?.message??"BACKUP_HANDOFF_DEFERRED";}
     finally{running=false;}
   }
   /** Clears a backup that stopped without a confirmed result, so backups can
@@ -443,13 +577,16 @@ export function createBackupScheduleHost(host) {
   }
   /** User-requested backup through the same handoff a due daily run takes.
    * Every precondition is proven before the workspace is asked to close. */
-  async function runNow(expectedRevision){
+  async function runNow(expectedRevision,refused=false){
     if(!Number.isSafeInteger(expectedRevision)||expectedRevision<0)throw Error("INVALID_BACKUP_REQUEST");
     // 1.0.20 (Mac): Continue used to leave no trace when the start never
     // settled. Every press now logs, and so does every refusal.
     outcome("backup run-now requested");
-    try{return await runNowAdmitted(expectedRevision);}
-    catch(error){outcome(`backup run-now refused ${JSON.stringify({code:refusalCode(error)})}`);throw error;}
+    try{coordinator.beginAttempt?.();if(refused)throw Error("BACKUP_UNAVAILABLE");return await runNowAdmitted(expectedRevision);}
+    catch(error){
+      outcome(`backup run-now refused ${JSON.stringify({code:refusalCode(error)})}`);
+      throw error;
+    }
   }
   async function runNowAdmitted(expectedRevision){
     if(running)throw Error("BACKUP_BUSY");if(!host.supported())throw Error("BACKUP_UNAVAILABLE");assertRelaunchPossible();
@@ -478,7 +615,7 @@ export function createBackupScheduleHost(host) {
   // The backup-mode capture under way, so a run past its ceiling can be
   // recorded as failed while the capture itself is still stuck (abandonOffline).
   let offline=null,offlineGivenUp=false;
-  async function captureArmed(closed=false,closedBudgetMs){
+  async function captureArmed(closed=false,closedBudgetMs,recovering=false){
     const s=coordinator.status(),intent=s.job?.handoff;let claimed=false,committed=false,captureStage="precondition";
     const run={stage:"precondition",abandoned:false,stopped:false};offline=run;
     const captureStopped=()=>run.abandoned||run.stopped||host.shutdownStarted?.();
@@ -487,7 +624,7 @@ export function createBackupScheduleHost(host) {
       const note=line=>{try{host.reportOutcome?.(line);}catch{/* Logging never changes the backup. */}};
       const stage=name=>{run.stage=name;try{host.reportProgress?.(name);}catch{/* A progress screen never changes the backup. */}};
       note(`backup started ${JSON.stringify({job:String(s.job?.id??"").slice(0,8),closed})}`);
-      const budgetMs=closed?closedBudgetMs:carriedBudget(s);
+      const budgetMs=closed||recovering?closedBudgetMs:carriedBudget(s);
       note(`backup budget ${JSON.stringify({job:String(s.job?.id??"").slice(0,8),ms:budgetMs,stored:s.schedule.maxDurationMs})}`);
       stage("references");captureStage="references";const b=await checked();if(!host.supported())throw Error("BACKUP_UNAVAILABLE");
       captureStage="claim";coordinator.claimHandoff(intent.id,hash(b),currentIdentity(b.installationIdentity,b.stableIdentity?.installation,host.installation()));
@@ -499,7 +636,24 @@ export function createBackupScheduleHost(host) {
       coordinator.beginHandoffCapture(intent.id);
       const stepLog=createBackupStepLog({job:String(s.job?.id??"").slice(0,8),log:note});
       const onProgress=progress=>{try{stepLog(progress);host.reportWorkerProgress?.(progress);}catch{/* A progress note never changes the backup. */}};
-      stage("capture");captureStage="capture";const result=await host.capture({output,recipient:b.recipient,readIdentity,maxBytes:s.schedule.maxBytes,maxDurationMs:budgetMs,onProgress});
+      stage("capture");captureStage="capture";
+      const deadline=now()+budgetMs;
+      let result,remaining=budgetMs;
+      for(let attempt=1;;attempt++){
+        try{
+          result=await host.capture({output,recipient:b.recipient,readIdentity,maxBytes:s.schedule.maxBytes,maxDurationMs:remaining,onProgress});
+          break;
+        }catch(error){
+          const code=captureFailureDiagnostic("capture",error).code;
+          if(intent.upgrade||attempt===3||captureStopped()||!["SOURCE_CHANGED","BACKUP_REFERENCE_CHANGED"].includes(code)||deadline-now()<=250)throw error;
+          await (host.pause?.(250)??new Promise(resolve=>setTimeout(resolve,250)));
+          // The same claim may retry a fresh snapshot, never a new destination or recovery key.
+          if(captureStopped())throw error;
+          if(hash(await checked())!==hash(b))throw Error("BACKUP_REFERENCE_CHANGED");
+          remaining=Math.min(remaining,deadline-now());
+          if(captureStopped()||remaining<=0)throw error;
+        }
+      }
       stage("artifact-readback");captureStage="artifact-readback";
       // The worker reports the archive in its canonical spelling, which on
       // Windows is lower case; the file checked below is always our own path.
@@ -516,7 +670,7 @@ export function createBackupScheduleHost(host) {
       publishBackupStatus("verified");
       // Durable receipt precedes relaunch. A failed return never recaptures.
       stage("return");captureStage="return";if(closed)coordinator.completeReturn(intent.id);
-      else {const result=await host.relaunch("normal");if(result?.status==="stopped")return result;}
+      else if(!recovering){const result=await host.relaunch("normal");if(result?.status==="stopped")return result;}
       return {verified:true};
     }catch(error){
       if(committed){
@@ -566,7 +720,7 @@ export function createBackupScheduleHost(host) {
       // back but a button they had no reason to trust. The durable state is
       // already written above, so reopening now changes nothing except where
       // they are standing. A closed-app run has no window to return to.
-      if(!closed)try{await host.relaunch("normal");}catch{/* Falling back to the Backup mode page is better than no window at all. */}
+      if(!closed&&!recovering)try{await host.relaunch("normal");}catch{/* Falling back to the Backup mode page is better than no window at all. */}
       throw Error(lastError);
     }
   }
@@ -651,12 +805,35 @@ export function createBackupScheduleHost(host) {
   return {
     /** The whole-run ceiling for the armed backup-mode run. */
     offlineCeilingMs(){try{return offlineCeilingFor(carriedBudget(coordinator.status()));}catch{return offlineCeilingFor();}},
+    deferFirst(id){if(warning?.id===id)clearWarning();},
+    async changeClosed(revision,enabled){
+      if(running)throw Error("BACKUP_BUSY");
+      running=true;try{
+        const s=coordinator.status();
+        if(s.revision!==revision||!s.enabled||s.restoreDeferred||s.schedule.closedApp!==(enabled?undefined:true)||
+          (enabled?!["idle","returned","local-verified","skipped","upgrade-complete","upgrade-cancelled"].includes(s.phase):activePhases.has(s.phase)||s.phase==="claiming"))throw Error("BACKUP_SCHEDULE_CHANGED");
+        if(enabled)await assertClosedAllowed();
+        const b=enabled?await checked():await read();
+        if(!b||!b.allowIdleRestart||["installationRef","destinationRef","recoveryRef"].some(key=>s.schedule[key]!==b[key]))throw Error("BACKUP_SCHEDULE_CONSENT_REQUIRED");
+        await host.writeProtected(BACKUP_SCHEDULE_BINDINGS_KEY,JSON.stringify({...b,allowClosedApp:enabled}));
+        try{
+          if(enabled)coordinator.configure(revision,{...s.schedule,closedApp:true});
+          else coordinator.revokeClosed(revision);
+        }
+        catch(error){await host.writeProtected(BACKUP_SCHEDULE_BINDINGS_KEY,JSON.stringify(b));throw error;}
+      }finally{running=false;}
+    },
     status:publicStatus,internalStatus,reconcileStartup,noteStop,publishCommitted:()=>host.publishCommitted?.(),isPreparing:()=>running,start,stopPolling,tick,runNow,clearReview,resumeOffline,prepareWorkspaceReturn,abandonOffline,runClosedDue,requestUpgrade,pendingUpgrade,verifyUpgrade,
     interruptIncomplete:()=>coordinator.interruptIncomplete(),
     /** Folder the saved references back up into, for recovery-key placement checks. */
     async selectedDestination(){const b=await read();return b?b.destination:null;},
     /** The recovery key file the saved references read, or null. */
     async boundKeyFile(){const b=await read();return b?b.keyFile:null;},
+    async keyForCopy(){
+      const b=await read(),s=internalStatus();
+      if(!b||!b.recipient||(s.lastVerified&&!receiptCurrent(s,b)))throw Error("BACKUP_BINDINGS_UNAVAILABLE");
+      return {file:b.keyFile,recipient:b.recipient,destination:b.destination};
+    },
     /** Points the saved references at a verified copy of the SAME recovery key
      * (a 0.1.60 key moved off a folder that syncs to the cloud). Nothing else
      * in them changes; a file that holds another key is refused. */
@@ -683,12 +860,7 @@ export function createBackupScheduleHost(host) {
       if(!b)return false;
       let s;try{s=coordinator.status();}catch{return null;}
       if(!receiptCurrent(s,b))return false;
-      try{
-        if(b.installationIdentity!==currentIdentity(b.installationIdentity,b.stableIdentity?.installation,host.installation()))return false;
-        if(!keyCurrent(b))return false;
-        if(!lstatSync(b.destination).isDirectory()||realpathSync(b.destination)!==b.destination||currentIdentity(b.destinationIdentity,b.stableIdentity?.destination,b.destination)!==b.destinationIdentity)return false;
-        return true;
-      }catch(error){return ["ENOENT","ENOTDIR"].includes(error?.code)||error?.message==="BACKUP_REFERENCE_CHANGED"?false:null;}
+      const state=bindingState(b);return state==="unknown"?null:state==="current";
     },
     async latestVerifiedArtifact(){
       if(running||activePhases.has(coordinator.status().phase))throw Error("BACKUP_BUSY");
@@ -742,8 +914,35 @@ export function createBackupScheduleHost(host) {
       if(verdict.kind==="cancel")coordinator.abandonUpgradeInstall(p.handoffId,runningVersion,p.candidate.candidateId);
       return {...verdict,handoffId:p.handoffId,candidateId:p.candidate.candidateId,version:p.candidate.version};
     },
+    // Recovery already owns the offline workspace. A retry gets a fresh job and archive.
+    async retryUpgradeOffline(failed){
+      if(running)throw Error("BACKUP_BUSY");
+      running=true;
+      try{
+        const candidate=checkedCandidate(failed.job.handoff.upgrade);
+        await assertUpgradeAllowed(candidate);
+        const b=await checked();
+        const requirement=spaceRequirement(await spaceInputs(coordinator.status(),b));
+        const s=coordinator.status();
+        if(s.phase!=="needs-review"||s.job.id!==failed.job.id||s.revision!==failed.revision||s.restoreDeferred||host.shutdownStarted?.())throw Error("BACKUP_HANDOFF_CHANGED");
+        const intent={version:1,id:randomUUID(),bindingRevision:hash(b),installationIdentity:b.installationIdentity,expiresAt:now()+30*60000,upgrade:candidate};
+        if(requirement.short)throw Error("BACKUP_DISK_FULL");
+        coordinator.prepareUpgrade(candidate,intent,s.job.id);
+        coordinator.armHandoff(intent.id);
+        await captureArmed(false,chooseBudget(s),true);
+      }finally{running=false;}
+    },
+    dismissFailedUpgrade(failed){
+      const s=coordinator.status();
+      if(running||s.phase!=="needs-review"||s.job.id!==failed.job.id||!s.job.handoff?.upgrade||s.restoreDeferred)throw Error("BACKUP_HANDOFF_CHANGED");
+      coordinator.clearReview(failed.revision);
+    },
     async markUpgradeInstallRequested(candidate){const v=await verifyUpgrade(candidate);coordinator.requestUpgradeInstall(v.handoffId,v.candidate,v.bindingRevision,v.installationIdentity);return {status:"continue"};},
-    async completeUpgrade(currentVersion){const p=pendingUpgrade();if(!p)throw Error("BACKUP_UPGRADE_REJECTED");const v=await verifyUpgrade(p.candidate);coordinator.completeUpgrade(v.handoffId,currentVersion,v.candidate,v.bindingRevision,v.installationIdentity);},
+    abandonRequestedInstall(version,p){coordinator.abandonUpgradeInstall(p.handoffId,version,p.candidate.candidateId);},
+    async completeUpgrade(currentVersion){
+      const v=await verifyUpgrade(pendingUpgrade()?.candidate,true);
+      coordinator.completeUpgrade(v.handoffId,currentVersion,v.candidate,v.bindingRevision,v.installationIdentity);
+    },
     returnUpgradeToWorkspace(){const p=pendingUpgrade();if(!p)throw Error("BACKUP_UPGRADE_REJECTED");coordinator.cancelUpgrade(p.handoffId);},
     completeReturn(){const s=coordinator.status();if(s.phase==="return-pending"&&s.job?.handoff)coordinator.completeReturn(s.job.handoff.id);},
     /** One act of setup. Before this, turning on backups cost four native
@@ -806,7 +1005,7 @@ export function createBackupScheduleHost(host) {
       const takeBack=()=>{if(!created)return null;let gone=false;try{gone=host.discardRecoveryKey?.(created.file)===true;}catch{gone=false;}return gone?null:{label:path.basename(created.file),publicKey:created.publicKey,folder:path.basename(path.dirname(created.file))};};
       let settled=false;
       try{
-      const key=readBackupIdentity(keyFile,installation);if(!key.recipient)throw Error("BACKUP_IDENTITY_HEADER_REQUIRED");
+      const key=readBackupIdentity(keyFile,installation,target);if(!key.recipient)throw Error("BACKUP_IDENTITY_HEADER_REQUIRED");
       // The one confirmation. It names the folder, the key and where the key
       // was put, and it is where the person consents to Murage closing and
       // reopening its own window for a backup.
@@ -814,8 +1013,11 @@ export function createBackupScheduleHost(host) {
       const keyNote=created?{label:path.basename(resolvedKey),publicKey:created.publicKey,folder:path.basename(path.dirname(resolvedKey))}:null;
       if(!firstRun&&!await host.confirmReferences({destination:path.basename(target),recoveryKey:path.basename(resolvedKey),recoveryKeyFolder:path.dirname(resolvedKey),createdKey:Boolean(created)})){const left=takeBack();settled=true;return {cancelled:true,...(left?{created:left}:{})};}
       const b={version:1,installationIdentity:installationIdentity(bound),installationRef:"installation-"+hash(bound).slice(0,24),destinationRef:randomUUID(),recoveryRef:randomUUID(),destination:target,destinationIdentity:installationIdentity(target),keyFile:resolvedKey,keyFingerprint:hash(fingerprint(keyFile)),stableIdentity:stableIdentity(bound,target,resolvedKey),recipient:key.recipient,allowIdleRestart:false,allowClosedApp:false};
+      const fresh=coordinator.status().revision===0&&!await read();
       await host.writeProtected(BACKUP_SCHEDULE_BINDINGS_KEY,JSON.stringify(b));
+      newBinding=fresh?b.recoveryRef:undefined;
       settled=true;
+      if(existingKey)host.rememberKeyFile?.(b.keyFile);
       setUpNote=keyNote;
       }finally{if(!settled)takeBack();}
       }finally{running=false;}
@@ -846,10 +1048,13 @@ export function createBackupScheduleHost(host) {
       // (installationIdentity(host.installation())) and earlier releases
       // stored, so their bindings and remote reference stay valid.
       const bound=realpathSync(host.installation());
-      const key=readBackupIdentity(keyFile,installation);if(!key.recipient)throw Error("BACKUP_IDENTITY_HEADER_REQUIRED");
+      const key=readBackupIdentity(keyFile,installation,target);if(!key.recipient)throw Error("BACKUP_IDENTITY_HEADER_REQUIRED");
       if(!await host.confirmReferences())return {cancelled:true};
       const b={version:1,installationIdentity:installationIdentity(bound),installationRef:"installation-"+hash(bound).slice(0,24),destinationRef:randomUUID(),recoveryRef:randomUUID(),destination:target,destinationIdentity:installationIdentity(target),keyFile:realpathSync(keyFile),keyFingerprint:hash(fingerprint(keyFile)),stableIdentity:stableIdentity(bound,target,realpathSync(keyFile)),recipient:key.recipient,allowIdleRestart:false,allowClosedApp:false};
+      const fresh=coordinator.status().revision===0&&!await read();
       await host.writeProtected(BACKUP_SCHEDULE_BINDINGS_KEY,JSON.stringify(b));
+      host.rememberKeyFile?.(b.keyFile);
+      newBinding=fresh?b.recoveryRef:undefined;
       }finally{running=false;}
       // As in setUpBackups: a status read while still preparing reports pending:true.
       return publicStatus();
@@ -876,7 +1081,10 @@ export function createBackupScheduleHost(host) {
       if(wasEnabled&&!schedule.enabled&&!firstRunRecord()){try{coordinator.recordFirstRun?.({state:"off"});}catch{/* the harness re-derives from the schedule */}}
       void firstRunChanged();
       }finally{running=false;}
-      start();return publicStatus();
+      if(input.enabled&&expectedRevision===0&&newBinding&&input.recoveryRef===newBinding&&input.closedApp===undefined&&changeId===undefined)
+        try{await host.applyClosedDefault?.();}catch{/* The daily schedule works independently of the OS job. */}
+      // Changing settings is activity. Wait for the next idle check.
+      start(false);return publicStatus();
     },
   };
 }

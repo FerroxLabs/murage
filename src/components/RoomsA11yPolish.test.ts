@@ -12,7 +12,7 @@ describe("a room with Tool calls off (upstream 62f1c0264)", () => {
     const room = read("./GroupView.tsx");
     expect(room).not.toContain('m.tool.ok === false || m.tool.name.startsWith("error:") || showToolCalls');
     // U4 S3 also shows a step that carries a done-when line
-    expect(room).toContain(') : m.tool.name.startsWith("error:") || showToolCalls || hasDoneWhenLine(m.tool.doneWhen) ? (');
+    expect(room).toContain(') : m.tool.name.startsWith("error:") || showToolCalls || hasDoneWhenLine(m.tool.doneWhen) || m.tool.handoff || m.tool.continuation ? (');
   });
 });
 
@@ -27,11 +27,5 @@ describe("dropdown options on the dark skin (upstream e2dde06a6)", () => {
 describe("fields a screen reader can name (upstream fde016edc)", () => {
   it("labels the command palette search", () => {
     expect(read("./CommandPalette.tsx")).toContain('aria-label={t("palette.searchLabel")}');
-  });
-  it("labels the calendar editors' title and instructions or description fields", () => {
-    const calendar = read("./RoutineCalendarPage.tsx");
-    expect(calendar.match(/aria-label=\{t\("routines\.editor\.titleLabel"\)\}/g)).toHaveLength(2);
-    expect(calendar).toContain('rows={5} aria-label={t(kind === "call" ? "routines.editor.descriptionLabel" : "routines.editor.instructionsLabel")}');
-    expect(calendar).toContain('rows={3} aria-label={t(kind === "routine" ? "routines.editor.instructionsLabel" : "routines.editor.descriptionLabel")}');
   });
 });

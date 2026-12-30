@@ -154,3 +154,41 @@ it("a reconnect while a reply waits for its receipt sends the next reply once an
   const records = committedLedgerRecords(ledgerFilesIn(join(f.dir, "channels/slack"))[0]!) as Array<{ deliveryId: string; state: string }>;
   expect(records.map(r => [r.deliveryId.split(":").at(-1), r.state])).toEqual([["EvONE", "uncertain"], ["EvTHREE", "sent"]]);
 });
+
+it("a reconnect while a limit notice waits for its receipt does not send the notice again", async () => {
+  const f = fixture(); await f.pair();
+  const waiting = { status: "queued", output: "", notice: "The engine is at its limit. This starts when it resets." };
+  f.result.mockReturnValue(waiting);
+  let receipt!: (sent: { channel: string; ts: string }) => void;
+  f.sendText.mockImplementationOnce(() => new Promise(resolve => { receipt = resolve; }));
+  vi.useFakeTimers();
+  await f.emit(f.raw("first", "EvONE"));
+  const texts = () => f.sendText.mock.calls.map(call => call[0].text);
+  expect(texts()).toEqual([waiting.notice]);
+  f.health.at(-1)!("disconnected");
+  await vi.advanceTimersByTimeAsync(2000); expect(f.service.status()).toMatchObject({ state: "connected", enabled: true });
+  await f.service.tick();
+  receipt({ channel: "DOWNER", ts: "1.3" }); await flush();
+  await f.service.tick();
+  expect(texts()).toEqual([waiting.notice]);
+});
+
+it("delivers a long Slack answer in order once across a retry of the second part", async () => {
+  const f = fixture(); await f.pair();
+  const output = "x".repeat(3975) + "🌱" + "x".repeat(12000) + "last";
+  f.result.mockReturnValue({ status: "completed", output });
+  f.sendText.mockResolvedValueOnce({ channel: "DOWNER", ts: "1.1" }).mockRejectedValueOnce(new ChannelSendError("offline", false));
+  const message = f.raw("long answer");
+  await f.emit(message); await f.service.tick();
+  expect(f.sendText).toHaveBeenCalledTimes(2);
+  f.options.now = () => 1000010000;
+  await f.service.stop();
+  const restarted = new SlackService(f.options); services.push(restarted); await restarted.resume(); await restarted.tick();
+  await f.emit(message); await restarted.tick();
+  const parts = f.sendText.mock.calls.map(([input]) => input.text);
+  expect(parts[1]).toBe(parts[2]);
+  parts.splice(1, 1);
+  expect(parts.every(part => part.length <= 4000 && !/\p{Surrogate}/u.test(part))).toBe(true);
+  expect(parts.map(part => part.replace(/^\(\d+\/\d+\)\n/, "")).join("")).toBe(output);
+  expect(f.enqueue).toHaveBeenCalledTimes(1);
+});

@@ -15,7 +15,9 @@ export function SettingsAddressLink({ address, children }: { address: SettingsAd
   if (!store) return <span>{children}</span>;
   const { state, dispatch } = store;
   const botIds = state.bots.map((bot) => bot.id);
-  const selectedBotId = state.selectedId && botIds.includes(state.selectedId) ? state.selectedId : null;
+  // Inside a bot's settings "this bot" is the one shown there, which need not be the one in the chat.
+  const inView = state.settingsOpen && state.settingsBotId ? state.settingsBotId : state.selectedId;
+  const selectedBotId = inView && botIds.includes(inView) ? inView : null;
   if (address.scope === "bot" && !(address.botId ? botIds.includes(address.botId) : selectedBotId)) return <span>{children}</span>;
   const open = () => {
     void import("@/lib/open-settings-address")

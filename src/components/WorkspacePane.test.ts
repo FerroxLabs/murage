@@ -35,7 +35,9 @@ describe("first paint", () => {
     const markup = render({ pane: pane([{ type: "show" }]) });
     expect(markup).toContain('data-testid="workspace-pane-scope"');
     expect(markup).toContain("Research bot · Weekly report");
-    expect(markup).toContain("Open a file from the list to preview it here.");
+    // The list has the panel to itself; only a full page has an empty place for a file, and says so.
+    expect(markup).not.toContain("Open a file from the list to preview it here.");
+    expect(render({ pane: pane([{ type: "show" }, { type: "setExpanded", expanded: true }]) })).toContain("Open a file from the list to preview it here.");
     expect(render({ pane: pane([{ type: "show" }]), scope: null })).toContain("Select a conversation to see its workspace.");
     expect(scopeLabel(bots, scopeB)).toBe("Ops bot · this task");
   });
@@ -52,7 +54,7 @@ describe("first paint", () => {
     const expanded = render({ pane: pane([{ type: "show" }, { type: "setExpanded", expanded: true }]) });
     expect(expanded).toContain('data-layout="expanded"');
     expect(expanded).not.toContain('role="separator"');
-    expect(expanded).toContain('aria-label="Show chat beside the file"');
+    expect(expanded).toContain('aria-label="Show beside the chat"');
 
     const compact = render({ pane: pane([{ type: "show" }]), narrow: true });
     expect(compact).toContain('data-layout="compact"');
@@ -60,7 +62,7 @@ describe("first paint", () => {
     expect(compact).toContain("Back to chat");
     expect(compact).not.toContain('role="separator"');
     expect(compact).not.toMatch(/<aside[^>]*\shidden/);
-    const constrained = render({ pane: pane([{ type: "show" }, { type: "setCompact", compact: true }]), narrow: undefined });
+    const constrained = render({ pane: pane([{ type: "show" }, { type: "setCompact", compact: true, covers: true }]), narrow: undefined });
     expect(constrained).toContain('data-layout="compact"');
     expect(constrained).toContain("absolute inset-0 z-40 w-full");
     // Back to chat hides the pane but keeps it mounted, so its drafts survive.

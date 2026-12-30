@@ -1,3 +1,7 @@
+import { ErrorCard } from "./ui/ErrorCard";
+import { Button } from "./ui/Button";
+import { t } from "@/lib/i18n";
+import { CircleAlert } from "lucide-react";
 import { Component, type ErrorInfo, type ReactNode } from "react";
 
 /**
@@ -31,28 +35,19 @@ export class RootErrorBoundary extends Component<{ children: ReactNode }, { erro
   render() {
     const { error, stack } = this.state;
     if (!error) return this.props.children;
-    return (
-      <div className="flex h-full w-full items-center justify-center bg-app p-8">
-        <div className="flex w-full max-w-[560px] flex-col gap-4 rounded-2xl border border-hairline/60 bg-panel p-6">
-          <div>
-            <div className="text-[16px] font-medium text-ink">Murage hit an error and stopped drawing</div>
-            <div className="mt-1 text-[13px] leading-relaxed text-ink-secondary">
-              Your conversations and settings are on disk and were not touched. Reloading the window loses nothing.
-            </div>
-          </div>
-          <pre className="max-h-[220px] overflow-auto whitespace-pre-wrap rounded-xl bg-inset p-3 font-mono text-[11.5px] leading-relaxed text-ink-secondary">
-            {String(error?.stack || error?.message || error)}
-            {stack ? `\n${stack}` : ""}
-          </pre>
-          <button
-            type="button"
-            onClick={() => window.location.reload()}
-            className="self-start rounded-lg bg-accent px-4 py-2 text-[14px] font-medium text-white"
-          >
-            Reload
-          </button>
-        </div>
+    // Keep recovery usable even if loading the active language failed.
+    const words = (key: Parameters<typeof t>[0], fallback: string) => {
+      try { return t(key) || fallback; } catch { return fallback; }
+    };
+    return <div role="alert" className="flex h-full overflow-y-auto bg-app p-4">
+      <div className="m-auto w-full max-w-[560px]">
+        <ErrorCard standalone tone="bad" icon={CircleAlert}
+          title={words("ux.face-g6c.err.window.title", "This window stopped working")}
+          text={words("ux.face-g6c.err.window.text", "Your saved chats and settings stay. Unfinished edits may be lost.")}
+          details={[String(error?.stack || error?.message || error), stack].filter(Boolean).join("\n")}
+          detailsLabel={words("providerError.details", "Technical details")}
+          action={<Button kind="primary" onClick={() => window.location.reload()}>{words("ux.face-g6c.err.reload", "Reload")}</Button>} />
       </div>
-    );
+    </div>;
   }
 }

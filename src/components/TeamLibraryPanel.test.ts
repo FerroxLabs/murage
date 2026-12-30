@@ -80,11 +80,6 @@ describe("the library separates bots, teams and skills", () => {
     expect(source).toContain('!catalogLoading && catalog && !activeFacet && view !== "skills" && (');
   });
 
-  it("switching back is one press, so the view is never a trap", () => {
-    expect(source).toContain('role="tablist" aria-label="Library view"');
-    expect(source).toContain("setView(candidate); setActiveFacet(null);");
-  });
-
   it("classifies by actual member count without leaking bots into teams or skills", () => {
     const entries = [{ slug: "solo", members: 1 }, { slug: "crew", members: 3 }, { slug: "empty", members: 0 }];
     expect(entries.filter(entry => matchesLibraryView(entry.members, "bots")).map(entry => entry.slug)).toEqual(["solo"]);

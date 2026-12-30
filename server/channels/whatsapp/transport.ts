@@ -72,6 +72,7 @@ export interface WhatsAppTransport {
   /** Best-effort logout from WhatsApp (the service wipes local data after). */
   unlink(): Promise<void>;
   revoke?(chatId: string): void;
+  /** The phone that is connected right now; null while none is. */
   self(): { pn: string; lid?: string } | null;
   resolve: LidMapping;
   /** Puts ids on disk before any send (design 5.5 echo rule). */
@@ -131,6 +132,7 @@ export class BridgeTransport implements WhatsAppTransport {
   }
 
   private onLifecycle(event: HostLifecycle): void {
+    if (event.kind === "exited") this.selfIdentity = null;
     if (event.kind === "exited" && event.respawnInMs !== null) this.handlers?.onHealth({ state: "retry", retryInMs: event.respawnInMs });
     else if (event.kind === "key-unavailable") this.handlers?.onHealth({ state: "blocked", blockedReason: "credential-store", retryInMs: event.respawnInMs });
     else if (event.kind === "handshake-timeout" || event.kind === "unresponsive") this.handlers?.onNote?.({ kind: "fatal", message: event.kind });
@@ -141,7 +143,8 @@ export class BridgeTransport implements WhatsAppTransport {
       case "qr": this.linkListener?.({ kind: "qr", text: message.text, version: message.version, issuedAt: message.issuedAt }); return;
       case "pairing-code": this.linkListener?.({ kind: "pairing-code", code: message.code, phone: message.phone }); return;
       case "connection":
-        if (message.self) this.selfIdentity = message.self;
+        // The bridge names its last known phone in every state; only `connected` proves which one answered.
+        this.selfIdentity = message.state === "connected" ? message.self ?? this.selfIdentity : null;
         this.handlers?.onHealth({
           state: message.state, ...(message.self ? { self: message.self } : {}), ...(message.decision ? { decision: message.decision } : {}),
           ...(message.blockedReason ? { blockedReason: message.blockedReason } : {}), ...(message.attempt !== undefined ? { attempt: message.attempt } : {}),

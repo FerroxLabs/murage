@@ -289,7 +289,7 @@ describe("a wrong email on the hello card", () => {
   it("is wired to leaving the box, to Enter in both boxes and to the button", () => {
     const source = readFileSync(fileURLToPath(new URL("./FirstRunHelloCard.tsx", import.meta.url)), "utf8");
     expect(source).toContain("onBlur={() => setEmailChecked(true)}");
-    expect(source.match(/if \(event\.key === "Enter"\) \{\s*event\.preventDefault\(\);\s*void save\(\);/g)).toHaveLength(2);
+    expect(source.match(/if \(enterSaves\(event\)\) \{\s*event\.preventDefault\(\);\s*void save\(\);/g)).toHaveLength(2);
     expect(source).toContain('if (next === "check-email") setEmailChecked(true);');
     // the button stays pressable for a wrong email, so pressing it can say why
     expect(source).toContain("disabled={busy || !name.trim()}");

@@ -114,6 +114,7 @@ it("the .zip recovery file keeps a bot's shortcuts and real names, and restores 
   const colon = process.platform !== "win32";
   if (colon) writeFileSync(join(desk, "log 10:30.txt"), "timestamped\n");
   mkdirSync(join(desk, "node_modules", "dep"), { recursive: true }); writeFileSync(join(desk, "node_modules", "dep", "a.js"), "x");
+  writeFileSync(join(desk, "package.json"), JSON.stringify({ dependencies: { dep: "1" } }));
   try {
     const saved = await writeInstallationArchive(f.data, join(f.parent, "recovery.zip"));
     expect(saved.manifest.skipped).toEqual([{ path: "workspaces/bot/node_modules", reason: "rebuildable" }]);
@@ -132,6 +133,7 @@ it("the .zip recovery file's list of left-out items names whose folder they were
   const f = backupFixture();
   mkdirSync(join(f.data, "workspaces", "bot", "node_modules", "dep"), { recursive: true });
   writeFileSync(join(f.data, "workspaces", "bot", "node_modules", "dep", "a.js"), "x");
+  writeFileSync(join(f.data, "workspaces", "bot", "package.json"), JSON.stringify({ devDependencies: { dep: "1" } }));
   try {
     const result = await installationRecoveryCommand(["backup", "--data-dir", f.data, "--output", join(f.parent, "recovery.zip")]);
     expect(result.skipped).toEqual({ count: 1, items: [{ path: "workspaces/bot/node_modules", reason: "rebuildable" }], bots: { bot: "Fixture" } });

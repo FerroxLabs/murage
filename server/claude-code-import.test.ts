@@ -1058,6 +1058,25 @@ describePosix("the route and the key", () => {
     expect((await post(desktop, { scope: "both", dryRun: true })).status).toBe(409);
   });
 
+  it("A13 discovery returns only directory presence on the desktop, without reading inside or enabling import", async () => {
+    const folder = join(fixture.info.dataDir, ".claude");
+    const probe = { checkFolder: true };
+    const check = async () => JSON.parse((await post(desktop, probe)).text);
+    expect(await check()).toEqual({ available: false });
+    symlinkSync(fixture.info.dataDir, folder, "dir");
+    try { expect(await check()).toEqual({ available: false }); }
+    finally { rmSync(folder); }
+    mkdirSync(folder, { mode: 0o000 });
+    try {
+      expect(await check()).toEqual({ available: true });
+      expect([403, 404]).toContain((await post({}, probe)).status);
+      expect((await post(desktop, { scope: "both", dryRun: false })).status).toBe(409);
+    } finally { chmodSync(folder, 0o700); }
+    const save = (enabled: boolean) => fetch(`${fixture.info.url}/api/config`, { method: "PATCH", headers: { ...desktop, "content-type": "application/json" }, body: JSON.stringify({ claudeCodeImport: { enabled } }) });
+    expect((await save(false)).ok).toBe(true);
+    expect(await check()).toEqual({ available: false });
+  });
+
   it("refuses anyone who is not the desktop before a file is touched", async () => {
     const none = await post({}, { scope: "both", dryRun: true });
     expect([403, 404]).toContain(none.status);

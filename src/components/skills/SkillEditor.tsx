@@ -7,6 +7,7 @@
 // formatting that editor can't keep exactly opens as plain text instead.
 // The header block a bot reads is rebuilt on the server from these fields
 // and is never shown here.
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { ChevronLeft } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -54,6 +55,7 @@ export function SkillEditor({ skill, note, library, saveLabel = "Save", copyOnSa
   const inFlight = useRef(false);
   const [plain, setPlain] = useState(initialBody);
   const [richBody, setRichBody] = useState(initialBody);
+  useFrameDraft(name !== skill.name || description !== skill.description || (rich ? richBody : plain) !== initialBody);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {

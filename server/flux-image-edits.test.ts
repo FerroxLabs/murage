@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ImageGenerationService, type ImageReference } from "./image-generation.ts";
 import { ImageOperations, imageReferences } from "./image-operations.ts";
 import { Store } from "./store.ts";
@@ -13,6 +13,9 @@ import { describeArtifact } from "./artifacts.ts";
 import { managedImageOutputPath } from "./output-publication.ts";
 import { serviceDecisionFixture } from "./testing/service-decision-fixture.ts";
 
+// These use flux-image-fast, which Flux ends on 2027-01-04.
+beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-28T12:00:00Z") }); });
+afterEach(() => { vi.useRealTimers(); });
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=", "base64");
 const reference = { bytes: png, mime: "image/png" as const };
 const request = { connectionId: "flux", operation: "edit", prompt: "A blue winter jacket in a snowy park" };
@@ -87,7 +90,7 @@ it("B16 verifies all twelve GPT25 aliases and preserves provider-specific qualit
  }
  for (const provider of ["openai", "xai"] as const) {
   const f = fixture(), service = new ImageGenerationService({ resolveConnection: () => ({ id: provider, provider, apiKey: "FAKE", revision: "1" }), connectionIds: () => [provider], fetch: f.fetcher });
-  for (const quality of ["xhigh", "max"]) await expect(service.generate({ connectionId: provider, prompt: "fixture", quality, ...(provider === "xai" ? { model: "grok-imagine-image-2.0" } : {}) }, f.hooks)).rejects.toMatchObject({ code: "unsupported-quality" });
+  for (const quality of ["xhigh", "max"]) await expect(service.generate({ connectionId: provider, prompt: "fixture", quality, model: provider === "xai" ? "grok-imagine-image-2.0" : "gpt-image-2" }, f.hooks)).rejects.toMatchObject({ code: "unsupported-quality" });
   expect(f.fetcher).not.toHaveBeenCalled();
  }
 });

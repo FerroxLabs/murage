@@ -8,7 +8,7 @@
 // on the reading connection, has ANOTHER connection commit, and asserts through the site's production entry point that the commit is
 // seen. One row per site (SITES.md in the lane's job dir); every row is RED on cfd7934ad2, where the site read the shadowed form.
 import { useOutsideStoreFixture } from "./testing/outside-store-fixture.ts";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -47,8 +47,7 @@ function access() {
 beforeEach(() => {
   thawRootSetWritesForTest(true);
   closeDatabase();
-  removeTempDirSync(DATA_DIR);
-  mkdirSync(DATA_DIR, { recursive: true });
+  removeTempDirSync(DATA_DIR, { keepRoot: true });
   ensureDirs();
   setMemoryMode("active");
   reconcileMemoryRoster(roster);

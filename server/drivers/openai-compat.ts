@@ -2,7 +2,7 @@ import { registerBusyloopPayloadSite, fluxRouteFor } from "../../shared/flux-rou
 import { inspectFluxResponse } from "./flux-busyloop-readers.ts";
 // Transcript-replay driver for OpenRouter, Groq, Together, llama.cpp, and
 // other endpoints that speak the OpenAI chat-completions contract.
-import { assertProviderKey, keyIssuer } from "../../electron/provider-connections.mjs";
+import { assertProviderKey, keyIssuer, PROVIDER_PRESETS } from "../../electron/provider-connections.mjs";
 import { endpointProvider } from "./endpoint-provider.ts";
 import type { ModelCatalog, ProviderDriver } from "../contracts.ts";
 import { createOpenAIChatRuntime } from "./openai-chat.ts";
@@ -101,6 +101,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
       input.environment[config.apiKeyEnv] ??
       (ownKeyVariable ? process.env[config.apiKeyEnv] : undefined) ??
       "";
+    apiKey = apiKey.trim();
     let credentialMismatch = false;
     // Never send a key whose own prefix names another provider (Google's
     // included) to a named provider's endpoint. Repair requires an explicit
@@ -136,11 +137,11 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
     // test still chats. Kept apart from the endpoint's own catalog.
     let localOptions: ModelCatalog["options"] = [];
     const withLocal = (base: ModelCatalog): ModelCatalog => {
+      if (!apiKey) return { default: localOptions[0]?.id ?? "", options: localOptions };
       const ids = new Set(base.options.map((option) => option.id));
       const extra = localOptions.filter((option) => !ids.has(option.id));
       if (!extra.length) return base;
-      // With no key for the endpoint, a local model is the only one that can answer.
-      return { default: apiKey ? base.default : extra[0].id, options: [...base.options, ...extra] };
+      return { default: base.default, options: [...base.options, ...extra] };
     };
     const localEnv = { ...process.env, ...input.environment };
     // The catalog refresh is daily; a server added in Settings → Models should
@@ -212,6 +213,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
       driverKind: DRIVER_KIND,
       apiKey,
       apiUrl: config.url,
+      customEndpoint: !Object.values(PROVIDER_PRESETS).some(({ baseUrl }) => baseUrl === config.url),
       models: currentModels,
       refreshModels: fetchModels,
       localEndpoint,

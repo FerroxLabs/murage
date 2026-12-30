@@ -130,7 +130,7 @@ describe("remoteFailureSentence copy", () => {
   it("has a sentence for every reason and obeys the copy rules", () => {
     const reasons = [
       "needs-sign-in", "needs-key", "key-rejected", "sign-in-ended", "needs-more-access", "not-found", "unreachable", "wrong-address", "moved",
-      "https-required", "local-confirm", "address-changed", "blocked-address", "server-error", "no-answer", "session-gone", "cancelled",
+      "https-required", "local-confirm", "address-changed", "blocked-address", "server-error", "no-answer", "session-gone", "cancelled", "refused",
     ] as const;
     for (const reason of reasons) {
       for (const needs of ["this-computer", "local-network"] as const) {
@@ -291,7 +291,16 @@ describe("probeRemoteMcp against the fake server", () => {
     // server-error
     fake.options.mcpFailStatus = 503;
     expect(await probeRemoteMcp({ url: fake.mcpUrl, ...local })).toMatchObject({ ok: false, reason: "server-error" });
-    fake.options.mcpFailStatus = 418;
+    // refused: the service is there and says no for a reason of its own (400 only after the older transport found nothing either)
+    for (const status of [418, 402, 406, 422, 400]) {
+      fake.options.mcpFailStatus = status;
+      const refused = await probeRemoteMcp({ url: fake.mcpUrl, ...local });
+      expect(refused).toMatchObject({ ok: false, reason: "refused", error: `127.0.0.1 answered, but refused the request (code ${status}). Check your account and settings with that service, then test again.` });
+      expect(JSON.stringify(refused)).not.toContain("UPSTREAM");
+    }
+    fake.options.mcpFailStatus = 429;
+    expect(await probeRemoteMcp({ url: fake.mcpUrl, ...local })).toMatchObject({ ok: false, reason: "refused", error: expect.stringContaining("too many requests") });
+    fake.options.mcpFailStatus = 410;
     expect(await probeRemoteMcp({ url: fake.mcpUrl, ...local })).toMatchObject({ ok: false, reason: "wrong-address" });
     fake.options.mcpFailStatus = undefined;
     // no-answer: 20 s total, shortened here

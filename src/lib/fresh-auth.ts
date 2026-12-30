@@ -122,7 +122,8 @@ export interface DecideContext { threadId: string; requestId: string; decision?:
  * and then a spoken yes) joins the first: starting a second challenge would cancel the Face ID prompt the
  * owner is already looking at, and the joined caller must still hear how the first one ended. The join is
  * never an approval by itself. A Deny is never held. */
-const pendingAllows = new Map<string, Promise<{ failed: boolean; error?: unknown }>>();
+type DecisionResult = { failed: true; error: unknown } | { failed: false; body: unknown };
+const pendingAllows = new Map<string, Promise<DecisionResult>>();
 
 /** What a call site runs for an Allow: respond with fresh auth, and sort the
  * outcome. A Face ID cancel is not an error (the card stays pending); every
@@ -140,7 +141,7 @@ const deliveryCode = (error: unknown): DeliveryCode | undefined => {
 export async function decideWithFreshAuth(
   post: (extra?: Record<string, unknown>) => Promise<unknown>,
   context: DecideContext,
-  report: { onError?: (message: string, code?: FreshAuthCode | DeliveryCode) => void; /** The answer was posted (after a signed retry too). */ onSuccess?: () => void; showError: (error: unknown) => void },
+  report: { onError?: (message: string, code?: FreshAuthCode | DeliveryCode) => void; /** The answer was posted (after a signed retry too). */ onSuccess?: (body: unknown) => void; showError: (error: unknown) => void },
 ): Promise<void> {
   const key = context.decision ? `${context.threadId}\n${context.requestId}` : "";
   const sort = (error: unknown, shown: boolean) => {
@@ -152,24 +153,18 @@ export async function decideWithFreshAuth(
     report.onError?.(error instanceof Error ? error.message : String(error), error instanceof FreshAuthError ? error.code : deliveryCode(error));
   };
   const joined = key ? pendingAllows.get(key) : undefined;
-  if (joined) {
-    const outcome = await joined;
-    if (outcome.failed) sort(outcome.error, true);
-    else report.onSuccess?.();
-    return;
-  }
-  const run = (async (): Promise<{ failed: boolean; error?: unknown }> => {
+  const run = joined ?? (async (): Promise<DecisionResult> => {
     try {
-      await respondWithFreshAuth(post, { threadId: context.threadId, requestId: context.requestId, card: context.card, decision: context.decision, reason: freshAuthReason(context.card, context.botName), onDevicePrompt: context.onDevicePrompt });
-      return { failed: false };
+      const body = await respondWithFreshAuth(post, { threadId: context.threadId, requestId: context.requestId, card: context.card, decision: context.decision, reason: freshAuthReason(context.card, context.botName), onDevicePrompt: context.onDevicePrompt });
+      return { failed: false, body };
     } catch (error) {
       return { failed: true, error };
     } finally {
       if (key) pendingAllows.delete(key);
     }
   })();
-  if (key) pendingAllows.set(key, run);
+  if (key && !joined) pendingAllows.set(key, run);
   const outcome = await run;
-  if (outcome.failed) sort(outcome.error, false);
-  else report.onSuccess?.();
+  if (outcome.failed) sort(outcome.error, Boolean(joined));
+  else report.onSuccess?.(outcome.body);
 }

@@ -47,6 +47,8 @@ export interface PhoneAdapter {
   readonly capabilities: Readonly<Record<SettingKey, boolean>>;
   setup(): Promise<{ numbers: PhoneNumberInfo[] }>;
   applySettings(revision: Revision): Promise<string>;
+  /** Move this revision's assistant to the model a new one gets. Nothing else about it is written. */
+  changeModel?(revision: Revision): Promise<void>;
   deleteAssistant(assistantId: string): Promise<void>;
   /** Whether the account of the key now held has this assistant. */
   hasAssistant?(assistantId: string): Promise<boolean>;
@@ -174,7 +176,7 @@ export function vapiAssistantBody(revision: Revision): Record<string, unknown> {
   const s = revision.settings;
   return {
     name: `Murage caller r${revision.number}`,
-    model: { provider: "openai", model: "gpt-4o", messages: [{ role: "system", content: callTemplate(s) }], tools: [{ type: "endCall" }] },
+    model: { provider: "openai", model: "gpt-6-luna", messages: [{ role: "system", content: callTemplate(s) }], tools: [{ type: "endCall" }] },
     maxDurationSeconds: s.maxSeconds,
     artifactPlan: { recordingEnabled: s.recordAudio },
     monitorPlan: { ...MONITOR_OFF },
@@ -246,6 +248,11 @@ export class VapiAdapter implements PhoneAdapter {
     const id = raw && typeof raw === "object" ? str((raw as Record<string, unknown>).id) : undefined;
     if (!id) throw new PhoneCallError("vendor_refused");
     return id;
+  }
+
+  async changeModel(revision: Revision): Promise<void> {
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(revision.assistantId ?? "")) throw new PhoneCallError("vendor_refused");
+    await phoneVendorFetch(this.fetchImpl, "PATCH", `/assistant/${revision.assistantId}`, { model: vapiAssistantBody(revision).model });
   }
 
   async deleteAssistant(assistantId: string): Promise<void> {

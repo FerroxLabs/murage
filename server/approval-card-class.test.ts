@@ -146,7 +146,21 @@ describe("1.4: the why-line per class", () => {
     // NOLIMITS-WIPE-WORD B: a reader failure is never said to wipe this computer; a wipe the reader found is
     expect(why({ verdict: { source: "always-ask" } }, "unlimited", { rule: "unreadable" })?.key).toBe("ux.l1.why.unreadable");
     for (const level of ["ask", "auto", "full", "unlimited"] as const) expect(why({ verdict: { source: "always-ask" } }, level, { rule: "unreadable" })?.key).toBe("ux.l1.why.unreadable");
-    for (const rule of ["delete-root", "delete-home", "delete-system-folder", "disk-erase", "fork-bomb", "unknown-target"]) expect(why({ verdict: { source: "always-ask" } }, "unlimited", { rule })?.key).toBe("ux.l1.why.alwaysAsk");
+    for (const rule of ["delete-root", "delete-home", "delete-system-folder", "disk-erase", "fork-bomb"]) expect(why({ verdict: { source: "always-ask" } }, "unlimited", { rule })?.key).toBe("ux.l1.why.alwaysAsk");
+    // #30: the rules Full access and No limits run are no wipe and do not ask at every level; the held note says what they are
+    for (const rule of ["unknown-target", "protected-path", "own-always-ask publish_site", "engine-picture imagegen", "D3-command-cwd"]) expect(why({ verdict: { source: "always-ask" } }, "auto", { rule }), rule).toBeUndefined();
+    // releases #9: a call the engine named nothing about; a stamp that failed its check is not that
+    const unproven = (reason: string) => why({ verdict: { source: "unread-call" } }, "full", { rule: `the tool this runs cannot be proven: ${reason}` })?.key;
+    expect(unproven('an engine tool of kind "other" names nothing it runs')).toBe("ux.l1.why.unnamedCall");
+    expect(unproven("an engine tool with no kind")).toBe("ux.l1.why.unnamedCall");
+    expect(unproven("a stamp in a namespace Murage does not read")).toBe("ux.l1.why.unreadCall");
+    // #52, #44: only a bot that is on Ask is said to be; a card judged at Ask for another reason names that
+    expect(why({}, "ask", { botLevel: "ask" })?.key).toBe("ux.l1.why.askOwner");
+    expect(why({}, "ask", { botLevel: "ask", chatRoutine: "Morning brief" })?.key).toBe("ux.l1.why.askOwner");
+    for (const botLevel of ["auto", "full", "unlimited"] as const) {
+      expect(why({}, "ask", { botLevel })).toEqual({ key: "ux.l1.why.askTurn", params: { bot: "Nova" } });
+      expect(why({}, "ask", { botLevel, chatRoutine: "Morning brief" })).toEqual({ key: "ux.l1.why.askRoutineChat", params: { bot: "Nova", routine: "Morning brief" } });
+    }
     // an ordinary no-grant card above Ask has no why-line to give
     expect(why({}, "auto")).toBeUndefined();
   });

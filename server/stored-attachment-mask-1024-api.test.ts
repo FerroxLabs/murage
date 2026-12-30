@@ -8,7 +8,7 @@
 // own credential, as memory_search and memory_get do. No command text is executed.
 // Owners: this witness and stored-attachment-mask.ts = q1024-suitefix-a-opus; memory recall = its own lanes (read only here).
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { launchVerificationServer, type VerificationServer } from '../scripts/control-murage.ts';
 
@@ -98,7 +98,7 @@ async function storedPictureRecord() {
   const res = await fetch(`${fixture.info.url}/api/attachments?threadId=${encodeURIComponent(bot.threadId)}`, { method: 'POST', headers: { ...headers, 'content-type': 'image/png' }, body: PNG });
   expect(res.status).toBe(201);
   const path = ((await res.json()) as { path: string }).path;
-  expect(path).toContain('attachments/');
+  expect(path).toContain('attachments' + sep);
   await turn(bot, `The ${WORD} drawing is this one.\n\n<attached-image path="${path}" />`);
   // capture runs after the turn: ask again until the record cut from the owner's line is found by its word
   for (let tries = 0; tries < 40; tries++) {

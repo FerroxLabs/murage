@@ -176,6 +176,12 @@ contextBridge.exposeInMainWorld("muragebox", {
     keepRecoveryKeyHere: () => ipcRenderer.invoke("backup-mode:keep-recovery-key"),
   },
   backupSchedule: {
+    onFirstNotice: cb => {
+      const listener = (_event, message) => cb(message);
+      ipcRenderer.on("backup-schedule:first", listener);
+      return () => ipcRenderer.removeListener("backup-schedule:first", listener);
+    },
+    deferFirst: id => ipcRenderer.invoke("backup-schedule:defer-first", id),
     status: () => ipcRenderer.invoke("backup-schedule:status"),
     selectReferences: () => ipcRenderer.invoke("backup-schedule:select"),
     setUp: (options) => options === undefined ? ipcRenderer.invoke("backup-schedule:set-up") : ipcRenderer.invoke("backup-schedule:set-up", options),
@@ -190,6 +196,8 @@ contextBridge.exposeInMainWorld("muragebox", {
     stage: () => ipcRenderer.invoke("backup-closed:stage"),
     install: () => ipcRenderer.invoke("backup-closed:install"),
     disable: () => ipcRenderer.invoke("backup-closed:disable"),
+    applyDefault: (revision) => ipcRenderer.invoke("backup-closed:applyDefault", revision),
+    undoDefault: (revision) => ipcRenderer.invoke("backup-closed:undoDefault", revision),
   },
   backupRemote: {
     status: () => ipcRenderer.invoke("backup-remote:status"),
@@ -420,7 +428,7 @@ contextBridge.exposeInMainWorld("muragebox", {
   skillRecorder: {
     permissions: () => ipcRenderer.invoke("skill-recorder:permissions"),
     start: () => ipcRenderer.invoke("skill-recorder:start"),
-    stop: () => ipcRenderer.invoke("skill-recorder:stop"),
+    stop: (reason) => ipcRenderer.invoke("skill-recorder:stop", reason),
     save: (payload) => ipcRenderer.invoke("skill-recorder:save", payload),
     onEvent: (cb) => {
       const handler = (_event, value) => cb(value);
@@ -661,7 +669,7 @@ contextBridge.exposeInMainWorld("muragebox", {
     },
     check: () => ipcRenderer.invoke("update:check"),
     download: () => ipcRenderer.invoke("update:download"),
-    install: () => ipcRenderer.invoke("update:install"),
+    install: (proceed) => ipcRenderer.invoke("update:install", proceed === true),
     retry: () => ipcRenderer.invoke("update:retry"),
     getUpdatesEarly: () => ipcRenderer.invoke("update:get-early"),
     setUpdatesEarly: (early) => ipcRenderer.invoke("update:set-early", early === true),

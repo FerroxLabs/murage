@@ -104,6 +104,7 @@ it.each(["next", "previous"])("deleting the open chat selects the %s visible row
     const rows = Array.from(view.container.querySelectorAll<HTMLButtonElement>("[data-task-nav]"));
     expect(rows.map(row => row.textContent)).toEqual([expect.stringContaining("Visible second"), expect.stringContaining("Visible first")]);
     const active = rows.find(row => row.textContent?.includes(direction === "next" ? "Visible second" : "Visible first"))!;
+    act(() => active.parentElement!.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!.click());
     act(() => active.parentElement!.querySelector<HTMLButtonElement>('[aria-label="Delete chat"]')!.click());
     const confirm = view.container.querySelector('[aria-label^="Delete Visible"]')!;
     act(() => Array.from(confirm.querySelectorAll("button")).find(button => button.textContent === "Delete")!.click());

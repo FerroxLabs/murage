@@ -58,3 +58,31 @@ it("a line the Inbox can read still moves the version at once", () => {
   expect(listInboxCached(db, { view: "decisions" }, access).decisions).toBeGreaterThan(0);
   expect([...owedThreadsCached(db, access)]).toEqual(["t"]);
 });
+
+it("only later text from the same member and turn settles a failed reply", () => {
+  const db = database();
+  const reply = (id: string, botId: string, turnId: string) =>
+    insertMessage("t", msg(id, { from: { botId }, turnId, turnTerminal: true, turnSucceeded: true }));
+  const shown = () => listInboxCached(db, { view: "decisions" }, access).failedReplies?.map(item => item.link.messageId) ?? [];
+  insertMessage("t", msg("send", { role: "user" }));
+  insertMessage("t", msg("failure", { from: { botId: "one" }, turnId: "draft", kind: "activity",
+    tool: { name: "Provider unavailable", ok: false, providerError: { httpStatus: 503 } } }));
+  reply("another member", "two", "draft");
+  expect(shown()).toEqual(["failure"]);
+  reply("another turn", "one", "review");
+  expect(shown()).toEqual(["failure"]);
+  reply("recovered", "one", "draft");
+  expect(shown()).toEqual([]);
+  expect(listInboxCached(db, { view: "all" }, access).items).toEqual([]);
+});
+
+it.each(["Approval", "Question", "Tagged question"])("keeps a single open %s and its separate failure for the same turn", kind => {
+  const db = database();
+  const card = { requestId: "ask", options: ["Yes", "No"], ...(kind === "Approval" ? { tool: "Read" } : { question: "Continue?" }) };
+  insertFixtureMessage("t", msg("first", { turnId: "same", kind: "options", card }));
+  insertMessage("t", msg("last", { turnId: "same", kind: "activity", tool: { name: "error: not completed", ok: false,
+    ...(kind === "Tagged question" ? { providerError: { httpStatus: 503 } } : {}) } }));
+  const failure = { decision: false, link: { messageId: "last" } };
+  expect(listInboxCached(db, { view: "all" }, access).items).toMatchObject([{ decision: true, link: { messageId: "first" } }, failure]);
+  expect(listInboxCached(db, { view: "decisions" }, access).failedReplies).toMatchObject([failure]);
+});

@@ -81,6 +81,8 @@ function transition(ticket:object,id:string,version:number,from:"active"|"archiv
     // rolled checkpoint was archived) is cleared; an until still ahead stays.
     if(to==="active")db.prepare("UPDATE memory_records SET state=?,valid_to=CASE WHEN valid_to>? THEN valid_to END WHERE id=? AND version=?").run(to,Date.now(),id,version);
     else db.prepare("UPDATE memory_records SET state=? WHERE id=? AND version=?").run(to,id,version);
+    // The restored version is actionable again, including a second Undo of the same activation.
+    if(to==="active")db.prepare("UPDATE memory_learning_events SET undone_at=NULL WHERE record_id=? AND record_version=? AND kind IN ('activated','superseded') AND undone_at IS NOT NULL").run(id,version);
     db.prepare("UPDATE memory_projection_receipts SET lexical_status=? WHERE record_id=? AND record_version=?").run(to==="active"?"pending":"pending-archive",id,version);
     db.exec("UPDATE memory_meta SET data_revision=data_revision+1");
     revokeRecordDisclosures(db,to==="archived"?"archive":"restore-archive",{recordIds:[id]});

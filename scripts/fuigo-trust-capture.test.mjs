@@ -250,8 +250,8 @@ describe('W-SEAL a capture changed after the run ended is refused', () => {
     mkdirSync(tapDir);
     writeFileSync(agent, `#!${process.execPath}\nif (process.argv.includes('--version')) { process.stdout.write('fuigo 1.0.48\\n'); process.exit(0); }\nprocess.stdin.resume(); process.stdin.on('end', () => process.exit(0));\n`, { mode: 0o755 });
     const closed = await new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [fileURLToPath(new URL('./fuigo-trust-tap.mjs', import.meta.url)), 'agent', 'stdio'],
-        { env: { ...process.env, MURAGE_TRUST_TAP_REAL: agent, MURAGE_TRUST_TAP_DIR: tapDir }, stdio: ['pipe', 'ignore', 'ignore'] });
+      const child = spawn(process.execPath, [fileURLToPath(new URL('./fuigo-trust-tap.mjs', import.meta.url)), agent, 'agent', 'stdio'],
+        { env: { ...process.env, MURAGE_TRUST_TAP_REAL: process.execPath, MURAGE_TRUST_TAP_DIR: tapDir }, stdio: ['pipe', 'ignore', 'ignore'] });
       child.on('error', reject); child.on('close', resolve); child.stdin.end();
     });
     const tapped = readdirSync(tapDir);

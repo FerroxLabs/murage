@@ -12,16 +12,19 @@ import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
 // Messages never echo parser output: V8's JSON.parse errors quote the file's
 // text, which can hold API keys. They are also kept short, because a dispatch
 // failure is shown to the user truncated to 160 characters.
-import { readFileSync } from "node:fs";
+import { writeFileSync } from "../counted-fs.ts";
+import { chmodSync, readFileSync, statSync } from "node:fs";
 import { sep } from "node:path";
 
-export type NativeConfigProblem = "unreadable" | "comments" | "invalid-json" | "not-object" | "unexpected-shape";
+export type NativeConfigProblem = "unreadable" | "unwritable" | "comments" | "invalid-json" | "not-object" | "unexpected-shape";
 
 function refusalMessage(path: string, problem: NativeConfigProblem, detail: string | undefined): string {
   switch (problem) {
     case "unreadable":
       // `detail` is an error code (EACCES, EISDIR...): kept out of the sentence.
       return `Murage could not read ${path} and left it unchanged. Check that it is a file you can read, then try again.`;
+    case "unwritable":
+      return `Murage may not write to ${path} and left it unchanged. Make it writable or add the entry by hand, then try again.`;
     case "comments":
       return `${path} has comments or trailing commas Murage can't keep, so it was left unchanged. Remove them or add the entry by hand, then try again.`;
     case "invalid-json":
@@ -139,6 +142,18 @@ export function parseNativeJsonConfig(text: string, displayPath: string): Record
   return parsed;
 }
 
+/** Read an engine's own config file. Null only when it does not exist: a file that is there but cannot be read is never
+ * taken for an empty one, because the caller would then write its entry over the owner's settings. */
+export function readNativeConfigText(path: string, home: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return null;
+    throw new NativeConfigRefusal(displayConfigPath(path, home), "unreadable", code);
+  }
+}
+
 /** Read and parse a native JSON config. Returns null only when the file does
  * not exist (or is whitespace-only); any other read or parse failure throws a
  * NativeConfigRefusal and the file is left untouched. */
@@ -146,15 +161,33 @@ export function readNativeJsonConfig(
   path: string,
   home: string,
 ): { text: string; value: Record<string, unknown> } | null {
-  const displayPath = displayConfigPath(path, home);
-  let text: string;
+  const text = readNativeConfigText(path, home);
+  if (!text?.trim()) return null;
+  return { text, value: parseNativeJsonConfig(text, displayConfigPath(path, home)) };
+}
+
+/** Make an existing CLI config that holds a model server's key readable by its owner only. Only takes access away from
+ * others, never adds any for the owner; a file made read-only stays as it is. A linked config keeps its link: the file it
+ * points at is tightened. Best effort: a file Murage may not change must not stop the turn. Windows has no POSIX modes. */
+export function keepNativeConfigPrivate(path: string): void {
+  if (process.platform === "win32") return;
   try {
-    text = readFileSync(path, "utf8");
+    const { mode } = statSync(path);
+    if ((mode & 0o200) !== 0 && (mode & 0o077) !== 0) chmodSync(path, mode & 0o700);
+  } catch { /* absent, or not ours to change */ }
+}
+
+/** Write a CLI config that holds a model server's key: owner-only from the first byte, whether the file is new or was
+ * already there with a wider mode. Written in place, so a linked config stays a link. A file made read-only is refused. */
+export function writeNativeConfigPrivate(path: string, text: string, home: string): void {
+  const existing = statSync(path, { throwIfNoEntry: false });
+  if (existing && (existing.mode & 0o200) === 0) throw new NativeConfigRefusal(displayConfigPath(path, home), "unwritable");
+  keepNativeConfigPrivate(path);
+  try {
+    writeFileSync(path, text, { mode: 0o600 });
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return null;
-    throw new NativeConfigRefusal(displayPath, "unreadable", code);
+    if (code !== "EACCES" && code !== "EPERM" && code !== "EROFS") throw error;
+    throw new NativeConfigRefusal(displayConfigPath(path, home), "unwritable", code);
   }
-  if (!text.trim()) return null;
-  return { text, value: parseNativeJsonConfig(text, displayPath) };
 }

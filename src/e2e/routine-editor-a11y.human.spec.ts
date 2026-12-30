@@ -66,7 +66,7 @@ async function openRoutines(page: import("@playwright/test").Page) {
 async function auditDialog(page: import("@playwright/test").Page, name: string, info: import("@playwright/test").TestInfo) {
   await page.addScriptTag({ path: axeScriptPath });
   const result = await page.evaluate(async ([label, options]) => {
-    const dialog = [...document.querySelectorAll('[role="dialog"]')].find(node => node.getAttribute("aria-label") === label);
+    const dialog = [...document.querySelectorAll('[role="dialog"], aside[aria-labelledby]')].find(node => (node.getAttribute("aria-label") ?? document.getElementById(node.getAttribute("aria-labelledby") ?? "")?.textContent) === label);
     if (!dialog) throw new Error(`no open dialog labelled ${label}`);
     return (window as any).axe.run(dialog, options);
   }, [name, WCAG] as const);
@@ -104,14 +104,14 @@ test("the event dialog's controls are named, not just titled", async ({ page }, 
 
   // The routine opens through the All routines list, which always opens the routine's own sheet, and its row
   // shows only once the routine is in the app's state (a card click can come first and open nothing).
-  await page.locator("header").getByRole("button", { name: "All routines", exact: true }).click();
-  const list = page.getByRole("dialog", { name: "All routines", exact: true });
+  await page.getByRole("tab", { name: /List/ }).click();
+  const list = page.locator("[data-routine-list]");
   await expect(list).toBeVisible();
-  const row = list.locator("[data-routine-row]").filter({ hasText: "Accessible briefing" });
+  const row = list.getByRole("listitem").filter({ hasText: "Accessible briefing" });
   await expect(row).toHaveCount(1);
   await row.click();
-  await expect(list).toHaveCount(0);
-  const details = page.getByRole("dialog", { name: "Accessible briefing", exact: true });
+  await expect(list).toBeVisible();
+  const details = page.getByRole("complementary", { name: "Accessible briefing", exact: true });
   await expect(details).toBeVisible();
 
   await page.screenshot({ path: info.outputPath("event-dialog.png"), fullPage: true });

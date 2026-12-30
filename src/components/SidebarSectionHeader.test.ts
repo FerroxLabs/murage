@@ -54,8 +54,7 @@ describe("SidebarSectionHeader", () => {
     );
 
     // The one count that is drawn, in the one colour that means "you".
-    expect(html).toContain("bg-warning/15");
-    expect(html).toMatch(/text-warning[^>]*>2</);
+    expect(html).toMatch(/class="sb-need"[^>]*>2</);
     // Unread's badge is gone: five unread chats no longer draw a number.
     expect(html).not.toContain("bg-accent/15");
     expect(html).not.toContain(">5<");
@@ -80,7 +79,7 @@ describe("SidebarSectionHeader", () => {
       }),
     );
 
-    expect(html).not.toContain("bg-warning/15");
+    expect(html).not.toContain("sb-need");
     expect(html).not.toContain("animate-spin");
     expect(html).not.toContain(">4<");
     expect(html).toContain("4 unread");

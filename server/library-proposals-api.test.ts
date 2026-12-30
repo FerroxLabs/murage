@@ -1,5 +1,6 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { childExit, selfKillExit } from "./testing/self-kill.ts";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -665,7 +666,7 @@ it("W9b a crash before patching the third bot rolls back all journaled creations
     writeFileSync(faultFile(), JSON.stringify({ points: ["before-bot-patch"] }));
     const tapped = answer(bot, "allow").catch(() => null);
     {
-      await expect.poll(() => fixture.child.signalCode, { timeout: 15_000 }).toBe("SIGKILL");
+      await expect.poll(() => childExit(fixture.child), { timeout: 15_000 }).toEqual(selfKillExit);
       const hit = JSON.parse(readFileSync(faultHit(), "utf8"));
       expect(hit.requestId).toBe(proposal.body.requestId);
       const journal = JSON.parse(readFileSync(join(fixture.info.dataDir, "library-proposals", `${hit.requestId}.journal.json`), "utf8"));
@@ -795,7 +796,7 @@ it("W20 restarts an incomplete No limits Add without installing it", async () =>
       await expect.poll(() => existsSync(faultHit()), { timeout: 6_000 }).toBe(true);
       const hit = JSON.parse(readFileSync(faultHit(), "utf8"));
       if (point === "after-journal") await waitForExit(fixture.child, { signal: "SIGKILL" });
-      else await expect.poll(() => fixture.child.signalCode, { timeout: 15_000 }).toBe("SIGKILL");
+      else await expect.poll(() => childExit(fixture.child), { timeout: 15_000 }).toEqual(selfKillExit);
       releaseFault();
       await fixture.restart();
       await refreshDesktop();

@@ -44,6 +44,24 @@ posixOnly("birth at the route, Flux key held", () => {
   });
 }, 120_000);
 
+// 1.0.28 model picker, point 5: a signed-in Claude subscription beside a connected Flux.
+posixOnly("birth at the route, Flux key held and a Claude subscription signed in", () => {
+  let w: World;
+  beforeAll(async () => { w = await boot(true, "claude"); await paidScan(w); }, 90_000);
+  afterAll(async () => { await waitForExit(w.child, { signal: "SIGTERM" }); await removeTempDir(w.home); });
+
+  it("a new bot starts on Fuigo with Flux Auto, and a bot the owner put on Claude stays there", async () => {
+    const claude = (await call(w, "GET", "/api/instances")).body.instances.find((row: { instanceId: string }) => row.instanceId === "claude");
+    expect(claude.snapshot).toMatchObject({ state: "available", authenticated: true, billing: "subscription" });
+    const own = claude.models.options.find((row: { id: string; custom?: boolean }) => !row.custom && !row.id.startsWith("flux-")).id;
+    const kept = await call(w, "POST", "/api/bots", { name: "Kept", modelSelection: { instanceId: "claude", model: own } });
+    const created = await call(w, "POST", "/api/bots", { name: "New" });
+    expect(created.status).toBe(201);
+    expect(onDisk(w, created.body.bot.id).modelSelection).toEqual({ instanceId: "fuigo", model: "flux-auto" });
+    expect(onDisk(w, kept.body.bot.id).modelSelection).toEqual({ instanceId: "claude", model: own });
+  });
+}, 120_000);
+
 posixOnly("birth at the route, no Flux key, Claude found", () => {
   let w: World;
   beforeAll(async () => { w = await boot(false, "claude"); }, 60_000);

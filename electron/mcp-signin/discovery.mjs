@@ -141,6 +141,9 @@ export async function discoverAuthorization(target, options = {}) {
   const registration = endpoint("registration_endpoint", false);
   const revocation = endpoint("revocation_endpoint", false);
   if (!authorization.ok || !token.ok || !registration.ok || !revocation.ok) return refused(serverUrl);
+  // RFC 8414: how an app may prove itself at the token address. Murage can send a secret in the form.
+  const authMethods = meta.token_endpoint_auth_methods_supported;
+  const wantsSecret = Array.isArray(authMethods) && !authMethods.includes("none") && authMethods.includes("client_secret_post");
   const scopesSupported = Array.isArray(prm.scopes_supported) ? prm.scopes_supported.filter((scope) => typeof scope === "string" && /^[\x21\x23-\x5b\x5d-\x7e]+$/.test(scope)) : [];
   return {
     ok: true,
@@ -151,6 +154,7 @@ export async function discoverAuthorization(target, options = {}) {
     tokenEndpoint: token.value,
     ...(registration.value ? { registrationEndpoint: registration.value } : {}),
     ...(revocation.value ? { revocationEndpoint: revocation.value } : {}),
+    ...(wantsSecret ? { wantsSecret } : {}),
     issParameterSupported: meta.authorization_response_iss_parameter_supported === true,
     scopesSupported,
   };

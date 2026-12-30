@@ -102,7 +102,7 @@ export function codexToolsHidden(agentsEnv: Readonly<Record<string, string>> | u
   const raw = agentsEnv?.MURAGE_TOOLS_HIDDEN;
   if (raw === undefined) return new Set();
   try {
-    const parsed: unknown = JSON.parse(raw);
+    const parsed: unknown = registerBusyloopPayloadSite("read", JSON.parse(raw));
     if (Array.isArray(parsed) && parsed.every((name) => typeof name === "string")) return new Set(parsed as string[]);
   } catch { /* fall through */ }
   return new Set(Object.values(TOOL_NAMES).flat());
@@ -719,6 +719,8 @@ export interface HookTurn {
   /** G0-HK: a fenced refusal thrown by the release at serve() :782. Runs BEFORE the transport receipt so the consumer claims (refusalFor) first. */
   onFencedRefusal?(error: unknown, socket: net.Socket): void;
   onPreTool(delivery: HookDelivery): Promise<HookAnswer>;
+  /** A call this turn answered "no" to, by its id: it did not run. */
+  onRefused?(toolUseId: string): void;
   /** Transport loss denies this delivery only, while its turn is still current. */
   onDeliveryLost?(delivery: HookDelivery): void;
   /** CARDS-WAIT-CODEX-1013: the model wants to end the turn. Resolves when it may: `end`, or `block` to keep the turn going. */
@@ -882,7 +884,7 @@ export class CodexHookGate {
       const current = () => this.turn === turn && this.generation === generation;
       delivery = { tool_name: message.tool_name, tool_input: message.tool_input, tool_use_id: message.tool_use_id, turn_id: message.turn_id, cwd: message.cwd };
       turn.onPreTool(delivery)
-        .then((answer) => { if (!current()) answer.onTransport?.(false); reply(current() ? answer : { decision: "deny", reason: "Murage: the turn ended" }); }, () => reply({ decision: "deny", reason: "Murage could not check this call" }));
+        .then((answer) => { if (!current()) answer.onTransport?.(false); else if (answer.decision === "deny" && typeof message.tool_use_id === "string") turn.onRefused?.(message.tool_use_id); reply(current() ? answer : { decision: "deny", reason: "Murage: the turn ended" }); }, () => reply({ decision: "deny", reason: "Murage could not check this call" }));
     });
   }
 }

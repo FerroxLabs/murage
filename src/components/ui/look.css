@@ -4,6 +4,9 @@
    so the layer lands in the same place whichever stylesheet loads first. */
 @layer theme, base, components, utilities;
 
+/* Provider rows and account warnings share a frame. Flux artwork stands alone. */
+span:has(> .flux-account-mark) { background: transparent; }
+
 @layer components {
   .lk-ico { flex: none; width: var(--lk-i-m); height: var(--lk-i-m); }
   .lk-meta { font: var(--lk-t-meta); color: var(--color-ink-secondary); }
@@ -30,6 +33,9 @@
   .lk-btn-face { display: inline-flex; align-items: center; gap: 6px; }
   .lk-btn-size { height: 0; padding-inline-start: calc(var(--lk-i-m) + 6px); overflow: hidden; visibility: hidden; }
   .lk-btn-size::after { content: attr(data-word); }
+  .lk-btn-size[data-own] { padding-inline-start: 0; }
+  .lk-btn-size[data-own][data-icon] { padding-inline-start: calc(var(--lk-i-m) + 6px); }
+  .lk-btn-size[data-own][data-after] { padding-inline-end: calc(var(--lk-i-m) + 6px); }
   /* The line under a row or a button that says what went wrong. Its height is there from the press. */
   .lk-line { font: var(--lk-t-meta); color: var(--color-ink-secondary); }
   .lk-line[data-held] { min-height: 16px; margin-top: var(--lk-1); }
@@ -69,7 +75,7 @@
   .lk-card > .lk-rows { padding: 0 var(--lk-2) var(--lk-2); }
   .lk-card > .lk-rows:first-child { padding-top: var(--lk-2); }
   .lk-card > .lk-quiet { margin: 0 var(--lk-2) var(--lk-2); }
-  .lk-sub { padding: var(--lk-2) var(--lk-4) var(--lk-1); color: var(--color-ink-secondary); font: var(--lk-t-badge); letter-spacing: 0.06em; text-transform: uppercase; }
+  .lk-sub { padding: var(--lk-2) var(--lk-4) var(--lk-1); color: var(--color-ink-secondary); font: var(--lk-t-meta); font-weight: 600; }
 
   /* ── Row ── */
   .lk-rows { display: flex; flex-direction: column; min-width: 0; margin: 0; list-style: none; }
@@ -154,9 +160,15 @@
   .lk-skel { display: block; border-radius: 6px; animation: lk-shimmer 1.4s ease infinite; background: linear-gradient(90deg, color-mix(in srgb, var(--color-ink) 8%, transparent) 25%, color-mix(in srgb, var(--color-ink) 15%, transparent) 37%, color-mix(in srgb, var(--color-ink) 8%, transparent) 63%) 0 50% / 400% 100%; }
 
   /* ── Touch: every target is 44 px. A chip keeps its size and widens only what a finger can hit. ── */
-  @media (pointer: coarse) {
+  @media (max-width: 519px) {
+    .lk-notice { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; row-gap: var(--lk-2); }
+    .lk-notice > :nth-child(n+3) { grid-column: 2; justify-self: start; }
+    .lk-notice .lk-btn { max-width: 100%; height: auto; min-height: 44px; white-space: normal; overflow-wrap: anywhere; }
+  }
+  @media (pointer: coarse), (max-width: 519px) {
     .lk-btn, .lk-field { --lk-h: 44px; --lk-h-icon: 44px; }
-    .lk-seg > button { height: 44px; }
+    .lk-seg { max-width: 100%; flex-wrap: wrap; }
+    .lk-seg > button { min-width: 44px; height: auto; min-height: 44px; white-space: normal; overflow-wrap: anywhere; }
     .lk-chip { height: 36px; min-width: 44px; justify-content: center; }
     .lk-chip::before { content: ""; position: absolute; inset: -5px 0; }
     .lk-chips { row-gap: 10px; padding-block: 4px; }
@@ -167,4 +179,13 @@
 /* The one block in styles.css already stops every animation and transition; a press must not move either. */
 @media (prefers-reduced-motion: reduce) {
   .lk-btn:active, .lk-chip:active, .lk-seg > button:active { transform: none; }
+}
+
+@layer components {
+  textarea.lk-field { display: block; height: auto; min-height: var(--lk-h); padding-block: var(--lk-2); resize: vertical; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .lk-match { color: inherit; background: var(--sel); box-shadow: inset 0 0 0 1px var(--sel-line); border-radius: 3px; }
+  .lk-thread-status { display: grid; place-items: center; width: 28px; }
+  .lk-row:has(.lk-thread-status) { min-height: 52px; gap: 10px; }
+  .lk-item:has(.lk-thread-status)::before { display: none; }
+  .lk-row:has(.lk-thread-status) .lk-row-title { font: 500 13.5px/20px var(--font-sans); }
 }

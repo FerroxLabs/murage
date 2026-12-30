@@ -27,7 +27,6 @@ import { launchVerificationServer, type VerificationServer } from "../scripts/co
 import { hostStoppedReason } from "../shared/host-stop.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
-const posixOnly = describe.skipIf(process.platform === "win32");
 let fixture: VerificationServer, headers: Record<string, string>;
 let sessionGate: string, terminalGate: string, redispatchHold: string, browserHold: string, dumpPath: string, agentsEnvPath: string;
 const api = async (method: string, path: string, body?: unknown) => {
@@ -106,7 +105,7 @@ const expectTwoDispatches = (threadId: string, refusedTurnId: string) => {
   expect(dump.filter(row => row.prompt).map(row => row.turnId)).toEqual([rows[1].turnId]);
 };
 
-posixOnly("a refused child's late terminal event does not stop the re-dispatch", () => {
+describe("a refused child's late terminal event does not stop the re-dispatch", () => {
   beforeAll(async () => {
     fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
       const fs=await import('node:fs');const path=await import('node:path');

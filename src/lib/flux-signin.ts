@@ -12,7 +12,7 @@
 // So the open sign-in is held here and not in the card: it finishes the step
 // with the card gone, and a card that comes back finds it.
 import type { FluxConnectionStatus } from "../../shared/flux-connection";
-import { proveFluxKey, readFluxStatus, type FluxKeyProof } from "./flux-key-paste";
+import { FLUX_SIGNIN_KEY_REFUSED, proveFluxKey, readFluxStatus, type FluxKeyProof } from "./flux-key-paste";
 
 type Request = (path: string, init?: RequestInit) => Promise<any>;
 export type FluxSigninResult = { ok: true; status?: Pick<FluxConnectionStatus, "configured"> } | { ok: false; code?: string; message: string };
@@ -39,10 +39,15 @@ export type FluxSigninOutcome = { ok: true; proof: Exclude<FluxKeyProof, "reject
 let open: Promise<FluxSigninOutcome> | null = null;
 let stopped = false;
 let unsaved: unknown = null;
+let refused = false;
 
 /** The desktop's sentence about a key Flux made and this computer could not save, until the next sign-in. A card that was
  *  closed when it happened says it when it opens, because nothing else will tell the person that key exists. */
 export const unsavedFluxKey = (): unknown => unsaved;
+
+/** The key of the last sign-in is saved, and Flux Router does not accept it yet. Another sign-in would make a second key
+ *  on the person's account, so the next try asks about the saved one (`recheckFluxSignin`). */
+export const refusedFluxSignin = (): boolean => refused;
 
 /** The first run's sign-in that is still open, if there is one. */
 export const openFluxSignin = (): Promise<FluxSigninOutcome> | null => open;
@@ -63,8 +68,20 @@ export function signInAndProveFlux(deps: {
   if (open) return open;
   stopped = false;
   unsaved = null;
+  refused = false;
   open = run(deps).finally(() => { open = null; });
   return open;
+}
+
+/** Ask Flux Router again about the key the last sign-in saved. No browser opens and no key is made. A trip that brings no
+ *  answer leaves the refusal standing, and "no-key" means the key was removed meanwhile: only then is a sign-in the next step. */
+export async function recheckFluxSignin(deps: Omit<Parameters<typeof signInAndProveFlux>[0], "bridge">): Promise<FluxSigninOutcome> {
+  const saved = await readFluxStatus(deps.request).catch(() => null);
+  if (saved && !saved.configured) {
+    refused = false;
+    return { ok: false, code: "no-key", cause: null };
+  }
+  return prove(deps, true);
 }
 
 async function run({ bridge, request, refresh, answer }: Parameters<typeof signInAndProveFlux>[0]): Promise<FluxSigninOutcome> {
@@ -76,11 +93,17 @@ async function run({ bridge, request, refresh, answer }: Parameters<typeof signI
   }
   if (!result.ok && result.code === "unsaved") unsaved = result.message;
   if (!result.ok) return { ok: false, code: result.code ?? "", cause: result.message };
-  const proof = await proveFluxKey(request);
+  return prove({ request, refresh, answer });
+}
+
+async function prove({ request, refresh, answer }: Parameters<typeof recheckFluxSignin>[0], again = false): Promise<FluxSigninOutcome> {
+  let proof = await proveFluxKey(request);
+  if (again && proof === "unproved") proof = "rejected";
+  refused = proof === "rejected";
   // The key is saved from here on, and a saved key is what finishes the step on the server. A failed refresh or a
   // failed answer costs the window a re-read, never the connection.
   await refresh().catch(() => { /* the next focus or reload reads it again */ });
-  if (proof === "rejected") return { ok: false, code: "rejected", cause: null };
+  if (proof === "rejected") return { ok: false, code: "key-refused", cause: FLUX_SIGNIN_KEY_REFUSED };
   await answer(proof).catch(() => { /* the setup poll finds the step done */ });
   return { ok: true, proof };
 }

@@ -15,6 +15,7 @@ import { join } from "node:path";
 import type { ModelCatalog } from "../../contracts.ts";
 import { boundedEnvMs } from "../env-ms.ts";
 import { decodeInjectId, hostApiKey, localHost, mergeLocalInject, type LocalHost } from "../local-inject.ts";
+import { keepNativeConfigPrivate, writeNativeConfigPrivate } from "../native-config-file.ts";
 import { readTomlConfigForEdit, removeTomlTables } from "./kimi.ts";
 import { DATA_DIR } from "../../config.ts";
 import { headlessTextOnlyTurn } from "../headless-text-only.ts";
@@ -236,12 +237,8 @@ export function ensureGrokInjectSlug(
   if (!host) return modelId;
 
   const path = join(grokHome(env), "config.toml");
-  let text = "";
-  try {
-    text = readFileSync(path, "utf8");
-  } catch {
-    text = "";
-  }
+  const home = env.HOME || env.USERPROFILE || homedir();
+  const text = readTomlConfigForEdit(path, home) ?? "";
 
   const taken = new Set<string>(STATIC_GROK_MODELS.options.map((option) => option.id));
   let current: { slug: string; model?: string; baseUrl?: string } | null = null;
@@ -275,7 +272,10 @@ export function ensureGrokInjectSlug(
     if (key === "base_url") current.baseUrl = value;
   }
   flush();
-  if (found) return found;
+  if (found) {
+    keepNativeConfigPrivate(path);
+    return found;
+  }
 
   const slug = suggestGrokSlug(inject.host, inject.model, taken);
   const heading = /[^a-z0-9_-]/i.test(slug) ? `[model."${slug}"]` : `[model.${slug}]`;
@@ -289,17 +289,11 @@ export function ensureGrokInjectSlug(
     "",
   ].join("\n");
   const next = text && !text.endsWith("\n") ? `${text}\n\n${block}` : `${text}${text ? "\n" : ""}${block}`;
-  writeFileSync(path, next);
+  writeNativeConfigPrivate(path, next, home);
   return slug;
 }
 
-/** `key = "value"` inside one TOML table body, unescaped; null when absent. */
-function tomlBodyString(body: string, key: string): string | null {
-  const match = new RegExp(`^\\s*${key}\\s*=\\s*"((?:[^"\\\\]|\\\\.)*)"`, "m").exec(body);
-  return match ? match[1]!.replace(/\\"/g, '"').replace(/\\\\/g, "\\") : null;
-}
-
-/** Spec A3: drop the `[model.*]` blocks Murage wrote for a removed server. */
+/** Spec A3: drop the `[model.*]` blocks Murage wrote for a removed server, known by the slug Murage gave them (suggestGrokSlug). */
 export function removeGrokLocalHost(
   host: LocalHost,
   env: Record<string, string | undefined> = process.env,
@@ -309,10 +303,17 @@ export function removeGrokLocalHost(
   if (text === null) return "absent";
   const { text: next, removed } = removeTomlTables(
     text,
-    (name, body) => name.startsWith("model.") && tomlBodyString(body, "base_url") === host.baseUrl,
+    (name, body) => {
+      const [modelLine, address, label, backend, key] = body.trim().split(/\r?\n/);
+      const model = /^model = "([^"]+)"$/.exec(modelLine ?? "")?.[1];
+      if (!model || address !== `base_url = ${quoteToml(host.baseUrl)}` || !label?.startsWith(`name = "${model} (`)
+        || !label.endsWith(')"') || backend !== 'api_backend = "chat_completions"' || !key?.startsWith('api_key = "')) return false;
+      const base = `model.${suggestGrokSlug(host.id, model, new Set())}`;
+      return name === base || (name.startsWith(`${base}-`) && /^\d+$/.test(name.slice(base.length + 1)));
+    },
   );
   if (!removed) return "absent";
-  writeFileSync(path, next);
+  writeNativeConfigPrivate(path, next, env.HOME || env.USERPROFILE || homedir());
   return "removed";
 }
 
@@ -656,7 +657,26 @@ const support: AcpSupport = {
   // Older CLIs name that login "cached_token"; current ones name it "grok.com".
   pickAuthMethod: (methods) => GROK_LOGIN_METHODS.find((id) => methods.some((m) => m.id === id)) ?? null,
   authFailure: "fail",
-  isAuthenticated: (env) => existsSync(join(grokHome(env), "auth.json")),
+  authUnknownIsUnverified: true,
+  isAuthenticated(env) {
+    // Login creates the scope before consent. Only a usable subscription entry counts.
+    try {
+      const file = join(grokHome(env), "auth.json");
+      const info = statSync(file);
+      if (!info.isFile() || info.size > 1024 * 1024) return undefined;
+      const saved = registerBusyloopPayloadSite("read", JSON.parse(readFileSync(file, "utf8")));
+      return Object.entries(saved).some(([scope, value]) => {
+        if (!scope.startsWith("https://auth.x.ai::") && scope !== "https://accounts.x.ai/sign-in") return false;
+        if (!value || typeof value !== "object") return false;
+        const { key, expires_at, refresh_token } = value as Record<string, unknown>;
+        if (typeof key !== "string" || !key.trim()) return false;
+        return expires_at == null || (typeof expires_at === "string" && Date.parse(expires_at) > Date.now())
+          || (typeof refresh_token === "string" && !!refresh_token.trim());
+      });
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT" ? false : undefined;
+    }
+  },
 
   // `--append-system-prompt`/`--rules` are accepted by the CLI but do NOT
   // reach the agent-stdio system prompt (verified against 1.0.0), so the

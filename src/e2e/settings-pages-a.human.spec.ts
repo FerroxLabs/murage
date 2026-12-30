@@ -93,6 +93,8 @@ async function mount(page: Page, mode?: "simple" | "advanced", surface: FixtureS
   const phone = surface === "phone";
   const desktop = surface === "desktop";
   await installBridge(page, surface);
+  // This fixture mounts the floating Settings dialog directly.
+  await page.addInitScript(() => localStorage.setItem("murage.settings.frame", "off"));
   if (mode) await page.addInitScript((value) => { localStorage.setItem("murage.settings.mode", value); }, mode);
   if (process.env.SPEC_DEBUG) { page.on("pageerror", (error) => console.log("PAGEERROR", error.message)); page.on("console", async (message) => { if (message.type() !== "error") return; console.log("CONSOLE", message.text()); for (const arg of message.args()) { const text = await arg.evaluate((value: any) => (value && value.stack ? value.stack : String(value))).catch(() => ""); if (text) console.log("ARG", text.slice(0, 700)); } }); }
   const config = () => ({ surface: desktop ? "desktop" : "remote", computer: desktop, features: { skillRecorder: true }, rooms: { turnTimeoutMinutes: 5 }, profile: { name: "Sean", email: "sean@example.com" }, composio: {}, webSearch: fx.webSearch,

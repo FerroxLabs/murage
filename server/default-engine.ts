@@ -14,7 +14,7 @@ import { filterFluxRows } from "./flux-surface.ts";
 export interface EngineReading {
   instanceId: string;
   driverKind?: string;
-  snapshot: { state: string; authenticated?: boolean };
+  snapshot: { state: string; authenticated?: boolean; signInAnswerIsLocalHint?: boolean };
   models: { default?: string; options?: ReadonlyArray<{ id: string }> };
 }
 
@@ -117,6 +117,8 @@ export function pickDefaultEngine(described: readonly EngineReading[]): EngineCh
     // (a tie with a signed-in Claude/Codex went to Fuigo via the preference below).
     if (d.driverKind === "fuigoAgent") return 1;
     const signedIn = "authenticated" in d.snapshot ? d.snapshot.authenticated : undefined;
+    // A masked positive still has its former preference, but cannot confirm a login.
+    if (signedIn === undefined && d.snapshot.signInAnswerIsLocalHint && d.driverKind !== "kimiAgent") return 0;
     return signedIn === true ? 0 : signedIn === undefined ? 1 : 2;
   };
   // FUIGO OUTRANKS THE SIGN-IN RANKING, RATHER THAN COMPETING INSIDE IT.

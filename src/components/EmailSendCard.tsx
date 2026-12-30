@@ -4,6 +4,9 @@
 // The email card (BOT-EMAIL-MURAGE-109 4.1): a view of the send's row, with its own buttons. The words come from the server (built from the
 // frozen record); this component shows them and sends the owner's answer with the displayed card's handle.
 import { useState } from "react";
+import { ChatCard } from "./ChatCard";
+import { FormRow } from "./ui/FormRow";
+import { t } from "@/lib/i18n";
 import { Mail } from "lucide-react";
 import { api, type Message } from "@/state/store";
 import { respondWithFreshAuth } from "@/lib/fresh-auth";
@@ -61,8 +64,12 @@ export function EmailSendCard({ threadId, message, onManage }: { threadId: strin
   };
   const open = email.phase === "open" && !permission.answered && !permission.dismissed;
   return (
-    <div className={`w-full max-w-[840px] rounded-2xl border bg-card p-4 ${open ? "border-accent/40" : "border-hairline/30 opacity-80"}`} data-testid="email-send-card">
-      <div className="flex items-baseline gap-2 text-[15px] font-semibold text-ink"><Mail size={15} aria-hidden /> {card.title}</div>
+    <ChatCard icon={Mail} title={card.title} settled={!open && (email.note ?? t("ux.face-g4.answered"))} data-testid="email-send-card">
+      {open && email.draft?.to && <dl className="mt-2 break-words">
+        <FormRow readOnly label={t("ux.face-g4.to")}>{email.draft.to.join(", ")}</FormRow>
+        {!!email.draft.cc?.length && <FormRow readOnly label={t("ux.face-g4.cc")}>{email.draft.cc.join(", ")}</FormRow>}
+        <FormRow readOnly label={t("ux.face-g4.subject")}>{email.draft.subject}</FormRow>
+      </dl>}
       {editing === null ? (
         <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-inset px-3 py-2 text-[13px] leading-relaxed text-ink">{card.subtitle}</pre>
       ) : (
@@ -71,11 +78,11 @@ export function EmailSendCard({ threadId, message, onManage }: { threadId: strin
       {email.note && <p className="mt-2 text-[13px] text-ink-secondary">{email.note}</p>}
       {error && <p role="alert" className="mt-2 text-[13px] text-warning">{error}</p>}
       {open && (
-        <div className="mt-3 flex flex-wrap gap-2">
+        <div className="mt-3 flex flex-wrap justify-end gap-2">
           {editing !== null ? (
             <>
-              <button type="button" disabled={busy} onClick={() => void answer("edit")} className="min-h-9 rounded-lg bg-accent px-3 text-[13px] font-medium text-white disabled:opacity-60">Save</button>
-              <button type="button" disabled={busy} onClick={() => setEditing(null)} className="min-h-9 rounded-lg bg-control px-3 text-[13px]">Cancel</button>
+              <button type="button" disabled={busy} onClick={() => void answer("edit")} className="lk-btn order-last" data-kind="primary">Save</button>
+              <button type="button" disabled={busy} onClick={() => setEditing(null)} className="lk-btn" data-kind="quiet">Cancel</button>
             </>
           ) : email.actions.map(action => (
             <button key={action} type="button" disabled={busy}
@@ -84,7 +91,7 @@ export function EmailSendCard({ threadId, message, onManage }: { threadId: strin
                 try { setEditing(emailDraftText(card)); setError(null); }
                 catch (caught) { setError(caught instanceof Error ? caught.message : "The email draft is unavailable."); }
               }}
-              className={`min-h-9 rounded-lg px-3 text-[13px] font-medium disabled:opacity-60 ${action === "send" || action === "retry" ? "bg-accent text-white" : "bg-control text-ink"}`}>{LABEL[action]}</button>
+              className="lk-btn data-[kind=primary]:order-last" data-kind={action === "send" || action === "retry" ? "primary" : "quiet"}>{LABEL[action]}</button>
           ))}
         </div>
       )}
@@ -92,7 +99,7 @@ export function EmailSendCard({ threadId, message, onManage }: { threadId: strin
         {email.links?.checkSent && <span className="text-ink-secondary">{email.links.checkSent}</span>}
         {onManage && email.links?.manage && <button type="button" onClick={onManage} className="text-accent underline-offset-2 hover:underline">{email.links.manage}</button>}
       </div>
-    </div>
+    </ChatCard>
   );
 }
 
@@ -124,16 +131,15 @@ export function EmailTrustOfferCard({ threadId, message }: { threadId: string; m
   };
   const open = offer.phase === "open" && !permission!.orphaned;
   return (
-    <div className={`w-full max-w-[840px] rounded-2xl border bg-card p-4 ${open ? "border-accent/40" : "border-hairline/30 opacity-80"}`} data-testid="email-trust-card">
-      <div className="flex items-baseline gap-2 text-[15px] font-semibold text-ink"><Mail size={15} aria-hidden /> {card.title}</div>
+    <ChatCard icon={Mail} title={card.title} settled={!open && (offer.note ?? t("ux.face-g4.answered"))} data-testid="email-trust-card">
       {!open && <p className="mt-2 text-[13px] text-ink-secondary">{card.subtitle}</p>}
       {error && <p role="alert" className="mt-2 text-[13px] text-warning">{error}</p>}
       {open && (
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button type="button" disabled={busy} onClick={() => void answer(true)} className="min-h-9 rounded-lg bg-accent px-3 text-[13px] font-medium text-white disabled:opacity-60">{EMAIL_TRUST_COPY.add(offer.address)}</button>
-          <button type="button" disabled={busy} onClick={() => void answer(false)} className="min-h-9 rounded-lg bg-control px-3 text-[13px] font-medium text-ink disabled:opacity-60">{EMAIL_TRUST_COPY.notNow}</button>
+        <div className="mt-3 flex flex-wrap justify-end gap-2">
+          <button type="button" disabled={busy} onClick={() => void answer(true)} className="lk-btn order-last" data-kind="primary">{EMAIL_TRUST_COPY.add(offer.address)}</button>
+          <button type="button" disabled={busy} onClick={() => void answer(false)} className="lk-btn" data-kind="quiet">{EMAIL_TRUST_COPY.notNow}</button>
         </div>
       )}
-    </div>
+    </ChatCard>
   );
 }

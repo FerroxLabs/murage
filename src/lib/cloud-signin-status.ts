@@ -113,10 +113,14 @@ export function fuigoReadyLines(elapsedMs: number): { title: string; line: strin
   return { title: FUIGO_READY_COPY.title, line: elapsedMs >= FUIGO_SLOW_AFTER_MS ? FUIGO_READY_COPY.slow : FUIGO_READY_COPY.line, others: FUIGO_READY_COPY.others };
 }
 
+export function fluxConfigured(config: { flux?: { configured?: boolean } } | null | undefined): boolean {
+  return config?.flux?.configured === true;
+}
+
 /** A Flux status reading (config.flux) as ready, not ready, or unknown while the config is not loaded. */
 export function fluxReadyOf(config: { flux?: { configured?: boolean; keyState?: string } } | null | undefined): boolean | undefined {
   if (config == null) return undefined;
-  return config.flux?.configured === true && (config.flux.keyState === undefined || config.flux.keyState === "ok");
+  return fluxConfigured(config) && (config.flux?.keyState === undefined || config.flux.keyState === "ok");
 }
 
 /** This bot's own sign-in for the engine it uses, for the error card; undefined when the home did not say (or the bot is on Fuigo). */

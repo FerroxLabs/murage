@@ -20,7 +20,7 @@ import { looksLikeFlux } from "./cloud-home/engine-flux-guard.ts";
 import { fluxKeyPolicyError } from "./cloud-home/flux-key-policy.ts";
 import { ownToolSwitchedOn } from "../shared/own-servers.ts";
 /** Server-only, resolved from encrypted custody at admission. */
-export interface ProviderTurnRoute { connectionId: string; preset: ProviderPreset; protocol: ProviderProtocol; baseUrl: string; apiKey: string; model: string; revision: string }
+export interface ProviderTurnRoute { connectionId: string; preset: ProviderPreset; protocol: ProviderProtocol; baseUrl: string; apiKey: string; model: string; contextWindow?: number; revision: string }
 export interface ProviderRouteBinding { model: string; args: string[]; modelProvider?: string; identity?: string; cleanup: () => void;
   /** A Fuigo home created for this turn alone, the only place R4 seeds may go. `cloud`: the launcher's
    * tmpfs inside the turn's namespace, which the server cannot reach, so the seed goes as typed render keys. */

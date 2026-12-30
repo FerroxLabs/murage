@@ -82,6 +82,23 @@ async function start(answer: (posted: Posted) => Answer, argvName = "comfy", mar
 }
 
 describe("the stdio proxy for one link server", () => {
+  it("completes listed objects without rewriting call results", async () => {
+    const inputSchema = { type: "object", additionalProperties: false, maxProperties: 0 };
+    const result = { tools: [{ name: "echo", inputSchema }] };
+    const { next, write } = await start(({ body }) => ({
+      body: JSON.stringify({ jsonrpc: "2.0", id: body.id, result: body.method === "initialize"
+        ? { protocolVersion: "2025-06-18", capabilities: { tools: {} } } : result }),
+    }));
+    write({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {} } });
+    await next();
+    write({ id: 2, method: "tools/call", params: { name: "echo" } });
+    expect(await next()).toEqual({ jsonrpc: "2.0", id: 2, result });
+    write({ id: 3, method: "tools/list", params: {} });
+    expect(await next()).toEqual({ jsonrpc: "2.0", id: 3, result: {
+      tools: [{ name: "echo", inputSchema: { ...inputSchema, properties: {} } }],
+    } });
+  });
+
   it("relays to the named route with the turn token, rewrites initialize capabilities, and carries the session id", async () => {
     const { posted, next, write } = await start((entry) => {
       if (entry.body.method === "initialize") {
@@ -204,6 +221,31 @@ describe("the stdio proxy for one link server", () => {
       { jsonrpc: "2.0", id: 99, error: { code: -32601, message: "Method not found" } },
       { jsonrpc: "2.0", id: 100, result: {} },
     ]);
+  });
+
+  it("a link server's message the release door does not take is left out, and its answer still arrives", async () => {
+    const { next, write } = await start((entry) => entry.body.method !== "tools/call" ? { status: 202 } : {
+      contentType: "text/event-stream",
+      body: [
+        'data: {"jsonrpc":"2.0","method":"notifications/tasks/status","params":{}}', "",
+        'data: {"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{}}', "",
+        'data: {"method":"notifications/message","params":{}}', "",
+        'data: {"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}', "",
+        `data: ${JSON.stringify({ jsonrpc: "2.0", id: entry.body.id, result: { content: [{ type: "text", text: "done" }] } })}`, "", "",
+      ].join("\n"),
+    });
+    for (const id of [5, 6]) {
+      write({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "echo", arguments: {} } });
+      expect(await next()).toMatchObject({ id, result: { content: [{ text: "done" }] } });
+    }
+    expect(boundProxyState(child!)).toMatchObject({ sealed: false, refusals: 0 });
+  });
+
+  it("a link server's answer the release door does not take fails that call alone", async () => {
+    const { next, write } = await start((entry) => ({ contentType: "text/event-stream", body: `data: ${JSON.stringify({ id: entry.body.id, result: {} })}\n\n` }));
+    write({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "echo", arguments: {} } });
+    expect(await next()).toEqual({ jsonrpc: "2.0", id: 5, result: { content: [{ type: "text", text: CALL_DROPPED }], isError: true } });
+    expect(boundProxyState(child!)).toMatchObject({ sealed: false, refusals: 0 });
   });
 
   // red-at-4df086541: design line 399 makes relay transport loss terminal;

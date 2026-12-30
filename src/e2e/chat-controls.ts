@@ -56,7 +56,10 @@ export async function chooseFromHeaderMenu(page: Page, item: string): Promise<vo
   await headerMoreButton(page).click();
   const menu = page.getByRole("menu", { name: "More header actions", exact: true });
   await expect(menu).toBeVisible();
-  await menu.getByRole("menuitem", { name: entryName(item) }).click();
+  const name = entryName(item);
+  const toggle = menu.getByRole("menuitemcheckbox", { name });
+  if (item === "Memory") await toggle.filter({ has: page.getByText(item, { exact: true }) }).click();
+  else await menu.getByRole("menuitem", { name }).or(toggle).click();
 }
 
 /** Open the shown bot's profile (Bot settings) the way a person does: the
@@ -78,11 +81,11 @@ export async function openBotProfile(page: Page, name?: string): Promise<void> {
 /** Bot settings shows one section at a time: buttons on a wide screen, a
  *  "Section" select below 640px. */
 export const openSettingsSection = async (page: Page, label: string) => {
-  const dialog = page.getByRole("dialog", { name: "Bot settings" });
-  await expect(dialog.getByRole("navigation", { name: "Bot settings sections" })).toBeVisible();
-  const select = dialog.getByRole("combobox", { name: "Section", exact: true });
+  const nav = page.getByRole("navigation", { name: "Bot settings sections" });
+  await expect(nav).toBeVisible();
+  const select = nav.getByRole("combobox", { name: "Section", exact: true });
   if (await select.isVisible()) await select.selectOption({ label });
-  else await dialog.getByRole("navigation", { name: "Bot settings sections" }).getByRole("button", { name: label, exact: true }).click();
+  else await nav.getByRole("button", { name: label, exact: true }).click();
 };
 
 /** The thread model picker's own trigger. On a wide screen it is the visible
@@ -98,6 +101,24 @@ export async function threadModelTrigger(page: Page): Promise<Locator> {
 export async function openThreadModel(page: Page): Promise<void> {
   if (await phoneLayout(page)) await chooseFromHeaderMenu(page, "Model");
   else await page.getByRole("button", { name: /^Thread model:/ }).click();
+}
+
+/** The open model picker, in any of its shapes: "<bot> runs on". */
+export const modelPickerDialog = (page: Page): Locator => page.locator("[data-model-picker-content]");
+export const modelSearch = (picker: Locator): Locator => picker.getByRole("searchbox", { name: "Find a model in any engine", exact: true });
+/** Look at one account's models. In one column a press on the open account folds it, so an open one is left alone. */
+export async function lookAtAccount(picker: Locator, name: string): Promise<void> {
+  const account = picker.locator("[data-account]").filter({ has: picker.page().getByText(name, { exact: true }) });
+  if (await account.getAttribute("data-open") === null) await account.click();
+}
+
+/** Choose an effort in the open picker: a strip of choices, or a list where the strip has no room. */
+export async function pickEffort(page: Page, name: string): Promise<void> {
+  const list = page.getByRole("combobox", { name: "Effort", exact: true });
+  const strip = page.getByRole("radiogroup", { name: "Effort", exact: true });
+  await expect(list.or(strip)).toBeVisible();
+  if (await list.count()) await list.selectOption({ label: name });
+  else await strip.getByRole("radio", { name, exact: true }).click();
 }
 
 /** The phone composer's round + ("Message options"). */

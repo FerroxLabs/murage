@@ -50,3 +50,24 @@ export function formatTelegramHtml(markdown: string, maxLength = 4096): string {
   }
   return html + (truncated ? "…" : "");
 }
+
+/** Telegram shows at most 4,096 characters in one message, so a longer reply goes out as numbered messages. A code
+ * block that is cut is opened again in the next one (formatTelegramHtml closes an open one). The numbers also make
+ * every message of a reply different, which is how the channel knows where to go on after a restart. */
+export function telegramReplyParts(reply: string): string[] {
+  if (reply.length <= 4096) return [reply];
+  const room = 4000, bodies: string[] = [];
+  let rest = reply, inCode = false;
+  while (rest.length) {
+    const opening = inCode ? "```\n" : "";
+    if (rest.length <= room) { bodies.push(opening + rest); break; }
+    const head = rest.slice(0, room);
+    let end = ["\n\n", "\n", " "].map(gap => head.lastIndexOf(gap)).find(at => at > room / 2) ?? room;
+    if (/[\uD800-\uDBFF]/.test(rest[end - 1]!)) end--;
+    const body = rest.slice(0, end);
+    if (body.split("```").length % 2 === 0) inCode = !inCode;
+    bodies.push(opening + body);
+    rest = rest.slice(end).replace(inCode ? /^\n/ : /^\s+/, "");
+  }
+  return bodies.map((body, index) => `(${index + 1}/${bodies.length})\n${body}`);
+}

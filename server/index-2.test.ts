@@ -653,7 +653,7 @@ describe("harness HTTP API", () => {
       // close is an asynchronous taskkill, and under a loaded runner it can
       // outrun the 5 s default before the dump is written.
       const seen = await readJsonFileWhenReady<{ systemPrompt?: string }>(fakeClaudeDump, 20_000);
-      expect((await api("POST", `/api/bots/${botId}/interrupt`)).status).toBe(200);
+      expect((await desktopApi("POST", `/api/bots/${botId}/interrupt`)).status).toBe(200);
       // Stop acknowledges cancellation before provider teardown finishes.
       // Do not remove the shared dump and change the next turn's config
       // while this one can still own the retained process/queued sends.
@@ -695,7 +695,7 @@ describe("harness HTTP API", () => {
       expect(botOff).not.toContain(requiredAppsSystemPrompt(packageFile.package.requirements.apps));
     } finally {
       for (const id of [bot.id, packaged.id]) {
-        await api("POST", `/api/bots/${id}/interrupt`);
+        await desktopApi("POST", `/api/bots/${id}/interrupt`);
         await desktopApi("DELETE", `/api/bots/${id}`);
       }
     }
@@ -792,7 +792,7 @@ describe("harness HTTP API", () => {
       expect(packagedTurn).toContain(requiredAppsSystemPrompt(packageFile.package.requirements.apps));
     } finally {
       for (const id of [plain.id, packaged.id]) {
-        await api("POST", `/api/bots/${id}/interrupt`);
+        await desktopApi("POST", `/api/bots/${id}/interrupt`);
       }
       for (const room of [plainRoom, packagedRoom]) {
         if (room) await desktopApi("DELETE", `/api/groups/${room.id}`);
@@ -1199,7 +1199,7 @@ describe("harness HTTP API", () => {
       ).toEqual([]);
     } finally {
       stream?.close();
-      if (askerId) await api("POST", `/api/bots/${askerId}/interrupt`).catch(() => undefined);
+      if (askerId) await desktopApi("POST", `/api/bots/${askerId}/interrupt`).catch(() => undefined);
       if (canaryId) await desktopApi("DELETE", `/api/bots/${canaryId}`);
       if (targetId) await desktopApi("DELETE", `/api/bots/${targetId}`);
       if (askerId) await desktopApi("DELETE", `/api/bots/${askerId}`);
@@ -1243,7 +1243,7 @@ describe("harness HTTP API", () => {
 
       stream = await openSse(`${BASE}/api/events`);
       await stream.until((frame) => frame.kind === "hello");
-      expect((await api("POST", `/api/bots/${bot.id}/interrupt`)).status).toBe(200);
+      expect((await desktopApi("POST", `/api/bots/${bot.id}/interrupt`)).status).toBe(200);
       expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { computer: "cloud" })).status).toBe(200);
       expect((await desktopApi("POST", `/api/bots/${bot.id}/secret-cards/${messageId}/dismiss`, {
         threadId: bot.threadId,
@@ -1264,7 +1264,7 @@ describe("harness HTTP API", () => {
         ),
       ).toEqual([]);
     } finally {
-      if (botId) await api("POST", `/api/bots/${botId}/interrupt`).catch(() => undefined);
+      if (botId) await desktopApi("POST", `/api/bots/${botId}/interrupt`).catch(() => undefined);
       stream?.close();
       if (canaryId) await desktopApi("DELETE", `/api/bots/${canaryId}`);
       if (botId) await desktopApi("DELETE", `/api/bots/${botId}`);
@@ -1441,10 +1441,13 @@ describe("harness HTTP API", () => {
       expect(Boolean((await taskState(originalTask)).busy)).toBe(false);
       // The selected task is not the running one: a Stop must still name it.
       expect((await api("POST", `/api/bots/${bot.id}/interrupt`, {})).status).toBe(409);
-      expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: runningTask })).status).toBe(200);
+      const unsigned = await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: runningTask });
+      expect(unsigned).toMatchObject({ status: 200, body: { ok: true, unconfirmed: true } });
+      expect((await taskState(runningTask)).busy).toBe(true);
+      expect((await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, { threadId: runningTask })).status).toBe(200);
       await expect.poll(async () => (await taskState(runningTask))?.busy).toBe(false);
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }).catch(() => undefined);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, { all: true }).catch(() => undefined);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
     }
   });
@@ -1480,7 +1483,7 @@ describe("harness HTTP API", () => {
       expect(current.messages.some((message: { text?: string }) => message.text === "keep running")).toBe(true);
     } finally {
       held.close();
-      await api("POST", `/api/bots/${bot.id}/interrupt`, {});
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, {});
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
     }
   });
@@ -1538,7 +1541,7 @@ describe("harness HTTP API", () => {
       expect(running.some((message: { text?: string }) => message.text === "keep running")).toBe(true);
     } finally {
       held.close();
-      await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: before.threadId });
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, { threadId: before.threadId });
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
     }
   });
@@ -1581,7 +1584,7 @@ describe("harness HTTP API", () => {
       expect(current.tasks[0].title).not.toBe("Delayed task");
     } finally {
       held.close();
-      await api("POST", `/api/groups/${room.id}/interrupt`, {});
+      await desktopApi("POST", `/api/groups/${room.id}/interrupt`, {});
       await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.groups.find(
         (candidate: { id: string }) => candidate.id === room.id,
       )?.working, { timeout: 5_000 }).toBe(false);
@@ -1638,6 +1641,10 @@ describe("harness HTTP API", () => {
       expect(stream.frames.filter((frame) => frame.kind === "bot" && frame.bot?.id === bot.id && frame.bot?.name !== "Read barrier")).toEqual([]);
       expect((await desktopApi("POST", `/api/bots/${bot.id}/read`, { threadId: other })).body.bot.unread).toBe(false);
       await stream.until((frame) => frame.kind === "bot" && frame.bot?.id === bot.id && frame.bot?.unread === false, 5_000);
+      // Said once: the next real change follows directly.
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { name: "Read once" })).status).toBe(200);
+      await stream.until((frame) => frame.kind === "bot" && frame.bot?.name === "Read once", 5_000);
+      expect(stream.frames.filter((frame) => frame.kind === "bot" && frame.bot?.id === bot.id && frame.bot?.unread === false && frame.bot?.name === "Read barrier")).toHaveLength(1);
     } finally {
       stream?.close();
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
@@ -1878,7 +1885,7 @@ describe("harness HTTP API", () => {
       // Browser engine enablement is a separate preference; this assertion
       // proves destination isolation, not a real desktop/browser session.
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
     }
   });
@@ -2125,7 +2132,7 @@ describe("harness HTTP API", () => {
     expect(unavailable.status).toBe(503);
     expect(unavailable.body).toEqual({ ok: false, code: "delivery_retry", outcome: "unavailable", error: "That answer could not be delivered. Nothing was confirmed. Please try again." });
 
-    const reread = (await api("GET", "/api/bots")).body.bots.find((candidate: { id: string }) => candidate.id === bot.id);
+    const reread = (await desktopApi("GET", "/api/bots")).body.bots.find((candidate: { id: string }) => candidate.id === bot.id);
     expect(reread.messages.at(-1).tool).toMatchObject({ ok: false });
     expect(reread.messages.at(-1).tool.name).toContain("request is no longer open");
   });
@@ -2302,7 +2309,7 @@ describe("harness HTTP API", () => {
         message.tool?.name?.includes("provider settings changed"),
       )).toBe(false);
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
       await expect.poll(async () => {
         const state = (await api("GET", "/api/bots?messages=0")).body;
         return state.bots.find((candidate: { id: string }) => candidate.id === bot.id)?.busy;
@@ -2349,7 +2356,7 @@ describe("harness HTTP API", () => {
         modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
       })).status).toBe(200);
       const { dump: staleSource } = await startInternalFixtureTurn(unrelated.id, undefined, "hold a stale fixture turn");
-      expect((await api("POST", `/api/bots/${unrelated.id}/interrupt`)).status).toBe(200);
+      expect((await desktopApi("POST", `/api/bots/${unrelated.id}/interrupt`)).status).toBe(200);
       const staleDump = { ...structuredClone(staleSource), systemPrompt: "", credFile: undefined };
       for (const server of Object.values(staleDump.mcpConfig.mcpServers)) {
         if (server.env?.MURAGE_BOT_ID) server.env.MURAGE_BOT_ID = bot.id;
@@ -2371,7 +2378,7 @@ describe("harness HTTP API", () => {
       expect(system).toContain("skill_manage");
     } finally {
       for (const current of [bot, unrelated]) {
-        expect((await api("POST", `/api/bots/${current.id}/interrupt`)).status).toBe(200);
+        expect((await desktopApi("POST", `/api/bots/${current.id}/interrupt`)).status).toBe(200);
         await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find(
           (candidate: { id: string }) => candidate.id === current.id,
         )?.busy, { timeout: 5_000 }).toBe(false);
@@ -2405,7 +2412,7 @@ describe("harness HTTP API", () => {
       let system = seen.systemPrompt ?? "";
       expect(system).toContain('<murage-skill id="create-verification-skill"');
       expect(system).toContain('<murage-skill id="phone-harness"');
-      expect((await api("POST", `/api/groups/${room.id}/interrupt`, {})).status).toBe(200);
+      expect((await desktopApi("POST", `/api/groups/${room.id}/interrupt`, {})).status).toBe(200);
       await expect.poll(async () => {
         const state = (await api("GET", "/api/bots?messages=0")).body;
         return state.bots.find((candidate: { id: string }) => candidate.id === bot.id)?.busy;
@@ -2421,7 +2428,7 @@ describe("harness HTTP API", () => {
       expect(system).toContain('<murage-skill id="phone-harness"');
     } finally {
       if (room) {
-        expect((await api("POST", `/api/groups/${room.id}/interrupt`, {})).status).toBe(200);
+        expect((await desktopApi("POST", `/api/groups/${room.id}/interrupt`, {})).status).toBe(200);
         await expect.poll(async () => {
           const state = (await api("GET", "/api/bots?messages=0")).body;
           const currentRoom = state.groups.find((candidate: { id: string }) => candidate.id === room.id);
@@ -2487,7 +2494,7 @@ describe("harness HTTP API", () => {
         (candidate: { id: string }) => candidate.id === bot.id,
       )).toBe(true);
     } finally {
-      await api("POST", `/api/groups/${room.id}/interrupt`, {}).catch(() => undefined);
+      await desktopApi("POST", `/api/groups/${room.id}/interrupt`, {}).catch(() => undefined);
       await desktopApi("DELETE", `/api/groups/${room.id}`).catch(() => undefined);
       await desktopApi("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
     }

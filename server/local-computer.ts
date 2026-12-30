@@ -1,9 +1,10 @@
 import "../shared/win-hide-child-process.mjs";
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import type { Stats } from "node:fs";
+import { z } from "zod";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, win32 as winPath } from "node:path";
-import { WINDOWS_DRIVER_CONTRACT_VERSION, WINDOWS_DRIVER_SHA256, WINDOWS_DRIVER_VERSION } from "../shared/cua-driver-windows-pins.mjs";
+import { WINDOWS_DRIVER_CONTRACT_VERSION, WINDOWS_DRIVER_SHA256, WINDOWS_DRIVER_VERSION, WINDOWS_PREVIOUS } from "../shared/cua-driver-windows-pins.mjs";
 
 export const REQUIRED_LINUX_TOOLS = ["click", "get_window_state", "list_apps", "type_text"];
 // Keep this exact field set synchronized with DRIVER_FILE_IDENTITY_KEYS in
@@ -25,6 +26,7 @@ export type LocalComputerConnection = {
   env: Record<string, string>;
   platform: "darwin" | "linux" | "win32";
   generation?: string;
+  driverVersion?: string;
   scope: "local-computer";
   /** macOS only: the app's descriptor says Accessibility/Screen Recording are not granted yet (no driver is running). */
   pendingGrant?: true;
@@ -32,6 +34,7 @@ export type LocalComputerConnection = {
 };
 
 type LegacyConnectionDescriptor = {
+  driverVersion?: unknown;
   mode?: string;
   generation?: unknown;
   status?: unknown;
@@ -89,7 +92,7 @@ function sameDriverFileIdentity(expected: unknown, actual: Record<string, string
 }
 
 /** The cua-driver release and daemon contract this build mounts (shared with the Windows decoder, CONTRACT-REQ C1). */
-export const CUA_DRIVER_VERSION = "0.73.7";
+export const CUA_DRIVER_VERSION = "0.84.1";
 export const CUA_CONTRACT_VERSION = "0.9.0";
 
 /** cua-driver (0.55.0 and later) sends telemetry and checks for updates unless told not to; upstream reads "0" and "false" as off for telemetry. */
@@ -136,6 +139,7 @@ export function decodeLegacyDescriptor(
     args,
     env: env as Record<string, string>,
     platform: supportedPlatform,
+    ...(value.mode === "embedded" && typeof value.driverVersion === "string" ? { driverVersion: value.driverVersion } : {}),
     scope: "local-computer",
     generation,
   };
@@ -305,8 +309,6 @@ export function decodeWindowsDescriptor(
   { resourcesPath, pin = WINDOWS_DRIVER_PIN }: { resourcesPath: string | undefined; pin?: { sha256: string; version?: string; contractVersion?: string } },
 ): (LocalComputerConnection & { driverSha256: string; pipe: string }) | null {
   if (!value || typeof value !== "object" || Array.isArray(value) || typeof resourcesPath !== "string" || !resourcesPath) return null;
-  const version = pin.version ?? WINDOWS_DRIVER_PIN.version;
-  const contractVersion = pin.contractVersion ?? WINDOWS_DRIVER_PIN.contractVersion;
   if (
     !exactKeys(value, ["mode", "platform", "schemaVersion", "status", "generation", "driver", "daemon", "mcp"]) ||
     value.mode !== "windows-supervised" ||
@@ -326,9 +328,14 @@ export function decodeWindowsDescriptor(
     !exactKeys(daemon, ["pipe", "pid", "contractVersion", "toolsListSchemaVersion", "capabilityVersion", "mcpProtocolVersion"]) ||
     !exactKeys(mcp, ["command", "args", "env"])
   ) return null;
+  const previousPath = winPath.join(resourcesPath, "cua-previous-win32-x64", "cua-driver.exe");
+  const previous = pin === WINDOWS_DRIVER_PIN && driver.path === previousPath;
+  if (previous) pin = { ...WINDOWS_PREVIOUS, sha256: WINDOWS_PREVIOUS.driver };
+  const version = pin.version ?? WINDOWS_DRIVER_PIN.version;
+  const contractVersion = pin.contractVersion ?? WINDOWS_DRIVER_PIN.contractVersion;
   const identity = driver.fileIdentity;
   if (
-    driver.path !== windowsDriverPath(resourcesPath) ||
+    driver.path !== (previous ? previousPath : windowsDriverPath(resourcesPath)) ||
     driver.version !== version ||
     driver.source !== "bundled" ||
     typeof pin.sha256 !== "string" || driver.sha256 !== pin.sha256 ||
@@ -353,6 +360,7 @@ export function decodeWindowsDescriptor(
     platform: "win32",
     generation: value.generation,
     scope: "local-computer",
+    driverVersion: version,
     driverSha256: pin.sha256,
     pipe: daemon.pipe,
   };
@@ -548,9 +556,42 @@ export function readCuaPendingGrant({
   }
 }
 
+// Validate the original action before adding or renaming fields for 0.87.0.
+const windowInput = {
+  pid: z.int().optional(), window_id: z.int().optional(), session: z.string().optional(),
+  x: z.number().optional(), y: z.number().optional(),
+  delivery_mode: z.enum(["background", "foreground"]).optional(),
+  element_token: z.string().regex(/^s[0-9a-f]{8}:[0-9]+$/).optional(),
+  ui_tree_revision: z.int().nonnegative().optional(),
+};
+const clickInput = {
+  ...windowInput, coordinate_frame: z.literal("window").optional(),
+  cursor_id: z.string().optional(), from_zoom: z.boolean().optional(),
+};
+const translatedInputs = new Map<string, z.ZodObject>([
+  ["double_click", z.strictObject(clickInput)],
+  ["right_click", z.strictObject({ ...clickInput, modifier: z.array(z.string()).optional() })],
+  ["hotkey", z.strictObject({
+    ...windowInput, keys: z.array(z.string().min(1)).min(2), scope: z.literal("window").optional(),
+    target: z.strictObject({ kind: z.literal("window"), pid: z.int().nonnegative().optional(), window_id: z.int().nonnegative() }).optional(),
+  })],
+  ["move_cursor", z.strictObject({
+    x: z.number(), y: z.number(), session: z.string().optional(), cursor_id: z.string().optional(),
+    dwell_ms: z.int().min(50).max(5000).optional(), scope: z.literal("window").optional(),
+  })],
+  ["set_agent_cursor_enabled", z.strictObject({ session: z.string(), enabled: z.boolean() })],
+  ["set_agent_cursor_badge", z.strictObject({ session: z.string(), show_session_label: z.boolean() })],
+]);
+
+function actionInput(name: string) {
+  const schema = translatedInputs.get(name);
+  if (!schema) return { type: "object", additionalProperties: true };
+  const { $schema, ...input } = z.toJSONSchema(schema);
+  return input;
+}
+
 const PENDING_GRANT_NOTE = "Needs Accessibility and Screen Recording, which Murage asks for on first use.";
-/** What the engine sees listed while the grant is pending: only names the driver itself serves (docs/computer-use-integration.md),
- * because a call after the grant goes to the driver unchanged. The driver has no tool named "screenshot" (q1024-screentool: a
+/** While the grant is pending, list only names supported by the host route. The driver has no tool named "screenshot" (q1024-screentool: a
  * listed "screenshot" answered "Unknown tool: screenshot"). B11a R-BIND (server/screen-bind.ts): the whole-screen
  * get_desktop_state is never sent, so the screenshot is get_window_state of one window read from list_windows. */
 export const PENDING_GRANT_TOOLS = [
@@ -561,7 +602,57 @@ export const PENDING_GRANT_TOOLS = [
   name,
   description: name === "get_window_state" ? `Take a screenshot of one app window and read its element tree; needs its pid and window_id from list_windows. ${PENDING_GRANT_NOTE}`
     : `Computer control. ${PENDING_GRANT_NOTE}`,
-  inputSchema: { type: "object", additionalProperties: true },
+  inputSchema: actionInput(name),
 }));
 
 export const PENDING_GRANT_TEXT = "Murage needs Accessibility and Screen Recording to use this computer, and they are not allowed yet. Nothing was done. Tell the owner to open Murage and press Allow control of this computer, then try again.";
+
+// Older callers name these actions separately. Keep the original name through consent and screen checks.
+const PREVIOUS_ACTIONS = [
+  ["double_click", "Double-click in one app window."],
+  ["right_click", "Right-click in one app window."],
+  ["hotkey", "Send a keys array of modifiers followed by the key to one app."],
+  ["move_cursor", "Move the session cursor to x and y."],
+  ["set_agent_cursor_enabled", "Set enabled for a session cursor."],
+  ["set_agent_cursor_badge", "Set show_session_label for a session cursor."],
+  ["set_agent_cursor_motion", "Configure a session cursor's motion."],
+  ["set_agent_cursor_theme", "Select an installed theme_id for a session cursor."],
+  ["zoom", "Crop one window_id between x1,y1 and x2,y2."],
+  ["get_screen_size", "Read the display size."],
+  ["get_cursor_position", "Read the pointer position."],
+].map(([name, description]) => ({ name, description, inputSchema: actionInput(name) }));
+
+export function hostActionList(connection: LocalComputerConnection, tools: { name?: unknown; description?: unknown }[]) {
+  if (connection.platform === "win32") tools = tools.map(tool => tool.name === "drag"
+    ? { ...tool, description: `${tool.description ?? ""} Drag duration on Windows at most 1 second.`.trim() } : tool);
+  if (connection.driverVersion !== WINDOWS_DRIVER_VERSION) return tools;
+  const names = new Set(tools.map(tool => tool.name));
+  return [...tools, ...PREVIOUS_ACTIONS.filter(tool => !names.has(tool.name))];
+}
+
+/** null needs the previous bundle. Never translate a metadata read into a whole-desktop tool. */
+export function bundledAction(name: string, args: Record<string, unknown>, platform: LocalComputerConnection["platform"]) {
+  const schema = translatedInputs.get(name);
+  if (schema && !schema.safeParse(args).success) return undefined;
+  // On Windows 0.87.0 can release a file partway through an Explorer drag.
+  if ((platform === "win32" && name === "drag") ||
+      (name === "start_session" && (args.cursor_theme || args.cursor_motion)) ||
+      (args.from_zoom && ["click", "double_click", "right_click", "drag"].includes(name))) return null;
+  switch (name) {
+    case "double_click":
+    case "right_click": {
+      const { from_zoom, ...rest } = args;
+      return { name: "click", arguments: { ...rest, ...(name === "double_click" ? { count: 2 } : { button: "right" }) } };
+    }
+    case "hotkey": {
+      const { keys, ...rest } = args;
+      if (!Array.isArray(keys)) return undefined;
+      return { name: "press_key", arguments: { ...rest, key: keys.at(-1), modifiers: keys.slice(0, -1) } };
+    }
+    case "move_cursor": return { name: "hover", arguments: args };
+    case "set_agent_cursor_enabled": return { name: "set_agent_cursor", arguments: args };
+    case "set_agent_cursor_badge": return { name: "set_agent_cursor", arguments: { session: args.session, badge: { show_session_label: args.show_session_label } } };
+    case "set_agent_cursor_motion": case "set_agent_cursor_theme": case "zoom": case "get_screen_size": case "get_cursor_position": return null;
+    default: return { name, arguments: args };
+  }
+}

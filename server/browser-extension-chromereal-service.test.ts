@@ -7,6 +7,14 @@ import { createBrowserExtensionService } from "./browser-extension-service.ts";
 import type { BrowserExtensionCommand, BrowserExtensionResponse, BrowserExtensionHello } from "../shared/browser-extension-protocol.ts";
 import { privateTestDirectory } from "./testing/private-test-dir.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
+import { fixture as decisionFixture, d } from "./decision/fixture.ts";
+/** The owner's own turn at No limits, through the real decision host. */
+const noLimitsTurn = () => {
+  decisionFixture("unlimited");
+  d.installProvenanceReader({ turnGenerationFor: () => "g", provenance: () => ({ generation: "g", botId: "bot", threadId: "thread", principal: "owner", roomOwnerOnly: true, at: 1, initiator: { k: "owner-typed" } }), live: () => ({ botId: "bot", turnId: "turn", providerInstanceId: "p", principal: "owner", owner: true, level: "unlimited" }) });
+  const proof = { botId: "bot", threadId: "thread", generation: "g" }, claim = d.installClaimVerifier(value => value === proof ? proof : undefined)(proof)!;
+  return { claim, proof, identity: { threadId: "thread", generation: "g" } };
+};
 const cleanup: string[] = [];
 const services: Awaited<ReturnType<typeof createBrowserExtensionService>>[] = [];
 afterEach(async () => { vi.unstubAllGlobals(); for (const service of services.splice(0)) await service.close(); for (const directory of cleanup.splice(0)) await removeTempDir(directory); });
@@ -200,6 +208,13 @@ describe("Fable M4, M6, M7: what the page did is told to the bot, in plain words
     expect(text(await outcome(dispatch(f, "agent_browser_snapshot")))).toMatch(/new tab/i);
     await f.event("notice", { kind: "tab_opened", tabId: 6, origin: "https://elsewhere.test", adopted: false });
     const said = text(await outcome(dispatch(f, "agent_browser_snapshot"))); expect(said).toContain("https://elsewhere.test"); expect(said).toMatch(/not approved|stays private/i);
+  });
+  // The extension refuses a tab for other reasons too (a Pause in between, a save that failed, a tab another bot has).
+  for (const [name, origin, noLimits, approved, rule] of [["an approved site", "https://fixture.test", false, true, undefined], ["any site at No limits", "https://elsewhere.test", true, true, undefined], ["a site set to Never at No limits", "https://elsewhere.test", true, false, "never"], ["a site that is not approved", "https://elsewhere.test", false, false, undefined]] as const) it(`a new tab that was not taken in, on ${name}: the bot hears the reason only where it is true`, async () => {
+    const authority = noLimits ? noLimitsTurn() : undefined, f = await fixture(authority ? { authorityFor: () => authority, siteSetting: (_context: unknown, site: string) => rule && site === origin ? { rule } : undefined } : {}); await dispatch(f, "agent_browser_snapshot");
+    await f.event("notice", { kind: "tab_opened", tabId: 6, origin, adopted: false });
+    const said = text(await outcome(dispatch(f, "agent_browser_snapshot"))); expect(said).toContain(`A new tab opened on ${origin}.`); expect(said).toMatch(/stays private/);
+    if (approved) { expect(said).not.toMatch(/not approved/); expect(said).toContain("Murage could not add that tab to this task, so it stays private."); } else expect(said).toContain(`${origin} is not approved for this bot`);
   });
 });
 

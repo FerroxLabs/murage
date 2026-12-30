@@ -1,5 +1,6 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { CLAUDE_SETTINGS } from "./ClaudeCodeOffer";
 import { LazyOverlay } from "@/components/LazyOverlay";
 //
 // Where each What's new shortcut goes. Mounted by Sidebar.tsx, which owns the
@@ -48,6 +49,9 @@ export function openOutside(url: string, dispatch: (action: Action) => void, ope
  *  its store page outside), so the host keeps the view as it is. */
 export function runWhatsNewAction(action: WhatsNewAction, dispatch: (action: Action) => void, openPage: (url: string) => void = (url) => openOutside(url, dispatch)): boolean {
   switch (action) {
+    case "claudeCode":
+      dispatch(CLAUDE_SETTINGS);
+      return true;
     // Every team and who is on it, rooms included.
     case "teams":
     case "rooms":
@@ -123,7 +127,12 @@ export function runWhatsNewAction(action: WhatsNewAction, dispatch: (action: Act
       return true;
     case "backups":
     case "storage":
+    case "general":
+    case "computer":
       dispatch({ type: "toggleAppSettings", open: true, section: action });
+      return true;
+    case "routines":
+      dispatch({ type: "showRoutines" });
       return true;
     // 1.0.15. Needs you, on its decisions: every request waiting on you.
     case "needsYou":

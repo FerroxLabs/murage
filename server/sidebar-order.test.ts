@@ -128,3 +128,24 @@ describe("sidebarOrderForSurface", () => {
     for (const hidden of ["section:Vault", "section:Machine Room", "section:Empty"]) expect(saved.order).toContain(hidden);
   });
 });
+
+describe("the projects' own order (1.0.29)", () => {
+  it("lives beside the section order, survives a restart, and neither save loses the other", () => {
+    const store = new SidebarOrderStore(dir);
+    expect(store.projectOrder()).toEqual([]);
+    expect(store.saveProjects(["p2", "p1"])).toEqual({ projects: ["p2", "p1"], changed: true });
+    // no section order yet: the desktop's one-time upload still lands
+    expect(new SidebarOrderStore(dir).current()).toBeNull();
+    expect(store.save(["b", "a"], { initial: true }).changed).toBe(true);
+    expect(store.saveProjects(["p2", "p1"]).changed).toBe(false);
+    const restarted = new SidebarOrderStore(dir);
+    expect(restarted.current()).toEqual(["b", "a"]);
+    expect(restarted.projectOrder()).toEqual(["p2", "p1"]);
+  });
+
+  it("a damaged project order reads as none and leaves the section order alone", () => {
+    writeFileSync(join(dir, "sidebar-order.json"), JSON.stringify({ order: ["a"], projects: [1, "../x"] }));
+    const store = new SidebarOrderStore(dir);
+    expect([store.current(), store.projectOrder()]).toEqual([["a"], []]);
+  });
+});

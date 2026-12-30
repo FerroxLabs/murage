@@ -7,6 +7,9 @@
 // nothing. The shipped MemoryNotesCard is drawn; only `api` answers here (the door's own answer and the lines-forget effect are proven on a
 // booted server by W-SC1, server/memcore-capture-1026-api.test.ts). Owners: this witness and section C = q1026-capture (MAIN-RULING :15131);
 // MemoryNotesCard = q1026-memsettings (edited under :15131).
+import { setLocale, t } from "@/lib/i18n";
+import { installDOMHarness } from "@/testing/dom-harness";
+import { beforeAll } from "vitest";
 import { act, createElement as h } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
@@ -15,6 +18,7 @@ const sent: Array<Record<string, unknown>> = [];
 let forgetAnswer: Record<string, unknown> = {};
 const NOTES = [{ noteId: "nr_alsodog", botId: "fixture-ada", place: "direct:fixture-ada", text: "Owner's dog: Rex", at: 1_700_000_000_000, state: "active", pinned: false },
   { noteId: "nr_alsogate", botId: "fixture-ada", place: "direct:fixture-ada", text: "Gate code sorrelfen31", at: 1_700_000_000_001, state: "active", pinned: false }];
+beforeAll(() => installDOMHarness());
 vi.mock("@/state/store", () => ({
   useStore: () => ({ state: { bots: [{ id: "fixture-ada", name: "Ada" }], groups: [] } }),
   api: async (_path: string, init: RequestInit) => {
@@ -33,14 +37,14 @@ const card = () => document.querySelector<HTMLElement>('[data-testid="memory-not
 const button = (label: string) => [...(card()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(item => item.getAttribute("aria-label") === label || item.textContent === label);
 async function press(label: string) { const target = button(label); if (target) await act(async () => { target.click(); }); }
 async function settle() { for (let i = 0; i < 20; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); }); }
-async function forgetNote(text: string) {
+async function forgetNote(text: string, label = `Forget: ${text}`, confirm = "Forget it") {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const { MemoryNotesCard } = await import("./MemoryNotesCard");
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   await act(async () => root!.render(h(MemoryNotesCard)));
   await settle();
-  await press(`Forget: ${text}`);
-  await press("Forget it");
+  await press(label);
+  await press(confirm);
   await settle();
 }
 const also = () => [...(card()?.querySelectorAll<HTMLElement>('[data-testid="memory-notes-also"] li') ?? [])].map(item => item.textContent);
@@ -48,12 +52,14 @@ const also = () => [...(card()?.querySelectorAll<HTMLElement>('[data-testid="mem
 it("W-SC2 a stored forget by id that names other lines lists each as 'Also remembered', and 'Forget these too' sends exactly those ids (section C)", async () => {
   forgetAnswer = { notes: 1, entries: 1, stored: true, done: false, pending: ["engine-sessions"], also: [{ id: "m-rex", threadId: "t-said", text: "His name is Rex." }] };
   await forgetNote("Owner's dog: Rex");
+  expect(card()?.querySelector('[role="status"]')?.textContent).toBe("Memory forgotten. Recalled information that depends on it has been cleared.\nForgotten. A chat that is open right now lets go of it at its next message.");
   const listed = also(), offered = Boolean(button("Forget these too"));
+  await act(async () => card()!.querySelector<HTMLInputElement>('[data-testid="memory-notes-also"] input[type=checkbox]')!.click());
   await press("Forget these too");
   await settle();
   const lines = sent.filter(body => body.action === "lines-forget");
   expect({ listed, offered, lines, after: also(), said: card()?.querySelector('[role="status"]')?.textContent })
-    .toEqual({ listed: ["Also remembered: His name is Rex."], offered: true, lines: [{ action: "lines-forget", lines: [{ id: "m-rex", threadId: "t-said" }] }], after: [], said: "Forgotten. A chat that is open right now lets go of it at its next message." });
+    .toEqual({ listed: ["Also remembered: His name is Rex."], offered: true, lines: [{ action: "lines-forget", lines: [{ id: "m-rex", threadId: "t-said" }] }], after: [], said: "Memory forgotten. Recalled information that depends on it has been cleared.\nForgotten. A chat that is open right now lets go of it at its next message." });
 });
 
 it("W-SC3 a forget whose answer names no other line lists nothing and offers no 'Forget these too' (section C: no match = reply unchanged)", async () => {
@@ -84,6 +90,7 @@ it("H130w the Forget result lists each safety copy with Sean's exact line, one l
   await forgetNote("Owner's dog: Rex");
   const lines = () => (card()?.querySelector('[role="status"]')?.textContent ?? "").split("\n").slice(1);
   const notes = lines();
+  await act(async () => card()!.querySelector<HTMLInputElement>('[data-testid="memory-notes-also"] input[type=checkbox]')!.click());
   await press("Forget these too");
   await settle();
   expect({ notes, linesForget: lines() }, "H130w").toEqual({ notes: [SEAN_FOLDER, SEAN_FILE], linesForget: [SEAN_FOLDER, SEAN_FILE] });
@@ -94,9 +101,42 @@ it("H130-also a pending safety copy leaves the other recallable lines and their 
   forgetAnswer = { stored: false, pending: ["rescue-copy"], rescueCopies: [{ place: "memcore.db.corrupt-1740000000000" }],
     also: [{ ...line, text: "His name is Rex." }] };
   await forgetNote("Owner's dog: Rex");
+  expect(card()?.querySelector('[role="status"]')?.textContent).not.toBe("Memory forgotten. Recalled information that depends on it has been cleared.");
   const listed = also(), warning = card()?.textContent?.includes("memcore.db.corrupt-1740000000000");
+  await act(async () => card()!.querySelector<HTMLInputElement>('[data-testid="memory-notes-also"] input[type=checkbox]')!.click());
   await press("Forget these too");
   await settle();
   expect({ listed, warning, stillPending: card()?.textContent?.includes("memcore.db.corrupt-1740000000000"), sent: sent.filter(body => body.action === "lines-forget"), after: also() }, "H130-also")
     .toEqual({ listed: ["Also remembered: His name is Rex."], warning: true, stillPending: true, sent: [{ action: "lines-forget", lines: [line] }], after: [] });
+});
+
+it.each(["en","de","es","fr","hi","ja","pt-br","zh"])("Open chat hint accompanies the confirmation in %s", async locale => {
+  try {
+    expect(await setLocale(locale)).toBe(locale);
+    forgetAnswer = { stored: true, done: false, pending: ["engine-sessions"] };
+    const text = NOTES[0]!.text;
+    await forgetNote(text, t("memoryNotes.forgetLabel", { text }), t("memoryNotes.forgetConfirm"));
+    expect(card()?.querySelector('[role="status"]')?.textContent).toBe([t("memoryReview.forgotten"), t("memoryNotes.forgotten")].join("\n"));
+  } finally { await setLocale("en"); }
+});
+
+it("A finished session needs no open chat hint", async () => {
+  forgetAnswer = { stored: true, done: true, pending: [] };
+  await forgetNote("Owner's dog: Rex");
+  expect(card()?.querySelector('[role="status"]')?.textContent).toBe("Memory forgotten. Recalled information that depends on it has been cleared.");
+});
+
+it("3A12 Settings forgets only checked lines and explains the open chat after step two", async () => {
+  const match = { id: "second", threadId: "another" };
+  forgetAnswer = { stored: true, done: true, pending: [], also: [
+    { id: "first", threadId: "one", text: "Keep this." }, { ...match, text: "Remove this." },
+  ] };
+  await forgetNote(NOTES[0]!.text);
+  const boxes = [...card()!.querySelectorAll<HTMLInputElement>('[data-testid="memory-notes-also"] input[type=checkbox]')];
+  expect([boxes.map(box => box.checked), button("Forget these too")?.disabled]).toEqual([[false, false], true]);
+  await act(async () => boxes[1]!.click());
+  await press("Forget these too");
+  await settle();
+  expect(sent.filter(body => body.action === "lines-forget")).toEqual([{ action: "lines-forget", lines: [match] }]);
+  expect(card()!.textContent).toContain(t("memoryNotes.forgotten"));
 });

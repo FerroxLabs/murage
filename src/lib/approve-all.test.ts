@@ -47,6 +47,11 @@ describe("Approve all copy (APPROVE-ALL-1016 batch B)", () => {
     expect(kindLine("edit", 2)).toBe("Edit files: 2");
     expect(kindLine("weird", 1)).toBe("Other steps: 1");
   });
+  it("Approve all separates a denial, an unknown answer and a renewed request", () => {
+    const results = ["denied", "answered", "waiting"].map((reason) => ({ threadId: "t", requestId: reason, result: "skipped" as const, reason }));
+    expect(results.map(row => lib.reviewResultKey(row).key)).toEqual(["ux.l1.outcome.denied", "questions.answered", "approveAll.review.result.waiting"]);
+    expect(resultLine(results, () => "Finch")).toBe("Denied 1. Answered 1. Still waiting 1.");
+  });
   it("the result line says it cannot be undone, and names the bot that stopped waiting", () => {
     const name = (threadId: string) => (threadId === "t-kessler" ? "Kessler" : "Finch");
     expect(resultLine([{ threadId: "t-finch", requestId: "a", result: "approved" }, { threadId: "t-finch", requestId: "b", result: "approved" }], name))

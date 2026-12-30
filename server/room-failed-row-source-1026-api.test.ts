@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 
-// A room never offers Send again: a room member's failed row (the engine fails the turn, the model is unavailable, a queued or retried turn)
+// A room never offers Send again on a member failure. A room member's failed row (the engine fails the turn, the model is unavailable, a queued or retried turn)
 // carries no resendOf, whoever sent the words. Same shape as room-resend-source-api.test.ts (the refusal row).
 let fixture: VerificationServer, headers: Record<string, string>, dir: string;
 const api = async (method: string, path: string, body?: unknown) => {
@@ -172,11 +172,18 @@ describe.skipIf(process.platform === "win32")("a room member's failed row never 
     expect((await thread()).filter(m => m.resendOf)).toEqual([]);
   }, 90000);
 
-  it("no room writer stamps a Send again source, and a card's continuation is still marked", () => {
+  it("no failed room member stamps a Send again source, and a card's continuation is still marked", () => {
     const source = readFileSync(join(process.cwd(), "server/index.ts"), "utf8");
     for (const gone of [/\broomAnswers?\b/, /\broomResendSource\b/, /\bqueuedOwnerTurn\b/, /\bcontinuationRoomRequest\b/, /resendOf: answered/]) expect(source).not.toMatch(gone);
-    // the one remaining resendOf writer is the direct chat's (resendOfRow)
-    expect(source.match(/resendOf:/g)).toHaveLength(1);
+    // A card left unsubmitted on close can be sent again. A failed member still cannot.
+    const start = source.indexOf("function answerLeftBehind(");
+    const recovery = source.slice(start, source.indexOf("\n}", start));
+    const unsubmitted = "return { resendOf: { messageId: line.id, threadId, botId: asker }, senderSubject: line.senderSubject };";
+    expect(recovery).toContain('if (attempt?.delivery !== "not_submitted") return {};');
+    expect(recovery).toContain(unsubmitted);
+    const rest = source.replace(recovery, recovery.replace(unsubmitted, ""));
+    expect(rest.match(/resendOf:/g)).toHaveLength(1);
+    expect(rest).toContain("resendOf: { messageId: userMessage.id, threadId, botId: bot.id }");
     expect(source.match(/turnAutomation\), roomContinuationTurn, roomSender, roomSourceId\);/g)).toHaveLength(1);
     expect(source.match(/queueMember\(/g)).toHaveLength(2);
     expect(source).toContain("const roomContinuationTurn = hop === 0 && Boolean(continuationPrompt || heldContinuation);");

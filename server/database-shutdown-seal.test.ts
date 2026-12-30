@@ -16,7 +16,7 @@ import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
-import { desktopHeaders, healthOk, startServer, waitExited } from "./testing/strict-fs.ts";
+import { desktopHeaders, healthOk, signalServer, startServer, waitExited } from "./testing/strict-fs.ts";
 
 const PRELOAD = pathToFileURL(join(import.meta.dirname, "testing", "shutdown-late-preload.mjs")).href;
 const probeLines = (out: string, name: string) => out.split("\n").filter(line => line.startsWith(`SHUTDOWN-PROBE ${name} `)).map(line => line.slice(`SHUTDOWN-PROBE ${name} `.length));
@@ -79,7 +79,7 @@ it.each(TABLE)("after the shutdown close, a late $site of the real server does n
       // a file whose eager indexes are missing and that is not migrating: the build runs after listen, in the memory worker's pass (index.ts buildEagerIndexes)
       const first = startServer(home, port, {});
       expect(await healthOk(port, first), first.out().slice(-4000)).toBe(true);
-      first.child.kill("SIGTERM");
+      signalServer(first, "SIGTERM");
       expect(await waitExited(first), first.out().slice(-4000)).toBe(true);
       const db = new DatabaseSync(join(data, "messages.db"));
       try {
@@ -159,17 +159,17 @@ it.each(TABLE)("after the shutdown close, a late $site of the real server does n
       expect(probeLines(run.out(), publish === "slow" ? "publish-worker" : "publish-held").length, run.out().slice(-4000)).toBe(1);
     }
     if (restore) {
-      run.child.kill("SIGUSR2");
+      signalServer(run, "SIGUSR2");
       const restoring = fetch(`http://127.0.0.1:${port}/api/restore-job/start`, { method: "POST", headers: { ...(await desktopHeaders(port)), "content-type": "application/json" }, body: JSON.stringify({ archiveId: "arc1" }) });
       // (the let-go helper takes the handover 5 s to join: the owner changes the memory settings meanwhile, and nothing may bring a helper back in that window)
-      if (helper === "stuck") { await new Promise(resolve => setTimeout(resolve, 1500)); run.child.kill("SIGWINCH"); await fetch(`http://127.0.0.1:${port}/api/memory/action`, { method: "POST", headers: { ...(await desktopHeaders(port)), "content-type": "application/json" }, body: JSON.stringify({ action: "configure", mode: "active" }) }).catch(() => undefined); }
+      if (helper === "stuck") { await new Promise(resolve => setTimeout(resolve, 1500)); signalServer(run, "SIGWINCH"); await fetch(`http://127.0.0.1:${port}/api/memory/action`, { method: "POST", headers: { ...(await desktopHeaders(port)), "content-type": "application/json" }, body: JSON.stringify({ action: "configure", mode: "active" }) }).catch(() => undefined); }
       const answer = await restoring;
-      run.child.kill("SIGHUP");
+      signalServer(run, "SIGHUP");
       expect(answer.status, run.out().slice(-4000)).toBe(200);
       // the owner changes the memory settings in the window (POST /api/memory/action configure; its database is closed, so it answers an error)
       if (helper) await fetch(`http://127.0.0.1:${port}/api/memory/action`, { method: "POST", headers: { ...(await desktopHeaders(port)), "content-type": "application/json" }, body: JSON.stringify({ action: "configure", mode: "active" }) }).catch(() => undefined);
       await new Promise(resolve => setTimeout(resolve, 300));
-    } else run.child.kill("SIGTERM");
+    } else signalServer(run, "SIGTERM");
     expect(await waitExited(run), run.out().slice(-4000)).toBe(true);
     const out = run.out();
     const closedAt = out.indexOf("SHUTDOWN-PROBE closed"), closed = probeLines(out, "closed")[0], atExit = probeLines(out, "exit")[0];

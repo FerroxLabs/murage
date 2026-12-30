@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useLayoutEffect, useState, type ReactNode, type RefObject } from 'react';
 import { canHandleLayerEscape, useFocusTrap, type LayerContent } from '../lib/focus-trap';
+import { settingsCover } from '../lib/settings-frame';
+import { useStoreIfAny } from '../state/store';
 import { LayerOwner } from './LayerSlot';
 import type { LoadedLayerProps } from './LazyOverlay';
 export interface CalendarLayerProps { lifecycle?: LoadedLayerProps }
@@ -12,7 +14,22 @@ export function CalendarLifetime({ children }: { children: (props: LoadedLayerPr
   return children({ opener: owner.opener, lease: owner.lease, dismiss: owner.dismiss });
 }
 export function useCalendarLayer(ref: RefObject<HTMLElement | null>, name: string, onEscape: () => void, lifecycle?: LoadedLayerProps, initialFocus?: LayerContent['initialFocus']) {
-  const layer = useFocusTrap(ref, true, { name, kind: 'page', onEscape, initialFocus, returnFocusTo: lifecycle?.opener, lease: lifecycle?.lease });
+  const store = useStoreIfAny();
+  const covered = !!store && settingsCover(store.state);
+  // The portal lives outside the inert page. Yield its surface and modal shortcuts without losing the draft.
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!covered || !node) return;
+    const surface = node.closest<HTMLElement>('[data-layer-surface]');
+    if (surface) surface.hidden = true;
+    const modal = node.getAttribute('aria-modal');
+    node.removeAttribute('aria-modal');
+    return () => {
+      if (surface) surface.hidden = false;
+      if (modal) node.setAttribute('aria-modal', modal);
+    };
+  }, [covered, ref]);
+  const layer = useFocusTrap(ref, !covered, { name, kind: 'page', onEscape, initialFocus, returnFocusTo: lifecycle?.opener, lease: lifecycle?.lease });
   useLayoutEffect(() => {
     const node = ref.current;
     const consumeEditable = (event: KeyboardEvent) => {

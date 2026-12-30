@@ -11,6 +11,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Check, ChevronDown, ExternalLink, Globe, Loader2, Monitor, Plug, X } from "lucide-react";
 import { api, useStore, type Bot, type Message } from "@/state/store";
+import { ChatCard } from "./ChatCard";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
@@ -64,7 +65,6 @@ export function PublishCardView({ data, title, settled, failureDetail, desktop, 
   const count = files.length;
   const waiting = !settled && !progress && !failureDetail;
   const name = data.siteName ?? host(data.url).split(".")[0];
-  const frame = cn("w-full max-w-[840px] rounded-2xl border bg-card p-4", waiting ? "border-accent/40" : "border-hairline/30", settled === "deny" || settled === "unavailable" ? "opacity-70" : "");
   const steps: Array<{ key: string; label: string; done: boolean }> = [];
   if (progress && !failureDetail && !takeDown && progress.step !== "failed" && progress.step !== "taken-down") {
     const n = progress.fileCount ?? count;
@@ -75,9 +75,8 @@ export function PublishCardView({ data, title, settled, failureDetail, desktop, 
   }
   const failure = failureDetail ? { sentence: failureDetail, next: undefined } : progress?.step === "failed" ? failureCopy(progress.failure) : null;
   return (
-    <div data-publish-card={data.action} data-publish-state={failure ? "failed" : progress?.step ?? (settled ?? "waiting")} className={frame}>
-      <div className="flex items-center gap-2 text-[15px] font-semibold text-ink"><Globe size={16} className="shrink-0 text-accent" aria-hidden />{title}</div>
-
+    <ChatCard data-publish-card={data.action} data-publish-state={failure ? "failed" : progress?.step ?? (settled ?? "waiting")}
+      icon={Globe} title={title} settled={!failure && !progress && (settled === "deny" ? t("publish.settled.declined") : settled === "unavailable" ? t("publish.settled.unanswered") : null)}>
       {waiting && (<>
         {takeDown ? (
           <p className="mt-2 break-words text-[13px] leading-relaxed text-ink">{t(data.deployId ? "publish.takeDown.version" : "publish.takeDown.body", { url: data.url })}</p>
@@ -104,13 +103,13 @@ export function PublishCardView({ data, title, settled, failureDetail, desktop, 
           <p className="mt-2 text-[13px] font-medium text-ink">{t("publish.public")}</p>
         </>)}
         {desktop === true && onAnswer && (
-          <div className="mt-3 flex flex-wrap items-center gap-2">
+          <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
             <button type="button" data-choice="allow" onClick={() => onAnswer("allow")}
-              className="inline-flex min-h-11 items-center rounded-full bg-accent px-5 text-[13.5px] font-medium text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+              className="lk-btn order-last gap-1.5" data-kind="primary">
               {t(takeDown ? "publish.action.takeDown" : data.action === "update" ? "publish.action.update" : "publish.action.publish")}
             </button>
             <button type="button" data-choice="deny" onClick={() => onAnswer("deny")}
-              className="inline-flex min-h-11 items-center rounded-full border border-hairline px-4 text-[13.5px] text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+              className="lk-btn" data-kind="quiet">
               {t("publish.action.notNow")}
             </button>
           </div>
@@ -136,7 +135,7 @@ export function PublishCardView({ data, title, settled, failureDetail, desktop, 
       )}
       {progress?.step === "live" && onOpen && (
         <div className="mt-3"><button type="button" data-publish-open onClick={onOpen}
-          className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-accent px-5 text-[13.5px] font-medium text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+          className="lk-btn order-last gap-1.5" data-kind="primary">
           <ExternalLink size={14} aria-hidden />{t("publish.progress.open")}</button></div>
       )}
       {progress?.step === "taken-down" && <p role="status" className="mt-3 flex items-center gap-2 text-[13.5px] text-ink"><Check size={14} className="text-success" aria-hidden />{t("publish.progress.takenDown")}</p>}
@@ -149,7 +148,7 @@ export function PublishCardView({ data, title, settled, failureDetail, desktop, 
       {!progress && !failureDetail && settled === "allow" && <p role="status" className="mt-3 flex items-center gap-2 text-[13.5px] text-ink"><Loader2 size={14} className="animate-spin text-accent" aria-hidden />{t("publish.progress.starting")}</p>}
       {!progress && settled === "deny" && <p role="status" className="mt-3 flex items-center gap-2 text-[13px] text-ink-secondary"><X size={14} aria-hidden />{t("publish.settled.declined")}</p>}
       {!progress && settled === "unavailable" && <p role="status" className="mt-3 flex items-center gap-2 text-[13px] text-ink-secondary"><X size={14} aria-hidden />{t("publish.settled.unanswered")}</p>}
-    </div>
+    </ChatCard>
   );
 }
 

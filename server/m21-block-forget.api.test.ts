@@ -45,7 +45,7 @@ it.skipIf(process.platform === "win32")("M21 booted: forgetting a reply removes 
   const lib = (await call("POST", "/api/bots", { name: "Lib" })).body.bot as { id: string; threadId: string };
   // the fixture image provider, chosen as qualify-0152 does, so a render reaches its prompt blocks instead of "choose a connection"
   expect((await call("PATCH", "/api/config?secretStorage=external", { imageGen: { key: "fixture-image-key" } })).status).toBe(200);
-  expect((await call("POST", "/api/images/settings", { enabled: true, connectionId: "openai", model: "gpt-image-2" })).body?.selected).toEqual({ connectionId: "openai", model: "gpt-image-2" });
+  expect((await call("POST", "/api/images/settings", { enabled: true, connectionId: "openai", model: "gpt-image-2.6-flare" })).body?.selected).toEqual({ connectionId: "openai", model: "gpt-image-2.6-flare" });
   const pids: number[] = [];
   // one held turn of the bot: run `work` with its comms token, then let it reply and wait for the reply line
   const heldTurn = async <T>(tag: string, work: (auth: Record<string, string>) => Promise<T>): Promise<{ result: T; reply: Line }> => {
@@ -86,7 +86,7 @@ it.skipIf(process.platform === "win32")("M21 booted: forgetting a reply removes 
       expect(JSON.stringify(got.body)).not.toContain("M21_CANARY_BLOCK_WORDS");
       // generate_image by the block's name is refused before any approval card or provider call (a render would carry the forgotten words)
       const render = await fetch(`${fixture!.info.url}/api/internal/generate-image`, { method: "POST", headers: { "content-type": "application/json", ...auth },
-        body: JSON.stringify({ requestId: "m21-render", prompt: "A look", promptBlocks: ["secret-look"], connectionId: "openai", model: "gpt-image-2" }), signal: AbortSignal.timeout(10_000) })
+        body: JSON.stringify({ requestId: "m21-render", prompt: "A look", promptBlocks: ["secret-look"], connectionId: "openai", model: "gpt-image-2.6-flare" }), signal: AbortSignal.timeout(10_000) })
         .then(async response => ({ status: response.status, text: await response.text() }), () => ({ status: "still waiting for an approval", text: "" }));
       expect(render.status, `a render by the forgotten turn's block name is refused (answer: ${render.text.slice(0, 400)})`).toBe(404);
       expect(render.text).toContain("No saved prompt block is named secret-look");
@@ -106,7 +106,7 @@ it.skipIf(process.platform === "win32")("M21 booted W2/W4/W5/W6: the forgotten t
   desktop = { "x-murage-surface": "desktop", "x-murage-surface-secret": secret };
   const lib = (await call("POST", "/api/bots", { name: "Lib" })).body.bot as { id: string; threadId: string };
   expect((await call("PATCH", "/api/config?secretStorage=external", { imageGen: { key: "fixture-image-key" } })).status).toBe(200);
-  expect((await call("POST", "/api/images/settings", { enabled: true, connectionId: "openai", model: "gpt-image-2" })).body?.selected).toEqual({ connectionId: "openai", model: "gpt-image-2" });
+  expect((await call("POST", "/api/images/settings", { enabled: true, connectionId: "openai", model: "gpt-image-2.6-flare" })).body?.selected).toEqual({ connectionId: "openai", model: "gpt-image-2.6-flare" });
   const pids: number[] = [];
   const heldTurn = async <T>(tag: string, work: (auth: Record<string, string>) => Promise<T>): Promise<{ result: T; reply: Line }> => {
     const before = (await lines(lib.threadId)).filter(line => line.role === "bot" && line.kind === "text").length;

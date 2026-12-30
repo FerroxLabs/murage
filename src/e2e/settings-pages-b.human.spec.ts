@@ -80,7 +80,7 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => { await server?.close(); if (cache) safeWipeSync(cache); });
 
-async function mount(page: Page, mode?: "simple" | "advanced", surface: "desktop" | "remote" | "cloud" = "desktop") {
+async function mount(page: Page, mode?: "simple" | "advanced", surface: "desktop" | "remote" | "cloud" = "desktop", cloud = surface === "cloud") {
   if (mode) await page.addInitScript((value) => { localStorage.setItem("murage.settings.mode", value); }, mode);
   // Nothing in these pages may reach a real account, catalog, image host or sign-in service.
   await page.route("**/*", (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
@@ -118,7 +118,7 @@ async function mount(page: Page, mode?: "simple" | "advanced", surface: "desktop
     if (path === "/api/storage") return json({ freeBytes: 120e9, floorBytes: 2e9, attachments: { bytes: 3e8, inProgressBytes: 0 }, files: { bytes: 5e8 } });
     return json({});
   });
-  await page.goto(`${origin}/__settingspagesb${surface === "cloud" ? "?cloud=1" : ""}`);
+  await page.goto(`${origin}/__settingspagesb${cloud ? "?cloud=1" : ""}`);
   await expect(page.locator("output")).toHaveText("ready");
 }
 
@@ -392,7 +392,9 @@ if (only.includes("connections")) {
     await expect(page.getByRole("dialog")).toHaveCount(1);
     await expect(page.getByRole("button", { name: "Close connected apps" })).toHaveCount(0);
     await expect(apps.getByText("Work", { exact: true })).toBeVisible();
-    await apps.getByRole("tab", { name: "Marketplace", exact: true }).focus();
+    const views = apps.getByRole("group", { name: "Connected apps view", exact: true });
+    await expect(views.getByRole("button", { name: "Refresh connections" })).toBeVisible();
+    await views.getByRole("tab", { name: "Marketplace", exact: true }).focus();
     await page.keyboard.press("ArrowRight");
     const connected = apps.getByRole("tab", { name: /^Connected/ });
     await expect(connected).toBeFocused();
@@ -412,9 +414,11 @@ if (only.includes("connections")) {
     await apps.getByRole("tab", { name: "Marketplace", exact: true }).click();
     await expect(apps.getByText("Work", { exact: true })).toHaveCount(0);
     await expect(apps.getByText("Personal", { exact: true })).toBeVisible();
-    await tools.getByRole("button", { name: "Test", exact: true }).click();
+    await tools.getByRole("button", { name: "Actions for fixture-tool" }).click();
+    await tools.getByRole("menuitem", { name: "Test", exact: true }).click();
     await expect(tools).toContainText("Fixture tool test failed");
-    await tools.getByRole("button", { name: "Test", exact: true }).click();
+    await tools.getByRole("button", { name: "Actions for fixture-tool" }).click();
+    await tools.getByRole("menuitem", { name: "Test", exact: true }).click();
     await expect(tools).toContainText("fixture_read");
     await expect(tools.getByText("Off", { exact: true })).toBeVisible();
     expect(toolTests).toBe(2);
@@ -717,7 +721,7 @@ if (only.includes("connections")) {
     await expect(telegram.getByRole("button", { name: "Copy pairing command", exact: true })).toBeVisible();
   });
 
-  for (const surface of ["phone", "paired-browser", "cloud"] as const) test(`Apps retains account and email readouts on ${surface}`, async ({ page }) => {
+  for (const surface of ["phone", "paired-browser", "remote-cloud", "cloud"] as const) test(`Apps retains account and email readouts on ${surface}`, async ({ page }) => {
     await page.setViewportSize({ width: surface === "phone" ? 390 : 1280, height: 844 });
     const mutations: string[] = [];
     const computerReads: string[] = [];
@@ -726,23 +730,39 @@ if (only.includes("connections")) {
       if (/^\/api\/(connectors|email|mcp|config|telegram)(\/|$)/.test(path) && request.method() !== "GET") mutations.push(path);
       if (/^\/api\/mcp(\/|$)/.test(path)) computerReads.push(path);
     });
-    await mount(page, "advanced", surface === "cloud" ? "cloud" : "remote");
+    const cloud = surface === "cloud" || surface === "remote-cloud";
+    await mount(page, "advanced", surface === "cloud" ? "cloud" : "remote", cloud);
     await openApps(page);
     const body = dialog(page);
     const apps = body.locator("[data-plugins-embedded]");
     await apps.getByRole("tab", { name: /^Connected/ }).click();
     await expect(apps.getByText("Work", { exact: true })).toBeVisible();
     await expect(apps.getByText("Personal", { exact: true })).toBeVisible();
-    await expect(apps.getByRole("button", { name: "Disconnect Work from Gmail", exact: true })).toBeDisabled();
+    const disconnect = apps.getByRole("button", { name: "Disconnect Work from Gmail", exact: true });
+    const stub = body.getByTestId("settings-stub-connections-heading");
+    if (surface === "cloud") {
+      await expect(stub).toHaveCount(0);
+      await expect(disconnect).toBeEnabled();
+      const confirmation = page.waitForEvent("dialog");
+      const click = disconnect.click();
+      const prompt = await confirmation;
+      await prompt.dismiss();
+      await click;
+      expect(prompt.message()).toContain("Disconnect “Work” from Gmail?");
+      await expect(disconnect).toBeEnabled();
+    } else {
+      await expect(disconnect).toBeDisabled();
+      await expect(stub).toBeVisible();
+    }
     const email = body.getByTestId("bot-email-readout");
     await expect(email).toContainText("Bot email is on for this account.");
     await expect(email).toContainText("ada@example.test");
     await expect(email).toContainText("old@example.test");
     await expect(email).toContainText("2 of 10");
     await expect(email.getByRole("switch")).toHaveCount(0);
-    for (const anchor of ["connections-heading", "bot-email-heading", "mcp-servers-heading"]) await expect(body.getByTestId(`settings-stub-${anchor}`)).toBeVisible();
+    for (const anchor of ["bot-email-heading", "mcp-servers-heading"]) await expect(body.getByTestId(`settings-stub-${anchor}`)).toBeVisible();
     await choosePage(page, "Messaging apps");
-    if (surface === "cloud") {
+    if (cloud) {
       // b4ff58a3d26 (chantokendesk2): the paired Cloud window draws the real Telegram card, which saves to the Cloud home
       // (channels-cloud-route.dom.test.ts); opening the page still writes nothing.
       await expect(body.getByTestId("settings-stub-telegram-settings-title")).toHaveCount(0);
@@ -971,7 +991,7 @@ const backupStub = async (page: Page, fixture: BackupFixture) => {
     const clone = () => structuredClone(w.fixtureState);
     w.muragebox = {
       platform: "darwin",
-      backup: { status: async () => ({ supported: true, pending: false }), restart: async () => ({ restarting: false }), saveRecoveryKeyCopy: async () => ({ cancelled: true }) },
+      backup: { status: async () => ({ supported: true, pending: false }), restart: async (...args: unknown[]) => { w.calls.push(args); return { restarting: false }; }, saveRecoveryKeyCopy: async () => ({ cancelled: true }) },
       backupSchedule: {
         status: async () => clone(), setUp: async () => ({ cancelled: true }), selectReferences: async () => ({ cancelled: true }), runNow: async () => clone(),
         clearReview: async (revision: number) => { const { reviewReason: _gone, ...rest } = w.fixtureState; w.fixtureState = { ...rest, phase: "idle", pending: false, revision: revision + 1 }; return clone(); },
@@ -983,7 +1003,7 @@ const backupStub = async (page: Page, fixture: BackupFixture) => {
 const BACKUP_CONTROLS: Record<string, { enabled: (string | RegExp)[]; disabled: (string | RegExp)[]; also: string[]; alsoDisabled: string[] }> = {
   B1: { enabled: [], disabled: [], also: ["How this works"], alsoDisabled: ["Restore from an existing backup"] },
   B2: { enabled: ["Turn on backups", "Use a key I already have"], disabled: [], also: ["How this works"], alsoDisabled: [] },
-  B3: { enabled: ["Choose a different folder", /Set limits|Review limits/], disabled: ["Turn on daily backups"], also: ["Time each day", "Time zone", "Let Murage close and reopen itself"], alsoDisabled: ["Also back up when Murage is closed"] },
+  B3: { enabled: ["Choose a different folder", /Set limits|Review limits/, "Turn on daily backups"], disabled: [], also: ["Time each day", "Time zone"], alsoDisabled: ["Also back up when Murage is closed"] },
   B4: { enabled: ["Clear and try again"], disabled: ["Back up now"], also: ["Restore from an existing backup"], alsoDisabled: [] },
   B5: { enabled: ["Back up now"], disabled: [], also: ["Backups on"], alsoDisabled: [] },
 };
@@ -1005,6 +1025,8 @@ if (only.includes("backups")) {
       const wanted = BACKUP_CONTROLS[name];
       for (const label of wanted.enabled) await expect(body.getByRole("button", { name: label }).first()).toBeEnabled();
       for (const label of wanted.disabled) await expect(body.getByRole("button", { name: label }).first()).toBeDisabled();
+      if (name === "B3") await expect(body.getByText("When idle, Murage will close and reopen its own window to take the backup.", { exact: true })).toBeVisible();
+      await expect(body.getByRole("button", { name: "Restore from an existing backup", exact: true })).toHaveCount(1);
       await expectControls(body, wanted.also, wanted.alsoDisabled);
       await shot(page, `backups-simple-${name}`);
     });
@@ -1044,6 +1066,12 @@ if (only.includes("backups")) {
     await mount(page, "simple");
     await openSection(page, "backups");
     await expect(dialog(page).getByText("Restore closes this window and opens Backup mode.").first()).toBeVisible();
+    const restartCalls = () => page.evaluate(() => (window as unknown as { calls: unknown[] }).calls);
+    const restore = dialog(page).getByRole("button", { name: "Restore from an existing backup", exact: true });
+    await expect(restore).toBeEnabled();
+    expect(await restartCalls()).toEqual([]);
+    await restore.click();
+    expect(await restartCalls()).toEqual([[]]);
   });
 }
 
@@ -1079,6 +1107,12 @@ if (only.includes("companion")) {
     await expect(body.getByRole("switch", { name: "Allow remote access" })).toBeEnabled();
     await expectControls(body, ["Copy sign-in link", "Create a new code", "Check the connection again"]);
     await expect(body.getByText("Check Tailscale again")).toHaveCount(0);
+    await expect(body.getByText("Wi-Fi pairing is on.", { exact: false })).toBeVisible();
     await shot(page, "companion-simple-P2");
+    await body.getByRole("button", { name: "How this works" }).click();
+    const help = body.getByRole("region", { name: "How this works" });
+    for (const text of ["Wi-Fi pairing works only on the same Wi-Fi", "can’t use Approve all", "Notifications on this phone"]) {
+      await expect(help.getByText(text)).toBeVisible();
+    }
   });
 }

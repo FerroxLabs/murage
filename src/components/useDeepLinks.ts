@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef } from "react";
 
 import { useStore, visibleNotificationThread } from "@/state/store";
+import { leaveSettingsPage } from "@/lib/settings-leave";
 import { applyComposeLink } from "@/lib/compose-link";
 import { createDeepLinkQueue, openDeepLink, openHashHref, parseOpenHash } from "@/lib/deep-link";
 import { callNative, nativeAvailable, onNativeEvent } from "@/lib/native-shell";
@@ -19,12 +20,15 @@ export function useDeepLinks() {
         if (parseOpenHash(window.location.hash)) {
           history.replaceState(history.state, "", openHashHref(window.location.pathname, window.location.search));
         }
-        if (!openDeepLink(target, latest.current, dispatch)) {
-          dispatch({ type: "error", message: "That conversation isn't available on this device." });
-        } else if (target.compose) {
-          // Prefills and focuses the composer. It cannot send: the owner taps Send.
-          applyComposeLink(target, latest.current);
-        }
+        // One question for the whole way in: Keep editing leaves settings, the chat and its message box as they are.
+        leaveSettingsPage(() => {
+          if (!openDeepLink(target, latest.current, dispatch)) {
+            dispatch({ type: "error", message: "That conversation isn't available on this device." });
+          } else if (target.compose) {
+            // Prefills and focuses the composer. It cannot send: the owner taps Send.
+            applyComposeLink(target, latest.current);
+          }
+        });
       }),
     [dispatch],
   );

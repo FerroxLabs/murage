@@ -139,6 +139,7 @@ describe("every config key saveConfig accepts reaches config.json", () => {
   // Values are typed as the patch saveConfig takes; `afterSecond` is what config.json holds after `second` when it differs.
   type Rows = { [K in keyof Required<AppConfig>]: { first: NonNullable<Patch[K]>; second: NonNullable<Patch[K]>; afterSecond?: unknown } };
   const rows: Rows = {
+    imagePriceSeen: { first: "older", second: "later" },
     settingsDefaultMode: { first: "simple", second: "advanced" },
     automationsPaused: { first: true, second: false }, noLimitsTermsVersion: { first: 1, second: 2 }, automaticNotice: { first: "pending", second: "acknowledged" },
     telegram: { first: { targetBotId: "bot-a" }, second: { targetBotId: "bot-b" } }, slack: { first: { targetBotId: "bot-a" }, second: { targetBotId: "bot-b" } },

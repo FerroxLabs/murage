@@ -30,6 +30,8 @@ export function StoreProvider({ children }: { children: ReactNode }) { return ch
 export async function api(path: string) {
   if (path === "/api/terms") return { accepted: true, version: TERMS_VERSION };
   if (path === "/api/sidebar-sections") return new Promise((_resolve, reject) => { failSave = () => reject(new Error("fixture save failed")); });
+  // The bot's page asks what the bot can reach and whether its folder is trusted; this computer knows of neither.
+  if (/^\/api\/(bots\/[^/]+\/access$|folder-trust\?)/.test(path)) throw new Error("not in this fixture");
   if (path === "/api/setup") return { firstRun: false, next: "done", checklist: [] };
   return {};
 }

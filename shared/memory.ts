@@ -1,3 +1,5 @@
+export const memoryWrite = /^(forget.*|notes-forget|lines-forget|held-approve|held-decline|remember|correct|approve|archive|restore-archive|promote|pin|review-.+|learning-keep|learning-undo)$/;
+
 export type MemoryScopeKind = "conversation" | "bot" | "room" | "team" | "project" | "workspace" | "preferences";
 export type MemoryRecordState = "candidate" | "active" | "superseded" | "archived" | "deleted";
 export interface MemoryRecord {

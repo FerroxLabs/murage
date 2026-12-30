@@ -6,7 +6,7 @@
 // and serves one-key-at-a-time updates. Effects (fs) are injected so tests use a fixture dir.
 import nodeFs from "node:fs";
 import path from "node:path";
-import { MAX_FILE_BYTES, NOTIFY_SURFACES_VERSION, checkNotifySurfaceKey, normalizeNotifySurfaces, notifySurfaceDefaults } from "../shared/notify-surfaces.mjs";
+import { ALERT_KEYS, MAX_FILE_BYTES, NOTIFY_SURFACES_VERSION, checkNotifySurfaceKey, normalizeNotifySurfaces, notifySurfaceDefaults } from "../shared/notify-surfaces.mjs";
 
 export const NOTIFY_SURFACES_FILE = "notify-surfaces.json";
 /** A3 (design section 13): the installation origin in its own marker, written once and never rewritten. */
@@ -85,6 +85,8 @@ export function createNotifySurfaces({ profileDir, platform, fs = nodeFs, onErro
     // The marker decides: a new install stays new after the server makes its store; an unreadable marker is the conservative upgrade.
     const origin = marker.origin ?? (marker.reason === "unreadable" ? "upgrade" : originFromDisk(profileDir, fs));
     state = notifySurfaceDefaults(origin, platform);
+    // An unreadable preference or origin is not evidence that banner actions were never refused.
+    if (loaded.reason !== "missing" || marker.reason === "unreadable") state.notifyActions = false;
     // A missing or corrupt file is rewritten at once. A symlink, an oversize file or a newer version is left alone.
     if (file && canReplace && (loaded.reason === "missing" || loaded.reason === "corrupt")) {
       try { writeAtomic(file, state, fs); persisted = true; } catch (error) { onError(error); }
@@ -120,6 +122,7 @@ export function createNotifySurfaces({ profileDir, platform, fs = nodeFs, onErro
       } else if (key.startsWith("asks.")) next.asks[key.slice(5)] = checked.value;
       else if (key === "chiefHome" && checked.value && platform !== "darwin") throw new TypeError("That notification setting is not valid.");
       else next[key] = checked.value;
+      if (ALERT_KEYS.includes(key) && !next.chosenAlerts?.includes(key)) (next.chosenAlerts ??= []).push(key);
       commit(next, key === "surfaces.notify");
       return snapshot();
     },

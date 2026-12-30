@@ -67,13 +67,10 @@ export function PhoneSheet({ title, onClose, children, bodyData, bodyId, footer,
         data-phone-sheet
         className={cn(BOX_FRAME, "relative max-h-[85dvh] rounded-t-2xl border-t border-hairline/40 bg-panel text-ink shadow-xl focus:outline-none")}
       >
-        <div aria-hidden="true" className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-hairline" />
-        <BoxHead className="items-start gap-2 px-4 pb-2 pt-2">
-          {namedBy ? <span className="flex-1" /> : <h2 id={titleId} className="line-clamp-3 min-w-0 flex-1 break-words pt-2.5 text-[16px] font-semibold leading-snug">{title}</h2>}
-          <button type="button" data-phone-sheet-close onClick={onClose} aria-label={t("ux.l7.sheet.close")}
-            className="flex size-11 shrink-0 items-center justify-center rounded-lg text-ink-secondary hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
-            <X size={18} aria-hidden="true" />
-          </button>
+        <div aria-hidden="true" className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-hairline" />
+        <BoxHead className="min-h-14 items-center gap-2 px-4 py-1">
+          {namedBy ? <span className="flex-1" /> : <h2 id={titleId} className="line-clamp-3 min-w-0 flex-1 break-words text-[16px] font-semibold leading-[22px]">{title}</h2>}
+          <button type="button" className="lk-btn size-11" data-kind="quiet" data-icon-only="" data-phone-sheet-close onClick={onClose} aria-label={t("ux.l7.sheet.close")}><X aria-hidden="true" size={18} /></button>
         </BoxHead>
         <BoxBody id={bodyId} className={cn("px-4", footer ? "pb-2" : "pb-[max(1rem,env(safe-area-inset-bottom))]")}>{children}</BoxBody>
         {footer && <div data-phone-sheet-footer className="shrink-0 border-t border-hairline/40 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">{footer}</div>}

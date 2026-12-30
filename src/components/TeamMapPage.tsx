@@ -46,7 +46,7 @@ function BotNode({ bot }: { bot: Bot }) {
     <Row
       // BotAvatar, not the bare mascot: the org chart shows the same
       // uploaded image and chosen shape as every other bot surface.
-      lead={<BotAvatar bot={bot} state={normalizeState(bot.mascotExpression) ?? "idle"} size={28} motion="none" motionKey={0} animated={false} />}
+      lead={<BotAvatar bot={bot} state={normalizeState(bot.mascotExpression) ?? "idle"} size={36} motion="none" motionKey={0} animated={false} />}
       title={<span className="flex min-w-0 items-center gap-2 @max-[340px]/lk-page:flex-col @max-[340px]/lk-page:items-start @max-[340px]/lk-page:gap-0.5"><span className="max-w-full truncate">{bot.name}</span>{role !== "member" && <Badge tone={chief ? "accent" : undefined} icon={ROLE_ICON[role]}>{BOT_ROLE_TITLE[role]}</Badge>}</span>}
       meta={chief ? ["Leads the whole team", does !== BOT_ROLE_TITLE.chief && does].filter(Boolean).join(" · ") : does}
       trail={<Badge tone={STATUS_TONE[status.label]}>{status.label}</Badge>}
@@ -62,7 +62,7 @@ function EdgeRow({ edge, bots }: { edge: TeamMapEdge; bots: Bot[] }) {
   if (!source || !target) return null;
   return (
     <Row
-      lead={<BotAvatar bot={source} state="idle" size={28} motion="none" motionKey={0} animated={false} />}
+      lead={<BotAvatar bot={source} state="idle" size={36} motion="none" motionKey={0} animated={false} />}
       title={<span className="flex min-w-0 items-center gap-2"><span className="truncate">{source.name}</span><ArrowRight aria-label="to" className="lk-ico lk-flip text-ink-secondary" /><span className="truncate">{target.name}</span></span>}
       meta={edge.reason}
       trail={edge.state === "running" ? <Badge tone="accent">Running</Badge> : edge.state === "queued" ? <Badge tone="warn">Queued</Badge> : edge.lastAt ? formatTime(edge.lastAt) : "Connected"}
@@ -170,7 +170,7 @@ export function TeamMapPage() {
 
   return (
     <main aria-labelledby="team-map-title" className={cn(BOX_FRAME, "min-w-0 flex-1 bg-app text-ink")}>
-      <BoxHead {...windowDrag} className="pt-[calc(1.25rem+env(safe-area-inset-top))] [&_.lk-wrap]:pt-0">
+      <BoxHead {...windowDrag} className="pt-[env(safe-area-inset-top)]">
         <PageArea head>
           <div className="lk-page-head">
             {/* Phones only, on the title's row (OpenBotListButton.tsx). */}
@@ -188,11 +188,12 @@ export function TeamMapPage() {
         </PageArea>
       </BoxHead>
 
-      <BoxBody className="[&>.lk-page>.lk-wrap]:pt-1">
+      <BoxBody>
         <PageArea>
           {read === "failed" && error && (
             <Notice tone="bad" title="Could not read the team map." text={everRead ? "This is what Murage read last." : undefined} action={<Button action={refresh}>Try again</Button>}>
-              <details className="lk-meta mt-1"><summary className="w-fit cursor-pointer py-1">Details</summary><p className="break-words">{error}</p></details>
+              {/* 44 px for a finger with the line drawn where it was: the padding is taken back by the margins. */}
+              <details className="lk-meta mt-1"><summary className="relative -mb-3 -mt-2 w-fit cursor-pointer pb-4 pt-3">Details</summary><p className="mt-3 break-words">{error}</p></details>
             </Notice>
           )}
           {memoryOpen && <div className="max-w-3xl"><MemorySettings /></div>}

@@ -52,7 +52,7 @@ test.beforeAll(async () => {
     db.prepare('INSERT INTO thread_state VALUES(?,?)').run('rwa-conversation',parent);db.close();
     const level={autoApprove:true,fullAccess:true,noLimits:true};
     writeFileSync(join(process.env.MURAGE_DATA_DIR,'bots.json'),JSON.stringify([{id:'${botId}',threadId:'rwa-conversation',name:'Dax',title:'Research',description:'Fixture only',color:'green',notifications:false,unread:false,createdAt:at,modelSelection:{instanceId:'verification',model:'sonnet'},resumeCursors:{},...level,fullAccessAcknowledgedAt:at,noLimitsAcknowledgedAt:at,alwaysAllow:[],tasks:[{threadId:'rwa-conversation',title:'RWA watch',createdAt:at,resumeCursors:{},...level,alwaysAllow:[]},{threadId:'dax-chat',title:'Chat',createdAt:at,resumeCursors:{},...level,alwaysAllow:[]}],composio:false,browser:false,computer:'off'}]));
-    writeFileSync(join(process.env.MURAGE_DATA_DIR,'routines.json'),JSON.stringify({version:1,runs:[],routines:[{id:'rwa-watch',name:'RWA watch',prompt:'Sweep the RWA feeds.',target:'bot',botId:'${botId}',runOn:'ember',enabled:false,permissionMode:'unlimited',schedule:{type:'interval',everyMinutes:30,anchorAt:at},durationMinutes:30,timeoutMinutes:20,attachments:[],alwaysAllow:[${JSON.stringify(exactKey)}],threadId:'rwa-conversation',nextRunAt:null,createdAt:at,updatedAt:at}]}));
+    writeFileSync(join(process.env.MURAGE_DATA_DIR,'routines.json'),JSON.stringify({version:1,runs:[],routines:[{id:'rwa-watch',name:'RWA watch',prompt:'Sweep the RWA feeds.',target:'bot',botId:'${botId}',runOn:'ember',enabled:false,permissionMode:'unlimited',permissionExplicit:true,schedule:{type:'interval',everyMinutes:30,anchorAt:at},durationMinutes:30,timeoutMinutes:20,attachments:[],alwaysAllow:[${JSON.stringify(exactKey)}],threadId:'rwa-conversation',nextRunAt:null,createdAt:at,updatedAt:at}]}));
   ` });
   try {
     const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -100,17 +100,18 @@ test("the chip in a routine's conversation shows and sets the routine's level", 
   await expect.poll(async () => (await routine())?.permissionMode).toBe("auto");
 });
 
-// Gap 7: the editor offers four stored levels, with no inherit choice.
+// Check the explicit ceiling even when this test runs without the earlier chip change.
 test("the routine editor stores a selected ceiling and lists its remembered approvals", async ({ page }, info) => {
   await start(page);
   const sidebar = await openSidebar(page);
   await openSidebarPlace(sidebar, "routines");
   await expect(page.getByRole("heading", { name: "Routines", exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: /List/ }).click();
   await page.getByRole("button", { name: "Paused routines (1)" }).click();
   await page.getByRole("dialog", { name: "Paused routines" }).getByRole("button", { name: "Edit", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "Edit routine" });
   await expect(editor).toBeVisible();
-  await editor.getByText(/^Advanced/).click();
+  await editor.getByText("More options", { exact: true }).click();
 
   const level = editor.getByLabel("Approvals for this routine");
   await expect(level).toHaveValue((await routine())!.permissionMode!);
@@ -131,7 +132,7 @@ test("the routine editor stores a selected ceiling and lists its remembered appr
 
   await level.selectOption("ask");
   await expect(editor.getByText("Every run of this routine: asks before each action that needs your yes.", { exact: false })).toBeVisible();
-  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  await editor.getByRole("button", { name: "Save routine", exact: true }).click();
   await expect(editor).toHaveCount(0);
   await expect.poll(async () => (await routine())?.permissionMode).toBe("ask");
 });
@@ -158,7 +159,10 @@ test("the chip in any other conversation says it changes that conversation only"
   const chip = page.getByRole("button", { name: /^No limits$/ });
   await expect(chip).toBeVisible();
   await chip.click();
-  await expect(page.getByRole("menu").getByText(/Changes this conversation only\. Routines keep their own level\./)).toBeVisible();
+  const menu = page.getByRole("menu");
+  await expect(menu.getByText("This chat only. New chats with Dax start at No limits.")).toBeVisible();
+  await menu.getByText("Compare the levels").click();
+  await expect(page.getByRole("dialog").getByText(/Changes this conversation only\. Routines keep their own level\./)).toBeVisible();
 });
 
 test("a card answered after its run ended offers Run again, which starts the routine", async ({ page }) => {

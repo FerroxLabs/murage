@@ -76,6 +76,38 @@ async function start(env: Record<string, string>) {
 const held = [{ name: "notes-sync", heldReason: "changed since you approved it", heldDigest: "d1" }];
 
 describe("Fuigo 1.0.47 held MCP card and the idle guard through the booted server (ASTRA High on 9e3d2d5663)", () => {
+  it.each(["held approval", "partial text"])("keeps a provider rejection after a failed turn with %s", async kind => {
+    const waiting = kind === "held approval";
+    const gate = join(fixture.info.dataDir, "reject-prompt");
+    const t = await start({ FAKE_ACP_MCP_LIST: "all:ready", ...(waiting
+      ? { FAKE_ACP_MODE: "gated-result:provider", FAKE_ACP_PROMPT_GATE: gate, FAKE_ACP_MCP_LIST_HELD: JSON.stringify(held) }
+      : { FAKE_ACP_MODE: "credit-exhausted-after-text" }) });
+    const { threadId } = t.bot;
+    if (waiting) {
+      await expect.poll(t.cards, { timeout: 15_000, interval: 50 }).toHaveLength(1);
+      writeFileSync(gate, "reject");
+    }
+    await expect.poll(async () => !(await t.busy()), { timeout: 20_000 }).toBe(true);
+    const events = t.events();
+    const rows = (await api("GET", `/api/threads/${threadId}/messages?limit=100`)).messages;
+    const error = rows.find((m: any) => m.tool?.providerError?.httpStatus === (waiting ? 503 : 402));
+    expect(error?.turnId).toBeTruthy();
+    expect(events.some(e => e.type === "turn.completed" && !e.ok)).toBe(true);
+    const rejected = events.findIndex(e => e.type === "runtime.error");
+    if (waiting) {
+      const opened = events.findIndex(e => e.type === "request.opened" && e.tool === "mcp_approval");
+      expect(opened).toBeGreaterThanOrEqual(0);
+      expect(rejected).toBeGreaterThan(opened);
+      expect(events.findIndex(e => e.type === "request.resolved" && e.source === "system")).toBeGreaterThan(rejected);
+      expect(rows.some((m: any) => m.turnId === error.turnId && m.card?.expired)).toBe(true);
+    } else {
+      expect(rows.findIndex((m: any) => m.turnId === error.turnId && m.turnTerminal && m.text?.includes("half a draft"))).toBeGreaterThan(rows.indexOf(error));
+    }
+    const links = (items: any[] = []) => items.filter(r => r.link.threadId === threadId && r.link.messageId === error.id).map(r => r.decision);
+    expect({ all: links((await api("GET", "/api/inbox?view=all")).items),
+      needs: links((await api("GET", "/api/inbox?view=decisions")).failedReplies) }).toEqual({ all: [false], needs: [false] });
+  });
+
   it("a silent engine with an open held-server card is still stopped by the idle guard (the card does not take the human wait)", async () => {
     const t = await start({ FAKE_ACP_MODE: "hang", FAKE_ACP_MCP_LIST: "all:ready", FAKE_ACP_MCP_LIST_HELD: JSON.stringify(held) });
     // the held card is opened (ambient) on the real route, and the turn is not the owner deciding

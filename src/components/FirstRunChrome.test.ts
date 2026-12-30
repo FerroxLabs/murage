@@ -242,3 +242,37 @@ describe("a bot change re-reads the setup view", () => {
     expect(calls).toBe(1);
   });
 });
+
+it("FIRSTCARD ignores a pre-refusal read that finishes after the new setup view", async () => {
+  let finish!: (value: unknown) => void;
+  reply = () => new Promise(resolve => { finish = resolve; });
+  const old = readSetupView(true);
+  reply = () => view({ next: null, signedOutAgents: [{ id: "codex" }] });
+  await readSetupView(true);
+  finish(view({ next: null, agents: [{ id: "codex" }] }));
+  await old;
+  expect((await readSetupView())?.signedOutAgents).toEqual([{ id: "codex" }]);
+});
+
+it.each([{ model: "ollama::small" }, { connectionId: "second" }])("FIRSTCHAT keeps idle setup asleep for a same-engine change %j", async change => {
+  const feed = createBotChangeRefresher();
+  const pick = { instanceId: "fuigo", model: "flux-auto" };
+  reply = () => view({ chiefInstanceId: "fuigo", chiefUsesFlux: true });
+  forgetSetupView();
+  await letTimeRun(60);
+  const idle = calls;
+  await letTimeRun(10);
+  expect(calls).toBe(idle);
+  feed([{ id: "chief", modelSelection: pick }]);
+  reply = () => view({ next: null, chiefInstanceId: "fuigo", chiefUsesFlux: false });
+  const changed = { id: "chief", modelSelection: { ...pick, ...change } };
+  feed([changed]);
+  feed([changed]);
+  await vi.advanceTimersByTimeAsync(BOT_CHANGE_REREAD_MS * 2);
+  expect(calls).toBe(idle);
+  reply = () => view({ next: null, chiefInstanceId: "claude" });
+  feed([{ id: "chief", modelSelection: { instanceId: "claude" } }]);
+  await vi.advanceTimersByTimeAsync(BOT_CHANGE_REREAD_MS * 2);
+  expect(calls - idle).toBe(1);
+  expect((await readSetupView())?.chiefInstanceId).toBe("claude");
+});

@@ -5,7 +5,7 @@ import { configureHelperAdmission, acceptHelperTicket, admissionPurpose, setAdmi
 import { isBgDeferred } from "../bg-admission.ts";
 import { MemoryEligibility } from "./eligibility.ts";
 import { captureWork } from "./chunks.ts";
-import { workSchema,indexBatchSchema,searchInputSchema,scopePartSchema,type IndexStopMessage,type MemorySearchInput } from "./worker-protocol.ts";
+import { queryClockMs,workSchema,indexBatchSchema,searchInputSchema,scopePartSchema,type IndexStopMessage,type MemorySearchInput } from "./worker-protocol.ts";
 import { ScopeAssembler } from "./scope-set.ts";
 import { MemoryIndex,type IndexedMemory } from "./index.ts";
 import { answerQuery } from "./worker-query.ts";
@@ -13,12 +13,12 @@ import { adoptScopeSet, isScopeSetHandle, scopeSetOf } from "./oneindex.ts";
 import { MemoryEmbeddings,type ModelManifest } from "./embeddings.ts";
 import { MAINTENANCE_POLL_MS,maintenanceMayRun,maintenanceRetryDelayMs,type MaintenanceClock } from "./maintenance-schedule.ts";
 import {ioMeterActive,ioMeterTotal,ioMeterSnapshot,ioGrantSnapshot} from "../io-meter.ts";
-import { osWriteBlocks } from "../io-written.ts";
+import { BLOCK_BYTES, IO_BUDGET_INTERVAL_MS, IO_BUDGET_BYTES_PER_MINUTE, osWriteBlocks } from "../io-written.ts";
 import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
 import { statfsSync } from "node:fs";
 import { dirname } from "node:path";
 import { stopMarkerPresent } from "./index-quarantine.ts";
-import { writeSidecar, type ExitSealOutcome } from "./index-wal.ts";
+import { MEMW_TICK_TRUNCATE_BYTES, writeSidecar, type ExitSealOutcome } from "./index-wal.ts";
 
 // idle W1a (owners: io-stop batch id + grant answer = worker-controller; the write and its ask = this helper). stop() names in io-stop the
 // index batch it sent before the stop and has no answer for. This helper writes that one batch before it seals: stopBatchId is the name it
@@ -106,7 +106,14 @@ const WASM_INDEX_SLICE=1;
 const indexSlice=()=>embeddings?.backend==="wasm"?WASM_INDEX_SLICE:INDEX_SLICE;
 /** A query whose deadline has passed has no one waiting: the parent already degraded the turn. */
 const expired=(q:{input:MemorySearchInput})=>q.input.deadlineAt!==undefined&&Date.now()>=q.input.deadlineAt;
-async function serveQueries(){
+let serving:Promise<void>|null=null;
+/** One batch of searches at a time: a second caller waits for the one in hand. */
+function serveQueries():Promise<void>{return serving??=serveBatch().finally(()=>{
+  serving=null;
+  // Only an outstanding charge can use another batch without delaying the write.
+  if(chargeWaiting&&queries.length)stepAside();
+});}
+async function serveBatch(){
   const batch=queries.splice(0,16).filter(q=>!cancelled.delete(q.requestId)&&!expired(q));
   if(!batch.length)return;
   activeQueries=batch;
@@ -122,11 +129,15 @@ async function serveQueries(){
     // throws out of the batch: that dropped its up to 15 neighbours and the index batch in flight, which may carry the owner's save.
     let answered:ReturnType<typeof answerQuery>;
     try{if(!q.input.view)throw new RecallPreparationPending();answered=answerQuery(index!,eligibility!,q.input,vectors?.[i]??null,embeddings!.identity,degradedReason);}
-    catch{process.send?.({type:"query-result",requestId:q.requestId,result:{hits:[],vectorRows:0,degradedReason:"MEMORY_RECALL_UNAVAILABLE",coverageComplete:false}});continue;}
-    process.send?.({type:"query-result",requestId:q.requestId,result:{...answered.result,workerPeakRssBytes:process.resourceUsage().maxRSS*1024,timings:answered.timings,...q.input.profile?{profile:{queueMs:batchStarted-q.enqueuedAt,embeddingMs,batchSize:batch.length,eligibilityMs:answered.eligibilityMs,...answered.timings,workerTotalMs:performance.now()-q.enqueuedAt}}:{}}});
+    catch{process.send?.({type:"query-result",requestId:q.requestId,result:{hits:[],vectorRows:0,degradedReason:"MEMORY_RECALL_UNAVAILABLE",coverageComplete:false,sentAtMs:queryClockMs()}});continue;}
+    process.send?.({type:"query-result",requestId:q.requestId,result:{...answered.result,workerPeakRssBytes:process.resourceUsage().maxRSS*1024,timings:answered.timings,...q.input.profile?{profile:{queueMs:batchStarted-q.enqueuedAt,embeddingMs,batchSize:batch.length,eligibilityMs:answered.eligibilityMs,...answered.timings,workerTotalMs:performance.now()-q.enqueuedAt}}:{},sentAtMs:queryClockMs()}});
   }
   }finally{activeQueries=[];if(captures.length)wakeCaptures();}
 }
+/** Index work in hand steps aside: a turn's search is answered between two of its model calls (embeddings.ts embed), and while a write check
+ * waits for the parent's ack (sendCharge). Reads need no write check, and each write before it is committed. */
+async function serveWaiting():Promise<void>{if(!exiting&&queries.length&&index&&embeddings&&eligibility)await serveQueries();}
+const stepAside=()=>{void serveWaiting().catch(error=>console.error(`search failed: ${describe(error)}`));};
 /** The helper's charge carrier: ask the parent to charge the log growth to the io-budget and wait for its ack (2 s, then refused). */
 // r3.2.6 A2' (frozen surface): the charge is {helperRunId, fileId, attempt, bytes}; the ack names the same three and says granted. An ack
 // that names another run, file or attempt is ignored. One charge is in flight at a time (a new one settles an older wait as refused).
@@ -136,6 +147,8 @@ function sendCharge(charge:{helperRunId:string;fileId:string;attempt:number;byte
   return new Promise<boolean>(resolve=>{
     const waiting={helperRunId:charge.helperRunId,fileId:charge.fileId,attempt:charge.attempt,resolve,timer:setTimeout(()=>{if(chargeWaiting===waiting)chargeWaiting=null;resolve(false);},2000)};
     chargeWaiting=waiting;
+    // The parent acks when its event loop is free, up to 2 s on a busy computer: a search in hand is answered meanwhile, not after.
+    stepAside();
     try{process.send?.({type:"charge",purpose:admissionPurpose(),helperRunId:charge.helperRunId,fileId:charge.fileId,attempt:charge.attempt,bytes:charge.bytes,opening:charge.opening===true,checkpoint:true});}
     catch{clearTimeout(waiting.timer);if(chargeWaiting===waiting)chargeWaiting=null;resolve(false);}
   });
@@ -223,7 +236,7 @@ async function finishBatchAdmission(target:MemoryIndex):Promise<boolean>{
     try{await maintain(target);}catch(error){if(!isBgDeferred(error))throw error;}
     if(target.writerCheckOwed?.())await new Promise<void>(resolve=>setTimeout(resolve,MAINTENANCE_POLL_MS));
     // Reads need no write check: a search queued while the log is checked is answered between the steps (T4).
-    while(!exiting&&queries.length&&index&&embeddings&&eligibility)await serveQueries();
+    await serveWaiting();
   }
   if(exiting)return false;
   await settleHelperAdmission(()=>!exiting);
@@ -337,9 +350,9 @@ async function drain(){
         try {
           const vectors:number[][]=[];
           for(let at=0,step=indexSlice();!exiting&&at<alive.length;at+=step,step=indexSlice()){
-            vectors.push(...await embeddings.embed(alive.slice(at,at+step).map(r=>r.text)));
+            vectors.push(...await embeddings.embed(alive.slice(at,at+step).map(r=>r.text),serveWaiting));
             // a turn's search jumps ahead of the rest of this batch
-            while(!exiting&&queries.length&&at+step<alive.length)await serveQueries();
+            if(queries.length&&at+step<alive.length)await serveWaiting();
           }
           if(exiting)return;
           // the batch's vectors are one index transaction, as its words were
@@ -362,7 +375,7 @@ async function drain(){
   finally{busy=false;lastActivity=Date.now();}
 }
 /** The deletion scrub (index.ts scrubDeleted) runs on its own timer, apart from projection batches and after a restart with only the
- * durable debt: one merge command per step, 50 ms apart, deferring to searches, batches and captures for at most
+ * durable debt: one merge command per step, at least 50 ms apart, deferring to searches, batches and captures for at most
  * MAINTENANCE_MAX_DEFER_MS; a lock backs off 1 s doubling to 60 s. The parent hears `scrub-done` when no debt is left. */
 const SCRUB_STEP_GAP_MS=50, SCRUB_RETRY_MS=1000, SCRUB_RETRY_MAX_MS=60_000;
 let scrubTimer:ReturnType<typeof setTimeout>|undefined,scrubFailures=0;
@@ -382,6 +395,7 @@ function armDeletionScrub(delay:number){
     }
     let done=false,blocked=true,admissionDelay:number|undefined;
     scrubAwaitingGrant=false;
+    const before=walBytes(),blocks=writtenBlocks();
     maintenanceBusy=true;
     try{
       // The drain a refused scrub step asks for is the same owner deletion: under the BG purpose its grant was dropped by the next
@@ -404,7 +418,10 @@ function armDeletionScrub(delay:number){
     // a rolled pass that stopped for this scrub (purgeRolledCheckpoints) resumes here, not on a clock (memv2 E6)
     if(done){scrubFailures=0;process.send?.({type:"scrub-done"});if((rolledPassOwed||rolledAgain||index.maintenanceOwed())&&!purgeFailures)void purgeRolledCheckpoints();return;}
     if(!blocked)scrubFailures=0;
-    armDeletionScrub(admissionDelay??(blocked?maintenanceRetryDelayMs(++scrubFailures,SCRUB_RETRY_MS,SCRUB_RETRY_MAX_MS):SCRUB_STEP_GAP_MS));
+    // Allow for the checkpoint copy on WAL-only meters and leave room for a checkpoint crossing the minute.
+    const bytes=Math.max((writtenBlocks()-blocks)*BLOCK_BYTES,(walBytes()-before)*(ioMeterActive()?1:2));
+    const gap=Math.ceil(bytes*IO_BUDGET_INTERVAL_MS/(IO_BUDGET_BYTES_PER_MINUTE-MEMW_TICK_TRUNCATE_BYTES));
+    armDeletionScrub(admissionDelay??(blocked?maintenanceRetryDelayMs(++scrubFailures,SCRUB_RETRY_MS,SCRUB_RETRY_MAX_MS):Math.max(SCRUB_STEP_GAP_MS,gap)));
   },delay);
   scrubTimer.unref();
 }
@@ -767,7 +784,7 @@ process.on("message",async input=>{
         }
       }
       if(queries.length>=64){scopeParts.drop(message.requestId);throw new Error("queue full");}
-      queries.push({requestId:message.requestId,input:query,enqueuedAt:performance.now()});void drain();return;
+      queries.push({requestId:message.requestId,input:query,enqueuedAt:performance.now()});if(chargeWaiting)stepAside();void drain();return;
     }
     if(message.type==="index"&&message.requestId){if((input as {grant?:HelperTicket}).grant)acceptHelperTicket((input as {grant:HelperTicket}).grant);if(batches.length>=2)throw new Error("index queue full");batches.push({requestId:message.requestId,records:indexBatchSchema.parse(message.records)});void drain();return;}
     if(captures.length>=2)throw new Error("capture queue full");

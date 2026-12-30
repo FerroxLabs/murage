@@ -36,7 +36,7 @@ it("says where the key went and that the cloud may still hold the old file",()=>
 // Settings L5: a fresh install, or one replacing a lost computer, has no
 // receipt here and is exactly who needs to restore. The way in never hides.
 it("always offers Restore from an existing backup, with or without a checked one",()=>{
-  for(const lastChecked of [undefined,{verifiedAt:0}]){
+  for(const lastChecked of [undefined,{verifiedAt:0,bytes:1} as never]){
     const html=renderToStaticMarkup(createElement(LocalRestore,{lastChecked,supported:true,busy:false,onRestart:()=>{}}));
     expect(html).toContain("Restore from an existing backup");
     expect(html).not.toMatch(/—|\bsafe|\bunsafe|\bsafety/i);

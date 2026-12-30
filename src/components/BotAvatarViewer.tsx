@@ -21,7 +21,7 @@ export function avatarLightboxItem(bot: BotAvatarProps["bot"]): ImageMediaItem {
   return { id: src, src, name, alt: name, source: "avatar", download: false };
 }
 
-export function ViewableBotAvatar(props: BotAvatarProps) {
+export function ViewableBotAvatar({ onChangePicture, ...props }: BotAvatarProps & { onChangePicture?: () => void }) {
   const profile = botAvatarProfile(props.bot);
   const [open, setOpen] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
@@ -49,7 +49,7 @@ export function ViewableBotAvatar(props: BotAvatarProps) {
       >
         <BotAvatar {...props} />
       </button>
-      {open && <ImageLightbox items={[avatarLightboxItem(props.bot)]} index={0} onClose={() => setOpen(false)} />}
+      {open && <ImageLightbox onChangePicture={onChangePicture} items={[avatarLightboxItem(props.bot)]} index={0} onClose={() => setOpen(false)} />}
     </>
   );
 }

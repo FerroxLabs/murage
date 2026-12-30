@@ -1,5 +1,7 @@
 // L9: real routes, real Kimi snapshot and fake CLI only. No provider keys.
 import { appendFileSync, writeFileSync, readFileSync, existsSync, unlinkSync } from "node:fs";
+import { EventEmitter, once } from "node:events";
+import { createLocalEngineLogin, LOCAL_ENGINE_LOGIN_CHANNELS } from "../electron/engine-login-local.mjs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -57,6 +59,7 @@ beforeAll(async () => {
     const file = path.join(process.env.MURAGE_DATA_DIR,'config.json');
     const cfg = JSON.parse(fs.readFileSync(file,'utf8'));
     cfg.instances.kimi = {driver:'kimiAgent',config:{cli:${JSON.stringify(fileURLToPath(new URL("./testing/fake-acp-cli.ts", import.meta.url)))}},environment:{KIMI_CODE_HOME:root,FAKE_ACP_MODE:'text'}};
+    cfg.instances.renewed = cfg.instances.kimi;
     cfg.instances.ordinary = {driver:'kimiAgent',config:cfg.instances.kimi.config,environment:cfg.instances.kimi.environment};
     fs.writeFileSync(file, JSON.stringify(cfg));
     const { ProviderRegistry } = await import(${JSON.stringify(moduleUrl("./harness/registry.ts"))});
@@ -91,6 +94,29 @@ it("L9 B3(a)/B6: a held Kimi hint cannot clear the rejection mark", async () => 
 it("L9 B3(b): a real ready setup reply clears the mark", async () => {
   expect(await api("/api/engine-setup-check", { instanceId: "kimi" })).toEqual({ result: "ready" });
   expect(await snapshot("kimi")).toMatchObject({ authenticated: true });
+});
+it("a scoped renewal clears a real rejection only through the engine reply", async () => {
+  const child = new EventEmitter();
+  const closed = once(child, "result");
+  const sender = { send(channel: string, value: unknown) {
+    if (channel === LOCAL_ENGINE_LOGIN_CHANNELS.closed) child.emit("result", value);
+  } };
+  const runner = createLocalEngineLogin({ platform: "darwin",
+    spawn: () => child, killTree() {},
+    api: async (path, body) => ({ status: 200, body: await api(path, body) }),
+  });
+  try {
+    const started = await runner.start({ sender, instanceId: "renewed", scoped: true });
+    expect(started.ok).toBe(true);
+    expect(await snapshot("renewed")).toMatchObject({ authenticated: false });
+    child.emit("close", 0);
+    const [result] = await closed;
+    expect(result).toEqual({ id: expect.any(String), result: "signed-in", freshLogin: true, replyProof: expect.any(String) });
+    expect(await snapshot("renewed")).toMatchObject({ authenticated: true });
+    const { replyProof } = result as { replyProof: string };
+    expect(await api("/api/engine-signin-probe", { instanceId: "renewed", signedIn: true, botId: "fixture", replyProof })).toMatchObject({ authenticated: true });
+    expect(await snapshot("renewed")).toMatchObject({ authenticated: true });
+  } finally { await runner.shutdown(); }
 });
 it("L9 B3(c): a non-hint engine still clears at the probe", async () => {
   expect(await api("/api/engine-signin-probe", { instanceId: "ordinary", signedIn: true })).toEqual({ authenticated: true });

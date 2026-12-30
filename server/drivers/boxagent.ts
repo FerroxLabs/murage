@@ -44,7 +44,7 @@ const BOX_API = BOX_AGENT_API;
 // their latest release when it prepares a machine (docs.boat.dev/machines/tools). Claude Code 2.1.358 and Codex 0.180.0, the latest on
 // 2026-12-26, carry every id below.
 const MODELS = {
-  default: "claude-fable-5",
+  default: "claude-fable-5-2",
   options: [
     { id: "claude-fable-5-2", label: "Claude Fable 5.2 · on the box" },
     { id: "claude-fable-5-1", label: "Claude Fable 5.1 · on the box" },

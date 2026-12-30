@@ -139,6 +139,8 @@ describe("Windows reads names in any casing", () => {
 
 /** A Fuigo that writes the environment of each start to `<out>.<n>`, then answers as the fake engine does. */
 function recordingCli(home: string, body: string): { path: string; starts: () => [string, string][][] } {
+  vi.stubEnv("USER", "Ü fixture");
+  vi.stubEnv("LOGNAME", "session");
   const path = join(home, "fuigo-recording"), out = join(home, "start");
   writeFileSync(path, `#!/bin/sh\nn=0; while test -e "${out}.$n"; do n=$((n+1)); done\nexport -p > "${out}.$n"\n${body}\n`);
   chmodSync(path, 0o700);
@@ -146,6 +148,7 @@ function recordingCli(home: string, body: string): { path: string; starts: () =>
     const all: [string, string][][] = [];
     for (let n = 0; existsSync(`${out}.${n}`); n++) {
       const env = Object.fromEntries([...readFileSync(`${out}.${n}`, "utf8").matchAll(/^export ([A-Za-z_][A-Za-z0-9_]*)=['"]?([^'"\n]*)/gm)].map((m) => [m[1], m[2]]));
+      expect([env.USER, env.LOGNAME]).toEqual(["Ü fixture", "session"]);
       all.push(sharing(env) as [string, string][]);
     }
     return all;
@@ -158,7 +161,7 @@ describe.skipIf(process.platform === "win32")("starts with no turn (posix shell 
     const home = fresh();
     const stub = recordingCli(home, `exec "${process.execPath}" --experimental-strip-types --no-warnings "${cli}" "$@"`);
     // a key of its own: an earlier empty model list backs the next `fuigo models` off per key (flux-key-health.ts)
-    const instance = await open(home, { ...ON, FUIGO_API_KEY: "sk-flux-fixture-models-only" }, false, stub.path);
+    const instance = await open(home, { ...ON, USER: "other", LOGNAME: "other", FUIGO_API_KEY: "sk-flux-fixture-models-only" }, false, stub.path);
     try {
       expect((await instance.snapshot()).state).toBe("available");
       const starts = stub.starts();

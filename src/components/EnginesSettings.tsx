@@ -4,6 +4,7 @@
 // binary (`<cli> --version`, same PATH a real turn uses); a failed probe
 // asks before registering — the classic miss is a path the terminal sees
 // but this GUI app can't.
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { useEffect, useRef, useState } from "react";
 import { t } from "@/lib/i18n";
 import { Check, ChevronDown, Loader2, TriangleAlert } from "lucide-react";
@@ -28,6 +29,7 @@ import { routeConnectionFor, useModelsKeyConnections } from "./use-models-key";
 import { creditFromHealth } from "@/lib/flux-credit";
 import { useEngineHealthAnswer } from "@/components/today/use-engine-health";
 import { DeletionRetry } from "./health/HealthIssues";
+import { enterSaves } from "@/lib/composer-enter";
 
 /** What a Cloud home's engine card says when Claude's sign-in is due (the desktop app's Cloud home page signs it in again).
  * Starts with server/cloud-home/copy.ts cloudClaudeSigninRenew (EngineLoginTerminal's CLAUDE_CLOUD_RENEW_COPY; a test compares). */
@@ -83,6 +85,7 @@ function CustomPicker({ instance, cliDefault, onClose, onSaved }: {
 
   const value = manual.trim() || selected;
   const dirty = value !== (instance.cli ?? "");
+  useFrameDraft(dirty && Boolean(manual || selected || !instance.cliCandidates?.includes(instance.cli ?? "")));
   const changing = useEngineChanging(instance.instanceId);
   const busy = probing || saving || changing;
 
@@ -164,7 +167,7 @@ function CustomPicker({ instance, cliDefault, onClose, onSaved }: {
         value={manual}
         onChange={(e) => setManual(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key !== "Enter") return;
+          if (!enterSaves(e)) return;
           e.preventDefault();
           if (!value || !dirty) return; // nothing to save — same hint the disabled button gives
           save();
@@ -234,7 +237,7 @@ function CustomPicker({ instance, cliDefault, onClose, onSaved }: {
   );
 }
 
-function EngineBlock({ instance, settingControl, commandInAdvanced = false }: { instance: InstanceInfo; settingControl?: string; commandInAdvanced?: boolean }) {
+export function EngineBlock({ instance, settingControl, commandInAdvanced = false }: { instance: InstanceInfo; settingControl?: string; commandInAdvanced?: boolean }) {
   const { refreshInstances, dispatch } = useStore();
   // One place, one name (spec UX rule): this link is the same destination the
   // picker's empty Local rail row uses.
@@ -361,9 +364,9 @@ function EngineBlock({ instance, settingControl, commandInAdvanced = false }: { 
         <div data-engine-fix-target tabIndex={-1} className="outline-none"><EngineSetup instance={instance} className="mt-2" commandInAdvanced={commandInAdvanced} /></div>
       )}
       {/* SU11(a): a signed-in engine on this computer can change account: its own sign-in runs again and replaces the one it holds. */}
-      {instance.enabled !== false && instance.install?.signInCommand && !isNetworkOnly(instance) && instance.snapshot.state === "available" && instance.snapshot.authenticated === true && (
+      {instance.enabled !== false && instance.install?.signInCommand && !isNetworkOnly(instance) && instance.snapshot.state === "available" && (instance.snapshot.authenticated === true || (instance.snapshot.authUnverified && instance.snapshot.authenticated !== false)) && (
         <div data-testid="engine-other-account" className="mt-2">
-          <p className="text-[12px] text-ink-secondary">{t("engines.otherAccount")}</p>
+          {instance.snapshot.authenticated === true && <p className="text-[12px] text-ink-secondary">{t("engines.otherAccount")}</p>}
           <EngineSignInButton secondary className="mt-1" instanceId={instance.instanceId} name={instance.displayName} command={instance.install.signInCommand} />
         </div>
       )}

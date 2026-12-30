@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Ferrox Labs
 import { expect, it } from "vitest";
-import { messageActor, sameThreadReply, channelReadOnlyReason, unreadTaskLabel } from "./project-presentation";
-import { groupActivityRuns } from "./activity-runs";
+import { messageActor, replyTargetsOf, sameThreadReply, channelReadOnlyReason, unreadTaskLabel } from "./project-presentation";
+import { groupTranscript } from "./activity-runs";
 import { sidebarGroupMark } from "./sidebar-attention";
 import type { Message } from "@/state/store";
 const message: Message = { id: "m", role: "bot", kind: "activity", at: 1, tool: { name: "queued", ok: true } };
@@ -23,7 +23,7 @@ it("resolves replyTo only in the supplied thread, and never guesses old replies"
 it("keeps Murage activity and pair-room links out of hidden tool runs", () => {
   const murage: Message = { ...message, actorKind: "murage" };
   const comm: Message = { ...message, id: "c", comm: { groupId: "pair", withBotId: "b", withName: "Bot", withColor: "blue" } };
-  const items = groupActivityRuns([murage, { ...murage, id: "next" }, comm]);
+  const items = groupTranscript([murage, { ...murage, id: "next" }, comm]);
   expect(items.map((item) => item.kind)).toEqual(["message", "message", "message"]);
 });
 it("uses a projected read-only reason, without guessing from bot or message names", () => {
@@ -46,4 +46,17 @@ it("caps large task unread counts for display", () => {
 
 it("does not revive a cleared server count from a stale unread flag", () => {
   expect(unreadTaskLabel({ unreadCount: 0, unread: true })).toBe("");
+});
+it("finds what every reply answers with one pass over a long room (UI-13)", () => {
+  let reads = 0;
+  const room = Array.from({ length: 5_000 }, (_, n) => {
+    const row = { ...message, ...(n ? { replyToId: `m${n - 1}` } : {}) };
+    Object.defineProperty(row, "id", { enumerable: true, get: () => { reads += 1; return `m${n}`; } });
+    return row as Message;
+  });
+  const targets = replyTargetsOf(room);
+  expect(targets.size).toBe(4_999);
+  expect(targets.get("m4999")).toBe(room[4_998]);
+  expect(reads).toBeLessThan(50_000);
+  expect(replyTargetsOf([{ ...message, id: "r", replyToId: "gone" }]).size).toBe(0);
 });

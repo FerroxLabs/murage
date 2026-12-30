@@ -63,7 +63,7 @@ export async function kiroSignedIn(env: Record<string, string | undefined>, plat
   }
 }
 
-const DISCOVERY: AcpDiscoveryOptions = { passthrough: AGENT_DEFAULT, clientCapabilitiesMeta: KIRO_CLIENT_META, exitGraceMs: 1_000 };
+const DISCOVERY: AcpDiscoveryOptions = { passthrough: AGENT_DEFAULT, clientCapabilitiesMeta: KIRO_CLIENT_META, exitGraceMs: 1_000, lateCatalogMs: 5_000 };
 
 export function resolveKiroModels(env: Record<string, string | undefined>, config: Pick<AcpConfig, "cli">): Promise<ModelCatalog> {
   return discoverAcpModels(env, config.cli, SPAWN_ARGS, DISCOVERY);
