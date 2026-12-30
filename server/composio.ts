@@ -283,13 +283,18 @@ function managedCredentialMark(): string {
   return JSON.stringify([managedBrokerAccess?.token ?? null, managedFluxAccess?.token ?? null]);
 }
 
+function fluxOwnerProof() {
+  return managedFluxOwner === undefined ? process.env.MURAGE_FLUX_COMPOSIO_OWNER : managedFluxOwner;
+}
+
+const renewalWaiters = new Set<() => void>();
 let applyingBrokerMessage = false;
 
 export function applyManagedBrokerMessage(message: unknown): boolean {
   const before = managedCredentialMark();
   const previousOwner = inventoryOwner({} as AppConfig);
   const previousFlux = fluxBrokerCandidate();
-  const previousProof = managedFluxOwner === undefined ? process.env.MURAGE_FLUX_COMPOSIO_OWNER : managedFluxOwner;
+  const previousProof = fluxOwnerProof();
   applyingBrokerMessage = true;
   try {
     return applyManagedBrokerMessageInner(message);
@@ -306,7 +311,14 @@ export function applyManagedBrokerMessage(message: unknown): boolean {
       if (sameOwner && previousOwner) {
         const next = inventoryOwner({} as AppConfig);
         if (next) { connectorHealthStore().rekey(previousOwner, next); rekeyInventory(next); toolResponseCache.clear(); }
-      } else credentialsChanged();
+        tokenRejectedAwaitingReplacement = false;
+        healthOwnerAwaitingReplacement = null;
+        fluxCallFailed = null;
+      } else {
+        if (previousProof) tokenRejectedAwaitingReplacement = false;
+        credentialsChanged();
+      }
+      for (const ready of renewalWaiters) ready();
     }
   }
 }
@@ -1612,6 +1624,7 @@ async function dispatchMcpUpstream(
   // credential owns the call, not whether the broker is answering: a 503 that
   // clears readiness mid-call must not read as a configuration change.
   const selectedIdentity = inventoryOwner(cfg);
+  const epoch = connectionEpoch;
   const assertCurrent = () => {
     if (inventoryOwner(cfg) !== selectedIdentity) throw new Error("Connected-app configuration changed; retry the request");
   };
@@ -1684,7 +1697,7 @@ async function dispatchMcpUpstream(
         // 30 s. A 429 that does not say nothing was dispatched is never resent.
         if (!options.noRetry && broker?.kind === "flux" && response.status === 429 && !resent429
           && response.headers.get("x-connected-apps-admission") !== "held"
-          && brokerRefusalDelivery(429, await dispatchEvidence(response)) === "not-sent") {
+          && await brokerRefusalDelivery(response, broker.kind) === "not-sent") {
           const waitMs = Math.max(parseRetryAfterMs(response.headers.get("retry-after")) ?? 0,
             (composioAdmissionStatus(url).retryAt ?? Date.now()) - Date.now());
           if (waitMs <= RESEND_429_MAX_WAIT_MS) {
@@ -1742,11 +1755,36 @@ async function dispatchMcpUpstream(
   }
   // Read before any body is consumed: only the broker saying so, in so many
   // words, makes a 5xx "nothing was sent".
-  const refusal = response.ok ? undefined : brokerRefusalDelivery(response.status, await dispatchEvidence(response));
+  const refusal = response.ok ? undefined : await brokerRefusalDelivery(response, broker?.kind);
   if (broker) {
     // The hot path learns what the broker says about itself exactly as the
     // panel routes do: a retired Worker must stop being chosen here too.
     await observeBrokerResponse(broker, response, { sessionScoped: forwarded !== undefined, route: forwarded !== undefined ? "session" : "tool call" });
+    if (!options.noRetry && broker.kind === "flux" && response.status === 401 && refusal === "not-sent"
+      && (payload as { method?: unknown } | null)?.method === "tools/call" && fluxOwnerProof() && brokerEventSink) {
+      // The desktop owns renewal. A changed token alone is not proof of the same workspace.
+      if (fluxBrokerCandidate()?.token === broker.token) {
+        await new Promise<void>(resolve => {
+          const ready = () => { clearTimeout(timer); renewalWaiters.delete(ready); resolve(); };
+          const timer = setTimeout(ready, Math.min(15_000, options.timeoutMs ?? Infinity));
+          renewalWaiters.add(ready);
+        });
+      }
+      const replacement = activeBroker(cfg);
+      if (replacement?.kind === "flux" && replacement.url === broker.url && replacement.token !== broker.token
+        && inventoryOwner(cfg) === selectedIdentity && epoch === connectionEpoch) {
+        await response.body?.cancel().catch(() => {});
+        return dispatchMcpUpstream(cfg, payload, undefined, () => {
+          assertCurrent();
+          if (epoch !== connectionEpoch || activeBroker(cfg)?.token !== replacement.token) throw new Error("Connected-app configuration changed; retry the request");
+          beforeDispatch?.();
+        }, true, { ...options, noRetry: true });
+      }
+      if (inventoryOwner(cfg) !== selectedIdentity) {
+        await response.body?.cancel().catch(() => {});
+        return { ...jsonReply(jsonRpcFailure(payload, BROKER_UNREACHABLE)), brokerFailure: true, delivery: "not-sent" };
+      }
+    }
     if (broker.kind === "flux" && response.status === 404 && forwarded !== undefined) {
       // The session is gone: forget it so nothing forwards it again, and let
       // the caller (the stdio bridge) open a new one and retry.
@@ -1769,7 +1807,7 @@ async function dispatchMcpUpstream(
   }
   const bytes = await readAppReply(response);
   assertCurrent();
-  if (broker && response.ok && options.observe !== false) await observeAppAnswer(cfg, payload, bytes, options.noRetry === true);
+  if (broker && response.ok && options.observe !== false) await observeAppAnswer(cfg, payload, bytes);
   if (cacheKey && cachePolicy && response.status === 200) rememberToolResponse(cacheKey, cachePolicy.ttlMs, response.headers.get("content-type"), bytes);
   if (forwarded) rememberTransportSession(forwarded, identity);
   const nextSession = response.headers.get("mcp-session-id") ?? undefined;
@@ -1819,7 +1857,7 @@ function noteNeedsReconnect(cfg: AppConfig, slug: string, cause: string, account
   });
 }
 
-async function observeAppAnswer(cfg: AppConfig, payload: JsonValue, bytes: Uint8Array, probe: boolean): Promise<void> {
+async function observeAppAnswer(cfg: AppConfig, payload: JsonValue, bytes: Uint8Array): Promise<void> {
   const tools = toolsNamedBy(payload);
   if (!tools.length) return;
   const owner = inventoryOwner(cfg);
@@ -1833,7 +1871,7 @@ async function observeAppAnswer(cfg: AppConfig, payload: JsonValue, bytes: Uint8
     catch { /* A failed inventory read is not proof of an account lapse. */ }
   }
   if (owner !== inventoryOwner(cfg)) return;
-  recordAppAnswer(cfg, payload, bytes, probe);
+  recordAppAnswer(cfg, payload, bytes);
 }
 
 function accountsForRow(owner: string, slug: string, row: ConnectedAppRequirement): Array<{ id: string; alias?: string }> {
@@ -1849,7 +1887,7 @@ function clearAccount(owner: string, slug: string, id: string): void {
   else clearNeedsReconnect(owner, slug);
 }
 
-function recordAppAnswer(cfg: AppConfig, payload: JsonValue, bytes: Uint8Array, probe: boolean): void {
+function recordAppAnswer(cfg: AppConfig, payload: JsonValue, bytes: Uint8Array): void {
   const request = payload as { id?: unknown; params?: { name?: string; arguments?: unknown } };
   const call = normalizedCallRows(request.params?.name ?? "", request.params?.arguments);
   const owner = inventoryOwner(cfg);
@@ -1861,7 +1899,7 @@ function recordAppAnswer(cfg: AppConfig, payload: JsonValue, bytes: Uint8Array, 
     if (reading.brokerAuth) return;
     const slug = row.tool.split("_")[0]!.toLowerCase();
     const status = reading.authStatus.get(slug);
-    const failed = status === 401 || (probe && status === 403) ? `HTTP ${status}` : undefined;
+    const failed = status === 401 ? "HTTP 401" : undefined;
     for (const account of accountsForRow(owner, slug, row)) {
       const key = JSON.stringify([slug, account.id]);
       const held = outcomes.get(key) ?? { slug, account, ok: false, unknown: false };
@@ -2028,29 +2066,18 @@ function neverConnected(error: TypeError): boolean {
  * away before dispatching anything (the reviewed Flux router contract). */
 const FLUX_PRE_SEND_CODES = new Set(["apps_unavailable", "composio_unavailable", "capability_unavailable"]);
 
-/** What the broker's error body says about whether anything was dispatched. */
-async function dispatchEvidence(response: Response): Promise<{ dispatched?: boolean; code?: string }> {
+/** Only explicit non-dispatch or a known pre-dispatch broker refusal permits replay. */
+async function brokerRefusalDelivery(response: Response, kind: BrokerKind | undefined): Promise<"not-sent" | "unknown"> {
   try {
     const body = (await readAppJson(response.clone())) as { dispatched?: unknown; code?: unknown } | null;
-    return {
-      ...(body?.dispatched === false ? { dispatched: false } : {}),
-      ...(typeof body?.code === "string" ? { code: body.code } : {}),
-    };
+    if (body?.dispatched === false) return "not-sent";
+    if (body?.dispatched !== undefined) return "unknown";
+    // Flux rejects an expired token in its identity check, before the MCP dispatch flag is added.
+    if (kind === "flux" && response.status === 401 && body?.code === "broker_token_revoked") return "not-sent";
+    if (response.status === 503 && typeof body?.code === "string" && FLUX_PRE_SEND_CODES.has(body.code)) return "not-sent";
   } catch (error) {
     if ((error as { code?: string })?.code === "MEMORY_CONTEXT_REVOKED") throw error;
-    return {};
   }
-}
-
-/** A failed broker answer is "unknown" (it may have reached the app) unless
- * the broker said, in so many words, that nothing was dispatched: a top-level
- * `dispatched:false`, or (503 only) one of the codes Flux uses for exactly
- * that. No status alone is evidence, 4xx included: Flux's own 400/402/403/
- * 413 refusals carry no flag today (its #853 concurrency 429 does), and the
- * app's own 4xx pass through. */
-function brokerRefusalDelivery(status: number, evidence: { dispatched?: boolean; code?: string } = {}): "not-sent" | "unknown" {
-  if (evidence.dispatched === false) return "not-sent";
-  if (status === 503 && evidence.code !== undefined && FLUX_PRE_SEND_CODES.has(evidence.code)) return "not-sent";
   return "unknown";
 }
 
@@ -2260,6 +2287,8 @@ export async function relayConnectedAppCall(
     /** Throws when the bot may no longer use what a stored action used. */
     authorizeStored?: (used: ConnectedAppProvenance) => void;
     /** Called when an action's answer from the app is handed to the bot (first, joined or collected). */
+    /** A refusal can stop subsequent reads even if delivery of this operation is unknown. */
+    onPaymentRequired?: (freeCap: boolean) => void;
     onAnswered?: ConnectedAppAnswered;
     /** Who is making this call; kept with an action it starts, for its receipt. */
     origin?: ConnectedAppOrigin;
@@ -2389,6 +2418,11 @@ export async function relayConnectedAppCall(
             if (slugs.length) connectorHealthStore().learnRoutine(owner, options.routineId, options.routineRevision, slugs);
           }
         }, { timeoutMs: options.lifetimeMs ?? CONNECTED_APP_OPERATION_LIFETIME_MS });
+        if (reply.status === 402 && options.onPaymentRequired) {
+          const body = replyMessage(reply);
+          const code = body?.code ?? (body?.error as { code?: unknown } | undefined)?.code;
+          options.onPaymentRequired(code === "free_cap_reached" || code === "daily_call_ceiling");
+        }
         const reading = readAppAnswer(toolsNamedBy(payload), action.id, reply.bytes);
         const failed = reading.errors.size ? reconnectAppsForCall(cfg, payload) : [];
         if (reading.brokerAuth) return { ...reply, ...textReply(action.id, BROKER_UNREACHABLE, true) };
@@ -2464,7 +2498,7 @@ function inventoryBroker(): BrokerAccess | null {
 }
 
 function inventoryFingerprint(access: BrokerAccess): string {
-  const proof = managedFluxOwner === undefined ? process.env.MURAGE_FLUX_COMPOSIO_OWNER : managedFluxOwner;
+  const proof = fluxOwnerProof();
   if (access.kind === "flux" && typeof proof === "string" && /^[a-f0-9]{16}$/.test(proof)) {
     return backendFingerprint("inventory-managed-owner", access.url, proof);
   }

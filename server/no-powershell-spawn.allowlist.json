@@ -415,7 +415,7 @@
         "38b6c08a840747e0": "const posixRoot = windows2 && inv.dialect !== \"pwsh\" && inv.dialect !== \"cmd\" && /^\\/(?!\\/)/.test(candidate) && canonical !== posixDevice ? canonical : void 0;",
         "538785035fcb1866": "if (st.platform === \"win32\" && !st.guessed && st.dialect === \"pwsh\" && node4.c.words.length === 1 && node4.c.words[0].parts.length === 1 && node4.c.words[0].par",
         "2b303d6d4665ea9e": "const quoted = raw[i + 1]?.raw, doubled = x.st.dialect === \"pwsh\" && !!quoted?.slice(1, -1).includes('\"\"');",
-        "c98092c63b285543": "if (child.platform === \"win32\" && x.st.dialect !== \"cmd\" && !x.st.guessed && !(x.st.dialect === \"pwsh\" && typed.includes('\"\"'))) given = childText(argv[i + 1], "
+        "b4fba99b8958f3b9": "if (child.platform === \"win32\" && x.st.dialect !== \"cmd\" && (!x.st.guessed || x.st.pwshArgs?.has(quoted)) && !(x.st.dialect === \"pwsh\" && typed.includes('\"\"')))"
       }
     },
     "server/engine-bash-binding.ts": {
@@ -583,8 +583,8 @@
         "dcd132cd815ece14": "{family:'start-process',names:['start-process','saps','start'],kind:'cmdlet',style:'pwsh',permute:true,prefix:'pwsh-any',bundle:false,unknownTakesValue:true,pos",
         "78132a83c2b29a5a": "return host?.kind==='cmdlet'&&dialect!=='pwsh'?undefined:host;",
         "7263919a9ca6e5d6": "if(host.style==='pwsh'){",
-        "da1a9297402ee48f": "const quoted=raw[i+1]?.raw,doubled=x.st.dialect==='pwsh'&&!!quoted?.slice(1,-1).includes('\"\"');if(argv.length===i+2&&child.platform==='win32'&&quoted?.startsWit",
-        "dbb0a49670d4d4e4": "if(child.platform==='win32'&&x.st.dialect!=='cmd'&&!x.st.guessed&&!(x.st.dialect==='pwsh'&&typed.includes('\"\"')))given=childText(argv[i+1]!,raw[i+1]!,x.st);"
+        "6b72896ce654dead": "const quoted=raw[i+1]?.raw,doubled=x.st.dialect==='pwsh'&&!!quoted?.slice(1,-1).includes('\"\"');const single=doubled?parsePwsh('x \"'+quoted!.slice(1,-1).replace(",
+        "8fca9e8b7815d4ea": "if(child.platform==='win32'&&x.st.dialect!=='cmd'&&(!x.st.guessed||x.st.pwshArgs?.has(quoted))&&!(x.st.dialect==='pwsh'&&typed.includes('\"\"')))texts=childTexts("
       }
     },
     "server/wipe/invocation.ts": {

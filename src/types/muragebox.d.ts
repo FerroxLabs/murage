@@ -305,6 +305,7 @@ type SkillRecordingPayload = {
         onSignInRequested?(callback: (request: { homeId: string; bot?: string; engine: string }) => void): () => void;
         /** Fires when Cloud goes live (true) or stops being live (false); the entry appears or disappears without a restart. */
         onLive(callback: (live: boolean) => void): () => void;
+        joinWaitlist(email: string): Promise<"joined" | "invalid" | "rate-limited" | "error">;
         /** Door v2: Connect from the browser. connectStart opens the system browser; the window then carries on by itself. */
         /** BUYCONNECT: "buy" opens the plans (Get Murage Cloud), "cloud" opens My Cloud (Connect my Cloud); both wait up to two hours. */
         connectStart(via?: "buy" | "cloud"): Promise<{ pending: true; startedAt: number }>;
@@ -339,7 +340,7 @@ type SkillRecordingPayload = {
       notifySurfaces?: import("@/lib/notify-surfaces").NotifySurfacesBridge;
       startup?: {
         status(): Promise<StartupBackgroundState>;
-        update(patch:{keepRunning?:boolean;startAtLogin?:boolean}):Promise<StartupBackgroundState>;
+        update(patch:{keepRunning?:boolean;startAtLogin?:boolean;dismissLoginNotice?:true}):Promise<StartupBackgroundState>;
         onChange(callback:(state:StartupBackgroundState)=>void):()=>void;
         onOpenInbox(callback:()=>void):()=>void;
         /** Has the person pressed What's new on the update screen and not yet had it shown. */
@@ -690,6 +691,9 @@ export type TrayOpenTarget =
   | { kind: "compose"; botId: string; voice?: "dictate" | "call" };
 
 export interface StartupBackgroundState {
+  loginNotice?:"enabled"|"offer"|"approval"|"failed";
+  loginUndecided?:boolean;
+  loginUnused?:boolean;
   platform:NodeJS.Platform;
   keepRunning:boolean; defaultInherited:boolean; configurable:boolean;
   trayAvailable:boolean; canKeepRunning:boolean; effectiveKeepRunning:boolean;

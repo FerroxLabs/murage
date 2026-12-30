@@ -145,7 +145,10 @@ describe("stall watchdog wiring (admission, exemptions, setup latch)", () => {
     expect(body).toContain("const silenceMinutes = roomTurnTimeoutMinutes(cfg);");
     expect(body).toContain("const currentSilenceMinutes = () => openTools.limitMinutes(silenceMinutes);");
     expect(body).toContain("watchdog.dispatched(threadId, bot.id, internalGeneration, { stallMs: roomTurnSilenceMs(currentSilenceMinutes()) })");
-    expect(body).toContain("tool: { name: roomTurnStallMessage(currentSilenceMinutes()), ok: false }");
+    expect(body).toContain("const minutes = currentSilenceMinutes();");
+    expect(body).toContain("roomTurnStallMessage(minutes, tail)");
+    expect(body).toContain("return { name, ok: false }");
+    expect(body).toContain("tool: stallTool()");
     // the room turn binds its engine turn to its watch, so a completion that
     // names another turn leaves the watch (and any open card) in place; if an
     // unbound completion cleared it first, the running turn re-arms and rebinds

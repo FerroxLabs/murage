@@ -3,10 +3,19 @@
 //
 // Every word the phone tools say to a bot or to the owner, in one place (plan S20, global constraint on copy). rpc.ts, jobs.ts and the turn
 // instructions read from here; nothing else spells these lines. No em dash, none of the banned words (copy.test.ts holds the line).
+import { z } from "zod";
 import { PHONE_COPY } from "../../shared/phone-copy.ts";
 export { PHONE_COPY };
 
 export type PhoneRpcCopy = Pick<typeof PHONE_COPY, "refused" | "invalidArgs">;
+
+export function invalidArgsDetail(schema: z.ZodType, error: z.ZodError): string {
+  if (!(schema instanceof z.ZodObject)) return "";
+  // Only print names from this schema. Issue text and unrecognized keys can contain private input.
+  const fields = Object.keys(schema.shape).filter(field => error.issues.some(issue => issue.path[0] === field));
+  if (error.issues.some(issue => issue.code === "unrecognized_keys")) fields.push("unknown field");
+  return fields.length ? ` (${fields.join(", ")})` : "";
+}
 
 /**
  * The lines added to a turn's instructions. A bot with no phone grant gets nothing. A grant on a turn that holds the phone tools gets the

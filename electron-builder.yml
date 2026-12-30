@@ -561,6 +561,8 @@ linux:
       to: memory-model
     - from: dist-native/cua-linux-x64
       to: cua-linux-x64
+    - from: dist-native/cua-x11.so
+      to: cua-x11.so
     - from: dist-native/backup-age-linux
       to: backup-tools
       filter:

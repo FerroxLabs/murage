@@ -108,7 +108,7 @@ export function isRememberedUnconfirmed(): boolean {
 }
 export interface ConnectorInventory {
   panel?: ConnectorPanelFields & { configured: boolean };
-  failure?: string;
+  failure?: { message: string; status: number };
   admission?: ConnectedAppsAdmission;
   services: Record<string, ConnectorStatus>;
   /** false when the server could not read the credential store: the list is
@@ -172,7 +172,7 @@ export function preloadConnectedApps(force = false, serverForce = force, ownerCl
       writeCachedInventory(services, Date.now(), undefined, typeof response.inventoryScope === "string" ? response.inventoryScope : null);
       return { panel, admission: cachedConnectedAppsAdmission, services, authoritative: true, confirmed: true, apps: inventoryApps, ...(revalidating ? { revalidating } : { revalidating: false }) };
     })
-    .catch(error => ({ admission: cachedConnectedAppsAdmission, services: rememberedServices(), authoritative: false, confirmed: false, failure: connectionStatusFailureSentence(error?.status) }))
+    .catch(error => ({ admission: cachedConnectedAppsAdmission, services: rememberedServices(), authoritative: false, confirmed: false, failure: { message: connectionStatusFailureSentence(error?.status), status: error?.status } }))
     .finally(() => {
       connectorStatusRequest = null;
     });

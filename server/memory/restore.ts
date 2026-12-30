@@ -5,6 +5,7 @@ import { dropSessionProofSchema, ensureSessionProofSchema } from './session-proo
 import { existsSync, lstatSync, readdirSync, unlinkSync } from "node:fs";
 import { mergeDestinationHighLevelMarks, missingHighLevelMarks } from "../highlevel/thread-marks-restore.ts";
 import { join } from "node:path";
+import { clearAlarmConsent } from "../phones/alarm-consent.ts";
 import { carrySharedMark, missingSharedMark } from "../phones/shared-mark.ts";
 import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
 import { dropRecallViewSchema, ensureRecallViewSchema, ensureExternalRecallEpoch } from './recall-view-schema.ts';
@@ -53,6 +54,20 @@ export function mergeOriginalMemoryDeletions(original: string, candidate: string
   // A connected-app action the original left unresolved keeps blocking its repeat in the restored installation.
   const ledger=mergeDestinationConnectedLedger(original,candidate);
   detachRestoredLedgerAccounts(candidate);
+  // Separate restore holds both leases here. Undo can return to this file without another write.
+  const path = join(original, "messages.db"), stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat) {
+    if (!stat.isFile() || stat.nlink !== 1) throw new Error("UNSAFE_MEMORY_LEDGER");
+    let db: DatabaseSync | undefined;
+    try {
+      db = openSqlite(path);
+      db.exec("PRAGMA synchronous=FULL");
+      clearAlarmConsent(db);
+    } catch (error) {
+      // A damaged original must still be replaceable. Repairing the file invalidates its seal.
+      if (!ledgerDamaged(error)) throw error;
+    } finally { db?.close(); }
+  }
   const modifications=[...review.modifications,{component:"messages.db",action:`Current original memory ledger: ${result.history}; ${result.merged} tombstones retained before selection`},
     ...(marksRetained?[{component:"messages.db",action:`${marksRetained} permanent HighLevel conversation marks retained before selection`}]:[]),
     ...(sharedMark?[{component:"messages.db",action:"The record that a bot was shared on this computer retained before selection"}]:[]),

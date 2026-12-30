@@ -19,6 +19,7 @@ companion/test/tailscale-search.test.ts	extended
 electron/android-device.test.mjs	extended
 electron/approval-notification-silent.test.mjs	extended
 electron/assemblyai-copy.test.mjs	extended
+electron/backup-proof.test.mjs	extended
 electron/browser-click-after-screenshot.electron.test.mjs	extended
 electron/browser-connection-sync.test.mjs	extended
 electron/browser-control-sync.test.mjs	extended
@@ -855,6 +856,7 @@ server/turnctx-r5.test.ts	extended
 server/two-size.test.ts	delete (pending review; runs here until then)
 server/use-my-chrome-chromereal.test.ts	extended
 server/user-chrome.test.ts	extended
+server/user-chrome.real-chrome.test.ts	extended
 server/visible-threads.test.ts	extended
 server/voice/call-note.test.ts	extended
 server/voice/channel-transcribe.test.ts	extended
@@ -1120,6 +1122,7 @@ src/components/SidebarSharedRows.test.ts	extended
 src/components/SignedOutCard.test.ts	extended
 src/components/SkillAffordances.test.ts	extended
 src/components/StartupPictureWriter.dom.test.ts	extended
+src/components/StartupNotice.dom.test.ts	extended
 src/components/StartupSettings.test.ts	extended
 src/components/StoppedRow.test.ts	extended
 src/components/StorageListView.test.ts	extended

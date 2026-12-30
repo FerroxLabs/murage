@@ -14,7 +14,7 @@ import { filterFluxRows } from "./flux-surface.ts";
 export interface EngineReading {
   instanceId: string;
   driverKind?: string;
-  snapshot: { state: string; authenticated?: boolean; signInAnswerIsLocalHint?: boolean };
+  snapshot: { state: string; authenticated?: boolean; authUnverified?: boolean; signInAnswerIsLocalHint?: boolean };
   models: { default?: string; options?: ReadonlyArray<{ id: string }> };
 }
 
@@ -115,11 +115,13 @@ export function pickDefaultEngine(described: readonly EngineReading[]): EngineCh
     // Fuigo's "authenticated" means a METERED Murage/Flux key or login, not a
     // purchase the person already made, so it never earns the signed-in rank 0
     // (a tie with a signed-in Claude/Codex went to Fuigo via the preference below).
+    // An engine whose sign-in could not be read comes after every engine that is ready, and before one known to be signed out.
+    if (d.snapshot.authUnverified && !d.snapshot.signInAnswerIsLocalHint) return 2;
     if (d.driverKind === "fuigoAgent") return 1;
     const signedIn = "authenticated" in d.snapshot ? d.snapshot.authenticated : undefined;
     // A masked positive still has its former preference, but cannot confirm a login.
     if (signedIn === undefined && d.snapshot.signInAnswerIsLocalHint && d.driverKind !== "kimiAgent") return 0;
-    return signedIn === true ? 0 : signedIn === undefined ? 1 : 2;
+    return signedIn === true ? 0 : signedIn === undefined ? 1 : 3;
   };
   // FUIGO OUTRANKS THE SIGN-IN RANKING, RATHER THAN COMPETING INSIDE IT.
   //

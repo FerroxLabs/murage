@@ -1,4 +1,6 @@
+import { PROVIDER_STOP_UNCONFIRMED_LINE } from "../shared/engine-close-copy.ts";
 import { stopEverywhereFromPhone } from "./testing/paired-phone-door.ts";
+import { sendUnsignedRoomMessage, transcriptReaders } from "./testing/transcript-readers.ts";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -47,7 +49,7 @@ beforeEach(async () => {
 }, 30000);
 afterEach(async () => { await fixture?.close(); });
 
-async function heldRoom() {
+async function heldRoom(source: "desktop" | "unsigned" | "goal" = "desktop") {
   const made = await api("POST", "/api/bots", { name: "Stopped member", modelSelection: { instanceId: "ownerHold", model: "ollama-cloud/glm-5.2" } });
   expect(made.status).toBe(201);
   const bot = made.body.bot;
@@ -57,14 +59,43 @@ async function heldRoom() {
   const group = created.body.group;
   const state = async () => (await api("GET", "/api/bots?messages=0")).body.groups.find((candidate: any) => candidate.id === group.id);
   writeFileSync(join(fixture.info.dataDir, "owner-stop.jsonl"), "");
-  expect((await api("POST", `/api/groups/${group.id}/messages`, { text: "Wait for an owner stop" })).status).toBe(202);
+  let runId: string | undefined;
+  if (source === "unsigned") {
+    await sendUnsignedRoomMessage(fixture.info.url, group.id, "Wait for an owner stop");
+  } else if (source === "goal") {
+    const made = await api("POST", "/api/routines", { name: "Room task", prompt: "Wait for an owner stop", target: "room-goal",
+      groupId: group.id, botId: bot.id, runOn: "ember", schedule: { type: "once", at: Date.now() + 60_000 }, durationMinutes: 30 });
+    expect(made.status).toBe(201);
+    const started = await api("POST", `/api/routines/${made.body.routine.id}/run`);
+    expect(started.status).toBe(201);
+    runId = started.body.run.id;
+  } else {
+    expect((await api("POST", `/api/groups/${group.id}/messages`, { text: "Wait for an owner stop" })).status).toBe(202);
+  }
   await expect.poll(() => observations().filter(row => row.send).length, { timeout: 15000 }).toBe(1);
-  return { bot, group, state };
+  return { bot, group, state, runId };
 }
 
-it("owner Stop settles a room operation after its exact child closes, while holding the next send", async () => {
+it.each(["Stop everywhere", "Cancel room goal"])("%s keeps its warning with the signed owner", async command => {
+  const { bot, runId } = await heldRoom(command === "Cancel room goal" ? "goal" : "unsigned");
+  const child = observations().find(row => row.send);
+  try {
+    const answer = runId ? await api("POST", `/api/routine-runs/${runId}/cancel`) : await stopEverywhereFromPhone(fixture.info.url, bot.id);
+    expect(answer.status).toBe(200);
+    const { signed, unsigned } = await transcriptReaders(fixture.info.url, child.threadId);
+    if (!runId) expect(unsigned.some(row => row.text === "Wait for an owner stop")).toBe(true);
+    const warning = (row: typeof signed[number]) => row.tool?.name === PROVIDER_STOP_UNCONFIRMED_LINE;
+    expect({ signed: signed.some(warning), unsigned: unsigned.some(warning) }).toEqual({ signed: true, unsigned: false });
+  } finally {
+    writeFileSync(join(fixture.info.dataDir, "owner-close"), "close allowed");
+  }
+});
+
+it("Stop All logs an unconfirmed engine and settles a room operation after its exact child closes, while holding the next send", async () => {
   const { bot, group, state } = await heldRoom();
-  expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { all: true })).status).toBe(200);
+  const result = await api("POST", `/api/bots/${bot.id}/interrupt`, { all: true });
+  expect(result.status).toBe(200);
+  expect(result.body).toMatchObject({ stopped: 0, unconfirmed: 1 });
   expect((await state()).busyBotId).toBe(bot.id);
   const queued = await api("POST", `/api/groups/${group.id}/messages`, { text: "Wait for the first child to close" });
   expect(queued.status).toBe(202);
@@ -79,6 +110,9 @@ it("owner Stop settles a room operation after its exact child closes, while hold
   expect(closed).toHaveLength(1);
   expect(closed[0]).toMatchObject({ threadId: group.threadId, turnId: stops[0].turnId });
   expect(observations().filter(row => row.send)).toHaveLength(1);
+  const stopsLogged = readFileSync(fixture.info.logPath, "utf8").split("\n").filter(line => line.includes(`[stop] actor=desktop bot=${bot.id} thread=all`));
+  expect(stopsLogged).toHaveLength(1);
+  expect(stopsLogged[0]).toContain("result=unconfirmed");
 });
 
 it.each(["does not claim an unconfirmed close", "retries the retained speaker"])("paired Stop everywhere %s", async how => {
@@ -104,6 +138,24 @@ it.each(["does not claim an unconfirmed close", "retries the retained speaker"])
         stops: [[group.threadId, child.turnId], [group.threadId, child.turnId]], remaining: null,
       });
     }
+  } finally {
+    writeFileSync(join(fixture.info.dataDir, "owner-close"), "close allowed");
+  }
+});
+
+it.each([
+  ["Stop everywhere", false], ["Cancel room goal", false],
+  ["Stop everywhere", true], ["Cancel room goal", true],
+] as const)("%s shows the ordinary Stop warning only when unconfirmed (confirmed %s)", async (command, confirmed) => {
+  const { bot, runId } = await heldRoom(command === "Cancel room goal" ? "goal" : "desktop");
+  const child = observations().find(row => row.send);
+  try {
+    if (confirmed) writeFileSync(join(fixture.info.dataDir, "owner-retry"), "");
+    const answer = runId ? await api("POST", `/api/routine-runs/${runId}/cancel`) : await stopEverywhereFromPhone(fixture.info.url, bot.id);
+    expect(answer.status).toBe(200);
+    expect(observations().filter(row => row.stop)).toEqual([expect.objectContaining({ threadId: child.threadId, turnId: child.turnId })]);
+    const rows = (await api("GET", `/api/threads/${child.threadId}/messages?limit=200`)).body.messages;
+    expect(rows.filter((row: any) => row.tool?.name === PROVIDER_STOP_UNCONFIRMED_LINE && row.tool.ok === false)).toHaveLength(confirmed ? 0 : 1);
   } finally {
     writeFileSync(join(fixture.info.dataDir, "owner-close"), "close allowed");
   }

@@ -14,6 +14,7 @@
   "phoneCalls.key.label": "Vapi private key",
   "phoneCalls.key.save": "Save key",
   "phoneCalls.key.remove": "Remove key",
+  "phoneCalls.removeWarning": "Removing the key won't stop calls. They may still ring and cost money. Cancel them first in Phone calls.",
   "phoneCalls.key.saved": "Key saved",
   "phoneCalls.key.storeUnavailable": "Murage could not keep the key on this computer.",
   "phoneCalls.key.bad": "That does not look like a Vapi private key.",

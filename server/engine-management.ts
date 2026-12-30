@@ -1,11 +1,16 @@
+import { statSync } from "node:fs";
+import { CLAUDE_NOT_STARTABLE } from "./claude-update.ts";
+import { clearOldNative, prepareNativeSwitch } from "./engine-install-store.ts";
+import { probeFolder } from "./probe-folder.ts";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { comparable } from "./data-roots.ts";
-import { claudeNativeTarget, clearDownloads, codexNativeTarget, engineInstallFailure, installClaudeNative, stageCodexNative, versionFrom, type NativeInstallProgress, type NativeRun } from "./engine-native-install.ts";
+import { claudeNativeTarget, clearDownloads, codexNativeTarget, engineInstallFailure, installClaudeNative, nativeInstallEnv, stageCodexNative, versionFrom, type NativeInstallProgress, type NativeRun } from "./engine-native-install.ts";
 import { FUIGO_TARGETS, QUALIFIED_FUIGO_VERSION, fuigoVersionNewer, latestFuigoVersion, managedFuigoReceipt, nativeFuigoTarget, offeredFuigoVersion, probeNativeFuigo, qualifiedFuigoVersion, stageNativeFuigo, supportedFuigoVersion, verifyManagedFuigo, type FuigoProbe } from "./fuigo-native-update.ts";
-import { isAppImageFuigo } from "./env-path.ts";
-import { execCli } from "./procs.ts";
+import { findCliCandidates, isAppImageFuigo } from "./env-path.ts";
+import { installNpmEngine, managedNpm, ownerUpdate, type NpmEngine } from "./engine-install-node.ts";
+import { awaitCliTreeStopped, resolveCli, spawnCli } from "./procs.ts";
 
 export { versionFrom };
 /** The installed Fuigo's version for Health (HEALTH-DOCTOR-FUIGO-VERSION): the managed install's receipt first, else the
@@ -98,11 +103,14 @@ export async function followManagedFuigoInstances<T extends FollowEntry>(instanc
 
 export interface ManagedEngineInstance {
   instanceId: string; driverKind: string; cli?: string;
+  npm?: NpmEngine;
   bundledCli?: string;
   defaultSource?: "path" | "bundled";
   snapshot: { state: string; version?: string | null };
 }
 export interface EngineManagementStatus {
+  installing?: boolean; npmUpdate?: boolean;
+  replacement?: string;
   supported: boolean; installedVersion: string | null; latestVersion?: string;
   updateAvailable: boolean; message: string; busy: boolean;
   source?: "managed" | "bundled" | "path" | "custom" | "unknown";
@@ -125,28 +133,41 @@ interface Dependencies {
   fetch?: typeof fetch;
   run?: NativeRun;
   /** The engine path every other instance is configured with. A managed package one of them uses is never removed. */
-  otherClis?: (id: string) => readonly string[];
+  otherClis?: (id?: string) => readonly string[] | null;
   /** Forget what was found on PATH, so the next probe sees an engine that just arrived. */
-  resetProbes?: () => void;
+  resetProbes?: (id?: string) => void | Promise<void>;
+  codexProbe?: Parameters<typeof stageCodexNative>[0]["codexProbe"];
   fuigoProbe?: FuigoProbe;
   /** Clock for the release cache (tests). */
   now?: () => number;
 }
 /** How long a looked-up latest release is served before it is refreshed. */
 export const LATEST_VERSION_TTL_MS = 6 * 60 * 60 * 1000;
-/** A vendor binary's own install: longer than a version print, and bounded. */
-const NATIVE_RUN_TIMEOUT_MS = 300_000;
 const versionPattern = /^\d+\.\d+\.\d+$/;
-/** The shared launcher with the env it was handed and nothing else: no terminal, no shell, and its output is never forwarded. */
-const runNative: NativeRun = (command, args, cwd, env) => new Promise((resolve, reject) => {
-  execCli(command, args, { cwd, env: env ?? {}, timeout: NATIVE_RUN_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 256 * 1024, windowsHide: true, absoluteExecutable: true },
-    (error, stdout) => { if (error) reject(error); else resolve(stdout); });
-});
-/** The folder of a managed Codex under `root`, or null for any other path. A custom or PATH engine is never touched. */
-function managedCodexFolder(root: string, cli: string | undefined): string | null {
-  if (!cli) return null;
-  const inside = relative(root, cli), folder = inside.split(sep)[0]!;
-  return !inside.startsWith("..") && inside.includes(sep) && /^codex-\d+\.\d+\.\d+-/.test(folder) ? join(root, folder) : null;
+// No output deadline. A registry can stay silent until an entire package has arrived.
+function runInstaller(signal: AbortSignal): NativeRun {
+  return (command, args, cwd, env) => new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const child = spawnCli(command, args, { cwd, env: env ?? {}, stdio: "pipe" });
+    const abort = () => {
+      void awaitCliTreeStopped(child, 500, 3000).then(() => reject(signal.reason), reject);
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    child.stdin.end();
+    let output = "", tail = "";
+    child.stdout.setEncoding("utf8").on("data", chunk => { output = (output + chunk).slice(-16384); });
+    child.stderr.setEncoding("utf8").on("data", chunk => { tail = (tail + chunk).slice(-16384); });
+    child.once("error", reject);
+    child.once("close", status => {
+      signal.removeEventListener("abort", abort);
+      if (status === 0) return resolve(output);
+      const code = /^npm (?:error|ERR!) code ([A-Z0-9_]+)\b/im.exec(tail)?.[1];
+      reject(Object.assign(new Error(), { code }));
+    });
+  });
+}
+function insideNativeStore(root: string, cli: string) {
+  return /^claude-[a-zA-Z0-9]{6}$/.test(relative(root, cli).split(sep)[0]!);
 }
 function newer(a: string, b: string): boolean {
   const aa = a.split(".").map(Number), bb = b.split(".").map(Number);
@@ -157,11 +178,30 @@ function newer(a: string, b: string): boolean {
 const present = (instance: ManagedEngineInstance) => instance.snapshot.state === "available" || versionFrom(instance.snapshot.version) !== null;
 /** Fixed vendor identity; renderer supplies only instance ID and action.
  * Existing CLI and user config are untouched until --version succeeds and the
- * caller's idle gate permits activation. Claude Code installs to its own place
- * (~/.local/bin, already on the search path), so nothing is activated for it.
+ * caller's idle gate permits activation.
  */
 export class EngineManager {
   private running = false;
+  private closing = false;
+  private nativeJob?: { id: string; controller: AbortController };
+  private replacements = new Map<string, { cli: string; candidate: string; expected: string; version: string }>();
+  private npmJobs = new Map<string, { cli?: string; controller: AbortController; done: Promise<EngineManagementStatus> }>();
+
+  async stop(id: string) {
+    if (this.nativeJob?.id === id) {
+      this.nativeJob.controller.abort();
+      return { stopped: true };
+    }
+    const job = this.npmJobs.get(id);
+    job?.controller.abort();
+    await job?.done.catch(() => {});
+    return { stopped: !!job };
+  }
+  shutdown() {
+    this.closing = true;
+    this.nativeJob?.controller.abort();
+    for (const job of this.npmJobs.values()) job.controller.abort();
+  }
   /** The native install under way. Status reads it without probing the engine, so a progress poll costs nothing. */
   private installing: { id: string; progress: NativeInstallProgress } | null = null;
   private versions = new Map<string, string>();
@@ -182,10 +222,16 @@ export class EngineManager {
     return instance.driverKind === "codex" && codexNativeTarget(platform, this.deps.arch ?? process.arch) !== null;
   }
   async status(id: string): Promise<EngineManagementStatus> {
-    if (this.installing?.id === id) return { supported: true, installedVersion: null, updateAvailable: false, message: "", busy: true, progress: this.installing.progress };
+    if (this.npmJobs.has(id)) return { supported: false, installedVersion: null, updateAvailable: false, message: "", busy: true, installing: true };
+    return this.describe(id);
+  }
+  private async describe(id: string): Promise<EngineManagementStatus> {
+    if (this.installing?.id === id) return { supported: true, installedVersion: null, updateAvailable: false, message: "", busy: true, installing: true, progress: this.installing.progress };
     const instance = await this.instance(id);
     const installedVersion = versionFrom(instance.snapshot.version);
     const latestVersion = this.versions.get(instance.driverKind);
+    const file = instance.npm && (instance.cli && instance.cli !== instance.npm.cli ? instance.cli : findCliCandidates(instance.npm.cli)[0]);
+    const npmUpdate = !!(instance.npm && file && managedNpm(instance.npm, file) && (!instance.cli || instance.cli === instance.npm.cli));
     if (instance.driverKind === "fuigo") {
       const receipt = await managedFuigoReceipt(this.deps.root, id, instance.cli);
       const source = receipt ? "managed" : instance.cli && instance.cli !== "fuigo"
@@ -194,7 +240,7 @@ export class EngineManager {
       // A Fuigo the owner chose outside the managed store stays theirs, and Settings says plainly when it is older than the built-in one.
       const olderThanBundled = !!(instance.bundledCli && installedVersion && (source === "custom" || source === "path" || source === "unknown")
         && !insideManagedFuigo(this.deps.root, instance.cli) && fuigoVersionNewer(BUNDLED_FUIGO_VERSION, installedVersion));
-      return { supported, installedVersion, latestVersion, source, releaseSupported, busy: this.running, bundledVersion: BUNDLED_FUIGO_VERSION, olderThanBundled,
+      return { supported, installedVersion, latestVersion, source, ...(npmUpdate && !instance.bundledCli ? { npmUpdate } : {}), releaseSupported, busy: this.running, bundledVersion: BUNDLED_FUIGO_VERSION, olderThanBundled,
         updateAvailable: !!(latestVersion && installedVersion && newer(latestVersion, installedVersion)),
         rollbackAvailable: !!(receipt?.previousManagedCli && await managedFuigoReceipt(this.deps.root, id, receipt.previousManagedCli)),
         bundledAvailable: !!instance.bundledCli,
@@ -205,6 +251,7 @@ export class EngineManager {
           : source === "custom" || source === "path" || source === "unknown" ? "Your existing Fuigo selection is preserved. Choose Use managed Fuigo to opt in to verified native updates; no Node.js or npm is required."
           : "Fuigo updates independently of Murage. Native downloads are checksum, architecture and ACP-compatibility checked before use; no Node.js or npm is required." };
     }
+    if (instance.npm) return { supported: false, installedVersion, updateAvailable: false, npmUpdate, busy: this.running, message: file && !npmUpdate ? ownerUpdate(instance.npm, file) : "" };
     if (instance.driverKind === "claudeAgent") return { supported: this.supported(instance), installedVersion, updateAvailable: false, busy: this.running,
       message: this.supported(instance) ? "Murage downloads Claude Code from Anthropic and checks it before it runs. No Node.js needed."
         : "Use the engine’s setup guide to install or update on this platform." };
@@ -257,11 +304,63 @@ export class EngineManager {
     if (typeof metadata.version !== "string" || !versionPattern.test(metadata.version)) throw new Error("The update service returned an unsupported version. Try again later.");
     return metadata.version;
   }
-  async install(id: string, options: { allowCustom?: boolean } = {}): Promise<EngineManagementStatus> {
-    if (this.running || this.deps.isBusy()) throw new Error("Finish or stop running tasks before updating an engine.");
+  async updateClaude(id: string, selected: string | undefined) {
+    if (process.env.MURAGE_CLOUD_ROLE === "home") throw new Error("Cloud engine updates are managed with the home image");
+    if (selected && selected !== "claude" && !insideNativeStore(this.deps.root, selected)) {
+      if (isAbsolute(selected) && !statSync(selected, { throwIfNoEntry: false })) {
+        throw Object.assign(new Error("Open Settings, Models & engines and install Claude Code there, then try again."), { murageCode: CLAUDE_NOT_STARTABLE });
+      }
+      throw new Error(`Your chosen Claude Code runs through ${resolveCli(selected).command}. Use its original installer, then check again.`);
+    }
+    const result = await this.install(id, { claudeUpdate: true });
+    if (!result.installedVersion) throw new Error("Check the selected Claude Code in Settings.");
+    return { version: result.installedVersion, native: true };
+  }
+
+  private async switchNative(id: string, instance: ManagedEngineInstance, staged: { cli: string; candidate: string }) {
+    const signal = this.nativeJob!.controller.signal;
+    if (this.deps.isBusy()) throw new Error("active tasks");
+    await prepareNativeSwitch(this.deps.root, staged.candidate, instance.cli, signal);
+    signal.throwIfAborted();
+    if (this.deps.isBusy()) throw new Error("active tasks");
+    // Activation atomically saves the new executable. An ambiguous write must leave both copies intact.
+    this.nativeJob = undefined;
+    await this.deps.activate(id, staged.cli, instance.cli ?? null);
+    this.replacements.delete(id);
+    const others = this.deps.otherClis?.(id);
+    if (others) await clearOldNative(this.deps.root, [staged.cli, ...others, ...Array.from(this.replacements.values(), item => item.cli)]).catch(() => {});
+  }
+
+  private async npmInstall(id: string, update: boolean, signal: AbortSignal) {
+    const instance = await this.instance(id);
+    const { npm, cli } = instance;
+    if (!npm || instance.bundledCli) throw new Error("Keep the selected engine and use its setup guide to update it.");
+    if (cli && cli !== npm.cli) throw new Error(`Keep your selected engine. ${ownerUpdate(npm, cli)}`);
+    if (Array.from(this.npmJobs.values()).some(job => job.cli === npm.cli)) throw new Error("This engine is already installing.");
+    this.npmJobs.get(id)!.cli = npm.cli;
+    await installNpmEngine(npm, update, this.deps.run ?? runInstaller(signal), this.deps.root, signal, async () => {
+      const current = await this.instance(id);
+      if (this.deps.isBusy() || current.cli !== cli || current.npm?.pkg !== npm.pkg || current.bundledCli) throw new Error("Selection changed.");
+      return this.deps.otherClis ? this.deps.otherClis(id) : [];
+    });
+    await this.deps.resetProbes?.(id);
+    const found = await this.describe(id);
+    if (!found.installedVersion && instance.driverKind !== "minimax") throw new Error(`Murage could not find ${npm.name}. Check its setup guide, then try again.`);
+    return found;
+  }
+  async install(id: string, options: { allowCustom?: boolean; claudeUpdate?: boolean; npm?: "install-npm" | "update-npm" } = {}): Promise<EngineManagementStatus> {
+    if (this.closing || this.running || this.npmJobs.has(id) || this.deps.isBusy()) throw new Error("Finish or stop running tasks before updating an engine.");
+    if (options.npm) {
+      const controller = new AbortController();
+      const done = this.npmInstall(id, options.npm === "update-npm", controller.signal).finally(() => this.npmJobs.delete(id));
+      this.npmJobs.set(id, { controller, done });
+      return done;
+    }
     this.running = true;
+    this.nativeJob = { id, controller: new AbortController() };
     try {
       const instance = await this.instance(id);
+      this.nativeJob.controller.signal.throwIfAborted();
       if (instance.driverKind === "fuigo") {
         const expectedCli = instance.cli ?? null;
         if (!this.supported(instance)) throw new Error("Native Fuigo installation is not supported on this platform.");
@@ -287,12 +386,32 @@ export class EngineManager {
         return this.status(id);
       }
       if (instance.driverKind === "claudeAgent") {
-        // An engine already here is never installed over. Its updates are Claude Code's own.
-        if (present(instance)) { this.running = false; return this.status(id); }
-        if (!this.supported(instance)) throw new Error("Managed installation is not supported for this engine on this platform. Use its setup guide.");
-        await this.installClaude(id);
+        if (present(instance) && !options.claudeUpdate) { this.running = false; return this.status(id); }
+        const missing = instance.cli && isAbsolute(instance.cli) && !statSync(instance.cli, { throwIfNoEntry: false }) ? instance.cli : undefined;
+        if (options.allowCustom) {
+          const pending = this.replacements.get(id);
+          if (!pending || !missing || pending.expected !== missing || await this.claudeVersion(pending.cli) !== pending.version)
+            throw new Error("The Claude Code selection changed. Check again.");
+          await this.switchNative(id, instance, pending);
+        } else {
+          if (!options.claudeUpdate && !this.supported(instance)) throw new Error("Managed installation is not supported for this engine on this platform. Use its setup guide.");
+          const staged = await this.installClaude(id, options.claudeUpdate);
+          if (options.claudeUpdate) {
+            const current = versionFrom(instance.snapshot.version);
+            if (!current || !newer(staged.version, current)) {
+              await rm(staged.candidate, { recursive: true, force: true }).catch(() => {});
+              throw new Error("Murage couldn’t verify a newer Claude Code. Your current version is unchanged.");
+            }
+          }
+          if (missing) {
+            this.replacements.set(id, { ...staged, expected: missing });
+            return { supported: false, installedVersion: null, replacement: staged.version, updateAvailable: false, busy: false,
+              message: "Your selected Claude Code is missing. Murage verified a new copy in its own folder." };
+          }
+          await this.switchNative(id, instance, staged);
+        }
         this.installing = null; this.running = false;
-        this.deps.resetProbes?.();
+        await this.deps.resetProbes?.();
         const found = await this.status(id);
         if (!found.installedVersion) throw new Error("Claude Code is installed, and Murage can't see it yet. Choose Check again, or restart Murage.");
         return found;
@@ -303,15 +422,14 @@ export class EngineManager {
       // An owner already on a newer Codex keeps it: never a downgrade, as with Fuigo.
       const current = versionFrom(instance.snapshot.version);
       if (current && newer(current, version)) { this.running = false; return this.status(id); }
-      await clearDownloads(this.deps.root);
+      await clearDownloads(this.deps.root, this.deps.otherClis?.());
       this.installing = { id, progress: { phase: "download", received: 0, total: 0 } };
       let activationAttempted = false, staged: { cli: string; candidate: string } | undefined;
-      const replaced = managedCodexFolder(this.deps.root, instance.cli);
       try {
-        staged = await stageCodexNative({ ...this.nativeOptions(id), version });
+        staged = await stageCodexNative({ ...this.nativeOptions(id), version, codexProbe: this.deps.codexProbe });
         if (this.deps.isBusy()) throw new Error("active tasks");
         activationAttempted = true;
-        await this.deps.activate(id, staged.cli);
+        await this.switchNative(id, instance, staged);
       } catch (error) {
         if (staged && !activationAttempted) await rm(staged.candidate, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 }).catch(() => {});
         // Never forward vendor output or environment paths.
@@ -319,24 +437,41 @@ export class EngineManager {
           ? "Engine activation did not complete. Check the selected engine in Settings before retrying."
           : engineInstallFailure("Codex", error, "Engine installation could not be verified or activated. Your previous engine is unchanged. Finish running tasks, check your connection, then retry.", "Your previous engine is unchanged."), { cause: error });
       }
-      // A package is about 500 MB: the one it replaced leaves once the new one is live.
-      const shared = this.deps.otherClis?.(id).some(cli => managedCodexFolder(this.deps.root, cli) === replaced) ?? true;
-      if (replaced && replaced !== staged.candidate && !shared) await rm(replaced, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 }).catch(() => {});
       this.installing = null; this.running = false;
       return this.status(id);
-    } finally { this.installing = null; this.running = false; }
+    } finally { this.nativeJob = undefined; this.installing = null; this.running = false; }
   }
   private nativeOptions(id: string) {
-    return { root: this.deps.root, platform: this.deps.platform ?? process.platform, arch: this.deps.arch ?? process.arch, fetcher: this.deps.fetch ?? fetch,
-      run: this.deps.run ?? runNative, envPath: this.deps.envPath ?? process.env.PATH,
+    const signal = this.nativeJob!.controller.signal;
+    const fetcher: typeof fetch = (url, init) => (this.deps.fetch ?? fetch)(url, { ...init,
+      signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal });
+    return { root: this.deps.root, platform: this.deps.platform ?? process.platform, arch: this.deps.arch ?? process.arch, fetcher,
+      run: this.deps.run ?? runInstaller(signal), envPath: this.deps.envPath ?? process.env.PATH,
       onProgress: (progress: NativeInstallProgress) => { this.installing = { id, progress }; } };
   }
-  private async installClaude(id: string): Promise<void> {
-    await clearDownloads(this.deps.root);
+  private async claudeVersion(cli: string) {
+    const folder = probeFolder();
+    return versionFrom(await (this.deps.run ?? runInstaller(this.nativeJob!.controller.signal))(cli, ["--version"], folder,
+      nativeInstallEnv({ path: this.deps.envPath, temp: folder })));
+  }
+  private async installClaude(id: string, update = false) {
+    const root = this.deps.root;
+    await clearDownloads(root, this.deps.otherClis?.());
     this.installing = { id, progress: { phase: "download", received: 0, total: 0 } };
-    try { await installClaudeNative(this.nativeOptions(id)); }
-    // Never forward vendor output or environment paths.
-    catch (error) { throw new Error(engineInstallFailure("Claude Code", error, "Claude Code could not be installed. Check your connection and try again."), { cause: error }); }
+    await mkdir(root, { recursive: true, mode: 0o700 });
+    const candidate = await mkdtemp(join(root, "claude-"));
+    try {
+      await installClaudeNative({ ...this.nativeOptions(id), candidate, update });
+      const cli = join(candidate, ".local", "bin", (this.deps.platform ?? process.platform) === "win32" ? "claude.exe" : "claude");
+      const target = relative(await realpath(candidate), await realpath(cli));
+      if (isAbsolute(target) || target.startsWith(".." + sep)) throw new Error("Unexpected launcher");
+      const version = await this.claudeVersion(cli);
+      if (!version) throw new Error("Version missing");
+      return { cli, candidate, version };
+    } catch (error) {
+      await rm(candidate, { recursive: true, force: true }).catch(() => {});
+      throw new Error(engineInstallFailure("Claude Code", error, "Claude Code could not be installed. Check your connection and try again."));
+    }
   }
 
   private async activateFuigo(id: string, cli: string, expectedCli: string | null, hold = false): Promise<void> {

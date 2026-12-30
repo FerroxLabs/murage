@@ -47,6 +47,7 @@ it.skipIf(process.platform === "win32")("invalidates old search before listen an
     expect(existsSync(search)).toBe(false);
     // The client can receive the health response before the server logs its finish event.
     const erased = "[search-startup-test] index-commit";
+    await expect.poll(log, { timeout: 20_000 }).toContain("phase=startup.health.answered ");
     await expect.poll(log, { timeout: 20_000 }).toContain(erased);
     const opening = log();
     const invalidated = opening.indexOf("[search-startup-test] state-commit");

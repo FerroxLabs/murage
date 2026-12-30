@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { openSqlite, type DatabaseSync } from "./sqlite-open.ts";
 import { inspectInstallationArchive, type ArchiveLimits, type InstallationArchiveManifest } from "./installation-archive.ts";
 import { InstallationSnapshotError, inspectInstallationDatabase } from "./installation-database-snapshot.ts";
-import { projectWebReadPermission, projectWebSearchPermission } from "./installation-state-snapshot.ts";
+import { projectOwnerPreferences, projectWebReadPermission, projectWebSearchPermission } from "./installation-state-snapshot.ts";
 import { DEFAULT_INSTANCES } from "./default-instances.ts";
 import { RESTORED_CONNECTIONS_FILE } from "../electron/restored-connections.mjs";
 import { RESTORE_REVIEW_FILE } from "../electron/restore-review.mjs";
@@ -208,8 +208,9 @@ export async function prepareInstallationRestore(archive: string, outputParent: 
       if (config !== undefined) {
         if (!object(config)) fail("INVALID_RESTORE_CONFIG");
         if (config.notifications !== undefined && !notificationPreferencesSchema.safeParse(config.notifications).success) fail("INVALID_RESTORE_CONFIG");
-        const safe: RecordValue = {};
+        const safe = projectOwnerPreferences(config, "INVALID_RESTORE_CONFIG");
         safe.engineDiscovery = "explicit";
+        if (config.settingsDefaultMode === "simple" || config.settingsDefaultMode === "advanced") safe.settingsDefaultMode = config.settingsDefaultMode;
         const instances: RecordValue = Object.fromEntries(Object.entries(DEFAULT_INSTANCES).map(([key, value]) => [key, { driver: value.driver, enabled: false }]));
         for (const key of ["profile", "language", "rooms", "localVm", "browserProfiles", "notifications"]) if (Object.hasOwn(config, key)) safe[key] = config[key];
         const webSearch = projectWebSearchPermission(config.webSearch, "INVALID_RESTORE_CONFIG");

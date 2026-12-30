@@ -30,6 +30,7 @@ export type ComposerSendNoticeState =
   | { kind: "flux-key-failed" }
   /** U36: the send's journal could not be written on this device, so it was not sent (the words stay). */
   | { kind: "not-saved" }
+  | { kind: "not-sent" }
   /** U36: an earlier send of these words, before they were edited, already reached the bot. */
   | { kind: "earlier-arrived" }
   /** U36: whether an earlier send arrived could not be checked, so this press waits for the next one. */
@@ -43,6 +44,7 @@ export function composerSendNoticeText(notice: ComposerSendNoticeState): string 
   if (notice.kind === "flux-key-saved") return PASTED_KEY.saved;
   if (notice.kind === "flux-key-failed") return PASTED_KEY.failed;
   if (notice.kind === "upload-pending") return t("composer.uploadPending");
+  if (notice.kind === "not-sent") return t("sendNotice.refused");
   if (notice.kind === "not-saved") return t("send.notSaved");
   if (notice.kind === "earlier-arrived") return t("send.earlierArrived");
   if (notice.kind === "check-failed") return t("send.checkFailed");

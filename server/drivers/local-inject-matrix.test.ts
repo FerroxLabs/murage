@@ -1,23 +1,38 @@
 import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
+import { bindFixtureAdapter } from "../testing/mcp-admission-fixture.ts";
 import { fixtureBotFolder } from "../testing/bot-folder-fixture.ts";
 // Broad inject matrix — every local host × every agent writer, plus the
 // model-id dialects those CLIs actually speak. Catches day-one failures
 // like Hermes auto-routing to OpenRouter (HTTP 401 Missing Authentication
 // header) before a user hits them.
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { fixtureCredentialFingerprint } from "../testing/fixture-dump.ts";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DroidAgentDriver, droidInjectId, ensureDroidInjectModel } from "./acp/droid.ts";
-import { ensureGrokInjectSlug } from "./acp/grok.ts";
+import { GrokAgentDriver, ensureGrokInjectSlug } from "./acp/grok.ts";
 import { HermesAgentDriver, ensureHermesInjectProvider, hermesAcpModelId } from "./acp/hermes.ts";
-import { ensureKimiInjectAlias, KimiAgentDriver } from "./acp/kimi.ts";
-import { ensureOpenCodeInjectModel } from "./acp/opencode-go.ts";
+import { createAcpDriver } from "./acp/core.ts";
+import { ensureKimiInjectAlias, kimiAcpSupport, KimiAgentDriver } from "./acp/kimi.ts";
+import { configureLocalServerStore, writeLocalServers } from "../local-servers.ts";
+import { FuigoAgentDriver } from "./acp/fuigo.ts";
+import { OpenCodeDriver, ensureOpenCodeInjectModel } from "./acp/opencode-go.ts";
 import { ensureQwenInjectModel, QwenAgentDriver } from "./acp/qwen.ts";
 import { ensurePiInjectModel, PiDriver } from "./pi.ts";
+import { ClaudeDriver } from "./claude.ts";
+import { CodexDriver } from "./codex.ts";
+import { ClineAgentDriver, CLINE_DEFAULT_MODEL } from "./acp/cline.ts";
+import { CommandCodeAgentDriver } from "./acp/command-code.ts";
+import { CustomAcpDriver } from "./acp/custom.ts";
+import { DevinAgentDriver } from "./acp/devin.ts";
+import { KiroAgentDriver } from "./acp/kiro.ts";
+import { OmpAgentDriver } from "./acp/omp.ts";
+import { HERMES_CONFIG_MODEL_ID } from "./acp/hermes.ts";
+import { defaultModel, nativeTurnModel } from "../default-engine.ts";
+import type { AnyProviderDriver } from "../contracts.ts";
 import { recordEvents } from "../testing/events.ts";
 import {
   applyClaudeInject,
@@ -466,13 +481,15 @@ describe("Qwen / Hermes ACP turns", () => {
     }
   });
 
-  it("Hermes ACP does not inherit OPENAI_API_KEY and set_model uses custom:omlx:…", async () => {
+  it.each(["omlx", "omlx-2"])("Hermes ACP does not inherit OPENAI_API_KEY and set_model uses custom:%s:…", async provider => {
     const home = scratchHome("murage-hermes-turn-");
     mkdirSync(join(home, ".hermes"), { recursive: true });
     writeFileSync(
       join(home, ".hermes", "config.yaml"),
       "model:\n  provider: auto\n  base_url: https://openrouter.ai/api/v1\n",
     );
+    const original = "  omlx:\n    base_url: http://127.0.0.1:9123/v1\n    api_key: personal\n";
+    if (provider === "omlx-2") writeFileSync(join(home, ".hermes", "config.yaml"), "providers:\n" + original, { flag: "a" });
     const dump = join(home, "env.json");
     const instance = await HermesAgentDriver.create({
       instanceId: "hermes",
@@ -501,15 +518,318 @@ describe("Qwen / Hermes ACP turns", () => {
       }>;
       expect(configCalls).toContainEqual({
         method: "session/set_model",
-        params: { sessionId: "fake-acp-session", modelId: "custom:omlx:gemma-4-31b-it-bf16" },
+        params: { sessionId: "fake-acp-session", modelId: `custom:${provider}:gemma-4-31b-it-bf16` },
       });
       const yaml = readFileSync(join(home, ".hermes", "config.yaml"), "utf8");
       expect(yaml).toContain("provider: auto");
-      expect(yaml).toContain("  omlx:");
+      expect(yaml).toContain(`  ${provider}:\n    base_url: http://127.0.0.1:8080/v1`);
+      if (provider === "omlx-2") expect(yaml).toContain(original);
     } finally {
       await instance.dispose();
     }
   });
+});
+
+describe.each([
+  ["Droid", DroidAgentDriver], ["Qwen", QwenAgentDriver], ["OpenCode", OpenCodeDriver],
+  ["Hermes", HermesAgentDriver], ["Kimi", KimiAgentDriver], ["Grok", GrokAgentDriver], ["Fuigo", FuigoAgentDriver],
+] as const)("selection at startup on %s", (name, driver) => {
+  it.each(["removed", "team::model", "team/model", "refused", "accepted", "default", ...(name === "Droid" ? ["other-model"] : [])])("%s", async scenario => {
+    const home = scratchHome("model-start-");
+    mkdirSync(join(home, ".grok"));
+    const gate = join(home, "start");
+    const dump = join(home, "rpc");
+    const id = "srv_abcdef012345";
+    const removed = scenario === "removed";
+    const bare = scenario === "default";
+    const shouldSend = bare || scenario === "accepted";
+    if (shouldSend) writeFileSync(gate, "");
+    if (name === "Fuigo" && bare) {
+      mkdirSync(join(home, ".fuigo"));
+      writeFileSync(join(home, ".fuigo", "auth.json"), "{}");
+    }
+    const model = bare ? undefined : encodeInjectId(removed ? id : "omlx", scenario);
+    configureLocalServerStore(join(home, "data"));
+    if (removed) writeLocalServers([{ id, name: "Fixture", kind: "llamacpp", apiBase: "http://127.0.0.1:9123/v1", createdAt: 1, updatedAt: 1 }]);
+    const instance = await driver.create({
+      instanceId: name.toLowerCase(), displayName: name, enabled: true,
+      environment: {
+        HOME: home, USERPROFILE: home, MURAGE_DATA_DIR: home, FUIGO_HOME: join(home, ".fuigo"),
+        FAKE_ACP_DUMP: dump, FAKE_ACP_RPC_LOG: dump + ".methods",
+        ...(removed ? { FAKE_ACP_SESSION_NEW_GATE: gate } : {}),
+        ...(name === "Qwen" ? { FAKE_ACP_VERSION: "qwen-code 0.15.6" } : {}),
+        ...(name === "Grok" ? { FAKE_ACP_VERSION: "grok 1.0.70" } : {}),
+        ...(name === "OpenCode" ? { FAKE_ACP_MODELS: `other/default,${removed ? id : "omlx"}/${scenario}`, FAKE_ACP_VERSION: "1.19.6" } : {}),
+        ...(shouldSend ? { FAKE_ACP_MODE: "gated-result:text", FAKE_ACP_PROMPT_GATE: gate } : {}),
+        ...(!removed && !shouldSend ? { FAKE_ACP_MODE: scenario === "other-model" ? scenario : "set-model-invalid-params", FAKE_ACP_MODEL_STICKS: "1",
+          ...(name === "Kimi" || name === "Qwen" ? { FAKE_ACP_SESSION_MODELS: "other" } : {}) } : {}),
+      },
+      config: { cli: FAKE_ACP, fullAuto: false },
+    });
+    const recorder = recordEvents(instance.adapter);
+    let done;
+    try {
+      const sent = instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "pick", text: "hi", model });
+      if (removed) {
+        await vi.waitFor(() => expect(existsSync(gate + ".waiting")).toBe(true), { timeout: 5000 });
+        writeLocalServers([]);
+        writeFileSync(gate, "");
+      }
+      await sent;
+      done = await recorder.until(e => e.type === "turn.completed");
+    } finally {
+      configureLocalServerStore(null);
+      await instance.dispose();
+    }
+    const methods = readFileSync(dump + ".methods", "utf8").trim().split("\n").map(line => JSON.parse(line).method as string);
+    expect(methods.filter(m => m === "session/prompt")).toHaveLength(shouldSend ? 1 : 0);
+    expect(done, recorder.events.find(e => e.type === "runtime.error")?.message).toMatchObject({ ok: shouldSend });
+    if (name === "Hermes" && scenario === "team::model") {
+      expect(JSON.parse(readFileSync(dump + ".setmodel.json", "utf8"))).toEqual(["custom:omlx:team::model"]);
+    }
+    if (!shouldSend) {
+      const error = recorder.events.find(e => e.type === "runtime.error");
+      expect(error).toMatchObject({ message: expect.stringContaining(scenario) });
+    }
+  });
+});
+
+describe.each(["Claude", "Codex", "Qwen"] as const)("the Flux key with a local pick on %s", name => {
+  const fluxSecret = "sk-flux-test-key";
+  // Codex keeps the bare id for a provider of its own.
+  const ollama = `${name === "Codex" ? "local_ollama" : "ollama"}::flux-auto`;
+  const own = name === "Codex" ? "flux::flux-auto" : "flux-auto";
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it.each([
+    [ollama, true], [ollama, false],
+    ["vllm::flux/flux-auto", true], ["vllm::flux/flux-auto", false],
+    [own, true],
+  ] as const)("%s, Flux connected %s", async (model, connected) => {
+    const home = scratchHome("flux-local-");
+    const dump = join(home, "dump.json");
+    vi.stubEnv("FLUX_API_KEY", connected ? fluxSecret : "");
+    const common = { instanceId: "flux-local", displayName: name, enabled: true };
+    const environment = { HOME: home, USERPROFILE: home, CODEX_HOME: join(home, ".codex"), CLAUDE_CONFIG_DIR: join(home, ".claude"),
+      FAKE_CLAUDE_DUMP: dump, FAKE_CODEX_DUMP: dump, FAKE_ACP_DUMP: dump, FAKE_ACP_VERSION: "qwen-code 0.15.6" };
+    mkdirSync(environment.CODEX_HOME);
+    const fake = (file: string) => join(dirname(FAKE_ACP), file);
+    const instance = name === "Claude"
+      ? await ClaudeDriver.create({ ...common, environment, config: { cli: fake("fake-claude-cli.ts"), permissionMode: "acceptEdits" } })
+      : name === "Codex"
+        ? await CodexDriver.create({ ...common, environment, config: { cli: fake("fake-codex-app-server.ts"), fullAuto: false } })
+        : await QwenAgentDriver.create({ ...common, environment, config: { cli: FAKE_ACP, fullAuto: false } });
+    bindFixtureAdapter(instance.adapter);
+    const recorder = recordEvents(instance.adapter);
+    try {
+      await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "flux-local", text: "hi", model,
+        warmIdentity: { botId: "b", audience: "owner", decidedOwner: true } });
+      expect(await recorder.until(e => e.type === "turn.completed"), JSON.stringify(recorder.events.filter(e => e.type === "runtime.error"))).toMatchObject({ ok: true });
+    } finally {
+      recorder.stop();
+      await instance.dispose();
+    }
+    const { argv, env, calls } = JSON.parse(readFileSync(dump, "utf8")) as {
+      argv: string[]; env: Record<string, string>; calls?: { method: string; params: { modelProvider?: string } }[] };
+    const provider = calls?.find(call => call.method === "thread/start")?.params.modelProvider;
+    const address = name === "Claude" ? env.ANTHROPIC_BASE_URL : name === "Qwen" ? env.OPENAI_BASE_URL
+      : JSON.parse(argv.find(arg => arg.startsWith(`model_providers.${provider}.base_url=`))!.split("=").slice(1).join("="));
+    const holders = Object.keys(env).filter(key => env[key] === fixtureCredentialFingerprint(fluxSecret));
+    const pick = decodeInjectId(model);
+    if (!pick) {
+      expect(String(address)).toMatch(/^https:\/\/api\.fluxrouter\.ai\//);
+      expect(holders).not.toEqual([]);
+      return;
+    }
+    const host = localHost(pick.host)!;
+    expect(address).toBe(name === "Claude" ? anthropicBaseUrl(host) : host.baseUrl);
+    expect(holders).toEqual([]);
+    if (name === "Claude") expect(env.ANTHROPIC_AUTH_TOKEN).toBe(fixtureCredentialFingerprint(hostApiKey(host)));
+    if (name === "Qwen") expect(env.OPENAI_API_KEY).toBe(fixtureCredentialFingerprint(hostApiKey(host)));
+  });
+});
+
+// The id a bot is born with and server/index.ts hands to the driver: never a model that could not be set.
+const DEFAULT_ENTRIES: readonly [string, AnyProviderDriver, string?, Record<string, string>?][] = [
+  ["Cline account", ClineAgentDriver, CLINE_DEFAULT_MODEL, { FAKE_ACP_AUTH_METHODS: "cline" }],
+  ["Cline account with a saved model", ClineAgentDriver, CLINE_DEFAULT_MODEL, { FAKE_ACP_AUTH_METHODS: "cline" }],
+  ["Hermes", HermesAgentDriver, HERMES_CONFIG_MODEL_ID, { FAKE_ACP_MODE: "gated-result:text" }],
+  ["Command Code", CommandCodeAgentDriver, "agent-default"],
+  ["Kiro", KiroAgentDriver, "agent-default", { KIRO_API_KEY: "fixture", FAKE_ACP_AUTOPILOT: "1" }],
+  ["OMP", OmpAgentDriver, "agent-default"],
+  ["Devin", DevinAgentDriver, "agent-default", { FAKE_ACP_DEVIN_MODE: "accept" }],
+  ["Custom", CustomAcpDriver, "agent-default"],
+  ["Droid", DroidAgentDriver], ["Kimi", KimiAgentDriver],
+  ["Grok", GrokAgentDriver, undefined, { FAKE_ACP_VERSION: "grok 1.0.70" }],
+  ["OpenCode", OpenCodeDriver, undefined, { FAKE_ACP_MODELS: "fixture/one,fixture/two", FAKE_ACP_VERSION: "1.19.6" }],
+];
+it.each(DEFAULT_ENTRIES)("the default entry of %s answers", async (name, driver, entry, extra) => {
+  const home = scratchHome("default-entry-");
+  const dump = join(home, "rpc");
+  for (const dir of [".grok", ".hermes"]) mkdirSync(join(home, dir));
+  writeFileSync(join(home, ".hermes", ".env"), "OPENROUTER_API_KEY=fixture\n");
+  const saved = name.endsWith("saved model") ? "saved-model" : undefined;
+  const providers = join(home, "providers.json");
+  writeFileSync(providers, JSON.stringify({ version: 1, lastUsedProvider: "cline",
+    providers: { cline: { settings: { provider: "cline", ...(saved ? { model: saved } : {}), auth: { accessToken: "fixture" } } } } }));
+  const instance = await driver.create({
+    instanceId: "default-entry", displayName: name, enabled: true,
+    environment: { HOME: home, USERPROFILE: home, MURAGE_DATA_DIR: home, CLINE_PROVIDER_SETTINGS_PATH: providers,
+      FAKE_ACP_DUMP: dump, FAKE_ACP_RPC_LOG: dump + ".methods", FAKE_ACP_PROMPT_GATE: providers, FAKE_ACP_MODELS: "fixture/one,fixture/two", ...extra },
+    config: { cli: FAKE_ACP, fullAuto: false },
+  });
+  const recorder = recordEvents(instance.adapter);
+  try {
+    if (!defaultModel(instance)) await instance.refreshModels!();
+    const model = nativeTurnModel(instance, defaultModel(instance));
+    if (entry) expect(model).toBe(entry);
+    expect(model).not.toBe("");
+    await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "default-entry", text: "hi", model });
+    const done = await recorder.until(e => e.type === "turn.completed");
+    expect(done, JSON.stringify(recorder.events.filter(e => e.type === "runtime.error"))).toMatchObject({ ok: true });
+  } finally {
+    recorder.stop();
+    await instance.dispose();
+  }
+  const methods = readFileSync(dump + ".methods", "utf8").trim().split("\n").map(line => JSON.parse(line).method as string);
+  expect(methods.filter(method => method === "session/prompt")).toHaveLength(1);
+  if (entry) {
+    const pinned = existsSync(dump + ".setmodel.json") ? JSON.parse(readFileSync(dump + ".setmodel.json", "utf8")) : [];
+    expect(pinned).toEqual(saved ? [saved] : []);
+  }
+});
+
+describe("a chosen model the engine runs without a settings row", () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+  const providerRoute = { connectionId: "fixture", revision: "1", preset: "openai", protocol: "openai",
+    baseUrl: "https://models.example.test/v1", apiKey: "fixture", model: "team/model" } as const;
+  const run = async (model: string, extra: Record<string, string>, turns: number, route?: Omit<typeof providerRoute, "model"> & { model: string }, driver: AnyProviderDriver = QwenAgentDriver) => {
+    const home = scratchHome("launch-choice-");
+    const dump = join(home, "rpc");
+    const instance = await driver.create({
+      instanceId: "launch-choice", displayName: "Launch choice", enabled: true,
+      environment: { HOME: home, USERPROFILE: home, FAKE_ACP_DUMP: dump, FAKE_ACP_RPC_LOG: dump + ".methods", FAKE_ACP_VERSION: "0.15.6", ...extra },
+      config: { cli: FAKE_ACP, fullAuto: false },
+    });
+    const recorder = recordEvents(instance.adapter);
+    const cwd = fixtureBotFolder();
+    const done = [];
+    let resumeCursor: string | undefined;
+    try {
+      for (let n = 0; n < turns; n++) {
+        const turnId = (await instance.adapter.sendTurn({ cwd, threadId: "launch-choice", text: "hi", model,
+          ...(route ? { providerRoute: route } : {}), ...(resumeCursor ? { resumeCursor } : {}) })).turnId;
+        done.push(await recorder.until(e => e.type === "turn.completed" && e.turnId === turnId));
+        const started = recorder.events.find(e => e.type === "session.started" && e.turnId === turnId);
+        if (started?.type === "session.started") resumeCursor = started.sessionId ?? undefined;
+      }
+    } finally {
+      recorder.stop();
+      await instance.dispose();
+    }
+    const methods = readFileSync(dump + ".methods", "utf8").trim().split("\n").map(line => JSON.parse(line).method as string);
+    return { done, errors: recorder.events.filter(e => e.type === "runtime.error"), argv: JSON.parse(readFileSync(dump, "utf8")).argv as string[],
+      prompts: methods.filter(method => method === "session/prompt").length, loads: methods.filter(method => method === "session/load").length,
+      set: existsSync(dump + ".setmodel.json") ? JSON.parse(readFileSync(dump + ".setmodel.json", "utf8")) as string[] : [] };
+  };
+
+  it.each([
+    ["Flux", "flux-auto", undefined, "flux-auto", "0.34.0"],
+    ["Flux with 0.10.0", "flux-auto", undefined, "flux-auto", "0.10.0"],
+    ["a model connection", "team/model", providerRoute, "team/model", "0.34.0"],
+    ["a local server", "omlx::team/model", undefined, "team/model", "0.34.0"],
+  ] as const)("Qwen answers two messages on %s", async (_name, model, route, wire, version) => {
+    vi.stubEnv("FLUX_API_KEY", "sk-flux-test-key");
+    const seen = await run(model, { FAKE_ACP_VERSION: version }, 2, route);
+    expect(seen.done, JSON.stringify(seen.errors)).toMatchObject([{ ok: true }, { ok: true }]);
+    expect(seen.prompts).toBe(2);
+    expect(seen.loads).toBe(1);
+    expect(seen.argv.slice(seen.argv.indexOf("-m"))).toEqual(["-m", wire]);
+  });
+
+  it("Qwen sends nothing when it reports another model than the Flux choice", async () => {
+    vi.stubEnv("FLUX_API_KEY", "sk-flux-test-key");
+    const seen = await run("flux-auto", { FAKE_ACP_SESSION_MODELS: "$runtime|openai|other/flux-auto(openai)" }, 1);
+    expect(seen.prompts).toBe(0);
+    expect(seen.set).toEqual(["flux-auto"]);
+    expect(seen.errors[0]).toMatchObject({ errorKind: "model_unavailable", nothingSent: true, message: expect.stringContaining("flux-auto") });
+  });
+
+  it.each(["deepseek-chat", "anthropic/claude-sonnet-4.5"])("Hermes answers %s on a model connection without a model switch", async model => {
+    const seen = await run(model, { FAKE_ACP_VERSION: "Hermes Agent v0.22.2 (2026.9.24)", FAKE_ACP_MODE: "gated-result:text", FAKE_ACP_PROMPT_GATE: FAKE_ACP }, 1, { ...providerRoute, model }, HermesAgentDriver);
+    expect(seen.done, JSON.stringify(seen.errors)).toMatchObject([{ ok: true }]);
+    expect(seen.prompts).toBe(1);
+    expect(seen.set).toEqual([]);
+  });
+
+  it.each([["answers on a saved server", true], ["sends nothing when it names another model", false]] as const)("Kimi on a Cloud home %s", async (_name, ok) => {
+    // The Cloud launcher cannot run here: the role is off for the spawn alone, and the child gets the fixture's own folders.
+    const home = scratchHome("cloud-kimi-");
+    const role = (on: boolean) => vi.stubEnv("MURAGE_CLOUD_ROLE", on ? "home" : "");
+    const fixture = { HOME: home, KIMI_CODE_HOME: join(home, ".kimi-code"), TMPDIR: home, PATH: process.env.PATH,
+      FAKE_ACP_DUMP: join(home, "rpc"), FAKE_ACP_RPC_LOG: join(home, "rpc.methods"), ...(ok ? {} : { FAKE_ACP_MODE: "other-model" }) };
+    const driver = createAcpDriver({ ...kimiAcpSupport,
+      transformEnv: (env, config) => { kimiAcpSupport.transformEnv!(env, config); Object.assign(env, fixture); },
+      finishTurnEnv: () => { role(false); },
+      spawnArgs: (...args) => { role(true); const argv = kimiAcpSupport.spawnArgs(...args); role(false); return argv; },
+      configureSession: ctx => { role(true); return kimiAcpSupport.configureSession!(ctx); },
+    });
+    const instance = await driver.create({ instanceId: "cloud-kimi", displayName: "Kimi", enabled: true, environment: {}, config: { cli: FAKE_ACP, fullAuto: false } });
+    const recorder = recordEvents(instance.adapter);
+    role(true);
+    try {
+      await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "cloud-kimi", text: "hi", model: "omlx::team/model",
+        warmIdentity: { botId: "b", audience: "owner", decidedOwner: true } });
+      expect(await recorder.until(e => e.type === "turn.completed"), JSON.stringify(recorder.events.filter(e => e.type === "runtime.error"))).toMatchObject({ ok });
+    } finally {
+      role(false);
+      recorder.stop();
+      await instance.dispose();
+    }
+    expect(readFileSync(fixture.FAKE_ACP_RPC_LOG, "utf8").match(/"session\/prompt"/g) ?? []).toHaveLength(ok ? 1 : 0);
+    expect(JSON.parse(readFileSync(fixture.FAKE_ACP_DUMP, "utf8")).argv).toEqual(["acp"]);
+    const pinned = fixture.FAKE_ACP_DUMP + ".setmodel.json";
+    expect(existsSync(pinned) ? JSON.parse(readFileSync(pinned, "utf8")) : []).toEqual(["__kimi_env_model__"]);
+  });
+});
+
+it.each([["Qwen", QwenAgentDriver, "qwen-fixture"], ["Kimi", KimiAgentDriver, "kimi-code/k3"]] as const)("a refused %s model is named", async (name, driver, model) => {
+  const home = scratchHome("refused-");
+  const dump = join(home, "rpc");
+  const instance = await driver.create({
+    instanceId: "refused", displayName: name, enabled: true,
+    environment: { HOME: home, FAKE_ACP_DUMP: dump, FAKE_ACP_RPC_LOG: dump + ".methods", FAKE_ACP_SESSION_MODELS: "other",
+      FAKE_ACP_SET_MODEL_ERROR: JSON.stringify({ code: -32603, message: "Internal error" }), ...(name === "Qwen" ? { FAKE_ACP_VERSION: "qwen-code 0.15.6" } : {}) },
+    config: { cli: FAKE_ACP, fullAuto: false },
+  });
+  const recorder = recordEvents(instance.adapter);
+  try {
+    await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "refused", text: "hi", model });
+    await recorder.until(e => e.type === "turn.completed");
+  } finally {
+    recorder.stop();
+    await instance.dispose();
+  }
+  expect(readFileSync(dump + ".methods", "utf8")).not.toContain("session/prompt");
+  expect(recorder.events.find(e => e.type === "runtime.error")).toMatchObject({
+    errorKind: "model_unavailable", nothingSent: true, message: `${model}: unavailable\nInternal error` });
+});
+
+it("Kimi catalog after refresh keeps the owner's choices", async () => {
+  const home = scratchHome("catalog-");
+  const dir = join(home, ".kimi-code");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "config.toml"), '[providers.omlx]\ntype = "custom"\n[models."omlx-3/manual"]\nmodel = "manual"\n');
+  const alias = ensureKimiInjectAlias("omlx::model", { HOME: home });
+  expect(alias).toBe("omlx-2/model");
+  const instance = await KimiAgentDriver.create({ instanceId: "kimi", displayName: "Kimi", enabled: true,
+    environment: { HOME: home }, config: { cli: FAKE_ACP, fullAuto: false } });
+  try {
+    await instance.refreshModels!();
+    const ids = instance.models.options.map(option => option.id);
+    expect(ids).toContain("omlx-3/manual");
+    expect(ids).not.toContain(alias);
+  } finally { await instance.dispose(); }
 });
 
 describe("room turns must pass the picker model", () => {

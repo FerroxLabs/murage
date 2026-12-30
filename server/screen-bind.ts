@@ -69,6 +69,18 @@ export function screenClass(name: string): ScreenClass {
   return "never";
 }
 
+export function screenInput(name: string): boolean {
+  const kind = screenClass(name);
+  return kind === "app" || kind === "pid" || (kind === "window" && name !== "get_window_state" && name !== "zoom")
+    || name === "move_cursor" || name.startsWith("set_agent_cursor_");
+}
+
+export function screenTool(tool: { name?: unknown; inputSchema?: { properties?: object } }) {
+  if (!screenInput(String(tool.name))) return tool;
+  const screen_view = { type: "string", description: "For the first input after taking control, copy screen_view from a fresh get_window_state result or the window returned with a refused input. Decide again in a separate reply." };
+  return { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema?.properties, screen_view } } };
+}
+
 export const SCREEN_UNKNOWN_TEXT = "That window could not be identified, so nothing was done on the screen. Read one app window, then act on that window.";
 
 export type WindowKind = "app" | "browser" | "murage" | "unknown";
@@ -231,6 +243,37 @@ const foremost = (kinds: WindowKind[]): WindowKind => (["murage", "browser", "un
 /** A window's kind: its own name's, except that a nameless window (a file dialog) of a browser's or Murage's process is that app's. */
 function rowKind(row: WindowRow, rows: WindowRow[]): WindowKind {
   return row.identity ? shownKind(row.identity, row.title) : foremost(rows.filter(item => item.pid === row.pid).map(item => shownKind(item.identity, item.title)));
+}
+
+/** The one answer to whether an input names a window or a process. undefined: it names none, so a fresh look is all it needs. */
+function namedTarget(args: Record<string, unknown>): { windowId?: unknown; pid?: unknown } | undefined {
+  const target = args.target as { window_id?: unknown; pid?: unknown } | undefined;
+  // A target of its own must agree with the fields beside it: otherwise neither is the window that was looked at.
+  const one = (a: unknown, b: unknown) => a === undefined || b === undefined || a === b ? a ?? b : null;
+  const windowId = one(args.window_id, target?.window_id), pid = one(args.pid, target?.pid);
+  return windowId === undefined && pid === undefined ? undefined : { windowId, pid };
+}
+
+/** The single window an input acts in, from the server's own read. Opening or closing an app by pid acts in none. */
+export function inputWindow(name: string, args: Record<string, unknown>, rows: WindowRow[] | null): WindowRow | "several" | undefined {
+  const named = namedTarget(args);
+  if (!named || !rows || screenClass(name) === "app") return;
+  if (named.windowId !== undefined) return rows.find(row => row.windowId === named.windowId);
+  const owned = rows.filter(row => row.pid === named.pid);
+  return owned.length > 1 ? "several" : owned[0];
+}
+
+export const sameWindow = (a: WindowRow, b: WindowRow) => a.windowId === b.windowId && a.pid === b.pid && a.identity === b.identity;
+
+/** Every comparison of an input with the window of the look it answers (undefined: there was none to look at). Without rows only its own arguments are compared. */
+export function differsFromLook(name: string, args: Record<string, unknown>, seen: WindowRow | undefined, rows: WindowRow[] | null): "other" | "several" | "changed" | undefined {
+  const named = namedTarget(args);
+  if (!named) return;
+  if (!seen || (named.windowId !== undefined && named.windowId !== seen.windowId) || (named.pid !== undefined && named.pid !== seen.pid)) return "other";
+  if (!rows || screenClass(name) === "app") return;
+  const target = inputWindow(name, args, rows);
+  if (target === "several") return target;
+  return target && sameWindow(target, seen) && target.title === seen.title ? undefined : "changed";
 }
 
 const onRow = (target: unknown, row: WindowRow) => windowTarget(target) && target.window_id === row.windowId && (target.pid === undefined || target.pid === row.pid);

@@ -1,4 +1,5 @@
-import { pinEngineAccount } from "../../engine-account-env.ts";
+import { loginFileThere, pinEngineAccount } from "../../engine-account-env.ts";
+import { ENGINE_SIGNIN_TABLE } from "../../engine-signin-recipe.ts";
 import { FUIGO_MODEL_STOP } from "../../../shared/plain-engine-error.ts";
 import { clearCompaction, markCompacted, pendingCompaction } from "../compaction-marks.ts";
 import { plainMentions, notOwnersEngineLine, notOwnersTurn, readsMentions, outsideWords, turnMentions } from "../outsider-turn.ts";
@@ -124,12 +125,13 @@ import {
 import { hostStoppedActivityName } from "../../../shared/host-stop.ts";
 import { resolveToolIdentity, resolveToolLabel, toolFailureText } from "../../../shared/tool-activity.ts";
 import { stepKind } from "../../step-facts.ts";
-import { notRunStep } from "../../../shared/message-visibility.ts";
+import { type FuigoOmissions, notRunStep } from "../../../shared/message-visibility.ts";
 import { normalizeAgentPlan } from "../../../shared/agent-plan.ts";
 import { approvalSummary } from "../../../shared/approval-summary.ts";
 import { acpPhoneAskLine } from "../phone-tool-schemas.ts";
 import { boundedToolInput, commandText } from "../../approval-text.ts";
-import { extractMcpImages } from "../../mcp-tool-images.ts";
+import { commandArguments, commandPartsUnread } from "../../../shared/exact-command.ts";
+import { extractMcpImages, screenSurfaceTool } from "../../mcp-tool-images.ts";
 import { managedDeskQualifies } from "../../managed-workspace-trust.ts";
 import { engineExitReason } from "../../../shared/engine-exit-reason.ts";
 import { fuigoHomeFromEnv, canonicalFolder, folderHasGit, folderTrustKindNames, isUnrecordableTrustRoot, scanFolderTrustSources } from "../../folder-trust.ts";
@@ -137,7 +139,7 @@ import { answerFromTrustFs } from "../../trust-fs.ts";
 import { fillForgottenTrustHome, isolatedFuigoConfigurationHome, cloudRenderFuigoSeed, cloudUnroutedFuigoHome, seedFuigoHome } from "../../folder-trust-seed.ts";
 import { fillFolderLineForEngine } from "../../capabilities-primer.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, sep as pathSep } from "node:path";
 import { readMcpCatalog, retireCloudMcpCatalog, registerCloudMcpCatalog, mcpMarkerReady, MCP_LISTED_FILE_ENV } from "../../mcp-listed.ts";
@@ -146,8 +148,9 @@ import { humanWaitOpen } from "../../harness/human-wait.ts";
 import { stripVTControlCharacters } from "node:util";
 
 import { DATA_DIR, deleteEnvNames, PROVIDER_CREDENTIAL_ENV, stripRoutingEnv, WORKSPACE_CREDENTIAL_ENV } from "../../config.ts";
-import { cachedHostContext, decodeInjectId, localHost } from "../local-inject.ts";
+import { cachedHostContext, decodeInjectId, localTurnModel, modelUnavailable, ofRemovedLocalServer } from "../local-inject.ts";
 import { LOCAL_SERVER_KIND_LABELS } from "../../../shared/local-models.ts";
+import { openCodeEmptyTurnUpdate } from "../../../shared/engine-install.ts";
 import { localTimeoutLine } from "../../../shared/engine-close-copy.ts";
 import { createFuigoFailureObservations, failureKind, fuigoRetryCause } from "./failure-diagnostics.ts";
 import { withCliMemoryLearning } from "../cli-memory-learning.ts";
@@ -262,7 +265,7 @@ import { withProviderSaid } from "../../provider-said.ts";
 
 import { toolFilePaths } from "../../own-workspace-approval.ts";
 import type { ExecEnv, McpMountRecord } from "../../../shared/mount-identity.ts";
-import { envValueOf, fuigoMcpOutputBytes, execEnvHanded, execEnvNow, handedEngineEnv, type HandedEnv } from "../../engine-env.ts";
+import { chatAccountEnv, type AccountRoot, envValueOf, fuigoMcpOutputBytes, execEnvHanded, execEnvNow, handedEngineEnv, type HandedEnv } from "../../engine-env.ts";
 import { stepCalled, stepReturned } from "../../step-detail.ts";
 import { acpStepCall } from "../../step-detail-fields.ts";
 import { shellDialectOf } from "../../shell/pwsh.ts";
@@ -1633,7 +1636,7 @@ import type {
 import { newEventId, newId } from "../../contracts.ts";
 import { parseApplyPatch } from "../codex-hook.ts";
 import { computerProxyEnv } from "../../container-computer.ts";
-import { augmentedPath } from "../../env-path.ts";
+import { augmentedPath, ownerEnvOnce, ownerEnvPending } from "../../env-path.ts";
 import { customMountEntries } from "../../custom-mcp-mounts.ts";
 
 // Resolved from the server root, never relative to this file: bundling inlines
@@ -1926,8 +1929,8 @@ export interface AcpSupport {
   /** `_meta` the engine needs on EVERY session/new and session/load of this turn (Fuigo's launch policy, FUIGO-SCOPE),
    *  read from the finished child env. */
   sessionMeta?(env: Readonly<Record<string, string | undefined>>): Record<string, unknown> | undefined;
-  /** Checks each session/new or session/load answer before anything is prompted; a throw fails the turn. */
-  checkSession?(result: unknown, env: Readonly<Record<string, string | undefined>>): void;
+  /** A rejected load rolls back the binding for replay. A rejected new session or policy failure ends the turn. */
+  checkSession?(result: unknown, env: Readonly<Record<string, string | undefined>>, method: "session/new" | "session/load", model: SendTurnInput["model"]): void;
   /** The policy failure an error carries (a `checkSession` throw, or the engine refusing the session `_meta`), as the
    *  error to fail the turn with; undefined for any other error. Recovery paths rethrow it instead of falling back. */
   policyFailure?(error: unknown): Error | undefined;
@@ -1955,6 +1958,8 @@ export interface AcpSupport {
   fluxGateEveryTurn?: boolean;
   /** The host this engine reaches without a provider route. Missing or unreadable host information is unknown. */
   fluxReach?(env: Record<string, string | undefined>, config: AcpConfig): import("../../flux-engine-reach.ts").FluxReach;
+  /** Whether this launch goes to the route or model the turn was sent with, for an engine whose own files can point elsewhere. */
+  launchOnRoute?(env: Record<string, string | undefined>, cwd: string, turn: Pick<SendTurnInput, "model" | "providerRoute">): boolean;
   /** Pick the ACP authenticate methodId from initialize's advertised
    * authMethods; return null to skip the authenticate step. `env` and `config`
    * are the turn's (Cline picks by its saved provider); other drivers ignore
@@ -1995,6 +2000,11 @@ export interface AcpSupport {
    *  merged config). May be async for harnesses that have to ask the CLI.
    *  Undefined: the CLI did not say, which is not signed out. */
   isAuthenticated(env: Record<string, string | undefined>, config: AcpConfig, checkLogin?: boolean): boolean | undefined | Promise<boolean | undefined>;
+  /** The files isAuthenticated reads the login from: one that cannot be read turns "not signed in" into unknown. */
+  loginFiles?(env: Record<string, string | undefined>, config: AcpConfig): string[];
+  /** The folder this driver reads from its own environment before the login shell is merged in, because it builds the turn's
+   *  private home from it (scopeKind). */
+  accountRoot?: AccountRoot;
   /** When isAuthenticated checks sign-in or local credential shape, undefined means the check did not answer: the snapshot says
    *  unverified, never signed in. Left unset, undefined means the harness has no sign-in to report. */
   authUnknownIsUnverified?: boolean;
@@ -2028,6 +2038,9 @@ export interface AcpSupport {
    *  the command and the real arguments only in the hook's message. */
   permissionToolCall?(toolCall: Record<string, any>): Record<string, any>;
   normalizeAsk?(rawInput: unknown): { ok: true; bound: true; tool: string; summary: string } | { ok: true; bound?: false; rawInput: Record<string, unknown>; summary: string; execution?: { identity: string; input: Record<string, unknown> } } | { ok: false; why: string; summary?: string; cut?: true } | undefined;
+  /** The picker entry that leaves the engine's own model in place: no choice, so never a model that could not be set.
+   *  An engine with `selectModel` names it there (`agentDefault`). */
+  defaultPick?: string;
   /** Rewrite a picker id (`omlx::model`) into the CLI-native id before spawn
    * and session/select. Local inject writers live here so the child sees a
    * model it already knows. */
@@ -2387,6 +2400,20 @@ function osProcessAlive(pid: number | undefined): boolean {
 /** configureSession's context (AcpSupport.configureSession). */
 export type AcpSessionContext = Parameters<NonNullable<AcpSupport["configureSession"]>>[0];
 
+/** True when set_model took the id: an empty object, or a reply naming the model that was asked for. */
+export function acceptsModel(answer: any, wanted: string): boolean {
+  const reported = [answer?.models?.currentModelId, answer?.currentModelId, answer?.modelId, answer?.model, answer?._meta?.model];
+  return Boolean(answer) && typeof answer === "object" && !Array.isArray(answer) && answer.success !== false
+    && reported.every(id => id === undefined || id === wanted);
+}
+
+/** A launch argument alone cannot tell us which model a loaded session kept. */
+export async function confirmLaunchModel({ turn, request, sessionId, currentModelId }: AcpSessionContext) {
+  if (!turn.model || currentModelId === turn.model) return;
+  await NotModelRequest("ACP session model selection; no prompt is submitted", request("session/set_model", { sessionId, modelId: turn.model }));
+}
+
+
 /** Model ids in a model-catalog notification, top level only: `models` as an array of `{id}` or `{modelId}` (or strings), or as an
  *  object keyed by id (every value an entry object), or `availableModels[].modelId`. Only a COMPLETE list counts, since only a complete
  *  list can show a model is absent: null when no shape matches, an entry has no string id, or the snapshot exceeds its limit. */
@@ -2638,24 +2665,83 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         if (DRIVER_KIND === "fuigoAgent" && !forTurn) env.FUIGO_MAX_MCP_OUTPUT_BYTES = fuigoMcpOutputBytes({}, input.environment);
         return env;
       };
-      const catalogPath = startupCatalogPath([instanceId, config, input.environment]);
-      let models = support.resolveModelsOnCreate === false ? readStartupModelCatalog(catalogPath, support.maxStartupModels) ?? support.models : support.models;
-      const refreshModels = async (options?: ModelRefreshOptions) => {
+      /** What this driver decided for a child, against this process: these win over the login shell. */
+      const driverNamesOf = (env: Record<string, string | undefined>) => {
+        const names: Record<string, string> = {};
+        for (const [name, value] of Object.entries(env)) if (typeof value === "string" && name !== "PATH" && process.env[name] !== value) names[name] = value;
+        if (support.driverKind === "customAcp") for (const name of ["OPENAI_BASE_URL", "ANTHROPIC_BASE_URL"] as const) {
+          if (typeof input.environment[name] === "string" && typeof env[name] === "string") names[name] = env[name];
+        }
+        return names;
+      };
+      /** The login shell's map without what a child of this driver never gets. */
+      const stripShell = (map: Record<string, string>, env: Record<string, string | undefined>) => {
+        const out: Record<string, string | undefined> = { ...map }, allowed = new Set(support.credentialEnv ?? []);
+        for (const name of Object.keys(process.env)) if (!(name in env) || env[name] === undefined) delete out[name];
+        deleteEnvNames(out, [...PROVIDER_CREDENTIAL_ENV, ...WORKSPACE_CREDENTIAL_ENV].filter((key) => !allowed.has(key)));
+        stripRoutingEnv(out);
+        deleteEnvNames(out, [FUIGO_ALLOW_UPSTREAM_ENV]);
+        support.scrubHandedEnv?.(out, env);
+        return out;
+      };
+      const accountOf = async () => {
+        const env = childEnv();
+        return { desktop: env, ...await chatAccountEnv(env, { strip: map => stripShell(map, env) as Record<string, string>, extra: driverNamesOf(env) }, support.accountRoot) };
+      };
+      /** Whether an ordinary chat is signed in. undefined: the engine, its login file or the login shell did not say. */
+      const signedIn = async (account: { env: Record<string, string | undefined>; unread: boolean }, checkLogin?: boolean) => {
+        if (account.unread) return undefined;
+        const answer = await support.isAuthenticated(account.env, config, checkLogin);
+        return answer === false && support.loginFiles?.(account.env, config).some(file => loginFileThere(file) === undefined) ? undefined : answer;
+      };
+      const catalogOwner = [instanceId, config, input.environment];
+      const catalogPathOf = (env: Record<string, string | undefined>) => startupCatalogPath([...catalogOwner,
+        ["HOME", "USERPROFILE", "DSH_HOME", ...(ENGINE_SIGNIN_TABLE[DRIVER_KIND]?.accountKeys ?? [])].map(name => env[name] ?? null)]);
+      let models = support.models;
+      /** The list came from an account that may not be a chat's: read again once the login shell has been read. */
+      let provisional = false;
+      let listed: Record<string, string | undefined> | undefined;
+      const refreshModels = async (options?: ModelRefreshOptions, atStart = false) => {
         if (!support.resolveModels || (support.resolveModelsOnCreate === false && options?.manual === false)) return;
         try {
-          const resolved = await support.resolveModels(childEnv(), config, options);
-          if (resolved.options.length) { models = resolved; if (support.resolveModelsOnCreate === false) writeStartupModelCatalog(catalogPath, resolved); }
+          // Loading the engines never waits for the owner's shell.
+          const env = atStart ? childEnv() : undefined;
+          const account = env && ownerEnvPending() ? { env, unread: true } : await accountOf();
+          const resolved = await support.resolveModels(account.env, config, options);
+          provisional = account.unread;
+          if (resolved.options.length) { models = resolved; listed = account.env; if (support.resolveModelsOnCreate === false && !provisional) writeStartupModelCatalog(catalogPathOf(account.env), resolved); }
         } catch {
           // Keep the last usable catalog when an optional discovery source is down.
         }
       };
-      if (support.resolveModelsOnCreate !== false) await refreshModels();
+      /** The list an earlier start saved for this account. One the owner refreshed since stays. */
+      const loadSaved = async () => {
+        const account = await accountOf(), path = catalogPathOf(account.env);
+        provisional = account.unread;
+        if (!listed) models = readStartupModelCatalog(path, support.maxStartupModels) ?? support.models;
+        // A list 1.0.27 saved does not say whose it is, so it is never shown: the engine is asked once instead, again at the
+        // next start when it did not answer.
+        const unnamed = startupCatalogPath(catalogOwner);
+        if (provisional || !input.enabled || !existsSync(unnamed)) return;
+        if (!existsSync(path)) await refreshModels();
+        if (existsSync(path)) rmSync(unnamed, { force: true });
+      };
+      /** The login shell can be read again: replace what was read without it. */
+      const reread = () => support.resolveModelsOnCreate === false && !listed ? loadSaved() : refreshModels();
+      if (support.resolveModelsOnCreate !== false) {
+        await refreshModels(undefined, true);
+        if (provisional) void ownerEnvOnce().then(() => refreshModels());
+      } else {
+        const saved = loadSaved().catch(() => undefined);
+        // Loading the engines never waits for the owner's shell: a list that needs it is there when it has answered.
+        await Promise.race([saved, new Promise(resolve => setImmediate(resolve))]);
+      }
       const answerTransport = new RequestTransport();
       const listeners = new Set<RuntimeEventListener>();
       const powerSession = {};
       interface Turn {
         stop: (reason: LifecycleStopReason) => Promise<void>;
-        interrupt: () => Promise<void>;
+        interrupt: (trigger?: "stop") => Promise<void>;
         /** Stop All asked this turn to stop (latched before any dispose can land). */
         askStop: () => void;
         turnId: string;
@@ -3748,19 +3834,22 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         cloudTurnBot(env, turn.warmIdentity?.botId);
         // Rule 74a..d: set at the spawn, once the env is final
         let handedEnv: HandedEnv | undefined;
+        const localPick = !turn.providerRoute && support.resolveTurnModel ? localTurnModel(turn.model) : null;
+        const missing = !turn.providerRoute && support.resolveTurnModel && !localPick && ofRemovedLocalServer(turn.model);
         const authRefused = Boolean(
           support.requireAuthenticationBeforeSpawn
           && !turn.providerRoute
           && !skipSubscriptionAuthForLocalInject(turn.model)
           && !(await support.isAuthenticated(env, config))
+          && (await signedIn(await accountOf())) === false
           && !(await support.mayRunUnauthenticated?.(env, config)));
         fence.check("auth"); // G2: one gate for the refusal and for the route/model/turn-env hooks below
-        if (authRefused) {
+        if (authRefused || missing) {
           fence.release(); // a completion listener may send again from the emits below
           teardowns.launchedNothing(threadId, turnId);
           emit({ ...base(threadId, turnId), type: "turn.started" });
-          emit({ ...base(threadId, turnId), type: "runtime.error", ...ownSignIn(support), setup: true });
-          emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "auth_required", cost: null });
+          emit({ ...base(threadId, turnId), type: "runtime.error", ...(missing ? modelUnavailable(turn.model!) : { ...ownSignIn(support), setup: true }) });
+          emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: missing ? "failed" : "auth_required", cost: null });
           endPrewarm(); forgetPrewarm();
           return { turnId };
         }
@@ -3788,9 +3877,11 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         };
         let promptTurn = grokBinding?.replay ? replayGrokTurn("Grok provider binding changed") : turn;
         const fuigoResume = DRIVER_KIND === "fuigoAgent" ? new FuigoResumeTurn(turn.fuigoResume) : undefined;
-        const injected = DRIVER_KIND === "fuigoAgent" && !providerBinding && decodeInjectId(turn.model);
-        const localServer = injected && localHost(injected.host);
+        const injected = DRIVER_KIND === "fuigoAgent" && localPick;
+        const localServer = injected && injected.host;
         const resolvedModel = providerBinding?.model ?? support.resolveTurnModel?.(turn.model, env, config);
+        const explicitPick = support.resolveTurnModel && turn.model && turn.model !== (support.selectModel?.agentDefault ?? support.defaultPick) ? turn.model : undefined;
+        let selectingModel = false;
         if (!providerBinding) support.applyTurnEnv?.(env, { model: resolvedModel, requestedModel: turn.model, cwd });
         // Flux Memory headers: decided per thread audience, applied only when the
         // turn actually reaches Flux (a Flux connection, or a flux-* pick with a key).
@@ -4243,6 +4334,55 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             try { hooks.mark(threadId, "outside tool", "acp-judge-failed"); } catch { /* the server's mark failed: it fails closed on its side */ }
           }
         };
+        /** A live tool frame's merged call, and whether the judge records it (null: an update that adds nothing to judge). */
+        const readToolFrame = (u: any): { facts: CallFacts; register: boolean | null; id?: string; judged?: true } => {
+          const id = typeof u.toolCallId === "string" ? u.toolCallId : undefined;
+          if (u.sessionUpdate === "tool_call") {
+            // 1.0.19 A5: the one judge of this call (the server does not judge its chip again): it registers at the
+            // start, unless its ask already did
+            // Astra r1 H2: a start after its ask merges onto the ask's facts and registers again whenever it changed the
+            // call (a richer start names paths the ask did not); only a start that adds nothing is not registered twice
+            // (merged only onto its own ask: facts kept from an earlier call that reused the id never carry over)
+            const askedFirst = id !== undefined && askRegistered.has(id);
+            const prior = id !== undefined && (askedFirst || support.toolTripwire) ? callFacts.get(id) : undefined;
+            const present: CallFacts = {
+              ...(u.kind !== undefined ? { kind: u.kind } : {}), ...(u.title !== undefined ? { title: u.title } : {}),
+              ...(u.rawInput !== undefined ? { rawInput: u.rawInput } : {}), ...(u._meta !== undefined ? { _meta: u._meta } : {}),
+              ...(u.locations !== undefined ? { locations: u.locations } : {}),
+            };
+            const facts: CallFacts = { ...(prior ?? {}), ...present };
+            const changed = prior === undefined || JSON.stringify(prior) !== JSON.stringify(facts);
+            if (id !== undefined) { askRegistered.delete(id); rememberCall(id, facts); }
+            return { facts, register: !askedFirst || changed, id };
+          }
+          const prior = id !== undefined ? callFacts.get(id) : undefined;
+          const meta = u._meta && typeof u._meta === "object" && "fuigo/tool" in u._meta ? u._meta : undefined;
+          const brings = typeof u.kind === "string" || typeof u.title === "string" || u.rawInput !== undefined || meta !== undefined || u.locations !== undefined;
+          const facts: CallFacts = {
+            ...(prior ?? {}),
+            ...(u.locations !== undefined ? { locations: u.locations } : {}),
+            ...(typeof u.kind === "string" ? { kind: u.kind } : {}),
+            ...(typeof u.title === "string" ? { title: u.title } : {}),
+            ...(u.rawInput !== undefined ? { rawInput: u.rawInput } : {}),
+            ...(meta !== undefined ? { _meta: meta } : {}),
+          };
+          if (id !== undefined) rememberCall(id, facts);
+          return { facts, register: !prior || brings ? true : null, id };
+        };
+        /** ACPASKORDER-1028: the tool frames judged on receipt. The frame's row still waits its turn in the stream queue, but a
+         *  permission request is answered outside that queue, so what came before it on the wire must already have been judged. */
+        const judgedOnReceipt = new WeakMap<object, ReturnType<typeof readToolFrame>>();
+        const judgeOnReceipt = (msg: any) => {
+          const u = msg.params?.update;
+          if (msg.method !== "session/update" || !u || typeof u !== "object" || (u.sessionUpdate !== "tool_call" && u.sessionUpdate !== "tool_call_update")) return;
+          // the same frames the queue would judge: live ones of a running prompt
+          if (!state.promptSent || msg.params._meta?.isReplay === true || state.settled || state.cancelRequested || (state.stopRequested && stopWasAsked())) return;
+          // Hermes ends a permission with an update that is no call: only its own record can tell, in the queue
+          if (hermes && (turn.permissionNow?.() ?? turn).noLimits !== true && u.sessionUpdate === "tool_call_update" && !callFacts.has(u.toolCallId)) return;
+          const seen = readToolFrame(u);
+          if (seen.register !== null) judgeAcpCall(seen.facts, seen.register, seen.id);
+          judgedOnReceipt.set(u, { ...seen, judged: true });
+        };
         const markAcpTurn = (source: "outside tool" | "helper", site?: string, params?: unknown, lifecycle = false) => {
           const hooks = acpOutsideHooks;
           if (!hooks) return;
@@ -4505,6 +4645,12 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           const message = obj as { id?: unknown; method?: unknown; result?: unknown; error?: unknown };
           let submissionRefused = false;
           if (steerWrite) firstConnection = false;
+          if (message.method === "session/prompt" && localPick && !localPick.current()) {
+            if (!steerWrite && turn.attemptNotWritten) turn.attemptNotWritten(promptAttempt);
+            else if (!engineWriteOccurred) turn.notWritten?.();
+            done?.(new Error(modelUnavailable(localPick.model).message), false);
+            return;
+          }
           if (message.method === "session/prompt" && !steerWrite) {
             checkTrustEpoch();
             if (fuigoPromptPin && (fuigoPromptPin !== proc?.catalogPick?.confirmation || (keptFuigoPin && proc?.unfit))) {
@@ -4879,6 +5025,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const emitSubtask = (subtask: ReturnType<SubtaskTracker["end"]>) => {
           if (subtask) emit({ ...base(threadId, turnId), type: "turn.subtask", subtask, subtasks: helpers.tracker.snapshot() });
         };
+        let fuigoOmissions: FuigoOmissions | undefined;
         let settledUsage: CacheUsage | undefined;
         let settledCharge: number | undefined;
         let settledBusy: Extract<RuntimeEvent, { type: "turn.completed" }>["fuigoBusy"];
@@ -5033,7 +5180,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             }
             // The engine ended the prompt itself right after a deny (no Stop, no host interrupt): say whose deny it was.
             const deniedBy = ok && stopReason === "cancelled" && !state.cancelRequested ? state.deniedBy : undefined;
-            emit({ ...base(threadId, turnId), type: "turn.completed", ok, stopReason, cost: null, ...(!ok && !stopWasAsked() && settledBusy && turn.fuigoBusyContext ? { fuigoBusy: settledBusy } : {}), ...(readsComplete ? { readsComplete: true as const } : {}), ...(helperRow ? { helperRow } : {}), ...(deniedBy ? { deniedBy } : {}), ...(settledUsage ? { usage: settledUsage } : {}), ...(settledCharge !== undefined ? { charge: settledCharge } : {}), ...(state.toolsUnavailable.length ? { toolsUnavailable: state.toolsUnavailable } : {}), ...(state.mcpReadiness ? { mcpReadiness: state.mcpReadiness } : {}) });
+            emit({ ...base(threadId, turnId), type: "turn.completed", ok, stopReason, cost: null, ...(!ok && !stopWasAsked() && settledBusy && turn.fuigoBusyContext ? { fuigoBusy: settledBusy } : {}), ...(fuigoOmissions ? { fuigoOmissions } : {}), ...(readsComplete ? { readsComplete: true as const } : {}), ...(helperRow ? { helperRow } : {}), ...(deniedBy ? { deniedBy } : {}), ...(settledUsage ? { usage: settledUsage } : {}), ...(settledCharge !== undefined ? { charge: settledCharge } : {}), ...(state.toolsUnavailable.length ? { toolsUnavailable: state.toolsUnavailable } : {}), ...(state.mcpReadiness ? { mcpReadiness: state.mcpReadiness } : {}) });
             // The durable completion precedes physical mount teardown.
             if (park) mountRelay?.handOff();
             // DESIGN-WINWARM-1221 C2: the owner's parked engine keeps its shims (their ticket and socket live as long as the engine), so
@@ -5937,7 +6084,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           // joined with shell quoting) or, for a file edit, delete or move,
           // the paths the engine names. The tool's title is model-composed
           // text, so it only stands in when there is no structured target.
-          const commandLine = commandText(toolCall.rawInput?.command);
+          // ACPARGSAPART-1028: arguments sent beside the command end the line; parts that are not text are shown as sent, below
+          const program = commandText(toolCall.rawInput?.command), args = commandArguments(toolCall.rawInput);
+          const commandLine = program && args ? `${program} ${args.text}` : program;
           const editPaths = !commandLine && (kind === "edit" || kind === "delete" || kind === "move") ? acpToolFilePaths(toolCall) : undefined;
           // BOT-CALLS-1020 3f: a phone call card shows the number, goal, details, limits, when, resolved language and revision. Never in
           // front of a command or file target: those always show the real action.
@@ -5951,7 +6100,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             ? titleText : undefined;
           const reason = editPaths && titleText && titleText !== summary ? approvalSummary(titleText) : undefined;
           // A tool with no command and no paths (fetch, other, MCP): its arguments.
-          const toolInput = !commandLine && !editPaths ? boundedToolInput(toolCall.rawInput) : undefined;
+          const toolInput = (!commandLine && !editPaths) || (commandLine && commandPartsUnread(toolCall.rawInput)) ? boundedToolInput(toolCall.rawInput) : undefined;
           const computerAsk = controlsHost && acpAskControlsComputer(toolCall);
           const requestId = newId();
           let nativeReleaseInput:unknown;
@@ -6850,24 +6999,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               // NOLIMITS v1 (Astra r1 2, 4): the call is judged on its protocol fields (raw title or the wrapped tool's
               // qualified name, rawInput, kind, stamp) before its chip, and those fields are kept for its updates
               {
-                // 1.0.19 A5: the one judge of this call (the server does not judge its chip again): it registers at the
-                // start, unless its ask already did
-                // Astra r1 H2: a start after its ask merges onto the ask's facts and registers again whenever it changed the
-                // call (a richer start names paths the ask did not); only a start that adds nothing is not registered twice
-                // (merged only onto its own ask: facts kept from an earlier call that reused the id never carry over)
-                const id = typeof u.toolCallId === "string" ? u.toolCallId : undefined;
-                const askedFirst = id !== undefined && askRegistered.has(id);
-                const prior = id !== undefined && (askedFirst || support.toolTripwire) ? callFacts.get(id) : undefined;
-                const present: CallFacts = {
-                  ...(u.kind !== undefined ? { kind: u.kind } : {}), ...(u.title !== undefined ? { title: u.title } : {}),
-                  ...(u.rawInput !== undefined ? { rawInput: u.rawInput } : {}), ...(u._meta !== undefined ? { _meta: u._meta } : {}),
-                  ...(u.locations !== undefined ? { locations: u.locations } : {}),
-                };
-                const facts: CallFacts = { ...(prior ?? {}), ...present };
-                const changed = prior === undefined || JSON.stringify(prior) !== JSON.stringify(facts);
-                if (id !== undefined) { askRegistered.delete(id); rememberCall(id, facts); }
-                if (!checkTool(u, facts, p.sessionId)) return;
-                judgeAcpCall(facts, !askedFirst || changed, id);
+                const call = judgedOnReceipt.get(u) ?? readToolFrame(u);
+                if (!checkTool(u, call.facts, p.sessionId)) return;
+                if (!call.judged) judgeAcpCall(call.facts, call.register === true, call.id);
               }
               if (displayUpdate === null) break;
               stepCalled({ threadId, turnId, itemId: u.toolCallId }, acpStepCall(u._meta?.["fuigo/tool"], u.rawInput));
@@ -6899,21 +7033,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               // NOLIMITS v1 (Astra r1 2): an update that brings a kind, title, input or stamp is judged again on the merged
               // call; an update with no tool_call before it is judged as its own item
               {
-                const id = typeof u.toolCallId === "string" ? u.toolCallId : undefined;
-                const prior = id !== undefined ? callFacts.get(id) : undefined;
-                const meta = u._meta && typeof u._meta === "object" && "fuigo/tool" in u._meta ? u._meta : undefined;
-                const brings = typeof u.kind === "string" || typeof u.title === "string" || u.rawInput !== undefined || meta !== undefined || u.locations !== undefined;
-                const merged: CallFacts = {
-                  ...(prior ?? {}),
-                  ...(u.locations !== undefined ? { locations: u.locations } : {}),
-                  ...(typeof u.kind === "string" ? { kind: u.kind } : {}),
-                  ...(typeof u.title === "string" ? { title: u.title } : {}),
-                  ...(u.rawInput !== undefined ? { rawInput: u.rawInput } : {}),
-                  ...(meta !== undefined ? { _meta: meta } : {}),
-                };
-                if (id !== undefined) rememberCall(id, merged);
-                if (!checkTool(u, merged, p.sessionId)) return;
-                if (!prior || brings) judgeAcpCall(merged, true, id);
+                const call = judgedOnReceipt.get(u) ?? readToolFrame(u);
+                if (!checkTool(u, call.facts, p.sessionId)) return;
+                if (!call.judged && call.register !== null) judgeAcpCall(call.facts, true, call.id);
               }
               // a row a discard already closed as interrupted stays closed
               if (typeof u.toolCallId === "string" && interruptedRows.has(u.toolCallId)) break;
@@ -6956,7 +7078,11 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 // engines that pass the raw MCP result put it in `rawOutput`.
                 const called = typeof u.toolCallId === "string" ? toolNames.get(u.toolCallId) : undefined;
                 if (typeof u.toolCallId === "string") toolNames.delete(u.toolCallId);
-                for (const image of extractMcpImages(u.content ?? u.rawOutput, called?.identity)) {
+                const facts = callFacts.get(u.toolCallId);
+                const identity = resolveToolIdentity(facts?.title, facts?.rawInput);
+                // A wrapper title alone says nothing about whether the result is a private frame.
+                if (!called || !identity || /^use[ _-]*tool$/i.test(identity) || (called.identity && screenSurfaceTool(called.identity))) break;
+                for (const image of extractMcpImages(u.content ?? u.rawOutput, identity)) {
                   emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_image", data: image.data, alt: called?.label });
                 }
               }
@@ -7134,6 +7260,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             if (stream || sessionControl) {
               const notificationProcess = proc;
               const history = loadIssued && (!state.promptSent || msg.params?._meta?.isReplay === true);
+              judgeOnReceipt(msg);
               // A terminal tool frame releases a posture restart even when an
               // earlier queued frame is waiting for that restart to finish.
               if (!history && postureBarrier.changing && msg.params?.sessionId === sessionId && (update === "tool_call" || update === "tool_call_update")) {
@@ -7268,9 +7395,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         };
         };
 
-        // interruptTurn cannot tell a user's Stop from a watchdog or a settings
-        // change, so the requested stop is recorded as `unspecified`.
-        const interrupt = () => {
+        const interrupt = (trigger?: "stop") => {
           if (state.settled) return settlement;
           state.cancelRequested = true;
           mountRelay?.retire();
@@ -7305,7 +7430,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             });
             // Cancellation is fixed teardown control, not a consuming release
             // from the stopped turn (whose binding may already be revoked).
-            if (proc) NotModelRequest("ACP cancellation control", writeTo(threadId, proc, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId } }));
+            const params = DRIVER_KIND === "fuigoAgent" && trigger === "stop" ? { sessionId, _meta: { cancelTrigger: "stop" } } : { sessionId };
+            if (proc) NotModelRequest("ACP cancellation control", writeTo(threadId, proc, { jsonrpc: "2.0", method: "session/cancel", params }));
             if (helpers.holding || fallback.holding) return settle(true, "cancelled", "user_cancel");
           } else stop("unspecified");
           // U24 design R4: the cancel grace is armed once, on the first Stop. A repeat re-sends session/cancel (above) and
@@ -7526,29 +7652,18 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const launchTarget = launchCliFor(env);
         let samePlanContext = true;
         {
-          const processEnv: NodeJS.ProcessEnv = process.env;
-          const driverNames: Record<string, string> = {};
-          for (const [name, value] of Object.entries(env)) if (typeof value === "string" && name !== "PATH" && processEnv[name] !== value) driverNames[name] = value;
+          const driverNames = driverNamesOf(env);
           if (DRIVER_KIND === "fuigoAgent") {
             if (cliTurn.model) driverNames.FUIGO_DEFAULT_MODEL = cliTurn.model;
             // Merge with the captured shell below, before extras can overwrite a larger owner limit.
             deleteEnvNames(driverNames, ["FUIGO_MAX_MCP_OUTPUT_BYTES"]);
           }
-          if (support.driverKind === "customAcp") for (const name of ["OPENAI_BASE_URL", "ANTHROPIC_BASE_URL"] as const) {
-            if (typeof input.environment[name] === "string" && typeof env[name] === "string") driverNames[name] = env[name];
-          }
           // a PATH the driver set itself (the bundled engine's folder first, a browser mount's own) is the driver's name, kept
           if (typeof env.PATH === "string" && env.PATH !== augmentedPath()) driverNames.PATH = env.PATH;
-          const allowedCredentials = new Set(support.credentialEnv ?? []);
           const handed = await handedEngineEnv({
             cwd,
             strip: (map) => {
-              const out: Record<string, string | undefined> = { ...map };
-              for (const name of Object.keys(processEnv)) if (!(name in env) || env[name] === undefined) delete out[name];
-              deleteEnvNames(out, [...PROVIDER_CREDENTIAL_ENV, ...WORKSPACE_CREDENTIAL_ENV].filter((key) => !allowedCredentials.has(key)));
-              stripRoutingEnv(out);
-              deleteEnvNames(out, [FUIGO_ALLOW_UPSTREAM_ENV]);
-              support.scrubHandedEnv?.(out, env);
+              const out = stripShell(map, env);
               if (DRIVER_KIND === "fuigoAgent") {
                 deleteEnvNames(out, ["FUIGO_MAX_MCP_OUTPUT_BYTES"]);
                 out.FUIGO_MAX_MCP_OUTPUT_BYTES = fuigoMcpOutputBytes({
@@ -7566,10 +7681,11 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           }, env); // a Cloud home hands the pins on top of this turn's cloudTurnEnvironment map (its bot marker included)
           // A short plan reply cannot prove account identity across different launch settings.
           if (DRIVER_KIND === "fuigoAgent" && !turn.providerRoute && fuigoSignInOf(resolvedModel)) {
-            for (const name of new Set([...Object.keys(env), ...Object.keys(handed.env)])) {
+            const now = (await accountOf()).env, list = listed ?? now;
+            for (const name of new Set([...Object.keys(env), ...Object.keys(handed.env), ...Object.keys(list)])) {
               if (!/^(HOME|USERPROFILE|FUIGO_HOME|FUIGO_.*_PATH)$/.test(process.platform === "win32" ? name.toUpperCase() : name)) continue;
               const value = envValueOf(env, name);
-              if (value !== envValueOf(handed.env, name) || (value && !isAbsolute(value))) samePlanContext = false;
+              if (value !== envValueOf(handed.env, name) || envValueOf(list, name) !== envValueOf(now, name) || (value && !isAbsolute(value))) samePlanContext = false;
             }
           }
           handed.env = await fenced(() => wipeGuardTurnEnvironment({
@@ -7643,6 +7759,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             logFluxMemoryHeaders(support.driverKind, effectiveMemory);
           }
         }
+        turn.onPaidBy?.((support.launchOnRoute ? support.launchOnRoute(env, cwd, turn)
+          : providerBinding || effectiveHeaders || finalFluxReach === "flux" || skipSubscriptionAuthForLocalInject(turn.model)) ? "given" : "unknown");
         // FUIGO-SCOPE: every session/new and session/load of this turn carries the engine's session `_meta` (read from
         // the finished env), and every answer is checked before anything is prompted.
         const sessionParams = <T extends object>(params: T, method: string): T => {
@@ -7675,7 +7793,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             request: receive => NotModelRequest("ACP initialization, session configuration, cancellation, filesystem or permission response; no session/prompt is submitted", request(method === "session/load" && support.resumeMethod === "resume" ? "session/resume" : method, sessionParams(params, method), timeoutMs, undefined, undefined, undefined, receive)),
             receive: result => modelControls.receive(result, true),
             check: async result => {
-              if (result || strict) support.checkSession?.(result || {}, env);
+              if (result || strict) support.checkSession?.(result || {}, env, method, cliTurn.model);
               if (memoryAliasSilent && !memoryAliasFresh && await memoryNameMayBeDeclared(cwd, env)) {
                 memoryAliasSilent = false;
                 try { fuigoMemoryAliasFor(threadId, { fresh: true }); } catch { /* the silent allow is already off; the next turn's first check rotates */ }
@@ -8711,7 +8829,11 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             proc!.owner.sessionId = sessionId;
             proc!.retiredSessions.delete(sessionId);
             replacement!.open(previousId, sessionId);
-            if (support.selectModel) selectedModel = await modelControls.select(effortCall, sessionId, INIT_TIMEOUT);
+            if (support.selectModel) {
+              selectingModel = true;
+              selectedModel = await modelControls.select(effortCall, sessionId, INIT_TIMEOUT);
+              selectingModel = false;
+            }
           };
           requireCommandSession();
           if (adoptedShims && mountRelay?.adoptionLost) return replaceKept();
@@ -8731,9 +8853,11 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                   }
                 }
               }
+              selectingModel = true;
               selectedModel = await modelControls.select(
                 (method, params, timeout, receive) => NotModelRequest("ACP initialization, session configuration, cancellation, filesystem or permission response; no session/prompt is submitted", request(method, params, timeout, undefined, undefined, undefined, receive)),
                 sessionId, INIT_TIMEOUT);
+              selectingModel = false;
             }
 
             // L6: a prewarm sends no prompt, so it sends no effort request, opens no fresh session and writes no key; the real turn runs the A-steps.
@@ -8763,7 +8887,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             }
             preparePrompt = async () => {
               const sessionId = currentSessionId();
-            if (!support.configureSession) pinConfirmed = true;
+            selectingModel = true;
+            pinConfirmed = !explicitPick || selectedModel !== null;
+            if (localPick && !localPick.current()) throw new Error(modelUnavailable(localPick.model).message);
             if (support.configureSession) {
               if (Array.isArray(sessionResult?.models?.availableModels) && proc) proc.sessionModels = sessionResult.models.availableModels;
               const pick = proc?.catalogPick;
@@ -8774,11 +8900,17 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               // A room member's turn carries no history row that could prove a new chat.
               const firstPrompt = () => !reused && sessionOpenedNew && promptWrites === 0 && !turn.resumeCursor && !turn.roomMember
                 && !turn.transcript?.some(row => row.role === "user" && (!turn.ownerMessageId || row.id !== turn.ownerMessageId));
+              let acceptedModel: string | undefined = sessionResult?.models?.currentModelId;
               const configured = keptWireModel ?? await support.configureSession({
                 request: (method, params, timeoutMs) =>
                   NotModelRequest("ACP initialization, session configuration, cancellation, filesystem or permission response; no session/prompt is submitted",
                     request(method, params, timeoutMs ?? SESSION_CONFIG_TIMEOUT, undefined, undefined, undefined,
-                      pick && method === "session/set_model" ? () => { changeAtReply = pick.modelChange; } : undefined)),
+                      method === "session/set_model" ? answer => {
+                        if (pick) changeAtReply = pick.modelChange;
+                        const wanted = (params as { modelId?: string }).modelId;
+                        // Legacy ACP acknowledges an exact set_model with an empty result object.
+                        acceptedModel = wanted && acceptsModel(answer, wanted) ? wanted : undefined;
+                      } : undefined)),
                 sessionId,
                 config: turnConfig,
                 turn: cliTurn,
@@ -8812,12 +8944,15 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                   else pick.confirmation = fuigoPromptPin;
                 } else delete pick.confirmation;
               }
-              pinConfirmed = true;
-              // initialize's currentModelId is the CLI default,
-              // not the model this turn asked for. After a successful pin,
-              // report the slug we set so the UI does not claim otherwise.
-              if (!selectedModel && cliTurn.model) selectedModel = cliTurn.model;
+              if (cliTurn.model && (DRIVER_KIND === "fuigoAgent" ? wireModel : (launchModel ?? acceptedModel) === cliTurn.model)) {
+                selectedModel = cliTurn.model;
+                pinConfirmed = true;
+              }
             }
+            if (explicitPick && (!pinConfirmed || !resolvedModel || selectedModel !== resolvedModel || (localPick && !localPick.current()))) {
+              throw new Error(modelUnavailable(localPick?.model ?? explicitPick).message);
+            }
+            selectingModel = false;
             postureModes = sessionResult?.modes;
             await syncSessionPosture(sessionId);
             };
@@ -9433,7 +9568,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               if (!canRetry() || !fuigoConnectFailure(error)) throw error;
               await new Promise(resolve => setTimeout(resolve, 500));
               if (!canRetry()) throw error;
-              turn.beforeRound?.();
+              if (turn.beforeRound?.() === "forget") throw error;
               promptAttempt = turn.beforeSubmit?.();
               result = await sendPrompt();
             }
@@ -9496,6 +9631,14 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 ...(promptSplit?.usageAccounting ? { usageAccounting: promptSplit.usageAccounting } : {}),
               });
             }
+            const leftOut = result?._meta?.leftOut;
+            if (DRIVER_KIND === "fuigoAgent" && (Array.isArray(leftOut) || leftOut === "unansweredMessage")) {
+              const reasons = Array.isArray(leftOut) ? leftOut : [leftOut];
+              fuigoOmissions = {};
+              if (reasons.includes("questionImages")) fuigoOmissions.questionImagesLeftOut = true;
+              if (reasons.includes("history")) fuigoOmissions.historyLeftOut = true;
+              if (reasons.includes("unansweredMessage")) fuigoOmissions.unansweredMessageLeftOut = true;
+            }
             const reason = result?.stopReason;
             // The engine's retry of a Flux refusal was cancelled above (onRetryState): the turn is that refusal, with its code.
             if (state.fluxRefusal && !state.cancelRequested && !state.stopRequested) {
@@ -9522,15 +9665,17 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               // Report it as a failure so those paths see it (upstream
               // b679798f, #1623).
               const eventBase=base(threadId,turnId);
+              const update = DRIVER_KIND === "opencodeGo" && openCodeEmptyTurnUpdate(lastCliVersion);
               emit({
                 ...eventBase,
                 type: "runtime.error",
-                message: DRIVER_KIND === "opencodeGo" && sessionId && newerOpenCodeChat(env, resumeId ?? sessionId, lastCliVersion)
+                ...(update ? { errorKind: "opencode_update" } : {}),
+                message: update || (DRIVER_KIND === "opencodeGo" && sessionId && newerOpenCodeChat(env, resumeId ?? sessionId, lastCliVersion))
                   ? ownerLocaleText("engineClose.updateOpenCode")
                   : `${support.displayName} finished without a reply, an image or a tool result, so nothing came back.`,
                 diagnostic:acpErrorDiagnostic(eventBase,lifecycle.generation),
               });
-              settle(false, "empty_turn");
+              settle(false, update ? "update_required" : "empty_turn");
             }
             else if (reason === "end_turn" && support.trailingFailure?.(lastReplyChunk)) {
               const eventBase=base(threadId,turnId);
@@ -9552,8 +9697,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             // Deliberately broad: `cancelRequested` is set by every
             // interrupter — a user's Stop, a room deadline, the stall watchdog
             // (server/index.ts ~2507) and a provider-settings change (~512) —
-            // and the driver cannot tell them apart (the stop is recorded as
-            // `unspecified`). A turn that was interrupted is a cancellation
+            // and recorded as `unspecified`. An interrupted turn is a cancellation
             // whoever interrupted it; calling one of them an engine failure
             // would be the false-failure bug this guard exists to remove.
             else if (stopWasAsked()) settle(true, "cancelled");
@@ -9704,7 +9848,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               // Authentication setup is a user action, not a retry. The
               // classifier is preferred; loginNote remains a compatibility
               // fallback for existing ACP supports.
-              const needsAuth = code === "invalid_credentials" || code === "inactive_subscription"
+              const qwenLogin = DRIVER_KIND === "qwenAgent" && !flux && !turn.providerRoute && !skipSubscriptionAuthForLocalInject(turn.model)
+                && rpc?.acpMethod === "session/new" && rpc.code === -32000 && message === "Authentication required";
+              const needsAuth = qwenLogin || code === "invalid_credentials" || code === "inactive_subscription"
                 || message === support.loginNote || message === signInNeededLine(support.driverKind, support.displayName, support.loginNote);
               // An RPC rejection shows the engine's own explanation (its
               // `error.data`) when it sent one; fixed credit copy still wins.
@@ -9713,7 +9859,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 ? acpEngineErrorText(rpc.data) : undefined;
               // The kind travels structurally. The card reads this field, not
               // the error text, so an engine cannot claim a kind in prose.
-              const errorKind = fluxRefusal ? undefined : acpEngineErrorKind(rpcData);
+              const selectionFailed = explicitPick && promptWrites === 0 && !fluxRefusal && !needsAuth && (selectingModel || (localPick && !localPick.current()));
+              const reportedKind = fluxRefusal ? undefined : acpEngineErrorKind(rpcData);
+              // Only Murage can attest that a model refusal preceded every prompt write.
+              const errorKind = reportedKind === "model_unavailable" ? undefined : reportedKind;
               const legacyCode = acpRefusalCode(rpcData, message, rpcRefusal);
               const legacyFields = legacyCode ? fluxRefusalFieldsKeeping(legacyCode, Date.now(), state.fluxRefusal, message, rpcData)
                 : state.fluxRefusal ? { gatewayCode: state.fluxRefusal.code, gatewayResetsAt: state.fluxRefusal.resetsAt } : {};
@@ -9732,11 +9881,16 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               const engineLine = DRIVER_KIND === "fuigoAgent" && turn.usageFeature === "routine" && !decision && fuigoConnectFailure(e)
                 ? "Fuigo couldn't connect to the model. Check your connection and try again."
                 : fluxRefusal ? message : engineText ?? acpEngineErrorText(message);
+              // A hosted refusal that already names the model, or a Flux decision with its own card, keeps its own words.
+              const unavailable = selectionFailed && (localPick || (!decision && !engineLine?.includes(explicitPick)))
+                ? modelUnavailable(localPick?.model ?? explicitPick) : undefined;
               const unexplained = !fluxRefusal && !errorKind && (engineLine === undefined || GENERIC_ENGINE_LINE.test(engineLine.trim()));
               emit({
                 ...eventBase,
                 type: "runtime.error",
-                message: unexplained ? `${ENGINE}'s service returned an error. Try again, or switch engine.` : engineLine ?? `${ENGINE} could not finish this turn.`,
+                message: unavailable
+                  ? [unavailable.message, engineLine !== unavailable.message && engineLine].filter(Boolean).join("\n")
+                  : qwenLogin ? ownSignIn(support).message : unexplained ? `${ENGINE}'s service returned an error. Try again, or switch engine.` : engineLine ?? `${ENGINE} could not finish this turn.`,
                 ...(errorKind ? { errorKind } : {}),
                 ...(acpEngineErrorCode(e) ? { engineCode: acpEngineErrorCode(e) } : {}),
                 // Read from the raw error and its data, before the text above is sanitised (Flux's code sits in error.state,
@@ -9750,6 +9904,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                   ...((explicitFluxWait(rpcData) ?? state.fluxRefusal?.waitSeconds) !== undefined && turn.fuigoBusyContext ? { fluxWaitSeconds: explicitFluxWait(rpcData) ?? state.fluxRefusal?.waitSeconds } : {}),
                 }),
                 ...(modelOutput || earlyTool || state.producedItem ? { workSeen: true as const } : {}),
+                ...(selectionFailed ? { errorKind: "model_unavailable" } : {}),
                 ...(promptWrites === 0 ? { nothingSent: true as const } : {}),
                 diagnostic:acpErrorDiagnostic(eventBase,lifecycle.generation,e),
                 details: [acpRpcErrorDetails(e), e instanceof Error
@@ -9758,7 +9913,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 // What the provider itself said travels on the structured info, cleaned (server/provider-said.ts), for every
                 // kind: the card shows it under "What <service> said" while its headline stays the reviewed copy.
                 ...(providerError ? { providerError: withProviderSaid(providerError, e) } : {}),
-                ...(needsAuth && !isTerminal(decision) ? { setup: true, ...(ownSignIn(support).authRequired && message === ownSignIn(support).message ? { authRequired: true } : {}) } : {}),
+                ...(needsAuth && !isTerminal(decision) ? { setup: true, ...(ownSignIn(support).authRequired && (qwenLogin || message === ownSignIn(support).message) ? { authRequired: true } : {}) } : {}),
               });
               settle(false, needsAuth ? "auth_required" : "rpc_error");
             }
@@ -9982,10 +10137,15 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         // off a home it reads undefined and the desktop keeps the engine's own reading. On a home the launcher's answer is the
         // authoritative one, so the "local hint" flag is not added when it says signed in.
         const signedInOnHome = (await cloudEngineSignedInSomewhere(support.driverKind)) === true;
-        const authenticated = signedInOnHome ? true : await support.isAuthenticated(env, config, options?.checkLogin);
+        const account = await accountOf();
+        if (provisional && !account.unread) void reread().catch(() => undefined);
+        let authenticated = signedInOnHome ? true : await signedIn(account, options?.checkLogin);
+        // A Fuigo turn on a private home (no limits) is filled from the desktop's folder, an ordinary one runs in the shell's.
+        // When only one of them is signed in, neither answer holds for both.
+        if (DRIVER_KIND === "fuigoAgent" && !signedInOnHome && authenticated !== await support.isAuthenticated(account.desktop, config)) authenticated = undefined;
         // The desktop Grok login accepts only a grok.com subscription. A session or a home-wide answer proves no payer.
         const subscription = support.driverKind === "grokAgent" && !signedInOnHome && authenticated === true;
-        return { state: "available", version: probe.version, ...(subscription ? { billing: "subscription" as const } : {}), ...(support.signInAnswerIsLocalHint && !signedInOnHome ? { signInAnswerIsLocalHint: true as const } : {}), ...(authenticated === undefined ? (support.authUnknownIsUnverified ? { authUnverified: true as const } : {}) : { authenticated }), ...(versionNote ? { versionNote } : {}), ...(signedInOnHome ? { setUpOnHome: true } : {}) };
+        return { state: "available", version: probe.version, ...(subscription ? { billing: "subscription" as const } : {}), ...(support.signInAnswerIsLocalHint && !signedInOnHome ? { signInAnswerIsLocalHint: true as const } : {}), ...(authenticated === undefined ? (support.authUnknownIsUnverified || support.loginFiles || account.unread ? { authUnverified: true as const } : {}) : { authenticated }), ...(versionNote ? { versionNote } : {}), ...(signedInOnHome ? { setUpOnHome: true } : {}) };
       };
 
       return withRequestDelivery(withCliMemoryLearning({
@@ -9996,7 +10156,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         get models() {
           return models;
         },
-        refreshModels: support.resolveModels ? refreshModels : undefined,
+        refreshModels: support.resolveModels ? options => refreshModels(options) : undefined,
+        accountEnvironment: async () => (await accountOf()).env,
         snapshot,
         adapter: {
           provider: DRIVER_KIND,
@@ -10041,7 +10202,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           // Every stop of a thread also retires its idle pooled process (a
           // Stop, a bot delete, the stall watchdog and a settings change all
           // arrive here), and the answer waits for that process's close too.
-          interruptTurn: async (threadId, turnId) => {
+          interruptTurn: async (threadId, turnId, trigger) => {
             // nativecrash LLI-acp: the driver already owns this turn's one close, so a Stop joins it instead of closing a second time.
             // A refusal the lease won (or nobody claimed) falls through: this body is then the close the lease runs.
             const fencedTurn = fencedTurns.get(threadId);
@@ -10054,7 +10215,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             retireThread(threadId);
             // Child cleanup starts in this same tick. The destination probe is awaited beside the close waits under ONE budget,
             // and whatever the probe does (reject, time out) it can only add its own failure after the children are closed.
-            const retiringTurn = active.get(threadId)?.interrupt();
+            const retiringTurn = active.get(threadId)?.interrupt(trigger);
             closeIdle(threadId, "interrupt");
             const probeWait = destinationProbes.has(threadId) ? waitDestination(threadId) : Promise.resolve();
             const [probeDone, turnDone, poolDone, retirementDone] = await Promise.allSettled([

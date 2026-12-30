@@ -57,6 +57,18 @@ it.each(["gmail", "googlecalendar", "slack", "buffer"])("shows on-use sign-in ch
   expect(document.body.textContent).toContain("Murage checks this app when it is used.");
 });
 
+it.each(["outlook", "gmail"])("explains work approval only for Outlook when %s sign-in fails", async slug => {
+  const app = { ...card(slug), label: slug };
+  respond([app]);
+  stub.inventory.mockResolvedValue({
+    services: { [slug]: { connected: false, status: "FAILED" } }, apps: { [slug]: app }, authoritative: true,
+  });
+  mount(h<{ embedded?: boolean }>(PluginsPanel, { embedded: true }));
+  await settle();
+  expect(document.body.textContent).toContain("Authorization failed");
+  expect(document.body.textContent!.includes("If your work account needs approval, ask your Microsoft 365 admin to approve the Outlook permissions shown at sign-in. Then try connecting again.")).toBe(slug === "outlook");
+});
+
 describe("rendered marketplace duplicate cards", () => {
   it.each([{ connected: ["market_twin"] }, { connected: ["market_twin", "market_twin_us"] }])("inventory arriving after featured cards restores $connected, including search and All apps", async ({ connected }) => {
     let release!: (value: unknown) => void;

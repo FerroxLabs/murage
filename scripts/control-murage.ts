@@ -599,6 +599,13 @@ async function launchVerificationServerOnce(
     // Preserve the isolated fake CLI's scripted inputs at the driver handoff.
     // A captured owner shell deliberately omits arbitrary server variables.
     const fakeEnvironmentSource = `
+    // The host screen lock reads the system account, even with a throwaway HOME.
+    {
+      const os = (await import("node:os")).default;
+      const account = os.userInfo;
+      os.userInfo = (...args) => ({ ...account(...args), homedir: process.env.MURAGE_DATA_DIR });
+      (await import("node:module")).syncBuiltinESMExports();
+    }
     await import(${JSON.stringify(pathToFileURL(join(ROOT, "server", "testing", "windows-script-programs.mjs")).href)});
     await import(${JSON.stringify(pathToFileURL(join(ROOT, "server", "testing", "windows-screen-driver-live.mjs")).href)});
     await import(${JSON.stringify(pathToFileURL(join(ROOT, "server", "testing", "mount-evidence-preload.mjs")).href)});

@@ -40,14 +40,18 @@
 //   cursor       put a native resume cursor back into the restored bots.json (exact cursor check);
 //   instances    empty the restored config.json instances (deep equal).
 import { createHash, randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { setWindowsBackupRuntimeTestSeam } from "./installation-backup-encryption.ts";
 import { restoreEncryptedInstallationNew, writeEncryptedInstallationBackup } from "./installation-encrypted-backup.ts";
+import { captureFailureSentence } from "../shared/backup-capture-failure.mjs";
+import { writeInstallationArchive } from "./installation-archive.ts";
+import { restoreInstallation, rollbackInstallationRestore } from "./installation-restore.ts";
 import { backupFixture } from "./testing/backup-fixture.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { expectRestoredByMeaning, meaningOf, seedPreservedSettings } from "./testing/restored-by-meaning.ts";
@@ -128,6 +132,53 @@ describe("Windows: a real encrypted backup restores, byte for byte where it must
     const probe = await probePrivateStage(toolsSource!, roots);
     console.info(`WINRT_STANDARD_PRIVATE_STAGE admitted=${probe.admitted} prepared=${probe.prepared} exit=${String(probe.exitCode)} toolStep=${String(probe.toolStep)} code=${probe.code}`);
     expect({ admitted: probe.admitted, prepared: probe.prepared, code: probe.code }, "admitted: the request itself is valid, so the elevated test's exit 72 is the token").toEqual({ admitted: true, prepared: true, code: "none" });
+  });
+
+  it("writes a deep encrypted backup or names the folder length", async () => {
+    const rig = install(), f = backupFixture(); roots.push(f.parent); f.db.close();
+    const folder = join(f.parent, "a".repeat(140), "b".repeat(140));
+    mkdirSync(folder, { recursive: true });
+    const output = join(folder, "copy.age");
+    const result = await writeEncryptedInstallationBackup(f.data, output, {
+      ageExecutable: rig.age, identity: rig.identity, recipient: rig.recipient,
+      selection: { scope: "application-data", credentialPolicy: "preserve-in-encrypted-fidelity" },
+    }).catch(error => error);
+    if (result.code) {
+      expect(captureFailureSentence({ stage: "capture", code: result.code })).toMatch(/folder.*too long.*shorter/i);
+      expect(existsSync(output)).toBe(false);
+    } else expect(fileHash(output)).toBe(result.sha256);
+    expect(readFileSync(join(f.data, "workspaces", "report.md"), "utf8")).toBe("# Saved output\n");
+  });
+
+  it.each([450, 3500])("keeps the original when Windows holds its folder for %i ms", async duration => {
+    const f = backupFixture(); roots.push(f.parent); f.db.close();
+    const archive = join(f.parent, "copy.zip"), target = join(f.parent, "current");
+    const { sha256 } = await writeInstallationArchive(f.data, archive);
+    mkdirSync(target);
+    writeFileSync(join(target, "original.txt"), "original data");
+    let closed: Promise<unknown> | undefined, started = 0;
+    const result = await restoreInstallation(target, archive, sha256, { checkpoint: async phase => {
+      if (phase !== "prepared") return;
+      // A Windows process holds its working directory against rename until it exits.
+      const child = spawn(process.execPath, ["-e", "process.stdout.write('ready'); setTimeout(() => {}, " + duration + ")"],
+        { cwd: target, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+      closed = once(child, "close");
+      await once(child.stdout, "data");
+      started = performance.now();
+    } }).catch(error => error);
+    const elapsed = performance.now() - started;
+    await closed;
+    expect(started).toBeGreaterThan(0);
+    if (duration === 450) {
+      expect(result.status).toBe("restored-review-required");
+      expect(elapsed).toBeGreaterThanOrEqual(350);
+    } else {
+      expect(result.code).toBe("RESTORE_FOLDER_BUSY_UNDO");
+      expect(elapsed).toBeGreaterThanOrEqual(1900);
+      expect(elapsed).toBeLessThan(duration);
+    }
+    expect(rollbackInstallationRestore(target).status).toBe("rolled-back");
+    expect(readFileSync(join(target, "original.txt"), "utf8")).toBe("original data");
   });
 
   it.skipIf(!enabled)("encrypts with the pinned age.exe through the native helper, restores to a new location, and the restored tree is exactly what restore must produce", { timeout: 300_000 }, async () => {

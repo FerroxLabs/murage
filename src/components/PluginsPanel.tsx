@@ -1,7 +1,7 @@
 import "@/lib/face-g6a-words";
 import { disconnectFailureSentence } from "../../shared/connected-app-errors";
 import { CONNECTOR_SAFE_READS } from "../../shared/connector-safe-reads";
-import { cachedConnectedAppsAdmission, rememberConnectedAppsAdmission, subscribeConnectedAppsAdmission, type ConnectedAppsAdmission, cachedConnectorStatus, inventoryApps, preloadConnectedApps, pendingConnectedApps, isCredentialStoreUnreadable, credentialStoreCause, credentialStoreCauseAdvice, isRememberedUnconfirmed, rememberConnectedApps, type ConnectorStatus } from "@/lib/connected-apps-preload";
+import { cachedConnectedAppsAdmission, rememberConnectedAppsAdmission, subscribeConnectedAppsAdmission, type ConnectedAppsAdmission, cachedConnectorStatus, inventoryApps, preloadConnectedApps, pendingConnectedApps, isCredentialStoreUnreadable, credentialStoreCause, credentialStoreCauseAdvice, isRememberedUnconfirmed, rememberConnectedApps, type ConnectorInventory, type ConnectorStatus } from "@/lib/connected-apps-preload";
 export { preloadConnectedApps, pendingConnectedApps, isCredentialStoreUnreadable, type ConnectorStatus, type ConnectorInventory } from "@/lib/connected-apps-preload";
 // Connected apps marketplace, backed by Composio Sessions. The catalog is
 // 2,000+ apps (server/app-catalog.ts): first paint is the featured apps
@@ -700,7 +700,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
     () => initialInventoryPhase(cachedConnectorStatus, readCachedInventory()),
   );
   /** the server answered from what it last knew and is refreshing it */
-  const [inventoryFailure, setInventoryFailure] = useState<string>();
+  const [inventoryFailure, setInventoryFailure] = useState<ConnectorInventory["failure"]>();
   const [revalidating, setRevalidating] = useState(false);
   const revalidateTimer = useRef<{ tries: number; timer?: ReturnType<typeof setTimeout> }>({ tries: 0 });
   useEffect(() => () => clearTimeout(revalidateTimer.current.timer), []);
@@ -876,7 +876,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
         .then((result) => {
           if (result.outcome === "held" || result.outcome === "deferred" || !result.reconnected) {
             if (result.outcome) rememberConnectedAppsAdmission({ ...result, outcome: result.outcome, reason: result.reason ?? "upstream_unavailable" });
-            if (result.outcome !== "completed" || !recoveryMessage) {
+            if (result.outcome !== "completed" || (!recoveryMessage && result.reason !== "cleanup_completed")) {
               if (!result.retryAt && !recoveryMessage) setError("Murage couldn't reconnect. Check your Flux Router sign-in in Settings and try again.");
               void loadCatalogRef.current?.();
               return;
@@ -1304,6 +1304,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
       trail={connected ? <><Badge tone={unchecked ? undefined : "ok"}>{t(unchecked ? "ux.face-g6a.apps.unchecked" : "ux.face-g6a.apps.state.connected")}</Badge><ChevronRight className="lk-ico" /></> : included ? <Badge>{t("ux.face-g6a.apps.included")}</Badge> : undefined}
       onOpen={accounts.length > 0 && tab !== "connected" && !embedded && !pending ? () => setOpened(opened === card.slug ? null : card.slug) : undefined}
       actions={reconnect && !expanded ? reconnectButton(reconnect, accounts.indexOf(reconnect)) : !connected && !included && (inventoryPhase !== "loading" || pending) ? primary : undefined}>
+      {card.slug === "outlook" && !connected && <p className="lk-meta">{t("botEmail.outlookAdmin")}</p>}
       {card.signIn === "own" && !accounts.length && !pending && <p className="lk-meta" title="Connecting opens a page where you enter them.">{NEEDS_OWN_SIGN_IN_SHORT}</p>}
       {expanded && accounts.length > 0 && <div className="space-y-2 py-2">
         {!CONNECTOR_SAFE_READS[card.slug] && <p className="lk-meta">{t("ux.face-g6a.apps.check")}</p>}
@@ -1411,8 +1412,11 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
         </div>
         {stale && <p className="lk-meta">
           Showing the previous account inventory.{" "}
-          {inventoryFailure ?? (revalidating ? "Murage is still checking your connections. Refresh in a moment."
+          {inventoryFailure?.message ?? (revalidating ? "Murage is still checking your connections. Refresh in a moment."
             : "Refresh connection status before adding another account.")}
+          {inventoryFailure?.status === 401 && panelFields.broker === "flux" && !panelFields.migration.tokenError && (
+            <button disabled={readOnly || admissionHeld} className="ml-1 underline disabled:opacity-50" onClick={() => runNoticeAction("reconnect")}>{t("connectedApps.flux.reconnect")}</button>
+          )}
           {isCredentialStoreUnreadable() && credentialStoreCauseAdvice(credentialStoreCause()) ? ` ${credentialStoreCauseAdvice(credentialStoreCause())}` : ""}
         </p>}
         {notices.map((item, index) => {

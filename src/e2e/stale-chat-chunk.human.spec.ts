@@ -100,8 +100,11 @@ for (const [title, scriptOnly] of [
     });
 
     await page.addInitScript(() => { localStorage.setItem("help.seen.chat.level-chip", "1"); });
-    await page.context().setOffline(true);
-    await page.context().setOffline(false);
+    // An isolated browser returns to the host's offline state when setOffline(false) clears emulation.
+    if (!await page.evaluate(() => navigator.onLine)) {
+      const session = await page.context().newCDPSession(page);
+      await session.send("Network.overrideNetworkState", { offline: false, latency: 1, downloadThroughput: -1, uploadThroughput: -1, connectionType: "ethernet" });
+    }
     await page.goto(origin, { waitUntil: "domcontentloaded" });
     expect(await page.evaluate(() => [navigator.onLine, navigator.serviceWorker.controller])).toEqual([true, null]);
     const drawer = page.getByRole("button", { name: "Open bot list" });
@@ -114,7 +117,7 @@ for (const [title, scriptOnly] of [
     const chat = page.getByTestId("chat-column");
     const transcript = chat.getByText(transcriptText, { exact: true });
     const draft = chat.getByRole("textbox", { name: "Message Worker" });
-    const retry = chat.getByRole("button", { name: /Tap to retry/i });
+    const retry = chat.getByRole("region", { name: "This didn't open", exact: true }).getByRole("button", { name: "Try again", exact: true });
     await expect(transcript).toBeVisible();
     await expect(draft).toBeEditable();
     await expect.poll(() => page.evaluate(() => localStorage.getItem("murage.lastConversation.v1:local"))).toBe("worker");

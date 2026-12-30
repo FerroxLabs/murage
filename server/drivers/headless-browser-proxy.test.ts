@@ -65,6 +65,30 @@ describe("real isolated engine subprocess", () => {
       await expect(client.request("tools/call", { name: "slow" }, { signal: AbortSignal.abort() })).rejects.toThrow();
     } finally { await client.close(); }
   });
+  it("only a matching positive stop receipt completes a silent host action", async () => {
+    const script = `
+      const send = (id, result) => process.stdout.write(JSON.stringify({jsonrpc:"2.0", id, result})+"\\n");
+      let action, cancelled;
+      require("node:readline").createInterface({input:process.stdin}).on("line", line => {
+        const {id, method, params} = JSON.parse(line);
+        if (method === "tools/call") action = id;
+        if (method === "notifications/cancelled") cancelled = params.requestId;
+        if (method !== "stop" || cancelled !== action) return;
+        send(id + 1, {stopped:true});
+        process.stdout.write(JSON.stringify({jsonrpc:"2.0", id:action, error:{code:-32800,message:"cancelled"}})+"\\n");
+        setTimeout(() => send(id, {stopped:true, at:Date.now()}), 100);
+      });`;
+    const client = startHeadlessEngine({ command: process.execPath, args: ["-e", script], env: {} });
+    try {
+      const stop = new AbortController();
+      const action = client.request("tools/call", { name: "drag" }, { signal: stop.signal, timeoutMs: null });
+      stop.abort();
+      const outcome = await Promise.race([action.catch(() => "lost"), new Promise(resolve => setTimeout(() => resolve("silent"), 2000))]);
+      expect(outcome).toMatchObject({ stopped: true, at: expect.any(Number) });
+      expect(Date.now() - (outcome as { at: number }).at).toBeGreaterThanOrEqual(145);
+    } finally { await client.close(); }
+  });
+
   it("a request with no clock (a host computer action) outlives the 60 s watchdog, and a Stop still ends it", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     // the peer never answers an action

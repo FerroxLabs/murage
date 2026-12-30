@@ -152,10 +152,12 @@ describe("C8 Ember pop timing: animation starts at 100 ms, ends by 600 ms, blink
   it("the animation is 500 ms after a 100 ms delay, one pass", async () => {
     mount(createElement(FirstRunWelcome));
     await settle();
-    const animation = document.querySelector<HTMLElement>(".murage-lockup-ember")!.style.animation;
-    expect(animation).toMatch(/^murage-lockup-pop 500ms /);
-    expect(animation).toMatch(/ 100ms /);
-    expect(animation).not.toMatch(/infinite|alternate/);
+    const style = document.querySelector<HTMLElement>(".murage-lockup-ember")!.style;
+    expect(style.animationName).toBe("murage-lockup-pop");
+    expect(style.animationDuration).toBe("500ms");
+    expect(style.animation).toMatch(/ 100ms /);
+    expect(style.animationIterationCount).not.toContain("infinite");
+    expect(style.animation).not.toMatch(/infinite|alternate/);
     expect(LOCKUP_TIMING.popDelayMs).toBe(100);
     expect(LOCKUP_TIMING.popDelayMs + LOCKUP_TIMING.popMs).toBeLessThanOrEqual(600);
     expect(LOCKUP_TIMING.blinkAtMs).toBe(950);

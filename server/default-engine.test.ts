@@ -83,6 +83,18 @@ describe("which engine a brand new bot lands on", () => {
     expect(pickDefaultEngine([fuigoKeyed]).instanceId).toBe("fuigo");
   });
 
+  it("a bot does not start on an engine whose sign-in could not be verified while a verified or ready one is there", () => {
+    const unverified = engine({ instanceId: "claude", driverKind: "claudeAgent", snapshot: { state: "available", authUnverified: true } });
+    const unverifiedFuigo = engine({ instanceId: "fuigo", driverKind: "fuigoAgent", snapshot: { state: "available", authUnverified: true } });
+    const ready = engine({ instanceId: "hermes", driverKind: "hermesAgent" });
+    const verified = engine({ instanceId: "grok", driverKind: "grokAgent", snapshot: { state: "available", authenticated: true } });
+    const out = engine({ instanceId: "codex", driverKind: "codex", snapshot: { state: "available", authenticated: false } });
+    expect(pickDefaultEngine([unverified, ready]).instanceId).toBe("hermes");
+    expect(pickDefaultEngine([unverifiedFuigo, ready]).instanceId).toBe("hermes");
+    expect(pickDefaultEngine([unverified, unverifiedFuigo, verified]).instanceId).toBe("grok");
+    expect(pickDefaultEngine([out, unverified]).instanceId).toBe("claude");
+  });
+
   it("picks the one we ship on the machine this product is actually for", () => {
     // Nothing else installed: the only usable engine is ours, which is the
     // common case and the one the zero-terminal promise is about.

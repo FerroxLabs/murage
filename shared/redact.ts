@@ -487,8 +487,21 @@ const keySuffixAssignment: TrackedRule = (text, edits) => replaceTracked(text, K
   (_full, key: string, sep: string, quote: string, value: string) => key + sep + quote + mask(value) + quote, edits);
 /** Credential pass for complete engine diagnostic captures. The audience boundary applies the turn policy after this formatting pass. */
 const mustMaskValues: TrackedRule = (text, edits) => ownerLabelValues(text, edits, "strict");
+/** A bearer value of 4 to 11 characters (BEARER takes 12 and more), for every reader who is not the owner: any value in an Authorization
+ * header; elsewhere one that holds a letter and a digit, or a capital after a small letter, so `Bearer tokens`, `Bearer 2026`,
+ * `Bearer v2` and `Bearer RFC6750` stay words. NOT covered outside such a header, as in 1.0.26: a value that is only letters in one case, only
+ * digits, or under 4 characters, since it cannot be told from a word. Not in TEXT_RULES: the owner's own zones read that list. */
+const anyCase = (word: string): string => word.replace(/[a-z]/g, letter => `[${letter.toUpperCase()}${letter}]`);
+const SHORT_BEARER = new RegExp(String.raw`(?<=(\b${anyCase("authorization")}["']?\s{0,4}[=:]\s{0,4}["']?)?)(\b${anyCase("bearer")}\s+)(?![\w.~+/=-]*\b${anyCase("bearer")}\s)([\w.~+/=-]{4,11})(?![\w.~+/=-])`, "g");
+const shortBearerValue = (full: string, header: string | undefined, lead: string, value: string): string =>
+  header || (/[A-Za-z]/.test(value) && /\d/.test(value) && !/^(?:v[\d.]+|rfc[\d.-]+)$/i.test(value)) || /[a-z][A-Z]/.test(value) ? lead + mask(value) : full;
+const shortBearer: TrackedRule = (text, edits) => replaceTracked(text, SHORT_BEARER, shortBearerValue, edits);
+/** BEARER and SHORT_BEARER in one pass, for the turn check, which pays for every pass. */
+const BEARER_PASS = new RegExp(`${BEARER.source}|${SHORT_BEARER.source}`, "g");
+const bearerPass: TrackedRule = (text, edits) => replaceTracked(text, BEARER_PASS, (full, lead: string | undefined, value: string, header: string | undefined, shortLead: string, shortValue: string) =>
+  lead ? lead + mask(value) : shortBearerValue(full, header, shortLead, shortValue), edits);
 const textRules = [
-  urlUserinfo, ...TEXT_RULES.map(([, rule]) => rule), keySuffixAssignment, secretFlag(false), mustMaskValues,
+  urlUserinfo, shortBearer, ...TEXT_RULES.map(([, rule]) => rule), keySuffixAssignment, secretFlag(false), mustMaskValues,
 ];
 export const TEXT_SECRET_STAGES = [basicStage([trackedUserLabels,...textRules],textMarker)];
 export const SINK_SECRET_STAGES = [basicStage([
@@ -622,7 +635,7 @@ function compatibilitySpans(text: string, spend: ScanCharge, perChar = 0): Secre
       : name === "FINANCIAL_ID" ? [...hints].some(h => /^[0-9]$/.test(h))
       : false;
     if (!needed) continue;
-    collect(rule);
+    collect(name === "BEARER" ? bearerPass : rule);
   }
   return out;
 }

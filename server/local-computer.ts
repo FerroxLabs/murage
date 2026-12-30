@@ -27,6 +27,7 @@ export type LocalComputerConnection = {
   platform: "darwin" | "linux" | "win32";
   generation?: string;
   driverVersion?: string;
+  daemonPid?: number;
   scope: "local-computer";
   /** macOS only: the app's descriptor says Accessibility/Screen Recording are not granted yet (no driver is running). */
   pendingGrant?: true;
@@ -363,6 +364,7 @@ export function decodeWindowsDescriptor(
     driverVersion: version,
     driverSha256: pin.sha256,
     pipe: daemon.pipe,
+    daemonPid: daemon.pid as number,
   };
 }
 

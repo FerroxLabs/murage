@@ -70,7 +70,7 @@ const notify = (at: number, update: Record<string, unknown>, meta: Record<string
 const tool = (at: number, status: string, id = "t1"): Step => ({ at, update: { sessionUpdate: status === "start" ? "tool_call" : "tool_call_update", toolCallId: id, title: "run", kind: "execute", status: status === "start" ? "in_progress" : status } });
 const endTurn = (at: number): Step => ({ at, result: { stopReason: "end_turn" } });
 
-async function start(script: Step[], options: { environment?: Record<string, string>; driver?: "grok"; model?: string; routine?: boolean; beforeRound?: () => void } = {}) {
+async function start(script: Step[], options: { environment?: Record<string, string>; driver?: "grok"; model?: string; routine?: boolean; beforeRound?: () => "forget" | void } = {}) {
   const home = mkdtempSync(join(tmpdir(), "murage-fuigo-hang-"));
   homes.push(home);
   const log = join(home, "script.log");
@@ -357,6 +357,13 @@ describe("routine first connection", () => {
 
   it("rechecks permission to send before the second prompt", async () => {
     const beforeRound = vi.fn(() => { throw new Error("MEMORY_CONTEXT_REVOKED"); });
+    const { prompts } = await start([recovers], { routine: true, beforeRound });
+    const done = await completed();
+    expect([done.ok, prompts(), beforeRound.mock.calls.length, turnsCompleted()]).toEqual([false, 1, 1, 1]);
+  });
+
+  it("does not resend the first prompt when the round requires a fresh answer", async () => {
+    const beforeRound = vi.fn(() => "forget" as const);
     const { prompts } = await start([recovers], { routine: true, beforeRound });
     const done = await completed();
     expect([done.ok, prompts(), beforeRound.mock.calls.length, turnsCompleted()]).toEqual([false, 1, 1, 1]);

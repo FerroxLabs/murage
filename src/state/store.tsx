@@ -1,3 +1,4 @@
+import type { FuigoOmissions } from "../../shared/message-visibility";
 import { rememberCardAnswer } from "@/lib/card-answer-line";
 import { appendArrayItem, arrayChange, onArrayChange, prependArrayItems, replaceArrayItem } from "../lib/persistent-array";
 import { transcriptIndex } from "./transcript-index";
@@ -14,7 +15,7 @@ import { requestMemoryWake } from "@/lib/memory-integrity-wake";
 import { probeInstances } from "@/lib/instances-probe";
 import { projectEvents, type ProjectFrame } from "@/lib/project-events";
 import { emitInboxChanged } from "@/lib/inbox-changed";
-import { decideWithFreshAuth } from "@/lib/fresh-auth";
+import { decideWithFreshAuth, FreshAuthError } from "@/lib/fresh-auth";
 import { formerChiefOutcome } from "../../shared/chief-handover";
 import { REMEMBERED_EVENT } from "../../shared/learned-chip";
 import type { ProviderIcon } from "../../shared/provider-icon";
@@ -104,8 +105,9 @@ import { fileDisplayOf, type FileDisplay } from "../../shared/file-display";
 import { createBotPatchQueue, type BotUpdatePatch } from "./bot-patch-queue";
 import { configReply, instancesReply, localOnlyEngineNames, openCardsReply, overtaken, routinesReply, sidebarReply, webhooksReply, type ListOrder } from "./hydrate-bodies";
 import type { ImageApprovalSetting } from "../../shared/image-approval-setting";
-import { fullAccessRefusalMessage } from "@/lib/permission-mode";
+import { fullAccessRefusalMessage, levelRank, permissionModeOf } from "@/lib/permission-mode";
 import { createFirstPageTopUp, createScrollback, MESSAGE_PAGE_SIZE, needsFirstPage, type FirstPageAnswer } from "@/lib/scrollback";
+import { unavailableTools } from "../../shared/unavailable-tools";
 import { sameSidebarLine, sidebarLineOf, skipsSidebarLine, type SidebarLine } from "../../shared/sidebar-line";
 import { ThreadSettingsWrites } from "./thread-settings-writes";
 import { persistCardPatch } from "./card-persist";
@@ -208,6 +210,7 @@ export function postPermissionDecision(
     async (extra) => {
       const body = await send(`/api/threads/${action.threadId}/respond`, { method: "POST", body: JSON.stringify({ ...answer, ...extra }) });
       // UX-TRUST-MOMENTS-1012 1.3: the allowance this answer added, for the card's Undo
+      if (action.behavior === "allow" && body?.outcome === "unavailable") throw new FreshAuthError("gone");
       if (allowForTask && body?.outcome === "allowed-once") onTaskAdded?.(stringList(body.taskAdded));
       return body;
     },
@@ -276,6 +279,8 @@ export interface OptionCardData {
   options: string[];
   answered?: string;
   answeredAt?: number;
+  startFailed?: boolean;
+  settledOutcome?: import("../../shared/permission-card").SettledOutcome;
   /** H67 Meet Concierge card: its phase (server/concierge-offer.ts). */
   conciergeOffer?: { phase: import("../../shared/concierge-offer").ConciergeOfferPhase };
   dismissed?: boolean;
@@ -416,7 +421,7 @@ export interface SecretRequestCardData {
   error?: string;
 }
 
-export interface Message {
+export interface Message extends FuigoOmissions {
   /** Murage wrote this row itself (server/murage-line.ts); an engine's own tool row never has it. */
   murageLine?: true;
   /** Server-owned application receipt; never part of a card's signed action. */
@@ -444,6 +449,7 @@ export interface Message {
   /** ROOM-ORDER-DESIGN r6: the row's storage position in its thread (1, 2, 3 ...), on every row of a numbered thread. The transcript
    * orders, merges, finds gaps and pages by it alone (transcript-seq.ts). Absent on a legacy thread's rows. */
   seq?: number;
+  unstored?: true;
   /** Client only (r7 R4): a numbered row held across a stream gap, not yet re-read; the walk replaces it with a vouched copy. */
   unvouched?: true;
   actorKind?: "owner" | "person" | "bot" | "murage" | "routine";
@@ -544,13 +550,7 @@ export interface Message {
   postedFrom?: { botId: string; threadId: string };
 }
 
-export type GroupDefaultResponder =
-  | { kind: "member"; botId: string }
-  | { kind: "everyone" }
-  | { kind: "mentions" }
-  /** Murage picks who answers each plain message; `fallbackBotId` answers
-   * when it cannot decide (first member when absent). */
-  | { kind: "auto"; fallbackBotId?: string };
+export type GroupDefaultResponder = import("../../shared/group-responder.ts").GroupDefaultResponder;
 
 /** A room: several bots + you in one shared thread. */
 /** A deleted conversation's unsaved document edits go with it. Best-effort:
@@ -563,6 +563,7 @@ function forgetDocumentDrafts(owner: { botId: string } | { threadIds: readonly s
 }
 
 export interface Group {
+  unstoredLine?: Message;
   /** Server projection for the active thread; never inferred from message attribution. */
   readOnlyReason?: string;
   humanPrincipalKind?: "owner" | "person";
@@ -989,7 +990,7 @@ export interface Bot {
   /** Renderer-only deletion transition; never expose the removed transcript. */
   awaitingThreadSnapshot?: boolean;
   deletedThreadId?: string;
-  pendingThreadEvents?: Array<Extract<Action, { type: "messageAdded" | "messagePatched" | "threadActive" }>>;
+  pendingThreadEvents?: Array<Extract<Action, { type: "messageAdded" | "messagePatched" | "messageRetracted" | "threadActive" }>>;
   /** Message ids a live patch changed since this page was painted from the cache;
    * the server's delta may have been read before those writes, so it skips them. */
   patchedSinceOpen?: string[];
@@ -1178,6 +1179,7 @@ export interface ConfigStatus extends TurnStateCapabilities {
   noLimitsTerms?: { accepted: boolean };
   /** F33: a fresh install's one Automatic-mode notice is still unanswered. Absent (an upgrade, or an older harness) never shows it. */
   automaticNotice?: { pending: boolean };
+  tempUnavailable?: boolean;
   /** A Cloud home's owner browser: false once the owner factor ran out (chat only until they open Murage from murage.ai). Absent off a home. */
   owner?: boolean;
   /** When the owner factor ends (ms epoch), on a Cloud home. */
@@ -1201,7 +1203,7 @@ export type FluxKeyState = "ok" | "missing" | "not-flux" | "refused";
 
 export type ConfigStatusFrame = Pick<
   ConfigStatus,
-  "turnStateContract" | "scopedTurnStop" | "sendActionContract" | "queueRemovable" | "settingsDefaultMode" | "xai" | "composio" | "box" | "vps" | "rooms" | "newBots" | "newBotComputer" | "claudeCodeImport" | "localVm" | "opencodeGo" | "tts" | "imageGen" | "flux" | "modelConnections" | "decider" | "webSearch" | "webRead" | "notifications" | "profile" | "language" | "spend" | "features" | "browserProfiles" | "harness" | "automaticNotice"
+  "turnStateContract" | "scopedTurnStop" | "sendActionContract" | "queueRemovable" | "settingsDefaultMode" | "xai" | "composio" | "box" | "vps" | "rooms" | "newBots" | "newBotComputer" | "claudeCodeImport" | "localVm" | "opencodeGo" | "tts" | "imageGen" | "flux" | "modelConnections" | "decider" | "webSearch" | "webRead" | "notifications" | "profile" | "language" | "spend" | "features" | "browserProfiles" | "harness" | "automaticNotice" | "tempUnavailable"
 >;
 
 export function configStatusFromFrame(frame: ConfigStatusFrame): ConfigStatus {
@@ -1239,6 +1241,7 @@ export function configStatusFromFrame(frame: ConfigStatusFrame): ConfigStatus {
     browserProfiles: frame.browserProfiles,
     harness: frame.harness,
     ...(frame.automaticNotice ? { automaticNotice: frame.automaticNotice } : {}),
+    ...(frame.tempUnavailable === true ? { tempUnavailable: true } : {}),
   };
 }
 
@@ -1426,6 +1429,8 @@ export interface AppState {
    *  entered from the other end. `botId` is that pre-fill. */
   teamLibrary: { open: boolean; botId?: string; view?: TeamLibraryView; tab?: "import" };
   connected: boolean;
+  /** The socket opened, but the roster may still predate the gap. */
+  rosterPending?: boolean;
   /** The door said this browser's session is gone (GET /session → 401).
    * Final for this page: the only way back is pairing again. */
   signedOut?: boolean;
@@ -1570,7 +1575,7 @@ interface QueueReceiptSnapshot {
 }
 
 /** A live event queued while a conversation's first page is on the wire. */
-export type FirstPageEvent = Extract<Action, { type: "messageAdded" | "messagePatched" | "threadActive" }>;
+export type FirstPageEvent = Extract<Action, { type: "messageAdded" | "messagePatched" | "messageRetracted" | "threadActive" }>;
 
 /** A replacement snapshot can contain the canonical user line after this
  * window missed its queue-drain frame. Remove any matching chip and retain a
@@ -1602,6 +1607,7 @@ export interface ServerPendingSend {
   notice?: SendNoticeCode;
   /** A newer notice for an app that knows it: "forgotten", a Forget rewrote the held line (server/send-store.ts pendingItem). */
   noticeDetail?: string;
+  forgetUnreadable?: true;
   replyToId?: string;
   mode?: "chat" | "goal";
   responderId?: string;
@@ -1613,6 +1619,7 @@ export interface ServerPendingSend {
 
 /** The immutable target and current fences behind a refused chip. */
 export interface PendingRefusal {
+  forgetUnreadable?: true;
   attemptId?: string;
   receiptRevision?: number;
   bindingEpoch?: number;
@@ -1658,6 +1665,7 @@ function mergeServerPending(
     ...(entry.state === "refused" ? { refused: {
       // the newer notice when the server sends one this app knows (a Forget rewrote the held line), else the chip's own code
       notice: entry.noticeDetail === "forgotten" ? "forgotten" as const : entry.notice ?? "refused",
+      ...(entry.forgetUnreadable ? { forgetUnreadable: true as const } : {}),
       attemptId: entry.attemptId,
       receiptRevision: entry.receiptRevision,
       bindingEpoch: entry.bindingEpoch,
@@ -1875,6 +1883,7 @@ export type Action =
       replyToId?: string;
       threadId?: string;
       mode?: "chat" | "goal";
+      defaultResponder?: GroupDefaultResponder;
       /** Pins the send to one member (a room-call hand-down): the server
        * routes to that member alone, whatever the text names. */
       responderId?: string;
@@ -2106,6 +2115,7 @@ export type Action =
   /** `newestSeq`: the envelope's newest number (r8 wire contract), on a numbered thread's frame or POST answer. `origin`: a POST answer's
    * (absent: the stream's frame), which decides whether the row is vouched for (r6 Q3). */
   | { type: "messageAdded"; threadId: string; message: Message; newestSeq?: number; origin?: RoomOrigin }
+  | { type: "messageRetracted"; threadId: string; messageId: string }
   | { type: "messagePatched"; threadId: string; message: Message; newestSeq?: number; origin?: RoomOrigin }
   | { type: "screenFrame"; botId: string; png: string; mime: string }
   | { type: "screenUnavailable"; botId: string; message: string }
@@ -2123,7 +2133,9 @@ export type Action =
   | { type: "updateTask"; botId: string; threadId: string; patch: Partial<Pick<Task,"modelSelection"|"autoApprove"|"fullAccess"|"noLimits"|"cwd"|"unread"|"title">> & {link?:string|null;acknowledgeLocalAuto?:boolean;acknowledgeFullAccess?:boolean;acknowledgeNoLimits?:boolean} }
   /** `turnStartedAt`: the turn the press was made on; the server leaves a later one alone. */
   | { type: "interrupt"; botId: string; threadId?: string; queueIds?: string[]; turnStartedAt?: number }
+  | { type: "forgottenReplies"; threadId: string; ids: Set<string> }
   | { type: "connected"; value: boolean }
+  | { type: "rosterReady" }
   | { type: "signedOut" }
   | { type: "stopResult"; message?: string }
   | { type: "error"; message: string | null }
@@ -2410,23 +2422,42 @@ function transcriptOf(owner: Bot | Group): SeqTranscript {
  * transcript is complete, else no less than the server's count a page carried. The same room object when nothing changed. */
 function roomTranscriptInput(group: Group, input: { kind: InputKind; rows: Message[]; newestSeq?: number; vouched: boolean; hasMore?: boolean; olderFrom?: string | null; before?: string }, messagesTotal?: number): Group {
   const before = transcriptOf(group);
-  const after = applyTranscriptInput(before, input);
-  if (after === before && messagesTotal === undefined) return group;
+  // A temporary notice has no storage position. Keep the numbered page and its gap checks intact.
+  const notice = input.newestSeq === undefined ? undefined : input.rows.find(row => row.unstored && row.seq === undefined);
+  const after = applyTranscriptInput(before, notice ? { ...input, rows: input.rows.filter(row => row !== notice) } : input);
+  if (after === before && messagesTotal === undefined && !notice) return group;
   const complete = transcriptState(after) === "complete";
   const counted = messagesTotal !== undefined || group.messagesTotal !== undefined;
   const total = complete ? after.tail : counted ? Math.max(group.messagesTotal ?? 0, messagesTotal ?? 0) : undefined;
   const next: Group = { ...group, ...after, messagesTotal: total };
+  const line = input.vouched && notice ? notice : group.unstoredLine;
+  if (line && !after.messagesUnloaded && !after.messages.some(row => row.id === line.id)) next.unstoredLine = line;
+  else delete next.unstoredLine;
   if (next.numbered === undefined) delete next.numbered;
   if (next.tail === undefined) delete next.tail;
   if (next.legacyGaps === undefined) delete next.legacyGaps;
   return next;
 }
 
+// An unopened thread has no rows to look back through. Keep at most one answer behind its live tool line.
+const priorAnswer = new WeakMap<SidebarLine, { turnId: string; line: SidebarLine }>();
+function liveSidebarLine(previous: SidebarLine | undefined, message: Message): SidebarLine | undefined {
+  const prior = previous && priorAnswer.get(previous);
+  if (prior && prior.turnId === message.turnId && previous?.tool?.ok && unavailableTools(message.tool)) return prior.line;
+  if (skipsSidebarLine(message)) return previous;
+  const next = sidebarLineOf(message);
+  if (message.turnId && message.kind === "activity" && message.tool && !message.tool.notice && message.tool.ok !== false) {
+    if (previous?.kind === "text" && previous.role === "bot") priorAnswer.set(next, { turnId: message.turnId, line: previous });
+    else if (prior?.turnId === message.turnId) priorAnswer.set(next, prior);
+  }
+  return next;
+}
+
 /** The line a held transcript's head makes: a bot's visible branch head, a room's newest row. `undefined` when nothing is held; `null` when the
  * head is not held (the selected branch head is older than the page), and the line held stays. */
 function headLineOf(owner: Bot | Group): SidebarLine | undefined | null {
-  // H145 ADD: a refused model switch is never the line (shared/sidebar-line.ts skipsSidebarLine); the row before it is.
-  const head = (isGroupOwner(owner) ? owner.messages : visibleMessages(owner)).findLast((message) => !skipsSidebarLine(message));
+  const rows = isGroupOwner(owner) ? owner.messages : visibleMessages(owner);
+  const head = rows.findLast((message) => !skipsSidebarLine(message, rows.at(-1)));
   if (head) return sidebarLineOf(head);
   return owner.messages.length || owner.hasMore ? null : undefined;
 }
@@ -3099,7 +3130,7 @@ function pageClosesGap(state: AppState, origin: RoomOrigin): boolean {
 
 /** r4 T2: the transcript of a room inserted without a page, or whose open conversation moved without one (a new thread starts legacy). */
 const UNLOADED_TRANSCRIPT = {
-  messages: [] as Message[], hasMore: undefined, olderFrom: undefined, openCards: undefined, openCardsLeaf: undefined, openCardsPending: undefined,
+  messages: [] as Message[], unstoredLine: undefined, hasMore: undefined, olderFrom: undefined, openCards: undefined, openCardsLeaf: undefined, openCardsPending: undefined,
   messagesTotal: undefined, messagesUnloaded: true as const, firstPageEvents: undefined, numbered: undefined, tail: undefined, legacyGaps: undefined,
 };
 
@@ -3131,13 +3162,13 @@ function applyRoomTranscript(next: Group, held: Group, page: RoomStatementPage |
   const base: Group = threadMoved ? { ...held, ...UNLOADED_TRANSCRIPT } : held;
   const laid = page ? roomWithPage(base, page, closesGap) : base;
   const transcript = {
-    messages: laid.messages, hasMore: laid.hasMore, olderFrom: laid.olderFrom, openCards: laid.openCards, openCardsLeaf: laid.openCardsLeaf,
+    messages: laid.messages, unstoredLine: laid.unstoredLine, hasMore: laid.hasMore, olderFrom: laid.olderFrom, openCards: laid.openCards, openCardsLeaf: laid.openCardsLeaf,
     openCardsPending: laid.openCardsPending, messagesTotal: page?.messagesTotal !== undefined && laid.messagesUnloaded ? page.messagesTotal : laid.messagesTotal,
     messagesUnloaded: laid.messagesUnloaded, firstPageEvents: closesGap ? undefined : laid.firstPageEvents, numbered: laid.numbered, tail: laid.tail,
     legacyGaps: laid.legacyGaps,
   };
   Object.assign(next, transcript);
-  for (const key of ["numbered", "tail", "legacyGaps", "hasMore", "olderFrom", "openCards", "openCardsLeaf", "openCardsPending", "messagesTotal", "messagesUnloaded", "firstPageEvents"] as const) {
+  for (const key of ["numbered", "tail", "unstoredLine", "legacyGaps", "hasMore", "olderFrom", "openCards", "openCardsLeaf", "openCardsPending", "messagesTotal", "messagesUnloaded", "firstPageEvents"] as const) {
     if (next[key] === undefined) delete next[key];
   }
 }
@@ -3441,7 +3472,7 @@ function reduceState(state: AppState, action: Action): AppState {
       state = { ...state, pendingQueued: { ...state.pendingQueued, [threadId]: pending } };
     }
   }
-  if (action.type === "messageAdded" || action.type === "messagePatched" || action.type === "threadActive") {
+  if (action.type === "messageAdded" || action.type === "messagePatched" || action.type === "messageRetracted" || action.type === "threadActive") {
     const waiting = state.bots.find(bot => bot.awaitingThreadSnapshot && bot.threadId === action.threadId);
     if (waiting) return updateBot(state, waiting.id, bot => ({ ...bot, pendingThreadEvents: [...(bot.pendingThreadEvents ?? []), action] }));
     // A first page is on the wire for this conversation: queue the event, replayed over the page in the reducer (`firstPage`).
@@ -3504,7 +3535,7 @@ function reduceState(state: AppState, action: Action): AppState {
           const page = roomPageOf(entry);
           // r4 T3: a listing that carries rows is a page, vouched by its origin (the roster's own answer)
           if (page) room = roomWithPage(room, page, true);
-          for (const key of ["numbered", "tail", "legacyGaps", "hasMore", "olderFrom", "openCards", "openCardsLeaf", "openCardsPending", "messagesUnloaded"] as const) if (room[key] === undefined) delete room[key];
+          for (const key of ["numbered", "tail", "unstoredLine", "legacyGaps", "hasMore", "olderFrom", "openCards", "openCardsLeaf", "openCardsPending", "messagesUnloaded"] as const) if (room[key] === undefined) delete room[key];
           return room as unknown as T;
         }
         if (Array.isArray((entry as { messages?: unknown }).messages)) return entry;
@@ -4293,8 +4324,8 @@ function reduceState(state: AppState, action: Action): AppState {
           ...state,
           groups: state.groups.map((g) => g.id === group.id ? {
             ...placed,
-            ...(unloaded && !skipsSidebarLine(action.message) ? { sidebarLine: sidebarLineOf(action.message) } : {}),
-            ...(active && !counted && g.messagesTotal !== undefined ? { messagesTotal: g.messagesTotal + 1 } : {}),
+            ...(unloaded ? { sidebarLine: liveSidebarLine(g.sidebarLine, action.message) } : {}),
+            ...(active && !action.message.unstored && !counted && g.messagesTotal !== undefined ? { messagesTotal: g.messagesTotal + 1 } : {}),
             unread: g.unread || unseen,
             tasks: g.tasks?.map((entry) => entry.threadId === action.threadId && unseen ? {
               ...entry, unread: true, unreadCount: entry.unreadCount ?? 0,
@@ -4317,7 +4348,7 @@ function reduceState(state: AppState, action: Action): AppState {
         // nobody opened). A row that becomes the branch head moves the line and the head; the page read when the thread opens holds it.
         if (bot.sidebarLine?.messageId === action.message.id) return state;
         const adopts = (action.message.parentId ?? null) === (bot.activeLeafId ?? null);
-        const lined = adopts ? updateBot(state, bot.id, (b) => ({ ...b, activeLeafId: action.message.id, ...(skipsSidebarLine(action.message) ? {} : { sidebarLine: sidebarLineOf(action.message) }) })) : state;
+        const lined = adopts ? updateBot(state, bot.id, (b) => ({ ...b, activeLeafId: action.message.id, sidebarLine: liveSidebarLine(b.sidebarLine, action.message) })) : state;
         const motion = action.message.kind === "options" ? "thinking" : action.message.kind === "activity" ? activityMotion(action.message) : action.message.role === "bot" && action.message.kind === "text" ? "blink" : null;
         return motion ? withMascotMotion(lined, bot.id, motion) : lined;
       }
@@ -4354,6 +4385,14 @@ function reduceState(state: AppState, action: Action): AppState {
       const animated = motion ? withMascotMotion(next, bot.id, motion) : next;
       return animated;
     }
+    case "messageRetracted":
+      return updateOwnerByThread(state, action.threadId, owner => {
+        const temporary = isGroupOwner(owner) && owner.unstoredLine?.id === action.messageId;
+        const line = temporary ? owner.unstoredLine : owner.messages.find(row => row.id === action.messageId);
+        if (!line) return owner;
+        const messages = owner.messages.filter(row => row !== line).map(row => row.parentId === line.id ? { ...row, parentId: line.parentId } : row);
+        return { ...owner, messages, ...(temporary ? { unstoredLine: undefined } : {}) };
+      });
     case "messagePatched": {
       const bot = state.bots.find((b) => b.threadId === action.threadId);
       if (!bot) {
@@ -4361,7 +4400,7 @@ function reduceState(state: AppState, action: Action): AppState {
         if (!group) return state;
         if (group.messagesUnloaded) {
           if (group.sidebarLine?.messageId !== action.message.id || skipsSidebarLine(action.message)) return state;
-          return { ...state, groups: state.groups.map((g) => (g.id === group.id ? { ...g, sidebarLine: sidebarLineOf(action.message) } : g)) };
+          return { ...state, groups: state.groups.map((g) => (g.id === group.id ? { ...g, sidebarLine: liveSidebarLine(g.sidebarLine, action.message) } : g)) };
         }
         // r6 Q3 / r8 R8: a patch replaces the row by id; in a numbered room it is held at its number (it may promote a legacy room)
         const vouched = action.origin ? pageClosesGap(state, action.origin) : true;
@@ -4378,7 +4417,7 @@ function reduceState(state: AppState, action: Action): AppState {
       const motion = action.message.kind === "activity" ? activityMotion(action.message) : null;
       const next = motion ? withMascotMotion(state, bot.id, motion) : state;
       if (bot.messagesUnloaded) {
-        return bot.sidebarLine?.messageId === action.message.id && !skipsSidebarLine(action.message) ? updateBot(next, bot.id, (b) => ({ ...b, sidebarLine: sidebarLineOf(action.message) })) : next;
+        return bot.sidebarLine?.messageId === action.message.id && !skipsSidebarLine(action.message) ? updateBot(next, bot.id, (b) => ({ ...b, sidebarLine: liveSidebarLine(b.sidebarLine, action.message) })) : next;
       }
       return updateBot(next, bot.id, (b) => ({
         ...b,
@@ -4426,8 +4465,16 @@ function reduceState(state: AppState, action: Action): AppState {
     case "setEffort":
       return state; // publish only the server-confirmed selection, for a chat and for a bot's own setting
     case "updateTask": return state;
+    case "forgottenReplies":
+      return updateOwnerByThread(state, action.threadId, owner => ({
+        ...owner,
+        messages: owner.messages.map(message => message.role === "bot" && message.kind === "text" && action.ids.has(message.id)
+          ? { ...message, withheldFromBots: "forgotten" as const } : message),
+      }));
     case "connected":
-      return { ...state, connected: action.value };
+      return { ...state, connected: action.value, rosterPending: action.value };
+    case "rosterReady":
+      return state.rosterPending ? { ...state, rosterPending: false } : state;
     case "signedOut":
       // Nothing of the chats stays in memory. Whose device it was does: a send still on its way settles against that account, and the
       // drafts keep their own copy on this device (lib/drafts.ts).
@@ -5023,12 +5070,13 @@ type ApiInit = RequestInit & {
 /** H211 (b2) C6: an in-memory busy repeat (retryWhileBusy) follows C3. Try 1 is the press; every repeat reads the Forget stamp as api()'s
  *  last step and goes only on the value this device held when try 1 began, carrying ?autoRetry=<it>; otherwise the repeat throws and the
  *  caller's failure path runs, the words staying with the owner. */
-function stampedRepeats<A extends unknown[], T>(run: (stamped: Pick<ApiInit, "autoRetry">, ...args: A) => Promise<T>): (...args: A) => Promise<T> {
+function stampedRepeats<A extends unknown[], T>(run: (stamped: Pick<ApiInit, "autoRetry">, ...args: A) => Promise<T>, wait?: () => Promise<void>): (...args: A) => Promise<T> {
   const expect = heldForgetStamp();
   let tries = 0, busy: unknown;
   return async (...args: A) => {
     const first = tries++ === 0;
-    try { return await run(first ? {} : { autoRetry: { expect } }, ...args); }
+    if (wait) await wait();
+    try { return await run(first && !wait ? {} : { autoRetry: { expect } }, ...args); }
     catch (error) {
       // a repeat the check holds sent nothing: the busy answer it repeats is what the caller gets, as on the last try
       if (!first && busy !== undefined && (isForgetStampHeld(error) || isForgetStampUnanswered(error))) throw busy;
@@ -5444,6 +5492,7 @@ export function useStreaming() {
 const StoreContext = createContext<{
   state: AppState;
   dispatch: React.Dispatch<Action>;
+  threadWrites?: ThreadSettingsWrites;
   /** Commit any debounced profile edits before an operation reads the bot. */
   flushBotPatches: (botId: string) => Promise<void>;
   /** Re-fetch engine availability — after an install, without a restart. */
@@ -5498,6 +5547,7 @@ async function setupFinished(): Promise<boolean> {
  * Only the displayed bot and browser profiles are refreshed here. */
 export function BrowserStoreProvider({ botId, children }: { botId: string; children: ReactNode }) {
   const [state, setState] = useState<AppState>(initialState);
+  const [stopError, setStopError] = useState<{ threadId: string; started: number; message: string }>();
   const revision = useRef(0);
   useEffect(() => {
     let alive = true;
@@ -5521,9 +5571,20 @@ export function BrowserStoreProvider({ botId, children }: { botId: string; child
     if (action.type === 'botPatched' && action.bot.id === botId) {
       revision.current++;
       setState(previous => ({ ...previous, bots: previous.bots.map(bot => ({ ...bot, ...action.bot })) }));
+    } else if (action.type === 'interrupt' && action.botId === botId) {
+      const { threadId, turnStartedAt } = action;
+      if (!threadId || turnStartedAt == null || !Number.isSafeInteger(turnStartedAt)) return;
+      const mounted = state.bots[0]?.tasks?.filter(task => task.busy && task.browserMounted);
+      if (mounted?.length !== 1 || mounted[0].threadId !== threadId || mounted[0].turnStartedAt !== turnStartedAt) return;
+      setStopError(undefined);
+      void api(`/api/bots/${encodeURIComponent(botId)}/interrupt`, {
+        method: "POST", body: JSON.stringify({ threadId, queueIds: [], turnStartedAt }),
+      }).catch(error => setStopError({ threadId, started: turnStartedAt, message: error instanceof Error ? error.message : String(error) }));
     }
-  }, [botId]);
-  const value = useMemo(() => ({ state, dispatch, flushBotPatches: async () => {}, refreshInstances: async () => {}, refreshAfterKey: async () => {} }), [state, dispatch]);
+  }, [botId, state.bots]);
+  const error = stopError && state.bots[0]?.tasks?.some(task => task.threadId === stopError.threadId && task.turnStartedAt === stopError.started)
+    ? stopError.message : null;
+  const value = useMemo(() => ({ state: { ...state, error }, dispatch, flushBotPatches: async () => {}, refreshInstances: async () => {}, refreshAfterKey: async () => {} }), [state, error, dispatch]);
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
 }
 
@@ -5651,6 +5712,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return matchesKeptAccount(account, keptOwnerAccount(profile), profile?.email);
   };
   const firstKeptSubject = useRef<string | undefined>(undefined);
+  const threadWrites = useMemo(() => new ThreadSettingsWrites(), []);
   const delivery = useMemo(
     () => {
       // H211 (b2) C1: the Forget stamp this device kept, read at page start, before hydrate
@@ -5672,8 +5734,28 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setTimer: (fn, ms) => setTimeout(fn, ms),
         onSlowChange: () => setSlowSignal(deliveryRef.current.slow()),
         pressStamp: heldForgetStamp,
+        pendingLevel: threadId => threadWrites.levelPending(threadId),
         post: async (entry, signal, automatic) => {
           if (entry.kind === "group" && !entry.sendAction) await threadWrites.ready(`room:${entry.groupId}`);
+          if (entry.kind === "bot") {
+            try { await threadWrites.ready(entry.threadId, entry.level); }
+            catch (error) {
+              if (!entry.level) throw error;
+              throw Object.assign(new Error(t("sendNotice.refused")), { status: 409 });
+            }
+            signal?.throwIfAborted();
+          }
+          if (entry.level) {
+            const published = await outbox.lock(() => {
+              if (signal?.aborted || threadWrites.levelPending(entry.threadId) || !outbox.publish(entry)) return false;
+              if (entry.keep) retireKeptLine(entry);
+              return true;
+            });
+            if (!published) {
+              throw Object.assign(new Error(t("send.notSaved")), { status: 409 });
+            }
+            automatic = true;
+          }
           // H211 (b2) C3: an automatic attempt checks the entry's own Forget stamp as api()'s last step
           const autoRetry = automatic ? { autoRetry: { expect: entry.forgetStamp } } : {};
           const stillOwned = () => {
@@ -5704,18 +5786,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   sendId: entry.sendId,
                   ...(entry.resend ? { resend: true, ...(entry.restoreGen ? { restoreGen: entry.restoreGen } : {}), ...(entry.stopGen ? { stopGen: entry.stopGen } : {}), ...(entry.actionId ? { actionId: entry.actionId } : {}) } : {}),
                   mode: entry.mode ?? "chat",
+                  defaultResponder: entry.defaultResponder,
                   ...(entry.responderId ? { responderId: entry.responderId } : {}),
                 }),
               }, undefined, undefined, stillOwned)
-            : threadWrites.ready(entry.threadId ?? "").then(() => {
-                if (signal?.aborted || !stillOwned()) throw new Error("Send no longer active");
-                return api(`/api/bots/${entry.botId}/messages`, {
-                  method: "POST",
-                  signal,
-                  ...autoRetry,
-                  body: JSON.stringify(commandOutboxBody(entry) ?? { text: entry.text, replyToId: entry.replyToId, threadId: entry.threadId, sendId: entry.sendId, ...venuePostBody(entry), ...(entry.noSteer ? { noSteer: true, typedStop: false } : {}), ...(entry.teachCard ? { teachCard: true } : {}), ...(entry.resend ? { resend: true, ...(entry.restoreGen ? { restoreGen: entry.restoreGen } : {}), ...(entry.stopGen ? { stopGen: entry.stopGen } : {}), ...(entry.actionId ? { actionId: entry.actionId } : {}) } : {}), ...(entry.resendNote ? { resendNote: entry.resendNote } : {}) }),
-                }, undefined, undefined, stillOwned);
-              });
+            : api(`/api/bots/${entry.botId}/messages`, {
+                method: "POST",
+                signal,
+                ...autoRetry,
+                body: JSON.stringify(commandOutboxBody(entry) ?? { text: entry.text, replyToId: entry.replyToId, threadId: entry.threadId, sendId: entry.sendId, ...venuePostBody(entry), ...(entry.noSteer ? { noSteer: true, typedStop: false } : {}), ...(entry.teachCard ? { teachCard: true } : {}), ...(entry.resend ? { resend: true, ...(entry.restoreGen ? { restoreGen: entry.restoreGen } : {}), ...(entry.stopGen ? { stopGen: entry.stopGen } : {}), ...(entry.actionId ? { actionId: entry.actionId } : {}) } : {}), ...(entry.resendNote ? { resendNote: entry.resendNote } : {}) }),
+              }, undefined, undefined, stillOwned);
         },
         releaseRefused: (sendId, entry) => {
           const profile = stateRef.current.config?.profile;
@@ -5940,7 +6020,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => botPatchQueue.dispose();
   }, [botPatchQueue]);
 
-  const threadWrites=useMemo(()=>new ThreadSettingsWrites(),[]);
+
   const dispatch = useMemo(() => {
     const showDeletionNote = (response: unknown) => {
       rawDispatch({ type: "deletionNote", note: deletionNote(response as Parameters<typeof deletionNote>[0]) });
@@ -5958,9 +6038,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const r:any=await api(`/api/bots/${botId}`,{method:"PATCH",body:JSON.stringify({...patch,settingsScope:"defaults"})});
       if(r?.bot)rawDispatch({type:"botPatched",...fromAnswer(r.bot),bot:r.bot,overlay:botPatchQueue.overlayFor(r.bot.id) as Partial<BotAnnouncement>});
     },async()=>{});
-    const saveThread=(botId:string,threadId:string,patch:object)=>threadWrites.write(threadId,async()=>{
+    const saveThread=(botId:string,threadId:string,patch:Extract<Action, { type: "updateTask" }>["patch"], level?: "lower" | "raise")=>threadWrites.write(threadId,async()=>{
       const sending=stateRef.current.bots.find(bot=>bot.id===botId);const sentSeq=sending?heldRecordSeq(sending):undefined;
       const result=await api(`/api/bots/${botId}/tasks/${threadId}`,{method:"PATCH",body:JSON.stringify(patch)});
+      if (patch.fullAccess === true && result.task?.noLimits !== false) throw new Error(t("updates.early.saveError"));
+      for (const key of ["autoApprove", "fullAccess", "noLimits"] as const) {
+        if (patch[key] === false && result.task?.[key] !== false) throw new Error(t("updates.early.saveError"));
+      }
       const bot=stateRef.current.bots.find(bot=>bot.id===botId);
       // The route's own bot (numbered) when it sends one; the task row's frame carries the change otherwise, and the answer's own row settles the saved fields below.
       if(result.bot)rawDispatch({type:"botPatched",...fromAnswer(result.bot),bot:result.bot});
@@ -5972,7 +6056,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const bot=result.bots?.find((bot:Bot)=>bot.id===botId);
       if(!bot)throw new Error("Thread settings could not be reconciled. Refresh before sending.");
       rawDispatch({type:"botPatched",...fromAnswer(bot),bot});
-    });
+    }, level);
 
     const scrollback = createScrollback({
       getState: () => stateRef.current,
@@ -6237,6 +6321,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 ...(action.replyToId ? { replyToId: action.replyToId } : {}),
                 ...venuePostBody(action),
                 ...(action.noSteer ? { noSteer: true, account } : {}),
+                ...(threadWrites.levelPending(threadId) ? { account } : {}),
                 ...(action.outboxDraft ? { draft: action.outboxDraft, account: action.draftOwner?.account } : {}),
                 ...(action.keep ? { keep: { ...action.keep, lineAccount, draftId: `bot:${action.botId}:${threadId}` }, account } : {}),
                 ...(action.teachCard ? { teachCard: true as const } : {}),
@@ -6277,12 +6362,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const threadId = action.threadId ?? stateRef.current.bots.find((bot) => bot.id === action.botId)?.threadId;
           // one sendId for every repeat: the server answers a repeat of an edit it already forked with that fork, so a busy answer is repeated safely
           // within a deadline (EDIT_DEADLINE_MS); `signal` is the editor's Cancel while it saves
+          const level = threadId && threadWrites.levelPending(threadId);
+          const wait = level && threadId ? () => threadWrites.ready(threadId, level) : undefined;
+          const owner = stateRef.current.config?.profile?.subject, at = Date.now();
           void deliverEdit(stampedRepeats((stamped, sendId: string, signal: AbortSignal) => api(`/api/bots/${action.botId}/messages/${action.messageId}/edit`, {
             method: "POST",
             body: JSON.stringify({ text: action.text, threadId, sendId }),
             signal,
             ...stamped,
-          })), { sendId: action.sendId ?? newSendId(), onSent: action.onSent, onFailed: (error) => {
+          }, undefined, undefined, level ? () => !signal.aborted && currentDraft(owner, at) : undefined), wait), { sendId: action.sendId ?? newSendId(), onSent: action.onSent, onFailed: (error) => {
             action.onError?.(error);
             // Retry replays an existing line. Only the editor has a draft to keep.
             if (!action.sendId && (error as { body?: { code?: string } })?.body?.code === "resend_unavailable") {
@@ -6651,6 +6739,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 text: action.text,
                 ...(action.replyToId ? { replyToId: action.replyToId } : {}),
                 mode: action.mode ?? "chat",
+                defaultResponder: action.defaultResponder,
                 ...(action.responderId ? { responderId: action.responderId } : {}),
                 ...(action.outboxDraft ? { draft: action.outboxDraft, account: action.draftOwner?.account } : {}),
                 ...(action.keep ? { keep: { ...action.keep, lineAccount, draftId: `group:${action.groupId}:${threadId}` }, account } : {}),
@@ -6737,13 +6826,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const path = room ? `/api/groups/${action.groupId}/interrupt` : `/api/bots/${action.botId}/interrupt`;
           const threadId = room ? action.threadId : action.threadId ?? stateRef.current.bots.find(bot => bot.id === action.botId)?.threadId;
           const body = JSON.stringify({ threadId, queueIds: action.queueIds, turnStartedAt: action.turnStartedAt });
-          if (action.queueIds?.length) {
-            void api(path, { method: "POST", body }).catch(showError);
-            break;
-          }
+          const inject = Boolean(action.queueIds?.length);
           const press = ++latestStop.current;
-          rawDispatch({ type: "stopResult", message: "Stopping…" });
-          const signal = AbortSignal.timeout(30_000);
+          rawDispatch({ type: "stopResult", message: inject ? undefined : "Stopping…" });
           const finish = (message: string) => {
             if (press !== latestStop.current) return;
             rawDispatch({ type: "stopResult", message });
@@ -6751,6 +6836,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               if (press === latestStop.current) rawDispatch({ type: "stopResult" });
             }, 6000);
           };
+          if (inject) {
+            void api(path, { method: "POST", body }).then(answer => {
+              if (answer?.stopped === false) finish(t("composer.inject.changed"));
+              else if (answer?.unconfirmed) finish(t("engineClose.stopUnconfirmed"));
+            }).catch(showError);
+            break;
+          }
+          const signal = AbortSignal.timeout(30_000);
           void api(path, { method: "POST", body, signal }).then(answer => {
             if (answer?.ok !== true || answer.unconfirmed) finish("The engine did not confirm the stop.");
             else finish(answer.stopped === false ? "That turn already ended." : "Stopped.");
@@ -6876,9 +6969,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             })
             .catch((e: unknown) => showError(new Error(deletionErrorSentence(e))));
           break;
-        case "updateTask":
-          void saveThread(action.botId,action.threadId,action.patch).catch((error: unknown) => showError(fullAccessRefusalMessage(action.patch, error) ?? error));
+        case "updateTask": {
+          const { patch, threadId } = action;
+          const bot = stateRef.current.bots.find(b => b.id === action.botId);
+          const current = permissionModeOf(findTask(bot, threadId) ?? bot ?? {});
+          const picked = patch.noLimits ? "unlimited" : patch.fullAccess ? "full" : patch.autoApprove ? "auto" : "ask";
+          const changesLevel = "autoApprove" in patch || "fullAccess" in patch || "noLimits" in patch;
+          const level = !changesLevel ? undefined : levelRank(picked) > levelRank(current) ? "raise" : "lower";
+          const work = saveThread(action.botId, threadId, patch, level);
+          void work.catch((error: unknown) => showError(fullAccessRefusalMessage(action.patch, error) ?? error));
           break;
+        }
         case "updateBot": {
           if (botBeforeUpdate) {
             const written = botPatchQueue.enqueue(action.botId, action.patch, botBeforeUpdate);
@@ -6932,6 +7033,29 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const topUpGeneration = topUpThread ? state.transcriptGeneration[topUpThread] ?? 0 : 0;
   const topUpBusy = Boolean(onScreen?.firstPageEvents);
   const screenThread = onScreen?.threadId ?? "";
+  // The live stamp carries no text. Refresh just the badges, including older pages and rows held across a switch.
+  const [checked, setChecked] = useState<WeakSet<Message>>();
+  const screenMessages = onScreen?.messages;
+  useEffect(() => {
+    if (!screenThread || !screenMessages || !state.connected) return;
+    const pending = screenMessages.filter(m => m.role === "bot" && m.kind === "text" && m.withheldFromBots !== "forgotten"
+      && (checked || m.withheldFromBots === true) && !checked?.has(m));
+    if (!pending.length) return;
+    let cancelled = false;
+    const refresh = async () => {
+      for (let at = 0; at < pending.length && !cancelled; at += 100) {
+        const batch = pending.slice(at, at + 100);
+        const query = new URLSearchParams({ view: "forgotten" });
+        for (const row of batch) query.append("id", row.id);
+        const { forgotten } = await api(`/api/threads/${screenThread}/messages?${query}`);
+        if (cancelled || !Array.isArray(forgotten)) return;
+        for (const row of batch) checked?.add(row);
+        if (forgotten.length) rawDispatch({ type: "forgottenReplies", threadId: screenThread, ids: new Set(forgotten) });
+      }
+    };
+    void refresh().catch(() => { /* reconnect or the next transcript read retries */ });
+    return () => { cancelled = true; };
+  }, [screenThread, screenMessages, checked, state.connected]);
   const [freshRetry, setFreshRetry] = useState(0);
   // the newest wrapped dispatch, so the one planner made on the first render never asks through a stale one
   const topUpDispatch = useRef(dispatch);
@@ -7160,8 +7284,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       {
         key: "routines",
         request: async () => {
+          const reconcile = threadWrites.routineRead();
           const { routines, runs } = routinesReply<Routine, RoutineRun>(await api("/api/routines"));
-          return () => rawDispatch({ type: "routinesHydrated", routines, runs });
+          return () => {
+            reconcile(routines);
+            rawDispatch({ type: "routinesHydrated", routines, runs });
+          };
         },
       },
       {
@@ -7371,6 +7499,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         refreshOwed();
         for (const pending of pendingFrames.splice(0)) if (pending.liveGen === liveGen) handleFrame(pending.frame, pending.replayed, pending.position);
         rawDispatch({ type: "streamDrained" });
+        rawDispatch({ type: "rosterReady" });
         return true;
       })().finally(() => {
         hydrationPromise = null;
@@ -7465,7 +7594,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           break;
         }
+        case "message.retracted":
+          rawDispatch({ type: "messageRetracted", threadId: frame.threadId, messageId: frame.messageId });
+          break;
         case "message.patch":
+          if (frame.message?.card?.startFailed) window.dispatchEvent(new CustomEvent("murage:approval-start-failed", { detail: { threadId: frame.threadId, messageId: frame.message.id } }));
           conversationCache()?.applyFrame(frame);
           rawDispatch({ type: "messagePatched", threadId: frame.threadId, message: frame.message, ...seqEnvelope(frame) });
           break;
@@ -7692,8 +7825,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         onOpen: () => { attentionGen = ++attentionStreamGeneration; forwardAttentionResync(attentionGen); rawDispatch({ type: "connected", value: true }); requestMemoryWake("RECONNECT"); refreshOwed(); deleteControl.current.kick(); },
         onError: () => { chatsGenUnproven(); replyController.disconnect(); streamProof.live = false; rawDispatch({ type: "connected", value: false }); },
         onHello: (resumed, chatsGen) => { chatsGenHello(chatsGen); streamProof.live = resumed; },
-        onConnection: identity => { learnServerRun(identity.bootId); replyController.hello(identity.connectionId, identity.bootId); },
-        onCaughtUp: () => { syncReplyContext(hydrated); replyController.caughtUp(); },
+        onConnection: identity => {
+          learnServerRun(identity.bootId);
+          replyController.hello(identity.connectionId, identity.bootId);
+          // Streams without an identity have no caught-up frame. A resumed hello is their refresh boundary.
+          if (!identity.connectionId && streamProof.live) rawDispatch({ type: "rosterReady" });
+        },
+        onCaughtUp: () => { rawDispatch({ type: "rosterReady" }); syncReplyContext(hydrated); replyController.caughtUp(); },
         onSnapshotRequired: () => {
           forwardAttentionResync(attentionGen);
           syncReplyContext(false);
@@ -7710,7 +7848,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         onFrame: (frame, delivery) => {
           forwardAttentionControl(frame);
           // H211 (b2) C1 (b): the owner stream's Forget stamp, live or replayed
-          if (frame.kind === "forget.stamp") { const { stamp } = frame as { stamp?: unknown }; if (stamp === null) detailsDropped(); else learnForgetStamp(stamp); return; }
+          if (frame.kind === "forget.stamp") {
+            const { stamp } = frame as { stamp?: unknown };
+            if (stamp === null) detailsDropped();
+            else {
+              learnForgetStamp(stamp);
+              conversationCache()?.clear();
+              setChecked(new WeakSet());
+            }
+            return;
+          }
           if (frame.kind === "chats.forgot") { if (frame.gen) chatsGenFrame(frame.gen, delivery?.replayed === true); return; }
           syncReplyContext(hydrated);
           replyController.receive(frame as unknown as Record<string, unknown>, delivery?.replayed === true);
@@ -7815,8 +7962,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [botPatchQueue],
   );
   const value = useMemo(
-    () => ({ state: visible, dispatch, flushBotPatches, refreshInstances, refreshAfterKey }),
-    [visible, dispatch, flushBotPatches, refreshInstances, refreshAfterKey],
+    () => ({ state: visible, dispatch, flushBotPatches, refreshInstances, refreshAfterKey, threadWrites }),
+    [visible, dispatch, flushBotPatches, refreshInstances, refreshAfterKey, threadWrites],
   );
   const actions = useMemo(
     () => ({ dispatch, flushBotPatches, refreshInstances, refreshAfterKey }),

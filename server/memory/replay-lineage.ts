@@ -135,12 +135,20 @@ export interface SendReplayProof {
   excludedIds: ReadonlySet<string>;
 }
 
-/** An entirely pre-F7 database is ordinary legacy context. A partial schema is
- * maintenance, never permission to bypass a durable exclusion. */
+/** An entirely pre-F7 database is ordinary legacy context. A partial schema is maintenance, never permission to bypass a durable exclusion.
+ * The schema cookie invalidates readiness after DDL, including on another connection. */
 export function sendReplaySchema(db: DatabaseSync): boolean {
-  const names = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('send_attempts','send_replay_exclusions','send_replay_epochs')").all().map(row => String(row.name));
+  return readSendReplaySchema(db, !db.isTransaction);
+}
+
+function readSendReplaySchema(db: DatabaseSync, mayRemember: boolean): boolean {
+  const cookie = stmt(db, "PRAGMA main.schema_version").get()?.schema_version;
+  if (typeof cookie === "number" && sendReplayReady.get(db) === cookie) return true;
+  const names = stmt(db, "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('send_attempts','send_replay_exclusions','send_replay_epochs')").all().map(row => String(row.name));
   if (!names.length) return false;
   if (!names.includes("send_replay_exclusions") || !names.includes("send_replay_epochs")) throw new Error("SEND_REPLAY_NOT_READY");
+  // Only committed schema can be remembered. Rollback can return a cookie for reuse.
+  if (mayRemember && typeof cookie === "number") sendReplayReady.set(db, cookie);
   return true;
 }
 
@@ -152,24 +160,29 @@ export function replayCopyRoots(messages: readonly ReplayMessage[]): ReplayCopyR
  * No owner_sends scan, status scan, or receipt payload read. Copy cycles,
  * missing originals and a copy walk beyond its fixed allowance fail closed. */
 export function captureSendReplayProof(threadId: string, messageIds: readonly string[], copyRoots: ReplayCopyRoots = new Map(), snapshot: DatabaseSync = database()): SendReplayProof {
-  const own = !snapshot.isTransaction;
-  if (own) snapshot.exec("BEGIN");
-  try {
-    const enabled = sendReplaySchema(snapshot);
+  return readSendReplay<SendReplayProof>(snapshot, enabled => {
     if (!enabled) {
       // Before F7 there is no attempt evidence to add to the existing lineage
       // rules. In particular, do not reinterpret damaged legacy rows here.
-      const proof: SendReplayProof = { threadId, messageIds: [...new Set(messageIds)], copyRoots, revision: 0,
+      return { threadId, messageIds: [...new Set(messageIds)], copyRoots, revision: 0,
         epochs: [[threadId, 0]], ancestry: "", excludedIds: new Set() };
-      if (own) snapshot.exec("COMMIT");
-      return proof;
     }
     const walk = new ReplayWalk(threadId, copyRoots);
     walk.addAll(messageIds, snapshot);
-    const proof = walk.toProof();
-    if (own) snapshot.exec("COMMIT");
-    return proof;
-  } catch (error) { if (own) snapshot.exec("ROLLBACK"); throw error; }
+    return walk.toProof();
+  });
+}
+
+/** The readiness check and the guarded reads must see the same schema. */
+export function readSendReplay<T>(db: DatabaseSync, read: (enabled: boolean) => T): T {
+  const own = !db.isTransaction;
+  if (own) db.exec("BEGIN");
+  try {
+    // This helper's own transaction only reads committed schema.
+    const result = read(readSendReplaySchema(db, own));
+    if (own) db.exec("COMMIT");
+    return result;
+  } catch (error) { if (own && db.isTransaction) db.exec("ROLLBACK"); throw error; }
 }
 
 /** Frozen F3 entry point; the richer proof stays local to replay consumers. */
@@ -179,9 +192,10 @@ export function replayEligibility(threadId: string, messageIds: readonly string[
 }
 
 export function sendReplayEpochsCurrent(epochs: SendReplayProof["epochs"], db: DatabaseSync = database()): boolean {
-  const enabled = sendReplaySchema(db);
-  const read = enabled ? db.prepare("SELECT revision FROM send_replay_epochs WHERE thread_id=?") : null;
-  return epochs.every(([thread, revision]) => Number(read?.get(thread)?.revision ?? 0) === revision);
+  return readSendReplay(db, enabled => {
+    const read = enabled ? stmt(db, "SELECT revision FROM send_replay_epochs WHERE thread_id=?") : null;
+    return epochs.every(([thread, revision]) => Number(read?.get(thread)?.revision ?? 0) === revision);
+  });
 }
 
 /** Call immediately before rendering and again at each provider write fence.
@@ -359,9 +373,11 @@ export function sendReplaySessionCurrent(threadId: string, instanceId: string, s
       assertSendReplayProof(proof, db); return true;
     }
     if (pool.dropped.has(key)) return false;
-    const restored = stmt(db, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='send_restore_generation'").get()
-      && stmt(db, "SELECT 1 FROM send_restore_generation WHERE id=1").get();
-    return !restored && (!sendReplaySchema(db) || !stmt(db, "SELECT 1 FROM send_replay_epochs WHERE revision>0 UNION ALL SELECT 1 FROM send_replay_epochs WHERE revision<0 LIMIT 1").get());
+    return readSendReplay(db, enabled => {
+      const restored = stmt(db, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='send_restore_generation'").get()
+        && stmt(db, "SELECT 1 FROM send_restore_generation WHERE id=1").get();
+      return !restored && (!enabled || !stmt(db, "SELECT 1 FROM send_replay_epochs WHERE revision>0 UNION ALL SELECT 1 FROM send_replay_epochs WHERE revision<0 LIMIT 1").get());
+    });
   } catch (error) { rethrowReplayShadow(error); return false; }
 }
 // N5's terminal fold proves that this command ended before a model write.
@@ -3884,3 +3900,4 @@ export function recordRestsOnWithheldMessage(...args: Parameters<typeof recordRe
 export function derivationAncestryCurrent(...args: Parameters<typeof derivationAncestryCurrentWork>): ReturnType<typeof derivationAncestryCurrentWork> { return args[0].timed(() => derivationAncestryCurrentWork(...args)); }
 /** sessionLineageBad, timed against the allowance's wall-clock budget (1.0.2 lineage-cold r3: nodes bound the count, this bounds the time). */
 export function sessionLineageBad(...args: Parameters<typeof sessionLineageBadWork>): ReturnType<typeof sessionLineageBadWork> { return args[0].timed(() => sessionLineageBadWork(...args)); }
+const sendReplayReady = new WeakMap<DatabaseSync, number>();

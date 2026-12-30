@@ -14,7 +14,7 @@ import readline from "node:readline";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { spawnBoundProxy } from "./testing/bound-proxy-fixture.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
-import { BASE, indexDisplayApis, setConnectorAliasFixture, startInternalFixtureTurn } from "./testing/index-harness.ts";
+import { BASE, connectorAliasFixture, indexDisplayApis, setConnectorAliasFixture, startInternalFixtureTurn } from "./testing/index-harness.ts";
 import { CONNECTOR_ALIASES_HEADER } from "../shared/connected-app-aliases.ts";
 
 const { api, desktopApi } = indexDisplayApis();
@@ -69,6 +69,62 @@ const ALIAS_HEADER = { [CONNECTOR_ALIASES_HEADER]: "1" };
 
 describe("F11-V3 at the real relay", () => {
   beforeAll(() => { setConnectorAliasFixture({ accounts: [account("ca_a", "gmail"), account("ca_b", "gmail"), account("ca_c", "gmail"), account("ca_s", "slack")], links: [], calls: 0 }); });
+  // Codex 0.177.3 tools/call, Claude Code (fake-claude-cli.ts) and Fuigo stamp_prompt_scope (fake-acp-cli.ts).
+  const envelopes = [
+    { engine: "Codex", meta: {
+      callId: "read", threadId: "thread", sessionId: "thread", windowId: "thread:0", itemId: "item", progressToken: 1,
+      "x-codex-turn-metadata": { session_id: "thread", thread_id: "thread", reasoning_effort: "medium", turn_id: "turn",
+        model: "gpt-5.5", sandbox: "none", sandbox_mode: "danger-full-access", auto_review_enabled: false,
+        node_repl_auto_review_required: false, node_repl_disabled: false, turn_started_at_unix_ms: 1, codex_version: "0.177.3",
+        user_input_requested_during_turn: true },
+    }, kept: { progressToken: 1 } },
+    { engine: "Claude Code", meta: { "claudecode/toolUseId": "read" } },
+    { engine: "Fuigo", meta: { promptId: "current", originPromptId: "current" } },
+    { engine: "invalid token", meta: { progressToken: "x".repeat(257), account: "ca_b" } },
+    { engine: "large", meta: { extra: "x".repeat(100_000), progressToken: "read" }, kept: { progressToken: "read" } },
+    { engine: "non-object", meta: ["read"] },
+  ];
+  it.each(["grants", "levels", "unrestricted"])("APPSMETA Gmail read with %s keeps only progress and respects account access", async policy => {
+    const { bot } = await newBot("App read fixture");
+    const received: unknown[] = [];
+    const fixture = connectorAliasFixture!;
+    fixture.replyToMcpCall = (_id, params) => { received.push(params); };
+    try {
+      if (policy !== "unrestricted") await configure(bot.id, "restricted", policy === "levels", [{ toolkit: "gmail", accountId: "ca_a", tools: ["GMAIL_FETCH_EMAILS"] }]);
+      if (policy === "levels") {
+        const view = await desktopApi("GET", `/api/bots/${bot.id}/access`);
+        const saved = await desktopApi("PUT", `/api/bots/${bot.id}/access`, { action: "set-switches", revision: view.body.policy.revision,
+          base: { newAccounts: "none", allowWrites: true }, allowWrites: false });
+        expect(saved.status).toBe(200);
+      }
+      const { token } = await turnOf(bot.id);
+      let id = 0;
+      const send = (params: object) => relay(token, { jsonrpc: "2.0", id: ++id, method: "tools/call", params });
+      const read = { tool_slug: "GMAIL_FETCH_EMAILS", account: "ca_a", arguments: { user_id: "me", max_results: 5 } };
+      for (const { engine, meta, kept } of envelopes) {
+        const params = { name: EXECUTE, arguments: { tools: [read] } };
+        const reply = await send({ ...params, _meta: meta });
+        if (policy === "levels") {
+          // No exact-account qualification in this build. The real gate, not the envelope, must refuse.
+          expect.soft(reply.status, engine).toBe(403);
+          expect.soft(await reply.text(), engine).toContain("hasn't yet checked that gmail");
+          expect(received).toEqual([]);
+          continue;
+        }
+        expect.soft(reply.status, engine).toBe(200);
+        expect.soft(received.splice(0), engine).toEqual([{ ...params, ...(kept ? { _meta: kept } : {}) }]);
+      }
+      if (policy === "unrestricted") return;
+      const call = (row: object) => ({ name: EXECUTE, arguments: { tools: [row] }, _meta: envelopes[0]!.meta });
+      for (const denied of [
+        call({ ...read, tool_slug: "GMAIL_SEND_EMAIL" }), call({ ...read, account: "ca_b" }),
+        call({ ...read, tool_slug: "GMAIL_GET_PROFILE" }), call({ ...read, arguments: { user_id: "other" } }),
+        { ...call(read), name: "COMPOSIO_SEARCH_TOOLS" }, { ...call(read), account: "ca_a" },
+      ]) expect((await send(denied)).status).toBe(403);
+      expect(received).toEqual([]);
+    } finally { delete fixture.replyToMcpCall; await finish(bot.id); }
+  });
+
   it("W8 / W11 restricted: the mount is flagged for the Claude engine; the list is per request, per slug, per grant; nothing leaks into initialTools", async () => {
     const { bot } = await newBot("Alias list fixture");
     try {

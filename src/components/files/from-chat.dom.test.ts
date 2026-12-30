@@ -108,3 +108,43 @@ it("the opening fit includes the chat rows even when their answer arrives last",
   expect(rows(group(view))).toHaveLength(2);
   expect(form()).toBe("low");
 });
+
+it("shows a sent file once in its chat and clears it on a switch", async () => {
+  items = [];
+  const pane = workspacePaneReducer(initialWorkspacePaneState, { type: "show" });
+  const onSource = vi.fn();
+  const panel = (scope: WorkspaceScopeRef) => createElement(WorkspacePaneSurface, {
+    onSource,
+    scope, pane, dispatch: () => {}, labelForScope: () => "Files",
+    api: async path => path.includes("/root") ? { scope, state: "ready", label: "Files",
+      sentFiles: scope === sable ? [{ name: "figures.zip", messageId: "sent" }] : [] } : api(path),
+  });
+  const view = mount(panel(sable));
+  await wait();
+  const before = rows(view.container).filter(name => name === "figures.zip");
+  await act(async () => group(view.container)?.querySelector("button")?.click());
+  view.rerender(panel(moss));
+  await wait();
+  expect([before, onSource.mock.calls, view.container.textContent?.includes("figures.zip")]).toEqual([["figures.zip"], [[sable, "sent"]], false]);
+});
+
+it("shows the newest five sent files then more without losing their source", async () => {
+  items = [];
+  const sentFiles = Array.from({ length: 7 }, (_, i) => ({ name: `note-${7 - i}.txt`, messageId: String(7 - i) }));
+  const onSource = vi.fn();
+  const view = mount(createElement(WorkspacePaneSurface, {
+    scope: sable, pane: workspacePaneReducer(initialWorkspacePaneState, { type: "show" }),
+    dispatch: () => {}, labelForScope: () => "Files", onSource,
+    api: async path => path.includes("/root") ? { scope: sable, state: "ready", label: "Files", ...(!path.includes("sentLimit=") ? { sentFiles: sentFiles.slice(0, 5), moreSent: true } : { sentFiles }) } : api(path),
+  }));
+  await wait();
+  const names = sentFiles.map(file => file.name);
+  expect(rows(group(view.container))).toEqual(names.slice(0, 5));
+  const more = () => [...view.container.querySelectorAll("button")].find(button => button.textContent === "Show more files");
+  expect(more()).toBeDefined();
+  await click(more());
+  expect(rows(group(view.container))).toEqual(names);
+  expect(more()).toBeUndefined();
+  await click(group(view.container)?.querySelector("li:last-child button"));
+  expect(onSource).toHaveBeenCalledWith(sable, "1");
+});

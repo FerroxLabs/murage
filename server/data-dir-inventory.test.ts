@@ -43,6 +43,7 @@ it.each([
   ["mailbox-sealed-media/picture.png", false],
   ["settings-journal.json", false],
   ["no-limits-move.json", false],
+  ["flux-memory-choice", false],
   ["remote-control.json", true],
   ["chief-transfer.json", true],
 ])("classifies %s in application-data backup coverage and recovery bytes", async (path, recover) => {

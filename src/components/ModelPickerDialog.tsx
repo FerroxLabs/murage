@@ -184,7 +184,7 @@ function usePicker(props: ModelPickerDialogProps) {
   const now = usage.clock ? planNow(usage.clock, performance.now()) : Date.now();
   useEffect(() => {
     const dates = usage.rows.flatMap(row => [row.freshUntil, ...row.windows.map(w => w.resetsAt)]);
-    for (const account of accounts) dates.push(account.connection?.signIn?.pausedUntil ?? null);
+    for (const account of accounts) dates.push(account.connection?.signIn?.pausedUntil ?? account.connection?.signIn?.retryAt ?? null);
     const next = Math.min(...dates.filter((at): at is number => at !== null && at > now));
     if (!Number.isFinite(next)) return;
     const timer = setTimeout(() => setUsage({ ...usage }), Math.min(next - now, 2_147_483_647));
@@ -214,7 +214,8 @@ function usePicker(props: ModelPickerDialogProps) {
     const keys = row.model.routes.map((route) => route.key);
     props.save({ ...prefs, favorites: row.favorite ? prefs.favorites.filter((key) => !keys.includes(key)) : [...prefs.favorites, row.route.key].slice(-100) });
   };
-  return { ...props, state, now, selection, active, accounts, inUseId, lookId, look, inUse, current, rows, found, usageOf, usedUntil, onFlux, flux, choose, useFlux, switchNotes, target, followsBot, setThinking, setEffort, keep, refresh, setLook, home, fleet, groks, byEngine, ready, fuigo };
+  const title = threadId ? t("memoryPanel.fromChat") : word("title", { bot: bot.name });
+  return { ...props, title, state, now, selection, active, accounts, inUseId, lookId, look, inUse, current, rows, found, usageOf, usedUntil, onFlux, flux, choose, useFlux, switchNotes, target, followsBot, setThinking, setEffort, keep, refresh, setLook, home, fleet, groks, byEngine, ready, fuigo };
 }
 type Picker = ReturnType<typeof usePicker> & { searching: RefObject<boolean> };
 const signInSurface = () => engineSignInSurface(currentLocalEngineLogin(), typeof document === "undefined" ? undefined : document);
@@ -256,7 +257,7 @@ function Accounts({ p, children }: { p: Picker; children?: ReactNode }) {
       <span className="mp-words">
         <span className="mp-name"><span>{name}</span>{engine === p.fuigo && <Recommended />}</span>
         <span className="mp-status"><span data-in-use={active || undefined} className={used ? "mp-used" : ask ? "mp-ask" : undefined}>{text}</span></span>
-        {engine.driverKind === "openclawAgent" && <span className="mp-status">{t("openclaw.picker")}</span>}
+        {engine.driverKind === "openclawAgent" && <span className="mp-status">{engine.snapshot.versionNote || t("openclaw.picker")}</span>}
       </span>
       {!columns && <Chevron size={16} aria-hidden="true" />}
     </button>;
@@ -293,7 +294,7 @@ function Row({ p, row, tabStop, onFocus, pays = false }: { p: Picker; row: Model
     <button type="button" role="radio" aria-checked={row.chosen} data-model-choice data-model-key={row.route.key} disabled={p.locked} tabIndex={tabStop ? 0 : -1} onFocus={onFocus} onClick={() => p.choose(row)}
       title={pickerRowTitle(row.route, p.instances.find((instance) => instance.instanceId === row.route.selection.instanceId)?.capabilities?.images)} className="mp-row">
       {pays ? <span className="mp-ink"><InstanceProviderMark instance={engine} size={15} /></span> : <MakerMark row={row} />}
-      <span className="mp-words"><b>{pays ? modelLabel(row.route, { kind: "connection" }) : row.label}</b>{second && <small data-row-pays={pays || undefined}>{pays && row.model.payer === "flux" && <FluxMark className="me-1 inline-block align-middle" />}{second}</small>}{pays && engine.driverKind === "openclawAgent" && <small data-warning>{t("openclaw.picker")}</small>}{note.warning && <small data-warning>{note.warning}</small>}</span>
+      <span className="mp-words"><b>{pays ? modelLabel(row.route, { kind: "connection" }) : row.label}</b>{second && <small data-row-pays={pays || undefined}>{pays && row.model.payer === "flux" && <FluxMark className="me-1 inline-block align-middle" />}{second}</small>}{pays && engine.driverKind === "openclawAgent" && <small data-warning>{engine.snapshot.versionNote || t("openclaw.picker")}</small>}{note.warning && <small data-warning>{note.warning}</small>}</span>
       {payer && <span className="sr-only">{payer}</span>}
       {row.chosen && <Check size={16} aria-hidden="true" className="shrink-0" />}
       <Cost step={step} />
@@ -621,7 +622,7 @@ function Columns({ p, inPage }: { p: Picker; inPage: boolean }) {
     target.driverKind === "claudeAgent" ? word("claude") : target.driverKind === "codex" ? word("codex") : word("other", { name }),
     p.rows.some(row => row.model.payer === "flux") && word("also"),
   ].filter(Boolean).join(" ") : "";
-  const title = word("title", { bot: p.bot.name });
+  const { title } = p;
   const maxHeight = style?.maxHeight === 560 ? undefined : style?.maxHeight;
   return <div ref={ref} style={{ ...style, maxHeight }} role="dialog" aria-label={title} data-box-exempt="popover, its rows are the actions" data-model-picker-content className={`mp mp-pop${inPage ? " mp-page" : ""}`} onKeyDown={onKeyDown}>
     <div className="mp-left">
@@ -665,7 +666,7 @@ function Stack({ p }: { p: Picker }) {
     event.preventDefault();
     all[index < 0 ? 0 : (index + step + all.length) % all.length]!.focus();
   };
-  const title = word("title", { bot: p.bot.name });
+  const { title } = p;
   const body = <div ref={box} onKeyDown={onKeyDown} className={`mp mp-stack${sheet ? " mp-sheet" : " mp-in p-2"}`} data-model-picker-content {...(sheet ? {} : { role: "dialog", "aria-label": title, "data-box-exempt": "popover, its rows are the actions" })}>
     {!sheet && <h3 className="mp-head">{title}</h3>}
     <Find p={p} input={input} />
@@ -677,7 +678,7 @@ function Stack({ p }: { p: Picker }) {
     </>}</div>
     {!sheet && <Foot p={p} />}
   </div>;
-  return sheet ? <PhoneSheet title={title} onClose={p.close} footer={<div className="mp"><Foot p={p} /></div>}>{body}</PhoneSheet> : body;
+  return sheet ? <PhoneSheet title={title} onClose={p.close} onEscape={p.query ? () => p.setQuery("") : p.close} footer={<div className="mp"><Foot p={p} /></div>}>{body}</PhoneSheet> : body;
 }
 
 export function ModelPickerDialog(props: ModelPickerDialogProps) {

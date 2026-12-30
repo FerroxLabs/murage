@@ -87,7 +87,7 @@ export function realProviderRegistry(): ProviderRegistry {
 export function freshIndexPorts(context?: InternalPortContext): StatePort[] {
   if(context && !isInternalPortContext(context)) throw new Error("FIXTURE_CONTEXT_REFUSED");
   const maps = [
-    "roomStopRequests",
+    "roomStopRequests", "birthStates",
     "answersInFlight", "liveSubtasks", "routinePublicationWaiters", "stopHitByRequest", "terminalPublications",
     "internalTurnOwners", "internalResponseBindings", "decisionAuthorities", "decisionProvenance",
     "decisionBotLevels", "decisionRequestTargets", "decisionRecoveryContexts", "decisionRecoveryByGeneration", "turnRequestByGeneration",
@@ -171,6 +171,7 @@ export function freshIndexPorts(context?: InternalPortContext): StatePort[] {
     { name: "inboxChangedTimer", fresh: () => null, reason: "No inbox flush timer has been scheduled in this case." },
     { name: "lastPushBadge", fresh: () => 0, reason: "Production's initial push badge counter." },
     { name: "fuigoCustodyUnresolved", fresh: () => 0, reason: "Production's boot value: no custody file exists in any shipped build (O1 m2 S1a F1/F3), so the D1.6 admission fence stays open." },
+    { name: "startupRoutine", fresh: () => "none", reason: "Initial routine state before discovery at startup." },
     { name: "routineDispatchOpen", fresh: () => false, reason: "Routine dispatch remains closed until the real lifecycle opens it." },
     { name: "ROUTINE_RESULT_PUBLICATION_WAIT_MS", fresh: () => indexSourceData("ROUTINE_RESULT_PUBLICATION_WAIT_MS"), reason: "Production's exact bounded result-publication wait." },
     { name: "leftBehindAnswers", fresh: () => undefined, reason: "The production reader fills its own answer cache on first use." },

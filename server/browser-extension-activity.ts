@@ -6,20 +6,19 @@
 // every string is cleaned and capped. Lives in the data folder under browser-extension/
 // activity/<bindingId>.ndjson, inside the reserved browser-extension component
 // that a backup never takes and a restore refuses.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { writeSync } from "./counted-fs.ts";
-import { type BigIntStats, closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { type BigIntStats, closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { renameWithRetry, syncParentDirectory, writeFileAtomic } from "./atomic.ts";
 import { redactPageOutput } from "./browser-output-redaction.ts";
 import { recipientScanReasonOf, type RecipientScanReason } from "./browser-floor.ts";
 
-export const ACTIVITY_MAX_LINES = 2000;
+export const ACTIVITY_MAX_BYTES = 32 * 1024 * 1024;
+export const ACTIVITY_PAGE_MAX = 2000;
 export const ACTIVITY_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 export const ACTIVITY_MAX_LINE_BYTES = 512;
-/** The file is compacted once it holds this many lines over the cap, so a busy task does not rewrite it on every action. */
-const COMPACT_SLACK = 100;
-
 export const ACTIVITY_DECISIONS = ["free", "allowed for this task", "you allowed", "you denied", "your turn", "not done", "Full permissive", "intent card"] as const;
 export const ACTIVITY_DECIDERS = ["owner", "grant", "full-permissive", "policy", "checker"] as const;
 export const ACTIVITY_OUTCOMES = ["done", "failed", "denied", "waiting", "handed over"] as const;
@@ -146,16 +145,43 @@ function parse(raw: string, cutoff: number): BrowserActivityLine | undefined {
   } catch { return undefined; }
 }
 
+/** Keep a split UTF-8 character and an incomplete line across read boundaries. */
+function* logLines(fd: number) {
+  const block = Buffer.allocUnsafe(64 * 1024), decoder = new StringDecoder("utf8");
+  let tail = "", remaining = fstatSync(fd).size;
+  while (remaining > 0) {
+    const n = readSync(fd, block, 0, Math.min(remaining, block.length), null);
+    if (!n) throw new Error("activity read was short");
+    remaining -= n;
+    const lines = (tail + decoder.write(block.subarray(0, n))).split("\n");
+    tail = lines.pop()!;
+    yield* lines;
+  }
+  yield tail + decoder.end();
+}
+
 /** `<bindingId>.ndjson.<uuid>.aside`: a log file moved aside by a compaction. A binding id holds no dot, so the id is exact. */
 const ASIDE = /^([A-Za-z0-9_-]{1,128})\.ndjson\.[0-9a-f-]{36}\.aside$/;
 type StoreIo = NonNullable<Parameters<typeof appendLine>[2]> & { afterMoveAside?: (moved: boolean) => void; beforeCopy?: () => void; landed?: () => boolean; rm?: typeof rmSync; writeMark?: typeof writeFileAtomic; syncFolder?: typeof syncParentDirectory; beforeRead?: (path: string) => void; beforeRelist?: () => void };
 const recordKey = (line: BrowserActivityLine) => typeof line.id === "string" ? line.id : JSON.stringify(line);
 
+type ActivityQuery = { botId: string; bindingId?: string; taskId?: string };
+// Legacy rows have no id. A cursor must not put their text in a URL.
+const cursorKey = (line: BrowserActivityLine) => createHash("sha256").update(recordKey(line)).digest("hex");
+
+/** Newest complete suffix, including appendLine's leading and trailing newlines. */
+function withinBudget(rows: BrowserActivityLine[]) {
+  let bytes = 1;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    bytes += Buffer.byteLength(JSON.stringify(rows[i])) + 1;
+    if (bytes > ACTIVITY_MAX_BYTES) return rows.slice(i + 1);
+  }
+  return rows;
+}
+
 export class BrowserActivityStore {
   private readonly dir: string;
   private readonly now: () => number;
-  /** Lines in each file, read once then counted as they are written. */
-  private counts = new Map<string, number>();
   private readonly io?: StoreIo;
   /** `io` is for tests only: it replaces the file calls of an append, and marks the moments of a compaction a test races against. */
   constructor(dir: string, now: () => number = Date.now, io?: StoreIo) { this.dir = dir; this.now = now; this.io = io; }
@@ -174,17 +200,19 @@ export class BrowserActivityStore {
     const cutoff = this.now() - ACTIVITY_MAX_AGE_MS, seen = new Set<string>(), out: BrowserActivityLine[] = [];
     if (this.deleted(bindingId)) return out;
     for (const path of paths) {
-      let text: string;
+      let fd: number;
       this.io?.beforeRead?.(path);
-      try { text = readFileSync(path, "utf8"); } catch (error) { if ((error as { code?: unknown } | null)?.code === "ENOENT") { onGone?.(path); continue; } throw error; }
-      // Blank and torn lines are skipped; the first record per id wins (an id seen twice is one record written twice).
-      for (const raw of text.split("\n")) {
-        const line = raw ? parse(raw, cutoff) : undefined;
-        if (!line || line.bindingId !== bindingId) continue;
-        const key = recordKey(line);
-        if (seen.has(key)) continue;
-        seen.add(key); out.push(line);
-      }
+      try { fd = openSync(path, "r"); } catch (error) { if ((error as { code?: unknown } | null)?.code === "ENOENT") { onGone?.(path); continue; } throw error; }
+      try {
+        // Blank and torn lines are skipped; the first record per id wins.
+        for (const raw of logLines(fd)) {
+          const line = raw ? parse(raw, cutoff) : undefined;
+          if (!line || line.bindingId !== bindingId) continue;
+          const key = recordKey(line);
+          if (seen.has(key)) continue;
+          seen.add(key); out.push(line);
+        }
+      } finally { closeSync(fd); }
     }
     return out;
   }
@@ -205,12 +233,15 @@ export class BrowserActivityStore {
       let asideGone = false;
       out = this.parseFiles(bindingId, [...asides, log], path => { if (path !== log) asideGone = true; });
       const after = this.logStat(log);
+      // A crashed copy can leave several files. Apply retention before filtering by bot or task.
+      out.sort((a, b) => a.at - b.at);
+      if (asides.length || Number(after?.size) > ACTIVITY_MAX_BYTES) out = withinBudget(out);
       const stable = !asideGone && sameLog(before, after);
       this.io?.beforeRelist?.();
       // The log is looked at once more after the listing: a compaction creates the log before it removes its asides, so a clean listing with a new log is a change.
       if (stable && this.asides(bindingId).every(aside => listed.has(aside)) && sameLog(after, this.logStat(log))) break;
     }
-    return out;
+    return this.deleted(bindingId) ? [] : out;
   }
   /** Deletion marks have a folder of their own, so the log folder a reader lists does not grow with every binding ever retired. */
   private get marks() { return join(this.dir, "deleted"); }
@@ -240,17 +271,17 @@ export class BrowserActivityStore {
     try { renameWithRetry(path, `${path}.${randomUUID()}.aside`); } catch (error) { if ((error as { code?: unknown } | null)?.code !== "ENOENT") throw error; moved = false; }
     this.io?.afterMoveAside?.(moved);
     const asides = this.asides(bindingId);
-    const kept = this.parseFiles(bindingId, asides).sort((a, b) => a.at - b.at).slice(-ACTIVITY_MAX_LINES);
+    const rows = this.parseFiles(bindingId, asides).sort((a, b) => a.at - b.at);
+    const kept = withinBudget(rows);
     this.io?.beforeCopy?.();
     if (kept.length && !appendLine(path, kept.map(line => JSON.stringify(line)).join("\n"), { write: this.io?.write ?? writeSync, close: this.io?.close ?? closeSync, sync: fsyncSync, same: this.io?.same })) {
       const inLog = new Set(this.parseFiles(bindingId, [path]).map(recordKey));
       if (!kept.every(line => inLog.has(recordKey(line)))) throw new Error("activity compaction copy is not confirmed");
     }
-    // A failed sync throws, so the sources stay for the next compaction. Kept nothing and not marked: only expired lines go, with nothing to protect.
+    // A failed sync throws, so the sources stay for the next compaction.
     if (kept.length) this.syncFolder(path);
     else if (this.deleted(bindingId)) this.syncMark(bindingId);
     for (const aside of asides) rmSync(aside, { force: true });
-    if (kept.length) this.counts.set(bindingId, kept.length); else this.counts.delete(bindingId);
   }
 
   /** Best effort: a log failure must never stop or fail a browser action. True means written to the file; it is not synced per action, so a power cut can lose the most recent lines. */
@@ -279,28 +310,46 @@ export class BrowserActivityStore {
         if (++failures > 1) return false;
       }
     }
-    // The line is on disk: `true` means "written", and the counting and compaction after it are best effort. A failure there must not
-    // report the line as lost (a caller that wrote it would add a second one).
+    // Measure the actual file, including appends by other processes. A failed
+    // compaction cannot undo a confirmed append or cause the caller to retry it.
     try {
-      const count = (this.counts.get(line.bindingId) ?? this.read(line.bindingId).length - 1) + 1;
-      this.counts.set(line.bindingId, count);
-      if (count > ACTIVITY_MAX_LINES + COMPACT_SLACK) this.compact(line.bindingId);
-    } catch { this.counts.delete(line.bindingId); }
+      if (Number(this.logStat(path)?.size) > ACTIVITY_MAX_BYTES) this.compact(line.bindingId);
+    } catch { /* retry on the next append or prune */ }
     return true;
   }
 
-  /** Oldest first. Always scoped to one bot, so a binding id of another bot's shows nothing. */
-  list(query: { botId: string; bindingId?: string; taskId?: string }): BrowserActivityLine[] {
+  /** Oldest first within the newest page. Ties use binding order, then file order. */
+  list(query: ActivityQuery, limit = Infinity, before?: string): BrowserActivityLine[] {
     try {
       if (!ID.test(query.botId)) return [];
       if (query.bindingId !== undefined && !ID.test(query.bindingId)) return [];
       if (query.taskId !== undefined && !ID.test(query.taskId)) return [];
-      const ids = query.bindingId ? [query.bindingId] : this.bindingIds();
-      const out: BrowserActivityLine[] = [];
-      for (const id of ids) for (const line of this.read(id)) if (line.botId === query.botId && (!query.taskId || line.taskId === query.taskId)) out.push(line);
-      out.sort((a, b) => a.at - b.at);
-      return out.slice(-ACTIVITY_MAX_LINES);
+      const ids = query.bindingId ? [query.bindingId] : this.bindingIds().sort();
+      const [time, binding, key] = before?.split(".") ?? [];
+      const at = Number(time);
+      let out: BrowserActivityLine[] = [];
+      for (const id of ids) {
+        const rows = this.read(id).filter(line => line.botId === query.botId && (!query.taskId || line.taskId === query.taskId));
+        let end = rows.length;
+        if (before) {
+          const index = rows.findIndex(line => line.at > at ||
+            (line.at === at && (id > binding || (id === binding && cursorKey(line) === key))));
+          if (index >= 0) end = index;
+        }
+        out = out.concat(rows.slice(Math.max(0, end - limit), end)).sort((a, b) => a.at - b.at).slice(-limit);
+      }
+      return out;
     } catch { return []; }
+  }
+
+  page(query: ActivityQuery, limit = ACTIVITY_PAGE_MAX, before?: string) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > ACTIVITY_PAGE_MAX ||
+        (before !== undefined && !/^\d{1,16}\.[A-Za-z0-9_-]{1,128}\.[a-f0-9]{64}$/.test(before))) return;
+    const activity = this.list(query, limit + 1, before);
+    if (activity.length <= limit) return { activity };
+    activity.shift();
+    const first = activity[0]!;
+    return { activity, nextCursor: `${first.at}.${first.bindingId}.${cursorKey(first)}` };
   }
 
   /** Called when a binding is removed: its log goes with it. False: the mark could not be written or made safe against a power cut, so
@@ -316,7 +365,6 @@ export class BrowserActivityStore {
       this.syncMark(bindingId);
     } catch { return false; }
     for (const path of [this.file(bindingId), ...this.asides(bindingId)]) { try { (this.io?.rm ?? rmSync)(path, { force: true }); } catch { /* the next prune */ } }
-    this.counts.delete(bindingId);
     return true;
   }
 
@@ -329,7 +377,7 @@ export class BrowserActivityStore {
       try {
         const path = this.file(id);
         if (!existsSync(path) || statSync(path).isFile()) this.compact(id);
-      } catch { this.counts.delete(id); }
+      } catch { /* leave sources for the next prune */ }
     }
   }
 

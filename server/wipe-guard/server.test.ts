@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { GUARD_LIMITS, GuardProbes, startWipeGuardTurn, type GuardCardRequest, type GuardRequest, type GuardTurn, type GuardTurnOptions } from './server.ts';
 import { wipeBreaker } from '../wipe-breaker.ts';
+import { RootRegistry } from '../wipe/registry.ts';
 import type { GuardFile } from './guard-file.ts';
 
 // Stall only main-thread filesystem imports. Worker probes use Node's real fs.
@@ -90,6 +91,18 @@ describe('live turn exec callback', () => {
   });
   it('returns client exit 10 on owner deny', async () => {
     const f = await fixture(); expect(await runClient(f.guard, f.request())).toEqual({ code: 10, stdout: '', stderr: '' }); expect(f.ask).toHaveBeenCalledTimes(1);
+  });
+  it('asks the owner while the project list cannot be built, and stops asking once it is', async () => {
+    let broken = true; const registry = new RootRegistry();
+    registry.lazyBuild(() => { if (broken) throw Error('fixture list'); });
+    const f = await fixture(), other = join(f.parent, 'other'); mkdirSync(other);
+    const g = await fixture({ context: { project: f.root, cwd: f.parent, home: join(f.parent, 'home'), dataDir: join(f.parent, 'data'), registry } });
+    const request = () => g.request({ argv: ['-rf', '--', other], cwd: f.parent, targets: [other] });
+    g.ask.mockResolvedValue('allow');
+    expect((await send(g, request())).decision).toBe('allow');
+    expect(g.ask.mock.calls.map(([card]) => card.verdict)).toMatchObject([{ k: 'card', root: 'unknown' }]);
+    broken = false; registry.retryBuild();
+    expect((await send(g, request())).decision).toBe('allow'); expect(g.ask).toHaveBeenCalledTimes(1);
   });
   it('returns other exit code when app is down, retaining a stale guard file', async () => {
     const f = await fixture(), stale = join(f.parent, 'stale.json'); writeFileSync(stale, JSON.stringify(f.data), { mode: 0o600 });

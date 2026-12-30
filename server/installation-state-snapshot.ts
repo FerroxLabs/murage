@@ -5,12 +5,12 @@ import { fileDisplayOf } from "../shared/file-display.ts";
 import { hermesProfileCarry } from "../shared/hermes-profile-name.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { writeFileSync, writeSync } from "./counted-fs.ts";
-import { closeSync, constants, createReadStream, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, rmSync, statSync, type ReadStream, type Stats } from "node:fs";
+import { closeSync, constants, createReadStream, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, rmSync, statSync, type ReadStream, type Stats } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep, isAbsolute } from "node:path";
 import { MAX_BACKUP_BYTES, MAX_BACKUP_FILES, MAX_LISTED_SKIPS, MAX_RESTORABLE_PATH_BYTES, type BackupSkipReason } from "../shared/backup-limits.ts";
 import { RECOVERED_ROWS_NOTICE } from "../shared/backup-skipped.mjs";
 import { dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
-import { InstallationSnapshotError, withOfflineInstallation, type OfflineInstallation, type SetAsideRow } from "./installation-database-snapshot.ts";
+import { InstallationSnapshotError, mkdtempLongSync, withOfflineInstallation, type OfflineInstallation, type SetAsideRow } from "./installation-database-snapshot.ts";
 import { assertInstallationRecords } from "./installation-record-validation.ts";
 import { claimCopyScratch } from "./settle-copy.ts";
 import { safeBackupProgress, type BackupProgressReport } from "../shared/backup-progress.mjs";
@@ -24,7 +24,7 @@ import { classifyDataDirEntryForBackup, DATA_DIR_RECORDS, classifyDataDirEntry }
 // name that list does not know).
 const JSON_COMPONENTS = new Set(DATA_DIR_RECORDS);
 const isProjectedRecord = (path: string) => JSON_COMPONENTS.has(path) || classifyDataDirEntry(path)?.backup === "record";
-const SAFE_CONFIG_FIELDS = ["settingsDefaultMode", "profile", "language", "rooms", "localVm", "features", "browserProfiles", "notifications", "hermesProfilesPinned", "newBots", "webSearch", "webRead"] as const;
+const SAFE_CONFIG_FIELDS = ["settingsDefaultMode", "automationsPaused", "spend", "profile", "language", "rooms", "localVm", "features", "browserProfiles", "notifications", "hermesProfilesPinned", "newBots", "webSearch", "webRead"] as const;
 type JsonObject = Record<string, unknown>;
 function object(value: unknown): value is JsonObject { return value !== null && typeof value === "object" && !Array.isArray(value); }
 function fail(code: string, path?: string): never { throw new InstallationSnapshotError(code, path ? { path } : undefined); }
@@ -163,9 +163,32 @@ export function projectWebReadPermission(webSearch: unknown, webRead: unknown, i
   return { enabled: stored !== false && legacy !== false };
 }
 
+// The monthly reminder is an owner choice. Account identities and provider refusals belong to the old sign-in.
+export function projectOwnerPreferences(config: JsonObject, invalid: "INVALID_CONFIG_COMPONENT" | "INVALID_RESTORE_CONFIG"): JsonObject {
+  const { settingsDefaultMode, automationsPaused, spend } = config;
+  const prefs: JsonObject = {};
+  if (settingsDefaultMode !== undefined) {
+    if (settingsDefaultMode !== "simple" && settingsDefaultMode !== "advanced") fail(invalid);
+    prefs.settingsDefaultMode = settingsDefaultMode;
+  }
+  if (automationsPaused !== undefined) {
+    if (typeof automationsPaused !== "boolean") fail(invalid);
+    prefs.automationsPaused = automationsPaused;
+  }
+  if (object(spend) && spend.monthlyLimitUsd !== undefined) {
+    const limit = spend.monthlyLimitUsd;
+    if (limit !== null && !(typeof limit === "number" && limit > 0 && limit <= 1_000_000)) fail(invalid);
+    prefs.spend = { monthlyLimitUsd: limit };
+  }
+  return prefs;
+}
+
 function projectConfig(value: unknown, omit: (path: string, reason: string) => void): JsonObject {
   if (!object(value)) fail("INVALID_CONFIG_COMPONENT");
-  const projected: JsonObject = {};
+  const projected = projectOwnerPreferences(value, "INVALID_CONFIG_COMPONENT");
+  if (object(value.spend)) for (const key of Object.keys(value.spend)) {
+    if (key !== "monthlyLimitUsd") omit(`config.json/spend/${key}`, "Account or runtime state excluded");
+  }
   const webSearch = projectWebSearchPermission(value.webSearch, "INVALID_CONFIG_COMPONENT");
   if (webSearch) projected.webSearch = webSearch;
   const webRead = projectWebReadPermission(value.webSearch, value.webRead, "INVALID_CONFIG_COMPONENT");
@@ -199,10 +222,6 @@ function projectConfig(value: unknown, omit: (path: string, reason: string) => v
   if (value.hermesProfilesPinned !== undefined) {
     if (typeof value.hermesProfilesPinned !== "boolean") fail("INVALID_CONFIG_COMPONENT");
     projected.hermesProfilesPinned = value.hermesProfilesPinned;
-  }
-  if (value.settingsDefaultMode !== undefined) {
-    if (value.settingsDefaultMode !== "simple" && value.settingsDefaultMode !== "advanced") fail("INVALID_CONFIG_COMPONENT");
-    projected.settingsDefaultMode = value.settingsDefaultMode;
   }
   if (value.language !== undefined) {
     if (typeof value.language !== "string") fail("INVALID_CONFIG_COMPONENT");
@@ -333,7 +352,7 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
   const maxFiles = options.maxFiles ?? MAX_BACKUP_FILES;
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_BACKUP_BYTES || !Number.isSafeInteger(maxFiles) || maxFiles < 1 || maxFiles > MAX_BACKUP_FILES) fail("INVALID_SNAPSHOT_LIMITS");
     if (!lstatSync(root).isDirectory()) fail("INSTALLATION_MISSING");
-    const stage = mkdtempSync(join(parent, ".murage-state-snapshot-"));
+    const stage = mkdtempLongSync(join(parent, ".murage-state-snapshot-"));
     // the stage lives on in the caller until the archive is written: claimed, so that write's own scratch sweep leaves it alone
     claimCopyScratch(stage);
     let published = false;
@@ -525,7 +544,7 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
       const rootNames = readdirSync(root).sort();
       // SQLite may create/remove these exact auxiliary files while taking its
       // own consistent backup. All other membership and file checks remain.
-      const rootMembership=(entries:string[])=>entries.filter(name=>name!=="search.db"&&name!=="search.db-wal"&&name!=="search.db-shm"&&name!=="messages.db-wal"&&name!=="messages.db-shm"&&name!=="connected-app-ledger.db-wal"&&name!=="connected-app-ledger.db-shm"&&name!=="phone-calls.db-wal"&&name!=="phone-calls.db-shm"&&name!=="phone-calls.db-journal"&&name!=="memcore.db-wal"&&name!=="memcore.db-shm"&&name!=="memcore.db-journal"&&name!=="memory-set-aside.db-wal"&&name!=="memory-set-aside.db-shm"&&name!=="memory-set-aside.db-journal");
+      const rootMembership=(entries:string[])=>entries.filter(name=>name!=="search.db"&&name!=="search.db-wal"&&name!=="search.db-shm"&&name!=="messages.db-wal"&&name!=="messages.db-shm"&&name!=="connected-app-ledger.db-wal"&&name!=="connected-app-ledger.db-shm"&&!/^morning-brief\.db-(wal|shm|journal)$/.test(name)&&name!=="phone-calls.db-wal"&&name!=="phone-calls.db-shm"&&name!=="phone-calls.db-journal"&&name!=="memcore.db-wal"&&name!=="memcore.db-shm"&&name!=="memcore.db-journal"&&name!=="memory-set-aside.db-wal"&&name!=="memory-set-aside.db-shm"&&name!=="memory-set-aside.db-journal");
       if (rootNames.length > maxFiles) fail("SNAPSHOT_LIMIT_EXCEEDED");
       // One list decides every top-level name (data-dir-inventory.ts).
       const kinds = new Map<string, NonNullable<ReturnType<typeof classifyDataDirEntry>>>();
@@ -582,8 +601,10 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
       const ledger = await installation.snapshotConnectedLedger(join(stage, "state", "connected-app-ledger.db"));
       if (ledger.status === "copied") add("connected-app-ledger.db", ledger.bytes, ledger.sha256, "connected-app-ledger.db");
       // Bot phone calls: call history, owner-only transcripts and caller settings (BOT-CALLS-1020).
-      const phone = await installation.snapshotPhoneCalls(join(stage, "state", "phone-calls.db"));
-      if (phone.status === "copied") add("phone-calls.db", phone.bytes, phone.sha256, "phone-calls.db");
+      for (const component of ["phone-calls.db", "morning-brief.db"] as const) {
+        const copy = await installation.snapshotChecked(join(stage, "state", component), component);
+        if (copy.status === "copied") add(component, copy.bytes, copy.sha256, component);
+      }
       // The memory core, whole: its notes with its bring-over row, so a restore brings the 1.0.24 records over at most once (MAIN-RULING :12105).
       const memcore = await installation.snapshotMemcore(join(stage, "state", "memcore.db"));
       if (memcore.status === "copied") add("memcore.db", memcore.bytes, memcore.sha256, "memcore.db");

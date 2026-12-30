@@ -17,11 +17,11 @@ export const onStrictMount = (() => { try { return readFileSync("/proc/mounts", 
 export const freeBytes = () => { const s = statfsSync(STRICT); return s.bavail * s.bsize; };
 
 export interface Run { child: ChildProcess; out: () => string; exited: () => number | null | undefined }
-export function startServer(home: string, port: number, env: Record<string, string> = {}): Run {
+export function startServer(home: string, port: number, env: Record<string, string> = {}, serverDir = SERVER_DIR): Run {
   let output = "", code: number | null | undefined;
-  const child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
+  const child = spawn(process.execPath, [join(serverDir, "index.ts")], {
     windowsHide: true,
-    cwd: join(SERVER_DIR, ".."),
+    cwd: join(serverDir, ".."),
     env: { ...(process.env.PATH ? { PATH: process.env.PATH } : {}), HOME: home, USERPROFILE: home, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1", ...env },
     // Windows has no signal a server can catch: the desktop closes it over this channel, and so does signalServer below.
     stdio: process.platform === "win32" ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],

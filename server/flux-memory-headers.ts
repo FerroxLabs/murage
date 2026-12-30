@@ -21,10 +21,7 @@ import { fluxRouteFor, registerBusyloopPayloadSite } from "../shared/flux-route.
 // NEVER sent: x-flux-memory-scope (the old name) and `required`. A lint test
 // and `assertNoForbiddenFluxHeaders` enforce it.
 //
-// x-flux-memory-space / x-flux-memory-read are computed here from Murage's
-// spaces but only sent while the `spaces` flag is on. It defaults OFF: Flux
-// returns no memory for them until its spaces PR ships, so turning it on later
-// is one switch (`MURAGE_FLUX_MEMORY_SPACES=1` or `setFluxMemorySettings`).
+// Bot-space reads follow the owner switch unless configuration overrides them.
 import { createHmac } from "node:crypto";
 
 import type { DriverKind, SendTurnInput } from "./contracts.ts";
@@ -70,7 +67,7 @@ export interface FluxMemorySettings {
   inject: "on" | "off";
   /** After the gates: owner turns send off/off too (Murage's local bundle carries memory). */
   ownerMemory: "on" | "off";
-  /** Send x-flux-memory-space / -read. Default OFF until Flux's spaces PR ships. */
+  /** Send x-flux-memory-space / -read. Follows the owner switch by default. */
   spaces: boolean;
   /** "Use Flux memory" (lane 2.2), the owner's switch in Settings: off sends off/off on owner turns too. Absent = on. */
   external?: boolean;
@@ -109,13 +106,14 @@ export function setFluxMemoryConfig(next: FluxMemoryConfig | undefined): void {
 export function fluxMemorySettings(env: NodeJS.ProcessEnv = process.env): FluxMemorySettings {
   const flag = (envValue: string | undefined, fromConfig: boolean | undefined, dflt: boolean): boolean =>
     onValue(envValue) ? true : offValue(envValue) ? false : (fromConfig ?? dflt);
+  const external = override.external ?? fluxExternalMemoryOn();
   return {
     // MURAGE_FLUX_MEMORY=off is the kill switch; config.enabled=false is the same switch.
     killSwitch: override.killSwitch ?? !flag(env.MURAGE_FLUX_MEMORY, configLayer.enabled, true),
     inject: override.inject ?? (flag(env.MURAGE_FLUX_MEMORY_INJECT, configLayer.inject, true) ? "on" : "off"),
     ownerMemory: override.ownerMemory ?? (flag(env.MURAGE_FLUX_MEMORY_OWNER, configLayer.owner, true) ? "on" : "off"),
-    spaces: override.spaces ?? flag(env.MURAGE_FLUX_MEMORY_SPACES, configLayer.spaces, false),
-    external: override.external ?? fluxExternalMemoryOn(),
+    spaces: override.spaces ?? flag(env.MURAGE_FLUX_MEMORY_SPACES, configLayer.spaces, external),
+    external,
   };
 }
 
@@ -245,10 +243,10 @@ export const FLUX_MEMORY_UNKNOWN: FluxMemoryContext = Object.freeze({ audience: 
  * non-owner here. Background is never the owner's.
  */
 export function fluxMemoryContextForTurn(
-  turn: Pick<SendTurnInput, "background" | "prewarm" | "warmIdentity" | "fluxCaptureHold" | "fluxReadSpaces"> | undefined,
+  turn: Pick<SendTurnInput, "background" | "prewarm" | "warmIdentity" | "fluxCaptureHold" | "fluxMemoryDisabled" | "fluxReadSpaces"> | undefined,
   extra: Pick<FluxMemoryContext, "asksFirst" | "spaces"> = {},
 ): FluxMemoryContext {
-  if (!turn) return FLUX_MEMORY_UNKNOWN;
+  if (!turn || turn.fluxMemoryDisabled) return FLUX_MEMORY_UNKNOWN;
   if (turn.background) return { audience: "background" };
   const identity = turn.warmIdentity;
   // A prewarm sends no request, so its headers only fix the contract of the

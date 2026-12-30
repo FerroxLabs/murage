@@ -879,10 +879,12 @@ it.each(['Codex Default', 'images not sent', 'engine held', 'stale model', 'drop
       await w.fixture.restart(); await w.login();
       await send('Answer before the queued fixture.', true);
       await expect.poll(prompt, { timeout: 30_000 }).toContain('Answer before the queued fixture.');
-      writeFileSync(arm, 'hold');
-      expect((await send(input)).queued).toBe(true);
-      await new Promise(resolve => setTimeout(resolve, Math.max(0, resetsAt - Date.now() + 1)));
       writeFileSync(gate, 'release blocker');
+      await expect.poll(async () => (await w.api('GET', '/api/bots?messages=0')).bots.find((row: { id: string }) => row.id === bot.id)?.busy, { timeout: 15_000 }).toBe(false);
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, resetsAt - Date.now() + 1)));
+      // Typed into the free chat: words that waited behind the backup would stay for the owner to send.
+      writeFileSync(arm, 'hold');
+      expect((await send(input, true)).queued).toBe(true);
     } else if (mode === 'folder wait') {
       const holder = (await w.api('POST', `/api/bots/${bot.id}/tasks`, { title: 'Folder holder' })).task;
       const cwd = join(dir, 'shared-project');

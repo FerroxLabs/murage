@@ -1,3 +1,4 @@
+import { BOT_PROFILE_LIMITS } from "../../shared/bot-profile.ts";
 import "../../shared/win-hide-child-process.mjs";
 import { isSkillSwitchAction } from "../../shared/skill-request.ts";
 import {exitEntryWithChildIoReceipt} from "../io-child-receipts.ts";
@@ -507,7 +508,7 @@ const TOOLS = [
     description: `Update a subordinate bot's name, role, instructions or model. Read ${murageToolOnThisServer("get_bot")} first and pass its revision. Instructions apply next turn; model changes wait for active work. Cannot change permissions or the Chief of Staff.`,
     inputSchema: { type: "object", properties: {
       bot_id: { type: "string" }, revision: { type: "string" },
-      name: { type: "string", maxLength: 80 }, role: { type: "string", maxLength: 120 }, instructions: { type: "string", maxLength: 8000 },
+      name: { type: "string", maxLength: 80 }, role: { type: "string", maxLength: 120 }, instructions: { type: "string", maxLength: BOT_PROFILE_LIMITS.description },
       model_selection: { type: "object", properties: { instanceId: { type: "string" }, model: { type: "string" }, effort: { type: "string" }, connectionId: { type: "string" } }, required: ["instanceId", "model"], additionalProperties: false },
     }, required: ["bot_id", "revision"], additionalProperties: false },
   },
@@ -532,7 +533,7 @@ const TOOLS = [
       properties: {
         name: { type: "string", description: "Short, unique display name for the specialist." },
         role: { type: "string", description: "The specialist's job title or role." },
-        instructions: { type: "string", maxLength: 8000, description: "What this specialist is responsible for and how it should work." },
+        instructions: { type: "string", maxLength: BOT_PROFILE_LIMITS.description, description: "What this specialist is responsible for and how it should work." },
         model_selection: { type: "object", properties: { instanceId: { type: "string" }, model: { type: "string" }, effort: { type: "string" }, connectionId: { type: "string" } }, required: ["instanceId", "model"], additionalProperties: false },
         section: {
           type: "string",

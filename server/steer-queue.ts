@@ -222,7 +222,7 @@ export function drainSteeredMessages<Command>(
   ) => void | Promise<unknown>,
   /** Holds a queue the thread's own busy flag cannot see, such as the bot
    * speaking in a room turn (upstream OpenMausBot #1664). */
-  isBlocked?: (botId: string, threadId: string) => boolean,
+  isBlocked?: (botId: string, threadId: string, waiting: readonly SendRow[]) => boolean,
   /** The images a held line binds to the conversation as it lands, exactly
    * as a line sent to an idle bot does (turn-images.ts promote). */
   bindAttachments?: (threadId: string, text: string) => NonNullable<Message["attachments"]>,
@@ -252,7 +252,7 @@ export function drainSteeredMessages<Command>(
       return false;
     }
     if (store.taskByThread ? store.taskByThread(bot.id, threadId)?.busy : bot.busy) return stop("the bot is working in this chat");
-    if (isBlocked?.(first.ownerId, threadId)) return stop("the bot is speaking in a room, Murage is closing, or a refusal is not written yet");
+    if (isBlocked?.(first.ownerId, threadId, waiting)) return stop("a room, closing, a pending refusal or a Forget holds this queue");
     if (starting.has(threadId)) return stop("an earlier message is being started");
     // a re-queued start goes again only once its back-off has passed (its timer tries it then)
     const retry = retries.get(threadId);

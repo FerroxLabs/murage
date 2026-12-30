@@ -154,7 +154,7 @@ function scopedGeminiRoot(sourceHome: string, botId?: string, noLimits = false):
 
 /** The folder that holds the owner's `.gemini`: the home their environment names for Gemini (GEMINI_CLI_HOME, Gemini's own documented
  *  setting), else their HOME. A home already scoped by Murage (a probe's shared scope) answers with the owner folder it was built from. */
-function ownerGeminiHome(env: Record<string, string | undefined>): string {
+export function ownerGeminiHome(env: Record<string, string | undefined>): string {
   const current = env.GEMINI_CLI_HOME;
   if (current && (current.startsWith(scopedCliHomeRoot("gemini")) || current.startsWith(scopedCliHomeRoot("gemini-no-limits")))) {
     const built = scopeSourceOf(current);

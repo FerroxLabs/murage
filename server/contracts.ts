@@ -12,7 +12,7 @@ import type { EngineKind } from "../shared/app-action-grant.ts";
 import type { LocalSetupFailure, ProviderErrorInfo } from "../shared/provider-error.ts";
 import type { RuntimeErrorDiagnostic } from "../shared/error-diagnostic.ts";
 import type { MemoryBundle } from "../shared/memory.ts";
-import type { NotRunStep } from "../shared/message-visibility.ts";
+import type { FuigoOmissions, NotRunStep } from "../shared/message-visibility.ts";
 import type { QuestionAnswer, QuestionSpec } from "../shared/questions.ts";
 import type { AgentPlanEntry } from "../shared/agent-plan.ts";
 import type { EngineCommand } from "../shared/engine-commands.ts";
@@ -149,6 +149,7 @@ export type RuntimeEvent = RuntimeEventBase &
       }
     | {
         type: "turn.completed";
+        fuigoOmissions?: FuigoOmissions;
         readsComplete?: true;
         helperRow?: import('./turn-settle.ts').HelperRow;
         ok: boolean;
@@ -445,7 +446,15 @@ export interface BuiltEngineInput {
 /** A prewarm's identity check, synchronous and in memory: throws (PrewarmRefused) when this launch may not resume `cursor` (null: a fresh
  * session). Nothing is spawned then and the spare ends `lost fence:<reason>`. */
 export type PrewarmFence = (cursor: string | null) => void;
+/** What a turn's launch really used, once the driver settled every address, key and account. "given": the connection, key or local server
+ * the turn was sent with, nothing over it. "login": the engine's own sign-in. aws: the bound AWS account. A driver that cannot say it
+ * plainly says "unknown", or nothing. */
+export type TurnPaidBy = "given" | "login" | "unknown" | { aws: string };
+
+export type ReplayRecord = { id: string; version: number; text: string };
 export interface SendTurnInput {
+  /** Told before the turn starts or reuses a process, at every launch. */
+  onPaidBy?: (used: TurnPaidBy) => void;
   /** Server-owned readiness of this ordinary conversation dispatch. */
   recall?: import('./memory/recall-readiness.ts').RecallMode;
   /** Server-only: what the dispatch log says recall did (recall-readiness.ts recallLogLabel); removed before the adapter receives it. */
@@ -547,6 +556,8 @@ export interface SendTurnInput {
   /** The thread holds a bank, card or id number (flux-capture-hold.ts), or this turn's text does: Flux Memory capture off, inject on.
    * Set by the server where the turn is sent (index.ts sendProjectUsageTurn). */
   fluxCaptureHold?: boolean;
+  /** This turn may use neither explicit nor implicit Flux memory. */
+  fluxMemoryDisabled?: boolean;
   /** The Flux spaces this owner turn reads back (the bot's capture space), stamped where the turn is sent (index.ts sendProjectUsageTurn)
    * only for a driver that declares `fluxEnvelope`, so Flux returns the one memory block. Absent = no read header. */
   fluxReadSpaces?: string[];
@@ -587,7 +598,7 @@ export interface SendTurnInput {
   onEngineWrite?: () => void;
   /** H76-FORGET: a driver that sends the whole conversation again at every round (openai-chat) calls this synchronously before each round's
    *  write, ahead of beforeSubmit; it throws to refuse that round. Unlike beforeSubmit's memory checks it keeps asking after onEngineWrite. */
-  beforeRound?: () => "forget" | void; // "forget" requires a fresh, stateless answer with no replay.
+  beforeRound?: (reads?: () => ReplayRecord[]) => "forget" | string[] | void; // Fresh answer ("forget"), or text to omit from replay.
   transcript?: Array<{ id?: string; role: "user" | "assistant"; text: string;
     /** Run header (turn-context.ts runHeaders): on the first reply of a run written on an engine, the line saying so. */
     header?: string }>;
@@ -818,6 +829,8 @@ export interface TurnStartResult {
   /** X3 P-SPAWN (A:17-25): the folder this turn's engine process was handed at spawn, set from the exact variable
    * passed to spawn. Absent when the driver does not return it: the shell record then starts unknown. */
   spawnCwd?: string;
+  /** A Stop ended this turn before the engine was asked anything: nothing is left to close. */
+  unsent?: true;
 }
 
 /** What `ProviderAdapter.holdIdle` returns: how to let the adapter keep or warm engines again, and whether every idle one is gone. */
@@ -961,7 +974,7 @@ export interface ProviderAdapter<Delivery extends RequestOutcome | RequestDelive
   prewarm?(threadId: ThreadId, opts?: { fence?: PrewarmFence }): Promise<boolean>;
   /** Request a stop. A driver that can observe teardown resolves with a
    * ProviderStopResult (A2); `void` is the legacy "requested, not observed". */
-  interruptTurn(threadId: ThreadId, turnId?: TurnId): Promise<void | ProviderStopResult>;
+  interruptTurn(threadId: ThreadId, turnId?: TurnId, trigger?: "stop"): Promise<void | ProviderStopResult>;
   /** Optional (A2): resolves once the provider process that served this
    * turn has closed after its terminal event, or `closeConfirmed:false` at
    * the driver's bounded deadline. Drivers that deliberately retain a live
@@ -1203,6 +1216,9 @@ export interface ProviderInstance {
   readonly customEndpoint?: boolean;
   /** Refresh a live catalog without recreating the provider instance. */
   readonly refreshModels?: (options?: ModelRefreshOptions) => Promise<void>;
+  /** The environment that names this engine's account, as an ordinary chat gets it. Sign-in and what is shown about the account
+   *  read it. Holds the owner's own values: never logged, never sent to a window. */
+  readonly accountEnvironment?: () => Promise<Record<string, string | undefined>>;
   readonly adapter: ProviderAdapter;
   /** S3 exposes bound strict methods from the SAME engine session and dedup
    * map as adapter. S4 uses this capability for DecisionTransport; absence

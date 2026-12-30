@@ -29,6 +29,7 @@ export function openInstallationRecoveryWindow({ BrowserWindow, ipcMain, dialog,
     return result;
   });
   const controller = createInstallationRecoveryController({
+    verifyEncrypted,
     isTrustedSender: trusted, isAvailable, canRestoreSeparate, canSetAsideForeign, setAsideForeign, canCaptureSeparate, runCaptureSeparate, planSeparate, runSeparate, runEncryptedSeparate, encryptedAvailable, retainedDestination, noteBackup, run: runAndFollow, retry, relaunchAfterRestore, updatePause, updateBackup, returnRevoked, openDiagnostics,
     confirmUpdate: async () => {
       const words=context.updateMessages;

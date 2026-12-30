@@ -113,7 +113,7 @@ import { DATA_DIR, stripCapturedProviderEnv, stripRoutingEnv, stripWorkspaceCred
 import { CLAUDE_SETTINGS_ENV_ALLOWLIST_2_1_305 } from "./claude-settings-env-allowlist-2.1.305.ts";
 import { CLAUDE_SIGNIN_ANSWERS_FILE, ClaudeSigninAnswers, type ClaudeSigninScope } from "./claude-signin-answers.ts";
 import { writeFileAtomic } from "../atomic.ts";
-import { augmentedPath, envGeneration } from "../env-path.ts";
+import { augmentedPath, envGeneration, ownerEnvOnce, ownerEnvPending } from "../env-path.ts";
 import { engineLaunchFile } from "./isolation-cache.ts";
 import { HOOK_ASK_BOUND_MS } from "./codex-hook.ts";
 import { CLAUDE_BASH_WIPE_CALLBACK, CLAUDE_BASH_WIPE_HOOK, relayClaudeBash } from './claude-bash-hook.ts';
@@ -158,6 +158,7 @@ import type {
   RuntimeEvent,
   RuntimeEventListener,
   SendTurnInput,
+  TurnPaidBy,
 } from "../contracts.ts";
 import { computerProxyEnv } from "../container-computer.ts";
 import { CLAUDE_DRIVER_KIND, newEventId, newId } from "../contracts.ts";
@@ -217,7 +218,7 @@ import { inProjectCheck, realDir, realPathInOrder, walkRoot } from "../../shared
 import { gateHit } from "../../shared/gate-files.ts";
 import { relative as relativePath } from "node:path";
 import { SENSITIVE_TEXT, claudeSensitiveAskRules } from "../../shared/sensitive-paths.ts";
-import { execEnvHanded, execEnvNow, handedEngineEnv, ownedTurnNames, type HandedEnv } from "../engine-env.ts";
+import { chatAccountEnv, execEnvHanded, execEnvNow, handedEngineEnv, ownedTurnNames, type HandedEnv } from "../engine-env.ts";
 import { gitBashDiscovery, type GitBashFound, type GitBashMiss } from "../tool-discovery.ts";
 import { ABSENT_PINS, ENV_PINS } from "../../shared/arg-vocabulary.ts";
 import { ClaudeGateRecord, ClaudeOverlayStore } from "./claude-private.ts";
@@ -225,7 +226,7 @@ import { LocalSetupError } from "../local-setup-failure.ts";
 import { TurnRefusal } from "./turn-refusal.ts";
 import { NarrowDenials } from "../narrow-denials.ts";
 import { appendDecision } from "../decision-log.ts";
-import { EXEC_ENV_FILE, EXEC_KEEP, EXEC_NONCE, execDiagCount, execEnvFilePath, execKeepHead, newestShellSnapshot, snapshotPathMissing, pathMissingLine, murageExecPrefix, newExecNonce, readExecFlag, watchExecFlag, withExecKeep, writeExecEnvFile, type ExecFlag } from "./murage-exec.ts";
+import { SHAPES_SOURCE, EXEC_ENV_FILE, EXEC_KEEP, EXEC_NONCE, execDiagCount, execEnvFilePath, execKeepHead, newestShellSnapshot, snapshotPathMissing, pathMissingLine, murageExecPrefix, newExecNonce, readExecFlag, watchExecFlag, withExecKeep, writeExecEnvFile, type ExecFlag } from "./murage-exec.ts";
 import { noteFrontMatterFallback, observeIsolationScan } from "../health/isolation-observer.ts";
 import { engineNotClosedSentence, sendRefusedNotClosedSentence } from "../direct-late-close.ts";
 
@@ -250,6 +251,7 @@ export function claudeSignedIn(
  * lost login, and the snapshot must offer the update rather than a sign-in. `error` is the CLI's
  * own words (stderr or the spawn error) when it gave no status at all. */
 export interface ClaudeAuthStatus {
+  firstParty?: true;
   signedIn?: boolean;
   /** How the login is billed, from the CLI's own `authMethod`; absent when the CLI did not say or said something new. */
   billing?: "metered" | "subscription";
@@ -270,6 +272,11 @@ export function claudeBillingOf(authMethod: unknown): "metered" | "subscription"
   return undefined;
 }
 
+// This proof belongs to the exact login reading and never leaves the server.
+const firstPartyLogins = new WeakMap<ProviderSnapshot, string>();
+/** The account of a first-party login, digested ("" when the CLI named none). Undefined: not a first-party login. */
+export const claudeFirstParty = (snapshot: ProviderSnapshot): string | undefined => firstPartyLogins.get(snapshot);
+
 /** One Claude sign-in per configured engine on this computer (plan-usage-report.ts parsePlanSubject). */
 export const claudePlanSubject = (instanceId: string): string => `claude:${instanceId}:owner`;
 
@@ -286,10 +293,11 @@ export function claudeAuthStatus(
         const status: unknown = killed ? undefined : registerBusyloopPayloadSite("read", JSON.parse(stdout));
         if (typeof status === "object" && status !== null && "loggedIn" in status && typeof status.loggedIn === "boolean") {
           const signedIn = status.loggedIn;
-          const billing = signedIn ? claudeBillingOf((status as { authMethod?: unknown }).authMethod) : undefined;
-          const { email, orgId } = status as { email?: unknown; orgId?: unknown };
+          const { apiProvider, authMethod, email, orgId } = status as Record<string, unknown>;
+          const billing = signedIn ? claudeBillingOf(authMethod) : undefined;
           const signIn = signedIn && (email || orgId) ? createHash("sha256").update(JSON.stringify([email, orgId])).digest("hex") : undefined;
-          resolve({ signedIn, ...(billing ? { billing } : {}), ...(signIn ? { signIn } : {}) });
+          const firstParty = signedIn && apiProvider === "firstParty" && (billing === "subscription" || authMethod === "api_key");
+          resolve({ signedIn, ...(firstParty ? { firstParty: true as const } : {}), ...(billing ? { billing } : {}), ...(signIn ? { signIn } : {}) });
           return;
         }
       } catch { /* no status: read the failure below */ }
@@ -1945,6 +1953,8 @@ const execMemoryKey = (cli: string | null, shell: string): string => `${cli ?? "
 /** C2 widened: a map holding one of these puts the thread on the floor (bash imports BASH_FUNC_*; SHELLOPTS, BASHOPTS). */
 const execFloorName = (name: string): boolean => /^BASH_FUNC_/.test(name) || name === "SHELLOPTS" || name === "BASHOPTS";
 
+// An unreviewed builder starts on the same conservative path as a previously refused one.
+const checkedBuilders = new Set((/^# Checked 2\.1 patches: ([0-9 ]+)$/m.exec(SHAPES_SOURCE)?.[1] ?? "").split(" ").map(patch => "2.1." + patch));
 /** X3: PROVEN at a murage-exec spawn. 1 only when the thread has no flag, (CLI version, shell) has no remembered refusal,
  * no managed settings file declares hooks (r4.5 B6: read at EVERY spawn; with managed hooks the thread starts on the
  * floor), the shell is bash, and the map holds no C2 name. */
@@ -1955,6 +1965,7 @@ export function claudeExecSpawnProven(input: { threadId: string; cli: string | n
   if (claudeDraftOnlyFacts(input.envs, input.cwd, input.managedPaths).managedHooks) return { proven: false, reason: "managed-hooks" };
   if (!/^bash(\.exe)?$/i.test(win32.basename(input.shell))) return { proven: false, reason: "shell" };
   if (Object.keys(input.map).some(execFloorName)) return { proven: false, reason: "map" };
+  if (!input.cli || !checkedBuilders.has(input.cli)) return { proven: false, reason: "builder" };
   return { proven: true, reason: null };
 }
 
@@ -2583,19 +2594,34 @@ const envOf = (read: Record<string, unknown>): Record<string, unknown> => (read.
 
 /** The names that send Claude's turns to another provider or onto a key. The CLI still reports such a login as its own sign-in
  * (`auth status` says oauth_token for an auth token, Claude Code 2.1.358), so its word alone proves no plan. */
-const CLAUDE_PAID_ELSEWHERE_NAMES: readonly string[] = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY",
-  "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
+const isClaudePaidElsewhereName = (name: string): boolean => isClaudeOwnerRoutingName(name) && /^(ANTHROPIC_(BASE_URL|AUTH_TOKEN|API_KEY)$|CLAUDE_CODE_USE_)/i.test(name);
 /** Whether `env` or the `env` block of any of these settings files carries one of them, set, or a file names a key helper. A file that
- * cannot be read may. */
-export function claudePaidElsewhere(env: Readonly<Record<string, unknown>>, files: readonly string[]): boolean {
+ * cannot be read may, and so may a value that says neither on nor off. */
+export function claudePaidElsewhere(env: Readonly<Record<string, unknown>>, files: readonly string[], counts: (name: string) => boolean = isClaudePaidElsewhereName): boolean {
   const carries = (block: Readonly<Record<string, unknown>>) => Object.entries(block).some(([name, value]) =>
-    CLAUDE_PAID_ELSEWHERE_NAMES.includes(process.platform === "win32" ? name.toUpperCase() : name) && value !== undefined && value !== null && !["", "0", "false"].includes(String(value)));
+    counts(name) && value !== undefined && !["", "0", "false"].includes(String(value)));
   return carries(env) || files.some((file) => { const read = settingsEnvBlock(file); return "cannot" in read || !!read.apiKeyHelper || carries(envOf(read)); });
 }
-/** The same for the settings a chat's folder brings along (project and local): a No limits turn runs with them. */
-export function claudeFolderPaidElsewhere(cwd: string): boolean {
+/** What a launch runs on: `chosen` is what Murage picked for the turn, the rest is what the CLI reads, weakest first (the environment it is
+ * handed, the owner's settings, Murage's overlay, managed settings). Anything that moves the address or the key is unknown. */
+export function claudePaidBy(chosen: NodeJS.ProcessEnv, handed: Readonly<Record<string, string>>, owner: readonly string[] = [], overlay: Readonly<Record<string, string>> = {}, managed: readonly string[] = []): TurnPaidBy {
+  const used: Record<string, unknown> = {};
+  const lay = (block: Readonly<Record<string, unknown>>) => { for (const [name, value] of Object.entries(block)) used[process.platform === "win32" ? name.toUpperCase() : name] = value; };
+  const layFiles = (files: readonly string[]) => files.every((file) => { const read = settingsEnvBlock(file); if ("cannot" in read || read.apiKeyHelper) return false; lay(envOf(read)); return true; });
+  lay(handed);
+  if (!layFiles(owner)) return "unknown";
+  lay(overlay);
+  if (!layFiles(managed)) return "unknown";
+  const keys = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"];
+  if (keys.some((name) => String(used[name] ?? "") !== (chosen[name] ?? "")) || claudePaidElsewhere(used, [], (name) => !keys.includes(name) && isClaudePaidElsewhereName(name))) return "unknown";
+  return chosen.ANTHROPIC_BASE_URL ? "given" : "login";
+}
+/** The same for the settings a chat's folder brings along (project and local): a No limits turn runs with them. `anySignIn`: every name
+ * that changes how Claude signs in or routes counts, not only those that say who is paid. */
+export function claudeFolderPaidElsewhere(cwd: string, anySignIn = false): boolean {
   // named here, not taken from claudeSettingsEnvFiles: in the home folder a named account's project file is the default account's own file
-  return claudePaidElsewhere({}, [join(cwd, ".claude", "settings.json"), ...[cwd, ...claudeGitRoots(cwd)].map((root) => join(root, ".claude", "settings.local.json"))]);
+  return claudePaidElsewhere({}, [join(cwd, ".claude", "settings.json"), ...[cwd, ...claudeGitRoots(cwd)].map((root) => join(root, ".claude", "settings.local.json"))],
+    anySignIn ? (name) => isClaudeSigninEnvName(name) : undefined);
 }
 
 /** L2W #6670 (3): the name whose effective non-empty value makes a Claude engine single-use (the CLI reads the owner's files
@@ -2818,21 +2844,25 @@ export function claudeOverlayEnv(platform: NodeJS.Platform, mode: ClaudeShellMod
  * owner's captured environment, the pins written on it, the absence pins taken out, the names this account owns put back),
  * never the raw owner environment. */
 export async function claudeProbeEnv(env: NodeJS.ProcessEnv, configDir: string | undefined, cwd: string = process.cwd()): Promise<NodeJS.ProcessEnv> {
+  return (await handedEngineEnv({ cwd, ...claudeHand(env, configDir) }, env)).env;
+}
+
+/** How a Claude child's own environment is merged with the login shell's (handedEngineEnv): what the shell's map loses, and
+ * the names this driver puts back over it. */
+function claudeHand(env: NodeJS.ProcessEnv, configDir: string | undefined) {
   const baseline: NodeJS.ProcessEnv = process.env;
   const names: Record<string, string> = {};
   for (const [name, value] of Object.entries(env)) if (typeof value === "string" && name !== "PATH" && baseline[name] !== value) names[name] = value;
   const stripOwned = (map: Record<string, string | undefined>) => stripClaudeOwnedEnv(map, process.env.MURAGE_CLOUD_ROLE === "home" ? undefined : configDir);
-  const handed = await handedEngineEnv({
-    cwd,
-    strip: (map) => {
+  return {
+    strip: (map: Record<string, string>) => {
       for (const name of Object.keys(baseline)) if (!(name in env)) delete map[name];
       stripOwned(map);
       delete map.CLAUDE_ENV_FILE;
       return map;
     },
     extra: { ...ownedTurnNames(env, stripOwned), ...names },
-  }, env);
-  return handed.env;
+  };
 }
 
 // ---- WIN-NOBASH-DESIGN-r2 14.3 item 2: the sign-in hold --------------------------------------------------------------------
@@ -3499,26 +3529,39 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         });
       } };
     };
-    const catalogEnv: Record<string, string | undefined> = accountEnvironment();
+    const accountOf = () => {
+      const env = claudeEnvironment(undefined, accountEnvironment());
+      return chatAccountEnv(env, claudeHand(env, config.configDir));
+    };
+    const chatAccount = async () => (await accountOf()).env;
     // readClaudeModelCatalog reads `env.ANTHROPIC_MODEL` into an extra picker
     // row; an ambient one from a provider switcher would offer a phantom model
     // the spawned CLI is never pointed at.
-    stripRoutingEnv(catalogEnv);
     let models = config.bedrock ? bedrockModelCatalog() : STATIC_CLAUDE_MODELS;
-    const refreshModels = async () => {
+    /** The list came from an account that may not be a chat's: read again once the login shell has been read. */
+    let provisional = false;
+    const refreshModels = async (atStart = false) => {
       try {
+        // Loading the engines never waits for the owner's shell.
+        const env = atStart ? accountEnvironment() : undefined;
+        const account = env && ownerEnvPending() ? { env, unread: true } : await accountOf();
+        const catalogEnv: Record<string, string | undefined> = { ...account.env };
+        stripRoutingEnv(catalogEnv);
+        provisional = account.unread;
         // Local rows only after a Local models test proved /v1/messages (spec E3).
         const resolved = await mergeLocalInject(readClaudeModelCatalog(catalogEnv), catalogEnv, fetch, { driver: DRIVER_KIND });
         // Flux rows are gated on claudeAgent having an implemented surface AND
         // a configured key; the key is read from config/process.env, never
-        // from catalogEnv, which is frozen at create().
+        // from catalogEnv.
         if (config.bedrock) models = bedrockModelCatalog(resolved.options);
         else if (resolved.options.length) models = mergeFluxCatalog(resolved, DRIVER_KIND);
       } catch {
         // Keep the last usable catalog when settings.json is unreadable.
       }
     };
-    await refreshModels();
+    accountEnvironment(); // a named account whose folder is not available fails the load here, not at its first turn
+    await refreshModels(true);
+    if (provisional) void ownerEnvOnce().then(() => refreshModels());
     const answerTransport = new RequestTransport();
     const listeners = new Set<RuntimeEventListener>();
     // one active turn per thread; a second send while busy is a caller bug
@@ -4303,7 +4346,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
      * notice: `chipTurn` gives the turn to show it on (a kept process starts
      * its turn then), or null where there is none. */
     /** `loading`: optional servers still connecting when the gate ended. The turn is not held for them; the bot is told once. */
-    interface GateOutcome { missing: string[]; readiness: McpReadiness; required: string[]; loading: string[] }
+    interface GateOutcome { approvalsRecovered?: boolean; approvalsMissing?: boolean; missing: string[]; readiness: McpReadiness; required: string[]; loading: string[] }
     const gateMcpServers = async (s: Session, threadId: string, servers: string[], chipTurn: () => string | null, stopped: () => boolean, kept = false): Promise<GateOutcome> => {
       const plan = splitMcpServers(servers);
       const requiredLabels = unavailableLabels(plan.required);
@@ -4350,11 +4393,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       }
       if (outcome.stopped) return { missing: [], readiness: "ready", required: requiredLabels, loading: [] };
       const loading = outcome.notConnected.filter(({ name, state }) => state === "pending" && plan.optional.includes(name)).map(({ name }) => name);
-      return { missing: unavailableLabels(outcome.missing), readiness: outcome.readiness, required: requiredLabels, loading };
+      return { approvalsRecovered: outcome.approvalsRecovered, approvalsMissing: outcome.missing.includes("muragebox"), missing: unavailableLabels(outcome.missing), readiness: outcome.readiness, required: requiredLabels, loading };
     };
     /** The prompt with the plain notice in front when required tools are missing. */
     const withToolsNotice = (text: string, gate: GateOutcome, engineCommand: boolean, relay?: CliMountRelay): string => {
       if (engineCommand) return text;
+      if (gate.approvalsRecovered) text = `[Murage: The approvals connection is ready. Permission rules are unchanged.]\n\n${text}`;
       const down = relay?.ownerServersDown() ?? [];
       const known = down.length ? `${ownerServersDownNotice(down)}\n\n${text}` : text;
       const loading = gate.loading.filter(name => !down.some(server => server.name === name));
@@ -4956,7 +5000,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // routes every custom tool call through the muragebox permission broker
       // into an Allow/Deny card. Reserved names were filtered upstream;
       // skip any residual collision instead of clobbering a built-in.
-      for (const mount of customMountEntries(turn.integrations?.custom, (name) => name in mcpServers)) {
+      for (const mount of customMountEntries(turn.integrations?.custom, (name) => Object.hasOwn(mcpServers, name))) {
         // Rule 11: a name holding `__` cannot be told apart from its tools, so it is not mounted.
         if (mount.name.includes("__")) continue;
         customMountNames.add(mount.name);
@@ -5146,6 +5190,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       let idleCompact: ClaudeIdleCompactInputs = { handed: handed.env[CLAUDE_IDLE_COMPACT_NAME], files: [] };
       let overlayText: string | null = null;
       let signinSkipped = false;
+      let paidBy: TurnPaidBy = bedrockLaunched ? { aws: bedrockLaunched.binding.accountId } : claudePaidBy(env, handed.env);
       // DRAFT-ONLY-ALLOWLIST-104 R2/R6: a draft-only turn is judged again here, on the facts as they are now, before every spawn
       // (first launch, relaunch, prewarm): a managed hook or MCP policy, or an executable helper in any settings file this launch
       // loads, refuses it with the owner line and nothing is started.
@@ -5195,6 +5240,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           }
           assertSoleDispatch();
         }
+        // A repository's own sign-in, let through, pays from an account Murage never chose.
+        if (!bedrockLaunched) paidBy = signin && !signinSkipped ? "unknown"
+          : claudePaidBy(env, handed.env, settingsFiles.filter((file) => file.source === "user").map((file) => file.path), overlayEnv, managedFiles);
         // M9 FENCE: the last awaited step before spawn, after any sign-in card (a re-bind while the card was pending is R4).
         if (bedrockLaunched) {
           const fenced = bedrockFence(instanceId, bedrockLaunched);
@@ -5271,6 +5319,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         ...(bedrockLaunched ? { bedrock: { profile: bedrockLaunched.binding.profile, region: bedrockLaunched.binding.region, accountId: bedrockLaunched.binding.accountId, epoch: bedrockLaunched.binding.epoch } } : {}),
       });
       warmKeyObserverForTests?.(warm, { mcp: mcpPart });
+      turn.onPaidBy?.(paidBy);
 
       // Reuse the live process when it is idle, unchanged, and is the session
       // the harness wants resumed. Anything else: close it and spawn fresh
@@ -7394,6 +7443,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         return { turnId };
       }
       if (session.turn !== launchTurn || session.closing || session.child.exitCode !== null || !!session.child.signalCode) { turn.attemptNotWritten?.(launchAttempt); return { turnId }; }
+      // Mounted reuse already requires every connection at the S2 barrier. A cold prompt needs its permission broker too.
+      if (mcpGate.approvalsMissing) {
+        turn.attemptNotWritten?.(launchAttempt);
+        turnError({ message: `${ENGINE} couldn't connect to Murage for approvals. Nothing was sent. Try again in a moment.` });
+        void settle(false, "mcp_unavailable");
+        return { turnId };
+      }
       // The wait was an await after the fence above: the fence runs again, with
       // none between it and the write. A refusal writes nothing and ends this
       // process; the turn is the harness's to re-run.
@@ -7624,7 +7680,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const env = claudeEnvironment(undefined, accountEnvironment());
       // item 5: both probes run on the handed map a turn gets, never the raw owner environment
       let probeEnv: NodeJS.ProcessEnv;
-      try { probeEnv = await claudeProbeEnv(env, config.configDir); }
+      // A login shell that failed is run again by the next launch or Check again, never by a status question.
+      const account = await accountOf();
+      if (provisional && !account.unread) void refreshModels();
+      try { probeEnv = account.unread ? account.env as NodeJS.ProcessEnv : await claudeProbeEnv(env, config.configDir); }
       catch (error) { return { state: "unavailable", reason: `Murage could not prepare Claude's environment: ${(error as Error).message}` }; }
       // M9: the probe gets the stripped env and the bound profile, never STS (makes no model call)
       const bound = config.bedrock ? bedrockRuntime()?.bindings.read(instanceId) ?? null : null;
@@ -7647,6 +7706,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // a lost login: the CLI's own words, and "not verified" rather than "sign in", so chat stays open.
       // How it bills is unknown too, so neither "subscription" nor "API key" is claimed.
       if (auth.signedIn === undefined) return { state: "available", version, authUnverified: true, reason: auth.error };
+      // The login shell was not read: the next launch reads it again and may run on another account.
+      if (account.unread) return { state: "available", version, authUnverified: true };
       const authenticated = auth.signedIn;
       planUsageService.claudeSignIn(claudePlanSubject(instanceId), authenticated && auth.billing !== "metered" ? auth.signIn ?? "" : undefined);
       // Cloud home: the launcher holds a long-lived token; offer its renewal before it lapses.
@@ -7657,8 +7718,15 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // The owner's settings can still send the turn to another provider: then a "subscription" is not claimed either.
       const planUnproven = auth.billing === "subscription" && claudePaidElsewhere(probeEnv,
         [...claudeSettingsEnvFiles(probeEnv, process.cwd()).filter((file) => file.source === "user").map((file) => file.path), ...claudeManagedSettingsFiles()]);
-      return { state: "available", version, authenticated, ...(auth.billing && !planUnproven ? { billing: auth.billing } : {}), ...(renewSignIn ? { renewSignIn: true } : {}) };
+      const reading: ProviderSnapshot = { state: "available", version, authenticated, ...(auth.billing && !planUnproven ? { billing: auth.billing } : {}), ...(renewSignIn ? { renewSignIn: true } : {}) };
+      if (auth.firstParty) firstPartyLogins.set(reading, auth.signIn ?? "");
+      return reading;
     };
+
+    // The check runs the claude program, so to a conversation deletion it reads as Claude being open: it goes through the gate the deletion
+    // pauses and waits on (engine-one-shots.ts). Asked for during a deletion, the last answer is given rather than held until it ends.
+    let lastSnapshot: ProviderSnapshot | undefined;
+    const gatedSnapshot = async (): Promise<ProviderSnapshot> => lastSnapshot && oneShots.isPaused("claude") ? lastSnapshot : lastSnapshot = await oneShots.run("claude", undefined, snapshot);
 
     /** One-shot Claude call with the prompt on stdin, never argv. Approval
      * summaries can contain paths, commands, or secrets, so the generic
@@ -7697,20 +7765,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const isolation = process.env.MURAGE_CLOUD_ROLE === "home" ? [] : claudeIsolation(turnEnv, cwd);
       // Rule 74: the review CLI is handed the pins like a turn, on the finished map (a Cloud home: on top of this call's
       // cloudTurnEnvironment map, which handedEngineEnv refuses to be handed without).
-      const baseline: NodeJS.ProcessEnv = process.env;
-      const names: Record<string, string> = {};
-      for (const [name, value] of Object.entries(turnEnv)) if (typeof value === "string" && name !== "PATH" && baseline[name] !== value) names[name] = value;
-      const stripOwned = (map: Record<string, string | undefined>) => stripClaudeOwnedEnv(map, process.env.MURAGE_CLOUD_ROLE === "home" ? undefined : config.configDir);
-      const handed = await handedEngineEnv({
-        cwd,
-        strip: (map) => {
-          for (const name of Object.keys(baseline)) if (!(name in turnEnv)) delete map[name];
-          stripOwned(map);
-          delete map.CLAUDE_ENV_FILE;
-          return map;
-        },
-        extra: { ...ownedTurnNames(turnEnv, stripOwned), ...names },
-      }, turnEnv);
+      const handed = await handedEngineEnv({ cwd, ...claudeHand(turnEnv, config.configDir) }, turnEnv);
       const env = handed.env;
       // M9: the review CLI is a Bedrock launch like a turn (same identity check, R7, Delete and Set).
       const bedrockLaunched = await bedrockStep(env, cwd, signal, true);
@@ -7835,8 +7890,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       get models() {
         return models;
       },
-      refreshModels,
-      snapshot,
+      refreshModels: () => refreshModels(),
+      // A named account that cannot be used throws here, as its turns do.
+      accountEnvironment: chatAccount,
+      snapshot: gatedSnapshot,
       adapter: {
         provider: DRIVER_KIND,
         mcpToolSurface: CLAUDE_TOOL_SURFACE,

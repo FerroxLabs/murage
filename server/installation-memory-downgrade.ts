@@ -1,3 +1,4 @@
+import { clearAlarmConsent } from "./phones/alarm-consent.ts";
 import { dropSessionProofSchema } from './memory/session-proof-schema.ts';
 import { channelLedgerStores, exportChannelLedgersForDowngrade } from "./channels/delivery-ledger-store.ts";
 import { writeSignalFileAtomic } from "./channels/signal/private-writer.ts";
@@ -260,7 +261,7 @@ export function resetIncarnatedSessionCursors(root: string, db: DatabaseSync): n
  * The engine index pass mark (engine-index-pass-1026, conversation-deletion.ts INDEX_PASS_MARK) is never restored and a missing mark means the
  * next 1.0.26 start runs that pass once more; 1.0.2 never reads it.
  * The Cloud-only names are never on a desktop that reinstalls 1.0.2. */
-export const DATA_DIR_NAMES_AFTER_102 = ["browser-window", "model-catalogs", "claude-private", "claude-signin-answers.json", "data-version.json", "draft-only-cwd", "email-capabilities.json", "email-capabilities.json.tmp", "env", "feedback-install-id", "frozen-replies-recovery.json", "learning-paused-left.json", "memory-model-adopted.json", "memory-model-adopted.json.tmp", "memory-repairs.json", "memory-repairs.json.tmp", "memory-repairs-selfheal.json", "pending-grants.json", "setup-backup.json", "cloud-computer-turns.json", "cloud-computer-turns.json.unreadable", "news-signup.json", "health", "health-key", "sentinel-delivery.json", "power-guard-notice.json", "highlevel", ".signal-owner-only.json", "sentinel-io", "memory-index.db-walstop", "memory-index.db-walok", "memory-index.db-walattempt", "boot-progress.json", "automation-ancestry.json", "handoff-removals.json", "memory-upgrade-copies.json", "memory-upgrade-copies.json.tmp", "chatgpt-refused-models.json", "day-watch.json", "last-boot.json", "running-engines.json", "running-engines.json.tmp", "backup-runs.json", "engine-compaction-marks.json", "hosted-custody.jsonl", "memory-rescue.json", "memory-rescue.json.next", "no-limits-move.json", "flux-model-access.json", "project-exports", "run", "settings-journal.json", "skill-first-seen.db", "skills-bulk", "engine-index-pass-1026"] as const;
+export const DATA_DIR_NAMES_AFTER_102 = ["browser-window", "model-catalogs", "claude-private", "claude-signin-answers.json", "data-version.json", "draft-only-cwd", "email-capabilities.json", "email-capabilities.json.tmp", "env", "feedback-install-id", "frozen-replies-recovery.json", "learning-paused-left.json", "memory-model-adopted.json", "memory-model-adopted.json.tmp", "memory-repairs.json", "memory-repairs.json.tmp", "memory-repairs-selfheal.json", "pending-grants.json", "setup-backup.json", "cloud-computer-turns.json", "cloud-computer-turns.json.unreadable", "news-signup.json", "health", "health-key", "sentinel-delivery.json", "power-guard-notice.json", "highlevel", ".signal-owner-only.json", "sentinel-io", "memory-index.db-walstop", "memory-index.db-walok", "memory-index.db-walattempt", "boot-progress.json", "automation-ancestry.json", "handoff-removals.json", "memory-upgrade-copies.json", "memory-upgrade-copies.json.tmp", "chatgpt-refused-models.json", "day-watch.json", "last-boot.json", "running-engines.json", "running-engines.json.tmp", "backup-runs.json", "engine-compaction-marks.json", "hosted-custody.jsonl", "memory-rescue.json", "memory-rescue.json.next", "no-limits-move.json", "flux-model-access.json", "flux-memory-choice", "project-exports", "run", "settings-journal.json", "skill-first-seen.db", "skills-bulk", "engine-index-pass-1026"] as const;
 /** Owner-kept notes written after 1.0.2 (backed up, so they are not in the derived list above), that 1.0.2's backup does not classify
  * either. The follow-model marker (thread-follow-model.ts) only records that the one-time chat model cleanup ran; 1.0.2 never reads
  * it. Removing it lets 1.0.2 take a backup; a later upgrade runs the cleanup once more, which drops only pins proved equal to the
@@ -557,6 +558,7 @@ function finishNotebookForgets(db: DatabaseSync, dataDir: string): void {
 /** The one place that decides a folder's messages are ready for an older release. 1.0.27 keeps some refusals beside the database (refused-sends.ts) and
  * holds a waiting Send again at its start; an older start knows neither and would send the words. So this version's own start rule holds them first,
  * in one transaction and before any other change of the step back: if that cannot be done, or the refusals cannot be read, nothing is changed.
+ * A second message sent while the bot was working is settled in the same transaction, and this version's record of it leaves (holdForStepBack).
  * A room message taken out of its queue without its line is closed first by the start's rule too: an older start puts it back and sends it. */
 export const STEP_BACK_NOT_SENT = "STEP_BACK_NOT_SENT";
 function holdRefusedSends(db: DatabaseSync, dataDir: string): void {
@@ -565,7 +567,11 @@ function holdRefusedSends(db: DatabaseSync, dataDir: string): void {
     const sends = new SendStore(() => db);
     settleRefusedSendsForStepBack(dataDir, ids => sends.within(() => {
       if (hasTable(db, "room_requests")) closeClaimedOwnerSendsForStepBack(db);
-      sends.holdForStepBack(ids);
+      sends.holdForStepBack(ids, {
+        line: row => db.prepare("SELECT text FROM messages WHERE thread_id=? AND id=?").get(row.threadId, row.messageId!) as { text: string } | undefined,
+        markUncertain: (row, lineId) => { db.prepare("UPDATE messages SET json=json_set(json,'$.steerUnconfirmed',json('true')) WHERE thread_id=? AND id=?").run(row.threadId, lineId); },
+        appendLine: () => { throw new Error("the older version's start writes a missing line"); },
+      });
     }));
   }
   catch (cause) {
@@ -614,6 +620,7 @@ export function stepBackTo1026(dataDir: string): { memoryFormat: { from: number 
     holdRefusedSends(db, dataDir);
     finishNotebookForgets(db, dataDir);
     dropSkillChanges();
+    clearAlarmConsent(db);
     return { memoryFormat: { from: format, to: format } };
   } finally { db.close(); }
 }
@@ -650,6 +657,7 @@ export function stepBackMemoryFormatTo15(dataDir: string): { memoryFormat: { fro
     // there and a new upgrade: the stamp changes first. A chat deleted there leaves words in the engine index files, and a Forget there does
     // not reach the 1.0.26 project update's copy, so the index pass's mark (conversation-deletion.ts INDEX_PASS_MARK) and the copy go: the
     // next 1.0.26 start runs the pass again and makes the copy it needs.
+    clearAlarmConsent(db);
     newForgetStamp(db);
     rmSync(join(dataDir, "engine-index-pass-1026"), { force: true });
     removeProjectUpdateCopy(dataDir);
@@ -921,6 +929,7 @@ export async function downgradeInstallationMemorySchema(dataDir: string, to: Mem
           dropRecallViewSchema(db);
           // The two preflights guard Forget evidence and on-disk recovery before this transaction, including 13-to-13.
           db.exec("DROP TABLE IF EXISTS thread_folder_trust_activity");
+          clearAlarmConsent(db);
           db.exec("DROP TABLE IF EXISTS bot_create_commits");
           endWrite(db, "downgrade_recall_before_compaction");
         } catch (error) { undoWrite(db, "downgrade_recall_before_compaction"); throw error; }

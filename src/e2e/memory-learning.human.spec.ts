@@ -36,7 +36,7 @@ async function openSettingsPage(dialog: Locator, pageName: "General" | "Memory")
     await selector.selectOption({ label: pageName });
     await expect(selector).toHaveValue(pageName.toLowerCase());
   } else {
-    const button = dialog.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: pageName, exact: true });
+    const button = dialog.getByRole("navigation", { name: "Murage settings" }).getByRole("button", { name: pageName, exact: true });
     await expect(button).toBeVisible();
     await button.click();
   }
@@ -46,10 +46,12 @@ test("a fresh desktop shows learning immediately and saves per-bot choices", asy
   await page.addInitScript(() => { localStorage.setItem("murage-email-gate", "skipped"); localStorage.setItem("murage-flux-invite-dismissed", "1"); localStorage.setItem("help.seen.chat.level-chip", "1"); });
   await page.goto(origin); await dismissFirstRunWelcome(page);
   const sidebar = await openSidebar(page); await sidebar.getByRole("button", { name: "App settings", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  const dialog = page.getByRole("region", { name: "Settings", exact: true });
   await openSettingsPage(dialog, "General");
   await expect(dialog.getByRole("switch", { name: "Advanced mode", exact: true })).toBeChecked();
-  await dialog.getByRole("textbox", { name: "Search settings" }).fill("learning");
+  const search = dialog.getByRole("button", { name: "Search settings", exact: true });
+  if (await search.isVisible()) await search.click();
+  await dialog.getByRole("searchbox", { name: "Search settings" }).fill("learning");
   await openSettingsPage(dialog, "Memory");
   const learning = dialog.getByRole("region", { name: "How it learns", exact: true });
   await expect(learning.getByRole("status").and(learning.getByText("Learning is on. Uses Flux Fast.", { exact: true }))).toBeVisible();
@@ -80,7 +82,7 @@ test("a fresh desktop shows learning immediately and saves per-bot choices", asy
     // ALLCHATS-HUMAN-AXE-FADE: an ActionButton success line fades out over 600 ms after 3.4 s; axe read mid-fade sees a blended colour. Scan once it has gone.
     await expect(dialog.locator("[data-action-success]")).toHaveCount(0, { timeout: 10_000 });
     await page.addScriptTag({ path: fileURLToPath(new URL("../../node_modules/axe-core/axe.min.js", import.meta.url)) });
-    const audit = await page.evaluate(async () => (window as unknown as { axe: { run(element: Element | null): Promise<{ violations: Array<{ impact: string }> }> } }).axe.run(document.querySelector('[role="dialog"]')));
+    const audit = await page.evaluate(async () => (window as unknown as { axe: { run(element: Element | null): Promise<{ violations: Array<{ impact: string }> }> } }).axe.run(document.querySelector("[data-settings-frame]")));
     expect(audit.violations.filter(item => ["critical", "serious"].includes(item.impact))).toEqual([]);
     await info.attach(`memory-axe-${width}`, { body: JSON.stringify(audit), contentType: "application/json" });
     await page.screenshot({ path: info.outputPath(`memory-learning-${width}.png`), fullPage: true });
@@ -109,7 +111,7 @@ for(const mutation of ["forget","correct"] as const)test(`workspace ${mutation} 
  });
  try{
   await page.goto(origin); await dismissFirstRunWelcome(page);const sidebar=await openSidebar(page);await sidebar.getByRole("button",{name:"App settings",exact:true}).click();
-  const dialog=page.getByRole("dialog",{name:"Settings",exact:true});await openSettingsPage(dialog,"Memory");
+  const dialog=page.getByRole("region",{name:"Settings",exact:true});await openSettingsPage(dialog,"Memory");
   const history=dialog.getByRole("region",{name:"What it learned",exact:true});await expect(history.getByText(record.text,{exact:true})).toBeVisible();
   const memory = dialog.getByRole("region", { name: "Memory", exact: true });
   await expect(memory.getByRole("status").filter({ hasText: /saved memor/ })).toContainText(/Capture and recall are on\.|Memory is on\./);

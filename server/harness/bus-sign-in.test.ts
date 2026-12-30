@@ -22,6 +22,20 @@ function fakeInstance(instanceId: string, extra: Partial<ProviderInstance> = {})
 }
 
 describe("a failed turn marks the engine signed out; a good one clears it (item 139)", () => {
+  it.each(["kimiAgent", "qwenAgent", "deepseekAgent", "ompAgent", "customAcp"])("%s clears a rejected sign-in on the next successful reply", kind => {
+    const bus = new EventBus(() => {});
+    const { instance, emit } = fakeInstance(kind, { driverKind: kind });
+    bus.attach([instance]);
+    const reading = () => withInstanceMark(kind, { state: "available", authenticated: true, version: null });
+    emit({ provider: kind, type: "runtime.error", message: "401 Unauthorized" });
+    expect(reading().authenticated).toBe(false);
+    emit({ provider: kind, type: "turn.completed", ok: true, stopReason: "cancelled" });
+    expect(reading().authenticated).toBe(false);
+    emit({ provider: kind, type: "turn.completed", ok: true, stopReason: "completed" });
+    expect(reading().authenticated).toBe(true);
+    bus.detachAll();
+  });
+
   it("OpenCode: an authentication failure then success", () => {
     const bus = new EventBus(() => {});
     const { instance, emit } = fakeInstance("opencode-1");

@@ -8,7 +8,9 @@ import { describe, expect, it, vi } from "vitest";
 import type { Routine, RoutineRun } from "@/lib/routines";
 
 const at = (day: number, hour: number) => new Date(2026, 10, 5 + day, hour).getTime();
-const max = { id: "max", name: "Max", threadId: "t-max", autoApprove: true, fullAccess: false, role: "chief" };
+const max = { id: "max", name: "Max", threadId: "t-max", autoApprove: true, fullAccess: false, role: "chief",
+  modelSelection: { instanceId: "primary", model: "profile-model" },
+  tasks: [{ threadId: "t-max", modelSelection: { instanceId: "other", model: "chat-model" } }] };
 const nova = { id: "nova", name: "Nova", threadId: "t-nova", autoApprove: false, fullAccess: false };
 const theRoutine: Routine = {
   id: "r1", name: "Morning brief", prompt: "Send me a brief", target: "bot", botId: "max", runOn: "ember", enabled: true,
@@ -35,6 +37,17 @@ function sheet(canEdit: boolean): string {
 }
 
 describe("RoutineSheet", () => {
+  it.each(["sentence", "editor", "details"])("shows the bot model before running from %s", async surface => {
+    const { EventEditor } = await import("./RoutineEditor");
+    const seed = { kind: "routine" as const, at: at(0, 8), botIds: ["max"], durationMinutes: 30 };
+    const props = { seed, bots: roster as never[], onClose: vi.fn(), onSavedCall: vi.fn() };
+    const html = surface === "details" ? sheet(true) : renderToStaticMarkup(
+      surface === "sentence" ? createElement(NewRoutineSheet, { onClose: vi.fn(), onChange: vi.fn(), onAskInChat: vi.fn() })
+      : createElement(EventEditor, props));
+    expect(html.split("<details")[0]).toContain("profile-model");
+    expect(html).not.toContain("chat-model");
+  });
+
   it("shows Who, When, Level, Reports to and Last runs, with Run now as the primary on the right", () => {
     const html = sheet(true);
     for (const word of ["Who", "When", "Level", "Reports to", "Last runs", "Follows Max&#x27;s level (Auto)", "Max&#x27;s chat", "Needs a look"]) expect(html).toContain(word);
@@ -89,6 +102,36 @@ describe("RoutineSheet", () => {
     expect(html).not.toContain(">Edit<");
     expect(html).not.toContain(">Change<");
     expect(html).toContain(">Pause<");
+  });
+
+  it.each(["list", "details"])("shows a stopped one-time routine as Stopped in the %s", surface => {
+    const routine = { ...theRoutine, id: "once", enabled: false, schedule: { type: "once" as const, at: at(-1, 8) } };
+    const earlier = { ...runs[0]!, id: "first", routineId: routine.id, status: "completed" as const };
+    runs.push(earlier, { ...earlier, id: "retry", manual: true, scheduledFor: at(0, 9), status: "cancelled" });
+    try {
+      const html = renderToStaticMarkup(surface === "list"
+        ? createElement(RoutineList, { routines: [routine], botFilter: "all", filter: "", onOpen: vi.fn(), onOpenRoom: vi.fn(), canEdit: true })
+        : createElement(RoutineSheet, { routine, canEdit: true, onClose: vi.fn(), onEdit: vi.fn(), onOpenRun: vi.fn() }));
+      if (surface === "list") expect(html).toContain('aria-label="Stopped"');
+      expect(html.split("</header>")[0]).toContain(">Stopped<");
+      expect(html).not.toContain("Ran once");
+      expect(html).not.toContain("Paused");
+    } finally { runs.splice(-2); }
+  });
+
+  it("groups a completed one-time routine under Ran once and keeps real pauses separate", () => {
+    const finished = { ...theRoutine, id: "finished", enabled: false, schedule: { type: "once" as const, at: at(-1, 8) } };
+    runs.push({ ...runs[0]!, id: "last", routineId: finished.id, status: "completed" });
+    try {
+      const html = renderToStaticMarkup(createElement(RoutineList, {
+        routines: [finished, { ...finished, id: "later", name: "Later" }], botFilter: "all", filter: "",
+        onOpen: vi.fn(), onOpenRoom: vi.fn(), canEdit: true,
+      }));
+      const section = (name: string) => html.split(`<section aria-label="${name}">`)[1]?.split("</section>")[0] ?? "";
+      expect(section("Ran once")).toContain("Morning brief");
+      expect(section("Paused")).toContain("Later");
+      expect(section("Paused")).not.toContain("Morning brief");
+    } finally { runs.pop(); }
   });
 
   it("the All routines list opens each routine from a button row", () => {

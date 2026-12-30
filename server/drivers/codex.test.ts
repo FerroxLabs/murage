@@ -28,6 +28,7 @@ import { bindFixtureAdapter, fixtureBoundTurn, fixtureMountTurn } from "../testi
 import { consumingFixture } from "../testing/consuming-fixture.ts";
 import { codexMountConfiguration } from "../testing/codex-mount-configuration.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
+import { EngineSignInResume } from "../engine-signin-resume.ts";
 import { CODEX_MCP_TOOL_TIMEOUT_SEC, CodexDriver, codexCloudBilling, readCodexLogin, readCodexLoginMode } from "./codex.ts";
 import { CodexHookGate, HOOK_ASK_BOUND_MS, HOOK_LIVENESS_WIN32_MS, setCodexFloorsForTests, setHookRuntimeForTests, routeDelivery, codexWebRedirect } from "./codex-hook.ts";
 import { mcpServerTablesInToml } from "./codex-mcp-names.ts";
@@ -56,6 +57,8 @@ import { execChecks, gate, resetExecChecks as resetProbeChecks, withExecCheckSpy
 import { approveStartupWrite } from "../testing/startup-write.ts";
 import * as codexHookModule from "./codex-hook.ts";
 import * as localInject from "./local-inject.ts";
+import { createLocalModelsRoute } from "../local-models.ts";
+import { configureLocalServerStore } from "../local-servers.ts";
 import { beginOutsideTurn, forgetOutsideState, markTurnOutside, turnOutsideRead, wireOutsideStore } from "../email/external-marks.ts";
 import { fileOutsideStore } from "../outside-store.ts";
 import { noteEnginePath, noteToolStartOutside } from "../outside-wire.ts";
@@ -1638,6 +1641,37 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(seen.secrets.computer.MURAGEBOX_BOX_TOKEN).toBe(fixtureCredentialFingerprint("remote-secret"));
   });
 
+  it.each(["vllm", "local_ollama"])("keeps an existing %s bot on loopback after saving a detected server key", async provider => {
+    const home = join(scratch, ".codex");
+    mkdirSync(home);
+    const config = `[model_providers.${provider}]\nname = "Remote"\nbase_url = "https://remote.invalid/v1"\n`;
+    writeFileSync(join(home, "config.toml"), config);
+    configureLocalServerStore(join(scratch, "data"));
+    onTestFinished(() => configureLocalServerStore(null));
+    const address = localInject.localHost(provider)!.baseUrl;
+    const model = `${provider}::model`;
+    await create({ environment: { CODEX_HOME: home } });
+    const handle = createLocalModelsRoute({ fetchImpl: async () => Response.json({ data: [{ id: "model" }] }) });
+    const url = new URL(`http://app/api/local-models/servers/${provider}`);
+    const apiKey = "replacement";
+    const saved = await handle({ method: "PATCH", path: url.pathname, url, headers: {}, desktop: true, readBody: async () => ({ address, apiKey }) });
+    expect(saved.status).toBe(200);
+
+    const dump = process.env.FAKE_CODEX_DUMP = join(scratch, "local.json");
+    await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "local", model, text: "hi" });
+    await recorder.until(e => e.type === "turn.completed");
+    const { argv, calls, env } = JSON.parse(readFileSync(dump, "utf8"));
+    const start = calls.find((call: { method: string }) => call.method === "thread/start");
+    expect(start.params).toMatchObject({ model: "model", modelProvider: provider });
+    const table = `model_providers.${start.params.modelProvider}`;
+    expect(argv.filter((arg: string) => arg.startsWith(table + ".base_url="))).toEqual([`${table}.base_url="${address}"`]);
+    const variable = `MURAGE_LOCAL_${provider.toUpperCase()}_API_KEY`;
+    expect(argv).toContain(`${table}.env_key="${variable}"`);
+    expect(env[variable]).toBe(fixtureCredentialFingerprint(apiKey));
+    expect(JSON.stringify(argv)).not.toContain(apiKey);
+    expect(readFileSync(join(home, "config.toml"), "utf8")).toBe(config);
+  });
+
   it("sends the local provider when the picker id is custom-encoded", async () => {
     await create({ environment: { UNSLOTH_STUDIO_AUTH_TOKEN: "unsloth-secret" } });
     const dump = join(scratch, "dump.json");
@@ -2689,20 +2723,25 @@ describe("CodexDriver turns (fake app-server)", () => {
     await expect(instance.snapshot()).resolves.toMatchObject({ state: "available", authenticated: true, billing: "metered" });
   });
 
-  it("asks Codex again after a turn finds its own login gone", async () => {
-    await create({ mode: "unauthorized", environment: { CODEX_HOME: scratch } });
-    await expect(instance.snapshot()).resolves.toMatchObject({ authenticated: true });
+  it("sends the first turn to a configured OpenAI address without a Codex login", async () => {
+    writeFileSync(join(scratch, "config.toml"), 'model_provider = "openai"\nopenai_base_url = "http://127.0.0.1:8080/v1"\n');
+    await create({ mode: "logged-out-custom", environment: { CODEX_HOME: scratch } });
+    await expect(instance.snapshot()).resolves.toMatchObject({ authenticated: false });
     const first = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "first", text: "hi" });
     await expect(recorder.until(e => e.type === "turn.completed" && e.turnId === first.turnId))
-      .resolves.toMatchObject({ ok: false, stopReason: "auth_required" });
-    const spawn = vi.spyOn(procs, "spawnCli");
-    onTestFinished(() => { spawn.mockRestore(); });
-    process.env.FAKE_CODEX_MODE = "logged-out";
-    const second = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "second", text: "hi" });
-    await expect(recorder.until(e => e.type === "turn.completed" && e.turnId === second.turnId))
-      .resolves.toMatchObject({ ok: false, stopReason: "auth_required" });
-    expect(recorder.events).toContainEqual(expect.objectContaining({ turnId: second.turnId, type: "runtime.error", setup: true }));
-    expect(spawn.mock.calls.some(([, args]) => args[0] === "app-server")).toBe(false);
+      .resolves.toMatchObject({ ok: true });
+  });
+
+  it.each(["happy", "unauthorized"])("a send never waits for a login status read (%s)", async mode => {
+    const reads = join(scratch, "status-reads");
+    await create({ mode, environment: { CODEX_HOME: scratch, FAKE_CODEX_STATUS_LOG: reads } });
+    for (const threadId of ["first", "second"]) {
+      const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "hi" });
+      await expect(recorder.until(e => e.type === "turn.completed" && e.turnId === turnId)).resolves
+        .toMatchObject(mode === "happy" ? { ok: true } : { ok: false, stopReason: "auth_required" });
+      if (mode !== "happy") expect(recorder.events).toContainEqual(expect.objectContaining({ turnId, type: "runtime.error", setup: true, message: "Sign in to Codex to continue." }));
+    }
+    expect(existsSync(reads)).toBe(false);
   });
 
   it("also accepts login status from older Codex versions that used stdout", async () => {
@@ -2711,6 +2750,31 @@ describe("CodexDriver turns (fake app-server)", () => {
       state: "available",
       authenticated: true,
     });
+  });
+
+  it("a custom Codex 401 names its provider key and cannot replay after a subscription login", async () => {
+    await create({ mode: "unauthorized" });
+    const resume = new EngineSignInResume();
+    const threadId = "provider";
+    const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, model: "example::model", text: "hi" });
+    resume.dispatched(turnId, { instanceId: instance.instanceId, threadId, botId: "bot", messageId: "message", target: "example" });
+    const done = await recorder.until(event => event.type === "turn.completed");
+    for (const event of recorder.events) resume.observe(event);
+    expect.soft(resume.take(instance.instanceId)).toEqual([]);
+    expect.soft(done).toMatchObject({ ok: false, stopReason: "rpc_error" });
+    const error = recorder.events.find(event => event.type === "runtime.error");
+    expect.soft(error?.setup).toBeFalsy();
+    expect(error?.message).toMatch(/example.*key/i);
+  });
+
+  it("a custom provider notification names the configured key without quoting the refusal", async () => {
+    writeFileSync(join(scratch, "config.toml"), '[model_providers.example]\nenv_key = "EXAMPLE_API_KEY"\n');
+    const notices = [{ error: { message: "401 Unauthorized: private details" } }];
+    await create({ mode: "flux-notices", environment: { CODEX_HOME: scratch, FAKE_CODEX_NOTICES: JSON.stringify(notices) } });
+    await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "notice", model: "example::model", text: "hi" });
+    await recorder.until(event => event.type === "turn.completed");
+    const errors = recorder.events.filter(event => event.type === "runtime.error");
+    expect(errors.map(error => error.message)).toEqual(["Check the example API key (EXAMPLE_API_KEY) in Codex."]);
   });
 
   it("marks a Codex 401 as setup so the UI offers sign-in instead of Retry", async () => {
@@ -3468,7 +3532,7 @@ describe("Codex PreToolUse gate (fake app-server)", () => {
   afterEach(async () => {
     for (const name of ["FAKE_CODEX_MODE", "FAKE_CODEX_VERSION", "FAKE_CODEX_TOOLS", "FAKE_CODEX_HOOKS", "FAKE_CODEX_DUMP", "FAKE_CODEX_CALL_LOG", "FAKE_CODEX_SPAWN_LOG",
       "FAKE_CODEX_ESCALATION", "MURAGE_CODEX_HOOK_LIVENESS_MS", "FAKE_CODEX_SESSION_DELAY_MS", "FAKE_CODEX_SESSION_LOG", "FAKE_CODEX_INTERRUPT_DELAY_MS",
-      "FAKE_CODEX_EARLY_ITEM", "FAKE_CODEX_HOOKS_DELAY_MS", "FAKE_CODEX_HOOKS_DELAY_COUNT", "MURAGE_CODEX_HOOKS_LIST_MS", "FAKE_CODEX_RETRY_SCALE"]) delete process.env[name];
+      "FAKE_CODEX_EARLY_ITEM", "FAKE_CODEX_CONNECT_MS", "FAKE_CODEX_HOOKS_DELAY_MS", "FAKE_CODEX_HOOKS_DELAY_COUNT", "MURAGE_CODEX_HOOKS_LIST_MS", "FAKE_CODEX_RETRY_SCALE"]) delete process.env[name];
     setCodexFloorsForTests();
     recorder?.stop();
     await instance?.dispose();
@@ -3545,6 +3609,56 @@ describe("Codex PreToolUse gate (fake app-server)", () => {
     expect(opened).toMatchObject({ tool: "shell", toolEngine: "codex" });
     await instance.adapter.respondToRequest("t-asked", opened.requestId, { behavior: "deny" });
     await recorder.until((e: any) => e.type === "turn.completed" && e.turnId === asked.turnId);
+  });
+
+  const connector = { server: "murage_connectors", tool: "APPS_MULTI_EXECUTE_TOOL" };
+  const read = { tools: [{ account: "ca_a", tool_slug: "GMAIL_FETCH_EMAILS", arguments: { user_id: "me", max_results: 5 } }] };
+  const send = { tools: [{ ...read.tools[0], tool_slug: "GMAIL_SEND_EMAIL" }] };
+  const appTurn = { stopLine: true, integrations: { composio: AGENTS } };
+  const app = { kind: "mcp", id: "read", ...connector, input: read, open: true };
+  const again = { kind: "mcp-approval", id: "approval", ...connector, input: read };
+
+  it("APPSCARD answers the exact live read once while a different call is refused", async () => {
+    await create("codex-cli 0.177.3");
+    const result = await run("app-read", [
+      app, { ...app, id: "send", input: send }, { ...again, input: send }, again, again,
+    ], e => ({ behavior: e.itemId === "read" ? "allow" : "deny" }), appTurn);
+    expect(result.done.ok).toBe(true);
+    expect(result.dump().asks).toEqual([{ action: "decline" }, { action: "accept", content: {} }, { action: "decline" }]);
+    expect(result.opened.map(e => e.itemId)).toEqual(["read", "send", undefined, undefined]);
+  });
+
+  it("APPSCARD keeps missing, mismatched and ambiguous identities on cards", async () => {
+    await create("codex-cli 0.177.3");
+    const result = await run("app-unmatched", [
+      app, { ...again, tool: undefined }, { ...again, tool: "APPS_SEARCH_TOOLS" }, { ...again, server: "another" },
+      { ...again, input: { tools: [{ ...read.tools[0], account: "ca_b" }] } },
+      { ...app, id: "copy" }, again,
+    ], e => ({ behavior: e.itemId ? "allow" : "deny" }), appTurn);
+    expect(result.done.ok).toBe(true);
+    expect(result.opened).toHaveLength(7);
+    expect(result.dump().asks).toEqual(Array(5).fill({ action: "decline" }));
+  });
+
+  it("APPSCARD a finished call cannot answer a later request", async () => {
+    await create("codex-cli 0.177.3");
+    const result = await run("app-finished", [{ ...app, open: false }, again], e => ({ behavior: e.itemId ? "allow" : "deny" }), appTurn);
+    expect(result.opened).toHaveLength(2);
+    expect(result.dump().asks).toEqual([{ action: "decline" }]);
+  });
+
+  it("APPSCARD Stop leaves no approval for the next turn", async () => {
+    await create("codex-cli 0.177.3");
+    const stopped = await run("app-stop", [app, { ...app, id: "hold", input: send }], e => {
+      if (e.itemId === "read") return { behavior: "allow" };
+      void instance.adapter.interruptTurn("app-stop");
+      return null;
+    }, appTurn);
+    expect(stopped.done.stopReason).toBe("cancelled");
+    expect(stopped.opened.map(e => e.itemId)).toEqual(["read", "hold"]);
+    const next = await run("app-stop", [again], () => ({ behavior: "deny" }), appTurn);
+    expect(next.opened).toHaveLength(1);
+    expect(next.dump().asks).toEqual([{ action: "decline" }]);
   });
 
   // Real codex 0.163 raised a second card (mcpServer/elicitation/request, codex_approval_kind mcp_tool_call) for Murage's own
@@ -3871,6 +3985,46 @@ describe("Codex PreToolUse gate (fake app-server)", () => {
     expect(warned.some((line) => line === `codex hook-liveness bound_ms=${HOOK_LIVENESS_WIN32_MS / scale} source=env`)).toBe(true);
   }, 30_000);
 
+  it("keeps a slow responses connection outside SessionStart and sends the turn once", async () => {
+    process.env.MURAGE_CODEX_HOOK_LIVENESS_MS = "500";
+    process.env.FAKE_CODEX_CONNECT_MS = "850";
+    const log = join(scratch, "slow.log");
+    process.env.FAKE_CODEX_CALL_LOG = log;
+    await recreate("codex-cli 0.177.3");
+    const result = await run("slow-connect", [{ kind: "shell", id: "after", command: "pwd", cwd: scratch }]);
+    expect(result.done.ok).toBe(true);
+    expect(result.dump().hookLog.find((h: any) => h.id === "after")).toMatchObject({ verdict: "allow" });
+    expect(readFileSync(log, "utf8").match(/turn\/start\b/g)).toHaveLength(1);
+    expect(recorder.events.some(e => e.type === "runtime.error")).toBe(false);
+  });
+
+  it("reports a missing local proof without folder advice or repeating the accepted turn", async () => {
+    process.env.MURAGE_CODEX_HOOK_LIVENESS_MS = "400";
+    process.env.FAKE_CODEX_CONNECT_MS = "10";
+    process.env.FAKE_CODEX_HOOKS = "dead";
+    const log = join(scratch, "missing.log");
+    process.env.FAKE_CODEX_CALL_LOG = log;
+    await recreate("codex-cli 0.177.3");
+    const result = await run("missing-proof", [], () => null);
+    expect(result.done.ok).toBe(false);
+    const errors = recorder.events.filter(e => e.type === "runtime.error");
+    expect(errors.map(e => [e.localFailure, e.message])).toEqual([[undefined,
+      "Codex Test's pre-execution hook did not report in time, so this turn was stopped before it ran anything."]]);
+    expect(readFileSync(log, "utf8").match(/turn\/start\b/g)).toHaveLength(1);
+  });
+
+  it("keeps the original hook bound after a slow connection and refuses a late post", async () => {
+    process.env.MURAGE_CODEX_HOOK_LIVENESS_MS = "400";
+    process.env.FAKE_CODEX_CONNECT_MS = "700";
+    process.env.FAKE_CODEX_SESSION_DELAY_MS = "500";
+    process.env.FAKE_CODEX_INTERRUPT_DELAY_MS = "1500";
+    await recreate("codex-cli 0.169.1");
+    const result = await run("late-local", [{ kind: "shell", id: "held", command: "pwd", cwd: scratch }]);
+    expect(result.dump().hookLog.find((h: any) => h.id === "held")).toMatchObject({ verdict: "deny" });
+    expect(result.opened).toEqual([]);
+    expect(result.done).toMatchObject({ ok: false, stopReason: "scope_unavailable" });
+  });
+
   it("interrupts and refuses when the SessionStart handler never posts", async () => {
     process.env.FAKE_CODEX_HOOKS = "dead";
     process.env.MURAGE_CODEX_HOOK_LIVENESS_MS = "400";
@@ -3879,7 +4033,7 @@ describe("Codex PreToolUse gate (fake app-server)", () => {
     await recreate();
     const r = await run("t-dead", [], () => null);
     expect(r.done).toMatchObject({ ok: false, stopReason: "scope_unavailable" });
-    expect(recorder.events.find((e) => e.type === "runtime.error")).toMatchObject({ message: expect.stringContaining("pre-execution hook did not start") });
+    expect(recorder.events.find((e) => e.type === "runtime.error")).toMatchObject({ message: expect.stringContaining("pre-execution hook did not report in time") });
     expect(readFileSync(log, "utf8")).toContain("turn/interrupt");
     expect(recorder.events.some((e: any) => e.type === "item.started" && e.origin === "engine")).toBe(false);
   });
@@ -3906,7 +4060,7 @@ describe("Codex PreToolUse gate (fake app-server)", () => {
     await recreate();
     const r = await run("t-cold", [{ kind: "shell", id: "c1", command: "echo hi" }], () => ({ behavior: "allow" }));
     expect(r.done).toMatchObject({ ok: true });
-    expect(recorder.events.some((e: any) => e.type === "runtime.error" && /pre-execution hook did not start/.test(e.message))).toBe(false);
+    expect(recorder.events.some((e: any) => e.type === "runtime.error" && /pre-execution hook did not report in time/.test(e.message))).toBe(false);
     expect(existsSync(mark)).toBe(true);
     expect(readFileSync(sessions, "utf8").split("\n").filter(Boolean)).toHaveLength(1);
     // the bound itself is unchanged: on a cold runtime a hook that never posts is still refused, at the bound and not before
@@ -3916,7 +4070,7 @@ describe("Codex PreToolUse gate (fake app-server)", () => {
     const started = Date.now();
     const dead = await run("t-cold-dead", [], () => null);
     expect(dead.done).toMatchObject({ ok: false, stopReason: "scope_unavailable" });
-    expect(recorder.events.find((e) => e.type === "runtime.error")).toMatchObject({ message: expect.stringContaining("pre-execution hook did not start") });
+    expect(recorder.events.find((e) => e.type === "runtime.error")).toMatchObject({ message: expect.stringContaining("pre-execution hook did not report in time") });
     // the cold first start (3x the bound) runs out before turn/start, and the whole bound runs after it (Astra r1 #3)
     expect(Date.now() - started).toBeGreaterThanOrEqual(bound * 3 + bound);
   }, 30_000);
@@ -3928,7 +4082,7 @@ describe("Codex PreToolUse gate (fake app-server)", () => {
     await recreate();
     const quiet = await run("t-dead-quiet", [], () => null);
     expect(quiet.done).toMatchObject({ ok: false, stopReason: "scope_unavailable" });
-    expect(recorder.events.find((e: any) => e.type === "runtime.error" && e.turnId === quiet.sent.turnId)).toMatchObject({ message: expect.stringContaining("pre-execution hook did not start") });
+    expect(recorder.events.find((e: any) => e.type === "runtime.error" && e.turnId === quiet.sent.turnId)).toMatchObject({ message: expect.stringContaining("pre-execution hook did not report in time") });
     await recreate();
     const busy = await run("t-dead-call", [{ kind: "shell", id: "c-dead", command: "echo hi" }], () => null);
     expect(busy.done).toMatchObject({ ok: false });
@@ -3954,7 +4108,7 @@ describe("Codex PreToolUse gate (fake app-server)", () => {
     expect(r.opened).toEqual([]);
     const firstPid = r.dump().pid;
     expect(r.dump().hookLog.find((h: any) => h.id === "a1")).toMatchObject({ verdict: "deny" });
-    expect(recorder.events.find((e: any) => e.type === "runtime.error" && e.turnId === r.sent.turnId)).toMatchObject({ message: expect.stringContaining("pre-execution hook did not start") });
+    expect(recorder.events.find((e: any) => e.type === "runtime.error" && e.turnId === r.sent.turnId)).toMatchObject({ message: expect.stringContaining("pre-execution hook did not report in time") });
     // the refused process is never kept: the next turn on the thread runs on a new one
     delete process.env.FAKE_CODEX_SESSION_DELAY_MS;
     delete process.env.FAKE_CODEX_INTERRUPT_DELAY_MS;
@@ -3991,13 +4145,13 @@ describe("Codex PreToolUse gate (fake app-server)", () => {
     const quiet = await run("t-line-quiet", [], () => null);
     expect(quiet.done).toMatchObject({ ok: false, stopReason: "scope_unavailable" });
     expect(recorder.events.find((e: any) => e.type === "runtime.error" && e.turnId === quiet.sent.turnId))
-      .toMatchObject({ message: "Codex Test's pre-execution hook did not start, so this turn was stopped before it ran anything." });
+      .toMatchObject({ message: "Codex Test's pre-execution hook did not report in time, so this turn was stopped before it ran anything." });
     process.env.FAKE_CODEX_EARLY_ITEM = "1";
     await recreate();
     const begun = await run("t-line-begun", [], () => null);
     expect(begun.done).toMatchObject({ ok: false, stopReason: "scope_unavailable" });
     expect(recorder.events.find((e: any) => e.type === "runtime.error" && e.turnId === begun.sent.turnId))
-      .toMatchObject({ message: "Codex Test's pre-execution hook did not start, so this turn was stopped as soon as it started." });
+      .toMatchObject({ message: "Codex Test's pre-execution hook did not report in time, so this turn was stopped as soon as it started." });
   });
 
   it("carries the proof on a kept process, and after an incident the next turn waits for a fresh SessionStart", async () => {
@@ -4155,6 +4309,54 @@ describe("Codex PreToolUse gate (fake app-server)", () => {
     });
   }
 
+  // Codex 0.177.3 joins a namespace and its function with no separator in PreToolUse.
+  it("runs local Codex lookups and waits without a card at Ask", async () => {
+    await create();
+    const tools = [
+      { name: "clockcurr_time", input: {} },
+      { name: "clocksleep", input: { duration_ms: 1 } },
+      { name: "list_agent_models", input: {} },
+      { name: "tool_search", input: { query: "sample" } },
+      { name: "collaborationlist_agents", input: {} },
+      { name: "collaborationwait_agent", input: { timeout_ms: 10000 } },
+    ];
+    const r = await run("local-tools", tools.map(t => ({ ...t, id: t.name, kind: "other" })),
+      () => ({ behavior: "deny" }), { integrations: { agents: AGENTS } });
+    expect(r.done).toMatchObject({ ok: true });
+    expect(r.opened).toEqual([]);
+    expect(r.dump().hookLog).toMatchObject(tools.map(({ name }) => ({ name, verdict: "allow" })));
+  });
+
+  it("asks once per Codex resource or helper action and returns the owner's answer", async () => {
+    await create();
+    const tools = [
+      { name: "list_mcp_resources", input: { server: "agents" } },
+      { name: "list_mcp_resource_templates", input: {} },
+      { name: "read_mcp_resource", input: { server: "agents", uri: "fixture://note" } },
+      { name: "collaborationspawn_agent", input: { message: "inspect" } },
+      { name: "collaborationsend_message", input: { target: "helper", message: "status" } },
+      { name: "collaborationfollowup_task", input: { target: "helper", message: "continue" } },
+      { name: "collaborationinterrupt_agent", input: { target: "helper" } },
+    ];
+    const r = await run("owner-tools", tools.map(t => ({ ...t, id: t.name, kind: "other" })),
+      (_, i) => i === 0 ? { behavior: "allow" } : { behavior: "deny", message: "private answer" }, { integrations: { agents: AGENTS } });
+    expect(r.done).toMatchObject({ ok: true });
+    expect(r.opened.map(e => e.toolCall)).toEqual(tools);
+    expect(r.dump().hookLog).toMatchObject(tools.map(({ name }, i) => i === 0 ? { name, verdict: "allow" }
+      : { name, verdict: "deny", reason: HOOK_DENY_REASONS["deny.owner"] }));
+  });
+
+  it("explains unsupported Codex calls without echoing their contents or granting a clock lookalike", async () => {
+    await create();
+    const names = ["clockcurr_time_extra", "clock__curr_time", "clocksleepmore", "unknown_tool",
+      "request_user_input", "request_user_input_async", "send_message_to_user_async"];
+    const r = await run("unsupported", names.map(name => ({ kind: "other", name, id: name, input: { text: "private input" } })),
+      () => ({ behavior: "allow" }), { integrations: { agents: AGENTS } });
+    expect(r.done).toMatchObject({ ok: true });
+    expect(r.opened).toEqual([]);
+    expect(r.dump().hookLog).toMatchObject(names.map(name => ({ name, verdict: "deny", reason: "Murage does not know this tool" })));
+  });
+
   // T86 and T103, Codex half
   it("an unbound turn that mounts agents is refused before any launch, so a mounted Codex gate turn is always a bound one (this suite binds every turn that does not state releaseBinding: null)", async () => {
     await create();
@@ -4192,10 +4394,8 @@ describe("Codex PreToolUse gate (fake app-server)", () => {
     const verdicts = Object.fromEntries(r.dump().hookLog.map((h: any) => [h.id, h]));
     // answered by Murage with no card
     expect(verdicts.c1).toMatchObject({ name: "update_plan", verdict: "allow" });
-    // EXPECTATION CHANGE (7C s9): this turn mounts `agents`, so it is a BOUND turn (an unbound one with a mount is refused before
-    // launch: codex.ts:661 -> mcp-mounts.ts:176-179, pinned by the next test). A bound hook may write only the HOOK_CONTROL_FRAMES
-    // bytes (hook-control.ts, LASTRESORT section 2), so an unknown tool's denial reads the fixed policy frame, never Murage's own wording.
-    expect(verdicts.c3).toMatchObject({ name: "web_fetch", verdict: "deny", reason: HOOK_DENY_REASONS["deny.policy"] });
+    // A bound unknown denial now has its own fixed frame, still independent of the call's contents.
+    expect(verdicts.c3).toMatchObject({ name: "web_fetch", verdict: "deny", reason: "Murage does not know this tool" });
     expect(verdicts.c5).toMatchObject({ name: "apply_patch", verdict: "allow" });
     expect(verdicts.c7).toMatchObject({ name: "mcp__agents__list_bots", verdict: "allow" });
     // asked: view_image of .env, the command, the patch that leaves the project, an own tool outside the unasked rows, a command with no command

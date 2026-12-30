@@ -1,4 +1,4 @@
-import { expect, test, type Download, type Page } from "./page-error-guard";
+import { expect, test, type Download, type Locator, type Page } from "./page-error-guard";
 import { createServer, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "./scoped-tailwind";
@@ -54,22 +54,31 @@ async function openFirst(page: Page) {
   return bot;
 }
 
+async function exportAction(scope: Locator, pending = false) {
+  const phone = scope.page().viewportSize()!.width < 520;
+  if (phone) await scope.getByRole("button", { name: "More actions", exact: true }).click();
+  const action = phone
+    ? scope.getByRole("menuitem", { name: "Export this chat", exact: true })
+    : scope.getByRole("button", { name: pending ? /^Exporting conversation…/ : /^Export this chat/ });
+  await expect(action.getByText("As a text file. Not a bot you can import.", { exact: true })).toBeVisible();
+  expect(await action.evaluate(element => { const rect = element.getBoundingClientRect(); return rect.left >= 0 && rect.right <= innerWidth; })).toBe(true);
+  return action;
+}
+
 for (const width of [390, 1440]) for (const skin of ["light", "dark"]) test(`current bot/group Markdown export at ${width}px ${skin}`, async ({ page }, info) => {
   await page.setViewportSize({ width, height: 1000 });
   const bot = await openFirst(page); await page.evaluate(skin => document.documentElement.dataset.skin = skin, skin);
-  const action = bot.getByRole("button", { name: "Export conversation (Markdown)", exact: true });
-  await expect(bot.getByText("Current conversation only. Not an importable bot package.", { exact: true })).toBeVisible();
+  const action = await exportAction(bot);
   await action.focus(); const receipt = page.waitForEvent("download"); const request = page.waitForRequest(req => req.url().includes(`/threads/${ids.first}/export`));
   await page.keyboard.press("Enter"); const exported = await receipt;
   expect(exported.suggestedFilename()).toBe("conversation-alpha-notes.md");
   const contents = await markdown(exported); expect(contents).toContain("# Alpha notes"); expect(contents).toContain("ALPHA_VISIBLE_CANARY"); expect(contents).not.toMatch(/BETA_PRIVATE_CANARY|INACTIVE_BRANCH_CANARY|GROUP_VISIBLE_CANARY/);
   const sent = await request; expect(sent.headers()["x-murage-surface"]).toBe("desktop"); expect(Boolean(sent.headers()["x-murage-surface-secret"])).toBe(true);
   await expect(bot.getByRole("status")).toContainText("Download started: conversation-alpha-notes.md");
-  expect(await action.evaluate(element => { const rect = element.getBoundingClientRect(); return rect.left >= 0 && rect.right <= innerWidth; })).toBe(true);
   await page.screenshot({ path: info.outputPath(`conversation-export-${width}-${skin}.png`) });
   await bot.getByRole("textbox", { name: "Search chats", exact: true }).press("Escape"); await expect(bot.getByRole("button", { name: "Chat list", exact: true })).toBeFocused();
   const group = page.getByRole("region", { name: "Group conversation", exact: true }); await group.getByRole("button", { name: "Chat list", exact: true }).click();
-  const groupReceipt = page.waitForEvent("download"); await group.getByRole("button", { name: "Export conversation (Markdown)", exact: true }).click();
+  const groupReceipt = page.waitForEvent("download"); await (await exportAction(group)).click();
   const groupText = await markdown(await groupReceipt); expect(groupText).toContain("GROUP_VISIBLE_CANARY"); expect(groupText).toContain("**Export fixture:**"); expect(groupText).not.toMatch(/ALPHA_VISIBLE_CANARY|BETA_PRIVATE_CANARY/);
 });
 
@@ -79,8 +88,9 @@ test("pending export keeps original task identity and failure is visible without
   const held = new Promise<void>(resolve => { release = resolve; });
   await page.route(`**/api/threads/${ids.first}/export?format=markdown`, async route => { const response = await route.fetch(); await held; await route.fulfill({ response }); });
   const requested = page.waitForRequest(req => req.url().includes(`/threads/${ids.first}/export`));
-  await bot.getByRole("button", { name: "Export conversation (Markdown)", exact: true }).click(); await requested;
-  await expect(bot.getByRole("button", { name: "Exporting conversation…", exact: true })).toBeDisabled();
+  await (await exportAction(bot)).click(); await requested;
+  await expect(await exportAction(bot, true)).toBeDisabled();
+  if (page.viewportSize()!.width < 520) await page.keyboard.press("Escape");
   await bot.getByRole("button", { name: /^Beta notes/ }).click();
   await expect(bot.getByRole("textbox", { name: "Search chats", exact: true })).toHaveCount(0);
   const receipt = page.waitForEvent("download"); release(); const exported = await receipt;
@@ -88,7 +98,7 @@ test("pending export keeps original task identity and failure is visible without
   await bot.getByRole("button", { name: "Chat list", exact: true }).click();
   let unexpectedDownload = false; page.on("download", () => { unexpectedDownload = true; });
   await page.route(`**/api/threads/${ids.second}/export?format=markdown`, route => route.fulfill({ status: 404, contentType: "application/json", body: '{"error":"not found"}' }));
-  await bot.getByRole("button", { name: "Export conversation (Markdown)", exact: true }).click();
+  await (await exportAction(bot)).click();
   await expect(bot.getByRole("alert")).toHaveText("This conversation is unavailable or you no longer have access.");
   await expect(bot.getByRole("status")).toHaveCount(0); expect(unexpectedDownload).toBe(false);
 });

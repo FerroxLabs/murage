@@ -170,7 +170,7 @@ export class StreamUplink {
       this.droppedFrames += 1;
       return false;
     }
-    ws.send(pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength));
+    ws.send(pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength) as ArrayBuffer);
     return true;
   }
 

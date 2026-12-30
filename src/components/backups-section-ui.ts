@@ -214,7 +214,8 @@ export function backupSummary(input: BackupSummaryInput, formatTime: (ms: number
   if (r?.supported && (r.state === "needs-review" || r.state === "initializing")) attention.push("The off-site copy needs review.");
   if (r?.serverCheck === "host-key-changed") attention.push("The off-site server's identity changed since you trusted it. Off-site copies are refused until you check it.");
   if (r?.serverCheck === "key-refused") attention.push("The off-site server did not accept Murage's key. Add the key to the server again.");
-  if (r?.lastUpload?.state === "needs-review") attention.push("The last off-site upload needs review.");
+  if (r?.automaticUpload?.state === "waiting") attention.push(input.words?.remoteWaiting ?? "Murage could not confirm the off-site copy. It will try again while open.");
+  else if (r?.lastUpload?.state === "needs-review") attention.push("The last off-site upload needs review.");
   if (r?.lastUpload?.lockRelease === "unconfirmed") attention.push("Your storage provider didn't confirm the off-site lock was released.");
   if (r?.automaticUpload?.state === "needs-review") attention.push(input.words?.autoPaused ?? "Automatic off-site uploads are paused for review.");
   if (r?.retention && r.retention.state !== "complete") attention.push("Cleaning up old off-site copies needs review.");
@@ -729,7 +730,7 @@ export function backupFacts({ status, closed, remote, keyCopy, canSaveKey }: { s
 const OTHER_KINDS: Record<string, string> = {
   "linked-folder": "shortcuts to folders outside Murage's data", special: "things that are not ordinary files", unrecognised: "files Murage doesn't recognise",
   "file-limit": "things past the 100,000-item limit of one backup", "too-deep": "things too many folders deep", "path-too-long": "things whose path is too long for another computer",
-  "recovered-rows": "recovered database fragments",
+  "recovered-rows": "recovered database fragments", "vm-workspace": "Local VM folders",
 };
 export interface BackupLeftOutGroup { kind: "unreadable" | "other" | "rebuildable"; count: number; title: string; detail: string }
 /** What was left out, in three groups by what is known, and the line under them. */

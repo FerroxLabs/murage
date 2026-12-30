@@ -523,7 +523,7 @@ it.each([["closed", { closeConfirmed: true }, { turns: 1, unconfirmed: 0 }], ["d
     database: () => f.db, listRoomRequests, cancelRoomRequest, roomCompletionHooks: f.hooks,
     dropDelegationsOf: vi.fn(), projectContextFor: () => ({}), projectPartFlags: () => ({}), roomRequestsChanged: vi.fn(),
     projectHooks: { setRunState: () => f.setOpen(false) } })({ id: "g" });
-  expect(interruptTurn).toHaveBeenCalledExactlyOnceWith("lead-desk");
+  expect(interruptTurn).toHaveBeenCalledExactlyOnceWith("lead-desk", undefined, undefined);
   expect(stopped).toMatchObject(counted);
 });
 it("Stop all counts a lead turn as not confirmed when there is no engine to ask", async () => {

@@ -1,3 +1,4 @@
+import { senderFields } from "./sender-subject-store.ts";
 import { serviceNoLimits, serviceThreadNoLimits } from './service-no-limits.ts';
 import { restoreHeldPeerAuthority } from './held-peer-authority.ts';
 // Copyright 2026 Ferrox Labs
@@ -161,7 +162,7 @@ export interface BoundaryPorts {
   /** The line the source conversation is owed by a finished hand-off, as plain words kept on the receipt until the final commit lands (server/handoff-reply.ts). */
 owedReply: (input: { ok: boolean; reply: Outbound | undefined; targetName: string; failureName: Outbound; stopped: boolean }) => OwedReply;
 afterRoomCompletion: (result: { request: RoomRequest; wakes: RoomRequest[] }) => void;
-  settleRoomAsk: (requestId: string | undefined, outcome: { state: "done" | "failed" | "cancelled" | "expired"; resultMessageId?: string; note?: "delivered"; ending?: MurageStatus; }) => void;
+  settleRoomAsk: (requestId: string | undefined, outcome: { state: "done" | "failed" | "cancelled" | "expired"; resultMessageId?: string; note?: "delivered" | "stopped inline" | "refused inline"; ending?: MurageStatus; }) => void;
   sharedApprovedRequests: Set<string>;
   sourceExecutionAudience: (fromBotId: string | undefined, threadId: string, boundOnly?: boolean) => ExecutionAudience | null;
   /** Reads (a stored row comes back sealed) and the one non-text write. Rows are written through `rows`. */
@@ -351,8 +352,10 @@ function finalizeWatched(
     } : undefined, () => {
   if (source && watched.sourceThreadId) {
     let appended: Message;
+    const senderRow = senderFields(source.kind === "group" && askRequestId ? store.requestSender?.(askRequestId) : undefined);
     if (ok && reply) {
       appended = writeBotRow(rows, watched.sourceThreadId, {
+        ...senderRow,
         inboundKind: "action",
         // the result carries its request from the moment it is written, so a
         // restart before the request completes can still find it (SPEC-P 6.3)
@@ -363,7 +366,7 @@ function finalizeWatched(
       }, noAnswer ? reply : status("replied_to_task", { name: targetName, reply }), undefined, watched.taskId ? handoffReplyId(watched.taskId) : undefined);
     } else {
       // under the hand-off's stable line id: the settle that recovers a receipt whose commit never landed writes this same line, never a second one
-      appended = writeActivityRow(rows, watched.sourceThreadId, askRequestId ? { requestId: askRequestId, actorKind: "murage" as const } : {}, ok ? status("delegation_completed_no_text", { name: targetName })
+      appended = writeActivityRow(rows, watched.sourceThreadId, { ...senderRow, ...(askRequestId ? { requestId: askRequestId, actorKind: "murage" as const } : {}) }, ok ? status("delegation_completed_no_text", { name: targetName })
         : stopped ? status("delegation_stopped_early", { name: targetName })
         : status("delegation_failed_with", { name: targetName, why: failureName }), ok, watched.taskId ? handoffReplyId(watched.taskId) : undefined);
     }
@@ -844,6 +847,7 @@ export async function askBotRoute(bx: AskBotRouteContext, release: (write: () =>
   const askRequestId = beginRoomAsk(fromBotId, toBotId, fromThreadId, message, roomAskKey(fromThreadId, internalClaim.generation, toBotId, message), "running", (existing) => { duplicateAsk = existing; });
   if (duplicateAsk) return botReply(200, { botName: botName(currentTarget), text: status("already_asked_running", { name: botName(currentTarget) }) });
   let askHandedOver = false;
+  let settlement: Parameters<typeof settleRoomAsk>[1] = { state: "cancelled" };
   // the peer's own turn runs in this thread: its approval waits are not team work
   const syncPeerThread = askRequestId ? comms.audienceTask(toBotId, threadHumanPrincipal(fromThreadId), sourceExecutionAudience(fromBotId, fromThreadId), fromThreadId, fromBotId)?.threadId : undefined;
   if (syncPeerThread && askRequestId) syncAskRequests.set(syncPeerThread, askRequestId);
@@ -877,10 +881,17 @@ export async function askBotRoute(bx: AskBotRouteContext, release: (write: () =>
   };
   // Refused before the peer's turn started (no allowance, or no room for another running hand-off): nothing ran, so nothing is charged.
   try { waiting = askBotAndWait(toBotId, prefixed, depth, fromBotId, internalEventId, nextCoordination(),fromThreadId,internalClaim.notOwnerAudience === true, sourceRowId ? { threadId: fromThreadId, messageId: sourceRowId } : undefined, makeTicket, askRequestId); }
-  catch (error) { if (coordinationRefusalText(error) !== undefined) unrun(); throw error; }
+  catch (error) {
+    if (coordinationRefusalText(error) !== undefined) {
+      unrun();
+      settlement = { state: "cancelled", note: "refused inline" };
+    }
+    throw error;
+  }
   if (store.bot(toBotId)?.busy) handoffSlot.commit();
   const outcome = await waiting;
   requireActiveInternal();
+  settlement = outcome.status === "stopped" ? { state: "cancelled", note: "stopped inline" } : { state: "done", note: "delivered" };
   if (askRequestId) {
     delivers = askRequestId;
     const allowed = authorizeStatus({ edge: "deliver", requestId: askRequestId, fromBotId: toBotId, destinationThreadId: fromThreadId });
@@ -942,7 +953,7 @@ export async function askBotRoute(bx: AskBotRouteContext, release: (write: () =>
   } finally {
     if (syncPeerThread && syncAskRequests.get(syncPeerThread) === askRequestId) syncAskRequests.delete(syncPeerThread);
     // answered inside the asker's own turn: it owes no wake (lane E1)
-    if (!askHandedOver) settleRoomAsk(askRequestId, { state: "done", note: "delivered" });
+    if (!askHandedOver) settleRoomAsk(askRequestId, settlement);
   }
   } finally { handoffSlot.release(); }
   });

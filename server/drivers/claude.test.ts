@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { claudeSessionFile, claudeSessionFiles, SESSION_BACKUP_SUFFIX } from "./claude-session-images.ts";
 import * as thumbnails from "../image-thumbnail.ts";
 import type { Shrink } from "../turn-images.ts";
-import { claudeFolderPaidElsewhere, resetClaudeMcpReadinessForTests } from "./claude.ts";
+import { CLAUDE_OWNER_ROUTING_NAMES, claudeFolderPaidElsewhere, claudeTableFor, resetClaudeMcpReadinessForTests } from "./claude.ts";
 import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
 import { fixtureBotFolder } from "../testing/bot-folder-fixture.ts";
 import { fixtureCredentialFingerprint } from "../testing/fixture-dump.ts";
@@ -50,6 +50,7 @@ import { invalidateCliVersions } from "../cli-version-cache.ts";
 import { CLAUDE_MANAGED_MCP_CONFLICT, CLAUDE_MIN_VERSION, CLAUDE_UPDATE_MESSAGE, claudeExecutableIdentity, claudeLaunchRefusal, claudeLaunchRefusalError, ClaudeUpdateRequired, claudeVersionBelow, claudeVersionVerdict, requireClaudeCliVersion, resetClaudeVersionGate, VERSION_FAILURE_BACKOFF_MS } from "./claude-guards.ts";
 import * as localInject from "./local-inject.ts";
 import * as procs from "../procs.ts";
+import * as platform from "../platform-process-hooks.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { execChecks, resetExecChecks as resetProbeChecks, withExecCheckSpy } from "../testing/exec-check-spy.ts";
 import { approveStartupWrite } from "../testing/startup-write.ts";
@@ -77,6 +78,18 @@ vi.mock("./claude-s2-qualification.ts", async original => {
   const { withClaudeWireReceipt } = await import("../testing/claude-s2-wire-receipt.ts");
   return withClaudeWireReceipt(actual);
 });
+
+function observeEngine(threadId: string) {
+  const spawned = vi.spyOn(procs, "spawnCli");
+  onTestFinished(() => spawned.mockRestore());
+  return () => {
+    const index = spawned.mock.calls.findIndex(args => args[5]?.threadId === threadId);
+    const result = spawned.mock.results[index];
+    spawned.mockRestore();
+    if (result?.type !== "return") throw new Error("Missing turn process");
+    return result.value;
+  };
+}
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-claude-cli.ts");
 
@@ -1963,13 +1976,21 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     });
   });
 
+  // Exercise Claude's hashed project key within the Windows launch limit.
+  const longProjectFolder = () => {
+    const cwd = join(scratch, "d".repeat(Math.max(1, 220 - scratch.length)));
+    expect(cwd.length).toBeGreaterThan(200);
+    expect(cwd.length).toBeLessThanOrEqual(258);
+    mkdirSync(cwd, { recursive: true });
+    return cwd;
+  };
+
   // Claude cuts a project key past 200 characters and adds a hash: the session is found by the cut key, not by a recomputed name.
   it("shrinks the images of a session filed under the cut and hashed key of a very long folder path", async () => {
     const sharp = createRequire(fileURLToPath(import.meta.resolve("@huggingface/transformers")))("sharp");
     const wide = await sharp({ create: { width: 2600, height: 40, channels: 3, background: "#336699" } }).png().toBuffer();
     const configDir = mkdtempSync(join(tmpdir(), "murage-claude-config-"));
-    const cwd = join(mkdtempSync(join(tmpdir(), "murage-long-")), "d".repeat(120), "e".repeat(120));
-    mkdirSync(cwd, { recursive: true });
+    const cwd = longProjectFolder();
     const key = cwd.replace(/[^a-zA-Z0-9]/g, "-");
     expect(key.length).toBeGreaterThan(200);
     const file = join(configDir, "projects", `${key.slice(0, 200)}-1a2b3c4d5e`, "sess-long.jsonl");
@@ -1987,8 +2008,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
 
   it.each(["encoder load", "first file"] as const)("H275: Stop during %s skips later session rewrites", async phase => {
     const configDir = join(scratch, "config");
-    const cwd = join(scratch, "d".repeat(120), "e".repeat(120));
-    mkdirSync(cwd, { recursive: true });
+    const cwd = longProjectFolder();
     const resumeCursor = "session-images";
     const prefix = cwd.replace(/[^a-zA-Z0-9]/g, "-").slice(0, 200);
     for (const suffix of ["-fixture-a", "-fixture-b"]) {
@@ -2102,16 +2122,29 @@ describe("ClaudeDriver turns (fake CLI)", () => {
   });
 
   describe("STOP-NONACP: a Stop while a send waits for the stopped predecessor's close", () => {
-    let gate = "";
-    const arrange = async (threadId: string) => {
-      gate = join(scratch, `sigterm-gate-${threadId}`);
-      await create("hang", { FAKE_CLAUDE_SIGTERM_DELAY_MS: "100", FAKE_CLAUDE_SIGTERM_GATE: gate });
+    let release: () => void;
+    const stopPredecessor = async (threadId: string) => {
+      await create("hang");
+      const engine = observeEngine(threadId);
       await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "one" });
       await recorder.until((e) => e.type === "session.started");
+      const child = engine();
+      // A Windows Job can exit without SIGTERM. Both close paths await the same tree confirmation.
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const confirm = platform.platformConfirmStopped;
+      const held = vi.spyOn(platform, "platformConfirmStopped").mockImplementation(async target => {
+        if (target === child) await gate;
+        return confirm(target);
+      });
+      onTestFinished(() => { release(); held.mockRestore(); });
       const stopping = instance.adapter.interruptTurn(threadId);
       process.env.FAKE_CLAUDE_MODE = "happy";
+      return { stopping };
+    };
+    const arrange = async (threadId: string) => {
+      const { stopping } = await stopPredecessor(threadId);
       const second = instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "two" });
-      await new Promise((resolve) => setTimeout(resolve, 150));            // the send is inside its wait: the old child's close is held by the gate
+      await new Promise((resolve) => setTimeout(resolve, 150));
       expect(recorder.events.some((e) => e.type === "turn.completed")).toBe(false);
       return { second, stopping };                                                   // boxed: an async function would otherwise wait for the send itself
     };
@@ -2120,7 +2153,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
       const threadId = `t-prestop-${kind.replace(" ", "-")}`;
       const { second, stopping } = await arrange(threadId);
       const stop = kind === "Stop" ? instance.adapter.interruptTurn(threadId) : kind === "Stop All" ? instance.adapter.stopAll!() : instance.adapter.resetSession!(threadId);
-      writeFileSync(gate, "go");                                           // the old child may close now
+      release();
       const sent = await second;
       await stop;
       await stopping;
@@ -2134,18 +2167,12 @@ describe("ClaudeDriver turns (fake CLI)", () => {
 
     it("a waiting PREWARM send is not marked by a Stop: it is not a user send", async () => {
       const threadId = "t-prestop-prewarm";
-      gate = join(scratch, `sigterm-gate-${threadId}`);
-      await create("hang", { FAKE_CLAUDE_SIGTERM_DELAY_MS: "100", FAKE_CLAUDE_SIGTERM_GATE: gate });
-      await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "one" });
-      await recorder.until((e) => e.type === "session.started");
-      const stopping = instance.adapter.interruptTurn(threadId);
-      process.env.FAKE_CLAUDE_MODE = "happy";
-      const procs = await import("../procs.ts");
+      const { stopping } = await stopPredecessor(threadId);
       const spawned = vi.spyOn(procs, "spawnCli");                         // every CLI start from here on
       const second = instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "warm", prewarm: true, draftOnly: true });
       await new Promise((resolve) => setTimeout(resolve, 150));
       const stop = instance.adapter.interruptTurn(threadId);
-      writeFileSync(gate, "go");
+      release();
       const sent = await second;
       expect(sent.turnId).toBeTruthy();                                    // the prewarm send returned its own turn (it was not refused)
       await stop;
@@ -2171,13 +2198,13 @@ describe("ClaudeDriver turns (fake CLI)", () => {
         expect(recorder.events.filter((e) => e.type === "session.started")).toHaveLength(1);
         await stopping;
         expect(mine.some((e) => e.type === "runtime.error")).toBe(false);   // (the predecessor's own unconfirmed close is its turn's, not this one's)
-      } finally { delete process.env.MURAGE_PROVIDER_CLOSE_MS; if (gate) writeFileSync(gate, "go"); }
+      } finally { delete process.env.MURAGE_PROVIDER_CLOSE_MS; release?.(); }
     }, 20_000);
 
     it("control: a Stop for another thread leaves the waiting send to launch and run", async () => {
       const { second, stopping } = await arrange("t-prestop-control");
       const stop = instance.adapter.interruptTurn("some-other-thread");
-      writeFileSync(gate, "go");
+      release();
       const sent = await second;
       await stop;
       await stopping;
@@ -5088,6 +5115,23 @@ describe("ClaudeDriver snapshot auth (fake CLI)", () => {
         writeFileSync(join(config, ".claude", "settings.json"), JSON.stringify({ env: { CLAUDE_CODE_USE_BEDROCK: value } }));
         expect(claudeFolderPaidElsewhere(config), value).toBe(paid);
       }
+      // the same for every provider switch the driver knows, also with a value that says neither on nor off
+      const folderWith = (name: string, value: unknown) => writeFileSync(join(config, ".claude", "settings.json"), JSON.stringify({ env: { [name]: value } }));
+      const rows = claudeTableFor(CLAUDE_OWNER_ROUTING_NAMES);
+      for (const { name } of rows.filter((row) => row.name.startsWith("CLAUDE_CODE_USE_"))) for (const [value, paid] of [["1", true], [true, true], [null, true], ["maybe", true], ["0", false], ["false", false], ["", false]] as const) {
+        folderWith(name, value);
+        expect(claudeFolderPaidElsewhere(config), `${name}=${value}`).toBe(paid);
+        expect(claudeFolderPaidElsewhere(config, true), `${name}=${value}`).toBe(paid);
+      }
+      // a model name does not say who is paid, but waiting words are held for every sign-in or routing name
+      folderWith("ANTHROPIC_MODEL", "opus");
+      expect(claudeFolderPaidElsewhere(config)).toBe(false);
+      for (const row of rows) {
+        folderWith(row.members?.[0] ?? row.name, "fixture");
+        expect(claudeFolderPaidElsewhere(config, true), row.name).toBe(true);
+      }
+      folderWith("EDITOR", "vi");
+      expect(claudeFolderPaidElsewhere(config, true)).toBe(false);
     } finally {
       vi.unstubAllEnvs();
       delete process.env.FAKE_CLAUDE_AUTH_METHOD;
@@ -5371,7 +5415,7 @@ describe("ClaudeDriver background tasks (fake CLI)", () => {
     process.env.MURAGE_CLAUDE_BACKGROUND_CAP_MIN_MS = "50";
   });
   afterEach(async () => {
-    for (const key of ["FAKE_CLAUDE_BG_LOG", "FAKE_CLAUDE_BG_TASKS", "FAKE_CLAUDE_BG_ASKS", "FAKE_CLAUDE_BG_HOLD", "FAKE_CLAUDE_BG_RESULT_ON_STOP", "FAKE_CLAUDE_DUMP", "MURAGE_CLAUDE_BACKGROUND_CAP_MIN_MS"]) delete process.env[key];
+    for (const key of ["FAKE_CLAUDE_BG_LOG", "FAKE_CLAUDE_BG_TASKS", "FAKE_CLAUDE_BG_ASKS", "FAKE_CLAUDE_BG_HOLD", "FAKE_CLAUDE_BG_GATE", "FAKE_CLAUDE_BG_RESULT_ON_STOP", "FAKE_CLAUDE_DUMP", "MURAGE_CLAUDE_BACKGROUND_CAP_MIN_MS"]) delete process.env[key];
     recorder?.stop();
     await instance?.dispose();
     await removeTempDir(scratch);
@@ -5460,7 +5504,8 @@ describe("ClaudeDriver background tasks (fake CLI)", () => {
     else expect(ended[0]).toMatchObject({ ok: false, stopReason: "exit_before_result", usage: { input: 1, output: 1 } });
   });
 
-  it.each(["Stop", "dispose"] as const)("USAGE-1 claude %s keeps the first background result read after the stop mark", async kind => {
+  // Only POSIX can deliver a separate result from a SIGTERM handler. Exercise buffered input on every platform below.
+  if (process.platform !== "win32") it.each(["Stop", "dispose"] as const)("USAGE-1 claude %s keeps usage delivered separately on SIGTERM", async kind => {
     process.env.FAKE_CLAUDE_BG_RESULT_ON_STOP = "1";
     process.env.FAKE_CLAUDE_BG_HOLD = "1";
     process.env.FAKE_CLAUDE_BG_ASKS = "0";
@@ -5473,6 +5518,39 @@ describe("ClaudeDriver background tasks (fake CLI)", () => {
       await instance.adapter.interruptTurn(threadId);
       await recorder.until(event => event.type === "turn.completed" && event.turnId === turnId);
     } else await instance.dispose();
+    const ended = recorder.events.filter(event => event.type === "turn.completed" && event.turnId === turnId);
+    expect(ended).toHaveLength(1);
+    expect(ended[0]).toMatchObject({ ok: kind === "Stop", stopReason: kind === "Stop" ? "cancelled" : "exit_before_result", usage: { input: 1, output: 1 } });
+  });
+
+  it.each(["Stop", "dispose"] as const)("USAGE-1 claude %s keeps the first background result read after the stop mark", async kind => {
+    const gate = join(scratch, "start-helpers");
+    process.env.FAKE_CLAUDE_BG_GATE = gate;
+    process.env.FAKE_CLAUDE_BG_HOLD = "1";
+    process.env.FAKE_CLAUDE_BG_ASKS = "0";
+    await create();
+    const threadId = `t-usage-late-${kind}`;
+    const engine = observeEngine(threadId);
+    const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "__fixture_background__" });
+    await recorder.until(e => e.type === "session.started");
+    const pipe = engine().stdout;
+    pipe.pause();
+    writeFileSync(gate, "go");
+    await expect.poll(() => readFileSync(log, "utf8")).toContain("held");
+    expect(recorder.events.some(event => event.type === "turn.completed")).toBe(false);
+    // The CLI writes helpers and result together. Mark Stop inside the last helper's synchronous event, before the next line.
+    let stopping: Promise<unknown> | undefined;
+    const off = instance.adapter.onEvent(event => {
+      if (event.type === "turn.subtask" && event.subtask.id === "bgtask3") {
+        off();
+        stopping = kind === "Stop" ? instance.adapter.interruptTurn(threadId) : instance.dispose();
+      }
+    });
+    pipe.resume();
+    await recorder.until(event => event.type === "turn.subtask" && event.subtask.id === "bgtask3");
+    expect(stopping).toBeDefined();
+    await stopping;
+    if (kind === "Stop") await recorder.until(event => event.type === "turn.completed" && event.turnId === turnId);
     const ended = recorder.events.filter(event => event.type === "turn.completed" && event.turnId === turnId);
     expect(ended).toHaveLength(1);
     expect(ended[0]).toMatchObject({ ok: kind === "Stop", stopReason: kind === "Stop" ? "cancelled" : "exit_before_result", usage: { input: 1, output: 1 } });

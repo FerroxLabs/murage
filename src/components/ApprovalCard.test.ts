@@ -8,7 +8,7 @@ import { ApprovalCard } from "./ApprovalCard";
 import type { CardClass } from "../../shared/fold-scopes";
 import { PendingApprovalPanel, alwaysAllowLabel, approvalGrants, pendingOf, spokenApprovalPrompt, spokenToolAction, type Pending } from "./PendingApproval";
 import type { Message } from "@/state/store";
-import { approvalTitle, approvalReason } from "@/lib/pending-approval";
+import { approvalTitle, approvalReason, isPendingApprovalMessage } from "@/lib/pending-approval";
 import { skillRequestBehavior } from "../../shared/skill-request";
 import { loadPlainApproval } from "@/lib/plain-approval";
 
@@ -87,6 +87,27 @@ it("renders persisted routine delivery failures without a success outcome", () =
 });
 
 describe("ApprovalCard settled state", () => {
+  it.each(["memory_save", "other_tool"])("an ended %s question has no answer controls", tool => {
+    const message: Message = { id: "ended", role: "bot", kind: "options", at: 1,
+      card: { title: tool, subtitle: "", options: ["Allow once", "Deny"], tool, requestId: "ended", answered: "Cancelled", dismissed: true, orphaned: true } };
+    expect(isPendingApprovalMessage(message)).toBe(false);
+    const markup = renderToStaticMarkup(createElement(ApprovalCard, { message }));
+    expect(markup).toContain("stopped waiting for this. Ask it again.");
+    expect(markup).not.toContain("Allow once");
+    expect(markup).not.toContain("Deny");
+  });
+
+  it.each([
+    ["allowed", "Approved"], ["denied", "Denied"], ["expired", "Expired"], ["answered", "Answered"],
+    ["closed", "stopped waiting"], ["unconfirmed", "not been confirmed"], [undefined, "Answered"],
+  ] as const)("a masked record shows its outcome (%s)", (settledOutcome, words) => {
+    const message: Message = { id: "card", role: "bot", kind: "options", at: 1,
+      card: { title: "Approval", subtitle: "«redacted»", options: [], tool: "Bash", answered: "«redacted»", settledOutcome } };
+    const html = renderToStaticMarkup(createElement(ApprovalCard, { message }));
+    expect(html).toContain(words);
+    if (settledOutcome !== "denied") expect(html).not.toContain("Denied");
+  });
+
   it("shows an image approval nobody answered as not answered, never as a denial", () => {
     const message: Message = { id: "image-card", role: "bot", kind: "options", at: 1,
       card: { title: "Approve image generation", subtitle: "One image · flux · flux-image-1 · high · 1024x1024", options: ["Allow", "Deny"],
@@ -624,4 +645,12 @@ describe("marked routine confirmation", () => {
     expect(markup).toContain("Morning pictures");
     expect(markup).toContain("Earlier, this chat read outside content (web page).");
   });
+});
+
+it("a start refusal after Allow leaves the settled card with the reason and no second approval button", () => {
+  const message: Message = { id: "cmd", at: 1, role: "bot", kind: "options",
+    card: { title: "Command", subtitle: "pwd", tool: "Bash", answered: "allow", startFailed: true, options: ["Allow", "Deny"] } };
+  const html = renderToStaticMarkup(createElement(ApprovalCard, { message }));
+  expect(html).toContain("The bot may ask again.");
+  expect(html).not.toContain("<button");
 });

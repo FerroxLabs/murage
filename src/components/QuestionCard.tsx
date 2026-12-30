@@ -74,6 +74,8 @@ export type QuestionCardState = "open" | "answered" | "skipped" | "expired" | "s
 /** Where a question card stands, from the persisted card alone. */
 export function questionCardState(card: OptionCardData): QuestionCardState {
   if (card.sentAsMessage) return "sent";
+  const outcome = card.settledOutcome;
+  if (outcome === "expired" || outcome === "skipped" || outcome === "closed" || outcome === "answered") return outcome;
   if (card.expired || card.answered === "expired") return "expired";
   if (!card.answered) return "open";
   if (card.answered === "skipped" || card.answered === "deny") return "skipped";
@@ -133,14 +135,17 @@ export function draftsComplete(questions: readonly CardQuestion[], drafts: Draft
 }
 
 /** What an answered card shows: the answer that won, never what this copy of the card still had in its fields (another device may have
- * answered). The picks are the card's; typed words are only in the answer's line, so a single question without a pick was typed, and an
- * answer the picks do not say in full is also shown as it was sent. Null while the card itself says nothing yet. */
+ * answered).
+ * Older cards can have only the answer line. Infer a pick only when the label identifies one option. */
 export function settledDrafts(questions: readonly CardQuestion[], card: OptionCardData, state: QuestionCardState, answerText?: string): { drafts: Drafts; words?: string } | null {
   if (state !== "answered" || (!card.answers?.length && !answerText)) return null;
   const drafts = initialDrafts(questions, card.answers);
   if (!answerText) return { drafts };
-  if (questions.length === 1 && !card.answers?.length && questions[0]!.allowOther) {
-    return { drafts: { [questionKey(questions[0]!)]: { selected: [], other: answerText } } };
+  if (questions.length === 1 && !card.answers?.[0]?.selected.length) {
+    const question = questions[0]!;
+    const matches = card.answers?.length ? [] : question.options.filter(option => option.label === answerText);
+    if (matches.length === 1) return { drafts: { [questionKey(question)]: { selected: [optionKey(matches[0]!)], other: "" } } };
+    if (question.allowOther) return { drafts: { [questionKey(question)]: { selected: [], other: answerText } } };
   }
   const picked = questions.map((question) => ({ id: question.id, selected: question.options.filter((option) => drafts[questionKey(question)]?.selected.includes(optionKey(option))).map((option) => option.label) }));
   return answersAsMessage(questions, picked) === answerText ? { drafts } : { drafts, words: answerText };

@@ -162,6 +162,22 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
   const act = () => ++interaction.current;
   const live = useRef({ token, gen, ready, listed, screen, refreshes, mounted: true });
   live.current = { token, gen, ready, listed, screen, refreshes, mounted: live.current.mounted };
+  // A wrapper refusal can arrive on the message stream before the apply response.
+  const sentRows = useRef(new Map<string, string>());
+  const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
+  const track = (cards: EligibleCard[]) => {
+    sentRows.current = new Map(cards.map(c => [`${c.threadId}\0${c.messageId}`, c.requestId]));
+    setFailed(new Set());
+  };
+  useEffect(() => {
+    const refused = (event: Event) => {
+      const { threadId, messageId } = (event as CustomEvent).detail;
+      const request = sentRows.current.get(`${threadId}\0${messageId}`);
+      if (request) setFailed(before => new Set(before).add(request));
+    };
+    window.addEventListener("murage:approval-start-failed", refused);
+    return () => window.removeEventListener("murage:approval-start-failed", refused);
+  }, []);
   const seen = useRef({ token, refreshes });
   const stepNow = useRef<Step>(step);
   stepNow.current = step;
@@ -237,7 +253,10 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
   // top of that list: bring it into view when it comes. One taller than the list starts at its top.
   const root = useRef<HTMLDivElement>(null);
   const shows = error ?? (step.at === "idle" || step.at === "previewing" || step.at === "saving" || (step.at === "applying" && !step.rv) ? null : step.at);
-  const line = error ?? (step.at === "note" || step.at === "result" || step.at === "done" ? step.line : step.at === "review" && step.expired ? t("approveAll.review.expired") : null);
+  const refused = failed.size ? t("approveAll.review.result.rejected") : "";
+  const perCard = step.at === "done" ? new Map(step.perCard) : undefined;
+  for (const id of failed) perCard?.set(id, refused);
+  const line = error ?? (step.at === "note" || step.at === "result" || step.at === "done" ? step.line + (refused && step.at !== "note" ? " " + refused : "") : step.at === "review" && step.expired ? t("approveAll.review.expired") : null);
   const placed = useRef<{ line: string | null; up: boolean; over: boolean }>({ line: null, up: false, over: false });
   if (placed.current.line !== line) placed.current = { line, up: inHead && still && line !== null, over: true };
   if (!still) placed.current.over = false; // the rows are let go: from here the line has its own room in the head
@@ -279,6 +298,7 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
     if (!gate.sign()) return;
     const pressed = [...live.current.listed];
     setError(null);
+    track(cards);
     setStep({ at: "applying", n: cards.length });
     try {
       const done = await applyApproveAll(
@@ -397,6 +417,7 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
     setError(null);
     setStep(applying);
     const sentCards = rv.cards.filter((card) => sent.includes(card.requestId));
+    track(sentCards);
     const names = [...new Set(sentCards.map((card) => botName(card.botId)))];
     let done: { approved: number; results: ApplyResult[] };
     try {
@@ -505,7 +526,7 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
     {(step.at === "review" || step.at === "refreshing" || (step.at === "applying" && step.rv) || step.at === "done") && (() => {
       const mode = step.at === "review" ? (step.expired ? "expired" : "review") : step.at === "applying" ? "applying" : step.at === "refreshing" ? "refreshing" : "done";
       const rv = step.at === "review" ? step : step.rv!;
-      return <ApproveAllReview rv={rv} mode={mode} line={up ? "" : line ?? ""} still={still} perCard={step.at === "done" && !waits ? step.perCard : undefined} botName={botName} botOf={botOf}
+      return <ApproveAllReview rv={rv} mode={mode} line={up ? "" : line ?? ""} still={still} perCard={!waits ? perCard : undefined} botName={botName} botOf={botOf}
         onToggle={toggle} onApprove={() => void approveReview()} onCancel={cancelReview} onRefresh={() => void refreshList()} />;
     })()}
     {step.at === "caution" && <Caution onReview={cancel} onContinue={(dontShow) => void gotIt(dontShow)} />}
@@ -515,7 +536,7 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
       void apply(step.preview, cards, step.press, names, step.notes ?? "");
     }} />}
     {step.at === "note" && !up && <p role="status" data-approve-all-line className="mt-1 text-[13px] text-ink">{step.line}</p>}
-    {step.at === "result" && !up && <p role="status" data-approve-all-line className="mt-1 text-[13px] text-ink">{step.line}</p>}
+    {step.at === "result" && !up && <p role="status" data-approve-all-line className="mt-1 text-[13px] text-ink">{line}</p>}
   </div>;
 }
 

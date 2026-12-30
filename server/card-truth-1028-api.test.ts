@@ -14,6 +14,8 @@ import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { approvalDigest } from "../shared/approval-digest.ts";
 import { proofMessage } from "./approval-fresh-auth.ts";
@@ -199,6 +201,7 @@ it.each(["the first time", "by Send again"])("an Allow that reached Hermes as a 
   const settled = (await read(made.threadId)).find(m => m.id === shown.id);
   expect({ status: sent.status, outcome: sent.body.outcome, answered: settled.card.answered, retry: settled.card.deliveryRetry, answers: ownerDecisions(made.threadId) })
     .toEqual({ status: 200, outcome: again ? "accepted" : "rejected", answered: "unavailable", retry: undefined, answers: [] });
+  expect(settled.card.settledOutcome).toBe("closed");
 }, 90_000);
 
 it("an answer the bot did not get offers Send again on the page and live, and Send again by the card's handle delivers it", async () => {
@@ -258,6 +261,7 @@ it("the owner's phone confirms the card it shows: as read, live, and after a dro
     const { shown } = await cardOf(made, phone);
     const handle = shown.card.requestHandle as string, path = `/api/threads/${made.threadId}/respond`;
     const submission = { requestHandle: handle, action: "allow" };
+    rmSync(dump("masked"), { force: true });
     const first = await api("POST", path, submission, phone);
     expect(first).toMatchObject({ status: 403, body: { code: "fresh_auth" } });
     const challenge = first.body.challenge;
@@ -274,6 +278,11 @@ it("the owner's phone confirms the card it shows: as read, live, and after a dro
     expect(await digest(cardFrames(resumed, shown.id).at(-1)!.card), "the card after a reconnect").toBe(challenge.digest);
     const signature = sign("sha256", Buffer.from(proofMessage({ threadId: made.threadId, requestId: handle, ...challenge })), { key: privateKey, dsaEncoding: "der" }).toString("base64url");
     expect(await api("POST", path, { ...submission, freshAuth: { nonce: challenge.nonce, signature } }, phone)).toMatchObject({ status: 200, body: { outcome: "allowed-once" } });
+    expect(await poll(() => answered("masked"), 20_000)).toBe("allow-once");
+    for (const stream of [live, resumed]) {
+      await poll(() => cardFrames(stream, shown.id).at(-1)?.card.settledOutcome === "allowed", 5_000);
+      expect(await outcomeLine(cardFrames(stream, shown.id).at(-1))).toBe("Approved");
+    }
     // a stream without the owner's proof still gets the mask after a reconnect
     const other = await openSse(`${base}/api/events?since=${encodeURIComponent(cursor)}&cards=beside`);
     try {
@@ -295,6 +304,53 @@ const everyCopy = (from: SseRecorder, id: string) => {
   return found;
 };
 const APPROVED = ["allow", "Allowed"];
+
+async function outcomeLine(message: any) {
+  const view = "../src/components/ApprovalCard.tsx", state = "../src/state/store.tsx";
+  const { ApprovalCard } = await import(view);
+  const { normalizeAudienceWire } = await import(state);
+  const html = renderToStaticMarkup(createElement(ApprovalCard, { message: normalizeAudienceWire(message) }));
+  return html.split("data-card-outcome=")[1]?.split("</div>")[0]?.replace(/^[^>]*>|<[^>]*>/g, "").trim();
+}
+
+it.each([
+  ["chat", "allow", "allow-once", "Approved"],
+  ["room", "allow", "allow-once", "Approved"],
+  ["chat", "deny", "reject", "Denied"],
+] as const)("#52 masked %s shows the delivered %s live and on replay", async (surface, action, received, label) => {
+  const live = await openSse(`${base}/api/events`, desktop);
+  let replay: SseRecorder | undefined;
+  try {
+    const cursor = (await live.until(f => f.kind === "hello")).cursor as string;
+    const made = await bot("masked", "ask");
+    rmSync(dump("masked"), { force: true });
+    let threadId = made.threadId;
+    if (surface === "room") {
+      const room = (await api("POST", "/api/groups", { name: "Team", memberIds: [made.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: made.id } } })).body.group;
+      threadId = room.threadId;
+      expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "Run the next step." })).status).toBe(202);
+    } else {
+      expect((await api("POST", `/api/bots/${made.id}/messages`, { threadId, text: "Run the next step." })).status).toBe(202);
+    }
+    const shown = await poll(async () => (await read(threadId)).find(m => m.kind === "options" && m.card?.cardClass), 30_000);
+    expect(shown?.card.requestHandle).toBeTruthy();
+    expect((await api("POST", `/api/threads/${threadId}/respond`, { requestHandle: shown.card.requestHandle, action })).status).toBe(200);
+    expect(await poll(() => answered("masked"), 20_000)).toBe(received);
+    replay = await openSse(`${base}/api/events?since=${encodeURIComponent(cursor)}&cards=beside`, desktop);
+    expect((await replay.until(f => f.kind === "hello")).resumed).toBe(true);
+    for (const stream of [live, replay]) {
+      const expected = action === "allow" ? "allowed" : "denied";
+      await poll(() => cardFrames(stream, shown.id).at(-1)?.card.settledOutcome === expected, 5_000);
+      const last = cardFrames(stream, shown.id).at(-1)!;
+      expect(last, stream === replay ? "replay" : "live").toBeDefined();
+      expect(last.card.answered).toContain("«redacted");
+      expect(JSON.stringify(last.card)).not.toContain(KEY);
+      expect(await outcomeLine(last)).toBe(label);
+      expect(last.card.settledOutcome).toBe(expected);
+    }
+    expect(await outcomeLine((await read(threadId)).find(m => m.id === shown.id))).toBe(label);
+  } finally { live.close(); replay?.close(); }
+}, 90_000);
 
 it.each(["timed out", "was refused, then sent again"])("no live frame of a masked card reads Approved while an Allow that %s is out or after", async how => {
   const hold = join(home, "hold-reply"), refused = join(home, "delivery-refused"), again = how !== "timed out";
@@ -318,6 +374,8 @@ it.each(["timed out", "was refused, then sent again"])("no live frame of a maske
     const streams = { owner, paired, other, resumed };
     for (const [name, stream] of Object.entries(streams)) {
       const copies = everyCopy(stream, shown.id);
+      expect(copies.some(c => c.settledOutcome === "allowed")).toBe(false);
+      if (!again) expect(copies.some(c => c.settledOutcome === "unconfirmed")).toBe(true);
       expect(copies.length, `${name}: no card frame`).toBeGreaterThan(0);
       expect(copies.map(c => c.answered).filter(a => APPROVED.includes(a)), `${name}: ${JSON.stringify(copies.map(c => [c.answered, c.deliveryRetry]))}`).toEqual([]);
     }
@@ -327,6 +385,18 @@ it.each(["timed out", "was refused, then sent again"])("no live frame of a maske
     expect(await api("POST", `/api/threads/${made.threadId}/requests/${encodeURIComponent(shown.card.requestHandle)}/retry-delivery`)).toEqual({ status: 200, body: { ok: true, outcome: "accepted" } });
     expect(await poll(() => answered("masked"), 20_000)).toBe("allow-once");
     await new Promise(r => setTimeout(r, 1_000));
+    for (const stream of Object.values(streams)) expect(await outcomeLine(cardFrames(stream, shown.id).at(-1))).toBe("Approved");
     for (const stream of Object.values(streams)) expect(everyCopy(stream, shown.id).map(c => c.answered).filter(a => APPROVED.includes(a))).toEqual([]);
   } finally { rmSync(hold, { force: true }); rmSync(refused, { force: true }); owner.close(); paired.close(); other.close(); resumed?.close(); }
 }, 120_000);
+
+it("Approve all does not count a delivered Hermes rejection as approval", async () => {
+  const made = await bot("hermes", "ask");
+  const { saved } = await cardOf(made);
+  const requestId = saved.card.requestId;
+  const preview = await api("POST", "/api/inbox/approve-all/preview", { thread: { threadId: made.threadId, requestIds: [requestId] } });
+  expect(preview.body.eligible, JSON.stringify(preview.body.excluded)).toContainEqual(expect.objectContaining({ requestId }));
+  const applied = await api("POST", "/api/inbox/approve-all/apply", { batchId: preview.body.batchId, requestIds: [requestId] });
+  expect(applied.body).toMatchObject({ approved: 0, results: [{ requestId, result: "skipped", reason: "rejected" }] });
+  expect(ownerDecisions(made.threadId)).toEqual([]);
+}, 60_000);

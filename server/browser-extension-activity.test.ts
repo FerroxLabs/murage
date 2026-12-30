@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  appendLine, ACTIVITY_MAX_AGE_MS, ACTIVITY_MAX_LINE_BYTES, ACTIVITY_MAX_LINES, BrowserActivityStore,
+  appendLine, ACTIVITY_MAX_AGE_MS, ACTIVITY_MAX_LINE_BYTES, ACTIVITY_PAGE_MAX, BrowserActivityStore,
   configureBrowserActivity, recordBrowserActivity, sameFile,
 } from "./browser-extension-activity.ts";
 import { BROWSER_EXTENSION_FILES, classifyDataDirEntry } from "./data-dir-inventory.ts";
@@ -63,14 +63,16 @@ describe("browser activity store", () => {
     expect(line!.fromPage).toBe(true);
   });
 
-  it("keeps at most 2,000 lines per binding, newest last", () => {
+  it("returns the newest 2,000 lines on the default page and keeps older pages, newest last", () => {
     const store = new BrowserActivityStore(dir, now);
-    for (let i = 0; i < ACTIVITY_MAX_LINES + 130; i++) { clock += 1; store.record(entry({ target: `n${i}` })); }
-    const lines = store.list({ botId: "bot1", bindingId: "bind1" });
-    expect(lines.length).toBe(ACTIVITY_MAX_LINES);
-    expect(lines.at(-1)!.target).toBe(`n${ACTIVITY_MAX_LINES + 129}`);
+    for (let i = 0; i < ACTIVITY_PAGE_MAX + 130; i++) { clock += 1; store.record(entry({ target: `n${i}` })); }
+    const query = { botId: "bot1", bindingId: "bind1" };
+    const { activity: lines, nextCursor } = store.page(query)!;
+    expect(lines.length).toBe(ACTIVITY_PAGE_MAX);
+    expect(lines.at(-1)!.target).toBe(`n${ACTIVITY_PAGE_MAX + 129}`);
     expect(lines[0]!.target).toBe("n130");
-    expect(readFileSync(join(dir, "bind1.ndjson"), "utf8").split("\n").filter(Boolean).length).toBeLessThanOrEqual(ACTIVITY_MAX_LINES + 100);
+    expect(store.page(query, ACTIVITY_PAGE_MAX, nextCursor)!.activity.map(line => line.target)).toEqual(Array.from({ length: 130 }, (_, i) => `n${i}`));
+    expect(readFileSync(join(dir, "bind1.ndjson"), "utf8").split("\n").filter(Boolean)).toHaveLength(ACTIVITY_PAGE_MAX + 130);
   });
 
   it("drops lines older than 30 days", () => {
@@ -110,10 +112,12 @@ describe("browser activity store", () => {
     expect(existsSync(join(dir, "bind1.ndjson"))).toBe(false);
   });
 
-  it("returns true once the line is on disk, even when the counting after it fails (RESIDUALS-1018 Astra r3)", () => {
+  it("returns true once the line is on disk, even when the size check after it fails (RESIDUALS-1018 Astra r3)", () => {
     const store = new BrowserActivityStore(dir, now);
-    Object.assign(store as object, { read: () => { throw new Error("read failed"); } });
+    const logStat = vi.fn(() => { throw new Error("stat failed"); });
+    Object.assign(store, { logStat });
     expect(store.record(entry())).toBe(true);
+    expect(logStat).toHaveBeenCalled();
     expect(readFileSync(join(dir, "bind1.ndjson"), "utf8").split("\n").filter(Boolean)).toHaveLength(1);
     // Nothing was written: false.
     expect(store.record(entry({ action: "" }))).toBe(false);
@@ -712,4 +716,54 @@ describe("browser activity wiring", () => {
     expect(block).toMatch(/method !== "GET"/);
     expect(index).toMatch(/join\(DATA_DIR, "browser-extension", "activity"\)/);
   });
+});
+
+it("retains actions beyond 2000 through compaction and reopen for the full thirty days", () => {
+  const store = new BrowserActivityStore(dir, now);
+  for (let i = 0; i < 2130; i++) store.record(entry({ target: `row-${i}` }));
+  clock += ACTIVITY_MAX_AGE_MS;
+  store.prune();
+  const reopened = new BrowserActivityStore(dir, now);
+  const lines = reopened.list({ botId: "bot1", bindingId: "bind1" });
+  expect(lines.map(line => line.target)).toEqual(Array.from({ length: 2130 }, (_, i) => `row-${i}`));
+  clock++;
+  expect(reopened.list({ botId: "bot1" })).toEqual([]);
+});
+
+it("evicts only the oldest complete records at 32 MiB of UTF-8 per connection", () => {
+  const path = join(dir, "bind1.ndjson"), budget = 32 * 1024 * 1024;
+  const row = (n: number) => JSON.stringify({ ...entry({ target: "日".repeat(70) }), at: clock - 100000 + n });
+  const size = Buffer.byteLength(row(0)) + 1;
+  const count = Math.floor((budget - 1) / size);
+  writeFileSync(path, "\n" + Array.from({ length: count + 1 }, (_, i) => row(i)).join("\n") + "\n");
+  const store = new BrowserActivityStore(dir, now);
+  store.record(entry({ bindingId: "bind2", target: "untouched" }));
+  store.prune();
+  expect(statSync(path).size).toBe(1 + size * count);
+  const lines = readFileSync(path, "utf8").trim().split("\n");
+  expect(lines[0]).toBe(row(1));
+  expect(lines.at(-1)).toBe(row(count));
+  expect(store.record(entry({ target: "latest" }))).toBe(true);
+  expect(statSync(path).size).toBeLessThanOrEqual(budget);
+  expect(store.list({ botId: "bot1", bindingId: "bind2" })[0]?.target).toBe("untouched");
+  expect(store.list({ botId: "bot1", bindingId: "bind1" }).at(-1)?.target).toBe("latest");
+});
+
+it("pages old id-less lines across bindings, a moved file and a restart without exposing the target in a cursor", () => {
+  const query = { botId: "bot1" };
+  for (const bindingId of ["a", "b"]) {
+    const rows = [1, 2].map(n => JSON.stringify({ ...entry({ bindingId, target: `private-${bindingId}-${n}` }), at: clock }));
+    writeFileSync(join(dir, bindingId + ".ndjson"), rows.join("\n") + "\n");
+  }
+  const first = new BrowserActivityStore(dir, now).page(query, 1)!;
+  expect(first.activity.map(line => line.target)).toEqual(["private-b-2"]);
+  expect(first.nextCursor).not.toContain("private");
+  renameSync(join(dir, "b.ndjson"), join(dir, `b.ndjson.${randomUUID()}.aside`));
+  const reopened = new BrowserActivityStore(dir, now);
+  const middle = reopened.page(query, 2, first.nextCursor)!;
+  expect(middle.activity.map(line => line.target)).toEqual(["private-a-2", "private-b-1"]);
+  reopened.prune();
+  expect(reopened.page(query, 2, middle.nextCursor)!.activity.map(line => line.target)).toEqual(["private-a-1"]);
+  expect(reopened.deleteBinding("a")).toBe(true);
+  expect(reopened.page(query, 2, middle.nextCursor)!.activity).toEqual([]);
 });

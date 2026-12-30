@@ -16,7 +16,7 @@
 //                                      one closing the turn (once; it is removed).
 //                    limit             written by the test: the next turn to START refuses at its usage limit before doing anything (once; it is removed).
 //                    sign-in-stop      written by the test: the next turn to START says it needs signing in and ends there (once; it is removed). From
-//                                      then on the engine's snapshot says it is signed in, so a sign-in confirmation is accepted.
+//                                      then on the engine's snapshot says it is signed in on a subscription, so a sign-in confirmation is accepted.
 //                    refuse-steer      written by the test: the next steer is rejected and the held turn stays live (once; it is removed).
 //                    refuse-steer-idle written by the test: the next steer ends the held turn (as `release` does), waits for it to settle, then is rejected,
 //                                      so the server meets an idle bot on the way back from the refused steer (once; it is removed).
@@ -110,6 +110,17 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
             active.delete(turn.threadId);
             emit({ type: "runtime.error", message: "The fixture engine needs you to sign in. Open engine setup to continue.", setup: true, authRequired: true, threadId: turn.threadId, turnId });
             emit({ type: "turn.completed", ok: false, stopReason: "auth_required", threadId: turn.threadId, turnId });
+            return { turnId };
+          }
+          if (dir && existsSync(join(dir, "hold-unsent"))) {
+            rmSync(join(dir, "hold-unsent"));
+            writeFileSync(join(dir, "live"), turnId);
+            void waitForFile(() => existsSync(join(dir, "release")), () => entry.interrupted).then(() => {
+              if (entry.interrupted) return;
+              active.delete(turn.threadId);
+              emit({ type: "runtime.error", message: "Could not start the model", nothingSent: true, threadId: turn.threadId, turnId });
+              emit({ type: "turn.completed", ok: false, stopReason: "failed", threadId: turn.threadId, turnId });
+            });
             return { turnId };
           }
           if (dir && existsSync(join(dir, "limit"))) {

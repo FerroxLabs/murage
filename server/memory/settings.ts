@@ -32,6 +32,7 @@ import { recordLines } from "./word-sequence.ts";
 import { botLinesCleaned, holdsHeldLine, owedBotLines } from "./restore.ts";
 import { memcoreEpochsReload, memcoreOn, MEMCORE_OWNER_ACTIONS, memcoreOwnerDoor, memcoreOwnerPhraseForget, memcoreOwnerPhraseStep0, memcoreRemember, openMemcore, type ChatPhraseForget } from "../memcore/door.ts";
 import { holdUnkeyedLegacyNotes } from "../memcore/legacy-v14.ts";
+import { fluxDeletesOpen, fluxForgetOpen } from "../flux-memory-spaces.ts";
 import { reportForget, removeCopyForForget, forgetHeldState, forgetIdsWithNotebook, forgetPhraseStopped, forgetWritesSettled, retryOwedForgets } from "./forget-one.ts";
 import { noteForgottenPhrases } from "./forgotten-phrases.ts";
 /** The chat side of a phrase forget (D2): the live store, when one is serving. The owner's forget reaches every bot, so the phrase goes on
@@ -579,15 +580,33 @@ export function finishNotebookForgetsAtStart(roster:Pick<MemoryRoster,"bots">):v
   if(pending)forgetInNotebooks(db,roster);
   if(failed!==undefined)throw Object.assign(new Error("MEMORY_NOTEBOOK_NOT_CLEANED"),{status:503});
 }
+/** `fluxOpen` while Flux has not confirmed every delete, with any key: no screen says "Forgotten" then. `since`: the Forget the answer is about
+ *  (fluxForgetOpen); without it (the status, Try again) every open delete counts. */
+function withFluxOpen<T>(answer:T,since?:number):T{
+  let open=false;
+  try{if(since!==undefined)open=fluxForgetOpen(database(),since);else{const {current,other}=fluxDeletesOpen(database(),null);open=current+other>0;}}catch{/* the ledger cannot be read: the Flux card says so by itself */}
+  return open&&answer&&typeof answer==="object"?{...answer,fluxOpen:true}:answer;
+}
+/** When the owner first forgot this memory or message; undefined when it was not. */
+function forgottenSince(kind:unknown,id:unknown):number|undefined{
+  const at=typeof id==="string"?database().prepare("SELECT min(created_at) AS at FROM memory_tombstones WHERE target_type=? AND target_id=?").get(kind==="source"?"source":"record",id)?.at:null;
+  return at===null||at===undefined?undefined:Number(at);
+}
 export async function memoryOwnerRoute(path:string,body:unknown,ticket:object,roster:MemoryRoster,options:MemoryOwnerOptions={}){
   const action=body&&typeof body==="object"?(body as {action?:unknown}).action:undefined;
   // H211 (b2) S4: every Settings Forget writes a fresh Forget stamp before its first delete (memory/forget-stamp.ts)
   const forgets=path==="/api/memory/action"&&typeof action==="string"&&FORGET_STAMP_ACTIONS.has(action);
   const run=()=>memoryOwnerRouteInner(path,body,ticket,roster,options);
+  const started=Date.now();
   const result=forgets?await withForgetStamp(database,run,announceForgetStamp):await run();
   if(path==="/api/memory/action"&&typeof action==="string"&&WAITING_MOVERS.has(action))bumpMessagesVersion();
-  if(path==="/api/memory/action" && (action==="notes-forget" || action==="lines-forget" || action==="forget" || action==="forget-pip")) return reportForget(result);
-  return result;
+  if(path==="/api/memory/action" && (action==="notes-forget" || action==="lines-forget" || action==="forget" || action==="forget-pip")) {
+    // a second press makes no new delete: what the first one left open is still this Forget's
+    const {kind,id}=body as {kind?:unknown;id?:unknown};
+    return withFluxOpen(reportForget(result),Math.min(started,forgottenSince(kind,id)??started));
+  }
+  if(action==="inspect")return (result as {record:{state:unknown}}).record.state==="deleted"?withFluxOpen(result,forgottenSince("record",(body as {id?:unknown}).id)):result;
+  return path==="/api/memory/status"||action==="forget-retry"?withFluxOpen(result):result;
 }
 const FORGET_STAMP_ACTIONS=new Set(["notes-forget","lines-forget","forget","forget-pip","forget-retry"]);
 /** M18d F3: the owner actions that still run while memory is set aside at the open. */

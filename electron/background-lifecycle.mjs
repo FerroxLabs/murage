@@ -2,9 +2,10 @@
  * modify the owner's OS login settings or borrow an existing app window. */
 export function backgroundPreferences(value, platform) {
   return {
-    keepRunning: typeof value?.keepRunning === "boolean" ? value.keepRunning : platform === "darwin",
+    keepRunning: typeof value?.keepRunning === "boolean" ? value.keepRunning : ["darwin","win32","linux"].includes(platform),
     explicit: typeof value?.keepRunning === "boolean",
     closeExplained: value?.closeExplained === true,
+    loginChoice: value?.loginChoice ?? (typeof value?.startAtLogin==="boolean"?"system":undefined),
   };
 }
 
@@ -15,6 +16,12 @@ export function backgroundPreferences(value, platform) {
  * the menu as before. This keeps Electron's Menu dependency in the caller. */
 export function createBackgroundLifecycle(options) {
   let preferences=backgroundPreferences(options.loadPreferences(),options.platform);
+  const save=patch=>{
+    const next={...preferences,...patch};
+    options.savePreferences({...(next.explicit?{keepRunning:next.keepRunning}:{}),closeExplained:next.closeExplained,loginChoice:next.loginChoice});
+    preferences=next;
+  };
+  let loginNotice,automation,phone=options.expectPhones?"pending":undefined;
   let tray=null,trayAvailable=false,quitting=false,suspended=false,automationsPaused=null,closePending=null,monitor=null;
   let probing=false,disposed=false;
   // The tray's Inbox summary is re-read when the server says the Inbox changed (options.watch), with a slow
@@ -25,13 +32,45 @@ export function createBackgroundLifecycle(options) {
   const canReopen=()=>trayAvailable||options.dockAvailable?.()===true;
   const shuttingDown=()=>quitting||options.isQuitting?.()===true;
   const loginState=()=>{
-    try{return options.login.read();}catch{return {supported:false,openAtLogin:false,reason:"Sign-in settings could not be read."};}
+    try{return options.login.read();}catch{return {supported:false,entryExists:true,openAtLogin:false,reason:"Sign-in settings could not be read."};}
   };
-  const status=()=>({platform:options.platform,keepRunning:preferences.keepRunning,defaultInherited:!preferences.explicit,configurable:options.preferencesWritable?.()!==false,trayAvailable,canKeepRunning:canReopen(),
+  const status=()=>{
+    const login=loginState();
+    const loginUnused=automation?.hasRoutines===false&&(!phone||phone==="empty")&&!(preferences.loginChoice==="on"&&login.requiresApproval);
+    if(loginUnused&&loginNotice!=="failed")loginNotice=undefined;
+    if((loginNotice==="enabled"&&!login.openAtLogin)||(loginNotice==="approval"&&!login.requiresApproval))loginNotice=undefined;
+    return {platform:options.platform,keepRunning:preferences.keepRunning,defaultInherited:!preferences.explicit,configurable:options.preferencesWritable?.()!==false,trayAvailable,canKeepRunning:canReopen(),
     effectiveKeepRunning:preferences.keepRunning&&canReopen()&&!shuttingDown(),windowVisible:alive()?.isVisible()===true,
-    suspended,quitting:shuttingDown(),automationsPaused,login:loginState()});
+    suspended,quitting:shuttingDown(),automationsPaused,login,loginNotice,loginUnused,loginUndecided:preferences.loginChoice==="fresh"};
+  };
   const notify=()=>options.onChange?.(status());
   const report=error=>options.onError?.(error instanceof Error?error:new Error(String(error)));
+  const writeLogin=async(value,automatic=false)=>{
+    if(await options.login.write(value,automatic)===false)return;
+    const actual=loginState();
+    if(!actual.supported||actual.openAtLogin!==value&&!(value&&actual.requiresApproval))throw new Error("The operating system did not confirm the sign-in setting.");
+    if(automatic)loginNotice=actual.requiresApproval?"approval":"enabled";
+  };
+  const considerLogin=async()=>{
+    const choice=preferences.loginChoice;
+    if(disposed||shuttingDown()||(choice&&choice!=="fresh")||options.preferencesWritable?.()===false)return;
+    const routine=automation?.startupRoutine,login=loginState();
+    if(login.entryExists||login.openAtLogin||login.requiresApproval){save({loginChoice:"system"});return;}
+    if(!login.supported)return;
+    // Older versions left no preference when the owner switched login off.
+    const fresh=choice==="fresh"||automation?.freshInstall===true;
+    const firstEnable=routine==="enabled"||routine==="none"&&phone==="paired";
+    if(routine==="existing"||phone==="existing"||firstEnable&&!fresh){
+      save({loginChoice:"offered"});loginNotice="offer";return;
+    }
+    if(phone==="pending"||!firstEnable){
+      if(!choice&&fresh)save({loginChoice:"fresh"});
+      return;
+    }
+    // Record the attempt before touching the OS. A crash or an external disable must never re-register it.
+    save({loginChoice:"auto"});
+    try{await writeLogin(true,true);}catch(error){loginNotice="failed";report(error);}
+  };
   const open=()=>{options.openWindow();notify();};
   const panelOn=()=>Boolean(options.trayPanel)&&options.trayPanelOn?.()===true;
   const trayClick=(_event,bounds)=>{if(panelOn())void Promise.resolve(options.trayPanel.toggle(bounds)).catch(report);else open();};
@@ -87,7 +126,9 @@ export function createBackgroundLifecycle(options) {
       if(disposed)return;
       trayAvailable=available&&tray===candidate&&!candidate.isDestroyed();
       if(!canReopen()&&alive()&&!alive().isVisible()&&!shuttingDown())open();
-      try{automationsPaused=(await options.automationStatus()).paused;}catch{automationsPaused=null;}
+      try{automation=await options.automationStatus();automationsPaused=automation.paused;}catch{automation=undefined;automationsPaused=null;}
+      if(disposed||shuttingDown())return;
+      try{await considerLogin();}catch(error){report(error);}
       // A failed read shows nothing rather than a stale count.
       // A notice that lands while this read is out may describe a write the read
       // missed, so the summary stays dirty for the next beat.
@@ -97,13 +138,27 @@ export function createBackgroundLifecycle(options) {
   };
   return {
     status,open,openNeedsYou,newChiefTask,pauseAutomations:()=>setPaused(true),resumeAutomations:()=>setPaused(false),
+    observePhones(state){
+      if(disposed||shuttingDown())return;
+      const previous=phone;
+      if(!state?.enabled||state.error||!Array.isArray(state.devices)){
+        // A failed launch releases a waiting routine but cannot prove an unpair.
+        if(phone!=="pending")return;
+        phone="unknown";
+      }else if(!state.devices.some(device=>device?.id&&!device.removalPending))phone="empty";
+      else if(phone!=="paired")phone=phone==="empty"?"paired":"existing";
+      if(phone!==previous)void considerLogin().then(notify,report);
+    },
     async start(){
       disposed=false;
       try{tray=options.createTray(options.trayPanel?trayClick:open);if(options.trayPanel)tray.on?.("right-click",trayRightClick);refreshMenu();}catch(error){tray=null;report(error);}
       await refresh();
       if(disposed)return status();
       try{stopWatch=options.watch?.(change=>{summaryDirty=true;changes++;if(Number.isFinite(change?.scale)&&change.scale>=1)pollScale=change.scale;void refresh().catch(report);})??null;}catch(error){stopWatch=null;report(error);}
-      monitor=(options.setInterval??setInterval)(()=>void refresh(!stopWatch||summaryDirty||(options.now??Date.now)()-summaryAt>=FALLBACK_MS*pollScale).catch(report),5000);monitor?.unref?.();
+      monitor=(options.setInterval??setInterval)(()=>{
+        options.refreshPhones?.();
+        void refresh(!stopWatch||summaryDirty||(options.now??Date.now)()-summaryAt>=FALLBACK_MS*pollScale).catch(report);
+      },5000);monitor?.unref?.();
       return status();
     },
     refresh,
@@ -111,19 +166,20 @@ export function createBackgroundLifecycle(options) {
     async update(patch){
       if(shuttingDown())throw new Error("Murage is closing. Startup settings were not changed.");
       const entries=patch&&typeof patch==="object"&&!Array.isArray(patch)?Object.entries(patch):[];
-      if(entries.length!==1||!["keepRunning","startAtLogin"].includes(entries[0][0])||typeof entries[0][1]!=="boolean")throw new Error("Change one startup setting at a time.");
+      if(entries.length!==1||!["keepRunning","startAtLogin","dismissLoginNotice"].includes(entries[0][0])||typeof entries[0][1]!=="boolean")throw new Error("Change one startup setting at a time.");
       const [key,value]=entries[0];
-      if(key==="keepRunning"){
+      if(key==="dismissLoginNotice"){
+        if(value)loginNotice=undefined;
+      }else if(key==="keepRunning"){
         if(options.preferencesWritable?.()===false)throw new Error("Open the installed Murage app to change startup preferences.");
         if(value&&!canReopen())throw new Error("No working tray or Dock entry is available. Keep the window open to use Murage.");
-        const next={...preferences,keepRunning:value,explicit:true};
-        options.savePreferences({keepRunning:next.keepRunning,closeExplained:next.closeExplained});preferences=next;
+        save({keepRunning:value,explicit:true});
         if(!value&&alive()&&!alive().isVisible())open();
       }else{
         if(!loginState().supported)throw new Error(loginState().reason??"Sign-in startup is unavailable for this installation.");
-        await options.login.write(value);
-        const actual=loginState();
-        if(actual.openAtLogin!==value&&!actual.requiresApproval)throw new Error("The operating system did not confirm the sign-in setting.");
+        if(options.savePreferences)save({loginChoice:value?"on":"off"});
+        try{await writeLogin(value);loginNotice=undefined;}
+        catch(error){loginNotice="failed";notify();throw error;}
       }
       notify();return status();
     },
@@ -134,11 +190,9 @@ export function createBackgroundLifecycle(options) {
       if(closePending)return true;
       closePending=(async()=>{
         if(!preferences.closeExplained){
-          const choice=await options.explainClose(alive());
+          await options.explainClose(alive());
           if(shuttingDown())return;
-          options.savePreferences({...(preferences.explicit?{keepRunning:preferences.keepRunning}:{}),closeExplained:true});
-          preferences={...preferences,closeExplained:true};
-          if(choice==="quit"){quitting=true;options.quit();return;}
+          save({closeExplained:true});
         }
         if(shuttingDown())return;
         if(preferences.keepRunning&&canReopen())alive()?.hide();else open();

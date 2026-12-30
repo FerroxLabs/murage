@@ -1833,14 +1833,7 @@
   {
    "file": "server/backup-restic.ts",
    "fn": "store",
-   "anchor": "writeSync(out,buffer,offset,length-offset)",
-   "kind": "fs-write",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/backup-restic.ts",
-   "fn": "store",
-   "anchor": "writeFileSync(receiptPath,receiptText,{flag:\"wx\",mode:0o600})",
+   "anchor": "writeFileSync(join(stage,\"receipt.json\"),JSON.stringify(receipt),{flag:\"wx\",mode:0o600})",
    "kind": "fs-write",
    "reason": "not-learning"
   },
@@ -2449,6 +2442,20 @@
    "fn": "downloadOnce",
    "anchor": "writeFileSync(join(work,'files.json'),JSON.stringify({version:selected.version,zipSha256:selected.sha256[target],hashes:fileHashes}),{mode:0o600,flag:'wx'})",
    "kind": "fs-write",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/screen-lock.ts",
+   "fn": "local",
+   "anchor": "execFileSync(\"/sbin/mount\",{encoding:\"utf8\"})",
+   "kind": "spawn",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/screen-lock.ts",
+   "fn": "takeScreenLock",
+   "anchor": "spawnSync(\"/usr/bin/flock\",[\"-n\",\"-x\",\"3\"],{stdio:[\"ignore\",\"ignore\",\"ignore\",fd]})",
+   "kind": "spawn",
    "reason": "not-learning"
   },
   {
@@ -4361,6 +4368,23 @@
    "kind": "alias-call",
    "reason": "not-learning",
    "n": 1
+  },
+  {
+   "file": "server/index.ts",
+   "fn": "handleRequest",
+   "anchor": "current()",
+   "kind": "alias-call",
+   "reason": "not-learning",
+   "review": "Check the paused turn and control revision before resuming."
+  },
+  {
+   "file": "server/index.ts",
+   "fn": "handleRequest",
+   "anchor": "current()",
+   "kind": "alias-call",
+   "reason": "not-learning",
+   "n": 1,
+   "review": "Check the paused turn and control revision before posting a busy notice."
   },
   {
    "file": "server/index.ts",
@@ -6290,7 +6314,7 @@
   {
    "file": "server/drivers/acp/core.ts",
    "fn": "interrupt",
-   "anchor": "writeTo(threadId,proc,{jsonrpc:\"2.0\",method:\"session/cancel\",params:{sessionId}})",
+   "anchor": "writeTo(threadId,proc,{jsonrpc:\"2.0\",method:\"session/cancel\",params})",
    "callee": "writeTo",
    "reason": "not-learning"
   },

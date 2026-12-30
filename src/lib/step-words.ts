@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import en from "@/locales/lazy/steps/en.json";
 import { languageCode, localeVersion, subscribeLocale } from "@/lib/i18n";
+import type { StepLabel } from "../../shared/step-detail";
 import type { Message } from "@/state/store";
 import { stepIsOpen } from "@/lib/activity-runs";
 
@@ -132,7 +133,7 @@ export function stepOf(message: Message): Step {
   return step;
 }
 
-export interface TurnState { live: boolean; waiting: boolean }
+export interface TurnState { live: boolean; waiting: boolean; waitingId?: string }
 /** Derived from the row and from whether its turn runs. Nothing reads a Stop: its own row says that. */
 export function statusesOf(steps: readonly Message[], turn: TurnState): StepStatus[] {
   const open = turn.waiting ? steps.filter((step) => stepIsOpen(step, turn.live)) : [];
@@ -145,8 +146,8 @@ export function statusesOf(steps: readonly Message[], turn: TurnState): StepStat
     // only what the server stored says that a step was refused; without it (every older row) nobody knows, and no text is read for it
     if (tool.ok === false) return tool.denied ? "notRun" : "didntWork";
     if (!stepIsOpen(step, turn.live)) return "unfinished";
-    // with several open steps nobody knows which one asked: none is said to
-    return open.length === 1 ? "waiting" : "running";
+    // With several open steps only an explicit card link identifies the one that asked.
+    return open.length === 1 || turn.waitingId === step.id ? "waiting" : "running";
   });
 }
 
@@ -169,8 +170,12 @@ export function capital(text: string): string {
 }
 /** The row's own words. A step that did not finish never reads as done. */
 export function stepWords(copy: StepsCopy, step: Step, status: StepStatus, n = 1): Words {
+  return inflect(copy, status, form => words(copy, step.kind, form, { object: step.object, n }), !!step.object);
+}
+
+function inflect(copy: StepsCopy, status: StepStatus, say: (form: Form) => Words, named: boolean): Words {
   const wrap = (key: StepsKey, slot: string, form: Form): Words => {
-    const inner = words(copy, step.kind, form, { object: step.object, n });
+    const inner = say(form);
     const [before = "", after = ""] = copy(key).split(slot);
     return { ...inner, before: before + inner.before, after: inner.after + after };
   };
@@ -178,8 +183,37 @@ export function stepWords(copy: StepsCopy, step: Step, status: StepStatus, n = 1
     : status === "denied" || status === "blocked" || status === "notRun" ? wrap("steps.wanted", "{do}", "do")
     : status === "waiting" ? wrap("steps.wants", "{do}", "do")
       : status === "unfinished" ? wrap("steps.started", "{doing}", "present")
-        : words(copy, step.kind, status === "running" ? "present" : "past", { object: step.object, n });
-  return said.before ? { ...said, before: capital(said.before) } : { ...said, object: step.object ? said.object : capital(said.object) };
+        : say(status === "running" ? "present" : "past");
+  return said.before ? { ...said, before: capital(said.before) } : { ...said, object: named ? said.object : capital(said.object) };
+}
+
+export function labelText(copy: StepsCopy, label: StepLabel, status: StepStatus | "do"): string {
+  const { action, text = "", n = 1 } = label;
+  if (action === "purpose") return text;
+  if (action === "cleared") return copy("steps.label.cleared");
+  const program = action === "program" || action === "script" || action === "pipeline";
+  const object = action === "script" ? copy("steps.label.script", { text })
+    : action === "pipeline" ? copy(n === 1 ? "steps.label.pipelineOne" : "steps.label.pipeline", { text, n }) : text;
+  const say = (form: Form): Words => {
+    if (program) return words(copy, "command", form, { object });
+    if (action === "read" || action === "write" || action === "edit") return words(copy, action, form, { object });
+    if (action === "delete" || action === "deleteFiles") return words(copy, "delete", form, { n });
+    const parts = copy(`steps.action.${action}`, { n }).split("|");
+    const [before = "", after = ""] = parts[form === "past" ? 0 : form === "present" ? 1 : 2]!.split("{o}");
+    return { before, object, after };
+  };
+  if (status === "do") {
+    const part = say("do");
+    return plain({ ...part, before: capital(part.before) });
+  }
+  // The program ran even if it exited with an error.
+  return plain(inflect(copy, program && status === "failed" ? "done" : status, say, true));
+}
+
+export function labelHint(copy: StepsCopy, label: StepLabel): string | undefined {
+  if (label.folder) return copy("steps.label.folder", { text: label.folder });
+  if (label.lines) return copy(label.lines === 1 ? "steps.label.oneLine" : "steps.label.lines", { n: label.lines });
+  return label.hint;
 }
 
 /** What changed something: always named, however small its count. */
@@ -232,9 +266,11 @@ export function rowsOf(messages: readonly Message[], turn: TurnState): StepRow[]
   const out: StepRow[] = [];
   let run: Array<Extract<StepRow, { kind: "step" }>> = [];
   const fold = (rows: typeof run) => out.push({ kind: "fold", id: `fold:${rows[0]!.message.id}`, step: { kind: rows[0]!.step.kind }, rows });
-  const said = (row: (typeof run)[number]) => row.step.object;
+  const said = (row: (typeof run)[number]) => row.message.tool?.kept || row.status !== "done" ? row.message.id : row.step.object;
   const flush = () => {
-    if (run.length >= FOLD_MIN) fold(run);
+    // A group of otherwise unnamed steps can show its last step in full on the closed line.
+    const last = run.at(-1);
+    if (run.length >= FOLD_MIN || (run.length > 1 && last?.status === "done" && last.message.tool?.kept && run.slice(0, -1).every(row => !said(row)))) fold(run);
     else for (let i = 0; i < run.length;) {
       let end = i + 1;
       while (end < run.length && said(run[end]!) === said(run[i]!)) end += 1;
@@ -247,7 +283,9 @@ export function rowsOf(messages: readonly Message[], turn: TurnState): StepRow[]
   for (const message of messages) {
     if (message.kind !== "activity") { flush(); out.push({ kind: "note", message }); continue; }
     const row = { kind: "step" as const, message, step: stepOf(message), status: statuses.get(message.id)! };
-    if (row.status !== "done") { flush(); out.push(row); continue; }
+    if (row.status !== "done" && row.status !== "waiting" && row.status !== "running" && !(row.status === "failed" && message.tool?.kept)) {
+      flush(); out.push(row); continue;
+    }
     if (run.length && run[0]!.step.kind !== row.step.kind) flush();
     run.push(row);
   }

@@ -33,7 +33,7 @@ import { app, BaseWindow, BrowserWindow, WebContentsView, clipboard, desktopCapt
 import { createOsShell } from "./os-shell.mjs";
 import { protocol as electronProtocol } from "electron";
 import { globalShortcut } from "electron";
-import { createCrashDumpLinker, crashDumpNamesInLog, includeCrashDumpOnRequest, pruneCrashDumps, unnamedCrashDumps } from "./crash-dumps.mjs";
+import { createCrashDumpLinker, crashDumpNamesInLog, pruneCrashDumps, unnamedCrashDumps } from "./crash-dumps.mjs";
 import { installCloudHome, cloudHomeEnabled } from "./cloud-home-window.mjs";
 import { resolveCloudControlPlane } from "./cloud-control-plane.mjs";
 import { createCloudLiveGate } from "./cloud-live.mjs";
@@ -72,7 +72,7 @@ import { createNativeClosedBackupProvider } from "./backup-closed-native.mjs";
 import { createRemotePasswordStore } from "./backup-remote-password.mjs";
 import { MAX_BACKUP_BYTES } from "../shared/backup-max-bytes.mjs";
 import { MAX_BACKUP_DURATION_MS, withoutBackupBudgetArgument } from "../shared/backup-budget.mjs";
-import { downloadFolderShared, exportRemoteBackup } from "./backup-remote-export.mjs";
+import { downloadFolderShared } from "./backup-remote-export.mjs";
 import { backupFolderRefusal } from "./backup-folder-check.mjs";
 import { remoteWorkDirectory,remoteSshDirectory,prepareRemoteFolder,remoteControlDirectory,localAppDataDirectory,ensureRemoteControlDirectory,forgetRemoteWorkDirectory,remoteControlSharedFolder } from "./backup-remote-runtime.mjs";
 import { packagedResticPath } from "./backup-restic-attestation.mjs";
@@ -281,7 +281,8 @@ configureLinuxPasswordStore({ commandLine: app.commandLine });
 if(process.platform==="linux"&&linuxSessionType(process.env)==="wayland")enableGlobalShortcutPortal(app.commandLine);
 // Inherit the hard OS core limit before launching renderers or the server.
 // This remains a shared process safeguard; users.create has no native password UI.
-protectPasswordProcess({ native: loadPasswordNativeAddon({ packaged: app.isPackaged, resourcesPath: process.resourcesPath }) });
+const nativeAddon = loadPasswordNativeAddon({ packaged: app.isPackaged, resourcesPath: process.resourcesPath });
+protectPasswordProcess({ native: nativeAddon });
 // Do not start Crashpad: even a local-only minidump persists process memory.
 // A process dump can include credentials.
 // Legacy dump discovery/export below is retained for files from earlier runs.
@@ -839,11 +840,27 @@ let backupToolSettleUntil=0; // set at each server start: a tool check that fail
 let backupRemoteInitializing=false; // the off-site host is still starting: its status reads checking, not unavailable
 let backupRemoteReady=Promise.resolve();
 const backupRemoteOperations=new Set();
-let backupRemoteTimer=null;
+let backupRemoteTimer=null,remoteFailureAnnounced=false;
 function pollAutomaticRemoteBackup(){
   const available=()=>backupRemoteHost&&!desktopShutdownStarted&&!desktopRecoveryMode&&!backupMode.isPreparing()&&!backupScheduleHost?.isPreparing()&&!backupRemoteHost.isPending();
   if(backupRemoteOperations.size||!available())return;
-  const operation=Promise.resolve().then(()=>{if(available())return backupRemoteHost.runAutomaticUpload();});
+  const operation=Promise.resolve().then(async()=>{
+    if(!available())return;
+    let result;
+    try{result=await backupRemoteHost.runAutomaticUpload();}
+    catch{
+      if(!(await backupRemoteHost.status()).automaticUpload?.enabled)return;
+      result={state:"needs-review"};
+    }
+    if(!result||desktopShutdownStarted)return;
+    if(result.state!=="needs-review"){remoteFailureAnnounced=false;return;}
+    if(!Notification.isSupported())return;
+    const notice=backupRemoteHost.claimAutomaticNotice?await backupRemoteHost.claimAutomaticNotice():!remoteFailureAnnounced;
+    if(!notice)return;
+    const words=updateRecoveryWords(app.getLocale?.());
+    new Notification({title:words.remoteUnconfirmed,body:notice==="paused"?words.autoPaused:words.remoteWaiting}).show();
+    remoteFailureAnnounced=true;
+  });
   backupRemoteOperations.add(operation);
   void operation.finally(()=>backupRemoteOperations.delete(operation)).catch(()=>{});
 }
@@ -920,8 +937,13 @@ function checkSkillRecording(){
   if(process.platform==="darwin"&&(recorderActive()||(recordingOwner&&!recordingOwner.isDestroyed())))
     throw Object.assign(Error("Save or discard your skill recording before restarting."),{code:"BACKUP_WORK_ACTIVE"});
 }
-async function readBackupActivity(){
+async function readBackupActivity(upgrade=false){
   checkSkillRecording();
+  if(upgrade&&backupRemoteOperations.size){
+    remoteBackupAttestation.abort();
+    try{await awaitOwnedWork(Promise.allSettled(backupRemoteOperations),"Remote backup operations have not settled");}
+    finally{if(!desktopShutdownStarted)remoteBackupAttestation=new AbortController();}
+  }
   if(backupRemoteOperations.size)throw new Error("BACKUP_WORK_ACTIVE");
   if(speechActive()||recorderActive())throw new Error("BACKUP_WORK_ACTIVE");
   if(!serverReady||!desktopSurfaceSecret||credentialWrites.size||companionStarts.size)throw new Error("BACKUP_ACTIVITY_UNAVAILABLE");
@@ -989,6 +1011,7 @@ const backupMode = createBackupModeController({
   // Backup mode is a restart; where a restart would crash, it is not offered.
   supported: () => Boolean(app.isPackaged && !desktopShutdownStarted && !desktopRecoveryMode && !backupScheduleHost?.isPreparing() && desktopDataOwner && desktopBackupTool.currentTool() && !relaunchBlockedCode()),
   unavailableReason: backupUnavailableReason,
+  verifyEncrypted: requireDesktopBackupTool,
   readActivity: readBackupActivity,
   confirm: async () => {
     const answer = await dialog.showMessageBox(mainWindow, { title: "Murage", type:"question", buttons:["Cancel","Restart into Backup mode"], defaultId:1, cancelId:0, noLink:true,
@@ -2109,7 +2132,15 @@ import { createServerLog, rotateLogAtLaunch } from "./log-rotate.mjs";
 
 let companionPowerBlocker = null;
 
-function syncCompanionKeepAwake(shouldBlock) {
+function syncCompanionKeepAwake(state) {
+  const failed=state?.error;
+  if (desktopShutdownStarted || !companionRunning()) state = null;
+  if (state || failed) backgroundLifecycle?.observePhones(state);
+  let onBattery;
+  if (state?.keepAwakeOnMains) {
+    try { onBattery = powerMonitor.isOnBatteryPower(); } catch { /* unknown power lets the computer sleep */ }
+  }
+  const shouldBlock = companionShouldStayAwake(state, onBattery);
   if (shouldBlock && companionPowerBlocker === null) {
     companionPowerBlocker = powerSaveBlocker.start("prevent-app-suspension");
   } else if (!shouldBlock && companionPowerBlocker !== null) {
@@ -2339,9 +2370,7 @@ function remoteAccessLaunch() {
 }
 
 function decorateDesktopCompanionState(state) {
-  // The panel polls this state, so a sidecar that exited on its own releases
-  // the blocker within one poll instead of keeping the computer awake forever.
-  syncCompanionKeepAwake(companionShouldStayAwake(state));
+  syncCompanionKeepAwake(state);
   return {
     ...state,
     managedConnection: publicManagedCompanionState(),
@@ -3002,10 +3031,16 @@ async function startServerOn(port) {
   // Quit asks the harness to close first, so a run it ends says "Murage
   // closed while this was running" on Windows too (G12).
   const lifecycle = trackOwnedServerChild(proc, { gracefulClose: true });
+  lifecycle.writing = "startup";
   proc.stdout?.on("data", (d) => slog(`[out] ${String(d).trimEnd()}`));
   proc.stderr?.on("data", (d) => slog(`[err] ${String(d).trimEnd()}`));
   proc.on("message", (message) => {
     try {
+      if (message?.type === "murage:backup-writing") {
+        if (message.active) lifecycle.writing = "your backup";
+        else if (lifecycle.writing === "your backup") lifecycle.writing = null;
+        return;
+      }
       if (receiveComposioChildMessage(proc, message)) return;
       if (message?.type === "murage:sentinel-io-ready") { sentinelIoServer = proc; sentinelHost?.replayIo(); return; }
       // Windows computer use (DESIGN 1022-cua-windows D10 a, D16, D20): the harness is listening, or reports a stuck
@@ -3153,14 +3188,17 @@ async function startServerOn(port) {
     const finalNote = desktopDataDir ? readMemoryUpgradeStatus(desktopDataDir, { pid: proc.pid }) : null;
     upgradeWatch?.stop();
     closeMemoryUpgradeWindow(identity.outcome === "ready" && !lifecycle.exited && !desktopShutdownStarted);
-    if (identity.outcome === "ready" && !lifecycle.exited && !desktopShutdownStarted) return { proc, lifecycle, bootNonce, launch: launchIdOf(bootNonce) };
+    if (identity.outcome === "ready" && !lifecycle.exited && !desktopShutdownStarted) {
+      if (lifecycle.writing === "startup") lifecycle.writing = null;
+      return { proc, lifecycle, bootNonce, launch: launchIdOf(bootNonce) };
+    }
     // The 30-minute cap ran out with the upgrade still running: another port or
     // another try would start the same upgrade from the beginning again.
     const upgradeSeen = finalNote?.state === "upgrading";
     if (identity.outcome === "timeout" && upgradeSeen) {
       memoryUpgradeBlocked = { state: "blocked", code: upgradeTimeoutCode(finalNote) };
       slog(`child on port ${port} stopped: memory upgrade still running at the start-up limit`);
-      await lifecycle.stop({ graceful: false });
+      await lifecycle.stop({ graceful: desktopShutdownStarted });
       if (desktopDataDir) clearMemoryUpgradeStatus(desktopDataDir);
       assertDesktopStartupActive();
       return { proc: null, reason: "memory-blocked", ...(exitCode === null ? {} : { exitCode }) };
@@ -3168,7 +3206,7 @@ async function startServerOn(port) {
     if (identity.outcome === "exited" && finalNote?.state === "blocked") {
       memoryUpgradeBlocked = finalNote;
       slog(`child on port ${port} stopped: memory upgrade blocked (${finalNote.code})`);
-      await lifecycle.stop({ graceful: false });
+      await lifecycle.stop({ graceful: desktopShutdownStarted });
       if (desktopDataDir) clearMemoryUpgradeStatus(desktopDataDir);
       assertDesktopStartupActive();
       return { proc: null, reason: "memory-blocked", ...(exitCode === null ? {} : { exitCode }) };
@@ -3177,7 +3215,7 @@ async function startServerOn(port) {
     upgradeWatch?.stop();
     closeMemoryUpgradeWindow();
     // A harness that never came up has no work to close.
-    await lifecycle.stop({ graceful: false });
+    await lifecycle.stop({ graceful: desktopShutdownStarted });
     if (desktopDataDir) clearMemoryUpgradeStatus(desktopDataDir);
     throw error;
   }
@@ -3190,7 +3228,7 @@ async function startServerOn(port) {
         : `child on port ${port} did not answer /api/health within ${SERVER_BOOT_SLOW_LIMIT_MS / 1000}s`,
     );
   }
-  await lifecycle.stop({ graceful: false });
+  await lifecycle.stop({ graceful: desktopShutdownStarted });
   // The child is gone: a note it left must not outlive it (see clearMemoryUpgradeStatus).
   if (desktopDataDir) clearMemoryUpgradeStatus(desktopDataDir);
   assertDesktopStartupActive();
@@ -4183,7 +4221,15 @@ async function runSnapshotDesktopRecovery(confirm) {
   window?.once("closed", cancelled);
   app.once("before-quit", cancelled);
   try {
-    const captured = await captureRecoveryCopy({ spawn: spawnInherited, helper: path.join(process.resourcesPath, "murage-recovery.exe"),
+    const captured = await captureRecoveryCopy({ spawn: (...args) => {
+      const proc = spawnInherited(...args);
+      if (proc.pid) {
+        const writer = trackOwnedServerChild(proc);
+        writer.recovery = writer.exit;
+        writer.writing = "your copy";
+      }
+      return proc;
+    }, helper: path.join(process.resourcesPath, "murage-recovery.exe"),
       source: desktopDataDir, destination: captureDirectory,
       restoreJournalLeaf: path.basename(`${dataDirLeasePaths(desktopDataDir).leasePath}.restore.json`),
       env, signal: cancellation.signal, confirm: preview => confirm({ ...preview, installation: plan.dataDirectory }) });
@@ -4309,6 +4355,7 @@ async function runDesktopRecovery(operation, parameters, separate = null) {
   await awaitOwnedWork(desktopStartup.catch(() => {}), "Desktop startup has not settled");
   // As in cleanupDesktopForExit: the harness exit below must not restart the win32 computer-use driver before stopCua.
   beginCuaShutdown();
+  if ([...ownedServerChildren].some(child => child.recovery)) throw refusal("RECOVERY_OWNERSHIP_REQUIRED");
   await awaitOwnedWork(Promise.all([...ownedServerChildren].map(child => child.stop())), "Owned writers have not exited", SERVER_CHILD_STOP_TIMEOUT_MS);
   serverProc = null;
   await awaitOwnedWork(Promise.allSettled([...credentialWrites]), "Credential writes have not settled");
@@ -4327,14 +4374,22 @@ async function runDesktopRecovery(operation, parameters, separate = null) {
   if (operation !== "plan-restore") Object.assign(env, owner.utilityServerLeaseEnvironment());
   // The proof rollbackInstallationRestore asks of a separate installation's Undo (hadOriginal=false): its Forgets are in the original now.
   if (forgetsCarried === true) env.MURAGE_RECOVERY_FORGETS_CARRIED = "1";
-  try { const result = await runInstallationRecoveryWorker({
+  if (desktopShutdownStarted || [...ownedServerChildren].some(child => child.recovery)) throw refusal("RECOVERY_OWNERSHIP_REQUIRED");
+  let writer;
+  try { const work = runInstallationRecoveryWorker({
     fork: (entry, argv, options) => utilityProcess.fork(entry, [...argv], withHideInherit(options)),
     entry: path.join(process.resourcesPath, "server", "installation-recovery-worker.js"),
-    args, env, track: trackOwnedServerChild,
+    args, env, track: proc => (writer = trackOwnedServerChild(proc)),
     ...(operation.includes("encrypted") ? {readIdentity:parameters.readIdentity} : {}),
     ...(operation==="backup-encrypted"&&parameters.maxDurationMs!==undefined?{timeoutMs:parameters.maxDurationMs+30_000}:{}),
     ...(operation==="backup-encrypted"&&typeof parameters.onProgress==="function"?{onProgress:parameters.onProgress}:{}),
   });
+    // Quit joins the private reply within its stop budget.
+    if (writer) {
+      writer.recovery = work;
+      writer.writing = operation.startsWith("backup") ? "your backup" : "recovery";
+    }
+    const result = await work;
     // Undoing the restore of a separate installation leaves nothing for the
     // selection to open: hand the next start back to the original (D2).
     if (operation === "rollback" && !separate && desktopSelectionActive && result?.status === "rolled-back") {
@@ -4411,6 +4466,14 @@ const watchTrayInbox=onChange=>watchInboxChanges(change=>{attentionMain?.reconci
   url:()=>`http://127.0.0.1:${SERVER_PORT}/api/events?screens=off`,
   headers:()=>({accept:"text/event-stream","x-murage-surface":"desktop","x-murage-surface-secret":desktopSurfaceSecret}),
 });
+function closeMessage(){
+  try{
+    const code=desktopStepUpLanguage({system:systemLanguage(),readDesktopConfig:()=>fs.readFileSync(path.join(ownedDesktopDataDir(),"config.json"),"utf8")});
+    const message=JSON.parse(fs.readFileSync(new URL(`../src/locales/${code}.json`,import.meta.url),"utf8"))["startup.close"];
+    if(message)return message;
+  }catch{ /* fall back to English */ }
+  return "Murage keeps running. Use the tray or menu bar to open it or quit.";
+}
 function initializeBackgroundLifecycle(){
   const profileDir=desktopDataDir??(process.env.MURAGE_DATA_DIR&&process.env.MURAGE_USER_DATA?fs.realpathSync(process.env.MURAGE_DATA_DIR):null);
   const preferenceFile=profileDir?path.join(profileDir,"startup-background.json"):null;
@@ -4426,10 +4489,19 @@ function initializeBackgroundLifecycle(){
     if(!response.ok)throw new Error("Automatic-work settings could not be confirmed.");
     const value=await response.json();if(typeof value.paused!=="boolean")throw new Error("Automatic-work status is unavailable.");return value;
   };
+  const refreshPhones=()=>{
+    if(!companionRunning()||desktopShutdownStarted)return;
+    const generation=companionLaunchGeneration;
+    void companionState().then(state=>{
+      if(generation===companionLaunchGeneration)syncCompanionKeepAwake(state);
+    }).catch(()=>syncCompanionKeepAwake(false));
+  };
+  for(const event of ["on-ac","on-battery","resume"])powerMonitor.on(event,refreshPhones);
   let lastNeedsYou=0;
   backgroundLifecycle=createBackgroundLifecycle({platform:process.platform,login,window:()=>mainWindow,isQuitting:()=>desktopShutdownStarted,serviceReady:()=>serverReady,
+    expectPhones:companionEnabledAtRest(),refreshPhones,
     preferencesWritable:()=>Boolean(preferenceFile),
-    loadPreferences:()=>{try{if(!preferenceFile)return {};const stat=fs.lstatSync(preferenceFile);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>8192)return {};return JSON.parse(fs.readFileSync(preferenceFile,"utf8"));}catch{return {};}},
+    loadPreferences:()=>{try{if(!preferenceFile)return {};const stat=fs.lstatSync(preferenceFile);if(!stat.isFile()||stat.size>8192)throw Error();return JSON.parse(fs.readFileSync(preferenceFile,"utf8"));}catch(error){return error.code==="ENOENT"?{}:{keepRunning:false,loginChoice:"system"};}},
     savePreferences:value=>{if(!preferenceFile)throw new Error("An owned installation is required to save startup settings.");if(app.isPackaged)ownedDesktopDataDir();const temporary=`${preferenceFile}.${process.pid}.tmp`;fs.writeFileSync(temporary,JSON.stringify(value),{mode:0o600});fs.renameSync(temporary,preferenceFile);},
     dockAvailable:()=>process.platform==="darwin"&&app.dock?.isVisible()===true,
     createTray:onOpen=>{const tray=new Tray(trayImage(false));tray.setToolTip("Murage");tray.on("click",onOpen);trayIcon=tray;return tray;},
@@ -4449,7 +4521,10 @@ function initializeBackgroundLifecycle(){
     probeTray:tray=>process.platform==="linux"?linuxTrayHostAvailable(execFileInherited):(()=>{try{const bounds=tray.getBounds();return bounds.width>0&&bounds.height>0;}catch{return false;}})(),
     openWindow:()=>{if(pendingSwap&&!pendingSwap.done){pendingSwap.wantVisible=true;pendingSwap.wantFocus=true;const old=pendingSwap.old;if(!old.isDestroyed()){if(old.isMinimized())old.restore();old.show();old.focus();}return;}const win=mainWindow&&!mainWindow.isDestroyed()?mainWindow:createWindow();if(win.isMinimized())win.restore();win.show();win.focus();},
     openInbox:()=>sendWhenLoaded("startup-background:open-inbox"),
-    explainClose:async win=>{const options={type:"info",title:"Murage stays available",message:"Closing this window keeps Murage running.",detail:"Use the Murage menu bar or tray icon to reopen it, open Inbox or quit. Automatic work only runs while Murage is open and this computer is awake. Change this in Settings → General → Startup & background.",buttons:["Keep running","Quit Murage"],defaultId:0,cancelId:0};const result=win?await dialog.showMessageBox(win,options):await dialog.showMessageBox(options);return result.response===1?"quit":"keep";},
+    explainClose:async win=>{
+      const options={type:"info",title:"Murage",message:closeMessage()};
+      if(win)await dialog.showMessageBox(win,options);else await dialog.showMessageBox(options);
+    },
     automationStatus:()=>automation(),setAutomationsPaused:paused=>automation(paused),quit:requestOwnerQuit,
     onChange:state=>{applyUnreadBadge();badgeSurfaces?.refreshMenu(badgeMenuState());
       const needsYou=backgroundLifecycle.summary()?.needsYou??0;
@@ -4949,9 +5024,8 @@ const localEngineApi = async (path, body, { timeoutMs = 20000, signal } = {}) =>
   return { status: response.status, body: await response.json().catch(() => null) };
 };
 const localEngineLogin = createLocalEngineLogin({
-  api: localEngineApi, spawn: spawnInherited, launchTerminal: (recipe) => launchRecipeTerminal(recipe), log: slog,
+  api: localEngineApi, spawn: spawnInherited, native: nativeAddon, launchTerminal: (recipe) => launchRecipeTerminal(recipe, { native: nativeAddon }), log: slog,
   killTree: (child, signal) => {
-    if (process.platform === "win32") { spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", shell: false }).once("error", () => {}); return; }
     try { process.kill(-child.pid, signal); } catch { child.kill(signal); }
   },
 });
@@ -4995,7 +5069,7 @@ ipcMain.handle("desktop:export-diagnostics", async (event, selection, ...extra) 
       appInfo:{version:app.getVersion(),platform:process.platform,arch:process.arch,electron:process.versions.electron,node:process.versions.node},
     });
   }else report = await gatherDiagnostics();
-  const savedPath = await saveDiagnosticsReport(report,{chooseFile:()=>dialog.showSaveDialog(owner, {
+  return saveDiagnosticsReport(report,{chooseFile:()=>dialog.showSaveDialog(owner, {
     title: "Export diagnostics",
     defaultPath: diagnosticsFileName(),
     filters: [{ name: "Text", extensions: ["txt"] }],
@@ -5013,19 +5087,6 @@ ipcMain.handle("desktop:export-diagnostics", async (event, selection, ...extra) 
     }
   }
   }});
-  // A crash dump can hold memory contents: it joins only the full report, and
-  // only when the person picks "Add crash file". The report is saved either way.
-  if (savedPath && selection === undefined) {
-    try {
-      await includeCrashDumpOnRequest({
-        reportPath: savedPath,
-        directory: crashDumpDirectory(),
-        ask: (question) => dialog.showMessageBox(owner, { type: "question", title: "Murage", ...question, defaultId: 0, cancelId: 0, noLink: true })
-          .then((answer) => answer.response === 1),
-      });
-    } catch { /* the saved report stands on its own */ }
-  }
-  return savedPath;
 });
 
 // Bots hand users files as markdown links to paths inside the Murage
@@ -5346,7 +5407,8 @@ ipcMain.handle("companion:state", () => desktopCompanionState());
 ipcMain.handle("companion:start", () => startDesktopCompanion());
 ipcMain.handle("companion:stop", () => stopDesktopCompanion());
 ipcMain.handle("companion:keep-awake", async (_event, enabled) => {
-  rememberCompanionKeepAwake(Boolean(enabled));
+  if(typeof enabled!=="boolean"&&enabled!=="mains")throw new Error("Invalid sleep setting.");
+  rememberCompanionKeepAwake(enabled);
   return desktopCompanionState();
 });
 ipcMain.handle("companion:lan-pairing", (_event, enabled) => setDesktopCompanionLanPairing(Boolean(enabled)));
@@ -5772,7 +5834,7 @@ setCuaStateListener((connection) => {
 });
 
 let desktopResticTool = null;
-const remoteBackupAttestation = new AbortController();
+let remoteBackupAttestation = new AbortController();
 /** Tells the harness about a backup that stopped (Inbox row, one notification)
  * or that none is pending review. Waits for the harness, briefly; never throws. */
 /** Asks the harness to re-derive the first run's backup step (Settings L5)
@@ -5788,7 +5850,8 @@ async function announceLastBackupFailureNow(){
   for(let tries=0;tries<120&&!(serverReady&&desktopSurfaceSecret)&&!desktopShutdownStarted;tries++)await new Promise(resolve=>setTimeout(resolve,1000));
   if(!backupScheduleHost||desktopShutdownStarted||desktopRecoveryMode||!serverReady||!desktopSurfaceSecret)return;
   let folderName;try{folderName=await backupScheduleHost.destinationLabel();}catch{/* the sentence says "your backup folder" */}
-  await announceBackupFailure({status:backupScheduleHost.internalStatus(),folderName,userData:app.getPath("userData"),post:body=>harnessJson("/api/backup-failure-notice",body),words:backupSentenceWords(app.getLocale?.()),
+  await announceBackupFailure({status:backupScheduleHost.internalStatus(),folderName,userData:app.getPath("userData"),
+    post:body=>harnessJson("/api/backup-failure-notice",body.action==="clear"?{...body,verifiedAt:backupScheduleHost.internalStatus().lastVerified?.verifiedAt??0}:body),words:backupSentenceWords(app.getLocale?.()),
     showNotice:sentence=>{
       if(!Notification.isSupported())return;
       const notice=new Notification({title:"The last backup didn't finish",body:sentence});
@@ -5847,7 +5910,7 @@ async function initializeBackupRemoteHost(){
   // later adapter setup never runs icacls or PowerShell in the main process.
   // A failure is reported when an off-site step first needs the folder.
   if(process.platform==="win32")try{await prepareRemoteFolder(control);}catch{/* the adapter-time check names it */}
-  const [{createBackupRemoteHost},{BackupRestic,resolveSshTools}]=await Promise.all([
+  const [{createBackupRemoteHost},{BackupRestic,resolveSshTools,runArchiveWorker}]=await Promise.all([
     import(pathToFileURL(path.join(process.resourcesPath,"server","backup-remote-host.js")).href),
     import(pathToFileURL(path.join(process.resourcesPath,"server","backup-restic.js")).href),
   ]);
@@ -5900,7 +5963,7 @@ async function initializeBackupRemoteHost(){
       let cause=null;try{cause=describeCaptureError(error);}catch{/* never changes the result */}
       if(cause)try{fs.mkdirSync(LOG_DIR,{recursive:true});fs.appendFileSync(path.join(LOG_DIR,"server.log"),`[${new Date().toISOString()}] backup off-site step refused ${JSON.stringify(cause)}\n`,{mode:0o600});}catch{/* Logging never changes the result. */}
     },
-    latestVerified:()=>backupScheduleHost.latestVerifiedArtifact(),
+    latestVerified:()=>backupScheduleHost.latestVerifiedArtifact({forUpload:true}),
     latestReceipt:()=>backupScheduleHost.internalStatus().lastVerified,
     // Starts in the home folder, which only its owner can change on every
     // desktop Murage runs on. A folder others can change (Ubuntu's ~/Documents
@@ -5924,7 +5987,7 @@ async function initializeBackupRemoteHost(){
         if(answer.response!==1)return null;
       }
     },
-    exportDownloaded:async(copy,folder)=>exportRemoteBackup(copy,folder,{sourceRoot:control,excludedRoots:[installation,app.getPath("userData"),control]}),
+    exportDownloaded:async(copy,folder)=>runArchiveWorker({copy,folder,options:{sourceRoot:control,excludedRoots:[installation,app.getPath("userData"),control]}},remoteBackupAttestation.signal),
     // SFTP uses the system's own OpenSSH client at a fixed absolute path; a
     // missing one reaches the window as "how to add it". The owner pressing
     // Test connection is what authorizes creating an S3 repository.
@@ -6050,7 +6113,7 @@ async function initializeBackupScheduleHost(){
         message:`Back up to ${summary?.destination} every day?`,detail});
       return answer.response===1;
     },
-    prepare:async occasion=>{if(backupMode.isPreparing())throw new Error("BACKUP_BUSY");await requireDesktopBackupTool();await readBackupActivity();return prepareDesktopBackup(occasion==="daily"?"daily":"manual");},
+    prepare:async (occasion,token)=>{if(backupMode.isPreparing())throw new Error("BACKUP_BUSY");await requireDesktopBackupTool();await readBackupActivity(token?.upgrade);return prepareDesktopBackup(occasion==="daily"?"daily":"manual");},
     cleanupIdle:cleanupForBackupRestart,
     // Closed main has no harness logger and exits immediately after cleanup.
     // The host supplies only its finite stage/code record; synchronously retain
@@ -6279,7 +6342,7 @@ const desktopStartup = app.whenReady().then(async () => {
 
   if(!process.argv.includes(BACKUP_MODE_ARGUMENT))backupScheduleHost?.completeReturn();
   if (app.isPackaged && backupDispatch.route==="recovery") {
-    await backupToolCheck; // the recovery page reads the tool once on load, so it must be settled first
+    await backupToolCheck;
     showDesktopRecovery("BACKUP_REQUESTED");
     return;
   }
@@ -6444,7 +6507,9 @@ void androidDevice.reclaimOrphan().catch(() => {});
   }
   if (serverReady && companionEnabledAtRest()) {
     // Retried after 5, 15 and 30 s while still wanted; never rejects.
-    void companionRestarter.launchStart();
+    void companionRestarter.launchStart().then(state=>{
+      if(state===null)backgroundLifecycle?.observePhones(null);
+    });
   }
   const background=initializeBackgroundLifecycle();
   // Off-site backup controls are set up while the window opens (two module loads
@@ -6639,7 +6704,7 @@ function startDeskPresenceReporting(){
 }
 
 function cleanupDesktopForExit(reason="user-stop",token) {
-  if(reason==="user-stop"&&!token?.stopNoted)backupScheduleHost?.noteStop?.();
+  if(reason==="user-stop"&&!token?.stopNoted)backupScheduleHost?.noteStop?.({quit:true});
   if(token?.cancelled)throw Error("BACKUP_ADMISSION_STOPPED");
   serverStopReason.logOnce();
   stopDeskPresence();stopDeskPresence=()=>{};
@@ -6665,6 +6730,15 @@ function cleanupDesktopForExit(reason="user-stop",token) {
   // on an owner Quit that left the lease on a full data disk (D7 below; ASTRA n4:16271), whether it joins that Quit or comes after it.
   const released = () => { if (desktopDataOwner) throw Object.assign(new Error("Installation ownership was kept: the data disk is full"), { code: "LEASE_IO" }); };
   if (cuaCleanedUp) return reason === "user-stop" ? Promise.resolve() : Promise.resolve().then(released);
+  const pending = [...ownedServerChildren].find(child => child.writing);
+  // A kill request is not an exit receipt. Leave the lease for crash recovery if the OS never answers.
+  if (reason === "user-stop" && pending?.writing !== "recovery") {
+    const deadline = setTimeout(() => {
+      if (pending && !pending.exited) void pending.stop({ graceful: false }).catch(() => {});
+      app.exit(0);
+    }, SERVER_CHILD_STOP_TIMEOUT_MS);
+    void Promise.allSettled([desktopStartup, pending?.exit]).then(() => clearTimeout(deadline));
+  }
   if (desktopCleanup) return reason === "user-stop" ? desktopCleanup : desktopCleanup.then(released);
   // Release the sleep blocker synchronously; child shutdown is awaited below.
   syncCompanionKeepAwake(false);
@@ -6693,13 +6767,38 @@ function cleanupDesktopForExit(reason="user-stop",token) {
     await Promise.all([...ownedRelaunchHelpers].map(helper => helper.stop()));
     desktopCleanupStage = "native speech and recorder helpers";
     await awaitOwnedWork(nativeHelpersStopped, "Native speech or recorder helpers have not exited");
-    // Children are registered before their first await, including failed
-    // port attempts that never became serverProc. Stop those first so boot
-    // identity polling can settle, then drain any in-flight parent writers.
+    const say = body => {
+      slog(body);
+      try { if (Notification.isSupported()) new Notification({ title: "Closing Murage", body, silent: true }).show(); } catch { /* the log remains */ }
+    };
+    if (pending && reason === "user-stop") say(pending.writing === "recovery"
+      ? "Murage will close after finishing recovery."
+      : `Murage is closing. Allow up to 20 seconds for ${pending.writing}.`);
+    const writers = [...ownedServerChildren].map(child => child.recovery).filter(Boolean);
+    const capture = reason === "user-stop" && backupScheduleHost?.captureSettled?.();
+    if (capture) writers.push(capture);
+    if (writers.length) {
+      desktopCleanupStage = "backup or restore";
+      const settled = Promise.allSettled(writers);
+      if (pending?.writing === "recovery") await settled;
+      else {
+        try { await awaitOwnedWork(settled, "Backup is still running", SERVER_CHILD_STOP_TIMEOUT_MS / 2); }
+        catch {
+          if (capture) backupScheduleHost.abandonOffline();
+          // The remaining half is for stopping and observing the exact writer below.
+        }
+      }
+    }
     desktopCleanupStage = "owned harness";
-    await awaitOwnedWork(Promise.all([...ownedServerChildren].map((child) => child.stop())), "The owned harness has not exited", SERVER_CHILD_STOP_TIMEOUT_MS);
+    // A boot probe can join this stop. The lifecycle already bounds both grace and kill.
+    if (pending && !pending.recovery) await Promise.all([...ownedServerChildren].map(child => child.stop()));
+    else await awaitOwnedWork(Promise.all([...ownedServerChildren].map((child) => child.stop())), "The owned harness has not exited", SERVER_CHILD_STOP_TIMEOUT_MS);
     desktopCleanupStage = "desktop startup";
-    await awaitOwnedWork(desktopStartup.catch(() => {}), "Desktop startup has not settled");
+    try { await awaitOwnedWork(desktopStartup.catch(() => {}), "Desktop startup has not settled"); }
+    catch (error) {
+      if (reason === "user-stop") app.exit(0);
+      throw error;
+    }
     await awaitOwnedWork(desktopBackupTool.settled(), "Backup resource verification has not settled");
     await awaitOwnedWork(backupToolCheck, "Background job migration has not settled");
     await awaitOwnedWork(desktopResticTool?.settled() ?? Promise.resolve(), "Remote backup resource verification has not settled");
@@ -6839,7 +6938,7 @@ function announceQuit(cause) {
 }
 app.on("before-quit", (e) => {
   const backupInternalQuit=internalBackupQuit||returnAuthority.internalQuit;
-  if(!backupInternalQuit)backupScheduleHost?.noteStop?.();
+  if(!backupInternalQuit)backupScheduleHost?.noteStop?.({quit:true});
   if (!shutdownCause) {
     // Backup and the vendored updater mark their native app before calling quit.
     shutdownCause = app.murageShutdownCause || (backupInternalQuit ? "automatic" : "unclassified");

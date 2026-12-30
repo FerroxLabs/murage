@@ -77,7 +77,7 @@ function fixture({ writes = [], stop = async () => {}, mode = true, owned = true
     utilityProcess: { fork() {} }, trackOwnedServerChild() {},
     runInstallationRecoveryWorker: async options => { forks++; captured = options; return { ok: true }; },
   };
-  const body = between("async function runDesktopRecovery(", "function initializeBackgroundLifecycle()");
+  const body = between("async function runDesktopRecovery(", "\nfunction ");
   const run = new Function(...Object.keys(scope), "let serverProc = {}; " + body + "; return runDesktopRecovery;")(...Object.values(scope));
   return { run, forks: () => forks, releases: () => releases, captured: () => captured };
 }

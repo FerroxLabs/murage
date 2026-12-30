@@ -10,7 +10,7 @@ import { Sidebar } from './Sidebar';
 import { NewRoomPanel } from './NewRoomPanel';
 import { takeDictationRequest } from '../lib/composer-focus';
 import { initialState, reducer, type Action, type AppState } from '../state/store';
-import { SIDEBAR_COLLAPSED_SECTIONS_KEY, SIDEBAR_DENSITY_KEY, resetSidebarDensityState } from '../lib/sidebar-preferences';
+import { AUTO_RAIL_QUERY, SIDEBAR_COLLAPSED_SECTIONS_KEY, SIDEBAR_DENSITY_KEY, resetSidebarDensityState } from '../lib/sidebar-preferences';
 import { userSectionId } from '../lib/sidebar-layout';
 
 const fixture = vi.hoisted(() => ({
@@ -46,7 +46,7 @@ type B = Record<string, unknown>;
 const bot = (id: string, name: string, more: B = {}): B => ({ id, name, threadId: `t-${id}`, tasks: [], messages: [], createdAt: 1, ...more });
 const CHIEF = bot('sable', 'Sable', { chiefOfStaff: true, chiefScope: 'workspace' });
 beforeEach(() => {
-  fixture.state = { ...initialState, activeView: 'today', bots: [CHIEF, bot('moss', 'Moss'), bot('wren', 'Wren'), bot('s1', 'Pike', { section: 'Sales' }), bot('d1', 'Reed', { section: 'Desk' })] };
+  fixture.state = { ...initialState, connected: true, hydrated: true, activeView: 'today', bots: [CHIEF, bot('moss', 'Moss'), bot('wren', 'Wren'), bot('s1', 'Pike', { section: 'Sales' }), bot('d1', 'Reed', { section: 'Desk' })] };
   fixture.dispatch.mockReset(); fixture.faces.length = 0; fixture.dictates = false; fixture.listeners.clear();
   fixture.api.mockReset().mockResolvedValue({ bots: [], groups: [], playbooks: [], routines: [], skills: [], templates: [] });
 });
@@ -115,11 +115,27 @@ describe("the Chief's card opens what it says", () => {
     fixture.state = { ...fixture.state, bots: [{ ...CHIEF, busy: true }, bot('moss', 'Moss')] };
     await open('compact', { needs: { count: 6, stale: false } });
     expect(line().dataset.line).toBe('need');
-    expect(line().textContent).toBe('6 need you');
+    expect(line().textContent).toBe('1 bot working · 6 need you');
     expect($('[data-needs-you-count]')!.textContent).toBe('6');
     await click(line().querySelector('button'));
     expect(sent('showNeedsYou')).toHaveLength(1);
     expect(sent('select')).toHaveLength(0);
+  });
+
+  it('drops live work on disconnect while keeping the warning and folded questions', async () => {
+    fixture.state = { ...fixture.state, bots: [
+      { ...CHIEF, busy: true, tasks: [{ threadId: 'running', title: 'Review', busy: true, turnStartedAt: 5 }] },
+      bot('moss', 'Moss', { section: 'Sales', busy: true }),
+      bot('fern', 'Fern', { section: 'Sales', activity: 'waiting-on-you' }),
+    ] };
+    localStorage.setItem(SIDEBAR_COLLAPSED_SECTIONS_KEY, JSON.stringify([userSectionId('Sales')]));
+    await open('compact', { needs: { count: 2, stale: true } });
+    expect(line().querySelector('[data-chief="stop"]')).toBeTruthy();
+    update({ connected: false });
+    expect.soft(line().querySelector('[data-chief="stop"]')).toBeNull();
+    expect.soft(line().textContent).toBe('2 ? need you');
+    expect($('[data-section="Sales"]')!.textContent).toContain('1 waiting for you');
+    expect($('[data-section="Sales"]')!.textContent).not.toContain('working');
   });
 
   it('nothing waits and it works: what it does, Stop beside it, and Stop stops that conversation only', async () => {
@@ -127,7 +143,7 @@ describe("the Chief's card opens what it says", () => {
     await open('compact', { needs: { count: 0, stale: false } });
     expect(line().dataset.line).toBe('work');
     const [what, stop] = [...line().querySelectorAll('button')];
-    expect(what!.textContent).toBe('Weekly report');
+    expect(what!.textContent).toBe('1 bot working · Weekly report');
     expect(what!.contains(stop!)).toBe(false);
     await click(stop!);
     expect(fixture.dispatch.mock.calls.map(([action]) => action)).toContainEqual({ type: 'interrupt', botId: 'sable', threadId: 't-9', turnStartedAt: 5, queueIds: [] });
@@ -193,15 +209,25 @@ describe('what waits is told where it stands', () => {
     await vi.waitFor(() => expect($('[data-section="Sales"]')!.textContent).toContain('2 waiting for you'));
   });
 
+  it('Pictures only names the team lead in both the tooltip and the button', async () => {
+    fixture.state = { ...fixture.state, bots: [CHIEF, bot('fern', 'Fern', { chiefOfStaff: true, section: 'Studio', unread: true })] };
+    await open('icons');
+    expect($('[data-sidebar-bot-row="fern"]')!.dataset.tip).toBe('Fern · Team lead · unread');
+    expect($('[data-sidebar-select="fern"]')!.getAttribute('aria-label')).toBe('Fern · Team lead · Unread');
+  });
+
   it('Pictures only: a press on the Chief opens what its name says', async () => {
     await open('icons', { needs: { count: 6, stale: false } });
-    expect($('[data-sidebar-select="sable"]')!.getAttribute('aria-label')).toBe('Sable: 6 need you');
+    expect($('[data-sidebar-select="sable"]')!.getAttribute('aria-label')).toBe('Sable · Chief of Staff: 6 need you');
+    expect($('.sb-chief')!.dataset.tip).toBe('Sable · Chief of Staff: 6 need you');
     await click($('[data-sidebar-select="sable"]'));
     expect(sent('showNeedsYou')).toHaveLength(1);
     expect(sent('select')).toHaveLength(0);
     cleanup(); await settle(); document.body.replaceChildren(); fixture.dispatch.mockClear();
     await open('icons', { needs: { count: 0, stale: false } });
     expect($('[data-sidebar-select="sable"]')!.getAttribute('aria-label')).not.toContain('need');
+    expect($('.sb-chief')!.dataset.tip).toBe('Sable · Chief of Staff');
+    expect($('.sb-chief')!.getAttribute('aria-label')).toBe('Sable · Chief of Staff');
     await click($('[data-sidebar-select="sable"]'));
     expect(sent('showNeedsYou')).toHaveLength(0);
     expect(JSON.stringify(fixture.dispatch.mock.calls)).toContain('"sable"');
@@ -484,6 +510,23 @@ describe('search and the Chief’s card', () => {
   });
 });
 
+it("resizing to icons during a Chief rename restores the chat and call controls on return", async () => {
+  const rail = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal("matchMedia", (query: string) => query === AUTO_RAIL_QUERY ? rail : Object.assign(new EventTarget(), { matches: false }));
+  try {
+    await open("compact");
+    await act(() => { $('.sb-chief [aria-label="Rename Sable"]')!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+    expect($('.sb-chief input')).not.toBeNull();
+    const resize = (matches: boolean) => act(() => { rail.matches = matches; rail.dispatchEvent(new Event("change")); });
+    await resize(true);
+    expect($('.sb-chief input')).toBeNull();
+    await resize(false);
+    expect($('.sb-chief [data-sidebar-select="sable"]')).not.toBeNull();
+    expect($('[data-chief="call"]')).not.toBeNull();
+    expect(sent("updateBot")).toEqual([]);
+  } finally { vi.unstubAllGlobals(); }
+});
+
 describe("the Chief's microphone", () => {
   it('is not offered where the card cannot start dictation (a phone, a browser, Windows, Linux)', async () => {
     await open('compact');
@@ -585,6 +628,8 @@ it('a held sidebar press cannot follow a new turn', async () => {
   expect(first).toBeTruthy();
   update({ bots: running(6) });
   expect(first.isConnected).toBe(false);
+  await click(first as HTMLElement);
+  expect(sent('interrupt')).toEqual([]);
 });
 
 it('sidebar Stop follows the actual room speaker in a background room thread', async () => {

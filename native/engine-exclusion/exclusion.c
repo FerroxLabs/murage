@@ -2215,6 +2215,199 @@ static napi_value job_stop(napi_env env, napi_callback_info info) {
   return promise;
 }
 
+// One short-lived observer per Windows press. The hook runs on this process's
+// message thread. Never retain pointer positions or accept a stale press.
+#pragma comment(lib, "user32.lib")
+static struct {
+  HANDLE driver;
+  DWORD button, down, up, release, tag;
+  ULONGLONG pumped;
+  DWORD eligible, pressed, releasing;
+  bool moved, began, unsafe;
+} mouse_watch;
+
+static bool button_active_desktop(void) {
+  BOOL active = FALSE;
+  DWORD size;
+  HDESK desktop = GetThreadDesktop(GetCurrentThreadId());
+  return desktop && GetUserObjectInformationW(desktop, UOI_IO, &active, sizeof active, &size) && active;
+}
+
+static void CALLBACK button_switched(HWINEVENTHOOK hook, DWORD event, HWND window, LONG object, LONG child, DWORD thread, DWORD time) {
+  mouse_watch.unsafe = true;
+}
+
+static LRESULT CALLBACK button_event(int code, WPARAM message, LPARAM param) {
+  if (code == HC_ACTION) {
+    const MSLLHOOKSTRUCT *event = (const MSLLHOOKSTRUCT *)param;
+    bool injected = event->flags == LLMHF_INJECTED && !event->dwExtraInfo;
+    if (mouse_watch.releasing == 1 && message == mouse_watch.up && event->dwExtraInfo == mouse_watch.tag) {
+      // A physical down queued between the last read and our up vetoes our up.
+      if (mouse_watch.unsafe || !(mouse_watch.pressed & 1) || !button_active_desktop()) return 1;
+      mouse_watch.pressed &= ~1u;
+    } else if (message == WM_MOUSEMOVE && !mouse_watch.unsafe) {
+      mouse_watch.moved = injected;
+    } else if (message == mouse_watch.down && injected && mouse_watch.moved && !mouse_watch.began) {
+      // The pinned driver inserts a move and a press in the same SendInput.
+      mouse_watch.began = true;
+      mouse_watch.pressed |= 1;
+    } else {
+      // Only our tagged recovery may finish the chord after button-up.
+      mouse_watch.eligible = mouse_watch.pressed = 0;
+      mouse_watch.moved = mouse_watch.began = false;
+      mouse_watch.unsafe = true;
+    }
+  }
+  return CallNextHookEx(NULL, code, message, param);
+}
+
+// The driver uses default scans for Shift/Ctrl/Alt and explicitly VK_LWIN.
+// A right-side event can never stand in for the left-side key.
+static const DWORD modifier_keys[] = { VK_LSHIFT, VK_LCONTROL, VK_LMENU, VK_LWIN };
+
+static LRESULT CALLBACK modifier_event(int code, WPARAM message, LPARAM param) {
+  if (code == HC_ACTION) {
+    const KBDLLHOOKSTRUCT *event = (const KBDLLHOOKSTRUCT *)param;
+    for (unsigned i = 0; i < ARRAYSIZE(modifier_keys); i++) {
+      if (event->vkCode != modifier_keys[i]) continue;
+      DWORD bit = 2u << i;
+      if (mouse_watch.releasing == bit && (event->flags & LLKHF_UP) && event->dwExtraInfo == mouse_watch.tag) {
+        if (mouse_watch.unsafe || !(mouse_watch.pressed & bit) || !button_active_desktop()) return 1;
+        mouse_watch.eligible &= ~bit;
+        mouse_watch.pressed &= ~bit;
+      } else if (!mouse_watch.began && (mouse_watch.eligible & bit) && !(mouse_watch.pressed & bit) &&
+                 (event->flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED | LLKHF_UP)) == LLKHF_INJECTED &&
+                 !event->dwExtraInfo) {
+        mouse_watch.pressed |= bit;
+      } else {
+        // A physical down, repeat or intervening up permanently disowns this key.
+        mouse_watch.eligible &= ~bit;
+        mouse_watch.pressed &= ~bit;
+      }
+      break;
+    }
+  }
+  return CallNextHookEx(NULL, code, message, param);
+}
+
+static DWORD part_vk(DWORD part) {
+  if (part == 1) return mouse_watch.button;
+  for (unsigned i = 0; i < ARRAYSIZE(modifier_keys); i++)
+    if (part == (2u << i)) return modifier_keys[i];
+  return 0;
+}
+
+static bool part_down(DWORD part) {
+  DWORD vk = part_vk(part);
+  return vk && (GetAsyncKeyState((int)vk) & 0x8000) != 0;
+}
+
+static napi_value watch_button(napi_env env, napi_callback_info info) {
+  size_t argc = 3;
+  napi_value args[3];
+  uint32_t pid, vk, requested;
+  napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+  if (mouse_watch.driver || argc != 3 || napi_get_value_uint32(env, args[0], &pid) != napi_ok ||
+      napi_get_value_uint32(env, args[1], &vk) != napi_ok ||
+      napi_get_value_uint32(env, args[2], &requested) != napi_ok || requested > 31 || !(requested & 1) ||
+      (vk != VK_LBUTTON && vk != VK_RBUTTON && vk != VK_MBUTTON)) return make_bool(env, false);
+  DWORD session, driver_session;
+  if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) ||
+      !ProcessIdToSessionId(pid, &driver_session) || session != driver_session) return make_bool(env, false);
+  mouse_watch.tag = GetCurrentProcessId();
+  mouse_watch.button = vk;
+  mouse_watch.down = vk == VK_LBUTTON ? WM_LBUTTONDOWN : vk == VK_RBUTTON ? WM_RBUTTONDOWN : WM_MBUTTONDOWN;
+  mouse_watch.up = mouse_watch.down + 1;
+  mouse_watch.release = vk == VK_LBUTTON ? MOUSEEVENTF_LEFTUP : vk == VK_RBUTTON ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_MIDDLEUP;
+  mouse_watch.driver = OpenProcess(SYNCHRONIZE, FALSE, pid);
+  mouse_watch.pumped = GetTickCount64();
+  mouse_watch.eligible = requested;
+  // All handles and hooks die with this single-use process.
+  if (!mouse_watch.driver || WaitForSingleObject(mouse_watch.driver, 0) != WAIT_TIMEOUT ||
+      !SetWinEventHook(EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH, NULL, button_switched, 0, 0, WINEVENT_OUTOFCONTEXT) ||
+      !SetWindowsHookExW(WH_MOUSE_LL, button_event, GetModuleHandleW(NULL), 0) ||
+      (requested != 1 && !SetWindowsHookExW(WH_KEYBOARD_LL, modifier_event, GetModuleHandleW(NULL), 0)) ||
+      !button_active_desktop() || part_down(1)) return make_bool(env, false);
+  for (DWORD bit = 2; bit <= 16; bit <<= 1)
+    if ((requested & bit) && part_down(bit)) {
+      mouse_watch.eligible &= ~bit;
+      mouse_watch.pressed &= ~bit;
+    }
+  return make_bool(env, true);
+}
+
+static void pump_button(void) {
+  MSG message;
+  if (MsgWaitForMultipleObjectsEx(0, NULL, 10, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_FAILED) mouse_watch.unsafe = true;
+  while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+  ULONGLONG now = GetTickCount64();
+  // Windows may silently remove a stalled low-level hook.
+  if (now - mouse_watch.pumped > 250) mouse_watch.unsafe = true;
+  mouse_watch.pumped = now;
+}
+
+static napi_value poll_button(napi_env env, napi_callback_info info) {
+  pump_button();
+  return make_int(env, mouse_watch.unsafe ? -1 : mouse_watch.began ? (int)mouse_watch.pressed : 0);
+}
+
+static napi_value driver_gone(napi_env env, napi_callback_info info) {
+  return make_bool(env, WaitForSingleObject(mouse_watch.driver, 0) == WAIT_OBJECT_0);
+}
+
+static DWORD requested_part(napi_env env, napi_callback_info info, bool *mask) {
+  size_t argc = 2;
+  napi_value args[2];
+  uint32_t part;
+  napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+  if (mask && argc == 2) napi_get_value_bool(env, args[1], mask);
+  return argc && napi_get_value_uint32(env, args[0], &part) == napi_ok ? part : 0;
+}
+
+static napi_value button_down(napi_env env, napi_callback_info info) {
+  return make_bool(env, part_down(requested_part(env, info, NULL)));
+}
+
+static napi_value release_button(napi_env env, napi_callback_info info) {
+  bool mask = false;
+  DWORD part = requested_part(env, info, &mask);
+  if (!mouse_watch.began || !(mouse_watch.pressed & part) || mouse_watch.unsafe || mouse_watch.releasing ||
+      WaitForSingleObject(mouse_watch.driver, 0) != WAIT_OBJECT_0 ||
+      !button_active_desktop() || !part_down(part)) return make_bool(env, false);
+  INPUT inputs[3] = {0};
+  UINT count = 0;
+  // An unassigned key prevents a lone Alt/Win up from activating a menu.
+  if (mask && (part == 8 || part == 16) && !(GetAsyncKeyState(0xE8) & 0x8000)) {
+    inputs[0].type = INPUT_KEYBOARD;
+    inputs[0].ki.wVk = 0xE8;
+    inputs[0].ki.dwExtraInfo = mouse_watch.tag;
+    inputs[1] = inputs[0];
+    inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    count = 2;
+  }
+  INPUT *up = &inputs[count++];
+  if (part == 1) {
+    up->type = INPUT_MOUSE;
+    up->mi.dwFlags = mouse_watch.release;
+    up->mi.dwExtraInfo = mouse_watch.tag;
+  } else {
+    up->type = INPUT_KEYBOARD;
+    up->ki.wVk = (WORD)part_vk(part);
+    up->ki.dwFlags = KEYEVENTF_KEYUP | (up->ki.wVk == VK_LWIN ? KEYEVENTF_EXTENDEDKEY : 0);
+    up->ki.dwExtraInfo = mouse_watch.tag;
+  }
+  mouse_watch.releasing = part;
+  UINT sent = SendInput(count, inputs, sizeof(INPUT));
+  // If the mask was only partly accepted, finish the ups without another down.
+  if (count == 3 && sent < count) {
+    UINT first = sent == 1 ? 1 : 2;
+    sent = first + SendInput(count - first, &inputs[first], sizeof(INPUT));
+  }
+  pump_button();
+  mouse_watch.releasing = 0;
+  return make_bool(env, sent == count && !part_down(part));
+}
+
 // processStart(pid): the process's kernel creation time as a FILETIME in decimal (what .NET's StartTime.ToFileTimeUtc() gives), or
 // null when it cannot be read. data-dir-lease.mjs compares it with a version 1 lease record.
 static napi_value process_start(napi_env env, napi_callback_info info) {
@@ -2804,6 +2997,11 @@ NAPI_MODULE_INIT() {
   add(env, exports, "jobClose", job_close);
   add(env, exports, "jobStop", job_stop);
   add(env, exports, "jobPids", job_pids);
+  add(env, exports, "watchButton", watch_button);
+  add(env, exports, "pollButton", poll_button);
+  add(env, exports, "driverGone", driver_gone);
+  add(env, exports, "buttonDown", button_down);
+  add(env, exports, "releaseButton", release_button);
   add(env, exports, "processStart", process_start);
   add(env, exports, "terminateIfStart", terminate_if_start);
   add(env, exports, "processPresence", process_presence);

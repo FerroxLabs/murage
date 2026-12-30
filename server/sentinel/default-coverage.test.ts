@@ -2,19 +2,28 @@
 // MAIN RULING 1114-SCPERF-RECEIPT. Both protocol owners: scperf-p2.
 import {it,expect,beforeAll,afterAll} from "vitest";
 import {execFileSync} from "node:child_process";
-import {mkdtempSync,rmSync} from "node:fs";
+import {existsSync,mkdirSync,mkdtempSync,realpathSync,rmSync,symlinkSync} from "node:fs";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {join,resolve} from "node:path";
 import {stageNativeMeter} from "../memory/testing/native-meter-build.ts";
-let root:string;
-beforeAll(() => {
-  root = mkdtempSync(join(tmpdir(), "sentinel-default-native-"));
+import {build} from "esbuild";
+import {windowsHideBundlePlugin} from "../../scripts/windows-hide-bundle-plugin.mjs";
+import {windowsHideImport} from "../../shared/win-hide-child-process.mjs";
+let root:string, entry=resolve("dist-server/sentinel/cli.js");
+beforeAll(async () => {
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), "sentinel-default-native-")));
   stageNativeMeter(root);
+  if (process.env.SENTINEL_TEST_STANDALONE === "1" && process.env.MURAGE_PACKAGED !== "1" && !existsSync("dist-server")) {
+    // Standalone test runs have no packaged server. Stage the scanner with its relocatable preload.
+    await build({entryPoints:["server/sentinel/cli.ts"],outbase:"server",outdir:root,bundle:true,platform:"node",target:"node20",format:"esm",
+      plugins:[windowsHideBundlePlugin()],banner:{js:windowsHideImport}});
+    entry=join(root,"sentinel","cli.js");
+  }
 });
 afterAll(()=>{if(root)rmSync(root,{recursive:true,force:true});});
-function run(kind:string){
- const code=`const {defaultCoverageScenario}=await import('./server/testing/sentinel-default-fixture.ts');console.log(JSON.stringify(await defaultCoverageScenario(${JSON.stringify(kind)})));`;
- return JSON.parse(execFileSync(process.execPath,["--experimental-strip-types","--input-type=module","-e",code],{encoding:"utf8",env:{...process.env,MURAGE_RESOURCES_PATH:root}}).trim());
+function run(kind:string,temp=tmpdir()){
+ const code=`const {defaultCoverageScenario}=await import('./server/testing/sentinel-default-fixture.ts');console.log(JSON.stringify(await defaultCoverageScenario(${JSON.stringify(kind)},${JSON.stringify(entry)})));`;
+ return JSON.parse(execFileSync(process.execPath,["--experimental-strip-types","--input-type=module","-e",code],{encoding:"utf8",env:{...process.env,TMPDIR:temp,TEMP:temp,TMP:temp,MURAGE_RESOURCES_PATH:root}}).trim());
 }
 it("F18 default server boot proves no Sentinel under native exclusion, including after restart",()=>{
  expect(run("absent")).toEqual({bare:false,boot:true,restart:true,epoch:true,windowsKnown:true});
@@ -50,9 +59,17 @@ it("M1 Cloud uses its complete projected descriptor and both enrollment views",(
  expect(topology("cloud-projection")).toMatchObject({boot:true,pending:false,known:true,baseline:true,projection:true,receiptReturned:true,ipc:false});
 });
 
+it("M1 a redirected temporary folder still reaches the native scanner",()=>{
+ const alias=join(root,"temporary");
+ const target=join(root,"real");
+ mkdirSync(target,{mode:0o700});
+ symlinkSync(target,alias,"junction");
+ expect(topology("cloud-projection",alias)).toMatchObject({known:true,projection:true,receiptReturned:true});
+});
+
 // Failed launches are assertion failures with a bounded diagnostic, never an
 // accidentally passing absence result.
-function topology(kind:string){try{return run(kind);}catch{return {scenarioFailed:true};}}
+function topology(kind:string,temp?:string){try{return run(kind,temp);}catch{return {scenarioFailed:true};}}
 for(const platform of ["win32","darwin","linux"] as const)it(`M1 Desktop ${platform} default paths and actual scheduler definition agree`,async()=>{
  const {defaultOutputRoot,sourcePaths,validateDescriptor}=await import("./paths.ts");
  const {win32,posix}=await import("node:path");

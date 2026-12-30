@@ -8,6 +8,7 @@ import {prepareOwnPendingCertificate,ownPendingSessionCurrent,type OwnPendingCer
 import type { SessionKey } from "./lineage-types.ts";
 import { walkOf, countReplayFallback } from "./replay-walk.ts";
 import { updateReceiptReplayProof } from "./receipt-replay-proof.ts";
+import { sessionKeyOf } from "./session-incarnation.ts";
 import { database, transaction } from "../database.ts";
 import { assertSendReplayProof, captureSendReplayProof, confirmFreshReplaySession, currentSendReplaySessionProof,
   forgetSendReplaySessionProof, isConfirmedReplayProof, replaceConfirmedReplayProof, extendConfirmedReplayProof, type SendReplayProof } from "./replay-lineage.ts";
@@ -101,7 +102,7 @@ export class FreshReplaySessionConfirmation {
 
   ownEligibilityChange<T>(change: () => T, requireCurrent = true): T {
     return transaction(()=>{
-      const key=this.retainedSession===undefined?undefined:{threadId:this.proof.threadId,driverInstance:this.instanceId,nativeSession:this.retainedSession};
+      const key=this.retainedSession===undefined?undefined:sessionKeyOf(this.proof.threadId,this.instanceId,this.retainedSession);
       if(requireCurrent&&this.retainedProof&&this.ownAttemptKeys.length)this.assertAccepted();
       const finish=requireCurrent?prepareOwnPendingCertificate(this.retainedProof,key,this.generation,this.ownMessageIds,this.ownAttemptKeys):undefined;
       return withOwnReplayEligibilityChange([this.proof, ...this.additionalProofs, ...(this.retainedProof ? [this.retainedProof] : [])], this.ownMessageIds, change, requireCurrent,()=>{

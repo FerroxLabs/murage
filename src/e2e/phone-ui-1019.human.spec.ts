@@ -23,7 +23,7 @@ import tailwindcss from "./scoped-tailwind";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openSidebar } from "./fixtures";
-import { accountMenuTrigger } from "./sidebar-nav";
+import { accountMenuTrigger, chooseFromAccountMenu } from "./sidebar-nav";
 
 let fixture: { info: { url: string; dataDir: string }; close(): Promise<void> };
 let vite: ViteDevServer;
@@ -190,8 +190,8 @@ for (const [width, height] of [[412, 915], [393, 852]] as const) {
       await expectNoOverflow(page, "a chat");
       const side = await openSidebar(page);
       await accountMenuTrigger(side).click();
-      await page.getByRole("menu", { name: "Your menu" }).getByRole("menuitem", { name: /^Settings/ }).click();
-      await expect(page.getByRole("dialog", { name: "Settings", exact: true })).toBeVisible();
+      await page.getByRole("menu", { name: "Your menu" }).getByRole("menuitem", { name: /^Murage settings/ }).click();
+      await expect(page.getByRole("region", { name: "Settings", exact: true })).toBeVisible();
       await expectNoOverflow(page, "Settings");
     });
 
@@ -271,8 +271,7 @@ for (const [width, height] of [[412, 915], [393, 852]] as const) {
       await open(page);
       await openToday(page);
       const side = await openSidebar(page);
-      await accountMenuTrigger(side).click();
-      await page.getByRole("menu", { name: "Your menu" }).getByRole("menuitem", { name: /^Keyboard shortcuts/ }).click();
+      await chooseFromAccountMenu(side, "Keyboard shortcuts");
       await expect(page.locator("dialog[open]")).toBeVisible();
       await expect(page.locator("[data-help-launcher]")).toBeHidden();
       const button = page.locator("[data-help-modal-button]");

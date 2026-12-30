@@ -147,7 +147,7 @@ export function museChildEnv(
   return env;
 }
 
-/** Signed in: this instance has its own key, or Muse's saved sign-in file EXISTS (never opened, never read).
+/** A candidate login: only the instance key is known, the file is never opened.
  *  Windows' `%APPDATA%\muse` is probe 6 (GAP-MUSE-PROBES.md). */
 export function museSignedIn(
   instance: Record<string, string>, env: Record<string, string | undefined>, platform: NodeJS.Platform = process.platform,
@@ -1922,7 +1922,8 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
           return { state: "available", reason: signInNeededLine(DRIVER_KIND, "Muse Code", MUSE_SIGN_IN_NOTE), authenticated: false, version };
         }
         return {
-          state: "available", authenticated: true, version, billing: input.environment[MUSE_KEY_ENV]?.trim() ? "metered" : "subscription",
+          state: "available", version,
+          ...(input.environment[MUSE_KEY_ENV]?.trim() ? { authenticated: true, billing: "metered" as const } : { authUnverified: true as const }),
           ...(!catalogLoaded ? { versionNote: MUSE_MODELS_LOADING_NOTE } : {}),
         };
       },

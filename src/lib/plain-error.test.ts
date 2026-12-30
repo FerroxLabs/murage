@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { localizedEngineClose, plainError } from "./plain-error";
 
+it("shows the named Codex key in a chat error and its preview", () => {
+  const message = "Check the example API key (EXAMPLE_API_KEY) in Codex.";
+  expect(localizedEngineClose(message)).toBe(message);
+  expect(localizedEngineClose("error: " + message, true)).toBe(message);
+});
+
 describe("plainError", () => {
   it("turns each machine shape into one plain line and keeps the original", () => {
     const shapes: Array<[string, RegExp]> = [

@@ -99,6 +99,9 @@ export function relistQuestions(threadId: string): Promise<void> { return implem
 export function executeService<T>(handle: RequestHandle, execute: (call: ServiceCall) => Promise<T>): Promise<ServiceExecution<T>> { return implementation.executeService(handle, execute); }
 /** Capture the exact live parent via ProvenanceReader and persist before releasing it. Reject mismatched bot/thread or unproven parent; never overwrite a conflicting key. */
 export function saveContinuation(key: ContinuationKey, parent: TurnIdentity): Promise<void> { return implementation.saveContinuation(key, parent); }
+/** The same for work that starts later by itself (a teammate's answer). The proof is taken now, while the parent runs; a busy file only delays its write,
+ * for the parent may have ended by then and nobody could give the proof again. */
+export function saveContinuationWhenFree(key: ContinuationKey, parent: TurnIdentity): Promise<void> { return implementation.saveContinuationWhenFree(key, parent); }
 /** Read only durable wake/job provenance. Missing/unknown data stays non-owner; S4 revalidates audience and routine source and rebinds recipientGeneration before dispatch. */
 export function readContinuation(key: ContinuationKey): ContinuationProvenance | undefined { return implementation.readContinuation(key); }
 /** Delete the durable intent provenance when its wake/job is consumed or cancelled; repeated deletion is harmless. */

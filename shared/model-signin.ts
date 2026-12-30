@@ -30,6 +30,8 @@ export interface SignInConnectionInfo {
   unofficial: boolean;
   email?: string;
   plan?: string;
-  /** Epoch ms. Set while a plan usage limit pauses work on this connection. */
+  /** Provider reset in epoch ms, when known. */
   pausedUntil?: number;
+  /** Local expiry of an undated pause. Never display this as a reset. */
+  retryAt?: number;
 }

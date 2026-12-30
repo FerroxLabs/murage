@@ -12,6 +12,7 @@ import { isReadOnly } from "../../read-only-start.ts";
 // (docs/plans/flux-router-integration.md), and it is why a Flux id short-
 // circuits `resolveTurnModel` below instead of falling through to the writer.
 import { writeFileSync } from "../../counted-fs.ts";
+import { loginFileThere } from "../../engine-account-env.ts";
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -23,10 +24,10 @@ import { fluxKey } from "../../flux-config.ts";
 import { isFluxUrl, qwenSettingsJson } from "../../flux-memory-headers.ts";
 import { applyFluxSurface, isFluxModel } from "../../flux-routing.ts";
 import { mergeFluxCatalog } from "../../flux-surface.ts";
-import { decodeInjectId, hostApiKey, localHost, mergeLocalInject, type LocalHost } from "../local-inject.ts";
+import { decodeInjectId, hostApiKey, localEntries, localHost, mergeLocalInject, type LocalHost } from "../local-inject.ts";
 import { displayConfigPath, isPlainObject, NativeConfigRefusal, readNativeJsonConfig, writeNativeConfigPrivate } from "../native-config-file.ts";
 import { engineUpdateRequired } from "../scoped-cli-home.ts";
-import { createAcpDriver, type AcpSupport } from "./core.ts";
+import { confirmLaunchModel, createAcpDriver, type AcpSessionContext, type AcpSupport } from "./core.ts";
 import { engineReach } from "../../flux-engine-reach.ts";
 
 const EMPTY: ModelCatalog = { default: "", options: [] };
@@ -68,31 +69,27 @@ export function ensureQwenInjectModel(
 
   const keyName = envKeyFor(inject.host);
   const key = hostApiKey(host, env);
-  settings.env = { ...(settings.env as Record<string, unknown> | undefined), [keyName]: key };
-
-  // A row of ours under an address its server no longer has would be read first: it goes.
-  const openai = Array.isArray(providers.openai) ? providers.openai.filter((row) => !(isPlainObject(row) && row.envKey === keyName && row.baseUrl !== host.baseUrl)) : [];
-  const match = openai.find(
-    (row) =>
-      row &&
-      typeof row === "object" &&
-      (row as { id?: unknown }).id === inject.model &&
-      (row as { baseUrl?: unknown }).baseUrl === host.baseUrl,
-  );
-  if (!match) {
-    openai.push({
-      id: inject.model,
-      name: `${inject.model} (${host.label})`,
-      baseUrl: host.baseUrl,
-      envKey: keyName,
-    });
+  const entries = localEntries(path);
+  const vars = isPlainObject(settings.env) ? settings.env : {};
+  const rows: unknown[] = Array.isArray(providers.openai) ? providers.openai : [];
+  const group = rows.filter(row => isPlainObject(row) && row.envKey === keyName);
+  const occupied = Object.hasOwn(vars, keyName) || group.length > 0;
+  if ((occupied && !entries.owns(host.id, keyName, [vars[keyName], group]))
+      || rows.some(row => isPlainObject(row) && row.id === inject.model && row.envKey !== keyName)) {
+    // Qwen's id is the wire model. Its system layer can select this address for the child alone.
+    if (isReadOnly() || env === process.env) throw refuse("modelProviders.openai");
+    writeQwenSystemSettings(env, undefined, { host, model: inject.model });
+    return inject.model;
   }
-  if (!match || openai.length !== (providers.openai as unknown[]).length) {
-    providers.openai = openai;
-    settings.modelProviders = providers;
+  const openai = rows.filter(row => !(isPlainObject(row) && row.envKey === keyName && row.baseUrl !== host.baseUrl));
+  if (!openai.some(row => isPlainObject(row) && row.id === inject.model)) {
+    openai.push({ id: inject.model, name: `${inject.model} (${host.label})`, baseUrl: host.baseUrl, envKey: keyName });
   }
+  settings.env = { ...vars, [keyName]: key };
+  settings.modelProviders = { ...providers, openai };
   mkdirSync(dir, { recursive: true });
   writeNativeConfigPrivate(path, `${JSON.stringify(settings, null, 2)}\n`, home);
+  entries.record(host.id, keyName, [key, openai.filter(row => isPlainObject(row) && row.envKey === keyName)]);
   return inject.model;
 }
 
@@ -107,23 +104,15 @@ export function removeQwenLocalHost(
   if (!existing) return "absent";
   const settings: Record<string, unknown> = { ...existing.value };
   const keyName = envKeyFor(host.id);
-  let changed = false;
-  if (isPlainObject(settings.env) && Object.hasOwn(settings.env, keyName)) {
-    const nextEnv = { ...settings.env };
-    delete nextEnv[keyName];
-    settings.env = nextEnv;
-    changed = true;
-  }
-  if (isPlainObject(settings.modelProviders) && Array.isArray(settings.modelProviders.openai)) {
-    const rows = settings.modelProviders.openai as unknown[];
-    const kept = rows.filter((row) => !(isPlainObject(row) && row.baseUrl === host.baseUrl && row.envKey === keyName));
-    if (kept.length !== rows.length) {
-      settings.modelProviders = { ...settings.modelProviders, openai: kept };
-      changed = true;
-    }
-  }
-  if (!changed) return "absent";
+  const entries = localEntries(path);
+  if (!isPlainObject(settings.env) || !isPlainObject(settings.modelProviders) || !Array.isArray(settings.modelProviders.openai)) return "absent";
+  const rows: unknown[] = settings.modelProviders.openai;
+  const group = rows.filter(row => isPlainObject(row) && row.envKey === keyName);
+  if (!entries.owns(host.id, keyName, [settings.env[keyName], group])) return "absent";
+  delete settings.env[keyName];
+  settings.modelProviders.openai = rows.filter(row => !group.includes(row));
   writeNativeConfigPrivate(path, `${JSON.stringify(settings, null, 2)}\n`, home);
+  entries.forget([keyName]);
   return "removed";
 }
 
@@ -213,6 +202,18 @@ function qwenFluxReach(env: Record<string, string | undefined>): import("../../f
   return engineReach(env, { hostEnv: ["OPENAI_BASE_URL"], configFiles: [join(qwenHome(env), "settings.json"), join(qwenHome(env), ".env")], compiledDefault: "https://portal.qwen.ai/v1" });
 }
 
+/** Qwen runs the model it was started with (`-m`), a resumed chat included, and reports it as `loc/m(openai)`, or as
+ *  `$runtime|openai|flux-auto(openai)` when no settings row names it. Its set_model finds rows only: it refuses a Flux
+ *  or connection model the same process is answering with. So a report that names the pick, or no report (0.10.0 on
+ *  session/load), leaves the launch choice standing; any other report is set, and refused when Qwen refuses it.
+ *  Measured on the real CLI: 0.10.0, 0.15.6, 0.25.3, 0.34.0. */
+async function confirmQwenModel(ctx: AcpSessionContext) {
+  const { turn: { model }, currentModelId } = ctx;
+  const running = /^(?:\$runtime\|[^|]+\|)?(.+)\([\w-]+\)$/.exec(currentModelId ?? "")?.[1];
+  if (model && (currentModelId === undefined || currentModelId === model || running === model)) return { launchModel: model };
+  await confirmLaunchModel(ctx);
+}
+
 const support: AcpSupport = {
   driverKind: DRIVER_KIND,
   // U05: OPENAI_BASE_URL, else modelProviders / .env in ~/.qwen, else Qwen's own OAuth backend.
@@ -235,19 +236,21 @@ const support: AcpSupport = {
   // applyTurnEnv runs (core.ts:323), and applyTurnEnv cannot change argv.
   // Returning the bare alias is correct: `qwen -m <id>` does NOT require a
   // ~/.qwen modelProviders row — see the note on `applyTurnEnv`.
+  configureSession: confirmQwenModel,
   resolveTurnModel: (model, env) => {
     if (isFluxModel(model)) return model;
     return model ? ensureQwenInjectModel(model, env) : model;
   },
   defaultCli: "qwen",
   nativeSource: "qwen.acp",
-  loginNote: "Qwen Code CLI is not installed",
+  loginNote: "Qwen needs sign-in.",
   install: {
     command: {
       darwin: "curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh | bash",
       linux: "curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh | bash",
       win32: "irm https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.ps1 | iex",
     },
+    signInCommand: "qwen",
     docsUrl: "https://qwenlm.github.io/qwen-code-docs/en/users/overview/",
   },
   // `--auth-type openai` is required, not belt-and-braces. qwen picks its auth
@@ -314,8 +317,9 @@ const support: AcpSupport = {
    * env-only, returned a real answer from Flux. So no settings.json row is
    * needed and none is written.
    */
-  applyTurnEnv: (env, { model, requestedModel }) => {
-    if (applyFluxSurface(DRIVER_KIND, env, model ?? requestedModel, fluxKey()).applied) return;
+  applyTurnEnv: (env, { requestedModel }) => {
+    // The whole picker id decides: `ollama::flux-auto` is a local model, and its bare name no longer says so.
+    if (applyFluxSurface(DRIVER_KIND, env, requestedModel, fluxKey()).applied) return;
     // A local pick: the same three vars, pointed at the local server. The
     // modelProviders row `ensureQwenInjectModel` wrote carries baseUrl and key
     // for `-m <alias>` already; these are what let `--auth-type openai` pass
@@ -337,12 +341,12 @@ const support: AcpSupport = {
    * user's settings without touching them. The file is content-addressed, so
    * a change of headers is a change of path and of the process contract.
    */
-  applyFluxMemory: (env, { decision }) => {
+  applyFluxMemory: (env, { decision, model }) => {
     // A flux-* pick with no key runs on Qwen's own login: not a Flux request (applyTurnEnv already
     // pointed the system settings at the memory-off file). A Qwen whose own settings name Flux (or
     // cannot be read) reaches Flux without the env, so the headers ride there too (fail closed).
     if (!isFluxUrl(env.OPENAI_BASE_URL) && qwenFluxReach(env) === "elsewhere") return;
-    writeQwenSystemSettings(env, decision.headers);
+    writeQwenSystemSettings(env, decision.headers, localRouted(model));
   },
   // Qwen's own managed auto-memory is off in every bot session (a named provider route included):
   // what a bot remembers is Murage's to fence. A Flux turn's headers replace this file, same switch.
@@ -371,15 +375,19 @@ const support: AcpSupport = {
    *  `authFailure: "continue"` is unchanged and qwen has no
    *  `requireAuthenticationBeforeSpawn`, so this is a truthfulness change only:
    *  nothing new is refused, and a user whose qwen works keeps working. */
-  isAuthenticated: (env) => existsSync(join(qwenHome(env), "oauth_creds.json")),
+  isAuthenticated: (env) => loginFileThere(join(qwenHome(env), "oauth_creds.json")),
+  authUnknownIsUnverified: true,
   buildPromptText: (turn) => (turn.system ? `${turn.system}\n\n${turn.text}` : turn.text),
 };
 
 /** A one-purpose, content-addressed settings file in the system layer (outranks the user's settings,
  *  which are left untouched). Always carries memory off; carries the Flux Memory headers when given. */
-function writeQwenSystemSettings(env: Record<string, string | undefined>, headers?: Record<string, string>): void {
+function writeQwenSystemSettings(env: Record<string, string | undefined>, headers?: Record<string, string>, local?: { host: LocalHost; model: string }): void {
   if (isReadOnly()) return;
-  const text = qwenSettingsJson(headers);
+  const settings = qwenSettingsJson(headers);
+  const text = local ? JSON.stringify({ ...JSON.parse(settings), modelProviders: { openai: [
+    { id: local.model, baseUrl: local.host.baseUrl, envKey: "OPENAI_API_KEY" },
+  ] } }) : settings;
   const dir = join(DATA_DIR, "native", "flux-memory");
   const file = join(dir, `qwen-${createHash("sha256").update(text).digest("hex").slice(0, 16)}.json`);
   if (!existsSync(file)) {

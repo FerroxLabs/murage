@@ -2,8 +2,8 @@ import { withHideInherit } from "../shared/win-hide-child-process.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createWriteStream, writeSync } from "./counted-fs.ts";
-import { closeSync, constants, createReadStream, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, rmSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { closeSync, constants, createReadStream, fsyncSync, lstatSync, mkdirSync, openSync, rmSync } from "node:fs";
+import { basename, dirname, join, sep, toNamespacedPath } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
 import * as yauzl from "yauzl";
@@ -14,6 +14,8 @@ import { dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
 import { InstallationSnapshotError, mkdtempLongSync, withOfflineInstallation } from "./installation-database-snapshot.ts";
 import { claimCopyScratch, sweepStaleCopyScratch } from "./settle-copy.ts";
 import { BACKUP_SKIP_REASONS, MAX_BACKUP_BYTES, MAX_BACKUP_FILES, MAX_BACKUP_MANIFEST_BYTES, MAX_LISTED_SKIPS } from "../shared/backup-limits.ts";
+import { isNoSpaceError } from "./disk-space.ts";
+import { createBackupWork, removeBackupWork } from "./backup-local-work.ts";
 import { publishNoReplace } from "./publish-file.ts";
 import { botNames } from "./backup-skipped-summary.ts";
 import { classifyDataDirEntry } from "./data-dir-inventory.ts";
@@ -256,39 +258,65 @@ export async function inspectArchiveEntries<T extends Pick<InstallationArchiveMa
  * by a no-replace hard link. Stored entries avoid surprising compression-ratio
  * failures for repetitive logs; archive compression can be added separately. */
 export async function writeInstallationArchive(dataDir: string, destination: string, options: ArchiveLimits = {}) {
-  if (!portableArchivePath(basename(destination))) fail("INVALID_DESTINATION");
+  if (process.platform === "win32" && (toNamespacedPath(destination).length >= 32767 || destination.split(/[\\/]/).some(part => part.length > 255))) fail("BACKUP_PATH_TOO_LONG");
   try { lstatSync(destination); fail("DESTINATION_EXISTS"); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENAMETOOLONG") fail("BACKUP_PATH_TOO_LONG");
+    if (code !== "ENOENT") throw error;
+  }
+  if (!portableArchivePath(basename(destination))) fail("INVALID_DESTINATION");
+  const parent = dataDirLeasePaths(dirname(destination)).canonicalDataDir;
   // Staged, archived and checked in one offline epoch: owner files are read
   // in place, so the installation must stay closed until the archive is done.
   return withOfflineInstallation(dataDir, async installation => {
     // 1.0.6: no .zip refusal for an unknown top-level name. Every backup, this plaintext .zip included,
     // leaves such a name out and lists it (data-dir-inventory.ts), so it can never carry a stray key file
     // out in the clear, and one leftover file never stops the whole .zip (backup-zip-classification).
-    const stage = await stageInstallationStateWhileOwned(installation, dirname(destination), options);
-    // Whose folders the left-out items were in, read from the staged roster.
-    const bots = stage.manifest.skippedCount ? botNames(join(stage.directory, "state", "bots.json")) : {};
-    try { return { ...await writeInstallationStageArchive(stage, destination, { ...options, beforePublish: stage.assertSourceUnchanged }), bots }; }
-    finally { rmSync(stage.directory, { recursive: true, force: true }); }
+    if (parent === installation.dataDir || parent.startsWith(installation.dataDir + sep)) fail("DESTINATION_INSIDE_INSTALLATION");
+    const capture = async (work: string) => {
+      sweepStaleCopyScratch(work);
+      const stage = await stageInstallationStateWhileOwned(installation, work, options);
+      const bots = stage.manifest.skippedCount ? botNames(join(stage.directory, "state", "bots.json")) : {};
+      return { ...await writeInstallationStageArchive(stage, join(parent, basename(destination)), { ...options, beforePublish: stage.assertSourceUnchanged }), bots };
+    };
+    const local = dirname(installation.dataDir);
+    try { return await capture(parent); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      // SQLite can run out of path space before the filesystem does (up to 128 bytes of scratch names).
+      const cause = error instanceof InstallationSnapshotError ? error.cause as NodeJS.ErrnoException | undefined : undefined;
+      const long = code === "BACKUP_PATH_TOO_LONG" || code === "ENAMETOOLONG" || cause?.code === "ENAMETOOLONG" ||
+        code === "DATABASE_SNAPSHOT_FAILED" && Buffer.byteLength(parent) + 128 >= (process.platform === "win32" ? 260 : 512);
+      if (!long) {
+        if (code !== "BACKUP_DISK_FULL" && !isNoSpaceError(error)) throw error;
+        if (lstatSync(parent).dev === lstatSync(local).dev) throw error;
+      }
+    }
+    const work = process.platform === "win32" ? createBackupWork(installation.dataDir) : local;
+    try { return await capture(work); }
+    finally { if (process.platform === "win32") removeBackupWork(work); }
   });
 }
 
 /** Serialise an already-owned recovery stage; fidelity callers avoid recapture. */
 export async function writeInstallationStageArchive(stage: { directory: string; manifest: StateSnapshotManifest; openFile?: (stored: string) => Readable }, destination: string, options: ArchiveLimits & { beforePublish?: () => void } = {}) {
-  if (!portableArchivePath(basename(destination))) fail("INVALID_DESTINATION");
-  const parent = dataDirLeasePaths(dirname(destination)).canonicalDataDir;
-  const target = join(parent, basename(destination));
-  try { lstatSync(target); fail("DESTINATION_EXISTS"); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   let scratch: string | undefined;
   let writer: ZipWriter | undefined;
   let output: ReturnType<typeof createWriteStream> | undefined;
   let completed: Promise<void> | undefined;
   const inputs = new Set<Readable>();
   try {
+    if (!portableArchivePath(basename(destination))) fail("INVALID_DESTINATION");
+    const parent = dataDirLeasePaths(dirname(destination)).canonicalDataDir;
+    const target = join(parent, basename(destination));
+    try { lstatSync(target); fail("DESTINATION_EXISTS"); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     // a killed earlier run can leave raw, unsettled copies in this parent (SMOOTH-FTS-MERGE R6 section 3, stale scratch)
     sweepStaleCopyScratch(parent);
-    scratch = mkdtempSync(join(parent, ".murage-archive-write-"));
+    // Publication needs the destination volume even when the owner chose another drive.
+    const local = lstatSync(stage.directory).dev === lstatSync(parent).dev;
+    scratch = mkdtempLongSync(join(local ? stage.directory : parent, ".murage-archive-write-"));
     claimCopyScratch(scratch);
     const manifest = validateInstallationArchiveManifest({ ...stage.manifest, format: "murage.installation", files: stage.manifest.files.map(file => ({ ...file, path: file.path.replaceAll("\\", "/").normalize("NFC") })) }, options);
     const file = join(scratch, "backup.zip");
@@ -330,6 +358,8 @@ export async function writeInstallationStageArchive(stage: { directory: string; 
     publishNoReplace(file, target);
     return { path: target, sha256: inspection.sha256, manifest };
   } catch (error) {
+    if (isNoSpaceError(error)) fail("BACKUP_DISK_FULL");
+    if ((error as NodeJS.ErrnoException).code === "ENAMETOOLONG") fail("BACKUP_PATH_TOO_LONG");
     throw error instanceof InstallationSnapshotError ? error : new InstallationSnapshotError((error as NodeJS.ErrnoException).code === "EEXIST" ? "DESTINATION_EXISTS" : "ARCHIVE_WRITE_FAILED");
   } finally {
     for (const stream of inputs) stream.destroy();

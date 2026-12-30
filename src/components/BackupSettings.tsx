@@ -11,11 +11,12 @@ import type { SettingsMode } from "@/lib/settings-mode";
 import { AdvancedSection, HowThisWorks, SetInAdvancedButton, Switch } from "./SettingsPrimitives";
 import { MovingAdvice, OffsiteCleanup, OffsiteDetails, OffsiteRecover, OffsiteRefresh, OffsiteStatus, useBackupRemote } from "./BackupRemoteSettings";
 import { backupSwitchPress, enabledSchedule, scheduleCardNotice, scheduleDraft, scheduleError, scheduleNeedsReview, schedulePhase, closedJobLabel, closedResultLabel, type ScheduleDraft } from "./backup-schedule-ui";
-import { api, useStore } from "@/state/store";
+import { api, useStore, useStoreIfAny } from "@/state/store";
 import { HeldAfterRestore } from "./HeldAfterRestore";
 import { RestoreJobCard } from "./RestoreJobCard";
 import { openInboxLink } from "@/lib/open-inbox-link";
 import { t } from "@/lib/face-last1-words";
+import { backupSkippedLines } from "../../shared/backup-skipped.mjs";
 import { backupWaitingSentence, type BackupWaitingBot } from "../../shared/backup-waiting";
 import { BACKUP_UNAVAILABLE_SENTENCES, backupWaitSentence, captureFailureSentence } from "../../shared/backup-capture-failure.mjs";
 import { backupWords } from "./backup-words";
@@ -128,9 +129,8 @@ export function useBackupSchedule() {
     return()=>{mounted.current=false;version.current++;};
   },[]);
   useEffect(()=>{
-    // Also while the backup tool is still being checked after a start, so
-    // the page turns ready without being reopened.
-    if(!status?.pending&&!status?.enabled&&!(status&&!status.supported&&status.checking))return;
+    // The host continues checking after a failure, even with daily backups off.
+    if(!status?.pending&&!status?.enabled&&status?.unavailable!=="tool"&&!(status&&!status.supported&&status.checking))return;
     let active=true,inFlight=false;
     const timer=window.setInterval(async()=>{
       if(gate.current||inFlight)return;
@@ -140,7 +140,7 @@ export function useBackupSchedule() {
       finally{inFlight=false;}
     },2000);
     return()=>{active=false;window.clearInterval(timer);};
-  },[status?.pending,status?.enabled,status?.supported,status?.checking,bridge,closedBridge]);
+  },[status?.pending,status?.enabled,status?.supported,status?.checking,status?.unavailable,bridge,closedBridge]);
   const run=async(where:ScheduleArea,work:(expected:number)=>Promise<void>,describe:(cause:unknown)=>string=scheduleError)=>{
     if(gate.current||!bridge)return;
     gate.current=true;const expected=++version.current;setBusy(true);setError(null);setNotice(null);setArea(where);
@@ -581,7 +581,9 @@ function CopyButton({text,label,className=scheduleButton}:{text:string;label:str
 }
 
 /** What the last checked backup left out, in three groups by what is known (Show details). `raw` is the list as Murage wrote it. */
-export function BackupLeftOutDetails({skipped,raw}:{skipped:unknown;raw:readonly string[]}) {
+export function BackupLeftOutDetails({skipped}:{skipped:unknown}) {
+  const state=useStoreIfAny()?.state;
+  const raw=backupSkippedLines(skipped,state?[...state.bots,...state.groups]:[]);
   const view=backupLeftOutView(skipped);
   if(!view)return null;
   const icons={unreadable:CircleAlert,other:CircleX,rebuildable:Package};
@@ -698,7 +700,7 @@ export function BackupHeadline({summary,s,pageMode,remote=null,onSetUpCopy,onRep
       {s.confirmRun?<p className="text-[13px] text-ink">{w.restart}</p>
         :made&&s.bridge?.runNow&&<p className={`text-[13px] ${quiet}`}>{w.closes}</p>}
     </div>}
-    {leftOut&&details&&<div id="backup-left-out"><BackupLeftOutDetails skipped={s.status!.lastSkipped} raw={summary.skipped??[]}/></div>}
+    {leftOut&&details&&<div id="backup-left-out"><BackupLeftOutDetails skipped={s.status!.lastSkipped}/></div>}
     {made&&<p className={`text-[12px] ${quiet}`}>{w.checked}</p>}
     {s.status?.supported&&s.status.refs&&!s.status.enabled&&(pageMode!=="simple"||pending||s.status.phase!=="idle")&&<p data-backup-consent className={`text-[12px] ${quiet}`}>{w.whileIdle}</p>}
     {pending&&<p role="status" className={`text-[13px] ${quiet}`}>{w.taking}</p>}

@@ -7,6 +7,7 @@
 // throw SQLITE_BUSY. The product is not instrumented.
 import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
 import { collectSessionChecksSlice, deleteSessionChecks, noteSessionFrame, sessionCollector, setSessionCollectorInstallFaultForTest } from './session-proof-schema.ts';
+import { sessionKeyOf } from './session-incarnation.ts';
 
 export const PATHS = ['D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'D8', 'D10'] as const;
 export const GUARDS = ['present', 'absent', 'retry'] as const;
@@ -31,7 +32,7 @@ export const SLICES = 24;
 export const DAY = 24 * 60 * 60 * 1000;
 export const X = 'x-ended';
 export const clock = { now: T0 };
-const KEY = { threadId: 'thread', driverInstance: 'engine', nativeSession: X };
+const KEY = sessionKeyOf('thread', 'engine', X);
 
 const CHECK = `INSERT INTO memory_session_checks(thread_id,driver_instance,native_session,reader_key,up_to,log_seq,recall_epoch,view_id,view_generation,view_digest,policy_revision,deletion_epoch,footprint,cites,seeding,checked)
  VALUES('thread','engine',?,'reader',?,0,0,NULL,NULL,NULL,1,0,'[]',?,0,?)`;

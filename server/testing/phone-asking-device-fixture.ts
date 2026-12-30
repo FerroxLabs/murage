@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterAll, beforeAll, expect } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, vi } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../../scripts/control-murage.ts";
 import { removeTempDir } from "./cleanup.ts";
 import { raiseLevel } from "./raise-level.ts";
@@ -46,7 +46,21 @@ const askEnv = (deviceId: string): Record<string, string> => ({ "x-test-bare-loo
 /** A paired device's chat send as the companion door forwards it: the launch proof, the registry's device id (q1026-askpush) and its
  *  class, app or browser (companion/src/routes.ts sendDeviceHeaders). */
 const phoneDoor = (deviceId: string, cls: "app" | "browser" = "app"): Record<string, string> => ({ "x-test-bare-loopback": "1", "x-murage-companion": "1", "x-murage-companion-token": DOOR, "x-murage-door-token": DOOR, "x-murage-paired-profile": DOOR, "x-murage-send-device": deviceId, "x-murage-send-device-class": cls });
-const jobsOn = async (device: string, botId: string): Promise<any[]> => ((await api("GET", "/api/phones/self/jobs", undefined, jobsEnv(device))).body.jobs ?? []).filter((job: any) => job.bot?.id === botId);
+const jobsOn = async (device: string, botId: string, cleanup = false): Promise<any[]> => {
+  const { status, body } = await api("GET", "/api/phones/self/jobs?snapshot", undefined, jobsEnv(device));
+  // The switch-off cases revoke A or turn off the whole jobs family before cleanup.
+  if (cleanup && ((status === 403 && body.error === "revoked") || (status === 404 && body.error === "no such route"))) return [];
+  expect(status).toBe(200);
+  return body.jobs.filter((job: any) => job.bot?.id === botId);
+};
+const phones = [PHONE_A, PHONE_B];
+const bothPhones = async <T>(read: (device: string) => Promise<T>) => {
+  const results = await Promise.allSettled(phones.map(read));
+  return results.map((result) => {
+    if (result.status === "rejected") throw result.reason;
+    return result.value;
+  });
+};
 const botState = async (id: string) => (await api("GET", "/api/bots?messages=0")).body.bots.find((bot: any) => bot.id === id);
 const idle = async (id: string) => { await expect.poll(async () => (await botState(id))?.busy, { timeout: 30000 }).toBe(false); };
 const arm = (name: string) => writeFileSync(join(askDir(), name), "");
@@ -78,33 +92,61 @@ const holdTurn = async (bot: { id: string; threadId: string }, text: string, hea
   return { env, turn: turns(bot.threadId).at(-1) };
 };
 const CAL = { tool: "phone_calendar_read", args: { start: "2026-10-26T09:00:00Z", end: "2026-10-26T17:00:00Z" } };
-/** Which phone was offered this bot's job: polls both phones until one has it. */
-const offeredTo = async (botId: string): Promise<string[]> => {
-  let holders: string[] = [];
-  await expect.poll(async () => {
-    holders = [];
-    for (const device of [PHONE_A, PHONE_B]) {
-      const jobs = (await api("GET", "/api/phones/self/jobs", undefined, jobsEnv(device))).body.jobs ?? [];
-      if (jobs.some((job: any) => job.bot?.id === botId)) holders.push(device);
-    }
-    return holders.length;
-  }, { timeout: 30000 }).toBeGreaterThan(0);
-  return holders;
+type Admission = { botId: string; deviceId: string; operationId: string };
+const admissions = () => readFileSync(join(askDir(), "jobs.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Admission);
+const seen: Admission[] = [];
+/** Account for every admission, even a second or short-lived job between reads or across a restart. */
+export function registerAskingDeviceFixture() {
+  registerPhoneFixture();
+  let checked = 0;
+  afterEach(() => {
+    const jobs = admissions();
+    const current = jobs.slice(checked);
+    checked = jobs.length;
+    expect(current).toEqual(seen.splice(0));
+  });
+}
+
+/** Wait for the server to queue a job or finish the call, then check both real phone responses. */
+const offeredTo = async (botId: string, answered = () => false): Promise<string[]> => {
+  await expect.poll(() => answered() || admissions().some((job) => job.botId === botId), { timeout: 30000 }).toBe(true);
+  const jobs = await bothPhones((device) => jobsOn(device, botId));
+  return phones.filter((deviceId, i) => {
+    if (!jobs[i].length) return false;
+    seen.push({ botId, deviceId, operationId: jobs[i][0].operationId });
+    return true;
+  });
 };
 
-/** Ends the turn: each phone declines this bot's offered job (the call then answers at once), the turn is released and the bot goes idle. */
+/** A failed read must not strand the other phone's offer or the held turn. */
 const finish = async (bot: { id: string }, call?: Promise<unknown>) => {
-  for (const device of [PHONE_A, PHONE_B]) {
-    const jobs = (await api("GET", "/api/phones/self/jobs", undefined, jobsEnv(device))).body.jobs ?? [];
-    for (const job of jobs.filter((j: any) => j.bot?.id === bot.id)) await api("POST", `/api/phones/self/jobs/${job.operationId}/decline`, { offerId: job.offerId }, jobsEnv(device));
+  try {
+    await bothPhones(async (device) => {
+      const decline = async (job: { operationId: string; offerId: string }) => {
+        const declined = await api("POST", `/api/phones/self/jobs/${job.operationId}/decline`, { offerId: job.offerId }, jobsEnv(device));
+        expect(declined.status).toBe(200);
+      };
+      let jobs;
+      try { jobs = await jobsOn(device, bot.id, true); }
+      catch (error) {
+        // The call can hold the turn open. Recover the offer by its recorded operation before surfacing the failed poll.
+        for (const job of admissions()) {
+          if (job.botId !== bot.id || job.deviceId !== device) continue;
+          const res = await api("GET", `/api/phones/self/jobs/${job.operationId}`, undefined, jobsEnv(device));
+          expect(res.status).toBe(200);
+          if (res.body.jobs) await decline(res.body.jobs[0]);
+        }
+        throw error;
+      }
+      for (const job of jobs) await decline(job);
+    });
+  } finally {
+    release();
+    try { await call; } finally { await idle(bot.id); }
   }
-  release();
-  // a held call answers once its card is settled; never let cleanup outlast the test's own assertions
-  await Promise.race([call, new Promise((resolve) => setTimeout(resolve, 15000))]);
-  await idle(bot.id).catch(() => undefined);
 };
 
-export function registerPhoneFixture(instrumentation = "") {
+export function registerPhoneFixture(options?: { withoutPhones?: boolean; instrumentationSource?: string }) {
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "murage-askphone-"));
     fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
@@ -137,7 +179,9 @@ ConversationDeletions.prototype.forget=async function(ids){if(__fs.existsSync(__
       // PHONESHARED-1028 rows 12, 18: no real event takes a chat out of the owner's private chats while a request waits, and nobody waits 120 s in
       // a test. A chat named in 'not-private' reads as not private; 'late-clock' holds the milliseconds the phone requests' clock runs ahead
       // (no timer fires early: a late timer). Both replacements do nothing on a build without the function.
+      // PhoneJobs.poll picks a ready offer before checking abort. Only our snapshot reads skip installing an empty waiter.
       const phoneIndex = (source) => source
+        .replace("signal: gone.signal", 'signal: url.searchParams.has("snapshot") ? AbortSignal.abort() : gone.signal')
         .replace(/function ownerPhoneThread\\([^)]*\\)[^{]*\\{/, (head) => head+" { const __fs=process.getBuiltinModule('node:fs'),__f=process.env.MURAGE_DATA_DIR+'/ask/not-private'; if(__fs.existsSync(__f)&&__fs.readFileSync(__f,'utf8')===threadId) return false; }")
         .replace(/now: \\(\\) => Date\\.now\\(\\),(\\s*setTimer: \\(ms, fn\\))/, (whole, rest) => "now: () => { const __fs=process.getBuiltinModule('node:fs'),__f=process.env.MURAGE_DATA_DIR+'/ask/late-clock'; return Date.now()+(__fs.existsSync(__f)?Number(__fs.readFileSync(__f,'utf8')):0); },"+rest);
       registerHooks({ load(url, context, nextLoad) { const loaded=nextLoad(url, context);
@@ -148,6 +192,15 @@ ConversationDeletions.prototype.forget=async function(ids){if(__fs.existsSync(__
       const fs=await import('node:fs');const path=await import('node:path');
       const dataDir=process.env.MURAGE_DATA_DIR;
       const askDir=path.join(dataDir,'ask');fs.mkdirSync(askDir,{recursive:true});
+      const { PhoneJobs } = await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "phones", "jobs.ts")).href)});
+      const request = PhoneJobs.prototype.request;
+      const log = path.join(askDir, 'jobs.jsonl');
+      fs.appendFileSync(log, '');
+      PhoneJobs.prototype.request = function(input) {
+        const job = request.call(this, input);
+        fs.appendFileSync(log, JSON.stringify({ botId: input.authority.botId, deviceId: input.deviceId, operationId: job.operationId }) + '\\n');
+        return job;
+      };
       const { BUILT_IN_DRIVERS } = await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "drivers", "builtIn.ts")).href)});
       const { makeAskDriver } = await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-ask-driver.ts")).href)});
       BUILT_IN_DRIVERS.push(makeAskDriver());
@@ -166,7 +219,7 @@ ConversationDeletions.prototype.forget=async function(ids){if(__fs.existsSync(__
       cfg.instances.afterfence={driver:'fakeLateTerminal',displayName:'After fence',environment:{FAKE_LATE_HANDBACK:'1',FAKE_LATE_REFUSE_AFTER_FENCE:'1',FAKE_LATE_DUMP:path.join(askDir,'afterfence-dump')}};
       // and one that refuses the write itself, nothing written: the line's receipt then takes a Send again without a Stop
       cfg.instances.refuses={driver:'fakeLateTerminal',displayName:'Refuses',environment:{FAKE_LATE_HANDBACK:'1',FAKE_LATE_ENGINE_REFUSES:'1',FAKE_LATE_DUMP:path.join(askDir,'refuses-dump')}};
-      ${instrumentation}
+      ${options?.instrumentationSource ?? ""}
       fs.writeFileSync(file,JSON.stringify(cfg));
     ` });
     mkdirSync(askDir(), { recursive: true });
@@ -174,11 +227,14 @@ ConversationDeletions.prototype.forget=async function(ids){if(__fs.existsSync(__
     setDesktopSecret(proof.secret);
     expect((await api("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
     expect((await api("PATCH", "/api/config", { features: { phoneTools: true, phoneShareAsk: true } })).status).toBe(200);
+    if (options?.withoutPhones) return;
     const valid = JSON.parse(readFileSync(join(SERVER_DIR, "..", "apps", "mobile", "contract", "phone-jobs.json"), "utf8")).registration.valid;
     expect((await api("PUT", "/api/phones/self", { ...valid, name: "Phone A" }, jobsEnv(PHONE_A))).status).toBe(200);
-    // a later write, so B is the registry's newest phone and its own pick for calendar
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect((await api("PUT", "/api/phones/self", { ...valid, name: "Phone B" }, jobsEnv(PHONE_B))).status).toBe(200);
+    // Retry a same-tick registration until the registry lists B first.
+    await vi.waitFor(async () => {
+      expect((await api("PUT", "/api/phones/self", { ...valid, name: "Phone B" }, jobsEnv(PHONE_B))).status).toBe(200);
+      expect((await api("GET", "/api/phones")).body.phones[0].deviceId).toBe(PHONE_B);
+    });
   }, 90000);
   afterAll(async () => { await fixture?.close(); if (dir) await removeTempDir(dir); });
 }
@@ -296,15 +352,8 @@ const setDesktopSecret = (secret: string) => { desktop = { "x-murage-surface": "
     if (!env?.MURAGE_PHONE_TOOLS?.includes("phone_calendar_read")) { await finish(bot); return []; }
     let answered: any;
     const call = api("POST", "/api/internal/device/call", CAL, { authorization: `Bearer ${env.MURAGE_CONTROL_TOKEN}` }).then((r) => { answered = r; });
-    let holders: string[] = [];
-    try {
-      await expect.poll(async () => {
-        holders = [];
-        for (const device of [PHONE_A, PHONE_B]) if ((await jobsOn(device, bot.id)).length > 0) holders.push(device);
-        return holders.length > 0 || answered !== undefined;
-      }, { timeout: 30000 }).toBe(true);
-      return holders;
-    } finally { await finish(bot, call); }
+    try { return await offeredTo(bot.id, () => answered !== undefined); }
+    finally { await finish(bot, call); }
   };
   /** The door's card answer from phone A: the send device (routes.ts sendDeviceHeaders) beside the approval device it already names. */
   const answerDoor = (device: string) => ({ ...phoneDoor(device), "x-murage-approval-device": device, "x-murage-approval-class": "app" });
@@ -351,4 +400,4 @@ const setDesktopSecret = (secret: string) => { desktop = { "x-murage-surface": "
     try { return Number((db.prepare("SELECT count(*) AS n FROM approval_records WHERE thread_id=? AND why='question'").get(bot.threadId) as { n: number }).n); }
     finally { db.close(); }
   };
-export { DOOR, PHONE_A, PHONE_B, LAPTOP, PHONE_C, ASKING_LINE, fixture, desktop, askDir, api, jobsEnv, askEnv, phoneDoor, jobsOn, botState, idle, arm, release, turns, messages, createBot, noLimits, holdTurn, CAL, offeredTo, finish, askTwoHeld, restartClean, restartAndRead, refusedSplitAnswer, nothingSent, copyTurn, resendableReceipt, pressReceipt, heldBy, sendLine, unnamedDoor, callLandsOn, answerDoor, TWO, typedParts, quiet, DAY, agedRestart, questionRecords, nextSendNumber, setDesktopSecret };
+export { DOOR, PHONE_A, PHONE_B, LAPTOP, PHONE_C, ASKING_LINE, fixture, desktop, askDir, api, jobsEnv, askEnv, phoneDoor, jobsOn, admissions, botState, idle, arm, release, turns, messages, createBot, noLimits, holdTurn, CAL, offeredTo, finish, askTwoHeld, restartClean, restartAndRead, refusedSplitAnswer, nothingSent, copyTurn, resendableReceipt, pressReceipt, heldBy, sendLine, unnamedDoor, callLandsOn, answerDoor, TWO, typedParts, quiet, DAY, agedRestart, questionRecords, nextSendNumber, setDesktopSecret };

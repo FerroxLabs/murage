@@ -169,6 +169,7 @@ PHONE_JOBS_ENGINES.fakeAsk = { mounts: true, where: 'test fixture' };
       expect(shown.includes("use the phone tools listed for you")).toBe(jobs);
       expect(shown.includes("phoneJobs")).toBe(jobs);
       expect(shown.includes(ASKING_LINE)).toBe(from === "paired phone");
+      expect(shown.includes("No phone is connected to Murage")).toBe(unpaired === true);
       expect(servers.includes("phone")).toBe(from !== "guest");
       expect.soft(/Not available in this turn:.*the owner's phone/.test(shown)).toBe(false);
       if (from === "guest") {
