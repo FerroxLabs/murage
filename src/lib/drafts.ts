@@ -132,6 +132,8 @@ export type DraftOutcome = "acked" | "refused" | "failed" | "cancelled";
 /** An outbox entry (send-delivery.ts OutboxEntry) as the record keeps it: the draft is the record itself. Declared
  * here, structurally, so this module stays free of the store's path aliases (the server tests import it). */
 export interface DraftOutboxEntry {
+  /** This tab alone can confirm the pending reduction. Never publish its send until then. */
+  level?: Promise<void>;
   account?: string;
   sendId: string;
   kind: "bot" | "group";
@@ -145,6 +147,7 @@ export interface DraftOutboxEntry {
   quoteMessageId?: string;
   mode?: "chat" | "goal";
   responderId?: string;
+  defaultResponder?: import("../../shared/group-responder.ts").GroupDefaultResponder;
   resend?: true;
   restoreGen?: string;
   stopGen?: string;
@@ -299,6 +302,9 @@ function readStoredRecord(id: string): DraftRecord | null {
     if (raw === null) { knownStored.delete(id); return emptyRecord(); }
     const rec = parseRecord(raw);
     if (!rec || !draftAllowed(account, rec.at ?? 0)) return null;
+    const local = live.get(id)?.rec;
+    if (!rec.out && local?.out?.entry.level && local.n === rec.n && rec.pin?.s === local.out.entry.sendId
+      && rec.last?.a !== local.out.a && draftFingerprint(rec) === local.out.fp) rec.out = local.out;
     if (rec.out) {
       const e = rec.out.entry;
       if (e.account !== account || !draftAllowed(account, e.at) || !rec.out.a ||
@@ -374,7 +380,8 @@ function writeRecord(id: string, rec: DraftRecord): boolean {
   rec.at ??= Date.now();
   if (blocked(id) || !draftAllowed(ownerOf(id), rec.at)) return false;
   try {
-    getStore()!.setItem(DRAFT_RECORD_PREFIX + id, JSON.stringify(rec));
+    // Older tabs replay every stored out. Keep the words and pin durable, the attempt local.
+    getStore()!.setItem(DRAFT_RECORD_PREFIX + id, JSON.stringify(rec.out?.entry.level ? { ...rec, out: undefined } : rec));
     knownStored.add(id);
     return true;
   } catch {
@@ -426,7 +433,7 @@ async function confirmed(id: string, next: DraftRecord): Promise<boolean> {
 
 interface Pending { at: number; warn?: boolean; warningTimer?: ReturnType<typeof setTimeout>; text?: string; mode?: ChannelMode; reply?: { value: string | undefined }; adds: Map<string, Attachment>; removes: Set<string> }
 export interface DraftView extends DraftContent { held: boolean }
-interface Live { command?: string; ready: boolean; rec: DraftRecord; pending: Pending | null; view: DraftView }
+interface Live { recording?: { clip: Blob; sending: boolean }; command?: string; ready: boolean; rec: DraftRecord; pending: Pending | null; view: DraftView }
 
 const EMPTY_VIEW: DraftView = { ...EMPTY, held: false };
 const live = new Map<string, Live>();
@@ -497,6 +504,18 @@ function adopt(id: string, rec: DraftRecord | null): void {
 
 function changed(id: string): void {
   adopt(id, readStoredRecord(id));
+}
+
+// Audio stays only in this tab's live draft, which sign-out and conversation deletion evict.
+export function useDraftRecording(id: string) {
+  const entry = id && mine(id) ? ensureLive(id) : undefined;
+  const recording = useSyncExternalStore(subscribeDraftHeld, () => entry?.recording, () => undefined);
+  const setRecording = useCallback((next?: Live["recording"]) => {
+    if (!entry || live.get(id) !== entry || !mine(id)) return;
+    entry.recording = next;
+    notify(id);
+  }, [entry, id]);
+  return [recording, setRecording] as const;
 }
 
 export function useDraftStatus(id: string) {
@@ -675,6 +694,7 @@ export async function persistPendingDrafts(): Promise<void> {
 export function restoreComposerDraftIfEmpty(
   id: string,
   decide: (current: DraftContent) => { text: string; attachments: Attachment[]; channelMode?: ChannelMode } | null,
+  acknowledgedSend?: string,
 ): Promise<boolean> {
   id = draftKey(id);
   const at = Date.now();
@@ -682,12 +702,14 @@ export function restoreComposerDraftIfEmpty(
     if (blocked(id) || !draftAllowed(ownerOf(id), at)) return false;
     const rec = lockedRecord(id);
     if (!rec || rec.out || pressing.has(id)) return false;
+    if (acknowledgedSend && (rec.last?.o !== "acked" || rec.last.s !== acknowledgedSend)) return false;
     const entry = live.get(id);
     if (entry?.pending || rec.reply || rec.mode === "goal" || rec.text || rec.att.length || rec.later?.length) return true;
     const current = contentOf(rec);
     const draft = decide(current);
     if (!draft) return true;
     const next: DraftRecord = { ...rec, at, text: draft.text, att: draft.attachments, mode: draft.channelMode ?? "chat" };
+    if (acknowledgedSend) delete next.last;
     if (!writeRecord(id, next)) return false;
     if (entry) entry.pending = null;
     adopt(id, next);
@@ -835,6 +857,8 @@ export function settleDraftSend(id: string | undefined, s: string, a: string | u
         const next = rec && transition(rec, s, a, o);
         if (!next) break;
         if (!writeRecord(draftId, next)) {
+          // A local attempt is already absent on disk. A full device must not keep its box locked.
+          if (rec?.out?.entry.level && o === "failed") adopt(draftId, next);
           unsettled.set(`${draftId}\u0000${s}\u0000${a ?? ""}\u0000${o}`, { id: draftId, s, a, o });
           armRetry();
           break;
@@ -987,6 +1011,7 @@ async function pressOnce(
       };
       if (!writeRecord(id, next)) return { ok: false, reason: "notSaved" }; // nothing posted; the words stay where they are
       entry.pending = null;
+      if (next.out?.entry.level) entry.rec = next;
       if (!webLocks() && getStore()) {
         // No Web Locks (A1, C3): after the verify window the press is ours only if the stored record still holds THIS
         // attempt (s, a). Another tab's append to `later` keeps it, and the fresh record (with that attachment) is adopted.
@@ -1054,6 +1079,17 @@ export function watchDraftSend(id: string, s: string, a: string, settle: (outcom
 // ---------------------------------------------------------------- the journal the send delivery reads (send-delivery.ts)
 
 export const draftJournal = {
+  /** Under the delivery lock, publish only the exact attempt still held by this draft. */
+  publish(entry: DraftJournalEntry): boolean {
+    const id = entry.draft?.draftId;
+    if (!id || !mine(id)) return false;
+    const rec = lockedRecord(id);
+    if (!rec?.out || rec.out.a !== entry.draft?.attemptId || rec.out.entry.sendId !== entry.sendId) return false;
+    const next = { ...rec, out: { ...rec.out, entry: { ...rec.out.entry, level: undefined } } };
+    if (!writeRecord(id, next)) return false;
+    adopt(id, next);
+    return true;
+  },
   /** Every record's send in flight, read fresh. */
   entries(): DraftJournalEntry[] {
     const out: DraftJournalEntry[] = [];
@@ -1264,6 +1300,9 @@ export interface FailedComposerSend {
 
 // Only writes refused by storage live in this map. All stored rows are read fresh.
 const unstoredFailedSends = new Map<string, FailedComposerSend[]>();
+export function hasUnstoredFailedSends(): boolean {
+  return unstoredFailedSends.size > 0;
+}
 const signOutFences = new Map<string, number>();
 const failedSendListeners = new Set<() => void>();
 let failedSendRevision = 0;

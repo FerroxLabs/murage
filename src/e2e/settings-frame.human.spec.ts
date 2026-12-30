@@ -3,7 +3,8 @@
 // Settings as a page in the main area (settings-page-2 DESIGN.md section 4): the way back, R1 to R21, and Esc, E1 to E6, on
 // the real App, store and settings pages. Only the server is a stand-in. Exercise both explicit switch states and the default.
 import { test, expect, type Page, type Request } from "./page-error-guard";
-import { chooseFromHeaderMenu } from "./chat-controls";
+import { chooseFromHeaderMenu, phoneLayout } from "./chat-controls";
+import { selectChief } from "./fixtures";
 import { build } from "vite";
 import { createServer, type Server } from "node:http";
 import react from "@vitejs/plugin-react";
@@ -169,11 +170,19 @@ async function open(page: Page, { on = true, view = { type: "select", id: "sable
 }
 const settings = async (page: Page) => { await act(page, { type: "toggleAppSettings", open: true, section: "general" }); await expect(frame(page).getByRole("heading", { level: 1 })).toHaveText("General"); };
 const gear = (page: Page) => page.getByRole("button", { name: "App settings", exact: true });
+// The sidebar stays open alongside Settings at the desktop size used by settings-frame.config.ts.
+const desktopSize = { width: 1440, height: 900 };
+async function choosePage(page: Page, section: string) {
+  const select = frame(page).locator("[data-settings-page-select]");
+  if (await select.isVisible()) await select.selectOption(section);
+  else await frame(page).locator(`[data-settings-section="${section}"]`).click();
+}
+
 
 test("R1 R2 the way back names and returns to each place", async ({ page }) => {
   await open(page);
   for (const [action, label, name] of [
-    [{ type: "select", id: "sable" }, "Back to chat", "Back to Launch day plan, chat with Sable"],
+    [{ type: "select", id: "sable" }, "Back to chat", "Back to chat · Launch day plan · Sable"],
     [{ type: "showToday" }, "Back to Today", "Back to Today"],
     [{ type: "showNeedsYou" }, "Back to Needs you", "Back to Needs you"],
     [{ type: "showRoutines" }, "Back to Routines", "Back to Routines"],
@@ -210,11 +219,11 @@ test("R3 R4 another bot's settings neither select its chat nor read anything; th
 test("R5 R7 R8 the message, an open question's answers and the chat itself stay, laid out and out of reach", async ({ page }) => {
   asked = true;
   await open(page);
-  await box(page).fill("Move the second paragraph up and");
-  await box(page).evaluate((el: HTMLTextAreaElement) => { el.setSelectionRange(5, 5); (window as unknown as { kept: Element }).kept = el; });
   await page.getByText("Soft launch", { exact: true }).click();
   const picked = page.locator("[data-settings-main]").getByRole("checkbox", { name: /Soft launch/ });
   await expect(picked).toBeChecked();
+  await box(page).fill("Move the second paragraph up and");
+  await box(page).evaluate((el: HTMLTextAreaElement) => { el.setSelectionRange(5, 5); (window as unknown as { kept: Element }).kept = el; });
   const before = await page.locator("[data-settings-main]").innerText();
   posts = [];
   await settings(page);
@@ -355,11 +364,12 @@ test("R20 each window goes back to its own place, and settings show over the Clo
   await page.evaluate(() => (window as unknown as { __app: { cloud: (on: boolean) => void } }).__app.cloud(true));
   await page.keyboard.press("Control+,");
   await expect(frame(page).getByRole("heading", { level: 1 })).toBeVisible();
-  await frame(page).locator("[data-settings-section=companion]").click();
+  await choosePage(page, "companion");
   await expect(frame(page).getByRole("heading", { level: 1 })).toHaveText("Phone and other devices");
 });
 
 test("R15 R20 choosing Murage Cloud asks first, and Keep editing leaves the strip as it was; alerts know the chat is covered", async ({ page }) => {
+  await page.setViewportSize(desktopSize);
   await page.addInitScript(() => {
     const told: unknown[] = [];
     Object.assign(window, { __told: told, muragebox: {
@@ -518,6 +528,7 @@ test("R16 a link to a message closes settings and shows the chat", async ({ page
 });
 
 test("R17 R18 R19 E2 E3 E6 the keys belong to settings, and the keyboard returns to what opened them", async ({ page }) => {
+  await page.setViewportSize(desktopSize);
   await open(page);
   await gear(page).click();
   const title = frame(page).getByRole("heading", { level: 1 });
@@ -624,6 +635,7 @@ const calls = async (page: Page) => {
 };
 
 for (const section of ["identity", "memory"]) test(`N2 New channel asks before it is made: Keep editing makes nothing and keeps the form; Leave makes it and shows it (${section})`, async ({ page }) => {
+  await page.setViewportSize(desktopSize);
   if (section === "memory") await page.route("**/api/bots/sable/memory", route => route.fulfill({ json: { text: "Notes", revision: "1", topics: [] } }));
   await open(page);
   await act(page, { type: "toggleSettings", open: true, botId: "sable", intent: { section } });
@@ -747,6 +759,7 @@ test("N5 the dictation Stop is in reach while settings cover the message box", a
 });
 
 test("N5 Esc closes an open sidebar menu and leaves settings, their words and the question alone", async ({ page }) => {
+  await page.setViewportSize(desktopSize);
   await open(page);
   const words = await typed(page);
   await page.locator('[data-sidebar-bot-row="moss"]').click({ button: "right" });
@@ -933,6 +946,17 @@ test("the app starts when site storage is denied", async ({ page }) => {
 });
 
 const testedModel = "srv_fixture01::local-model";
+async function expectModelSearch(page: Page) {
+  const search = page.locator("[data-model-picker-content]").getByRole("searchbox");
+  await expect(search).toHaveValue(testedModel);
+  // A phone sheet takes focus on Close. Its first Tab reaches the prefilled search.
+  if (await page.locator("[data-phone-sheet]").isVisible()) {
+    await expect(page.locator("[data-phone-sheet-close]")).toBeFocused();
+    await page.keyboard.press("Tab");
+  }
+  await expect(search).toBeFocused();
+}
+
 async function localServer(page: Page) {
   const model = { id: testedModel, model: "local-model", engines: ["claude"], test: { outcome: "tools-work", checks: [], surfaces: { messages: true }, testedAt: 1, durationMs: 1 } };
   const server = { id: "srv_fixture01", name: "Local", kind: "llamacpp", label: "Local", status: "running", checkedAt: 1, models: [model] };
@@ -970,8 +994,7 @@ for (const from of ["chat", "today", "browser", "computer"] as const) test(`Use 
   await expect(frame(page)).toHaveCount(0);
   const target = from === "today" ? "moss" : "sable";
   expect(await at(page)).toEqual(["chat", target, `t-${target}`]);
-  await expect(picker.getByRole("searchbox")).toHaveValue(testedModel);
-  await expect(picker.getByRole("searchbox")).toBeFocused();
+  await expectModelSearch(page);
 });
 
 async function recorder(page: Page) {
@@ -1071,8 +1094,7 @@ for (const work of ["recording", "review", "channel", "folder", "working folder"
   await expect(frame(page)).toHaveCount(0);
   await expect(draft).toHaveCount(0);
   expect(await at(page)).toEqual(["chat", "sable", "t-sable"]);
-  await expect(picker.getByRole("searchbox")).toHaveValue(testedModel);
-  await expect(picker.getByRole("searchbox")).toBeFocused();
+  await expectModelSearch(page);
 });
 
 test("Use with a bot protects a server draft in the floating window", async ({ page }) => {
@@ -1096,8 +1118,7 @@ test("Use with a bot protects a server draft in the floating window", async ({ p
   await expect(picker).toHaveCount(0);
   await use.click();
   await expect(dialog).toHaveCount(0);
-  await expect(picker.getByRole("searchbox")).toHaveValue(testedModel);
-  await expect(picker.getByRole("searchbox")).toBeFocused();
+  await expectModelSearch(page);
 });
 
 test("a page that cannot be shown does not take the next one with it", async ({ page }) => {
@@ -1108,7 +1129,7 @@ test("a page that cannot be shown does not take the next one with it", async ({ 
   const failed = frame(page).getByRole("region", { name: "This didn't open", exact: true });
   await expect(failed.getByRole("heading", { name: "This didn't open", exact: true })).toBeVisible();
   await expect(failed.getByRole("button", { name: "Try again", exact: true })).toBeVisible();
-  await frame(page).locator("[data-settings-section=about]").click();
+  await choosePage(page, "about");
   await expect(frame(page).getByRole("heading", { level: 1 })).toHaveText("About & help");
   await expect(failed).toHaveCount(0);
 });
@@ -1232,7 +1253,7 @@ test("fresh desktop opens the redesigned Overview", async ({ page }) => {
   await page.waitForFunction(() => ((window as unknown as { __app?: Probe }).__app?.state.bots.length ?? 0) > 0);
   await act(page, { type: "toggleAppSettings", open: true, section: "overview" });
   await expect(page.locator("[data-settings-page=overview]")).toBeVisible();
-  expect(await page.locator("[data-settings-home]").count()).toBe(1);
+  await expect(page.locator("[data-settings-home]")).toHaveCount(1);
 });
 
 test("a pasted Flux row opens its account with focus in the empty key field", async ({ page }) => {
@@ -1281,6 +1302,7 @@ for (const way of ["Chat list", "New chat"] as const) test(`Memory correction su
   await open(page);
   await chooseFromHeaderMenu(page, "Memory");
   const pane = page.getByTestId("memory-pane");
+  await page.setViewportSize(desktopSize);
   await expect(pane).toHaveAttribute("data-place", "beside");
   await pane.getByTestId("memory-filter").click();
   await pane.getByRole("menuitemradio", { name: "Only this chat" }).click();
@@ -1357,6 +1379,7 @@ async function reopenSettingsCorrection(page: Page) {
 }
 
 test("Memory window keeps a correction through Advanced mode without asking", async ({ page }) => {
+  await page.setViewportSize(desktopSize);
   await settingsCorrection(page, false);
   let asks = 0;
   page.on("dialog", dialog => { ++asks; return dialog.dismiss(); });
@@ -1367,8 +1390,17 @@ test("Memory window keeps a correction through Advanced mode without asking", as
 });
 
 test("Memory launcher load failure offers the standard retry", async ({ page }) => {
-  await page.route("**/MemoryLauncher-*.js", route => route.abort());
+  // A desktop preload can request this chunk before the bot is selected.
+  const fail = Promise.withResolvers<void>();
+  await page.route("**/MemoryLauncher-*.js", async route => { await fail.promise; await route.abort(); });
   await open(page);
+  // The first missing chunk reloads the app once. A second failure must offer a retry.
+  const reloaded = page.waitForEvent("load");
+  await chooseFromHeaderMenu(page, "Memory");
+  fail.resolve();
+  await reloaded;
+  expect(await page.evaluate(() => sessionStorage.getItem("murage-chunk-reload-at"))).not.toBeNull();
+  await expect(box(page)).toBeVisible();
   await chooseFromHeaderMenu(page, "Memory");
   const alert = page.locator("[data-chat-header]").getByRole("alert");
   await expect(alert).toBeVisible();
@@ -1379,6 +1411,10 @@ test("Memory launcher load failure offers the standard retry", async ({ page }) 
 
 for (const way of ["other bot", "Files", "Close"] as const) test(`Memory draft survives ${way} without a question until discarded`, async ({ page }) => {
   const pane = await panelCorrection(page);
+  if (way !== "Close") {
+    await page.setViewportSize(desktopSize);
+    await expect(pane).toHaveAttribute("data-place", "beside");
+  }
   const field = pane.locator("textarea");
   let asks = 0;
   page.on("dialog", dialog => { ++asks; return dialog.dismiss(); });
@@ -1393,7 +1429,7 @@ for (const way of ["other bot", "Files", "Close"] as const) test(`Memory draft s
       await page.locator('[data-sidebar-select="moss"]').click();
       await expect.poll(async () => (await at(page))[1]).toBe("moss");
       await expect(field).toHaveCount(0);
-      await page.locator('[data-sidebar-select="sable"]').click();
+      await page.locator('[data-sidebar-bot-row="sable"]').getByText("Sable", { exact: true }).click();
       await expect.poll(async () => (await at(page))[1]).toBe("sable");
     } else {
       await pane.getByRole("button", { name: "Close", exact: true }).click();
@@ -1430,6 +1466,8 @@ for (const way of ["Add a skill", "New chat"]) test(`Memory correction allows ${
   const bots = [first, other, ...rest];
   await page.route(/\/api\/bots(\?.*)?$/, route => route.fulfill({ json: { bots, groups: [], tasksEpoch: "E", removed: [], removedGroups: [] } }));
   const pane = await panelCorrection(page);
+  await page.setViewportSize(desktopSize);
+  await expect(pane).toHaveAttribute("data-place", "beside");
   let asked = 0;
   page.on("dialog", dialog => { ++asked; return dialog.dismiss(); });
   const row = page.locator('[data-sidebar-bot-row="moss"]');
@@ -1464,7 +1502,7 @@ for (const way of ["Add a skill", "New chat"]) test(`Memory correction allows ${
   await expect(pane.locator("[data-memory-row]")).toBeVisible();
   await pane.locator("[data-memory-row]").click();
   await expect(pane.getByTestId("memory-record-text")).toHaveText("Meet on Tuesday");
-  await page.locator('[data-sidebar-select="sable"]').click();
+  await selectChief(page, "sable");
   await expect.poll(async () => (await at(page))[1]).toBe("sable");
   await pane.locator("[data-memory-row]").click();
   await expect(pane.locator("textarea")).toHaveValue("Keep the outline");
@@ -1477,6 +1515,7 @@ for (const section of ["Memory", "Files"]) test(`Narrow ${section} stays behind 
   await memoryFixture(page);
   await open(page);
   if (section === "Memory") await chooseFromHeaderMenu(page, "Memory");
+  else if (await phoneLayout(page)) await chooseFromHeaderMenu(page, "Open files");
   else await page.locator("[data-chat-header]").getByRole("button", { name: /^Open files:/ }).click();
   const pane = page.getByTestId(section === "Memory" ? "memory-pane" : "workspace-pane");
   await expect(pane).toBeVisible();
@@ -1533,7 +1572,8 @@ for (const newer of [false, true]) test(`Leaving Memory during Save clears only 
 test("Settings correction refreshes covered Memory and keeps its unsaved text", async ({ page }) => {
   const pane = await panelCorrection(page);
   await page.keyboard.press("Control+,");
-  await frame(page).locator('[data-settings-section="memory"]').click();
+  await expect(frame(page)).toBeVisible();
+  await choosePage(page, "memory");
   await frame(page).getByRole("button", { name: "Open memory", exact: true }).click();
   await frame(page).locator("[data-memory-inspect]").click();
   await frame(page).getByLabel("Correction text").fill("Meet on Friday");
@@ -1564,6 +1604,12 @@ test("O12 V45 V46 CD5 bot settings float above the current chat, guard edits and
   await expect(box(page)).toBeFocused();
   await expect(box(page)).toHaveValue("Keep this draft");
   await settings(page);
+  if (await phoneLayout(page)) {
+    const selector = frame(page).locator("[data-settings-page-select]");
+    await expect(selector).toBeVisible();
+    await expect(selector).toHaveValue("general");
+    await page.setViewportSize(desktopSize);
+  }
   await expect(frame(page).getByRole("navigation", { name: "Murage settings" })).toBeVisible();
 });
 
@@ -1607,7 +1653,12 @@ test("O21 the Grok account opens both payment methods", async ({ page }) => {
 for (const part of ["LearnedChip", "InspectLink"]) for (const failure of ["missing", "reset"]) {
   test(`2C3 ${failure} ${part} leaves an unsent message edit alone`, async ({ page }) => {
     await open(page);
-    await chat(page).getByRole("button", { name: "Edit message" }).last().click();
+    const phone = await phoneLayout(page);
+    const sheet = page.getByRole("dialog", { name: "Message actions" });
+    const bubble = chat(page).getByText(/^Line 39\./);
+    const editMessage = (phone ? sheet : chat(page)).getByRole("button", { name: "Edit message" }).last();
+    if (phone) await bubble.tap();
+    await editMessage.click();
     const edit = chat(page).locator("textarea");
     await edit.fill("Unsent correction");
     const original = await edit.elementHandle();
@@ -1654,7 +1705,9 @@ for (const part of ["LearnedChip", "InspectLink"]) for (const failure of ["missi
 
     await page.unroute(asset);
     await open(page);
-    await expect(chat(page).getByRole("button", { name: "Edit message" }).last()).toBeVisible();
+    if (phone) await bubble.tap();
+    await expect(editMessage).toBeVisible();
+    if (phone) await page.keyboard.press("Escape");
     remember();
     await chip.click();
     await expect(inspect).toBeVisible();

@@ -44,7 +44,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await server?.close(); if (cache) safeWipeSync(cache); });
 
-const menu = (page: Page) => page.getByRole("dialog", { name: "Sable runs on" });
+const menu = (page: Page) => page.getByRole("dialog", { name: new URL(page.url()).searchParams.get("shape") === "settings" ? "Sable runs on" : "Only this chat", exact: true });
 const account = (page: Page, id: string) => page.locator(`[data-account="${id}"]`);
 const actions = (page: Page) => page.evaluate(() => (window as unknown as { actions: unknown[] }).actions);
 async function open(page: Page, search = "", size: [number, number] = [1440, 900]) {
@@ -218,8 +218,15 @@ test("twelve accounts: the one in use is said whole, and the list ends on a whol
   const thumb = () => rail.evaluate(list => getComputedStyle(list, "::-webkit-scrollbar-thumb").backgroundColor);
   const idle = "rgba(0, 0, 0, 0)";
   await expect.poll(thumb).toBe(idle);
+  const fine = await page.evaluate(() => matchMedia("(hover: hover) and (pointer: fine)").matches);
+  const before = await rail.evaluate(list => list.scrollTop);
   await rail.evaluate(list => { list.scrollTop = list.scrollTop ? 0 : 80; });
-  await expect.poll(thumb).not.toBe(idle);
+  await expect.poll(() => rail.evaluate(list => list.scrollTop)).not.toBe(before);
+  await expect(rail).toHaveAttribute("data-scrolling", "");
+  // Only a fine pointer gets the custom thumb. Touch keeps the browser scrollbar.
+  if (fine) await expect.poll(thumb).not.toBe(idle);
+  else await expect(rail).toHaveCSS("overflow-y", "auto");
+  await expect(rail).not.toHaveAttribute("data-scrolling", "");
   await expect.poll(thumb).toBe(idle);
 });
 for (const size of [[390, 844], [320, 568]] as [number, number][]) test(`phone ${size[0]}: Flux as drawn, with its price marks, tier descriptions and payer, and the full two by two grid in view`, async ({ page }) => {

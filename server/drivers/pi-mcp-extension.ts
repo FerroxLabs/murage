@@ -1,4 +1,5 @@
 import "../../shared/win-hide-child-process.mjs";
+import { toolArgumentProblem } from "../mcp-tool-schema.ts";
 import { withHideInherit } from "../../shared/win-hide-child-process.mjs";
 import type { EngineTransport } from "../../shared/engine-transport.ts";
 import { NotModelRequest } from "../../shared/engine-transport.ts";
@@ -669,6 +670,8 @@ export default async function (pi: PiExtensionApi): Promise<void> {
         description: typeof tool.description === "string" ? tool.description : `${toolName} (MCP tool from ${serverName})`,
         parameters: toTypebox(tool.inputSchema),
         async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+          const problem = toolArgumentProblem(params, tool.inputSchema);
+          if (problem) throw new Error(problem);
           // Host tools ask first, using pi's native permission card
           // (ctx.ui.confirm → extension_ui_request → Allow/Deny card). This
           // mirrors ACP's session/request_permission and Codex's elicitation.

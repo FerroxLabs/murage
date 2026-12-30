@@ -30,12 +30,13 @@ const ENDS: Array<{ id: string; mode: string; end: "gate" | "interrupt"; steer?:
   // (the control row: Fuigo runs the steered line as its own fallback turn right after the prompt's result, never as a second prompt)
   { id: "reply", mode: "gated-result:text", end: "gate", steer: true },
   { id: "error", mode: "gated-result:error", end: "gate", steer: true },
+  // The stopped turn leaves a decision for the owner.
   { id: "stop-acked", mode: "cancel-ack", end: "interrupt", steer: true },
   { id: "stop-ignored", mode: "cancel-ignore", end: "interrupt", steer: true },
   { id: "stop-hung", mode: "hang", end: "interrupt", steer: true },
 ];
 
-for (const steer of [false, true]) describe(`a line sent behind a running turn on an engine that ${steer ? "steers it in" : "queues it"} is sent when the turn ends, however it ends`, () => {
+for (const steer of [false, true]) describe(`a line sent behind a running turn on an engine that ${steer ? "steers it in" : "queues it"} is held on Stop and otherwise follows the turn outcome`, () => {
   const PORT = 18800 + Math.floor(Math.random() * 6_000) + (steer ? 7_000 : 0); // both under 32768, the kernel ephemeral range (H88)
   const BASE = `http://127.0.0.1:${PORT}`;
   const rows = ENDS.filter((row) => Boolean(row.steer) === steer);
@@ -117,7 +118,8 @@ for (const steer of [false, true]) describe(`a line sent behind a running turn o
   });
 
   for (const row of rows) {
-    it(`${row.id}: the queued line is sent as the next turn, once`, async () => {
+    const stopped = row.steer && row.end === "interrupt", uncertain = row.steer && row.id === "error";
+    it(`${row.id}: ${uncertain ? "only the owner can resend a line the engine accepted before failing" : stopped ? "the line the stopped turn had taken is not sent again" : "the queued line is sent as the next turn, once"}`, async () => {
       const instanceId = `end_${row.id.replaceAll("-", "_")}`;
       const instance = (await api("GET", "/api/instances")).body.instances.find((entry: { instanceId: string }) => entry.instanceId === instanceId);
       if (!row.steer) expect(instance?.snapshot.state).toBe("available");
@@ -135,12 +137,30 @@ for (const steer of [false, true]) describe(`a line sent behind a running turn o
       if (row.end === "gate") writeFileSync(gate(row.id), "open");
       else expect((await api("POST", `/api/bots/${botId}/interrupt`)).status).toBe(200);
 
-      // the queued words reach the engine as the next prompt, and the line leaves the queue
-      await expect.poll(() => delivered(row, queuedText, botId), { timeout: 15_000, interval: 200, message: `the queued line sent as the next turn (prompts seen ${promptCount(row.id)})` }).toBe(true);
+      if (row.end === "interrupt" && !row.steer) {
+        const cards = (await api("GET", "/api/bots")).body.pendingSends?.[created.body.bot.threadId] ?? [];
+        expect(cards).toMatchObject([{ text: queuedText, state: "refused", stopGen: expect.any(String) }]);
+        // a respawned engine starts its rpc dump anew, so its last prompt is read, not the count
+        expect(read(lastPrompt(row.id))).not.toContain(queuedText);
+        const { sendId, stopGen } = cards[0];
+        expect((await api("POST", `/api/bots/${botId}/messages`, {
+          text: queuedText, sendId, stopGen, resend: true, actionId: `explicit-${row.id}`,
+        })).status).toBe(202);
+      }
+      if (stopped || uncertain) {
+        await until(async () => (await botById(botId)).busy === false, "the turn to end");
+        await new Promise((r) => setTimeout(r, 2_500));
+        expect([promptCount(row.id), read(lastPrompt(row.id)).includes(queuedText)]).toEqual([1, false]);
+        expect((await botById(botId)).messages.filter((m: any) => m.role === "user" && m.text === queuedText).map((m: any) => m.steerUnconfirmed === true)).toEqual([Boolean(uncertain)]);
+      } else {
+        // the queued words reach the engine as the next prompt, and the line leaves the queue
+        await expect.poll(() => delivered(row, queuedText, botId), { timeout: 15_000, interval: 200, message: `the queued line sent as the next turn (prompts seen ${promptCount(row.id)})` }).toBe(true);
+      }
       await until(async () => {
         const line = (await botById(botId)).messages.find((m: any) => m.text === queuedText);
         return Boolean(line) && !line.queued;
       }, "the queued line out of the queue");
+      if (stopped || uncertain) return;
       // exactly once: give a duplicate drain time to show itself
       await new Promise((r) => setTimeout(r, 2_500));
       if (row.steer && row.id === "reply") expect(promptCount(row.id)).toBe(1); else expect((read(lastPrompt(row.id)).match(new RegExp(queuedText, "g")) ?? []).length).toBe(1);

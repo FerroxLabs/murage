@@ -387,12 +387,17 @@ export function parseTextToolCalls(text: string, mounted: ReadonlyMap<string, un
     try { value = registerBusyloopPayloadSite("read", JSON.parse(body)); } catch { ok = false; return ""; }
     const record = object(value);
     const name = record && typeof record.name === "string" ? record.name : "";
-    const args = record ? (record.arguments ?? record.parameters ?? {}) : undefined;
+    const args = record && (Object.hasOwn(record, "arguments") ? record.arguments : record.parameters);
     if (!name || !mounted.has(name) || !object(args)) { ok = false; return ""; }
     calls.push({ name, arguments: JSON.stringify(args) });
     return "";
   });
-  if (!ok || !calls.length || calls.length > MAX_TEXT_CALLS_PER_REPLY) return null;
+  if (!ok) {
+    // Refuse the whole batch. A recognized tool gets the same retry advice as a malformed structured call.
+    const broken = cutTextToolCall(text, mounted);
+    return broken && { calls: [{ name: broken.name, arguments: "" }], text: rest.trim() };
+  }
+  if (!calls.length || calls.length > MAX_TEXT_CALLS_PER_REPLY) return null;
   return { calls, text: rest.trim() };
 }
 
@@ -404,31 +409,6 @@ export function cutTextToolCall(text: string, mounted: ReadonlyMap<string, unkno
   const call = text.slice(at).replace(/\\u([0-9a-f]{4})/gi, (_whole, code: string) => String.fromCharCode(parseInt(code, 16)));
   const name = [...mounted.keys()].find((tool) => call.includes(`"${tool}"`));
   return name === undefined ? null : { name, text: text.slice(0, at).trim() };
-}
-
-/** A field declared as text, and nothing else: null is no value of it. */
-const textOnly = (schema: unknown): boolean => {
-  const shape = object(schema), type = shape?.type;
-  if (shape?.nullable === true || shape?.default === null) return false; // the tool says itself that null is allowed
-  return type === "string" || Array.isArray(type) && type.length > 0 && type.every((kind) => kind === "string");
-};
-
-/** The fields of a call that hold no value although the tool's own schema asks for one: a required field that is absent, and null where
- *  text is declared, also inside lists and objects. A file tool that trusts its input would write an empty file for either. */
-export function missingFields(schema: unknown, value: unknown, path = ""): string[] {
-  if (value === null) return textOnly(schema) ? [path] : [];
-  const shape = object(schema);
-  if (!shape) return [];
-  if (Array.isArray(value)) return value.flatMap((entry, index) => missingFields(shape.items, entry, `${path}[${index}]`));
-  const record = object(value);
-  if (!record) return [];
-  const properties = object(shape.properties) ?? {};
-  const at = (field: string) => path ? `${path}.${field}` : field;
-  const required = Array.isArray(shape.required) ? shape.required.filter((field): field is string => typeof field === "string") : [];
-  return [
-    ...required.filter((field) => !Object.hasOwn(record, field)).map(at),
-    ...Object.keys(properties).filter((field) => Object.hasOwn(record, field)).flatMap((field) => missingFields(properties[field], record[field], at(field))),
-  ];
 }
 
 /** The identity of a call for the loop stop: the name and the arguments with object keys in order. */

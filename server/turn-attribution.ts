@@ -19,6 +19,7 @@ export interface Attempt {
   fencePassed: boolean;
   turnId: string | undefined;
   stamped: boolean;
+  outcome?: "worked" | "failed";
 }
 
 export interface TurnAttributionDeps {
@@ -84,10 +85,17 @@ export function createTurnAttribution(deps: TurnAttributionDeps) {
       settle(attempt);
     },
     /** The attempt's setup failed or was refused. */
-    ended(attemptId: string): void { attempts.delete(attemptId); },
+    ended(attemptId: string): void {
+      const attempt = attempts.get(attemptId);
+      if (attempt) attempt.outcome = "failed";
+      attempts.delete(attemptId);
+    },
     /** The provider turn completed: the attempt bound to it is done. */
-    completed(turnId: string): void {
-      for (const [id, attempt] of attempts) if (attempt.turnId === turnId) attempts.delete(id);
+    completed(turnId: string, worked = true): void {
+      for (const [id, attempt] of attempts) if (attempt.turnId === turnId) {
+        attempt.outcome = worked ? "worked" : "failed";
+        attempts.delete(id);
+      }
     },
     /** Wires one attempt to the server's submission boundary: its passed fence releases the prompt, a pre-write failure takes it back. */
     bind(attemptId: string, boundary: { onPassed(listener: () => void): void; onNotWritten(listener: () => void): void }): void {

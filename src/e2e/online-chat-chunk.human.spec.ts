@@ -79,14 +79,16 @@ for (const [title, scriptOnly] of [
       return route.abort("connectionreset");
     });
     await page.addInitScript(() => { localStorage.setItem("help.seen.chat.level-chip", "1"); });
-    // The isolated runner has only loopback, so explicitly give Chromium its online signal.
-    await page.context().setOffline(true);
-    await page.context().setOffline(false);
+    // Zero latency clears Chromium's override and exposes the loopback-only runner's offline state.
+    const session = await page.context().newCDPSession(page);
+    await session.send("Network.overrideNetworkState", {
+      offline: false, latency: 1, downloadThroughput: -1, uploadThroughput: -1,
+    });
     await page.goto(`http://127.0.0.1:${address.port}`);
     const draft = page.getByRole("textbox", { name: "Draft" });
     const transcript = page.getByText("Working transcript", { exact: true });
-    const errorPage = page.getByText("Murage hit an error and stopped drawing");
-    const retry = page.getByRole("button", { name: /retry/i });
+    const errorPage = page.getByText("This window stopped working");
+    const retry = page.getByRole("button", { name: "Try again", exact: true });
     await draft.fill("Keep this draft");
     expect(await page.evaluate(() => [navigator.onLine, navigator.serviceWorker.controller])).toEqual([true, null]);
     expect(chunkRequests).toBe(0);

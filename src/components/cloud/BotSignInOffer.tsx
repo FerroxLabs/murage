@@ -4,6 +4,7 @@
 // (it holds the pairing), through the same per-bot vendor sign-in the Connect panel uses. No token is ever copied.
 import { t } from "@/lib/i18n";
 import { Notice } from "../ui/Notice";
+import { defaultSelectionId } from "../../../shared/model-selection.ts";
 import { Suspense, lazy, useCallback, useEffect, useState, type ReactNode } from "react";
 
 import { BROWSER_SIGNIN_ENGINES, CREATE_STEP_SKIP, FUIGO_SLOW_AFTER_MS, fuigoReadyLines, ownSignInNeeded, signInOfferHere, type HomeBot, OFFER_DISMISS, botOfferButton, createStepBody, createStepButton, createStepTitle, type CreateStep } from "@/lib/cloud-signin-status";
@@ -259,7 +260,7 @@ export async function switchBotEngine(botId: string, engine: string, call: (path
   const answer = await call("/api/instances");
   const target = (answer?.instances ?? []).find((item: { driverKind?: string; enabled?: boolean; snapshot?: { state?: string }; models?: { default?: string } }) => item.driverKind === engine && item.enabled !== false && item.snapshot?.state === "available" && item.models?.default);
   if (!target) return false;
-  await call(`/api/bots/${encodeURIComponent(botId)}`, { method: "PATCH", body: JSON.stringify({ modelSelection: { instanceId: target.instanceId, model: target.models.default }, settingsScope: "defaults" }) });
+  await call(`/api/bots/${encodeURIComponent(botId)}`, { method: "PATCH", body: JSON.stringify({ modelSelection: { instanceId: target.instanceId, model: defaultSelectionId(target.models) }, settingsScope: "defaults" }) });
   return true;
 }
 

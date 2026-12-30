@@ -1493,6 +1493,7 @@ function lintWriterContracts(prog: ts.Program): string[] {
   requireNode("server/drivers/engine-input.ts", "final write runs the caller's write first", `write = (): R => {
       const taken = release();
       for (const budget of budgets) budget.accepted();
+      fence.checkRecall = undefined;
       return taken;
     }`, "engineWriter");
   if (cacheKey) writerContractObservations.set(cacheKey, out);

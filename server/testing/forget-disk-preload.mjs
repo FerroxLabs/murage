@@ -38,6 +38,12 @@ fs.writeFileSync = (file, ...rest) => {
 syncBuiltinESMExports();
 
 if (typeof process.send === "function") {
+  // The health route can answer before the startup copy check finishes.
+  process.on("worker", worker => {
+    if (worker.threadName !== "project-copy") return;
+    process.send("copy-start");
+    worker.once("exit", () => setImmediate(() => { if (process.connected) process.send("copy-end"); }));
+  });
   process.on("message", (message) => {
     if (message?.kind === "fc-disk") mode = message.mode;
     else if (message?.kind === "fc-writer") writer = { fd: fs.openSync(message.file, "a"), file: fs.realpathSync(message.file), text: message.text, wrote: false };

@@ -17,7 +17,7 @@
   const RESTORE_RECORD = "This file holds Murage's own restore notes, which a backup Murage makes never contains, so nothing was restored and nothing on this computer changed. Choose a backup file Murage made, such as the newest one on the Backups page.";
   const CHANGED = "The backup file changed while Murage was checking it. Choose it again, then try once more.";
   const REVIEW_CHANGED = "The restored copy changed after it was checked. Choose Review restored installation again.";
-  const TOOL = "Murage couldn't check its own backup tool on this computer. Reinstall Murage, then try again.";
+  const TOOL = "Murage couldn't check its own backup tool on this computer. Try again here. If the check keeps failing, reinstall Murage.";
   const BUSY = "Murage is still finishing something else. Wait a moment, then try again.";
   // The button that retries reads "Return to workspace" in Backup mode and
   // "Retry startup" in the ordinary recovery window (renderer.js), so the
@@ -99,9 +99,11 @@
     [SLOW, ["AGE_TOOL_TIMEOUT", "RECOVERY_WORKER_TIMEOUT", "RECOVERY_INPUT_TIMEOUT", "RECOVERY_CAPTURE_TIMEOUT"]],
     [LIMITS, ["INVALID_ARCHIVE_LIMITS", "INVALID_AGE_PROCESS_LIMITS", "INVALID_SNAPSHOT_LIMITS", "INVALID_BACKUP_LIMITS", "INVALID_BACKUP_BUDGET"]],
     [DEFAULT, ["BACKUP_CREDENTIAL_POLICY_REQUIRED", "INVALID_RECOVERY_REQUEST", "INVALID_RECOVERY_RESULT", "RECOVERY_OPERATION_FAILED"]],
+    ["The backup contents list is too long, so no backup was made. Shorten long file and folder names or move some files out of your bots' folders, then try again.", ["BACKUP_MANIFEST_TOO_LARGE"]],
     [TOO_BIG, ["BACKUP_LIMIT_EXCEEDED", "SNAPSHOT_LIMIT_EXCEEDED", "ARCHIVE_LIMIT_EXCEEDED", "REVIEW_LIMIT_EXCEEDED"]],
     ["On Windows Murage can open a backup of up to 20 GB, and this one is bigger, so nothing was restored. Restore it on a Mac or a Linux computer instead.", ["BACKUP_WINDOWS_SIZE_LIMIT"]],
     ["That location can't be used. Choose another folder; nothing was saved.", ["BACKUP_RECOVERY_KEY_LOCATION_INVALID"]],
+    ["The backup path is too long. Choose a shorter file name or a folder closer to the top of the drive.", ["BACKUP_PATH_TOO_LONG"]],
     [PLACE, ["DESTINATION_EXISTS", "DESTINATION_INSIDE_INSTALLATION", "INVALID_DESTINATION", "RESTORE_PATH_ALREADY_EXISTS", "BROAD_RESTORE_TARGET_REFUSED", "RESTORE_SOURCE_TARGET_REFUSED",
       "UNSAFE_RESTORE_DIRECTORY", "UNSAFE_RESTORE_TARGET", "INVALID_PRIVATE_RESTORE_PARENT", "RESTORE_NEW_TARGET_REQUIRED", "INSTALLATION_SELECTION_INVALID"]],
     [PAUSED, ["RESTORE_REVIEW_REQUIRED", "RESTORE_ALREADY_REQUIRES_REVIEW"]],
@@ -110,6 +112,8 @@
     [NOTHING_TO_UNDO, ["NO_RESTORE_TO_ROLL_BACK"]],
     ["This restore went into a separate folder, and Murage can't tell which installation to go back to, so nothing was changed.", ["SEPARATE_RESTORE_UNDO_IN_MURAGE"]],
     [UNDO_FIRST, ["INTERRUPTED_RESTORE_REQUIRES_ROLLBACK", "INVALID_RESTORE_JOURNAL"]],
+    ["Windows still wouldn't let Murage move a folder after 2 seconds. Your original files are intact. Close any windows or apps using the folder, then try again.", ["RESTORE_FOLDER_BUSY"]],
+    ["Windows still wouldn't let Murage move a folder after 2 seconds. Your original files are intact. Close any windows or apps using the folder, then choose Undo a restore.", ["RESTORE_FOLDER_BUSY_UNDO"]],
     [UNDO_FAILED, ["RESTORE_ROLLBACK_FAILED", "RESTORE_PREPARATION_FAILED"]],
     [BACKUP_NEWER, ["BACKUP_FROM_NEWER_MURAGE"]],
     [DATA_NEWER, ["MEMORY_SCHEMA_NEWER"]],
@@ -128,6 +132,7 @@
     [DISK_FULL, ["BACKUP_DISK_FULL"]],
     [NOT_WRITABLE, ["BACKUP_FOLDER_NOT_WRITABLE"]],
     [IN_USE, ["BACKUP_FILE_IN_USE"]],
+    ["The full name of your backup folder is too long for Windows to create its working folder there. Choose a folder with a shorter path, closer to the top of the drive, then try again.", ["BACKUP_FOLDER_TOO_LONG"]],
     [FOLDER_UNUSABLE, ["BACKUP_FOLDER_UNUSABLE"]],
     [ADMINISTRATOR, ["BACKUP_STARTED_AS_ADMINISTRATOR"]],
     ["Some phone calls are unfinished or their status is unknown. Reopen this version of Murage, finish or cancel them in Phone calls settings, then try again.", ["PHONE_CALLS_PENDING"]],
@@ -213,6 +218,7 @@
     if (code === "RESTORE_UNDO_ORIGINAL_DAMAGED") return UNDO_ORIGINAL_DAMAGED;
     if (code === "RESTORE_UNDO_COPY_DAMAGED") return UNDO_COPY_DAMAGED;
     if (code === "RESTORE_PREPARATION_FAILED" && RESTORE_ACTIONS.has(context.action) && context.path === "messages.db") return RESTORE_RETRY;
+    if (code === "RESTORE_FOLDER_BUSY_UNDO" && (context.action === "restore-separate" || context.action === "restore-encrypted-new")) return messages.RESTORE_FOLDER_BUSY;
     const capture = CAPTURE_ACTIONS.has(context.action);
     let text = (capture && captureMessages[code]) || messages[code] || DEFAULT;
     // GitHub #50: the database object a backup refused, in the backup notice's words (captureFailureObject checked its kind)
@@ -228,8 +234,9 @@
   // keeps the two the same). This page can only load its own classic scripts.
   const SKIP_REASONS = {
     rebuildable: "installed packages or a cache, reinstall them after a restore",
-    "file-limit": "over the 100,000-item limit for one backup",
+    "file-limit": "over the item limit for one backup",
     unreadable: "couldn't be read",
+    "vm-workspace": "keep a separate copy of documents saved only there",
     special: "not a regular file",
     "too-deep": "too many folders deep",
     "linked-folder": "a shortcut to a folder outside Murage's data folder, so its contents aren't in the backup",
@@ -260,5 +267,16 @@
     if (!preview && lines.length) lines.push("Backups exclude documents saved only inside a Local VM.");
     return lines;
   };
-  root.murageRecoveryMessages = { messages, captureMessages, fallback: DEFAULT, sentence, skippedLines, undoRetry: UNDO_RETRY, restoreRetry: RESTORE_RETRY };
+  function incompleteBackup(skipped) {
+    if (!Number.isSafeInteger(skipped?.count) || !skipped.count) return null;
+    const items = Array.isArray(skipped.items) ? skipped.items : [];
+    const work = items.filter(item => item?.reason !== "rebuildable");
+    const count = Number.isSafeInteger(skipped.ownerCount) && skipped.ownerCount >= work.length && skipped.ownerCount <= skipped.count
+      ? skipped.ownerCount : skipped.count - items.length + work.length;
+    if (!count) return null;
+    const path = work.find(item => item?.reason === "unreadable")?.path ?? work[0]?.path;
+    const example = typeof path === "string" && path.includes("/") && !path.startsWith("messages.db/") ? path : "Murage's data folder";
+    return `This backup is not complete. ${count.toLocaleString("en")} ${count === 1 ? "item was" : "items were"} left out${count > 1 ? ", including" : " from"} ${example}.`;
+  }
+  root.murageRecoveryMessages = { incompleteBackup, messages, captureMessages, fallback: DEFAULT, sentence, skippedLines, undoRetry: UNDO_RETRY, restoreRetry: RESTORE_RETRY };
 })(globalThis);

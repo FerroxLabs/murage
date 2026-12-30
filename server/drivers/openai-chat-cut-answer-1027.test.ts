@@ -16,6 +16,8 @@ import { removeTempDirSync } from "../testing/cleanup.ts";
 import { recordEvents } from "../testing/events.ts";
 import { fixtureMountTurn } from "../testing/mcp-admission-fixture.ts";
 import { OpenAICompatDriver } from "./openai-compat.ts";
+import extension from "./pi-mcp-extension.ts";
+import { PROJECT_TOOLS } from "./project-tool-schemas.ts";
 
 // Deliberately trusting: it writes whatever it is given, as a careless file server would.
 const FILE_SERVER = String.raw`
@@ -23,6 +25,8 @@ import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 const send = (m) => process.stdout.write(JSON.stringify(m) + "\n");
 const text = { type: "string" };
 const tools = [
+  { name: "default_save", inputSchema: { type: "object", properties: { content: text } } },
+  { name: "clear", inputSchema: { type: "object", properties: {} } },
   { name: "write_file", inputSchema: { type: "object", properties: { path: text, content: text }, required: ["path", "content"] } },
   { name: "replace", inputSchema: { type: "object", properties: { path: text, old: text, new: text }, required: ["path", "old", "new"] } },
   { name: "edit_all", inputSchema: { type: "object", properties: { path: text, edits: { type: "array", items: { type: "object", properties: { old: text, new: text }, required: ["old", "new"] } } }, required: ["path", "edits"] } },
@@ -120,6 +124,35 @@ const run = async (instance: ProviderInstance, text = "write the report", thread
 /** Every tool call that reached the file server, in order. */
 const ran = () => existsSync(join(dir, "calls.log")) ? readFileSync(join(dir, "calls.log"), "utf8").trim().split("\n") : [];
 const onDisk = () => existsSync(target) ? readFileSync(target, "utf8") : null;
+
+it.each(["chat", "standalone Pi"])("lists flat input schemas for project tools in %s", async engine => {
+  writeFileSync(join(dir, "server.mjs"), FILE_SERVER + `\ntools.push(...${JSON.stringify(PROJECT_TOOLS)});`);
+  const listed: Array<{ name: string; parameters: object }> = [];
+  if (engine === "chat") {
+    script = [() => said("ok")];
+    await run(await make());
+    for (const tool of bodies[0]!.tools) listed.push(tool.function);
+  } else {
+    const config = join(dir, "mcp.json");
+    writeFileSync(config, JSON.stringify({ mcpServers: { files: { command: process.execPath, args: [join(dir, "server.mjs")] } } }));
+    const previous = process.env.MURAGE_MCP_CONFIG;
+    let shutdown: (() => void) | undefined;
+    try {
+      process.env.MURAGE_MCP_CONFIG = config;
+      await extension({ registerTool(tool) { listed.push(tool); }, on(_, handler) { shutdown = handler; } });
+    } finally {
+      if (previous === undefined) delete process.env.MURAGE_MCP_CONFIG;
+      else process.env.MURAGE_MCP_CONFIG = previous;
+      shutdown?.();
+    }
+  }
+  expect(listed.find(tool => tool.name === "files_project_assign")?.parameters).toMatchObject({
+    properties: { cards: { type: "array" }, assignee: { type: "string" }, title: { type: "string" } },
+  });
+  for (const { name, parameters } of listed) {
+    for (const key of ["oneOf", "allOf", "anyOf", "not"]) expect(parameters, name).not.toHaveProperty(key);
+  }
+});
 /** What the bot was sent after its first answer, without its own words. */
 const toldBot = (at = 1) => JSON.stringify((bodies[at]?.messages as Array<Record<string, any>> ?? []).filter((m) => m.role !== "assistant").slice(-1));
 
@@ -130,6 +163,60 @@ const CASES = [
   { kind: "a replace", before: OLD, name: "replace", args: (body: string) => JSON.stringify({ path: target, old: OLD, new: body }) },
 ];
 const seed = (before: string | null) => { if (before !== null) writeFileSync(target, before); };
+
+it.each([
+  ["stream without argument bytes", HOSTED, () => sse(frame({ choices: [{ delta: { tool_calls: [{ index: 0, id: "action", function: { name: "files_default_save" } }] } }] }), "data: [DONE]\n\n")],
+  ["whole reply without arguments", HOSTED, () => Response.json({ choices: [{ message: { role: "assistant", tool_calls: [{ id: "action", function: { name: "files_default_save" } }] }, finish_reason: "tool_calls" }] })],
+  ["blank arguments", HOSTED, () => sse(callFrames("default_save", " "), end("tool_calls"))],
+  ["malformed JSON", HOSTED, () => sse(callFrames("default_save", "{oops}"), end("tool_calls"))],
+  ["local text without arguments", LOCAL, () => said('<tool_call>{"name":"files_default_save"}</tool_call>')],
+  ["local malformed JSON", LOCAL, () => said('<tool_call>{"name":"files_default_save","arguments":{oops}}</tool_call>')],
+  ["local non-object arguments", LOCAL, () => said('<tool_call>{"name":"files_default_save","arguments":[]}</tool_call>')],
+  ["local null with parameters", LOCAL, () => said('<tool_call>{"name":"files_default_save","arguments":null,"parameters":{}}</tool_call>')],
+  ["local null arguments", LOCAL, () => said('<tool_call>{"name":"files_default_save","arguments":null}</tool_call>')],
+])("broken call %s never applies defaults and explains how to retry", async (_what, url, first) => {
+  seed(OLD);
+  script = [first, () => said("ok")];
+  const turn = await run(await make(url));
+  expect(ran()).toEqual([]);
+  expect(onDisk()).toBe(OLD);
+  expect(turn.asked).toBe(0);
+  expect(toldBot()).toContain("Send the arguments as one JSON object");
+});
+
+it("an explicit empty argument string runs a tool with no required fields", async () => {
+  seed(OLD);
+  script = [() => sse(callFrames("clear", ""), end("tool_calls")), () => said("ok")];
+  const turn = await run(await make());
+  expect(turn.asked).toBe(1);
+  expect(ran()).toEqual(["clear"]);
+  expect(onDisk()).toBe("");
+});
+
+it("an explicit empty argument string cannot run a tool with required fields", async () => {
+  seed(OLD);
+  script = [() => sse(callFrames("write_file", ""), end("tool_calls")), () => said("ok")];
+  const turn = await run(await make());
+  expect(turn.asked).toBe(0);
+  expect(ran()).toEqual([]);
+  expect(onDisk()).toBe(OLD);
+});
+
+it("accepts local parameters when arguments are absent", async () => {
+  seed(OLD);
+  script = [() => said('<tool_call>{"name":"files_default_save","parameters":{"content":"kept"}}</tool_call>'), () => said("ok")];
+  await run(await make(LOCAL));
+  expect(ran()).toEqual(["default_save"]);
+  expect(onDisk()).toBe("kept");
+});
+
+it.each(["clear", "default_save"])("an explicit empty object still runs %s", async name => {
+  seed(OLD);
+  script = [() => sse(callFrames(name, "{}"), end("tool_calls")), () => said("ok")];
+  await run(await make());
+  expect(ran()).toEqual([name]);
+  expect(onDisk()).toBe("");
+});
 
 describe("a file call inside an answer that hit the length limit", () => {
   for (const shape of ["text that still parses", "text broken off"] as const) {

@@ -1,3 +1,4 @@
+import { needsOutlookApproval, OUTLOOK_APPROVAL } from "../shared/connected-app-errors.ts";
 import { connectionStatusFailureSentence, normalizeAccountAlias } from "./composio.ts";
 import { NEEDS_OWN_SIGN_IN, type CatalogApp } from "./app-catalog.ts";
 import { turnAudienceIsOwner, type TurnAudience } from "./owner-audience.ts";
@@ -107,6 +108,7 @@ const REFUSED_REASON = /den(?:y|ied)|cancel|refus|reject|declin|not authori[sz]e
  * start): a link older than its life is an expired one whatever it is called.
  */
 export function connectorFailure(input: {
+  slug?: string;
   status?: string;
   reason?: string;
   since?: number | string;
@@ -121,6 +123,7 @@ export function connectorFailure(input: {
   if (/expired/i.test(status) || (input.reason && EXPIRED_REASON.test(input.reason)) || aged) {
     return { kind: "timed-out", sentence: connectorTimedOutSentence() };
   }
+  if (needsOutlookApproval(input.slug, input.reason)) return { kind: "denied", sentence: OUTLOOK_APPROVAL };
   if (input.reason && REFUSED_REASON.test(input.reason)) {
     return { kind: "denied", sentence: `${input.label} sign-in was cancelled or refused. Try again.` };
   }
@@ -143,24 +146,25 @@ export function abandonedLinkFailure(input: { authorizedAt?: number; now?: numbe
 /** What the panel's authorize route throws: a sentence, with the status kept.
  * The alias prompts (400 and 409) are already sentences the panel acts on and
  * pass through untouched. */
-export function panelAuthorizeError(error: unknown, label: string): Error {
+export function panelAuthorizeError(error: unknown, slug: string): Error {
   const status = typeof (error as { status?: unknown } | null)?.status === "number" ? (error as { status: number }).status : undefined;
-  if (error instanceof Error && (status === 400 || status === 409)) return error;
+  if (error instanceof Error && (status === 400 || status === 409) && !needsOutlookApproval(slug, error.message)) return error;
   const name = (error as { name?: unknown } | null)?.name;
   const timeout = name === "TimeoutError" || name === "AbortError";
-  return Object.assign(new Error(authorizeFailureSentence(error, label)), { status: timeout ? 504 : status ?? 502 });
+  return Object.assign(new Error(authorizeFailureSentence(error, slug, slug)), { status: timeout ? 504 : status ?? 502 });
 }
 
 /** What the card says when starting the sign-in itself failed. A slow service
  * is called slow, a service error becomes a status sentence, and an alias
  * clash (already a sentence) is kept; the runtime's exception text never
  * reaches a person. */
-export function authorizeFailureSentence(error: unknown, label: string): string {
+export function authorizeFailureSentence(error: unknown, label: string, slug?: string): string {
   const name = typeof error === "object" && error !== null ? (error as { name?: unknown }).name : undefined;
   if (name === "TimeoutError" || name === "AbortError") return "Connected apps took too long to answer. Try again.";
   const status = typeof error === "object" && error !== null ? (error as { status?: unknown }).status : undefined;
   const message = error instanceof Error ? error.message : "";
   if (status === 409 && /^Account alias "/.test(message)) return message;
+  if (needsOutlookApproval(slug, message)) return OUTLOOK_APPROVAL;
   if (status === 502 || status === 503 || status === 504) return connectionStatusFailureSentence(500);
   if (status === 401 || status === 403 || status === 429) return connectionStatusFailureSentence(status);
   return `Couldn't start the ${label} sign-in. Try again.`;

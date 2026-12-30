@@ -156,7 +156,9 @@ function workingCapture(clip?: Blob) {
   const stream = { getVideoTracks: () => [track], getTracks: () => [track], getAudioTracks: () => [] };
   displayMedia.mockImplementation(async () => { fixture.log.push("getDisplayMedia"); return stream; });
   (navigator.mediaDevices as unknown as { getUserMedia: unknown }).getUserMedia = vi.fn(async () => ({ getTracks: () => [] }));
+  let active!: FakeRecorder;
   class FakeRecorder extends EventTarget {
+    constructor() { super(); active = this; }
     static isTypeSupported() { return true; }
     state = "inactive"; mimeType = "audio/webm"; ondataavailable?: (event: { data: Blob }) => void;
     start() { this.state = "recording"; if (clip) this.ondataavailable?.({ data: clip }); }
@@ -164,6 +166,7 @@ function workingCapture(clip?: Blob) {
   }
   vi.stubGlobal("MediaRecorder", FakeRecorder);
   Object.defineProperty(HTMLMediaElement.prototype, "play", { configurable: true, value: async () => {} });
+  return () => active;
 }
 async function toReview(seed: AppState, clip?: Blob) {
   workingCapture(clip);
@@ -306,4 +309,217 @@ it("a denied microphone offers Settings and a deliberate retry after release", a
     vi.unstubAllGlobals();
     Reflect.deleteProperty(HTMLMediaElement.prototype, "play");
   }
+});
+
+describe("skill capture lifetime", () => {
+  afterEach(() => { vi.unstubAllGlobals(); Reflect.deleteProperty(HTMLMediaElement.prototype, "play"); });
+  it.each(["stop", "leave during permission", "close window", "lost device", "recorder error", "device loss after native error", "start failure"])("%s ends narration", async (reason) => {
+    const active = workingCapture();
+    const track = { stop: vi.fn(), onended: null as (() => void) | null };
+    let grant!: () => void;
+    let end!: (info: { code: number }) => void;
+    const bridge = window.muragebox!.skillRecorder!;
+    bridge.onEnd = (listener) => { end = listener; return () => {}; };
+    if (reason === "stop" || reason === "start failure") vi.mocked(bridge.stop).mockImplementation(() => new Promise(() => {}));
+    if (reason === "start failure") vi.mocked(bridge.start).mockRejectedValue(new Error("start"));
+    navigator.mediaDevices.getUserMedia = vi.fn(async () => {
+      if (reason === "leave during permission") await new Promise<void>(resolve => { grant = resolve; });
+      return { getTracks: () => [track] } as unknown as MediaStream;
+    });
+    const app = mount(h(Harness, { seed: seedFrom(cardStart) }));
+    await ready();
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledOnce();
+    await act(async () => {
+      switch (reason) {
+        case "leave during permission": app.unmount(); grant(); break;
+        case "stop": [...document.querySelectorAll("button")].find(b => /Stop/.test(b.textContent ?? ""))!.click(); break;
+        case "close window": window.dispatchEvent(new Event("pagehide")); break;
+        case "lost device": track.onended?.(); break;
+        case "device loss after native error":
+          end({ code: 1 });
+          expect(track.stop).not.toHaveBeenCalled();
+          track.onended?.();
+          break;
+        case "recorder error": (active() as unknown as MediaRecorder).onerror?.(new ErrorEvent("error")); break;
+      }
+    });
+    expect(track.stop).toHaveBeenCalledOnce();
+    if (reason === "leave during permission") expect(bridge.start).not.toHaveBeenCalled();
+  });
+
+  it("closing to the tray ends narration even though the page stays mounted", async () => {
+    const { createBackgroundLifecycle } = await vi.importActual<{
+      createBackgroundLifecycle(options: object): { handleClose(event: object): boolean; settledClose(): Promise<void>; dispose(): void };
+    }>("../../electron/background-lifecycle.mjs");
+    let changed: ((state: unknown) => void) | undefined;
+    Object.assign(window.muragebox!, { startup: { onChange(listener: typeof changed) {
+      changed = listener;
+      return () => { changed = undefined; };
+    } } });
+    const hide = vi.fn();
+    const lifecycle = createBackgroundLifecycle({
+      platform: "darwin", loadPreferences: () => ({ closeExplained: true }), dockAvailable: () => true,
+      window: () => ({ isDestroyed: () => false, isVisible: () => !hide.mock.calls.length, hide }),
+      onChange: (state: unknown) => changed?.(state),
+    });
+    workingCapture();
+    const track = { stop: vi.fn() };
+    navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [track] }) as unknown as MediaStream;
+    mount(h(Harness, { seed: seedFrom(cardStart) }));
+    await ready();
+    expect(window.muragebox!.skillRecorder!.start).toHaveBeenCalledOnce();
+    changed?.({ windowVisible: false });
+    expect(track.stop).not.toHaveBeenCalled();
+    await act(async () => {
+      expect(lifecycle.handleClose({ preventDefault() {} })).toBe(true);
+      await lifecycle.settledClose();
+    });
+    expect(hide).toHaveBeenCalledOnce();
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(changed).toBeUndefined();
+    lifecycle.dispose();
+  });
+});
+
+describe("lesson interruptions", () => {
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); Reflect.deleteProperty(HTMLMediaElement.prototype, "play"); });
+
+  function lesson() {
+    const active = workingCapture();
+    const bridge = window.muragebox!.skillRecorder!;
+    let end!: Parameters<typeof bridge.onEnd>[0];
+    let event!: Parameters<typeof bridge.onEvent>[0];
+    bridge.onEnd = listener => { end = listener; return () => {}; };
+    bridge.onEvent = listener => { event = listener; return () => {}; };
+    const mic = { stop: vi.fn() };
+    navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [mic] }) as unknown as MediaStream;
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ text: "Narration" }))));
+    return {
+      bridge, mic, active,
+      exit: () => end({ code: 1, reason: "Input monitoring stopped." }),
+      click: (atMs = 200) => event({ type: "click", atMs }),
+      speak: (words = "sound") => (active() as unknown as MediaRecorder).ondataavailable?.({ data: new Blob([words]) } as BlobEvent),
+    };
+  }
+
+  async function saveReview(reason?: string) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    await vi.waitFor(() => expect(document.querySelector("#skill-name")).toBeTruthy());
+    if (reason) expect(document.querySelector('[role="alert"]')?.textContent).toContain(reason);
+    await nameAndCreate();
+    expect(save).toHaveBeenCalledOnce();
+    return save.mock.calls[0]![0];
+  }
+
+  it.each([
+    ["token rejection", "Could not connect."],
+    ["socket failure", "Could not open the AssemblyAI transcription stream."],
+    ["helper exit", "Input monitoring stopped."],
+  ])("%s after teaching begins keeps the lesson until Stop", async (failure, message) => {
+    const take = lesson();
+    let fail = take.exit;
+    const seed = seedFrom(cardStart);
+    if (failure !== "helper exit") {
+      seed.config = { ...seed.config!, tts: undefined };
+      window.muragebox!.transcription!.streamingToken = async () => {
+        if (failure === "token rejection") return new Promise((_, reject) => { fail = () => reject(new Error(message)); });
+        return { token: "fixture", expiresInSeconds: 30 };
+      };
+      vi.stubGlobal("WebSocket", class extends EventTarget {
+        constructor() { super(); fail = () => this.dispatchEvent(new Event("error")); }
+        close() {}
+      });
+    }
+    mount(h(Harness, { seed }));
+    await ready();
+    expect(text()).toContain("You’re teaching");
+    const video = document.querySelector("video")!;
+    const screen = video.srcObject as MediaStream;
+    Object.defineProperties(video, { videoWidth: { value: 640 }, videoHeight: { value: 480 } });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage() {} } as never);
+    const frame = vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("first");
+    await act(async () => { take.speak("before"); take.click(); });
+    await act(async () => { fail(); });
+    expect(text()).toContain("You’re teaching");
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(message);
+    expect(take.active().state).toBe("recording");
+    expect(take.mic.stop).not.toHaveBeenCalled();
+    expect(video.srcObject).toBe(screen);
+    expect(screen.getTracks()[0]!.stop).not.toHaveBeenCalled();
+    expect(take.bridge.stop).not.toHaveBeenCalled();
+    const events = [{ atMs: 200, screenshot: "first" }];
+    await act(async () => {
+      take.speak("after");
+      if (failure !== "helper exit") {
+        frame.mockReturnValue("second");
+        take.click(500);
+        events.push({ atMs: 500, screenshot: "second" });
+      }
+    });
+    await act(async () => { document.querySelector<HTMLButtonElement>("header button")!.click(); });
+    expect(await saveReview(message)).toMatchObject({ audio: "data:audio/webm;base64," + btoa("beforeafter"), events });
+    expect(take.mic.stop).toHaveBeenCalledOnce();
+    expect(screen.getTracks()[0]!.stop).toHaveBeenCalledOnce();
+    if (failure !== "helper exit") expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("a transcription disconnect keeps recording sound, screen and clicks", async () => {
+    const take = lesson();
+    let socket!: EventTarget;
+    vi.stubGlobal("WebSocket", class extends EventTarget {
+      readyState = 3;
+      constructor() { super(); socket = this; queueMicrotask(() => this.dispatchEvent(new Event("open"))); }
+    });
+    const node = { connect() {}, disconnect() {}, gain: { value: 1 } };
+    vi.stubGlobal("AudioContext", class {
+      createMediaStreamSource() { return node; }
+      createScriptProcessor() { return node; }
+      createGain() { return node; }
+      async close() {}
+    });
+    window.muragebox!.transcription!.streamingToken = async () => ({ token: "fixture", expiresInSeconds: 30 });
+    const seed = seedFrom(cardStart);
+    mount(h(Harness, { seed: { ...seed, config: { ...seed.config!, tts: undefined } } }));
+    await ready();
+    expect(text()).toContain("Live narration");
+    const screen = document.querySelector("video")!.srcObject as MediaStream;
+    await act(async () => { socket.dispatchEvent(new Event("close")); });
+    expect(text()).toContain("Cloud transcription disconnected; the original audio is still being saved.");
+    expect(take.active().state).toBe("recording");
+    expect(take.mic.stop).not.toHaveBeenCalled();
+    expect(screen.getTracks()[0]!.stop).not.toHaveBeenCalled();
+    expect(take.bridge.stop).not.toHaveBeenCalled();
+    await act(async () => { take.speak(); take.click(); });
+    await act(async () => { document.querySelector<HTMLButtonElement>("header button")!.click(); });
+    expect(await saveReview()).toMatchObject({ audio: "data:audio/webm;base64,c291bmQ=", events: [{ type: "click" }] });
+    expect(take.mic.stop).toHaveBeenCalledOnce();
+    expect(screen.getTracks()[0]!.stop).toHaveBeenCalledOnce();
+  });
+
+  it("a helper exit during start leaves the start error visible", async () => {
+    const take = lesson();
+    vi.mocked(take.bridge.start).mockImplementation(async () => { take.exit(); throw new Error("Allow Accessibility to start recording."); });
+    mount(h(Harness, { seed: seedFrom(cardStart) }));
+    await ready();
+    expect(text()).toContain("Allow Accessibility to start recording.");
+    expect(text()).toContain("Start recording");
+    expect(take.mic.stop).toHaveBeenCalledOnce();
+  });
+
+  it.each(["helper exit", "stop rejection"])("%s preserves narration and shows its reason", async reason => {
+    const take = lesson();
+    mount(h(Harness, { seed: seedFrom(cardStart) }));
+    await ready();
+    take.speak();
+    await act(async () => {
+      if (reason === "helper exit") {
+        take.exit();
+        expect(take.mic.stop).not.toHaveBeenCalled();
+      } else vi.mocked(take.bridge.stop).mockRejectedValueOnce(new Error("The action recorder is still closing."));
+      document.querySelector<HTMLButtonElement>("header button")!.click();
+    });
+    expect(take.mic.stop).toHaveBeenCalledOnce();
+    const saved = await saveReview(reason === "helper exit" ? "Input monitoring stopped." : "The action recorder is still closing.");
+    expect(saved.audio).toBe("data:audio/webm;base64,c291bmQ=");
+  });
 });

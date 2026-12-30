@@ -2,6 +2,7 @@ import { EarlierRunLine } from "./EarlierRunCard";
 import { cardAnswerLines } from "@/lib/card-answer-line";
 import { accountNotice, engineAccountLabel, privateAccountChat } from "../../shared/engine-account";
 import { EngineLimitRow } from "./EngineLimitRow";
+import { unavailableToolsNote } from "./UnavailableToolsNote";
 import { engineLimitNotice } from "../../shared/web-read-routing";
 import { failureRowText } from "../../shared/murage-start-failure";
 import { LazyOverlay } from "@/components/LazyOverlay";
@@ -75,15 +76,17 @@ import {
   type Message,
 } from "@/state/store";
 import { newDeleteAttempt } from "@/state/page-intent";
-import { EngineSetup } from "./EngineSetup";
+import { EngineSetup, Management } from "./EngineSetup";
+import { openCodeEmptyTurnUpdate } from "../../shared/engine-install";
 import type { FuigoWall } from "./engine/SignInWall";
-import { LAZY_RETRY_TEXT, LazyBoundary, retryableLazy } from "./LazyBoundary";
+import { LAZY_RETRY_TEXT, LazyBoundary, Loaded, retryableLazy } from "./LazyBoundary";
 import { claudeUpdateTarget } from "@/lib/claude-update";
 import { recallNoticeText } from "@/lib/recall-copy";
 import { isSignInSkipLine } from "../../shared/signin-resume-copy";
 import { hermesPinNoteProfile, hermesPinNoteText } from "../../shared/hermes-pin-note";
 import { FluxNotReadyCard, ProviderErrorCard } from "./ProviderErrorCard";
 import { RuntimeErrorCard } from "./RuntimeErrorCard";
+import { ErrorCard } from "./ui/ErrorCard";
 import { OPEN_MODEL_PICKER_EVENT } from "@/lib/local-models-view";
 import { GatewayBusyCard, GatewayBusyRetrying, gatewayBusyReason } from "./GatewayBusyCard";
 import { fluxTurnLine, isFluxPlanRefusal, NOT_ON_PLAN_LINE, PLAN_AFTER_STEPS, STEPS_ALREADY_RAN } from "../../shared/flux-refusal-copy.ts";
@@ -174,6 +177,7 @@ import { TranscriptTail } from "./TranscriptTail";
 import { tailOf } from "@/lib/transcript-tail";
 import { VirtualTranscript } from "./VirtualTranscript";
 import { ApprovalWaitingRow, JumpToQuestion, LazyStepsLine } from "./LazyStepsLine";
+import { reloadForChunk } from "@/lib/chunk-reload";
 import { WEBHOOK_LOADING_TEXT, useWebhookDisplayText, useWebhookMessageView } from "@/lib/webhook-message-lazy";
 import { splitTranscriptAttachments } from "@/lib/composer-attachments";
 import { BOTTOM_FOLLOW_THRESHOLD, followTarget, shouldResumeBottomFollow, useBottomFollowResize } from "@/lib/bottom-follow";
@@ -219,7 +223,6 @@ import { plainError } from "@/lib/plain-error";
 import { JumpToLatestButton } from "./JumpToLatestButton";
 import { canScroll, describeKeyTarget, jumpScrollBehavior, jumpToLatestVisible, keyBreaksFollow, shortTranscriptReveal, useCanScroll } from "@/lib/transcript-viewport";
 import { t } from "@/lib/i18n";
-import { en } from "@/locales";
 import type { AppSettingsSection } from "@/lib/settings-sections";
 import { copyOrReport, useCopyFeedback } from "@/lib/copy-text";
 import { BotSignInOffer, ChatComposerGate, composerSignIn, useChatSignIn } from "@/components/cloud/BotSignInOffer";
@@ -460,12 +463,30 @@ const BotSidePanel = retryableLazy(() => import("./BotSidePanel").then((module) 
 // Find in this conversation loads when someone asks for it (Cmd+F).
 const ChatFindBar = retryableLazy(() => import("./ChatFindBar").then((module) => ({ default: module.ChatFindBar })));
 
-/** A saved Codex refusal can only offer setup for its own turn while that login is still rejected. */
+/** A saved recovery action belongs to the failing engine and turn. */
 export function showErrorSetup(message: Message, engine: InstanceInfo | undefined, latestTurnId?: string) {
+  if (message.tool?.errorKind === "opencode_update") {
+    return engine?.driverKind === "opencodeGo" && engine.instanceId === message.engine?.instanceId
+      && !!message.turnId && message.turnId === latestTurnId && openCodeEmptyTurnUpdate(engine.snapshot.version);
+  }
   if (!message.tool?.setup) return false;
   if (!message.tool.authRequired || message.engine?.driverKind !== "codex") return true;
   return engine?.driverKind === "codex" && engine.instanceId === message.engine.instanceId
     && engine.snapshot.authenticated === false && !!message.turnId && message.turnId === latestTurnId;
+}
+
+export function StepTooLargeCard({ threadId, tool, messages }: { threadId: string; tool: NonNullable<Message["tool"]>; messages?: readonly Message[] }) {
+  const ids = new Set(tool.sourceMessageIds ?? (tool.sourceMessageId ? [tool.sourceMessageId] : []));
+  const sources = messages?.filter(row => ids.has(row.id)) ?? [];
+  const text = sources.length === ids.size && sources.every(row => row.role === "user" && row.kind === "text" &&
+    !row.automation && !row.routineRunPrompt && canEditLine(row) && row.text) && sources.map(row => row.text).join("\n");
+  return <div role="alert" className="w-full max-w-[42rem]">
+    <ErrorCard icon={Pencil} title={t("runtimeError.stepTooLarge")} text={null}
+      action={text && <button type="button" className="lk-btn" onClick={() =>
+        window.dispatchEvent(new CustomEvent(APPEND_COMPOSER_EVENT, { detail: { threadId, text } }))}>
+        {t("runtimeError.editMessage")}
+      </button>} />
+  </div>;
 }
 
 export function ErrorRow({ message, details, errorKind, localFailure, localFailureEngine, localFailureEngineKind, diagnostic, turnId, incident, onRetry, retryLabel, setupInstance, ownSignedIn, authRequired = false, claudeUpdateInstance, providerError, botName, onOpenProviderSettings, fuigoWall, engineName, signInAgain, onOpenAppSettings }: {
@@ -481,6 +502,7 @@ export function ErrorRow({ message, details, errorKind, localFailure, localFailu
   authRequired?: boolean; providerError?: ProviderErrorInfo; diagnostic?: unknown; turnId?: string; incident?:IncidentMessageSelection; onOpenProviderSettings: () => void;
   onOpenAppSettings?: (section: AppSettingsSection, anchor?: string) => void;
 }) {
+  const desktop = useDesktopSurface();
   const [authRecovered, setAuthRecovered] = useState(false);
   // A Cloud home's Flux refusal (the server words it: not ready, used-up month or service hold): that line alone, no settings button, no details.
   if (isCloudHome() && isCloudFluxLine(message)) return <FluxNotReadyCard onRetry={onRetry} retryLabel={retryLabel} copy={message} />;
@@ -494,8 +516,12 @@ export function ErrorRow({ message, details, errorKind, localFailure, localFailu
   const forceSignIn = authRequired && !authRecovered;
   const signedIn = ownSignedIn ?? setupInstance?.snapshot.authenticated !== false;
   const needsSetup = setupInstance && (forceSignIn || !(setupInstance.snapshot.state === "available" && signedIn));
+  if (desktop && !isCloudHome() && errorKind === "opencode_update" && setupInstance) {
+    return <RuntimeErrorCard message={message} details={details} botName={botName} diagnostic={diagnostic} turnId={turnId} incident={incident}
+      setup={<Loaded part={Management}><Management.Component instance={setupInstance} /></Loaded>} onOpenProviderSettings={onOpenProviderSettings} />;
+  }
   if (claudeUpdateInstance) {
-    return <RuntimeErrorCard message={message} details={details} botName={botName} diagnostic={diagnostic} turnId={turnId} incident={incident} onOpenProviderSettings={onOpenProviderSettings}
+    return <RuntimeErrorCard message={t("modelPicker.updateClaude")} details={details} diagnostic={diagnostic} botName={botName} turnId={turnId} incident={incident} onOpenProviderSettings={onOpenProviderSettings}
       setup={<Suspense fallback={null}><ClaudeUpdatePrompt instance={claudeUpdateInstance} onRetry={onRetry} /></Suspense>} />;
   }
   return <RuntimeErrorCard message={message} details={details} errorKind={errorKind} localFailure={localFailure} localFailureEngine={localFailureEngine} localFailureEngineKind={localFailureEngineKind} botName={botName} diagnostic={diagnostic} turnId={turnId} incident={incident} onRetry={onRetry} retryLabel={retryLabel} onOpenProviderSettings={needsSetup && fuigoWall ? undefined : onOpenProviderSettings} onOpenAppSettings={onOpenAppSettings}
@@ -843,7 +869,7 @@ function Bubble({
           )}
           {user && webhookHeld ? (
             webhook.status === "failed" ? (
-              <button type="button" onClick={() => window.location.reload()} className="min-h-11 text-[13px] text-ink underline-offset-2 hover:underline">
+              <button type="button" onClick={() => void reloadForChunk()} className="min-h-11 text-[13px] text-ink underline-offset-2 hover:underline">
                 {LAZY_RETRY_TEXT}
               </button>
             ) : (
@@ -867,7 +893,7 @@ function Bubble({
             <>
               {telegramView && <div className="mb-1 text-[11px] font-medium text-ink-secondary">Telegram</div>}
               {attachments && attachments.images.length > 0 && (
-                <AttachedImageGallery paths={attachments.images} />
+                <AttachedImageGallery paths={attachments.images} names={attachments.imageNames} />
               )}
               {attachments && attachments.files.length > 0 && (
                 <AttachedFileChips
@@ -922,7 +948,7 @@ function Bubble({
               ) : null}
               {text ? <ChatMarkdown text={message.role === "bot" ? localizePaymentRefusal(text) : text} questionCards={questionCards} scope={{ botId: bot.id, threadId: bot.threadId }} /> : null}
               {message.artifactIds?.length ? <ArtifactCards ids={message.artifactIds} voiceNote={message.role === "bot" ? { threadId: bot.threadId, messageId: message.id } : undefined} /> : null}
-              {message.kind === "text" && <ServedModelNote served={message.servedModel} />}
+              {message.kind === "text" && <ServedModelNote served={message.servedModel} omissions={message} />}
               {message.withheldFromBots && (
                 // the owner reads the words; this says what bots read of them (the same words as GroupView)
                 <div className="mt-1 text-[11px] text-ink-secondary/70">{withheldNote(message)}</div>
@@ -1289,11 +1315,13 @@ export const MessagesList = memo(function MessagesList({
         const divider = dividerText ? <div role="separator" data-testid="engine-divider" className="px-2 py-1 text-center text-[11.5px] text-ink-secondary">{dividerText}</div> : null;
         if (item.kind === "steps") {
           const live = item.id === liveSteps;
+          const review = live && !noComposer && item.turnId
+            ? transcript.find(message => message.turnId === item.turnId && heldAtComposer(message)) : undefined;
           return (
             <div key={item.id} data-row={item.id} className="transcript-row flex flex-col gap-3">
               {newDay && <DaySeparator at={first.at} />}
               {divider}
-              <LazyStepsLine item={item} threadId={bot.threadId} botName={bot.name} live={live} waiting={live && bot.activity === "waiting-on-you"} since={bot.turnStartedAt} narrow={narrow} toolCalls={showToolCalls} focusedId={focusedId} />
+              <LazyStepsLine item={item} reviewId={review?.card?.requestId} reviewMessageId={review?.id} threadId={bot.threadId} botName={bot.name} live={live} waiting={live && bot.activity === "waiting-on-you"} since={bot.turnStartedAt} narrow={narrow} toolCalls={showToolCalls} focusedId={focusedId} />
             </div>
           );
         }
@@ -1351,6 +1379,7 @@ export const MessagesList = memo(function MessagesList({
               // the trust offer first: its card also carries an emailSend link to its approval record
               if (m.card?.emailTrustOffer) return <EmailTrustOfferCard threadId={bot.threadId} message={m} />;
               if (m.card?.emailSend) return <EmailSendCard threadId={bot.threadId} message={m} />;
+              if (m.card?.botReviewId) return <ApprovalCard bot={bot} message={m} />;
               if (m.card?.requestId && m.card.tool) {
                 // held by the one box at the composer: no row, not even an empty one
                 if (heldAtComposer(m)) return noComposer ? <ApprovalWaitingRow requestId={m.card.requestId} who={bot.name} /> : null;
@@ -1426,10 +1455,8 @@ export const MessagesList = memo(function MessagesList({
               // ran without (or gains next time), visible with Tool calls off
               // the one-time O12 note on a Hermes bot pinned to its profile:
               // a quiet sentence, visible with Tool calls off (audit, Kimi 1)
-              if (m.tool?.notice && m.tool.name === en["openclaw.guidance"]) return <p role="status" className="text-sm text-ink-secondary">{t("openclaw.guidance")}</p>;
-              if (m.tool?.notice && m.tool.name.startsWith("Murage couldn't use the ")) {
-                return <p role="status" className="text-sm text-ink-secondary">{m.tool.name.replace("use the messaging other bots", "message other bots")}</p>;
-              }
+              const toolNote = unavailableToolsNote(m.tool);
+              if (toolNote) return toolNote;
               const limit = engineLimitNotice(m.tool?.name);
               if (limit) return <EngineLimitRow text={limit.text} />;
               const pinnedProfile = hermesPinNoteProfile(m.tool?.name);
@@ -1455,6 +1482,8 @@ export const MessagesList = memo(function MessagesList({
               const missing = m.startFailure?.code === "working_folder_missing" ? m.startFailure : undefined;
               const failureText = missing ? m.tool?.name : failureRowText(m.tool);
               if (m.tool && failureText !== undefined) {
+                if (m.tool.stepTooLarge) return <StepTooLargeCard threadId={bot.threadId} tool={m.tool}
+                  messages={noComposer ? undefined : bot.messages} />;
                 // Send again belongs to the newest line; a line that says why it was not sent by itself comes after the card and leaves the button.
                 const retryHere = canRetryLast && m.id === transcript.findLast((row) => !isSignInSkipLine(row.tool?.name))?.id ? onRegenerate : undefined;
                 // 1.0.18: a Fuigo / Flux refusal that is not a limit is ONE card (GatewayBusyCard), never a problem card plus a limit card.
@@ -1462,7 +1491,7 @@ export const MessagesList = memo(function MessagesList({
                 if (m.tool.busy && busyReason) {
                   const card = <GatewayBusyCard engine={m.tool.busy.engine} reason={busyReason} resetsAt={m.tool.busy.resetsAt} waitSeconds={m.tool.busy.waitSeconds} shortReason={m.tool.busy.shortReason} line={failureText} stepsRan={failureText.endsWith(STEPS_ALREADY_RAN)} onChooseAI={() => window.dispatchEvent(new CustomEvent(OPEN_MODEL_PICKER_EVENT))} onGetHelp={() => { dispatch({ type: "toggleAppSettings", open: true, section: "about", anchor: "diagnostics-heading" }); void window.muragebox?.exportDiagnostics?.().catch(error => raiseTransientError(dispatch, error instanceof Error ? error.message : String(error))); }} onRetry={retryHere} />;
                   // Sean 12-12: Flux was busy and the server resends the message once: a calm line (Stop cancels it), not the card
-                  return m.tool.busy.retryAt === undefined ? card : <GatewayBusyRetrying retryAt={m.tool.busy.retryAt} card={card} onStop={() => dispatch({ type: "interrupt", botId: bot.id, threadId: bot.threadId })} />;
+                  return m.tool.busy.retryAt === undefined ? card : <GatewayBusyRetrying retryAt={m.tool.busy.retryAt} card={card} onStop={() => dispatch({ type: "interrupt", botId: bot.id, threadId: bot.threadId, queueIds: [] })} />;
                 }
                 const tool = m.tool;
                 const renderError = (retry?: () => void) => missing ? (

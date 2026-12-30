@@ -19,6 +19,7 @@ companion/test/tailscale-search.test.ts	extended
 electron/android-device.test.mjs	extended
 electron/approval-notification-silent.test.mjs	extended
 electron/assemblyai-copy.test.mjs	extended
+electron/backup-proof.test.mjs	extended
 electron/browser-click-after-screenshot.electron.test.mjs	extended
 electron/browser-connection-sync.test.mjs	extended
 electron/browser-control-sync.test.mjs	extended
@@ -845,6 +846,7 @@ server/turn-image-dispatch.test.ts	extended
 server/turn-image-prompt-agreement.test.ts	extended
 server/turn-room-bounded-api.test.ts	extended
 server/turn-start-bounded-api.test.ts	extended
+server/parallel-turns.perf.test.ts	extended
 server/turn-start-scale-api.test.ts	extended
 server/turn-trace.test.ts	extended
 server/turn-watchdog-wiring.test.ts	extended
@@ -855,6 +857,7 @@ server/turnctx-r5.test.ts	extended
 server/two-size.test.ts	delete (pending review; runs here until then)
 server/use-my-chrome-chromereal.test.ts	extended
 server/user-chrome.test.ts	extended
+server/user-chrome.real-chrome.test.ts	extended
 server/visible-threads.test.ts	extended
 server/voice/call-note.test.ts	extended
 server/voice/channel-transcribe.test.ts	extended
@@ -1120,6 +1123,7 @@ src/components/SidebarSharedRows.test.ts	extended
 src/components/SignedOutCard.test.ts	extended
 src/components/SkillAffordances.test.ts	extended
 src/components/StartupPictureWriter.dom.test.ts	extended
+src/components/StartupNotice.dom.test.ts	extended
 src/components/StartupSettings.test.ts	extended
 src/components/StoppedRow.test.ts	extended
 src/components/StorageListView.test.ts	extended
@@ -1892,6 +1896,7 @@ server/owedreboot-release-1026.test.ts	extended	real server + real kill -9 + rea
 server/downgrade-1025-gate.test.ts	extended (H100 downgrade gate: public ffc62f8bb9 or DOWNGRADE_1025_OLD_BUILD)
 server/downgrade-1026-gate.test.ts	extended	H100 the step back to 1.0.26: its shipped server opens the folder, nothing is lost and no forgotten word comes back (also after a killed Forget and with a queued message)
 server/downgrade-1027-gate.test.ts	extended	H100 the step back to 1.0.27: its shipped server opens the folder, nothing is lost and no forgotten word comes back (also after a killed Forget and with a queued message)
+server/downgrade-1028-gate.test.ts	extended	H100 the step back to 1.0.28: its shipped server opens the folder, nothing is lost and no forgotten word comes back (also after a killed Forget and with a queued message)
 server/memory/revokestorm-bindpass-route-1026.test.ts	extended	Protects deletion cleanup on the booted app: three conversations deleted by the owner's DELETE route run one bindings pass between their queued jobs and every copied binding is revoked (q1026-revokestorm M03, ASTRA n4:23414)
 server/memory/revokestorm-lessonwords-route-1026.test.ts	extended	Protects forgetting on the booted app: a conversation deleted by the owner's DELETE route erases the words of every lesson row resting on it and of every copy, in any state or version, and Keep after it answers 409 (q1026-revokestorm M23, MAIN-RULING n4:23564)
 server/memory/revokestorm-lessonfan-route-1026.test.ts	extended	Protects forgetting on the booted app: a conversation deleted by the DELETE route erases a lesson's copies one page a runner step, and no row keeps words after an owner Undo or edit through the lesson routes or an app restart between two pages, at 10 and 1000 copies (q1026-revokestorm M23, MAIN-RULING n4:23564 (4))

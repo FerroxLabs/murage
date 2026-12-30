@@ -57,13 +57,6 @@
   {
    "file": "server/env-path.ts",
    "fn": "runCapture",
-   "anchor": "execFile(shell,[\"-l\",\"-i\",\"-c\",script],withHideInherit({timeout:CAPTURE_MS,maxBuffer:CAPTURE_BYTES,encoding:\"utf8\",env}),(error,stdout)=>{if(error)returnresolve",
-   "kind": "spawn",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/env-path.ts",
-   "fn": "runCapture",
    "anchor": "child.stdin?.end()",
    "kind": "stdin",
    "reason": "not-learning"
@@ -458,6 +451,13 @@
   {
    "file": "server/drivers/local-inject.ts",
    "fn": "mergeLocalInject",
+   "anchor": "fetch",
+   "kind": "fetch",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/drivers/local-inject.ts",
+   "fn": "askAddedServers",
    "anchor": "fetch",
    "kind": "fetch",
    "reason": "not-learning"
@@ -1833,14 +1833,7 @@
   {
    "file": "server/backup-restic.ts",
    "fn": "store",
-   "anchor": "writeSync(out,buffer,offset,length-offset)",
-   "kind": "fs-write",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/backup-restic.ts",
-   "fn": "store",
-   "anchor": "writeFileSync(receiptPath,receiptText,{flag:\"wx\",mode:0o600})",
+   "anchor": "writeFileSync(join(stage,\"receipt.json\"),JSON.stringify(receipt),{flag:\"wx\",mode:0o600})",
    "kind": "fs-write",
    "reason": "not-learning"
   },
@@ -1855,6 +1848,13 @@
    "file": "server/installation-state-snapshot.ts",
    "fn": "stageInstallationStateWhileOwned",
    "anchor": "writeFileSync(join(stage,\"manifest.json\"),JSON.stringify(manifest,null,2)+\"\\n\",{mode:0o600,flag:\"wx\",flush:true})",
+   "kind": "fs-write",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/installation-state-snapshot.ts",
+   "fn": "copy",
+   "anchor": "writeSync(output!,chunk,offset,chunk.length-offset)",
    "kind": "fs-write",
    "reason": "not-learning"
   },
@@ -2108,13 +2108,6 @@
    "fn": "expireHelp",
    "anchor": "fetchImpl(url,{method:\"DELETE\",headers:headers(),body:JSON.stringify({requestId}),signal:AbortSignal.timeout(2_000),})",
    "kind": "alias-call",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/mcp-bridge.ts",
-   "fn": "runLivenessProbe",
-   "anchor": "spawn(probe.command,[...probe.args],withHideInherit({shell:false,env:{...process.env,PATH:augmentedPath()},stdio:[\"ignore\",\"ignore\",\"ignore\"],}))",
-   "kind": "spawn",
    "reason": "not-learning"
   },
   {
@@ -2452,6 +2445,20 @@
    "reason": "not-learning"
   },
   {
+   "file": "server/screen-lock.ts",
+   "fn": "local",
+   "anchor": "execFileSync(\"/sbin/mount\",{encoding:\"utf8\"})",
+   "kind": "spawn",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/screen-lock.ts",
+   "fn": "takeScreenLock",
+   "anchor": "spawnSync(\"/usr/bin/flock\",[\"-n\",\"-x\",\"3\"],{stdio:[\"ignore\",\"ignore\",\"ignore\",fd]})",
+   "kind": "spawn",
+   "reason": "not-learning"
+  },
+  {
    "file": "server/protected-folders.ts",
    "fn": "windowsUserShellFolders",
    "anchor": "execFileSync(\"reg\",[\"query\",\"HKCU\\\\Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Explorer\\\\UserShellFolders\"],{encoding:\"utf8\",timeout:4000,windowsHide:true,std",
@@ -2704,7 +2711,21 @@
   },
   {
    "file": "server/engine-management.ts",
-   "fn": "nativeOptions",
+   "fn": "runInstaller",
+   "anchor": "spawnCli(command,args,{cwd,env:env??{},stdio:\"pipe\"})",
+   "kind": "spawn",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/engine-management.ts",
+   "fn": "runInstaller",
+   "anchor": "child.stdin.end()",
+   "kind": "stdin",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/engine-management.ts",
+   "fn": "fetcher",
    "anchor": "fetch",
    "kind": "fetch",
    "reason": "not-learning"
@@ -3371,10 +3392,9 @@
   {
    "file": "server/tts/call-reply-route.ts",
    "fn": "handleCallReply",
-   "anchor": "res.write(JSON.stringify({type:\"failed\",...(errorinstanceofSpeechBudgetReached?{code:\"voice_budget_reached\"}:{})})+\"\\n\")",
+   "anchor": "res.write(JSON.stringify({type:\"failed\",...(errorinstanceofSpeechBudgetReached?{code:\"voice_budget_reached\"}:errorinstanceofFluxCreditCheck?{code:error.reason}:",
    "kind": "stream-write",
-   "reason": "not-learning",
-   "note": "Fixed literal {type:\"failed\"} plus the fixed code voice_budget_reached when the speech budget stops the clip: no speech, provider or user text."
+   "reason": "not-learning"
   },
   {
    "file": "server/tts/reply-provider.ts",
@@ -3386,7 +3406,7 @@
   {
    "file": "server/tts/reply-provider.ts",
    "fn": "invoke",
-   "anchor": "flux.synthesizeClip(text,selectedVoice,endpoint,true,fetch,undefined,policy)",
+   "anchor": "flux.synthesizeClip(text,selectedVoice,endpoint,true,fetch,undefined,{...policy,onFluxVoice:this.deps.voiceNotice?.(target.botId)})",
    "kind": "fetch",
    "reason": "not-learning"
   },
@@ -3973,22 +3993,15 @@
   },
   {
    "file": "server/tts/index.ts",
-   "fn": "speakFluxGrok",
-   "anchor": "fluxSpeech.synthesizeClip(text,voice,flux,streamed,fetch,undefined,policy)",
-   "kind": "fetch",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/tts/index.ts",
-   "fn": "speakFluxGrok",
-   "anchor": "xaiSpeech.synthesizeClip(text,voice,own,streamed,fetch,policy)",
+   "fn": "attempt",
+   "anchor": "fluxSpeech.synthesizeClip(text,name,route,streamed,fetch,undefined,options)",
    "kind": "fetch",
    "reason": "not-learning"
   },
   {
    "file": "server/tts/index.ts",
    "fn": "speakHosted",
-   "anchor": "fluxSpeech.synthesizeClip(text,voice,route,streamed,fetch,undefined,policy)",
+   "anchor": "xaiSpeech.synthesizeClip(text,voice,own,streamed,fetch,policy)",
    "kind": "fetch",
    "reason": "not-learning"
   },
@@ -4365,6 +4378,23 @@
   {
    "file": "server/index.ts",
    "fn": "handleRequest",
+   "anchor": "current()",
+   "kind": "alias-call",
+   "reason": "not-learning",
+   "review": "Check the paused turn and control revision before resuming."
+  },
+  {
+   "file": "server/index.ts",
+   "fn": "handleRequest",
+   "anchor": "current()",
+   "kind": "alias-call",
+   "reason": "not-learning",
+   "n": 1,
+   "review": "Check the paused turn and control revision before posting a busy notice."
+  },
+  {
+   "file": "server/index.ts",
+   "fn": "handleRequest",
    "anchor": "res.write(value)",
    "kind": "stream-write",
    "reason": "not-learning"
@@ -4480,6 +4510,13 @@
    "file": "server/installation-windows-backup-transport.ts",
    "fn": "runWindowsBackupTransport",
    "anchor": "child.stdin.end(protocol.command(\"CANCEL\"))",
+   "kind": "stdin",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/installation-windows-backup-transport.ts",
+   "fn": "progress",
+   "anchor": "child!.stdin.write(protocol.command(\"PROGRESS\"))",
    "kind": "stdin",
    "reason": "not-learning"
   },
@@ -5023,14 +5060,6 @@
    "kind": "stream-write",
    "reason": "not-learning",
    "n": 1
-  },
-  {
-   "file": "server/drivers/phone-proxy.ts",
-   "fn": "runAdb",
-   "anchor": "spawn(adb,[...args],{stdio:[\"ignore\",\"pipe\",\"pipe\"],windowsHide:true})",
-   "kind": "spawn",
-   "reason": "not-learning",
-   "review": "// MAIN RULING INT-CONFLICT-DEFAULT a587265f6e / 99f4720b22: exact reviewed Windows-hide/argument-copy expression; ADB tool subprocess; learning prompts never use the phone proxy."
   },
   {
    "file": "server/drivers/unified-browser-proxy.ts",
@@ -5585,6 +5614,13 @@
    "review": "Fixed stderr diagnostic with the bridge's own label when tool effect hints could not be recorded; no tool content or memory."
   },
   {
+   "file": "server/mcp-bridge.ts",
+   "fn": "runLivenessProbe",
+   "anchor": "spawn(probe.command,[...probe.args],withHideInherit({shell:false,env:{...transportChildEnv(),PATH:augmentedPath()},stdio:[\"ignore\",\"ignore\",\"ignore\"],}))",
+   "kind": "spawn",
+   "reason": "not-learning"
+  },
+  {
    "file": "server/pay-card.ts",
    "fn": "persist",
    "anchor": "writeSync(fd,JSON.stringify({version:1,records:[...next.values()]}))",
@@ -5722,6 +5758,27 @@
    "kind": "fetch",
    "reason": "not-learning",
    "review": "Downloads a public team-library document by validated slug (local tree first) with a 10 s timeout; GET of a fixed library root, no chat or memory content sent."
+  },
+  {
+   "file": "server/index.ts",
+   "fn": "noteLateLeafOfMessage",
+   "anchor": "leaf()",
+   "kind": "alias-call",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/index.ts",
+   "fn": "readyContext",
+   "anchor": "current()",
+   "kind": "alias-call",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/index.ts",
+   "fn": "closed",
+   "anchor": "current()",
+   "kind": "alias-call",
+   "reason": "not-learning"
   },
   {
    "file": "server/memory-reset-hidden-rules.ts",
@@ -5901,6 +5958,13 @@
    "review": "The boot sweep rewrites the owner's own kept environment copy in place without Murage's keys (00a34f81add, 774864d8ecc); local 0600 file, no memory or turn text."
   },
   {
+   "file": "server/env-path.ts",
+   "fn": "runCapture",
+   "anchor": "execFile(shell,[\"-l\",\"-i\",\"-c\",script],withHideInherit({timeout,maxBuffer:CAPTURE_BYTES,encoding:\"utf8\",env}),(error,stdout)=>{if(error)returnresolve({cause:err",
+   "kind": "spawn",
+   "reason": "not-learning"
+  },
+  {
    "file": "server/provider-routing.ts",
    "fn": "applyProviderRoute",
    "anchor": "writeFileSync(join(home,\".murage-turn\"),owner,{mode:0o600})",
@@ -6027,6 +6091,83 @@
    "kind": "fs-write",
    "reason": "not-learning",
    "review": "Refused-sends slots file: random queue ids of the server or blanks, no message words, no learning text, no engine."
+  },
+  {
+   "file": "server/brief-feeds.ts",
+   "fn": "json",
+   "anchor": "fetch(url,{signal,redirect:\"error\",headers:{\"User-Agent\":\"Murage/1.0(https://murage.com)\",Accept:\"application/json\",}})",
+   "kind": "fetch",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/flux-memory-account.ts",
+   "fn": "read",
+   "anchor": "fetch(FLUX_MEMORY_API_BASE+\"/status\",{headers:{authorization:`Bearer${key}`,...fluxUsageHeaders({feature:\"memory\"})},redirect:\"error\",cache:\"no-store\",signal:Ab",
+   "kind": "fetch",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/host-button.ts",
+   "fn": "watchPress",
+   "anchor": "spawn(process.execPath,[\"-e\",observer,file,String(pid),String(vk),...keys.map(String)],withHideInherit({windowsHide:true,detached:true,stdio:[\"pipe\",\"pipe\",\"ign",
+   "kind": "spawn",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/host-button.ts",
+   "fn": "stop",
+   "anchor": "stdin.end(\"r\")",
+   "kind": "stdin",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/host-button.ts",
+   "fn": "sent",
+   "anchor": "stdin.write(\"s\")",
+   "kind": "stdin",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/host-button.ts",
+   "fn": "finish",
+   "anchor": "stdin.end()",
+   "kind": "stdin",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/installation-owner-files.ts",
+   "fn": "write",
+   "anchor": "writeSync(fd,chunk,offset,chunk.length-offset,bytes+offset)",
+   "kind": "fs-write",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/installation-owner-files.ts",
+   "fn": "consume",
+   "anchor": "writeSync(fd,chunk,start,end-start)",
+   "kind": "fs-write",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/drivers/claude-catalog.ts",
+   "fn": "claudeCatalog",
+   "anchor": "spawnCli(cli,[\"-p\",\"--output-format\",\"stream-json\",\"--input-format\",\"stream-json\",\"--verbose\",\"--include-partial-messages\",\"--tools\",\"\",...isolation],{env:{...e",
+   "kind": "spawn",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/drivers/claude-catalog.ts",
+   "fn": "claudeCatalog",
+   "anchor": "child.stdin.write(JSON.stringify({type:\"control_request\",request_id:\"models\",request:{subtype:\"initialize\"},})+\"\\n\")",
+   "kind": "stdin",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/drivers/phone-proxy.ts",
+   "fn": "runAdb",
+   "anchor": "spawn(adb,[...args],{env:transportChildEnv(),stdio:[\"ignore\",\"pipe\",\"pipe\"],windowsHide:true})",
+   "kind": "spawn",
+   "reason": "not-learning"
   }
  ],
  "callers": [
@@ -6290,7 +6431,7 @@
   {
    "file": "server/drivers/acp/core.ts",
    "fn": "interrupt",
-   "anchor": "writeTo(threadId,proc,{jsonrpc:\"2.0\",method:\"session/cancel\",params:{sessionId}})",
+   "anchor": "writeTo(threadId,proc,{jsonrpc:\"2.0\",method:\"session/cancel\",params})",
    "callee": "writeTo",
    "reason": "not-learning"
   },
@@ -6546,10 +6687,9 @@
   {
    "file": "server/drivers/acp/core.ts",
    "fn": "request",
-   "anchor": "request(method,params,timeoutMs??SESSION_CONFIG_TIMEOUT,undefined,undefined,undefined,pick&&method===\"session/set_model\"?()=>{changeAtReply=pick.modelChange;}:u",
+   "anchor": "request(method,params,timeoutMs??SESSION_CONFIG_TIMEOUT,undefined,undefined,undefined,method===\"session/set_model\"?answer=>{if(pick)changeAtReply=pick.modelChan",
    "callee": "request",
-   "reason": "not-learning",
-   "review": "The session setup call still submits no prompt. The model-selection callback records an already-chosen model change."
+   "reason": "not-learning"
   },
   {
    "file": "server/drivers/codex.ts",
@@ -6558,30 +6698,6 @@
    "callee": "send",
    "reason": "not-learning",
    "review": "Answers a cut Codex server request with its typed fixed refusal (idleRefusal) by id, wrapped in NotModelRequest; no turn/start or prompt."
-  },
-  {
-   "file": "server/drivers/acp/kimi.ts",
-   "fn": "removeKimiLocalHost",
-   "anchor": "writeNativeConfigPrivate(path,next,env.HOME||env.USERPROFILE||homedir())",
-   "callee": "writeNativeConfigPrivate",
-   "reason": "not-learning",
-   "review": "Takes the entry of a removed local model server out of the engine's own settings file; the rest of the file stays as read."
-  },
-  {
-   "file": "server/drivers/acp/kimi.ts",
-   "fn": "ensureKimiInjectAlias",
-   "anchor": "writeNativeConfigPrivate(path,contents,home)",
-   "callee": "writeNativeConfigPrivate",
-   "reason": "not-learning",
-   "review": "Adds or updates the entry of the bot's local model server (address, key, model name and size) in the engine's own settings file; the rest stays as read."
-  },
-  {
-   "file": "server/drivers/acp/kimi.ts",
-   "fn": "ensureKimiInjectAlias",
-   "anchor": "writeNativeConfigPrivate(path,text,home)",
-   "callee": "writeNativeConfigPrivate",
-   "reason": "not-learning",
-   "review": "Adds or updates the entry of the bot's local model server (address, key, model name and size) in the engine's own settings file; the rest stays as read."
   },
   {
    "file": "server/drivers/acp/grok.ts",
@@ -6594,18 +6710,9 @@
   {
    "file": "server/drivers/acp/grok.ts",
    "fn": "removeGrokLocalHost",
-   "anchor": "writeNativeConfigPrivate(path,next,env.HOME||env.USERPROFILE||homedir())",
+   "anchor": "writeNativeConfigPrivate(path,withoutTables(text,removed),env.HOME||env.USERPROFILE||homedir())",
    "callee": "writeNativeConfigPrivate",
-   "reason": "not-learning",
-   "review": "Takes the entry of a removed local model server out of the engine's own settings file; the rest of the file stays as read."
-  },
-  {
-   "file": "server/drivers/pi.ts",
-   "fn": "ensurePiInjectModel",
-   "anchor": "writeNativeConfigPrivate(path,`${JSON.stringify(root,null,2)}\\n`,home)",
-   "callee": "writeNativeConfigPrivate",
-   "reason": "not-learning",
-   "review": "Adds or updates the entry of the bot's local model server (address, key, model name and size) in the engine's own settings file; the rest stays as read."
+   "reason": "not-learning"
   },
   {
    "file": "server/drivers/pi.ts",
@@ -6616,12 +6723,11 @@
    "review": "Takes the entry of a removed local model server out of the engine's own settings file; the rest of the file stays as read."
   },
   {
-   "file": "server/drivers/acp/hermes.ts",
-   "fn": "removeHermesLocalHost",
-   "anchor": "writeNativeConfigPrivate(path,[...lines.slice(0,start),...lines.slice(end)].join(\"\\n\"),probeFolder())",
+   "file": "server/drivers/pi.ts",
+   "fn": "writePiProvider",
+   "anchor": "writeNativeConfigPrivate(path,`${JSON.stringify(root,null,2)}\\n`,home)",
    "callee": "writeNativeConfigPrivate",
-   "reason": "not-learning",
-   "review": "Takes the entry of a removed local model server out of the engine's own settings file; the rest of the file stays as read."
+   "reason": "not-learning"
   },
   {
    "file": "server/drivers/acp/hermes.ts",
@@ -6630,6 +6736,13 @@
    "callee": "writeNativeConfigPrivate",
    "reason": "not-learning",
    "review": "Adds or updates the entry of the bot's local model server (address, key, model name and size) in the engine's own settings file; the rest stays as read."
+  },
+  {
+   "file": "server/drivers/acp/hermes.ts",
+   "fn": "removeHermesLocalHost",
+   "anchor": "writeNativeConfigPrivate(path,lines.join(\"\\n\"),probeFolder())",
+   "callee": "writeNativeConfigPrivate",
+   "reason": "not-learning"
   },
   {
    "file": "server/drivers/acp/droid.ts",
@@ -6662,6 +6775,20 @@
    "callee": "writeNativeConfigPrivate",
    "reason": "not-learning",
    "review": "Takes the entry of a removed local model server out of the engine's own settings file; the rest of the file stays as read."
+  },
+  {
+   "file": "server/drivers/acp/kimi.ts",
+   "fn": "removeKimiLocalHost",
+   "anchor": "writeNativeConfigPrivate(path,withoutTables(text,tables.filter(t=>removed.has(t))),env.HOME||env.USERPROFILE||homedir())",
+   "callee": "writeNativeConfigPrivate",
+   "reason": "not-learning"
+  },
+  {
+   "file": "server/drivers/acp/kimi.ts",
+   "fn": "ensureKimiInjectAlias",
+   "anchor": "writeNativeConfigPrivate(path,next,home)",
+   "callee": "writeNativeConfigPrivate",
+   "reason": "not-learning"
   }
  ],
  "chains": [

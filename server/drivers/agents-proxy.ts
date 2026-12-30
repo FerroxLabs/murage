@@ -1,4 +1,6 @@
+import { BOT_PROFILE_LIMITS } from "../../shared/bot-profile.ts";
 import "../../shared/win-hide-child-process.mjs";
+import { toolArgumentProblem } from "../mcp-tool-schema.ts";
 import { isSkillSwitchAction } from "../../shared/skill-request.ts";
 import {exitEntryWithChildIoReceipt} from "../io-child-receipts.ts";
 import { NotModelRequest } from "../../shared/engine-transport.ts";
@@ -507,7 +509,7 @@ const TOOLS = [
     description: `Update a subordinate bot's name, role, instructions or model. Read ${murageToolOnThisServer("get_bot")} first and pass its revision. Instructions apply next turn; model changes wait for active work. Cannot change permissions or the Chief of Staff.`,
     inputSchema: { type: "object", properties: {
       bot_id: { type: "string" }, revision: { type: "string" },
-      name: { type: "string", maxLength: 80 }, role: { type: "string", maxLength: 120 }, instructions: { type: "string", maxLength: 8000 },
+      name: { type: "string", maxLength: 80 }, role: { type: "string", maxLength: 120 }, instructions: { type: "string", maxLength: BOT_PROFILE_LIMITS.description },
       model_selection: { type: "object", properties: { instanceId: { type: "string" }, model: { type: "string" }, effort: { type: "string" }, connectionId: { type: "string" } }, required: ["instanceId", "model"], additionalProperties: false },
     }, required: ["bot_id", "revision"], additionalProperties: false },
   },
@@ -532,7 +534,7 @@ const TOOLS = [
       properties: {
         name: { type: "string", description: "Short, unique display name for the specialist." },
         role: { type: "string", description: "The specialist's job title or role." },
-        instructions: { type: "string", maxLength: 8000, description: "What this specialist is responsible for and how it should work." },
+        instructions: { type: "string", maxLength: BOT_PROFILE_LIMITS.description, description: "What this specialist is responsible for and how it should work." },
         model_selection: { type: "object", properties: { instanceId: { type: "string" }, model: { type: "string" }, effort: { type: "string" }, connectionId: { type: "string" } }, required: ["instanceId", "model"], additionalProperties: false },
         section: {
           type: "string",
@@ -833,7 +835,7 @@ const PROJECT_PROPOSE_TOOL = {
   description: "Send your New project proposal to the owner. It creates nothing: the owner reviews it, edits it and decides. Use member ids from the list you were given. If it is refused, fix the field it names and send it again.",
   inputSchema: { type: "object", additionalProperties: false, required: ["members", "mode", "brief", "budget", "planOutline"], properties: {
     members: { type: "array", maxItems: 32, items: { type: "string", maxLength: 80 }, description: "Member bot ids." },
-    leadBotId: { type: "string", maxLength: 80, description: "One of the members, or omit for no lead." },
+    leadBotId: { type: ["string", "null"], maxLength: 80, description: "One of the members, or null or omitted for no lead." },
     mode: { type: "string", enum: ["goal", "chat", "ongoing", "bots"], description: "goal: get something done; chat: a chat room; ongoing: ongoing work; bots: a group of bots on a thing." },
     brief: { type: "object", additionalProperties: false, required: ["summary", "doneMeans", "rules"], properties: {
       summary: { type: "string", maxLength: 200 }, doneMeans: { type: "string", maxLength: 4000 }, rules: { type: "string", maxLength: 12000 },
@@ -1157,13 +1159,17 @@ async function toolSwitches(): Promise<{ cfg: Parameters<typeof admitTool>[0]; b
   }
 }
 
-async function callTool(name: string, args: Json): Promise<{ text: string; isError?: boolean }> {
+async function callTool(name: string, args: Json, problem: string | undefined): Promise<{ text: string; isError?: boolean }> {
   const switches = toolForName(name) ? await toolSwitches() : null;
   if (switches === "unavailable") return { text: JSON.stringify({ error: "Murage could not read the tool switches just now, so this tool was not run. Try again.", code: "tool-switches-unavailable" }), isError: true };
   if (switches) {
     const verdict = admitTool(switches.cfg, switches.bot, name, args);
     if (!verdict.ok) return { text: JSON.stringify({ error: verdict.error, code: verdict.code, settingRef: verdict.settingRef }), isError: true };
   }
+  if (name === "generate_image" && (typeof args.request_id !== "string" || !/^[\w-]{1,80}$/.test(args.request_id))) {
+    return { text: `${murageToolOnThisServer("generate_image")} needs request_id: a short name you choose for this request, 1 to 80 letters, digits, "-" or "_", such as "harbor-sunset-1". Call it again with request_id and the same prompt, and keep that request_id if you ask for this same image again.`, isError: true };
+  }
+  if (problem) return { text: problem, isError: true };
   if (name === "search_library" || name === "propose_library_add") {
     const path = name === "search_library" ? "/api/internal/library/search" : "/api/internal/library-proposals";
     const result = await api(path, { method: "POST", body: JSON.stringify(args) });
@@ -1248,12 +1254,6 @@ async function callTool(name: string, args: Json): Promise<{ text: string; isErr
     // The harness holds this request open while the owner's approval card
     // waits (it never expires) and then while the provider renders. Giving up here first would close the
     // request, which cancels the card under the owner as "not answered".
-    // An engine that does not enforce required fields (Fuigo's use_tool) can
-    // leave request_id out: say so in the tool's own words, not the harness's
-    // requestId.
-    if (typeof args.request_id !== "string" || !/^[\w-]{1,80}$/.test(args.request_id)) {
-      return { text: `${murageToolOnThisServer("generate_image")} needs request_id: a short name you choose for this request, 1 to 80 letters, digits, "-" or "_", such as "harbor-sunset-1". Call it again with request_id and the same prompt, and keep that request_id if you ask for this same image again.`, isError: true };
-    }
     const result = await apiLong("/api/internal/generate-image", JSON.stringify({
       requestId: args.request_id, prompt: args.prompt, promptBlocks: args.prompt_blocks, referencePack: args.reference_pack, operation: args.operation, connectionId: args.connection_id,
       model: args.model, quality: args.quality, size: args.size, aspectRatio: args.aspect_ratio, resolution: args.resolution,
@@ -1836,11 +1836,20 @@ async function handle(msg: Json, req: McpRequest) {
       return;
     case "tools/call": {
       const name = params.name as string;
-      if (!AVAILABLE_TOOLS.some((t) => t.name === name)) return rpcErr(req, id, -32602, `Unknown tool: ${name}`);
+      const tool = AVAILABLE_TOOLS.find(t => t.name === name);
+      if (!tool) return rpcErr(req, id, -32602, `Unknown tool: ${name}`);
+      // These handlers check their own fields, including alternate teammate selectors and path corrections.
+      const schema = ["ask_bot", "delegate_bot", "register_artifact"].includes(name) ? undefined : tool.inputSchema;
+      const args = (params.arguments ?? {}) as Json;
+      const problem = toolArgumentProblem(params.arguments, schema);
+      // The assignment route accepts a single assignee and names unrecognized card fields itself.
+      if (!problem && name === "project_assign" && !Object.hasOwn(args, "cards") && !Object.hasOwn(args, "assignee")) {
+        return textResult(req, id, "Send cards or a single assignment with assignee and title.", true);
+      }
       const cancel = new AbortController();
       callsInFlight.set(id, cancel);
       try {
-        const { text, isError } = await callCancel.run(cancel.signal, () => callTool(name, (params.arguments ?? {}) as Json));
+        const { text, isError } = await callCancel.run(cancel.signal, () => callTool(name, args, problem));
         // tool_result_read is already bounded by the harness, and capping its
         // own output would park a page of a page.
         textResult(req, id, ["tool_result_read", "web_read"].includes(name) ? text : await capResult(text, cancel.signal), isError);

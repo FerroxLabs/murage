@@ -1,12 +1,14 @@
+import { OWNER_STREAM, packedOwnerPaths } from "./installation-owner-files.ts";
 import { EFFORT_LEVELS } from "./contracts.ts";
 import { randomUUID } from "node:crypto";
 import { copyFileSync, writeFileSync } from "./counted-fs.ts";
 import { constants, lstatSync, mkdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { openSqlite, type DatabaseSync } from "./sqlite-open.ts";
-import { inspectInstallationArchive, type ArchiveLimits, type InstallationArchiveManifest } from "./installation-archive.ts";
+import { inspectArchiveEntries, inspectInstallationArchive, type ArchiveLimits, type InstallationArchiveManifest } from "./installation-archive.ts";
+import { MAX_BACKUP_FILES } from "../shared/backup-limits.ts";
 import { InstallationSnapshotError, inspectInstallationDatabase } from "./installation-database-snapshot.ts";
-import { projectWebReadPermission, projectWebSearchPermission } from "./installation-state-snapshot.ts";
+import { projectOwnerPreferences, projectWebReadPermission, projectWebSearchPermission } from "./installation-state-snapshot.ts";
 import { DEFAULT_INSTANCES } from "./default-instances.ts";
 import { RESTORED_CONNECTIONS_FILE } from "../electron/restored-connections.mjs";
 import { RESTORE_REVIEW_FILE } from "../electron/restore-review.mjs";
@@ -151,20 +153,46 @@ function materializeOwnerEntries(state: string, manifest: InstallationArchiveMan
   noteEach(modifications, renamed, count => `${count} files were restored with different names because this computer does not allow their original names there`);
 }
 
+export interface RecoveryProjection {
+  files: InstallationArchiveManifest["files"];
+  recovery: InstallationArchiveManifest;
+  signal?: AbortSignal;
+  onRead: (bytes: number) => void;
+}
+
 /** Prepare a private review-only candidate. It never replaces an installation
  * and does not clear the startup barrier. The original archive is unchanged;
  * pending queue/cleanup/skill writes are retained separately as evidence. */
-export async function prepareInstallationRestore(archive: string, outputParent: string, options: ArchiveLimits = {}) {
-  const inspected = await inspectInstallationArchive(archive, outputParent, options);
+export async function prepareInstallationRestore(archive: string, outputParent: string, options: ArchiveLimits & { projection?: RecoveryProjection; expectedSha256?: string } = {}) {
+  const projection = options.projection;
+  const inspected = projection
+    ? await inspectArchiveEntries(archive, outputParent, () => ({ files: projection.files, recovery: projection.recovery }), {
+        recoveryOnly: true, maxEntries: 2 * MAX_BACKUP_FILES, signal: projection.signal, onRead: projection.onRead,
+      }).then(result => ({ ...result, manifest: projection.recovery }))
+    : await inspectInstallationArchive(archive, outputParent, options);
+  if (projection && inspected.sha256 !== options.expectedSha256) {
+    rmSync(inspected.directory, { recursive: true, force: true });
+    fail("ARCHIVE_HASH_CHANGED");
+  }
   const state = join(inspected.directory, "state");
   const files = new Set(inspected.manifest.files.map(file => file.path));
+  if (inspected.manifest.packedFiles) files.delete(OWNER_STREAM);
   const modifications: Array<{ component: string; action: string }> = [];
   const quarantined: string[] = [];
   let disposition: "delete-on-failure" | "retained-preparing" | "ready-for-review" = "delete-on-failure";
   // One token for this restore: every held row, JSON or SQL, carries it, and only an owner action after the restore releases them.
   const generation = randomUUID();
+  function* ownerFiles() {
+    yield* files;
+    if (!inspected.manifest.packedFiles) return;
+    for (const path of packedOwnerPaths(inspected.directory)) {
+      files.add(path);
+      yield path;
+      files.delete(path);
+    }
+  }
   const io: RestoreIo = {
-    state, files,
+    state, files, ownerFiles: ownerFiles(),
     read: path => readRestoreJson(state, files, path),
     write: (path, value) => {
       const absolute = join(state, ...path.split("/"));
@@ -208,8 +236,9 @@ export async function prepareInstallationRestore(archive: string, outputParent: 
       if (config !== undefined) {
         if (!object(config)) fail("INVALID_RESTORE_CONFIG");
         if (config.notifications !== undefined && !notificationPreferencesSchema.safeParse(config.notifications).success) fail("INVALID_RESTORE_CONFIG");
-        const safe: RecordValue = {};
+        const safe = projectOwnerPreferences(config, "INVALID_RESTORE_CONFIG");
         safe.engineDiscovery = "explicit";
+        if (config.settingsDefaultMode === "simple" || config.settingsDefaultMode === "advanced") safe.settingsDefaultMode = config.settingsDefaultMode;
         const instances: RecordValue = Object.fromEntries(Object.entries(DEFAULT_INSTANCES).map(([key, value]) => [key, { driver: value.driver, enabled: false }]));
         for (const key of ["profile", "language", "rooms", "localVm", "browserProfiles", "notifications"]) if (Object.hasOwn(config, key)) safe[key] = config[key];
         const webSearch = projectWebSearchPermission(config.webSearch, "INVALID_RESTORE_CONFIG");

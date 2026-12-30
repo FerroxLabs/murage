@@ -613,6 +613,7 @@ export function FirstRunFluxCard({ settled, bot }: { settled: boolean; bot?: Bot
       </div>
       <FirstRunLine>{allowanceUsed ? copy.allowanceLead : fluxRecommendation(view)}</FirstRunLine>
 
+      <FirstRunLine>{copy.memory}</FirstRunLine>
       {offerSignin && (
         <>
           <FirstRunFluxMain disabled={busy} onClick={signIn}>

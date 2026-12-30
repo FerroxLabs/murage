@@ -509,7 +509,7 @@ it.each([false, true])("server Stop-held release reads the new child hint and re
   const adapter = { turnChildTracked: vi.fn(() => false),
     ...(unknown ? { knowsTurnClose: () => undefined } : {}),
     awaitTurnTeardown: vi.fn(() => new Promise<void>(() => {})), awaitTurnClose: () => new Promise<void>(() => {}) };
-  const release = wiring(["releaseStopAskedLeaseOnClose", "observeStoppedSetup"], {
+  const release = wiring(["releaseStopAskedLeaseOnClose", "observeStoppedSetup"], { confirmFollowUpStop: () => {},
     registry: new Map([["engine", { adapter }]]), projectTurnLeases: f.leases,
     stopAskedInterrupts: new Map([["generation", stop]]),
     stopWithoutEngineTurn: { dispatching: () => false },

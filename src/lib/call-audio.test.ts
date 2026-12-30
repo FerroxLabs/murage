@@ -69,6 +69,7 @@ function fakeNative(options: { methods?: string[]; opens?: Array<"denied" | "ina
 /** getUserMedia and Web Audio as the desktop has them, counted. */
 function fakeWebAudio(log: Log = []) {
   const constructed = { contexts: 0, audios: 0 };
+  const processor = { connect() {}, disconnect() {}, onaudioprocess: null as ((event: AudioProcessingEvent) => void) | null };
   class FakeContext {
     constructor() {
       constructed.contexts += 1;
@@ -77,7 +78,7 @@ function fakeWebAudio(log: Log = []) {
       return { connect() {} };
     }
     createScriptProcessor() {
-      return { connect() {}, disconnect() {}, onaudioprocess: null };
+      return processor;
     }
     destination = {};
     close() {
@@ -96,7 +97,7 @@ function fakeWebAudio(log: Log = []) {
   vi.stubGlobal("AudioContext", FakeContext);
   vi.stubGlobal("Audio", FakeAudio);
   vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } });
-  return { constructed, getUserMedia };
+  return { constructed, getUserMedia, processor };
 }
 
 function storage(values: Record<string, string>) {
@@ -845,4 +846,87 @@ describe("streaming end of turn", () => {
     expect(new StreamMic()).toBeInstanceOf(mic.FluxMic);
     expect(micFor("stream").kind).toBe("flux");
   });
+});
+
+it.each(["context error", "lost device", "close window"])("web call releases its microphone on %s", async (reason) => {
+  fakeNative({ methods: [] });
+  const web = fakeWebAudio();
+  const track = { stop: vi.fn(), onended: null as (() => void) | null };
+  web.getUserMedia.mockResolvedValue({ getTracks: () => [track] });
+  const page = new EventTarget();
+  vi.stubGlobal("window", page);
+  const audio = callAudio();
+  if (reason === "context error") {
+    vi.stubGlobal("AudioContext", class { constructor() { throw new Error("context"); } });
+    await expect(audio.open()).rejects.toThrow("context");
+  } else {
+    await audio.open();
+    if (reason === "lost device") track.onended?.();
+    else page.dispatchEvent(new Event("pagehide"));
+  }
+  expect(track.stop).toHaveBeenCalledOnce();
+  audio.close();
+  expect(track.stop).toHaveBeenCalledOnce();
+});
+
+it.each(["hangup", "quit", "device loss"])("tray hide and reopen keep call audio until %s", async (end) => {
+  const { createBackgroundLifecycle } = await vi.importActual<{
+    createBackgroundLifecycle(options: object): {
+      handleClose(event: object): boolean; settledClose(): Promise<void>; open(): void; beginQuit(): void; dispose(): void;
+    };
+  }>("../../electron/background-lifecycle.mjs");
+  const { startCall, currentCall, endCall } = await import("./call");
+  fakeNative({ methods: [] });
+  const web = fakeWebAudio();
+  const track = { stop: vi.fn(), onended: null as (() => void) | null };
+  web.getUserMedia.mockResolvedValue({ getTracks: () => [track] });
+  let changed: ((state: unknown) => void) | undefined;
+  const startup = { onChange(listener: typeof changed) { changed = listener; return () => { changed = undefined; }; } };
+  vi.stubGlobal("window", Object.assign(new EventTarget(), { muragebox: { startup, speechStop: vi.fn() } }));
+  let visible = true;
+  const lifecycle = createBackgroundLifecycle({
+    platform: "darwin", loadPreferences: () => ({ closeExplained: true }), dockAvailable: () => true,
+    window: () => ({ isDestroyed: () => false, isVisible: () => visible, hide: () => { visible = false; } }),
+    openWindow: () => { visible = true; }, onChange: (state: unknown) => changed?.(state),
+  });
+  const audio = callAudio();
+  const level = vi.fn();
+  const speak = () => web.processor.onaudioprocess?.({
+    inputBuffer: { getChannelData: () => new Float32Array(FRAME).fill(0.5) },
+  } as unknown as AudioProcessingEvent);
+  try {
+    startCall("room");
+    await audio.open();
+    audio.mic.onLevel!(level);
+    if (end === "hangup") {
+      expect(lifecycle.handleClose({ preventDefault() {} })).toBe(true);
+      await lifecycle.settledClose();
+      expect(visible).toBe(false);
+      speak();
+      expect(level).toHaveBeenCalledWith(0.5);
+      lifecycle.open();
+      expect(visible).toBe(true);
+      speak();
+      expect(level).toHaveBeenCalledTimes(2);
+      expect(currentCall()).toBe("room");
+      expect(web.getUserMedia).toHaveBeenCalledOnce();
+      expect(track.stop).not.toHaveBeenCalled();
+      endCall("room");
+      audio.close();
+    } else if (end === "quit") {
+      lifecycle.beginQuit();
+    } else {
+      const note = vi.fn();
+      window.addEventListener("murage:bot-call", note);
+      track.onended?.();
+      expect(currentCall()).toBeNull();
+      expect(note.mock.calls[0]?.[0].detail.text).toMatch(/call ended.*microphone/i);
+    }
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(changed).toBeUndefined();
+  } finally {
+    audio.close();
+    endCall();
+    lifecycle.dispose();
+  }
 });

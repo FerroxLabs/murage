@@ -53,9 +53,9 @@ export function ChatFindBar({ threadId, onClose, onFocus }: { threadId: string; 
   }, [hits]);
 
   return (
-    <div className="flex shrink-0 justify-end px-3 pt-2 [anchor-name:--chat-find]" onFocus={onFocus}>
-      <div className="flex max-w-full items-center gap-1 rounded-xl border border-(--lk-line) bg-card p-1.5 shadow-sm">
-        <label className="lk-field h-8 w-[240px] max-[520px]:h-11">
+    <div className="@container/find flex shrink-0 justify-end px-3 pt-2 [anchor-name:--chat-find]" onFocus={onFocus}>
+      <div className="flex max-w-full items-center gap-1 rounded-xl border border-(--lk-line) bg-card p-1.5 shadow-sm @max-[380px]/find:w-full @max-[380px]/find:flex-wrap">
+        <label className="lk-field h-8 w-[240px] max-[520px]:h-11 @max-[380px]/find:flex-1">
           <Search aria-hidden="true" className="lk-ico" />
           <input dir="auto" aria-label={t("chatFind.label")}
             data-chat-find
@@ -75,7 +75,7 @@ export function ChatFindBar({ threadId, onClose, onFocus }: { threadId: string; 
             placeholder={t("chatFind.label")}
           />
         </label>
-        <span role="status" className="min-w-[58px] text-right text-[12.5px] tabular-nums text-ink-secondary">
+        <span role="status" className="min-w-[58px] text-right text-[12.5px] tabular-nums text-ink-secondary @max-[380px]/find:order-last @max-[380px]/find:basis-full @max-[380px]/find:empty:hidden">
           {loading ? t("chatFind.searching") : resource.error ? "" : query.trim() ? (hits.length ? t("chatFind.position", { index: index + 1, count: hits.length }) : t("chatFind.none")) : ""}
         </span>
         <IconButton icon={ChevronUp} name={t("chatFind.previous")} onClick={() => move(-1)} disabled={!hits.length} />

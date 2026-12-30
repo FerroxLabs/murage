@@ -276,6 +276,7 @@ export interface ReflectBot { id: string; name?: string; threadIds: readonly str
    *  route's doubled recheck gates: a changed choice waits SUPPORT_RECHECK_MS, never the doubled wait */
   routeStamp?: () => string }
 export interface ResolvedRoute {
+  learningConnection?: string;
   fingerprint: string; engine: string; driverKind?: string; kind: "cli" | "http"; model: string; providerRoute?: ProviderTurnRoute;
   probeRequired?: boolean;
   textOnlyTurn?: (input: TextOnlyTurnInput) => Promise<TextOnlyTurnResult>;
@@ -1406,7 +1407,7 @@ async function driveRun(deps: ReflectDeps, bot: ReflectBot, signal: AbortSignal,
     outcome = await attemptFamily(deps, bot, run.runId, family, route, signal);
     if (outcome.status === "uncertain" && signal.aborted) return outcome;
     // a read that moved is retried on the next idle pass, not here: the thread is likely still being written to (2.4)
-    if (outcome.reason === "read-moved") return outcome;
+    if (outcome.reason === "read-moved" || outcome.reason === "learning-wait") return outcome;
   }
   settleRun(deps, bot.id);
   return outcome;
@@ -1591,6 +1592,7 @@ async function attemptFamily(deps: ReflectDeps, bot: ReflectBot, runId: string, 
     reportMemoryUsage({ prompt_tokens: got.usage?.inputTokens, completion_tokens: got.usage?.outputTokens, replyBytes: Buffer.byteLength(got.text), engineRun: true });
     return got.text;
   };
+  extractor.learningConnection = route.learningConnection;
   const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, withDeadline.deadlineAt - now))]);
   const key = attemptKey(bot.id, runId, family, attempt);
   activeAttempts.add(key);
@@ -1610,6 +1612,10 @@ async function attemptFamily(deps: ReflectDeps, bot: ReflectBot, runId: string, 
   requestSignal.removeEventListener("abort", aborted);
   activeAttempts.delete(key);
   // the lease's early gate check refused before any reservation: that is the same read move the adapter would have thrown
+  if (box.leaseRefusal === "learning-wait") {
+    const deferred = deferBusy(bot.id, runId, family, attempt, rec0.state, run0);
+    return { ...deferred, reason: "learning-wait" };
+  }
   if (box.leaseRefusal === "memory-changed" && box.transportError === undefined) box.transportError = readMoved(movedKind);
   // a busy lock (another connection held it past 50 ms) released nothing: the attempt is deferred as it was, with no read move and nothing
   // spent from READ_MOVE_BUDGET (r8 Change 5)
@@ -1636,10 +1642,11 @@ async function attemptFamily(deps: ReflectDeps, bot: ReflectBot, runId: string, 
 }
 
 /** A busy lock at the gate: the family goes back to `restore` untouched (no readMoves, no attempt), and the next idle pass tries again. */
-function deferBusy(botId: string, runId: string, family: Family, attempt: number, restore: FamilyStateName): ReflectOutcome {
+function deferBusy(botId: string, runId: string, family: Family, attempt: number, restore: FamilyStateName, unstarted?: RunRecord): ReflectOutcome {
   return mutateReflect(botId, (s): ReflectOutcome => {
     const r = s.run, f = r?.families[family];
     if (!r || r.runId !== runId || !f || f.attempt !== attempt) return { status: "idle" };
+    if (unstarted) r.deadlineAt = unstarted.deadlineAt;
     f.state = restore; f.transport = undefined;
     return { status: "uncertain", reason: "busy", runId, botId };
   });

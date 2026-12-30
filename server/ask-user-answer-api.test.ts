@@ -17,6 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { refusedSendsPath } from "./refused-sends.ts";
 import { fixtureDisplayReply, fixtureMessageEvidence } from "./testing/display-fixture.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -632,6 +633,42 @@ SendStore.prototype.markStopped=function(threadId,keepWaiting){const out=__stopp
     await quiet(1500);
     expect(turnsWith(bot.threadId, ANSWER_TEXT)).toEqual([]);
   }, 90000);
+
+  it("keeps both conversations waiting after an interrupted save", async () => {
+    const first = await createBot("First garden", "queues"), next = await createBot("Second garden", "queues");
+    const { requestId } = await openCard(first, "garden question");
+    expect((await answer(first.threadId, requestId)).body.queued).toBe(true);
+    arm("hold");
+    const send = (text: string, sendId: string) => api("POST", `/api/bots/${next.id}/messages`, { threadId: next.threadId, text, sendId, noSteer: true });
+    expect((await send("Read the plan", "garden-plan-entry")).status).toBe(202);
+    await expect.poll(() => turnsWith(next.threadId, "Read the plan").length, { timeout: 15000 }).toBe(1);
+    const text = "Read the next page";
+    const waiting = await send(text, "garden-page-entry");
+    expect(waiting.body.queued).toBe(true);
+    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
+    const stop = (id: string) => api("POST", `/api/bots/${id}/interrupt`, { all: true }).catch(() => undefined);
+    const notes = () => readFileSync(refusedSendsPath(fixture.info.dataDir), "utf8");
+    try {
+      expect(db.prepare("SELECT length(queue_id) AS size FROM owner_sends WHERE thread_id=? AND status='queued'").get(first.threadId)).toEqual({ size: 76 });
+      db.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
+      const a = await stop(first.id);
+      expect(a?.body).toMatchObject({ stopped: 0 });
+      const b = stop(next.id);
+      await expect.poll(() => notes().includes(waiting.body.queueId), { timeout: 15000 }).toBe(true);
+      const gone = new Promise(resolve => fixture.child.once("exit", resolve));
+      fixture.child.kill("SIGKILL");
+      await gone;
+      await b;
+    } finally { db.close(); }
+    await fixture.restart();
+    await connect();
+    await quiet(1500);
+    const pending = (await api("GET", "/api/bots?messages=0")).body.pendingSends;
+    expect({ first: pending?.[first.threadId], next: pending?.[next.threadId],
+      starts: [turnsWith(first.threadId, ANSWER_TEXT).length, turnsWith(next.threadId, text).length] }).toMatchObject({
+      first: [{ state: "refused", text: ANSWER_TEXT }], next: [{ state: "refused", text }], starts: [0, 0],
+    });
+  }, 60000);
 
   it("Stop while the answer waits, then a restart: the answer is a chip (Send again / Dismiss) and never runs by itself", async () => {
     const bot = await createBot("Ask stop held", "queues");

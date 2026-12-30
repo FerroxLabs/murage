@@ -1,38 +1,43 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { execFileSync } from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { build, preview, type InlineConfig, type Plugin, type PreviewServer } from "vite";
+import { preview, type PreviewServer } from "vite";
 import { TERMS_VERSION } from "../../shared/terms";
 import { safeWipeSync } from "../../server/testing/safe-wipe.mjs";
+import { REPO_ROOT } from "./rig";
 import { expect, test } from "./page-error-guard";
 
 test.use({ serviceWorkers: "block" });
+
+// Release each build's module graph before building the next version.
+function buildRelease(dir: string, base: string) {
+  execFileSync(process.execPath, [join(REPO_ROOT, "node_modules/vite/bin/vite.js"), "build", "--outDir", dir, "--base", base, "--logLevel", "error"], {
+    cwd: REPO_ROOT, stdio: "inherit",
+  });
+}
+
+let outDir: string, updatedDir: string;
+test.beforeAll(async () => {
+  outDir = await mkdtemp(join(tmpdir(), "murage-stale-chat-chunk-"));
+  updatedDir = join(outDir, "updated");
+  buildRelease(outDir, "/");
+});
+test.beforeAll(() => buildRelease(updatedDir, "/updated/"));
+test.afterAll(() => { if (outDir) safeWipeSync(outDir); });
 
 for (const [title, scriptOnly] of [
   ["a stale chat chunk reloads once after saving the unsent draft and reopens the transcript", false],
   ["a stale chat script 404 after a successful fetch reloads once and keeps the unsent draft", true],
 ] as const) test(title, async ({ page }) => {
-  const outDir = await mkdtemp(join(tmpdir(), "murage-stale-chat-chunk-"));
-  const updatedDir = join(outDir, "updated");
   const oldChunk = Promise.withResolvers<void>();
   const transcriptText = "This transcript is already saved";
   const draftText = "Keep these unsent words";
   const draftKey = "murage-dr2:owner:bot:worker:worker-thread";
   let server: PreviewServer | undefined;
   try {
-    const previewAssets: Plugin = {
-      name: "uncompressed-preview-assets",
-      configResolved(config) {
-        // Vite preview serves the generated JS directly.
-        const precompress = config.plugins.find(plugin => plugin.name === "murage-precompress");
-        if (precompress) delete precompress.closeBundle;
-      },
-    };
-    const production: InlineConfig = { mode: "production", logLevel: "error", plugins: [previewAssets] };
-    await build({ ...production, build: { outDir } });
-    await build({ ...production, base: "/updated/", build: { outDir: updatedDir } });
     server = await preview({
       configFile: false, build: { outDir }, preview: { host: "127.0.0.1", port: 0 }, logLevel: "error",
     });
@@ -100,8 +105,11 @@ for (const [title, scriptOnly] of [
     });
 
     await page.addInitScript(() => { localStorage.setItem("help.seen.chat.level-chip", "1"); });
-    await page.context().setOffline(true);
-    await page.context().setOffline(false);
+    // An isolated browser returns to the host's offline state when setOffline(false) clears emulation.
+    if (!await page.evaluate(() => navigator.onLine)) {
+      const session = await page.context().newCDPSession(page);
+      await session.send("Network.overrideNetworkState", { offline: false, latency: 1, downloadThroughput: -1, uploadThroughput: -1, connectionType: "ethernet" });
+    }
     await page.goto(origin, { waitUntil: "domcontentloaded" });
     expect(await page.evaluate(() => [navigator.onLine, navigator.serviceWorker.controller])).toEqual([true, null]);
     const drawer = page.getByRole("button", { name: "Open bot list" });
@@ -114,7 +122,7 @@ for (const [title, scriptOnly] of [
     const chat = page.getByTestId("chat-column");
     const transcript = chat.getByText(transcriptText, { exact: true });
     const draft = chat.getByRole("textbox", { name: "Message Worker" });
-    const retry = chat.getByRole("button", { name: /Tap to retry/i });
+    const retry = chat.getByRole("region", { name: "This didn't open", exact: true }).getByRole("button", { name: "Try again", exact: true });
     await expect(transcript).toBeVisible();
     await expect(draft).toBeEditable();
     await expect.poll(() => page.evaluate(() => localStorage.getItem("murage.lastConversation.v1:local"))).toBe("worker");
@@ -160,6 +168,5 @@ for (const [title, scriptOnly] of [
   } finally {
     oldChunk.resolve();
     await server?.close();
-    safeWipeSync(outDir);
   }
 });

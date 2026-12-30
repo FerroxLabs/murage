@@ -15,7 +15,7 @@ export interface BoardCard { id: string; node: ReactNode }
 /** Moving a card to another column takes it out of the DOM for a moment, which drops the focus inside it. */
 const FOCUSABLE = "button, summary, textarea, a[href]";
 
-export function TodayBoard({ cards, hold, view }: { cards: readonly BoardCard[]; hold: BoardHold; view: "calm" | "detailed" }) {
+export function TodayBoard({ cards, hold, live = true, view }: { cards: readonly BoardCard[]; hold: BoardHold; live?: boolean; view: "calm" | "detailed" }) {
   const board = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [placed, setPlaced] = useState<{ key: string; plan: Plan } | null>(null);
@@ -32,7 +32,11 @@ export function TodayBoard({ cards, hold, view }: { cards: readonly BoardCard[];
     const at = last.current.findIndex((card) => card.id === over);
     const column = was.current.find((cardsOf) => cardsOf.includes(at)) ?? [];
     const above = new Set(column.slice(0, Math.max(0, column.indexOf(at))));
-    shown = last.current.map((card, i) => (above.has(i) ? card : cards.find((entry) => entry.id === card.id) ?? card));
+    shown = last.current.map((card, i) => {
+      // A focus refresh can reconnect under the pointer. Keep the space, never a stale Stop.
+      if (!live && card.id === "working") return { ...card, node: null };
+      return above.has(i) && card.node ? card : cards.find(entry => entry.id === card.id) ?? card;
+    });
   }
 
   const ids = shown.map((card) => card.id);
@@ -84,7 +88,10 @@ export function TodayBoard({ cards, hold, view }: { cards: readonly BoardCard[];
     board.current?.querySelector(`[data-today-block="${had.id}"]`)?.querySelectorAll<HTMLElement>(FOCUSABLE)[had.at]?.focus({ preventScroll: true });
   }, [moved]);
 
-  const column = (i: number): ReactNode => plan[i]?.map((at) => <div key={ids[at]} data-today-block={ids[at]}>{shown[at]!.node}</div>);
+  const column = (i: number): ReactNode => plan[i]?.map(at => {
+    const { id, node } = shown[at]!;
+    return <div key={id} data-today-block={id} style={node === null ? { height: seen.current?.heights[at] } : undefined}>{node}</div>;
+  });
   return (
     <div ref={board} data-today-view={view} {...hold.bind}
       onFocus={(event) => {

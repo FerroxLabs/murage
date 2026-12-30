@@ -11,8 +11,9 @@
 
 const REASONS = Object.freeze({
   rebuildable: "installed packages or a cache, reinstall them after a restore",
-  "file-limit": "over the 100,000-item limit for one backup",
+  "file-limit": "over the item limit for one backup",
   unreadable: "couldn't be read",
+  "vm-workspace": "keep a separate copy of documents saved only there",
   special: "not a regular file",
   "too-deep": "too many folders deep",
   "linked-folder": "a shortcut to a folder outside Murage's data folder, so its contents aren't in the backup",
@@ -30,22 +31,37 @@ const notificationFile = item => item.reason !== "unrecognised" ? null
 
 /** One sentence per folder, or [] when nothing was left out. `skipped` is
  * { count, items: [{ path, reason }], bots: { id: name } }. */
-export function backupSkippedLines(skipped) {
+export function backupSkippedLines(skipped, roster = []) {
   if (!skipped || typeof skipped !== "object" || !Number.isSafeInteger(skipped.count) || skipped.count < 1 || !Array.isArray(skipped.items)) return [];
   const bots = skipped.bots && typeof skipped.bots === "object" ? skipped.bots : {};
-  const groups = new Map();
+  const groups = new Map(), messages = new Map();
   let recovered = 0;
   for (const item of skipped.items) {
     if (item?.reason === RECOVERED_ROWS) { recovered = 1; continue; }
     if (!item || typeof item.path !== "string" || !Object.hasOwn(REASONS, item.reason)) continue;
     const bot = /^workspaces\/([^/]+)\/(.+)$/.exec(item.path);
+    // Resolve titles at display time so a deleted chat leaves no title in the backup receipt.
+    const message = /^messages\.db\/conversation (.+)\/message /.exec(item.path);
+    if (message) {
+      messages.set(message[1], (messages.get(message[1]) ?? 0) + 1);
+      continue;
+    }
     const where = bot ? (typeof bots[bot[1]] === "string" ? `${bots[bot[1]]}'s folder` : "a bot's folder") : "Murage's data folder";
     const shown = bot ? bot[2] : item.path;
     if (!groups.has(where)) groups.set(where, []);
     groups.get(where).push(`${shown} (${notificationFile(item) ?? REASONS[item.reason]})`);
   }
   const lines = [...groups].map(([where, entries]) => `Skipped ${entries.length} ${entries.length === 1 ? "item" : "items"} in ${where}: ${entries.join(", ")}.`);
-  const listed = [...groups.values()].reduce((total, entries) => total + entries.length, recovered);
+  let listed = [...groups.values()].reduce((total, entries) => total + entries.length, recovered);
+  for (const [thread, count] of messages) {
+    let title;
+    for (const owner of roster) {
+      const task = owner.tasks?.find(task => task.threadId === thread);
+      if (task || owner.threadId === thread) { title = task?.title || owner.name; break; }
+    }
+    lines.push(`Couldn't read ${count} ${count === 1 ? "message" : "messages"} in ${title ? `the chat “${title}”` : "a chat"}.`);
+    listed += count;
+  }
   if (recovered) lines.unshift(RECOVERED_ROWS_NOTICE);
   if (skipped.count > listed) lines.push(`${lines.length ? "And" : "Skipped"} ${skipped.count - listed} more ${skipped.count - listed === 1 ? "item" : "items"}. Murage has no reason listed for ${skipped.count - listed === 1 ? "it" : "them"}.`);
   if (lines.length) lines.push("Backups exclude documents saved only inside a Local VM.");
@@ -83,5 +99,17 @@ export function backupLeftOut(skipped) {
     }
   }
   const listed = unreadable + other + rebuildable, count = Math.max(skipped.count, listed);
-  return { count, listed, unlisted: count - listed, unreadable, messages, chats: chats.size, other, notifications, otherReasons: [...reasons], rebuildable, rebuildableBots: [...again], calm: rebuildable === count };
+  return { count, listed, unlisted: count - listed, unreadable, messages, chats: chats.size, other, notifications, otherReasons: [...reasons], rebuildable, rebuildableBots: [...again], calm: rebuildable === count || (skipped.ownerCount === 0 && listed === rebuildable) };
+}
+
+export function incompleteBackup(skipped) {
+  if (!Number.isSafeInteger(skipped?.count) || !skipped.count) return null;
+  const items = Array.isArray(skipped.items) ? skipped.items : [];
+  const work = items.filter(item => item?.reason !== "rebuildable");
+  const count = Number.isSafeInteger(skipped.ownerCount) && skipped.ownerCount >= work.length && skipped.ownerCount <= skipped.count
+    ? skipped.ownerCount : skipped.count - items.length + work.length;
+  if (!count) return null;
+  const path = work.find(item => item?.reason === "unreadable")?.path ?? work[0]?.path;
+  const example = typeof path === "string" && path.includes("/") && !path.startsWith("messages.db/") ? path : "Murage's data folder";
+  return `This backup is not complete. ${count.toLocaleString("en")} ${count === 1 ? "item was" : "items were"} left out${count > 1 ? ", including" : " from"} ${example}.`;
 }

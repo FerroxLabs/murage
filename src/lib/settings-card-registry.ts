@@ -46,6 +46,7 @@ const GENERAL: SettingsCard[] = [
   card("time-zone", "general", "time-zone-heading", { keywords: ["time zone", "timezone", "zone", "clock", "daylight saving", "dst", "calendar times"] }),
   card("send-key", "general", "send-key-heading", { keywords: ["sending messages", "send", "enter", "shift enter", "return key", "new line", "newline", "keyboard"], surface: "any" }),
   card("notifications", "general", "notifications-heading", { keywords: ["notifications", "sound", "sounds", "mute", "chime", "quiet hours", "at night", "night", "do not disturb", "privacy", "previews", "alert", "alerts", "notify", "ping", "badge"] }),
+  card("tips", "general", "tips-heading", { keywords: ["tips", "hints", "suggestions", "helpers"], surface: "any" }),
   card("startup", "general", "startup-heading", { keywords: ["startup", "background", "tray", "login", "sign in", "launch", "autostart", "open at login"], advanced: true }),
   card("about-me", "general", "about-me-heading", { keywords: ["about me", "profile", "who i am", "my name", "myself", "time zone", "preferences", "every bot"] }),
   card("bring-your-ai", "general", "bring-your-ai-heading", { keywords: ["bring what you already use", "bring your ai", "import", "grok bot", "chatgpt", "claude", "dots", "duet", "learn about me", "export"] }),
@@ -237,6 +238,7 @@ const CARD_NAMES: Readonly<Record<string, () => string>> = {
   "connections.bot-email": () => EMAIL_OWNER_COPY.sectionTitle,
   // The screen's own words load with it (src/locales/lazy/phone-calls); search names the card in English, as Bot email does.
   "connections.phone-calls": () => "Phone calls",
+  "general.tips": () => t("ux.helpers.tips"),
   "general.send-key": () => t("settings.sendKey.title"),
   "usage.spend-limit": () => t("ux.l2c.usage.title"),
   "usage.by-routine": () => t("settings.l6.usage.byRoutine"),

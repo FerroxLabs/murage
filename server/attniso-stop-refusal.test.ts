@@ -52,6 +52,8 @@ beforeAll(async () => {
     const driver=makeLedgerDriver(), create=driver.create;
     driver.create=async input=>{
       const instance=await create(input), adapter=instance.adapter;
+      adapter.capabilities.queueing = true;
+      adapter.steer = async (thread, text, fence) => { fence(); note({ev:'steered',thread}); return 'delivered'; };
       const subscribe=adapter.onEvent.bind(adapter), interrupt=adapter.interruptTurn.bind(adapter);
       // Terminal delivery is held separately from the close receipt: a confirmed Stop can precede the ledger freeze.
       adapter.onEvent=listener=>subscribe(event=>{if(event.type!=='turn.completed')listener(event);});
@@ -97,18 +99,32 @@ afterAll(async () => { await fixture?.close(); });
 // W16 rejected/unconfirmed. The approval attention scope the turn admitted ends closed in every
 // order (no reopened wait), and the Stop route answers 409 when its close is not confirmed (ownership retained).
 it.each([
+  ["second message", "held"], ["second message", "confirmed"], ["second message", "unconfirmed"],
   ["W14", "held"], ["W15", "confirmed"], ["W15", "legacy"], ["W16", "rejected"], ["W16", "unconfirmed"],
 ])("%s %s owner Stop vs refusal freeze: the ruling's row or Stop, and the turn's attention ends closed", async (_w, mode) => {
   writeFileSync(file("mode"), mode);
   const made = await api("POST", "/api/bots", { name: `Attention ${mode}`, modelSelection: { instanceId: "receipt", model: "ledger-1" } });
   expect(made.status).toBe(201);
-  const bot = made.body.bot, thread = bot.threadId, sendId = `attention-stop-${mode}`;
+  const bot = made.body.bot, thread = bot.threadId, sendId = `attention-stop-${_w}-${mode}`.replace(" ", "-");
   expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
   expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: thread, text: "Attention fixture", sendId })).status).toBe(202);
   await expect.poll(() => existsSync(file("ledger")) && readFileSync(file("ledger"), "utf8").includes(thread)).toBe(true);
   // The real turn admitted exactly one accepting attention scope.
   await expect.poll(() => attention(thread).filter(s => s.accepting).length).toBe(1);
   const generation = attention(thread).find(s => s.accepting)!.generation;
+  const second = _w === "second message";
+  const followUp = () => {
+    const db = new DatabaseSync(file("messages.db"), { readOnly: true });
+    try {
+      return db.prepare(`SELECT s.status, json_extract(substr(f.name,instr(f.name,char(10))+1),'$.state') AS state
+        FROM owner_sends s LEFT JOIN transcript_index_state f ON f.name>='follow_up_1029:'||s.queue_id||char(10)
+        AND f.name<'follow_up_1029:'||s.queue_id||char(11) WHERE s.thread_id=? AND s.send_id=?`).get(thread, sendId + "-second");
+    } finally { db.close(); }
+  };
+  if (second) {
+    expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: thread, text: "One more question", sendId: sendId + "-second" })).body).toMatchObject({ steered: true });
+    expect(events().filter(e => e.ev === "steered" && e.thread === thread)).toHaveLength(1);
+  }
   const stopping = api("POST", `/api/bots/${bot.id}/interrupt`, {});
   await expect.poll(() => events().some(e => e.ev === "held" && e.thread === thread)).toBe(true);
   if (mode === "confirmed" || mode === "legacy") {
@@ -123,10 +139,16 @@ it.each([
   try {
     // Decided at the freeze: a HELD (or rejected/unconfirmed) Stop is not a fact yet, so the refusal row shows now.
     expect(await rows()).toHaveLength(mode === "confirmed" ? 0 : 1);
+    if (second) expect(followUp()).toEqual(mode === "confirmed" ? { status: "refused", state: "cancelled" } : { status: "delivered", state: "open" });
   } finally {
     if (mode !== "confirmed") writeFileSync(file(thread + ".release"), "release");
   }
   if (mode !== "confirmed") expect((await stopping).status).toBe(mode === "held" || mode === "legacy" ? 200 : 409);
+  if (second) {
+    // a confirmed Stop keeps the message for the owner's Send again
+    expect(followUp()).toEqual(mode === "unconfirmed" ? { status: "delivered", state: "open" } : { status: "refused", state: "cancelled" });
+    expect((await api("GET", `/api/threads/${thread}/messages?limit=200`)).body.messages.filter((m: any) => m.text === "One more question")).toHaveLength(1);
+  }
   // Releasing or confirming the Stop later never rewrites the frozen decision.
   expect(await rows()).toHaveLength(mode === "confirmed" ? 0 : 1);
   const receipt = await api("GET", `/api/bots/${bot.id}/turn-state?threadId=${thread}&sendId=${sendId}`);

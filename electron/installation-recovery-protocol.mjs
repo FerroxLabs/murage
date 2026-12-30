@@ -1,5 +1,5 @@
 import { skippedDisplayPath } from "../shared/backup-capture-failure.mjs";
-const skipReasons = new Set(["rebuildable", "file-limit", "unreadable", "special", "too-deep", "linked-folder", "path-too-long", "unrecognised", "recovered-rows"]);
+const skipReasons = new Set(["rebuildable", "file-limit", "unreadable", "special", "too-deep", "linked-folder", "path-too-long", "unrecognised", "recovered-rows", "vm-workspace"]);
 /** A backup's list of left-out items, cleaned for display: odd names are
  * shown safely, unknown entries dropped, and only a broken count makes it
  * null. It never makes a good result invalid (Kimi audit #1). */
@@ -19,7 +19,8 @@ export function backupSkippedSummary(value) {
       if (/^[\w-]{1,160}$/.test(id) && shown) bots[id] = shown;
     }
   }
-  return { count: value.count, items, bots };
+  const ownerCount = value.ownerCount;
+  return { count: value.count, items, bots, ...(Number.isSafeInteger(ownerCount) && ownerCount >= 0 && ownerCount <= value.count ? {ownerCount} : {}) };
 }
 const operations = new Set(["backup", "inspect", "plan-restore", "restore", "rollback", "memory-downgrade", "memory-step-back", "review", "activate", "backup-encrypted", "inspect-encrypted", "restore-encrypted-new"]);
 const fields = ["path", "sha256", "snapshotId", "status", "previousDataDir", "receipt", "retainedCandidate", "activationAvailable", "reviewHash", "activationId", "connectionProfileId", "engines", "schedules", "pendingWork", "notice"];
@@ -78,7 +79,7 @@ export function recoveryDesktopSummary(result) {
   }
   // What a backup left out of a bot's folder (audit A-01): a bounded list of
   // paths inside the data folder, so the page can list them in plain words.
-  if(result.skipped!==undefined&&["backup","backup-encrypted","inspect-encrypted","plan-restore"].includes(result.operation)){
+  if(result.skipped!==undefined&&["backup","backup-encrypted","inspect","inspect-encrypted","plan-restore"].includes(result.operation)){
     const skipped=backupSkippedSummary(result.skipped);if(skipped)summary.skipped=skipped;
   }
   for (const key of fields) {

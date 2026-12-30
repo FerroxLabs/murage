@@ -8,6 +8,8 @@
  * app restart without asking the model to interpret the request again.
  */
 
+export const ROUTINE_UNSAVED = "This routine isn't set up yet. Try again.";
+
 export type RoutineRequestRunOn = "ember" | "cloud";
 
 export type RoutineRequestSchedule =

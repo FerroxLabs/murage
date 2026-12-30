@@ -1,3 +1,4 @@
+import { ROUTINE_UNSAVED } from "../../shared/routine-request";
 import { PHONE_COPY } from "../../shared/phone-copy";
 import { isSkillSwitchAction, skillSwitchAllowLabel } from "../../shared/skill-request";
 // Copyright 2026 Ferrox Labs
@@ -84,7 +85,7 @@ export function pendingOf(m: Message): Pending {
     allowKey: m.card!.allowKey,
     exactAllowKey: m.card!.exactAllowKey,
     detail: m.card!.subtitle,
-    held: m.card!.held,
+    held: m.card!.held === ROUTINE_UNSAVED ? t("automations.routineUnsaved") : m.card!.held,
   };
 }
 

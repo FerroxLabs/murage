@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import "../../shared/win-hide-child-process.mjs";
+import { toolArgumentProblem } from "../mcp-tool-schema.ts";
 import { NotModelRequest } from "../../shared/engine-transport.ts";
 import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
+import { transportChildEnv } from "../turn-credential.ts";
 import { sendProxyFrame, proxyTransportLost, collectProxyUpstream } from "../proxy-turn-release.ts";
 // First-party Android phone MCP server. It deliberately accepts physical USB
 // devices only: no emulators, wireless debugging, network ADB, or Tailscale.
@@ -56,7 +58,7 @@ export async function runAdb(args: string[], options: { binary?: boolean; timeou
   const adb = resolveAdbPath();
   if (!adb) throw new Error("Android platform tools are unavailable. Reopen Murage or install adb.");
   return new Promise((resolve, reject) => {
-    const child = spawn(adb, [...args], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const child = spawn(adb, [...args], { env: transportChildEnv(), stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     const stdout = collectProxyUpstream("phone", child.stdout);
     const stderr = collectProxyUpstream("phone", child.stderr);
     void stdout.catch(() => child.kill());
@@ -414,7 +416,10 @@ async function handle(message: Json) {
   if (method === "tools/list") return ok(id, { tools: TOOLS });
   if (method === "tools/call") {
     const name = String(params.name ?? "");
-    if (!TOOLS.some((tool) => tool.name === name)) return rpcError(id, -32602, `Unknown tool: ${name}`);
+    const tool = TOOLS.find(t => t.name === name);
+    if (!tool) return rpcError(id, -32602, `Unknown tool: ${name}`);
+    const problem = toolArgumentProblem(params.arguments, tool.inputSchema);
+    if (problem) return ok(id, textResult(problem, true));
     const batch = { cancelled: false };
     if (name === "batch") pendingBatches.set(id, batch);
     try {

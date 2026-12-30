@@ -16,11 +16,11 @@ export function say(text: TodayText): string {
   return t(key as LocaleKey, text.params);
 }
 
-/** The lead line's parts (leadLine) as one sentence: "{n} need you · {n} working · {n} routines ran, {n} did not
+/** The lead line's parts (leadLine) as one sentence: "{n} bots working · {n} need you · {n} routines ran, {n} did not
  *  finish." Parts at 0 are already dropped; the quiet line is a sentence of its own. */
 export function leadSentence(parts: readonly TodayText[]): string {
   const named = (...names: string[]) => parts.filter((part) => "key" in part && names.some((name) => part.key === `ux.l2a.today.lead.${name}`)).map(say);
-  const line = [...named("need"), ...named("working"), named("ran", "failed").join(", ")].filter(Boolean).join(" · ");
+  const line = [...named("bots", "need"), named("ran", "failed").join(", ")].filter(Boolean).join(" · ");
   return line ? `${line}.` : named("quiet").join("");
 }
 

@@ -6,17 +6,18 @@
 // the gate (core.ts) let go of Murage's own servers, which had answered at once, or refused the delegated turn.
 // Real Fuigo driver, real mount relay and server processes; the engine is the fake one with FAKE_ACP_MCP_BATCH=1, which lists servers
 // as the real 1.0.53 was measured to. The same rows on the real binary: fuigo-slow-server-real-1027.test.ts.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ensureDirs } from "../../config.ts";
+import { DATA_DIR, ensureDirs, NATIVE_DIR } from "../../config.ts";
 import type { ProviderDriver, ProviderInstance } from "../../contracts.ts";
 import { fixtureBotFolder } from "../../testing/bot-folder-fixture.ts";
 import { removeTempDirSync } from "../../testing/cleanup.ts";
 import { recordEvents, type EventRecorder } from "../../testing/events.ts";
-import { bindFixtureAdapter } from "../../testing/mcp-admission-fixture.ts";
+import { refusalLineFor } from "../../ledger-refusal-line.ts";
+import { bindFixtureAdapter, fixtureMountTurn } from "../../testing/mcp-admission-fixture.ts";
 import { setWarmAcpReuseSource } from "../warm-acp-reuse-flag.ts";
 import { setWarmS2rSource } from "../warm-s2r-flag.ts";
 import { resetAcpMcpReadinessForTests, type AcpConfig } from "./core.ts";
@@ -32,6 +33,7 @@ let started = 0;
 const say = value => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\\n");
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
   const m = JSON.parse(line);
+  if (kind === "exit") process.exit(0);
   if (m.method === "initialize") kind === "mute" || kind === "once" && hang && started++ || say({ id: m.id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } } });
   else if (m.method === "tools/list") { if (kind === "errors") say({ id: m.id, error: { code: -32601, message: "Method not found" } }); if (lists) say({ id: m.id, result: { tools: [{ name: "proof_echo", inputSchema: { type: "object", properties: {} } }] } }); }
   else if (m.method === "tools/call") say({ id: m.id, result: { content: [{ type: "text", text: "ECHO" }] } });
@@ -77,15 +79,20 @@ async function firstTurn(row: Row, engine: Record<string, string> = { FAKE_ACP_M
     await instance.adapter.awaitTurnTeardown?.("fuigo-slow", first.turnId);
     resume = { resumeCursor: (recorder.events as unknown as Array<Record<string, any>>).findLast(e => e.type === "session.started")?.sessionId };
     if (row.hungFirst) rmSync(join(home, "hang")); else writeFileSync(join(home, "hang"), "");
-    writeFileSync(tools, "");
+    writeFileSync(rpc, ""); writeFileSync(tools, "");
   }
+  const info = vi.spyOn(console, "info");
   const warned = vi.spyOn(console, "warn"), sentAt = Date.now();
   const { turnId } = await send(resume);
   const done = await recorder.until(e => e.type === "turn.completed" && e.turnId === turnId, 40_000) as unknown as { ok: boolean };
   const events = (recorder.events as unknown as Array<Record<string, any>>).filter(e => e.turnId === turnId);
   return {
     ok: done.ok,
+    turnId,
+    gate: info.mock.calls.map(call => String(call[0])).find(line => line.startsWith("acp mcp gate ")),
+    refused: events.some(e => e.type === "runtime.error" && e.message === "I stopped this turn because required tools are unavailable."),
     tookMs: Date.now() - sentAt,
+    accepted: info.mock.calls.filter(call => String(call[0]) === "[mount-relay] connection=2 accepted").length,
     letGo: warned.mock.calls.map(call => /mount unavailable mount="([^"]+)"/.exec(String(call[0]))?.[1]).filter(Boolean),
     engines: readFileSync(spawns, "utf8").split("\n").filter(Boolean).length,
     startLimits: readFileSync(rpc, "utf8").match(/startupTimeoutMs/g) ?? [],
@@ -140,7 +147,7 @@ it.each([["the product's window", undefined], ["MURAGE_MCP_RECOVERY_MS set", "30
 }, 60_000);
 it.each([["alone", { added: MUTE }], ["beside one that was asked", { added: MUTE, stuck: HANGS }]] as Array<[string, Record<string, string>]>)("an added server Fuigo has not asked for its tools yet stays connected, as in 1.0.26: %s", async (_label, custom) => {
   const r = await firstTurn({ agents: LISTS, custom });
-  expect(r.ok).toBe(true);
+  expect(r).toMatchObject({ ok: false, prompted: false, refused: true, calls: [] });
   expect(r.notices).toEqual(["Murage couldn't use the messaging other bots for this reply."]);
 }, 60_000);
 it("Grok lets go of the same servers as in 1.0.26", async () => {
@@ -164,7 +171,7 @@ it("a server that answers tools/list with an error does not keep the silent one 
 it.skipIf(process.platform === "win32")("Murage's own check of a kept engine's tools is not Fuigo asking: a memory the new engine never got to ask is treated as in 1.0.26", async () => {
   vi.stubEnv("MURAGE_MCP_RECOVERY_MS", "9000");
   vi.stubEnv("MURAGE_ACP_POOL", "1"); setWarmAcpReuseSource(() => ({ warmAcpReuse: true })); setWarmS2rSource(() => ({ warmS2r: true }));
-  expect(await firstTurn({ agents: LISTS, memory: ONCE, keptFirst: true })).toMatchObject({ ok: true, engines: 2, notices: ["Murage couldn't use the messaging other bots and memory for this reply."] });
+  expect(await firstTurn({ agents: LISTS, memory: ONCE, keptFirst: true })).toMatchObject({ ok: false, prompted: false, refused: true, calls: [], engines: 2, notices: ["Murage couldn't use the messaging other bots and memory for this reply."] });
 }, 90_000);
 // Guards, green before the change too.
 it("guard: a delegated turn whose memory never answers is still refused, and its memory is not let go", async () => {
@@ -181,4 +188,105 @@ it("guard: every server ready costs no wait and shows no notice", async () => {
 it("guard: an added server that is slow to list while Murage's tools are usable stays connected", async () => {
   expect(await firstTurn({ agents: LISTS, custom: { added: HANGS } }, { FAKE_ACP_MCP_LIST_SLOW: JSON.stringify({ added: 600_000 }) }))
     .toMatchObject({ ok: true, calls: ["ECHO"], notices: [], chip: false });
+}, 60_000);
+
+const mounts = { agents: LISTS, memory: LISTS, browser: LISTS };
+const inventory = JSON.stringify({ agents: 46, memory: 7, browser: 28 });
+it.each([
+  ["servers exit", {}],
+  ["duplicate shims", { FAKE_ACP_MCP_DUPLICATE: "1" }],
+  ["early session notification", { FAKE_ACP_MCP_READY: "1" }],
+  ["anonymous progress", { FAKE_ACP_MCP_PROGRESS: "3", FAKE_ACP_MCP_PROGRESS_METHOD: "_fuigo/mcp/init_progress" }],
+  ["ready without inventories", { FAKE_ACP_MCP_LIST: "all:ready", FAKE_ACP_MCP_TOOL_COUNTS: "" }],
+  ["only the browser lists tools", { FAKE_ACP_MCP_LIST: "all:ready", FAKE_ACP_MCP_TOOL_COUNTS: JSON.stringify({ browser: 28 }) }],
+  ["ready with empty lists", { FAKE_ACP_MCP_LIST: "all:ready", FAKE_ACP_MCP_TOOL_COUNTS: "{}" }],
+] as Array<[string, Record<string, string>]>)("no tools after %s: the owner gets the refusal and the model gets no prompt", async (scenario, engine) => {
+  vi.stubEnv("MURAGE_ACP_MCP_READY_MS", "1500");
+  const r = await firstTurn(scenario === "servers exit" ? { agents: "exit", memory: "exit", browser: "exit" } : mounts,
+    { FAKE_ACP_MCP_LIST: "all:initializing", FAKE_ACP_MCP_TOOL_COUNTS: inventory, ...engine });
+  if (scenario === "duplicate shims") expect(r).toMatchObject({ accepted: 3, letGo: [] });
+  if (scenario === "servers exit") expect(r.letGo).toEqual(expect.arrayContaining(["agents", "browser", expect.stringContaining("memory")]));
+  expect(r).toMatchObject({ ok: false, prompted: false, refused: true, calls: [] });
+  expect(r.gate).toMatch(scenario === "only the browser lists tools"
+    ? /readiness=degraded wait=timeout .*tools=agents:0,.*:0,browser:28/ : /readiness=degraded wait=timeout .*tools=agents:0,.*:0,browser:0/);
+  expect(r.engines).toBeLessThanOrEqual(2);
+}, 60_000);
+
+it.each([false, true])("the session registers the required tools after its notification, slow browser %s", async slow => {
+  const timeline = join(home, "timeline");
+  const r = await firstTurn(mounts, { FAKE_ACP_MCP_TIMELINE: timeline, FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_LIST_READY_AFTER_MS: "1200", FAKE_ACP_MCP_TOOL_COUNTS: inventory,
+    ...(slow ? { FAKE_ACP_MCP_LIST_OVERRIDE: JSON.stringify({ browser: "initializing" }) } : {}) });
+  expect(r).toMatchObject({ ok: true, calls: ["ECHO"], notices: [], letGo: [] });
+  // The fake records both the notification and the first positive list. The wait itself must hold for the latter.
+  const registered = readFileSync(timeline, "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(e => e.event === "ready")[1];
+  const ready = readFileSync(join(NATIVE_DIR, "fuigo-slow.ndjson"), "utf8").trim().split("\n").map(line => JSON.parse(line))
+    .find(e => e.dir === "lifecycle" && e.msg.turnId === r.turnId && e.msg.event === "mcp_ready");
+  expect(Date.parse(ready.at)).toBeGreaterThanOrEqual(registered.at);
+  expect(r.gate).toContain("readiness=ready wait=ready missing=none");
+  expect(r.gate).toMatch(slow ? /tools=agents:46,.*:7,browser:0/ : /tools=agents:46,.*:7,browser:28/);
+}, 60_000);
+
+it.each(["all:ready", "{}", JSON.stringify({ agents: "ready" })])("a settled empty session reconnects once, second list %s", async list => {
+  vi.stubEnv("MURAGE_ACP_MCP_READY_MS", "900");
+  const r = await firstTurn(mounts, { FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_FIRST_LIST: "{}", FAKE_ACP_MCP_LIST: list, FAKE_ACP_MCP_TOOL_COUNTS: inventory });
+  const prompts = readFileSync(join(NATIVE_DIR, "fuigo-slow.ndjson"), "utf8").trim().split("\n").map(line => JSON.parse(line))
+    .filter(e => e.dir === "lifecycle" && e.msg.turnId === r.turnId && e.msg.event === "rpc_requested" && e.msg.method === "session/prompt");
+  const sessions = recorder!.events.filter(e => e.type === "session.started");
+  expect({ engines: r.engines, prompts: prompts.length, ok: r.ok, refused: r.refused, calls: r.calls }).toEqual(list === "all:ready"
+    ? { engines: 2, prompts: 1, ok: true, refused: false, calls: ["ECHO"] }
+    : { engines: 2, prompts: 0, ok: false, refused: true, calls: [] });
+  expect(sessions).toHaveLength(1);
+}, 60_000);
+
+it("a settled notification without a first list cannot pronounce this session ready", async () => {
+  const r = await firstTurn(mounts, { FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_LIST_UNANSWERED: "1",
+    FAKE_ACP_MCP_LIST: "all:initializing", FAKE_ACP_MCP_TOOL_COUNTS: inventory });
+  expect(r.gate).toContain("readiness=degraded wait=timeout");
+  expect(r).toMatchObject({ ok: false, prompted: false, refused: true, engines: 1 });
+}, 60_000);
+
+it.each(["stop", "refused", "launch failure", "exit"])("turn files after %s", async ending => {
+  vi.stubEnv("MURAGE_ACP_MCP_READY_MS", "900");
+  const root = join(DATA_DIR, "run", "fuigo-turn-homes"), source = join(home, ".fuigo");
+  mkdirSync(source);
+  writeFileSync(join(source, "config.toml"), '[model.fixture]\nmodel = "fixture-model"\n');
+  const spawns = join(home, "starts"), rpc = join(home, "rpc");
+  writeFileSync(spawns, ""); writeFileSync(rpc, "");
+  instance = await FuigoAgentDriver.create({ instanceId: "files", displayName: "Fuigo", enabled: true, config: { cli, fullAuto: false },
+    environment: { HOME: home, USERPROFILE: home, FUIGO_HOME: source, FUIGO_API_KEY: ["sk", "flux", "fixture"].join("-"),
+      FAKE_ACP_MODE: ending === "exit" ? "exit-on-prompt" : "happy", FAKE_ACP_MODELS: "fixture-model", FAKE_ACP_RPC_FULL_LOG: rpc,
+      FAKE_ACP_SPAWN_LOG: spawns, FAKE_ACP_MCP_FIRST_LIST: "{}", FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_CONNECT: "1",
+      FAKE_ACP_MCP_LIST: ending === "refused" ? "{}" : ending === "stop" ? "all:initializing" : "all:ready", FAKE_ACP_MCP_TOOL_COUNTS: inventory } });
+  recorder = recordEvents(instance.adapter);
+  const starts: string[][] = [], lines: string[] = [];
+  let started!: () => void;
+  const replacement = new Promise<void>(resolve => { started = resolve; });
+  const { turnId } = await instance.adapter.sendTurn(fixtureMountTurn({
+    cwd: fixtureBotFolder(), threadId: "files", text: "go", autoApprove: true, fullAccess: true, noLimits: true, hostPowerOwnerTurn: true,
+    warmIdentity: { botId: "files", audience: "owner", decidedOwner: true },
+    processStarting: () => {
+      starts.push(readdirSync(root));
+      if (starts.length === 2) started();
+      if (starts.length === 2 && ending === "launch failure") throw new Error("fixture launch failed");
+      return () => {};
+    },
+    integrations: { agents: { command: process.execPath, args: [join(home, "server.cjs"), LISTS], env: {} } },
+  } as never, verdict => lines.push(refusalLineFor(verdict)), { ownerTurn: true }));
+  if (ending === "stop") {
+    await replacement;
+    await instance.adapter.interruptTurn("files", turnId);
+  }
+  const done = await recorder.until(e => e.type === "turn.completed" && e.turnId === turnId);
+  await instance.adapter.awaitTurnTeardown?.("files", turnId);
+  expect(done).toMatchObject(ending === "stop" ? { stopReason: "cancelled" } : { ok: false });
+  expect(readFileSync(rpc, "utf8").includes('"session/prompt"')).toBe(ending === "exit");
+  expect(starts[0]).toHaveLength(1);
+  expect.soft(starts[1]).toEqual(starts[0]);
+  expect(readdirSync(root)).toEqual([]);
+  expect(existsSync(join(source, "config.toml"))).toBe(true);
+  if (ending === "refused") {
+    const message = "I stopped this turn because required tools are unavailable.";
+    expect.soft(lines).toEqual([message]);
+    expect(recorder.events.filter(e => e.type === "runtime.error").map(e => e.message)).toEqual([message]);
+  }
 }, 60_000);

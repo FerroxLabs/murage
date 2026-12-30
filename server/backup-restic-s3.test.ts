@@ -8,6 +8,7 @@ import * as attestation from "../electron/backup-restic-attestation.mjs";
 import {fileURLToPath} from "node:url";
 import { spawn } from "node:child_process";
 import { afterEach,expect,it,vi } from "vitest";
+import {createBackupRemoteHost} from "./backup-remote-host.ts";
 import { BackupRestic,resticRunner,type BackupResticOptions,type ResticRun,type ResticRunner,type ResticS3Credentials,type ResticS3Target } from "./backup-restic.ts";
 import { resticChildEnvironment,resticS3Repository,resticS3TargetSchema } from "./backup-restic-target.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
@@ -165,4 +166,80 @@ it("pending or failed attestation cannot construct credentials environment, spaw
 it("shutdown during fresh action attestation refuses dispatch and adapter zeroizes password on failure",async()=>{
  const controller=new AbortController();vi.spyOn(attestation,"trustedBackupResticExecutableAsync").mockImplementation(async()=>{controller.abort();return true;});
  const password=Buffer.from("FAKE-PASSWORD");let operationPassword:Uint8Array|undefined;const real=resticRunner("/synthetic/restic",controller.signal);const f=fixture({runner:input=>{operationPassword=input.password;return real(input);},password:async()=>password});await expect(f.adapter.connect()).rejects.toThrow();expect(operationPassword).toBeDefined();expect(operationPassword!.every(byte=>byte===0)).toBe(true);expect(spawn).not.toHaveBeenCalled();
+});
+
+it.each([["backup","bytes_done"],["restore","bytes_restored"]])("%s keeps moving beyond a minute and keeps only the result",async(command,counter)=>{
+ const actual=await vi.importActual<typeof import("node:child_process")>("node:child_process");
+ const f=fixture();
+ vi.spyOn(attestation,"trustedBackupResticExecutableAsync").mockResolvedValue(true);
+ vi.useFakeTimers({toFake:["setTimeout","clearTimeout"]});
+ try{
+  // A real pipe, with one simulated 40-second transfer per chunk.
+  vi.mocked(spawn).mockImplementation((...args:any[])=>{
+   const child=Reflect.apply(actual.spawn,undefined,args);
+   child.stdout!.on("data",()=>vi.advanceTimersByTime(40000));
+   return child;
+  });
+  const script=`for(let n=1;n<30000;n++) console.log(JSON.stringify({message_type:"status",${counter}:n,current_files:["backup.age"]}));console.log(JSON.stringify({message_type:"summary",snapshot_id:"${id}"}))`;
+  const result=await resticRunner(process.execPath)({args:["-e",script,command],cwd:f.root,password:Buffer.alloc(1),timeoutMs:60000});
+  expect(result).toMatchObject({code:0,uncertain:false,stdout:JSON.stringify({message_type:"summary",snapshot_id:id})+"\n"});
+ }finally{vi.useRealTimers();}
+});
+it.each(["backup","restore"])("%s unchanged byte counts and diagnostic chatter cannot hide a stall",async command=>{
+ vi.spyOn(attestation,"trustedBackupResticExecutableAsync").mockResolvedValue(true);
+ const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),kill:vi.fn()});
+ vi.mocked(spawn).mockReturnValue(child as never);
+ vi.useFakeTimers();
+ try{
+  const result=resticRunner(process.execPath)({args:[command],cwd:tmpdir(),password:Buffer.alloc(1),timeoutMs:60000});
+  await vi.advanceTimersByTimeAsync(0);
+  for(const n of [10,10,9]){child.stdout.write(JSON.stringify({message_type:"status",bytes_done:n,bytes_restored:n})+"\n");child.stderr.write("waiting");vi.advanceTimersByTime(20000);}
+  expect(child.kill).toHaveBeenCalledWith("SIGTERM");child.emit("close",null);expect((await result).uncertain).toBe(true);
+ }finally{vi.useRealTimers();}
+});
+
+it.each(["backup","restore"])("quit ends a moving %s child even when it ignores graceful termination",async command=>{
+ const actual=await vi.importActual<typeof import("node:child_process")>("node:child_process");
+ const controller=new AbortController(),f=fixture();
+ vi.spyOn(attestation,"trustedBackupResticExecutableAsync").mockResolvedValue(true);
+ vi.mocked(spawn).mockImplementation((...args:any[])=>{
+  const child=Reflect.apply(actual.spawn,undefined,args);
+  child.stdout!.once("data",()=>controller.abort());
+  return child;
+ });
+ const script='process.on("SIGTERM",()=>{});let n=0;setInterval(()=>console.log(JSON.stringify({message_type:"status",bytes_done:++n})),20);setTimeout(()=>process.exit(0),2400)';
+ const started=Date.now();
+ const result=await resticRunner(process.execPath,controller.signal)({args:["-e",script,command],cwd:f.root,password:Buffer.alloc(1),timeoutMs:60000});
+ expect(result).toMatchObject({uncertain:true});
+ expect(result.code).not.toBe(0);
+ expect(Date.now()-started).toBeLessThan(10000);
+});
+
+it("shutdown in the middle leaves the interrupted upload ready on the next launch",async()=>{
+ const actual=await vi.importActual<typeof import("node:child_process")>("node:child_process");
+ const controller=new AbortController(),f=fixture(),run=f.run.getMockImplementation()!;
+ vi.spyOn(attestation,"trustedBackupResticExecutableAsync").mockResolvedValue(true);
+ vi.mocked(spawn).mockImplementation((...args:any[])=>{
+  const child=Reflect.apply(actual.spawn,undefined,args);
+  child.stdout!.once("data",()=>controller.abort());return child;
+ });
+ let document:Record<string,unknown>={},enabled=false,started=0;
+ const remote=async(request:ResticRun)=>{
+  if(operation(request.args)==="backup"&&++started===1){
+   const script='console.log(JSON.stringify({message_type:"status",bytes_done:42}));setTimeout(()=>console.log(JSON.stringify({message_type:"summary",snapshot_id:"'+id+'"})),1800)';
+   return resticRunner(process.execPath,controller.signal)({...request,args:["-e",script,"backup"]});
+  }
+  if(operation(request.args)==="snapshots"&&request.args.includes("--tag"))return{code:0,stdout:"[]"};
+  return run(request);
+ };
+ const open=(signal:AbortSignal)=>createBackupRemoteHost({supported:()=>true,now:()=>0,readProtected:async()=>document,
+  updateProtected:async derive=>{document=derive(document);},selectPassword:async()=>({passwordRef:"selected"}),
+  latestReceipt:()=>enabled?f.receipt:undefined,latestVerified:async()=>({receipt:f.receipt,archivePath:f.input}),
+  createAdapter:()=>new BackupRestic({...f.options,attestationSignal:signal,runner:remote})});
+ const host=open(controller.signal),{kind,remoteRef,revision,credentialRef,...fields}=target;
+ await host.save(0,{...fields,label:"Storage",credentials});const ref=(await host.status()).remoteRef;
+ await host.selectRepositoryPassword(ref,1);await f.adapter.connect();await host.setAutomaticUpload(ref,2,true);enabled=true;
+ const stopped=await host.runAutomaticUpload();
+ const resumed=await open(new AbortController().signal).runAutomaticUpload();
+ expect([stopped.state,resumed.state,started]).toEqual(["needs-review","verified",2]);
 });

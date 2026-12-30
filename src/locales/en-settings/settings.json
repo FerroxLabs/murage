@@ -1,4 +1,5 @@
 {
+  "settings.localModels.manualCopy": "Murage couldn’t confirm the copy. On the computer running Ollama, save the first two lines in a file named Modelfile. Run the last line from that folder.",
   "settings.mode.note": "Show every setting, including the detailed ones for each bot, your apps and the AI behind your bots. Turn it off for a simpler view. Nothing is deleted either way.",
   "settings.mode.moreHidden": "More settings are in Advanced mode.",
   "settings.mode.setInAdvanced": "Set in Advanced",

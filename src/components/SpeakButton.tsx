@@ -1,3 +1,5 @@
+import { isFluxCheckReason } from "../../shared/flux-refusal";
+import { fluxCheckLine } from "../../shared/flux-refusal-copy";
 import { Loader2, Square, Volume2 } from "lucide-react";
 
 import { speaker } from "@/lib/tts";
@@ -59,7 +61,7 @@ export function SpeakButton({
     >
       {preparing ? <Loader2 size={14} className="animate-spin" /> : mine ? <Square size={14} className="fill-current" /> : <Volume2 size={14} />}
     </button>
-    {reply.notice && reply.noticeThreadId === threadId && reply.noticeMessageId === messageId && <span role="status" className="text-xs text-ink-secondary">{t(`ux.d24.${reply.notice}`)}</span>}
+    {reply.notice && reply.noticeThreadId === threadId && reply.noticeMessageId === messageId && <span role="status" className="text-xs text-ink-secondary">{isFluxCheckReason(reply.notice) ? fluxCheckLine(reply.notice) : t(`ux.d24.${reply.notice}`)}</span>}
     </>
   );
 }

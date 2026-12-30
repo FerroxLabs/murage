@@ -141,7 +141,7 @@ const deliveryCode = (error: unknown): DeliveryCode | undefined => {
 export async function decideWithFreshAuth(
   post: (extra?: Record<string, unknown>) => Promise<unknown>,
   context: DecideContext,
-  report: { onError?: (message: string, code?: FreshAuthCode | DeliveryCode) => void; /** The answer was posted (after a signed retry too). */ onSuccess?: (body: unknown) => void; showError: (error: unknown) => void },
+  report: { onReply?: (body: unknown) => void; onError?: (message: string, code?: FreshAuthCode | DeliveryCode) => void; /** The answer was posted (after a signed retry too). */ onSuccess?: (body: unknown) => void; showError: (error: unknown) => void },
 ): Promise<void> {
   const key = context.decision ? `${context.threadId}\n${context.requestId}` : "";
   const sort = (error: unknown, shown: boolean) => {
@@ -166,5 +166,8 @@ export async function decideWithFreshAuth(
   if (key && !joined) pendingAllows.set(key, run);
   const outcome = await run;
   if (outcome.failed) sort(outcome.error, Boolean(joined));
-  else report.onSuccess?.(outcome.body);
+  else if (report.onReply) report.onReply(outcome.body);
+  else if (context.decision && (outcome.body as { outcome?: unknown } | null)?.outcome === "rejected") {
+    sort(new Error(t("approveAll.review.result.rejected")), Boolean(joined));
+  } else report.onSuccess?.(outcome.body);
 }

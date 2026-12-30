@@ -24,7 +24,9 @@ import {
 } from "./QuestionCard";
 import type { QuestionAnswer, QuestionSpec } from "../../shared/questions";
 import { folderTrustDecision, folderTrustQuestion } from "../../shared/folder-trust";
-import type { OptionCardData } from "@/state/store";
+import { normalizeAudienceWire, type OptionCardData } from "@/state/store";
+import { cardAnswerLines } from "@/lib/card-answer-line";
+import { wireThread } from "../../server/transcript-page.ts";
 
 const read = (file: string) => readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8");
 
@@ -124,6 +126,39 @@ describe("picking", () => {
     expect(draftAnswers([strict], drafts({ q1: ["Summary"] }, { q1: "sneaky" }))).toEqual([{ id: "q1", selected: ["Summary"] }]);
   });
 
+  it("shows a unique one-tap answer as the option and keeps typed or ambiguous words under Other", () => {
+    const answered = { answered: "answer" as const, questions: [format] };
+    const picked = render(answered, { answerText: "Detailed" });
+    expect(picked).toMatch(/role="radio" aria-checked="true"[^>]*>(?:(?!<\/button>).)*Detailed/s);
+    expect(picked).not.toContain('value="Detailed"');
+    for (const text of ["detailed", "Detailed ", "My own words"]) {
+      expect(render(answered, { answerText: text })).toContain(`value="${text}"`);
+    }
+    const duplicate = { ...format, options: [{ label: "Same" }, { label: "Same" }] };
+    expect(render({ ...answered, questions: [duplicate] }, { answerText: "Same" })).toContain('value="Same"');
+    expect(render({ ...answered, answers: [{ id: format.id, selected: [], other: "Detailed" }] }, { answerText: "Detailed" })).toContain('value="Detailed"');
+  });
+
+  it("keeps a label typed under Other distinct from a tap after transcript reload", () => {
+    const seq = { threadNumbered: () => false, newestSeq: () => 0, messageSeq: () => null };
+    const reload = (answer: QuestionAnswer) => {
+      const messages = [
+        { id: "ask", role: "bot", kind: "options", card: card({ questions: [format], answered: "answer", answerAsSend: true, answers: [answer] }) },
+        { id: "reply", role: "user", kind: "text", queueId: "answer-ask-1", text: "Detailed" },
+      ];
+      const page = wireThread(seq, "thread", { messages }, { ownerOnly: true });
+      const rows = normalizeAudienceWire(JSON.parse(JSON.stringify(page))).messages;
+      const markup = render(rows[0].card, { answerText: cardAnswerLines(rows).words.get("ask") });
+      return { markup, answers: page.messages[0].card?.answers };
+    };
+    const typed = reload({ id: format.id, selected: [], other: "Detailed" });
+    expect(typed.markup).toContain('value="Detailed"');
+    expect(typed.answers).toEqual([{ questionHandle: "q.0", optionHandles: [] }]);
+    const tapped = reload({ id: format.id, selected: ["Detailed"] });
+    expect(tapped.markup).not.toContain('value="Detailed"');
+    expect(tapped.answers).toEqual([{ questionHandle: "q.0", optionHandles: ["o.0.1"] }]);
+  });
+
   it("seeds the inputs from an answer already given, so an answered card shows it", () => {
     const answers: QuestionAnswer[] = [
       { id: "q1", selected: [], other: "mine" },
@@ -165,6 +200,9 @@ describe("the keyboard", () => {
 
 describe("where the card stands", () => {
   it("reads its state from the persisted card alone", () => {
+    for (const settledOutcome of ["answered", "skipped", "expired", "closed"] as const) {
+      expect(render({ answered: "«redacted»", settledOutcome })).toContain(`data-question-state="${settledOutcome}"`);
+    }
     expect(questionCardState(card())).toBe("open");
     expect(questionCardState(card({ answered: "answer" }))).toBe("answered");
     expect(questionCardState(card({ answered: "skipped" }))).toBe("skipped");

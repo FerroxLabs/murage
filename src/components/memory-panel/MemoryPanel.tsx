@@ -17,7 +17,7 @@ import { indexNoteSentence, workerSentence } from "@/lib/memory-words";
 import { groupRows, isGrouped, learningLine, marked, panelState, PLAIN, readDetails, rowMeta, rowText, whenWords, writeDetails, type PanelFilters } from "@/lib/memory-panel";
 import { useDesktopSurface } from "@/lib/use-surface";
 import { useKeyboardHints } from "@/lib/use-keyboard-hints";
-import { notePlace, type CoreNote } from "@/lib/memory-notes";
+import { forgetHeldHere, forgetLeft, notePlace, type CoreNote } from "@/lib/memory-notes";
 import type { MemoryListRow } from "../../../shared/memory";
 import type { MemoryAudience, MemoryInspection } from "../MemoryReview";
 import { BotAvatar } from "../Avatar";
@@ -184,10 +184,18 @@ function MemoryView({ hidden, botId, threadId, frame, onNavigate, everyBot, setE
     const timer = setInterval(() => void loadStatus(), CLEARING_LOOK_MS);
     return () => clearInterval(timer);
   }, [active, line, loadStatus]);
-  const clearing = useRef<MemoryStatus | null>(null);
+  const clearing = useRef<MemoryStatus | null>(null), shown = useRef(line);
+  shown.current = line;
   useEffect(() => {
     if (!line?.clearing) { clearing.current = status; return; }
-    if (status && status !== clearing.current && !status.deletion?.pending && !status.forget?.bots.length && !status.forget?.pending?.length) say({ text: t("memoryPanel.forget.done") });
+    if (!status || status === clearing.current || forgetHeldHere(status)) return;
+    const { about } = line;
+    // the clean-up here is over: the memory itself says whether its own copy at Flux is. No answer: asked again at the next look
+    void (about ? inspectMemory(about.id, about.version) : Promise.resolve(status)).then(now => {
+      if (!live.current || shown.current !== line) return;
+      const left = forgetLeft(now, line.text);
+      say(left ? { text: left, stay: true } : { text: t("memoryPanel.forget.done") });
+    }, () => undefined);
   }, [line, say, status]);
   const checkAgain = async ({ id, version } = unanswered[0]!, lost = false, cause?: unknown) => {
     const changed = memoryChanged(cause), refused = changed || refusedBy(cause);
@@ -201,7 +209,7 @@ function MemoryView({ hidden, botId, threadId, frame, onNavigate, everyBot, setE
       markForget(botId, { id, version }, false);
       if (!refused && isForgotten(answer)) {
         forgotten(id);
-        if (live.current) say({ text: t("memoryPanel.forget.pending", { name }), clearing: true });
+        if (live.current) say({ text: t("memoryPanel.forget.pending", { name }), clearing: true, about: { id, version } });
         return;
       }
       if (!live.current || before !== memoryRevision()) return;
@@ -220,10 +228,11 @@ function MemoryView({ hidden, botId, threadId, frame, onNavigate, everyBot, setE
   const retryForget = async () => {
     setBusy(true);
     try {
-      const answer = await ask({ action: "forget-retry" }) as Pick<MemoryStatus, "forget">;
+      const answer = await ask({ action: "forget-retry" }) as Pick<MemoryStatus, "forget" | "fluxOpen">;
       if (live.current && answer.forget) {
         setNotebook(false);
-        if (!answer.forget.bots.length && !answer.forget.pending?.length) say({ text: t("memorySettings.forgetHeld.finished") });
+        const left = forgetLeft({ ...answer.forget, fluxOpen: answer.fluxOpen });
+        if (!forgetHeldHere(answer)) say(left ? { text: left, stay: true } : { text: t("memorySettings.forgetHeld.finished") });
       }
       await loadStatus();
     } catch { if (live.current) { void loadStatus(); say({ text: t("memorySettings.forgetHeld.title"), alert: true, stay: true }); } }

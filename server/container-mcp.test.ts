@@ -29,6 +29,7 @@ posixOnly("Local VM Cua MCP bridge", () => {
       fakeDocker,
       `#!${process.execPath}
 const fs = require('node:fs'), rl = require('node:readline');
+fs.writeFileSync(process.env.FIXTURE_ENV_FILE, JSON.stringify(Object.keys(process.env).filter(name => /^MURAGE_(CONTROL_TOKEN|CRED_FILE|CRED_SERVER|RELEASE_TOKEN)$/i.test(name))));
 fs.writeFileSync(process.env.FIXTURE_ARGS_FILE, 'ARGS:' + process.argv.slice(2).join(' ') + '\\n');
 rl.createInterface({ input: process.stdin }).on('line', line => {
   fs.writeFileSync(process.env.FIXTURE_INPUT_FILE, line);
@@ -47,7 +48,8 @@ rl.createInterface({ input: process.stdin }).on('line', line => {
       [fileURLToPath(new URL("./container-mcp.ts", import.meta.url)), "docker", CONTAINER, CUA_SOCKET],
       {
         windowsHide: true,
-        env: { ...process.env, MURAGE_EXTRA_PATH: bin, FIXTURE_ARGS_FILE: argsFile, FIXTURE_INPUT_FILE: inputFile, NODE_NO_WARNINGS: "1" },
+        env: { ...process.env, MURAGE_CONTROL_TOKEN: "fixture", MURAGE_CRED_FILE: "fixture", MURAGE_CRED_SERVER: "computer",
+        FIXTURE_ENV_FILE: join(bin, "names.json"), MURAGE_EXTRA_PATH: bin, FIXTURE_ARGS_FILE: argsFile, FIXTURE_INPUT_FILE: inputFile, NODE_NO_WARNINGS: "1" },
         stdio: ["pipe", "pipe", "pipe"],
       },
     );
@@ -68,6 +70,7 @@ rl.createInterface({ input: process.stdin }).on('line', line => {
     // response; subsequent EOF seals the consuming lease and exits terminally.
     expect(result.code).toBe(1);
     expect(boundProxyTerminal(child)).toMatchObject({ error: { code: -32099, data: { terminal: true } } });
+    expect(JSON.parse(await readFile(join(bin, "names.json"), "utf8"))).toEqual([]);
     // C11 6.1 I1: the child sees a bridge id; every other byte remains the caller's.
     // MAIN RULING INT-CONFLICT-DEFAULT eb01447e7d: the runtime must answer
     // the request, not echo a colliding server request. Check both actual wires.

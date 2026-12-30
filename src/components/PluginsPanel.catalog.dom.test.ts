@@ -6,6 +6,9 @@ import { act, createElement as h } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanup, installDOMHarness, mount, settle } from "../testing/dom-harness";
 import { PluginsPanel } from "./PluginsPanel";
+import { setLocale, t } from "../lib/i18n";
+import { ConnectorCard } from "./ConnectorCard";
+import type { Message } from "../state/store";
 import { initialState } from "../state/store";
 import type { AppCard } from "../lib/app-catalog";
 
@@ -55,6 +58,18 @@ it.each(["gmail", "googlecalendar", "slack", "buffer"])("shows on-use sign-in ch
   await settle();
   expect(renderedSlugs()).toEqual([slug]);
   expect(document.body.textContent).toContain("Murage checks this app when it is used.");
+});
+
+it.each(["outlook", "gmail"])("explains work approval only for Outlook when %s sign-in fails", async slug => {
+  const app = { ...card(slug), label: slug };
+  respond([app]);
+  stub.inventory.mockResolvedValue({
+    services: { [slug]: { connected: false, status: "FAILED" } }, apps: { [slug]: app }, authoritative: true,
+  });
+  mount(h<{ embedded?: boolean }>(PluginsPanel, { embedded: true }));
+  await settle();
+  expect(document.body.textContent).toContain("Authorization failed");
+  expect(document.body.textContent!.includes("If your work account needs approval, ask your Microsoft 365 admin to approve the Outlook permissions shown at sign-in. Then try connecting again.")).toBe(slug === "outlook");
 });
 
 describe("rendered marketplace duplicate cards", () => {
@@ -138,4 +153,73 @@ it("uses the supplied logo before trying the app's icon and finally its initial"
   act(() => logo.dispatchEvent(new Event("error")));
   expect(container.querySelector("img")).toBeNull();
   expect(container.querySelector(".lk-row-lead")?.textContent).toBe("C");
+});
+
+it.each([
+  ["outlook", "Admin approval required", true],
+  ["outlook", "AADSTS90094: Admin consent is required.", true],
+  ["outlook", "access_denied", false],
+  ["outlook", "Administrator denied consent", false],
+  ["outlook", "Consent required", false],
+  ["gmail", "Admin approval required", false],
+] as const)("offers an admin note for %s only on explicit approval errors (%s)", async (slug, statusReason, needed) => {
+  const app = { ...card(slug), label: slug };
+  respond([app]);
+  stub.inventory.mockResolvedValue({
+    services: { [slug]: { connected: false, status: "FAILED", statusReason } }, apps: { [slug]: app }, authoritative: true,
+  });
+  mount(h<{ embedded?: boolean }>(PluginsPanel, { embedded: true }));
+  await settle();
+  const copy = [...document.querySelectorAll("button")].find(button => button.textContent === "Copy");
+  expect(Boolean(copy)).toBe(needed);
+  if (!needed) {
+    expect(document.body.textContent).toContain("Authorization failed. Try again.");
+    return;
+  }
+  expect(document.body.textContent).toContain("Your work account needs administrator approval");
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  const old = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  try {
+    await act(async () => copy!.click());
+    expect(writeText).toHaveBeenCalledWith("Please approve the Outlook permissions shown when I sign in to Microsoft 365 for Murage.");
+  } finally {
+    if (old) Object.defineProperty(navigator, "clipboard", old);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
+it.each(["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"])("offers the note on an Outlook chat refusal in %s", async language => {
+  const message = { id: "sign-in", connector: { slug: "outlook", label: "Outlook", status: "failed",
+    error: "Your work account needs administrator approval to connect Outlook." } } as Message;
+  try {
+    expect(await setLocale(language)).toBe(language);
+    mount(h(ConnectorCard, { botId: "bot", threadId: "thread", message }));
+    await settle();
+    expect([...document.querySelectorAll("button")].some(node => node.textContent === t("common.copy"))).toBe(true);
+    expect(document.body.textContent).toContain(t("botEmail.approvalNote"));
+    if (language !== "en") expect(document.body.textContent).not.toContain(message.connector!.error);
+  } finally { await setLocale("en"); }
+});
+
+it.each(["poll", "authorize"])("offers the Outlook note when one account fails during %s", async stage => {
+  const app = { ...card("outlook"), label: "Outlook" };
+  respond([app]);
+  const reason = "Your work account needs administrator approval to connect Outlook.";
+  stub.inventory.mockResolvedValue({
+    services: { outlook: { connected: true, accounts: [
+      { id: "one", alias: "Home", status: "ACTIVE" },
+      { id: "two", alias: "Work", status: "FAILED", statusReason: stage === "poll" ? "admin_consent_required" : "access_denied" },
+    ] } }, apps: { outlook: app }, authoritative: true,
+  });
+  mount(h<{ embedded?: boolean }>(PluginsPanel, { embedded: true }));
+  await settle();
+  if (stage === "authorize") {
+    act(() => document.querySelector<HTMLButtonElement>("[data-connector-reconnect]")!.click());
+    await settle();
+    stub.api.mockRejectedValueOnce(new Error(reason));
+    act(() => document.querySelector<HTMLButtonElement>("form button[type=submit]")!.click());
+    await settle();
+  }
+  expect([...document.querySelectorAll("button")].some(node => node.textContent === "Copy")).toBe(true);
 });

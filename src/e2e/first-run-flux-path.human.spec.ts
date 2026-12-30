@@ -4,7 +4,7 @@
 import type { Page } from "@playwright/test";
 
 import { clippedText } from "./clipped-text";
-import { chiefHasSpoken } from "./first-run-chief";
+import { chiefHasSpoken, notNowBeside } from "./first-run-chief";
 import { dismissFirstRunWelcome, expect, test } from "./fixtures";
 import { launchVerificationServer } from "../../scripts/control-murage";
 import { createServer, type ViteDevServer } from "vite";
@@ -145,10 +145,10 @@ async function reachTheJobs(app: Page, flux: "connected" | "none"): Promise<void
   await app.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(app.getByRole("button", { name: "Next", exact: true })).toHaveCount(0);
   if (flux === "connected") await connectFlux(app);
-  else await app.getByRole("button", { name: "Not now", exact: true }).click();
+  else await notNowBeside(app, "Connect Flux Router").click();
   // The browser has no native notification chooser; that card settles itself.
   // Decline the team with the visible card button before choosing a first job.
-  await app.getByRole("button", { name: "Not now", exact: true }).click();
+  await notNowBeside(app, "Hire all 3 great fits").click();
   await expect(app.getByRole("checkbox", { name: new RegExp(BRIEF, "i") })).toBeEnabled();
 }
 
@@ -476,7 +476,7 @@ test.describe("the checks in this file can fail", () => {
     await choose(app, BRIEF);
     const flux = connectRow(app, FLUX_REASON);
     await expect(flux, "with no key, the brief's connect screen must ask for Flux Router").toHaveCount(1);
-    await expect(flux.getByText("Flux Router", { exact: true }), "and name it").toBeVisible();
+    await expect(flux.getByRole("img", { name: "Flux Router", exact: true }), "and name it").toBeVisible();
 
     // Preserve the original reconnect outcome through this job's actual key screen.
     await flux.getByRole("button", { name: "Connect", exact: true }).click();

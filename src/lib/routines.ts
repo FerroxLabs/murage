@@ -119,6 +119,9 @@ export interface RoutineRun {
   /** Concise, redacted question or approval reason while status is waiting. */
   attention?: string;
   cost?: number | null;
+  payer?: import("../../shared/routine-run").RoutinePayer;
+  /** Set while the run waits in line for its first folder, computer or browser. */
+  seatWait?: { kind: string; at: number };
   denials?: string[];
   /** Plain lines in this run's history: a command run without a card, when
    * its write or delete target was held in a value. Each names only the tool

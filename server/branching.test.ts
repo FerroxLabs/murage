@@ -167,7 +167,7 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
       const replies = async () => (await getBot(created.id)).messages.filter((m: Msg) => m.role === "bot" && m.kind === "text").length;
       const created = (await api("POST", "/api/bots")).body.bot;
       expect((await desktopApi("PATCH", `/api/bots/${created.id}`, {
-        modelSelection: { instanceId: "claude", model: "claude-sonnet-4-6" },
+        modelSelection: { instanceId: "claude", model: "claude@claude-sonnet-4-6" },
       })).status).toBe(200);
 
       expect((await api("POST", `/api/bots/${created.id}/messages`, { text: "abandoned question" })).status).toBe(202);
@@ -320,10 +320,15 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
       expect(midTurn.status).toBe(409);
       expect((await getBot(created.id)).messages.filter((m: Msg) => m.text === "second try")).toHaveLength(0);
 
-      // stop the turn; the queued "sneaky second" auto-runs on settle
-      // (stop-then-steer), so that drained turn must be stopped too before
-      // the thread is truly quiet enough to edit
+      // Stop holds the second send until the owner presses Send again.
       expect((await api("POST", `/api/bots/${created.id}/interrupt`)).status).toBe(200);
+      const { threadId } = bot0;
+      const held = (await api("GET", "/api/bots")).body.pendingSends[threadId];
+      expect(held).toEqual([expect.objectContaining({ text: "sneaky second", state: "refused", stopGen: expect.any(String) })]);
+      expect((await getBot(created.id)).busy).toBe(false);
+      expect((await api("POST", `/api/bots/${created.id}/messages`, {
+        threadId, text: held[0].text, sendId: held[0].sendId, resend: true, actionId: "second-again", stopGen: held[0].stopGen,
+      })).status).toBe(202);
       await waitFor(async () => {
         const b = await getBot(created.id);
         return b.busy === true && b.messages.some((m: Msg) => m.text === "sneaky second" && !m.queued);

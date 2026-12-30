@@ -3,7 +3,7 @@
 //
 // All chats in the one look (1.0.27): the shared rules at every width, in both skins and with long names, previews
 // without markdown marks, true empty and failed states, and 10,000 chats a page at a time.
-import { LOOK_WIDTHS, checkLook } from "./look-rules";
+import { LOOK_WIDTHS, checkLook, touchTargets } from "./look-rules";
 import { BOTS, bot, heightFor, noCutWords, openPage, servePage, shot, type Answer } from "./look-small-harness";
 import { expect, test, type Page } from "./page-error-guard";
 
@@ -98,6 +98,21 @@ test("previews are plain words, also where the server cut a bold run in half", a
   expect(previews.filter((text) => /\*|`|__/.test(text))).toEqual([]);
   expect(previews[5]).toBe("Good morning, Alex. Three things matter today. 1. The launch site goes live at 15:00. Orion is on it. 2. Moss needs your yes on two inv");
   expect(previews[4]).toBe('Wren: Yes. My suggestion: "Your team, ready in a minute."');
+});
+
+test("the bottom of a filter still answers above a sticky section at 320 px", async ({ page }) => {
+  const at = noon();
+  await open(page, serve(Array.from({ length: 60 }, (_, i) =>
+    chat(String(i), BOTS[i % BOTS.length]!.id, "Chat", at - i * HOUR, "Hello"))), { width: 320 });
+  await expect(main(page).locator("[data-chats-section]").first()).toBeVisible();
+  await main(page).locator("[data-chats-more]").first().click();
+  await main(page).locator("[data-box-body]").evaluate(el => { el.scrollTop = 32; });
+  await touchTargets(main(page).getByRole("group", { name: "Show only" }));
+  const unread = main(page).getByRole("button", { name: "Unread", exact: true });
+  const box = (await unread.boundingBox())!;
+  // The 36 px pill has a 44 px touch target.
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height + 3);
+  expect(await unread.getAttribute("aria-pressed")).toBe("true");
 });
 
 test("the whole row opens its chat, and a filter answers at once", async ({ page }) => {

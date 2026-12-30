@@ -13,7 +13,7 @@ import { keepAwakeOffer } from "@/lib/keep-awake";
 import { isCloudHome } from "@/lib/cloud-workspace";
 import type { CompanionState } from "../PhoneSetupFlow";
 import { DeleteRoutine } from "./RoutineSheet";
-import { RoutineBotSelect } from "./NewRoutineSheet";
+import { RoutineBotSelect, RoutineModel } from "./NewRoutineSheet";
 import { ChevronDown, SlidersHorizontal, Trash2 } from "lucide-react";
 import { CalendarLifetime, useCalendarLayer, type CalendarLayerProps } from "@/components/CalendarLayer";
 import { LayerSurface } from "@/components/LayerSurface";
@@ -521,6 +521,7 @@ export function EventEditor({ lifecycle,
     <p className="mb-1.5 font-medium">{label}</p>
     {candidates.length > 5 && !lockedBotId && <Field type="search" label={t("ux.face-g1b.searchBots")} placeholder={t("ux.face-g1b.searchBots")} value={botSearch} onChange={event => setBotSearch(event.target.value)} />}
     <RoutineBotSelect bots={candidates.filter(bot => candidates.length <= 5 || bot.id === botIds[0] || bot.name.toLowerCase().includes(botSearch.trim().toLowerCase()))} label={label} value={botIds[0]} locked={!!lockedBotId} onChange={id => setBotIds([id])} />
+    {!isRoomGoal && <RoutineModel botId={botIds[0]} runOn={runOn} />}
   </div>;
   return <LayerSurface handle={layer}>
     <div className="overlay-inset fixed inset-x-0 top-0 flex h-[var(--vvh,100dvh)] items-center justify-center bg-black/50 p-3" onMouseDown={event => event.target === event.currentTarget && close()}>
@@ -902,6 +903,7 @@ export function QuickComposer({ lifecycle,
             <div className="min-w-0 flex-1"><BotPicker bots={bots} selected={botIds} multiple onChange={botIds => edit({ botIds })} /></div>
           )}
         </div>
+        {kind === "routine" && <RoutineModel botId={botIds[0]} />}
         <div className="flex items-start gap-3">
           <FileText size={16} className="mt-2.5 shrink-0 text-ink-secondary" />
           <div className="min-w-0 flex-1">

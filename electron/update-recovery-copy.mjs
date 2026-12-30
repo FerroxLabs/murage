@@ -1,5 +1,8 @@
 export const updateRecoveryCopy = Object.freeze({
   "retry-backup": "Try again",
+  "remoteUnconfirmed": "Off-site copy not confirmed",
+  "remoteWaiting": "Murage could not confirm the off-site copy. It will try again while open.",
+  "autoPaused": "Automatic uploads paused for review.",
   "update-without-backup": "Update without a backup",
   "backup-confirm": "Update without a new backup?",
   "backup-cancel": "Cancel",
@@ -26,6 +29,9 @@ export const updateRecoveryCopy = Object.freeze({
 const translations = {
   "de": {
     "retry-backup": "Erneut versuchen",
+    "remoteUnconfirmed": "Externe Kopie nicht bestätigt",
+    "remoteWaiting": "Murage konnte die externe Kopie nicht bestätigen. Solange Murage geöffnet ist, versucht es das erneut.",
+    "autoPaused": "Automatische Uploads pausieren bis zur Prüfung.",
     "update-without-backup": "Ohne Sicherung aktualisieren",
     "backup-confirm": "Ohne neue Sicherung aktualisieren?",
     "backup-cancel": "Abbrechen",
@@ -51,6 +57,9 @@ const translations = {
   },
   "es": {
     "retry-backup": "Reintentar",
+    "remoteUnconfirmed": "Copia externa sin confirmar",
+    "remoteWaiting": "Murage no pudo confirmar la copia externa. Volverá a intentarlo mientras siga abierto.",
+    "autoPaused": "Subidas automáticas en pausa hasta que las revises.",
     "update-without-backup": "Actualizar sin copia de seguridad",
     "backup-confirm": "¿Actualizar sin una copia nueva?",
     "backup-cancel": "Cancelar",
@@ -76,6 +85,9 @@ const translations = {
   },
   "fr": {
     "retry-backup": "Réessayer",
+    "remoteUnconfirmed": "Copie distante non confirmée",
+    "remoteWaiting": "Murage n’a pas pu confirmer la copie distante. Il réessaiera tant qu’il reste ouvert.",
+    "autoPaused": "Envois automatiques suspendus pour vérification.",
     "update-without-backup": "Mettre à jour sans sauvegarde",
     "backup-confirm": "Installer la mise à jour sans nouvelle sauvegarde ?",
     "backup-cancel": "Annuler",
@@ -101,6 +113,9 @@ const translations = {
   },
   "pt-br": {
     "retry-backup": "Tentar novamente",
+    "remoteUnconfirmed": "Cópia externa não confirmada",
+    "remoteWaiting": "O Murage não conseguiu confirmar a cópia externa. Ele tentará de novo enquanto estiver aberto.",
+    "autoPaused": "Envios automáticos pausados para revisão.",
     "update-without-backup": "Atualizar sem backup",
     "backup-confirm": "Atualizar sem um novo backup?",
     "backup-cancel": "Cancelar",
@@ -126,6 +141,9 @@ const translations = {
   },
   "ja": {
     "retry-backup": "再試行",
+    "remoteUnconfirmed": "外部コピーを確認できません",
+    "remoteWaiting": "Murage は外部コピーを確認できませんでした。開いている間に再試行します。",
+    "autoPaused": "確認のため自動アップロードを一時停止しています。",
     "update-without-backup": "バックアップせずに更新",
     "backup-confirm": "新しいバックアップなしで更新しますか？",
     "backup-cancel": "キャンセル",
@@ -151,6 +169,9 @@ const translations = {
   },
   "zh": {
     "retry-backup": "重试",
+    "remoteUnconfirmed": "未确认异地副本",
+    "remoteWaiting": "Murage 无法确认异地副本。保持应用打开，Murage 会重试。",
+    "autoPaused": "自动上传已暂停，等待检查。",
     "update-without-backup": "不备份直接更新",
     "backup-confirm": "要在没有新备份的情况下更新吗？",
     "backup-cancel": "取消",
@@ -176,6 +197,9 @@ const translations = {
   },
   "hi": {
     "retry-backup": "फिर से कोशिश करें",
+    "remoteUnconfirmed": "बाहरी कॉपी की पुष्टि नहीं हुई",
+    "remoteWaiting": "Murage बाहरी कॉपी की पुष्टि नहीं कर सका। खुले रहने पर यह फिर कोशिश करेगा।",
+    "autoPaused": "जाँच के लिए अपने आप अपलोड रुका हुआ है।",
     "update-without-backup": "बिना बैकअप अपडेट करें",
     "backup-confirm": "नए बैकअप के बिना अपडेट करें?",
     "backup-cancel": "रद्द करें",

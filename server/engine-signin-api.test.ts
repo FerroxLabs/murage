@@ -4,6 +4,7 @@
 // The desktop sign-in through the real server, with the real runner from electron/ and a stand-in CLI: the routes answer
 // the desktop alone, the child gets the recipe's environment, and nothing the child prints reaches the window.
 import { POWER_BLOCK_UNWRAP_SOURCE, powerBlockTestEnv } from "./testing/power-block-test.ts";
+import { ENGINE_SIGNIN_TABLE, scopedShellCommand } from "./engine-signin-recipe.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
@@ -20,6 +21,7 @@ const CODE = "ZX9Q-48KT";
 let fixture: VerificationServer;
 let headers: Record<string, string> = {};
 const scratch = mkdtempSync(join(tmpdir(), "signin-api-"));
+mkdirSync(join(scratch, "named"));
 const seenEnv = join(scratch, "env.txt");
 const configuredKey = join(scratch, "api-key-configured");
 const accountFile = join(scratch, "account.cjs");
@@ -31,11 +33,30 @@ writeFileSync(accountFile, `
   if (process.argv[2] === "--version") console.log(own ? "2.1.358 (Claude Code)" : "wrong account");
   else console.log(JSON.stringify({ loggedIn: own }));
 `);
+const legacy = join(scratch, "legacy");
+const changed = join(scratch, "changed");
+const loggedOut = join(scratch, "logged-out");
+const competing = join(scratch, "competing.cjs");
+const otherCli = `"${process.execPath}" "${competing}"`;
+writeFileSync(competing, `
+  const fs = require("node:fs");
+  const work = process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR === ${JSON.stringify(scratch)} || process.env.CLAUDE_CODE_FORCE_WINDOWS_CREDMAN === "1";
+  const email = !work || fs.existsSync(${JSON.stringify(changed)}) ? "personal@example.org" : "work@example.org";
+  if (process.argv.at(-1) === "logout") fs.writeFileSync(${JSON.stringify(loggedOut)}, email);
+  else if (process.argv.slice(2).join(" ") === "auth status --json") console.log(JSON.stringify({ loggedIn: true, email }));
+  else if (process.argv.slice(2).join(" ") === "status --format json") console.log(JSON.stringify({ isAuthenticated: true, email }));
+  else if (["login status", "whoami"].includes(process.argv.slice(2).join(" "))) console.log("Email: " + email);
+  else if (process.argv.at(-1) === "--version") console.log("2.1.358 (Claude Code)");
+`);
 const cliFile = join(scratch, "fake-codex.cjs");
 const cli = `"${process.execPath}" "${cliFile}"`;
 writeFileSync(cliFile, `
 const fs = require('node:fs');
 const command = process.argv.slice(2).join(' ');
+if (command === 'login --help') {
+  console.log(fs.existsSync(${JSON.stringify(legacy)}) ? "codex login --with-api-key" : "codex login --device-auth");
+  process.exit(0);
+}
 if (command === '--version') {
   process.stdout.write('codex-cli 0.169.1\\n');
   process.exit(0);
@@ -44,6 +65,16 @@ if (command === 'login status' && fs.existsSync(${JSON.stringify(configuredKey)}
   process.stderr.write('API key configured - fixture\\n');
   process.exit(0);
 }
+if (command === 'login status') console.log('Logged in as two@example.org');
+if (command.endsWith('auth status --json')) {
+  console.log(JSON.stringify({ loggedIn: true, email: 'work@example.org', authMethod: 'claude.ai', orgId: 'private' }));
+  process.exit(0);
+}
+if (command === 'auth logout') {
+  process.stderr.write('private command error');
+  process.exit(1);
+}
+if (command === 'logout') fs.writeFileSync(${JSON.stringify(join(scratch, "out"))}, JSON.stringify([process.env.CODEX_HOME, process.env.SSL_CERT_FILE, process.env.FLUX_API_KEY]));
 if (command !== 'login') process.exit(0);
 fs.writeFileSync(${JSON.stringify(seenEnv)}, Object.entries(process.env).map(([key, value]) => key + '=' + value).join('\\n'));
 console.log('1. Open this link\\nhttps://auth.openai.com/codex/device\\n2. Enter this one-time code\\n${CODE}');
@@ -59,6 +90,24 @@ const askDir = () => join(fixture.info.dataDir, "ask");
 
 const hints = ["copilotAgent", "openclawAgent", "ompAgent", "hermesAgent", "piAgent", "customAcp",
   "qwenAgent", "droidAgent", "geminiAgent", "devinAgent", "kiroAgent"];
+
+/** Every engine Murage ships, next to a personal login of the same program: the key a turn of it works with, or a key its turns never get. */
+const KEY = "fixture-private-value";
+const keyed: [driver: string, name: string, used: boolean][] = [
+  ["claudeAgent", "CLAUDE_CODE_OAUTH_TOKEN", true], ["claudeAgent", "ANTHROPIC_API_KEY", false],
+  ["cursorAgent", "CURSOR_API_KEY", true], ["cursorAgent", "CURSOR_AUTH_TOKEN", true],
+  ["codex", "OPENAI_API_KEY", false], ["kiroAgent", "KIRO_API_KEY", true],
+  ["commandCodeAgent", "COMMAND_CODE_API_KEY", true], ["devinAgent", "WINDSURF_API_KEY", true],
+  ["droidAgent", "FACTORY_API_KEY", true], ["deepseekAgent", "DEEPSEEK_API_KEY", true],
+  ["clineAgent", "CLINE_API_KEY", true], ["opencodeGo", "OPENCODE_API_KEY", true],
+  ["copilotAgent", "COPILOT_GITHUB_TOKEN", true], ["copilotAgent", "GH_TOKEN", false],
+  ["geminiAgent", "GEMINI_API_KEY", true], ["geminiAgent", "GOOGLE_API_KEY", true],
+  ["museCode", "META_API_KEY", true], ["ompAgent", "MISTRAL_API_KEY", true], ["ompAgent", "KIRO_API_KEY", false],
+  ["minimax", "MINIMAX_API_KEY", true], ["grok", "XAI_API_KEY", true], ["openai-compat", "OPENAI_COMPAT_API_KEY", true],
+  ["grokAgent", "XAI_API_KEY", false], ["kimiAgent", "KIMI_API_KEY", false], ["qwenAgent", "OPENAI_API_KEY", false],
+  ["antigravityAgent", "GEMINI_API_KEY", false], ["hermesAgent", "OPENAI_API_KEY", false], ["openclawAgent", "OPENAI_API_KEY", false],
+  ["fuigoAgent", "XAI_API_KEY", false], ["piAgent", "OPENAI_API_KEY", false], ["customAcp", "OPENAI_API_KEY", false], ["boxAgent", "OPENAI_API_KEY", false],
+];
 
 describe("desktop engine sign-in, real server", () => {
   beforeAll(async () => {
@@ -91,8 +140,17 @@ describe("desktop engine sign-in, real server", () => {
       cfg.instances["hint-copilotAgent"]={driver:"copilotAgent",environment:{COPILOT_HOME:home,FAKE_CUSTOM_ACP_DIRECTORY:home},
         config:{cli:${JSON.stringify('"'+process.execPath+'" --experimental-strip-types "'+join(SERVER_DIR,"testing","fake-custom-acp-models.ts")+'"')}}};
       cfg.instances.scoped={driver:'grokAgent',config:{cli:${JSON.stringify(cli)}},environment:{GROK_HOME:${JSON.stringify(scratch)}}};
+      cfg.instances.claude={driver:"claudeAgent",config:{cli:${JSON.stringify(otherCli)}},environment:{CLAUDE_SECURESTORAGE_CONFIG_DIR:${JSON.stringify(scratch)}}};
+      cfg.instances.credman={driver:"claudeAgent",config:{cli:${JSON.stringify(otherCli)}},environment:{CLAUDE_CODE_FORCE_WINDOWS_CREDMAN:"1"}};
+      cfg.instances.unkeyed={driver:"cursorAgent",config:{cli:${JSON.stringify(otherCli)}},environment:{CURSOR_API_KEY:" "}};
+      for(const [driver,name] of ${JSON.stringify(keyed)}) cfg.instances["key-"+driver+"-"+name]={driver,config:{cli:${JSON.stringify(otherCli)}},environment:{[name]:${JSON.stringify(KEY)}}};
+      cfg.instances.alternate={driver:"grokAgent",config:{cli:${JSON.stringify(otherCli)}},environment:{GROK_AUTH_PATH:${JSON.stringify(join(scratch,"alternate.json"))}}};
+      cfg.instances.staging={driver:"commandCodeAgent",config:{cli:${JSON.stringify(otherCli)}},environment:{COMMANDCODE_API_ENV:"staging"}};
+      cfg.instances.status={driver:'claudeAgent',displayName:'Studio',config:{cli:${JSON.stringify(cli)}}};
       cfg.instances.text={driver:'fakeAsk',displayName:'Text only',environment:{FAKE_ASK_DIR:askDir}};
       cfg.instances.account={driver:'claudeAgent',displayName:'Fixture',config:{cli:${JSON.stringify(accountCli)}},environment:{USER:'other',Username:'other'}};
+      cfg.instances.named={driver:'claudeAgent',displayName:'Named',config:{cli:${JSON.stringify(accountCli)},configDir:${JSON.stringify(join(scratch, "named"))}}};
+      cfg.instances.plain={driver:'codex',displayName:'Codex',config:{cli:${JSON.stringify(cli)}}};
       cfg.instances.signin={driver:'codex',displayName:'Codex two',config:{cli:${JSON.stringify(cli)}},environment:{CODEX_HOME:${JSON.stringify(join(scratch, "codex-home"))},SSL_CERT_FILE:'/tmp/planted'}};
       fs.writeFileSync(file,JSON.stringify(cfg));
     ` });
@@ -120,6 +178,14 @@ describe("desktop engine sign-in, real server", () => {
     if (process.platform === "win32") expectedKeys.push("USERPROFILE", "SystemRoot", "PATHEXT", "ComSpec", "windir", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP");
     // The verification launcher supplies a deterministic environment; every allowed OS value is accounted for.
     expect(Object.keys(recipe.body.env).sort()).toEqual(expectedKeys.sort());
+  });
+
+  it("a named Claude account signs in to the folder its chats use, in the program and in the copied command", async () => {
+    const named = realpathSync.native(join(scratch, "named"));
+    const recipe = await api("POST", "/api/engine-signin-recipe", { instanceId: "named" });
+    expect(recipe.status).toBe(200);
+    expect([recipe.body.accountRoot, recipe.body.env.CLAUDE_CONFIG_DIR, recipe.body.accountEnv.CLAUDE_CONFIG_DIR].map(path => path && existsSync(path) ? realpathSync.native(path) : path)).toEqual([named, named, named]);
+    expect(recipe.body.accountCommand).toContain(named);
   });
 
   it("Grok cancellation leaves no usable login on Check again", async () => {
@@ -150,11 +216,153 @@ describe("desktop engine sign-in, real server", () => {
     if (driver === "copilotAgent") expect(models.options.some((model: { id: string }) => model.id === "glm-5.3")).toBe(true);
   });
 
-  it("uses the OS account for the CLI check and Claude update when the session has no name", async () => {
+  it("uses device auth in Terminal even when the browser callback port is occupied", async () => {
+    const { createServer } = await import("node:net");
+    const listener = createServer();
+    await new Promise<void>((resolve, reject) => {
+      listener.once("error", error => (error as NodeJS.ErrnoException).code === "EADDRINUSE" ? resolve() : reject(error));
+      listener.listen(1455, "127.0.0.1", resolve);
+    });
+    const launched: string[][] = [];
+    let stops = 0;
+    const runner = createLocalEngineLogin({
+      api: (path: string, body: unknown) => api("POST", path, body), spawn, killTree: () => {},
+      launchTerminal: async ({ argv }: { argv: string[] }) => {
+        launched.push(argv);
+        return { ok: true, supervisor: { alive: () => true, stop: async () => { stops++; } } };
+      },
+    });
+    try {
+      const sender = { send: () => {} };
+      const request = { sender, instanceId: "signin" };
+      const expected = [realpathSync.native(process.execPath), cliFile, "login", "--device-auth"];
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const started = await runner.openTerminal(request);
+        expect(started.ok).toBe(true);
+        expect(launched[attempt]).toEqual(expected);
+        if (started.ok) expect(await runner.stop({ sender, id: started.id })).toEqual({ ok: true });
+        expect(stops).toBe(attempt + 1);
+      }
+      expect(await runner.openRecipeTerminal({ instanceId: "signin" })).toBe(true);
+      expect(launched[2]).toEqual(expected);
+    } finally { listener.close(); await runner.shutdown(); }
+  });
+
+  it("keeps ordinary Terminal login if this Codex lacks device codes", async () => {
+    writeFileSync(legacy, "");
+    const launched: string[][] = [];
+    const runner = createLocalEngineLogin({
+      api: (path: string, body: unknown) => api("POST", path, body), spawn, killTree: () => {},
+      launchTerminal: async ({ argv }: { argv: string[] }) => {
+        launched.push(argv);
+        return { ok: true, supervisor: { alive: () => true, stop: async () => {} } };
+      },
+    });
+    try {
+      const command = await api("POST", "/api/engine-setup-command", { instanceId: "plain", action: "connect" });
+      expect(command.body.command).toBe("codex login");
+      const scoped = await api("POST", "/api/engine-setup-command", { instanceId: "signin", action: "connect" });
+      expect(scoped.body.command).toBe(scopedShellCommand("codex login", [], [["CODEX_HOME", join(scratch, "codex-home")]]));
+      expect(scoped.body.command).toContain("CODEX_HOME");
+      expect(scoped.body.command).not.toContain("--device-auth");
+      const list = await api("GET", "/api/instances");
+      const instance = list.body.instances.find((row: { instanceId: string }) => row.instanceId === "signin");
+      expect(instance.install.signInCommand).toBe("codex login");
+      expect(await runner.openRecipeTerminal({ instanceId: "signin" })).toBe(true);
+      expect(launched).toEqual([[realpathSync.native(process.execPath), cliFile, "login"]]);
+    } finally { unlinkSync(legacy); await runner.shutdown(); }
+  });
+
+  it("uses the OS account for the CLI check and protects the owner wrapper when the session has no name", async () => {
     const probe = await api("POST", "/api/cli-test", { cli: accountCli, driver: "claudeAgent" });
     const update = await api("POST", "/api/instances/account/claude-update", {});
     expect.soft(probe.body).toMatchObject({ ok: true, version: "2.1.358 (Claude Code)" });
-    expect(update.status).toBe(200);
+    expect(update.status).toBe(500);
+    expect(update.body.error).toContain("original installer");
+  });
+
+  it.each([
+    ["claude", "CLAUDE_SECURESTORAGE_CONFIG_DIR", scratch],
+    ["alternate", "GROK_AUTH_PATH", join(scratch, "alternate.json")],
+    ["staging", "COMMANDCODE_API_ENV", "staging"],
+  ])("keeps the selected %s login instead of the personal default", async (instanceId, key, value) => {
+    const { body } = await api("POST", "/api/engine-signin-recipe", { instanceId });
+    expect(body.env?.[key]).toBe(value);
+  });
+
+  it.each(["alternate", "staging", "claude"])("refuses an unidentified %s logout", async instanceId => {
+    if (existsSync(loggedOut)) unlinkSync(loggedOut);
+    const result = await api("POST", "/api/engine-signin-recipe", { instanceId, action: "signOut" });
+    expect([result.status, existsSync(loggedOut)]).toEqual([409, false]);
+  });
+
+  it("refuses a login changed after the account was displayed", async () => {
+    const path = "/api/engine-signin-recipe", instanceId = "claude";
+    const shown = (await api("POST", path, { instanceId, action: "account" })).body;
+    if (existsSync(loggedOut)) unlinkSync(loggedOut);
+    writeFileSync(changed, "");
+    try {
+      const result = await api("POST", path, { instanceId, action: "signOut", account: shown.account });
+      expect([shown.name, result.status, existsSync(loggedOut)]).toEqual(["work@example.org", 409, false]);
+    } finally { unlinkSync(changed); }
+    const result = await api("POST", path, { instanceId, action: "signOut", account: shown.account });
+    expect([result.status, existsSync(loggedOut) && readFileSync(loggedOut, "utf8")]).toEqual([200, "work@example.org"]);
+  });
+
+  it("reads and signs out the login in the store the chat uses", async () => {
+    const path = "/api/engine-signin-recipe", instanceId = "credman";
+    if (existsSync(loggedOut)) unlinkSync(loggedOut);
+    const recipe = (await api("POST", path, { instanceId })).body;
+    const shown = (await api("POST", path, { instanceId, action: "account" })).body;
+    const result = await api("POST", path, { instanceId, action: "signOut", account: shown.account });
+    expect([shown.name, result.status, existsSync(loggedOut) && readFileSync(loggedOut, "utf8")]).toEqual(["work@example.org", 200, "work@example.org"]);
+    expect(recipe.env.CLAUDE_CODE_FORCE_WINDOWS_CREDMAN).toBe("1");
+  });
+
+  it("the key table names every engine", () => {
+    expect([...new Set(keyed.map(([driver]) => driver))].sort()).toEqual(Object.keys(ENGINE_SIGNIN_TABLE).sort());
+  });
+
+  it.each(keyed)("%s with %s: key in use %s, never another login of the same program", async (driver, name, used) => {
+    const path = "/api/engine-signin-recipe", instanceId = `key-${driver}-${name}`;
+    if (existsSync(loggedOut)) unlinkSync(loggedOut);
+    const shown = await api("POST", path, { instanceId, action: "account" });
+    expect(shown.body.key === true).toBe(used);
+    expect(JSON.stringify(shown.body)).not.toContain(KEY);
+    if (!used) return;
+    expect(shown).toEqual({ status: 200, body: { key: true } });
+    const personal = (await api("POST", path, { instanceId: "unkeyed", action: "account" })).body;
+    expect(personal.name).toBe("personal@example.org");
+    expect((await api("POST", path, { instanceId, action: "signOut", account: personal.account })).status).toBe(409);
+    expect(existsSync(loggedOut)).toBe(false);
+  });
+
+  it("shares the known account name only with the local desktop", async () => {
+    const body = { instanceId: "status", action: "account" };
+    const path = "/api/engine-signin-recipe";
+    expect((await api("POST", path, body, false)).status).toBe(404);
+    expect(await api("POST", path, body)).toEqual({ status: 200, body: { name: "work@example.org", account: expect.stringMatching(/^[a-f0-9]{64}$/) } });
+    expect(JSON.stringify((await api("GET", "/api/instances")).body)).not.toContain("work@example.org");
+  });
+
+  it("signs out only the selected account with the fixed desktop command", async () => {
+    const shown = await api("POST", "/api/engine-signin-recipe", { instanceId: "signin", action: "account" });
+    const body = { instanceId: "signin", action: "signOut", account: shown.body.account };
+    const path = "/api/engine-signin-recipe";
+    expect((await api("POST", path, body, false)).status).toBe(404);
+    expect((await api("POST", path, { ...body, argv: ["login"] })).status).toBe(400);
+    expect((await api("POST", path, { ...body, account: "0".repeat(64) })).status).toBe(409);
+    const other = await api("POST", path, { instanceId: "plain", action: "account" });
+    expect(other.body.name).toBe(shown.body.name);
+    expect((await api("POST", path, { ...body, account: other.body.account })).status).toBe(409);
+    expect(existsSync(join(scratch, "out"))).toBe(false);
+    expect(await api("POST", path, body)).toEqual({ status: 200, body: { ok: true } });
+    expect(existsSync(join(scratch, "out"))).toBe(true);
+    // Was [.., null, null]. Sign out runs with exactly the environment of a chat, so the owner's own certificate file goes along and the Flux key still does not.
+    expect(JSON.parse(readFileSync(join(scratch, "out"), "utf8"))).toEqual([join(scratch, "codex-home"), "/tmp/planted", null]);
+    expect((await api("POST", path, { ...body, instanceId: "text" })).status).toBe(409);
+    const status = await api("POST", path, { instanceId: "status", action: "account" });
+    expect(await api("POST", path, { ...body, instanceId: "status", account: status.body.account })).toEqual({ status: 409, body: { ok: false } });
   });
 
   it("the old hold route is gone", async () => {
@@ -197,7 +405,7 @@ describe("desktop engine sign-in, real server", () => {
     expect(JSON.stringify(heard)).not.toContain("auth.openai.com");
   }, 60_000);
 
-  it.each(["{}", ""])("Grok leaves the window open for fifteen minutes with an unfinished file %j", async contents => {
+  it.each(["{}", ""])("Grok leaves the window open for twenty-five minutes with an unfinished file %j", async contents => {
     const file = join(scratch, "auth.json"), instanceId = "scoped";
     const probe = () => api("POST", "/api/engine-signin-probe", { instanceId });
     const initial = await probe();
@@ -222,6 +430,8 @@ describe("desktop engine sign-in, real server", () => {
       expect.soft(killTree).not.toHaveBeenCalled();
       expect.soft(pending.body.authenticated).toBe(contents ? false : null);
       await vi.advanceTimersByTimeAsync(864_999);
+      expect.soft(closed).toEqual([]);
+      await vi.advanceTimersByTimeAsync(600_000);
       expect.soft(closed).toEqual([]);
       await vi.advanceTimersByTimeAsync(1);
       expect(closed).toEqual(["timeout"]);

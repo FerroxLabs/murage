@@ -126,7 +126,16 @@ export function ModelsSettings({ openAIOnly = false, split, signInNow = null }: 
   useEffect(() => {
     mounted.current = true; const element = key.current; void reload();
     const changed = () => { void reload(); }; window.addEventListener("murage:provider-connections-changed", changed);
-    return () => { mounted.current = false; if (element) element.value = ""; window.removeEventListener("murage:provider-connections-changed", changed); };
+    const checked = (event: Event) => {
+      if (!running.current) setSnapshot(previous => previous && { ...previous, connections: (event as CustomEvent<PublicProviderConnection[]>).detail });
+    };
+    window.addEventListener("murage:model-catalog-checked", checked);
+    return () => {
+      mounted.current = false;
+      if (element) element.value = "";
+      window.removeEventListener("murage:provider-connections-changed", changed);
+      window.removeEventListener("murage:model-catalog-checked", checked);
+    };
   }, []);
   const recognize = () => {
     const raw = key.current?.value.trim() ?? "", extracted = extractKeys(raw), detected = modelProviderCandidates(raw);

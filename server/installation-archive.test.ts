@@ -204,11 +204,51 @@ it("supports ZIP64 metadata without requiring a giant in-memory fixture", async 
   expect(readFileSync(join(result.directory, "state", "attachments/file.txt"), "utf8")).toBe("ZIP64 receipt");
 });
 
+it.each(["filesystem", "database"])("saves and inspects a ZIP when only Murage's temporary names would be too long for the %s", async limit => {
+  const { installationRecoveryCommand: run } = await import("./installation-recovery-command.ts");
+  const { parent, data } = fixture();
+  const length = limit === "database" ? 520 : process.platform === "linux" ? 4076 : process.platform === "darwin" ? 1004 : 320;
+  if (limit === "database") {
+    const db = new DatabaseSync(join(data, "messages.db"));
+    try { initializeMessageTables(db); } finally { db.close(); }
+  }
+  let folder = parent;
+  while (folder.length < length) folder = join(folder, "d".repeat(Math.min(180, length - folder.length)));
+  mkdirSync(folder, { recursive: true });
+  const file = join(folder, "save.zip");
+  const saved = await run(["backup", "--data-dir", data, "--output", file]).catch(error => error.code);
+  expect(saved).toMatchObject({ ok: true });
+  expect(saved.sha256).toBe(sha(readFileSync(file)));
+  expect(await run(["inspect", "--archive", file])).toMatchObject({ ok: true, sha256: saved.sha256 });
+  expect(readdirSync(folder)).toEqual(["save.zip"]);
+});
+
+it("names an overlong ZIP destination before opening the installation", async () => {
+  const { installationRecoveryCommand: run } = await import("./installation-recovery-command.ts");
+  const { parent } = fixture();
+  const file = join(parent, "d".repeat(256), "save.zip");
+  await expect(run(["backup", "--data-dir", join(parent, "absent"), "--output", file]))
+    .rejects.toMatchObject({ code: "BACKUP_PATH_TOO_LONG" });
+});
+
 it("refuses to replace a backup file that already exists", async () => {
   const f = fixture();
   writeFileSync(f.archive, "existing-backup-sentinel");
   await expect(writeInstallationArchive(f.data, f.archive)).rejects.toMatchObject({ code: "DESTINATION_EXISTS" });
   expect(readFileSync(f.archive, "utf8")).toBe("existing-backup-sentinel");
+});
+
+it("discards private records when the ZIP destination appears during capture", async () => {
+  const f = fixture();
+  const options = {
+    maxFiles: 100,
+    onProgress(step: string) {
+      if (step === "ledger") writeFileSync(f.archive, "other file", { flag: "wx" });
+    },
+  };
+  await expect(writeInstallationArchive(f.data, f.archive, options)).rejects.toMatchObject({ code: "DESTINATION_EXISTS" });
+  expect(readFileSync(f.archive, "utf8")).toBe("other file");
+  expect(readdirSync(f.parent).filter(name => name.startsWith(".murage-state-snapshot-"))).toEqual([]);
 });
 
 it.each(["duplicate", "case-collision", "file-parent"])("rejects %s paths before exposing a extracted stage", async kind => {
@@ -333,3 +373,17 @@ it.each([
   expect(readdirSync(f.parent)).not.toContain("restored");
   expect(readFileSync(f.archive)).toEqual(archive);
 }, 20_000);
+
+it.each([
+  ["record", '["config.json",0]\n',1,"UNSAFE_ARCHIVE_PATH"],
+  ["traversal", '["workspaces/../bad",0]\n',1,"UNSAFE_ARCHIVE_PATH"],
+  ["duplicate", '["workspaces/a",0]\n["workspaces/A",0]\n',2,"UNSAFE_ARCHIVE_PATH"],
+  ["ancestor", '["workspaces/a/b",0]\n["workspaces/a",0]\n',2,"UNSAFE_ARCHIVE_PATH"],
+  ["truncated", '["workspaces/a",2]\nx',1,"ARCHIVE_SIZE_MISMATCH"],
+  ["extra", '["workspaces/a",0]\n["workspaces/b",0]\n',1,"ARCHIVE_LIMIT_EXCEEDED"],
+  ["missing", '["workspaces/a",0]\n',2,"ARCHIVE_SIZE_MISMATCH"],
+] as const)("refuses a hash-valid streamed project with a %s entry",async (_kind,text,count,code)=>{
+  const f=fixture();
+  await crafted(f,[{path:".murage-owner-files",text}],manifest=>{manifest.packedFiles=count;});
+  await expect(inspectInstallationArchive(f.archive,f.parent,{extract:false})).rejects.toMatchObject({code});
+});

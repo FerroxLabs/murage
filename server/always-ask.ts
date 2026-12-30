@@ -724,6 +724,18 @@ function diskHit(name: string, texts: Array<string | undefined>): boolean {
   return name === "format-volume" || name === "clear-disk" || name === "initialize-disk" || name === "remove-partition" || name === "diskpart";
 }
 
+/** A Windows search can name C:/dev/source or look for the text /dev/sda.
+ * Only its own operands are reads. Redirects and downstream commands are separate visits. */
+function windowsSearch(cmd: SimpleCommand, ctx: WalkContext): boolean {
+  if (process.platform !== "win32" || !ctx.pwshStamped || cmd.program?.dialect !== "windows") return false;
+  const name = cmd.program.text.toLowerCase();
+  if (/^(?:get-childitem|gci|dir|select-string|sls|findstr(?:\.exe)?|where\.exe)$/.test(name)) return true;
+  // git grep can run a pager (-O) or a text converter. Admit only literal search options.
+  if (name !== "git" && name !== "git.exe") return false;
+  const args = cmd.args.map(literalText);
+  return args[0] === "grep" && args.every(arg => arg !== undefined && (!arg.startsWith("-") || /^-(?:-|[Finw]+)$/.test(arg)));
+}
+
 /** Devices ask wherever they are spelled: a device path in any candidate of
  * any operand, unless the command is a device reader and the operand sits
  * where it reads. */
@@ -737,7 +749,9 @@ function deviceHit(cmd: SimpleCommand, ctx: WalkContext): boolean {
         && (/^(?:\/|~|[a-z]:)/i.test(candidate.path) || (RISKY.has(cmd.name) || cmd.name === "touch") && !candidate.path.startsWith("-"))
         // M310: the place is looked up only for the doubt it may raise; with doubts off outside the owner's read nothing hears it
         && (strictMarks() || ownerDeny()) && canonPath(candidate.path, ctx, ownerDeny() && (interpreterKey(cmd.name) !== undefined || /^(?:source|\.|bash|sh|zsh|dash|ksh)$/.test(cmd.name)) ? "read" : "write").value) doubt("value-path");
-      if (deviceInWord(candidate.path) === undefined) continue;
+      const device = deviceInWord(candidate.path);
+      if (device === undefined) continue;
+      if (device.startsWith("/dev/") && candidate.kind !== "value" && !/[<>]/.test(candidate.path) && windowsSearch(cmd, ctx)) continue;
       if (!deviceReadPosition(cmd.name, texts, index)) return true;
     }
   }

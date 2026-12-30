@@ -1,3 +1,5 @@
+import { isFluxCheckReason, type FluxCheckReason } from "../../shared/flux-refusal";
+import { fluxCheckLine } from "../../shared/flux-refusal-copy";
 import { isSkillSwitchAction } from "../../shared/skill-request";
 // Conference call mode — one microphone, several room members.
 //
@@ -91,6 +93,7 @@ export function GroupCall({
   const working = roomThreadWorking(group);
   const initialPhase: Phase = working ? "working" : "listening";
   const [phase, setPhase] = useState<Phase>(initialPhase);
+  const [textReply, setTextReply] = useState("");
   const [heard, setHeard] = useState("");
   const [note, setNote] = useState<string | null>(null);
   const [speakingMemberId, setSpeakingMemberId] = useState<string | null>(null);
@@ -220,10 +223,11 @@ export function GroupCall({
     void micRef.current?.stop();
   }, []);
 
-  const stopForBudget = useCallback(() => {
+  const stopForBudget = useCallback((reason: "budget" | FluxCheckReason = "budget") => {
     if (budgetStopped.current || !alive.current || currentCall() !== group.id) return;
     budgetStopped.current = true;
-    dispatch({ type: "interruptGroup", groupId: group.id, threadId: threadRef.current });
+    // the call is over: what it asked of any member waits for the owner
+    dispatch({ type: "interruptGroup", groupId: group.id, threadId: threadRef.current, queueIds: [] });
     hostDisabled.current = true;
     ackGate.current?.cancel();
     hostAbort.current?.abort();
@@ -236,6 +240,11 @@ export function GroupCall({
     hush();
     speaker.stop();
     move("speaking");
+    if (isFluxCheckReason(reason)) {
+      endCall(group.id);
+      dispatch({ type: "error", message: fluxCheckLine(reason) });
+      return;
+    }
     endCall(group.id, "budget");
     // If the closing line cannot be spoken, the same words show in the app's banner (the store's, so it outlives the call view that
     // endCall just closed), and the person still reads why the call ended.
@@ -408,7 +417,7 @@ export function GroupCall({
     speaker.stop();
     setSpeakingMemberId(null);
     allowBargeIn.current = true;
-    if (wasBusy) dispatch({ type: "interruptGroup", groupId: group.id, threadId: threadRef.current });
+    if (wasBusy) dispatch({ type: "interruptGroup", groupId: group.id, threadId: threadRef.current, speakerOnly: true });
     listen();
   }, [dispatch, group.id, listen]);
 
@@ -551,7 +560,7 @@ export function GroupCall({
         (event) => {
           if (!live()) return;
           if (budgetStopped.current) return;
-          if (event.type === "error" && event.reason === "budget") { gate.cancel(); stopForBudget(); return; }
+          if (event.type === "error" && (event.reason === "budget" || isFluxCheckReason(event.reason))) { gate.cancel(); stopForBudget(event.reason); return; }
           if (event.type === "sentence") {
             replyStarted.current = true;
             gate.realPiece();
@@ -560,8 +569,12 @@ export function GroupCall({
             enqueueJob(async () => {
               if (!live() || controller.signal.aborted) return settleHeard("");
               move("speaking"); setSpeakingMemberId(member.id); hush();
-              const heard: CallReplyHeard = { heard: [], playingAt: null, ended: 0, cut: false };
+              const heard: CallReplyHeard = { heard: [], playingAt: null, ended: 0, cut: false, refused: false };
               if (await speaker.playCallReply(event, { botId: member.id, call: true, onBudget: stopForBudget }, controller.signal, heard)) return;
+              if (heard.refused && live() && !controller.signal.aborted && !budgetStopped.current) {
+                setTextReply(`${member.name}: ${turn.spoken.trim()}`);
+                return;
+              }
               // cut off or failed part-way
               settleHeard(heard.heard.join(" "));
             }, false, () => settleHeard(""));
@@ -639,6 +652,7 @@ export function GroupCall({
     (said: string) => {
       try {
         if (budgetStopped.current || !alive.current || currentCall() !== group.id) return;
+        setTextReply("");
         const routed = routeSpokenGroupMessage(said, membersRef.current);
         if (defaultResponderRef.current.kind === "mentions" && !routed.addressed) {
           listen();
@@ -839,7 +853,7 @@ export function GroupCall({
       sendSpokenRef.current(whole);
     };
     const onEnd = ({ code, reason }: MicEnd) => {
-      if (reason === "budget") { stopForBudget(); return; }
+      if (reason === "budget" || isFluxCheckReason(reason)) { stopForBudget(reason); return; }
       if (budgetStopped.current || !alive.current || currentCall() !== group.id) return;
       if (code === 2) {
         setNote("Calls need macOS dictation, which isn't available here yet.");
@@ -1122,6 +1136,7 @@ export function GroupCall({
       <CallMood phase={auraPhase} color={moodAura.mood} signals={signals} />
       <CallColumn name={group.name} status={status} waiting={phase === "working" || phase === "sending"}
         faces={<>
+          {textReply && <div role="status" className="max-h-32 w-full max-w-[620px] overflow-y-auto break-words text-center text-[15px] text-ink">{textReply}</div>}
           <CallEngineLimits messages={messages} room />
           <div className="max-w-full overflow-x-auto px-4 py-3">
             <div className="flex min-w-max items-start justify-center gap-3">

@@ -36,6 +36,28 @@ const modelOf = async () => (await api("GET", "/api/instances")).body.instances.
 const beside = { [CARDS_BESIDE_HEADER]: CARDS_BESIDE_VALUE };
 const rowId = (threadId: string, v: number) => `${threadId.slice(0, 8)}-${v}`;
 
+it("the sidebar roster keeps the answer behind a tool and a missing tools notice", async () => {
+  fixture = await launchVerificationServer(process.env);
+  await authHeaders();
+  const bot = (await api("POST", "/api/bots", { name: "Reader", modelSelection: { instanceId: "verification", model: await modelOf() } })).body.bot;
+  const greeting = await runControlMurage(["wait", "--bot", bot.id, "--timeout", "30", "--url", fixture.info.url]) as { status: string };
+  expect(greeting.status).toBe("settled");
+  await fixture.stop();
+  const rows: Row[] = [
+    { id: "reply", at: AT, turnId: "turn", role: "bot", kind: "text", text: "Report ready" },
+    { id: "step", at: AT + 1, turnId: "turn", parentId: "reply", role: "bot", kind: "activity", tool: { name: "Read a file", ok: true } },
+    { id: "notice", at: AT + 2, turnId: "turn", parentId: "step", role: "bot", kind: "activity",
+      tool: { name: "Murage couldn't use the messaging other bots and memory for this reply.", notice: true, ok: false } },
+  ];
+  const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
+  try { insertRows(db, bot.threadId, rows, "notice"); } finally { db.close(); }
+  await fixture.restart();
+  await authHeaders();
+  const row = (await api("GET", "/api/bots?view=sidebar")).body.bots.find((item: any) => item.id === bot.id);
+  expect(row.activeLeafId).toBe("notice");
+  expect(row.sidebarLine).toMatchObject({ messageId: "reply", text: "Report ready" });
+}, 120_000);
+
 it("H145 F5: nine consecutive plan refusals never supply the sidebar line", async () => {
   fixture = await launchVerificationServer(process.env);
   await authHeaders();

@@ -22,6 +22,7 @@ import {
   type RoutineSchedule,
 } from "./routines.ts";
 import {
+  ROUTINE_UNSAVED,
   AUTOMATION_UNDO_WINDOW_MS,
   automationActionUndoable,
   type AutomationRequestCardData,
@@ -329,12 +330,12 @@ export interface RoutineRequestStore {
   ): RoutineRequestMessage | null;
 }
 
-export function stampRoutineReceipt(store: RoutineRequestStore, receipt: RoutineRequestReceipt, message: RoutineRequestMessage): void {
+export function stampRoutineReceipt(store: RoutineRequestStore, receipt: RoutineRequestReceipt, message: RoutineRequestMessage, confirmed = false): void {
   const card = message.card;
-  if (!card || typeof card.answered !== 'string' || typeof receipt.appliedAt !== 'number'
+  if (!card || (!confirmed && typeof card.answered !== 'string') || typeof receipt.appliedAt !== 'number'
     || receipt.undoneAt !== undefined || card.answeredAt === receipt.appliedAt) return;
   try {
-    if (!store.patchMessage(receipt.threadId, receipt.messageId, { card: { ...card, answeredAt: receipt.appliedAt } }, undefined, message)) {
+    if (!store.patchMessage(receipt.threadId, receipt.messageId, { card: { ...card, ...(confirmed ? { answered: "allow", held: undefined } : {}), answeredAt: receipt.appliedAt } }, undefined, message)) {
       throw new Error('routine-stamp-unavailable');
     }
   } catch {
@@ -1187,7 +1188,11 @@ export class RoutineRequestService {
       if(record&&message?.card?.held)message=this.store.patchMessage(record.threadId,message.id,{card:{...message.card,held:undefined}})??message;
       this.applyApproval(item,message);
     } catch (error) {
-      if(record&&message?.card)this.store.patchMessage(record.threadId,message.id,{card:{...message.card,held:error instanceof Error?error.message:String(error)}});
+      if (record && message?.card) {
+        const held = message.card.routineRequest?.kind !== "webhook" && !(error instanceof RoutineRequestError)
+          ? ROUTINE_UNSAVED : error instanceof Error ? error.message : String(error);
+        this.store.patchMessage(record.threadId, message.id, { card: { ...message.card, held } });
+      }
       throw error;
     }
   }
@@ -1281,7 +1286,7 @@ export class RoutineRequestService {
     // retain its receipt if either the card lookup or display stamp fails.
     try {
       const message = current ?? this.cardRow(threadId, messageId, requestId);
-      if (message?.id === messageId) stampRoutineReceipt(this.store, receipt, message);
+      if (message?.id === messageId) stampRoutineReceipt(this.store, receipt, message, !!current);
     } catch {
       console.warn('routine-stamp-failed');
     }
@@ -1686,6 +1691,10 @@ export class RoutineRequestService {
           catch (error) { return refuse(error instanceof Error ? error.message : String(error), statusOf(error)); }
         }
       }
+    }
+    if (args.behavior === "allow" && args.ownerConfirmed && !committed && original.kind !== "webhook") {
+      try { this.routines.recoverPersistence("automatic"); }
+      catch { return refuse(ROUTINE_UNSAVED); }
     }
     if(args.behavior==='allow' && this.makeRoom(this.byId.has(args.requestId) ? 0 : 1) !== 'room')return refuse(ROUTINE_RECEIPTS_BUSY);
     // Cancel after a committed mutation reports the existing result. It never

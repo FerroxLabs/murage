@@ -457,6 +457,13 @@ export function chatWindowsAlsoRemembered(notes: ReadonlyArray<{ place: string; 
   }
   return [...out.values()];
 }
+/** Whether a line was hidden for good (win_hidden): by "Forget these too" or with a forgotten note. undefined when the core cannot be read now. */
+export function chatLineHidden(id: string): boolean | undefined {
+  const core = host?.core();
+  if (!core) return undefined;
+  schema(core);
+  return Boolean(core.prepare("SELECT 1 FROM win_hidden WHERE id=?").get(id));
+}
 /** The owner's "Forget these too" (section C): exactly the listed lines are hidden for good and each window holding one is cut again without it,
  * in one transaction, then the truncate checkpoint (as chatWindowsNotesForgotten B1, by id: no word match). A listed id that is not an owner
  * line of that chat any more hides nothing. Throws when the transaction did not commit; false when the truncate was busy. */

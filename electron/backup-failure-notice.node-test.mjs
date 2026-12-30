@@ -137,3 +137,10 @@ test("the desktop announces on the commit that stops the schedule, outside backu
  assert.match(main,/onCommitted:state=>\{sentinelHost\?\.backupCommitted\(state\);if\(backupStopCommitted\(state\)&&!desktopRecoveryMode\)setImmediate/);
  assert.match(main,/const announceLastBackupFailure=serialAnnouncer\(announceLastBackupFailureNow\)/);
 });
+
+test("not complete on the desktop notice without disclosing the document",()=>{
+ const notice=backupResultNotice(done({lastSkipped:{count:1,items:[{path:"workspaces/project/report.doc",reason:"unreadable"}]}}),null,"Backups");
+ assert.match(notice.title,/not complete/i);
+ assert.match(notice.body,/Backups.*1 item/);
+ assert.doesNotMatch(notice.body,/report|project/);
+});

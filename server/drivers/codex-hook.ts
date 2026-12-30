@@ -42,8 +42,7 @@ import { TOOL_NAMES } from "../settings/tools-off.ts";
 export { HOOK_LIVENESS_MS };
 /** Rule 68c on Windows: the SessionStart bound also covers Codex starting its PowerShell wrapper, two cmd.exe and a cold start of the
  *  packaged Murage binary, under load or an antivirus scan (1.0.3 RUN B: the wrapper alone started 10 s in), so it is wider there. It
- *  runs from the turn/start request, the latest point before Codex can run SessionStart (it runs the handlers once the turn begins,
- *  core/src/hook_runtime.rs run_pending_session_start_hooks), after thread/start and the hooks/list handshake. Expiry still refuses
+ *  runs from hook/started on current builds, and from turn/start on older builds. Expiry still refuses
  *  the turn, and a late proof is never taken. */
 export const HOOK_LIVENESS_WIN32_MS = 45_000;
 export interface HookLivenessSetting { ms: number; source: "env" | "win32" | "default" }
@@ -66,9 +65,16 @@ export const CODEX_GATE_MIN = [0, 129, 0] as const;
  *  refuse), so the retirement shows at spawn, which is where Murage's pin lives. */
 export const CODEX_UNTRUSTED_RETIRED_MIN = [0, 149, 0] as const;
 
-/** Rule 68e: the only local tool Murage lets through without a judgment. Admission rule: its input schema carries no leaf Rule 56
- *  classifies path-shaped, command-shaped, URL-shaped or addressing (T100d enumerates the local tools against it). */
-export const CODEX_LOCAL_ORDINARY: readonly string[] = ["update_plan"];
+/** Rule 68e. Codex joins a namespace and function without a separator in PreToolUse.
+ * Discovery and waiting do not invoke the tool or direct a helper. */
+export const CODEX_LOCAL_ORDINARY: readonly string[] = [
+  "update_plan", "clockcurr_time", "clocksleep", "list_agent_models", "tool_search", "collaborationlist_agents", "collaborationwait_agent",
+];
+const CODEX_NATIVE_ASK = [
+  "list_dir", "grep_files", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource",
+  "collaborationspawn_agent", "collaborationsend_message", "collaborationfollowup_task", "collaborationinterrupt_agent",
+];
+const UNKNOWN_TOOL = "Murage does not know this tool";
 
 /** CODEX-WEB-1020: the names a GPT model calls its native web tool by (`web.run` arrives as `web__run`). Codex has no such tool on a
  *  turn that mounts Murage's agents server (codex.ts turns native search off there), so the call cannot run. Exact names only. */
@@ -112,18 +118,19 @@ export function codexToolsHidden(agentsEnv: Readonly<Record<string, string>> | u
  *  one of four fixed frames, one per pair of web switches, worded for the name Codex always gives the agents mount (codex.ts
  *  murageMounts.agents). Still Murage's own fixed words, never runtime content: a redirect worded any other way reads the policy frame. */
 const CODEX_WEB_REDIRECT_HIDES = { "deny.web.both": [], "deny.web.readonly": [OWN_WEB_SEARCH_TOOL], "deny.web.searchonly": ["web_read"], "deny.web.off": [OWN_WEB_SEARCH_TOOL, "web_read"] } as const;
-type CodexWebCode = keyof typeof CODEX_WEB_REDIRECT_HIDES;
-const CODEX_WEB_REASONS = Object.entries(CODEX_WEB_REDIRECT_HIDES).map(([code, hidden]) => [code, codexWebRedirect("agents", new Set(hidden))] as [CodexWebCode, string]);
-/** The bytes a bound Codex hook may write: the shared table plus the four web redirects. */
-export const CODEX_HOOK_FRAMES: Readonly<Record<string, string>> = Object.freeze({ ...HOOK_CONTROL_FRAMES, ...Object.fromEntries(CODEX_WEB_REASONS.map(([code, reason]) =>
+const CODEX_DENIALS = [
+  ...Object.entries(CODEX_WEB_REDIRECT_HIDES).map(([code, hidden]) => [code, codexWebRedirect("agents", new Set(hidden))] as const),
+  ["deny.unknown", UNKNOWN_TOOL] as const,
+];
+/** Bound hooks can only write fixed text, never the supplied name or arguments. */
+export const CODEX_HOOK_FRAMES: Readonly<Record<string, string>> = Object.freeze({ ...HOOK_CONTROL_FRAMES, ...Object.fromEntries(CODEX_DENIALS.map(([code, reason]) =>
   [code, JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } })])) });
-export const CODEX_PRE_TOOL_CODES: readonly string[] = Object.freeze([...PRE_TOOL_CODES, ...CODEX_WEB_REASONS.map(([code]) => code)]);
-/** The Codex server map: the shared one, except that a policy deny whose reason is exactly one of the four redirects gets its frame. */
+export const CODEX_PRE_TOOL_CODES: readonly string[] = Object.freeze([...PRE_TOOL_CODES, ...CODEX_DENIALS.map(([code]) => code)]);
 export function codexHookCodeOf(event: string, answer: unknown): string {
   const code = hookCodeOf(event, answer);
   if (code !== "deny.policy") return code;
   const a = answer as { decision?: unknown; reason?: unknown };
-  return a.decision === "deny" ? CODEX_WEB_REASONS.find(([, reason]) => reason === a.reason)?.[0] ?? code : code;
+  return a.decision === "deny" ? CODEX_DENIALS.find(([, reason]) => reason === a.reason)?.[0] ?? code : code;
 }
 
 /** Rule 74: the shell-form features pinned off, read from `codex features list` on 0.129.0, 0.149.0 and 0.163.0. A snapshot sources the
@@ -314,14 +321,19 @@ try {
         ? { kind: "stop", token: env.TOKEN }
         : null;
   if (!message) block("unknown event");
-  const answer = await new Promise((resolve, reject) => {
+  let sent = false;
+  const post = () => new Promise((resolve, reject) => {
     const socket = net.connect(env.SOCKET);
     let data = "";
     socket.setEncoding("utf8");
-    socket.on("connect", () => socket.write(JSON.stringify(message) + "\\n"));
+    socket.on("connect", () => { sent = true; socket.write(JSON.stringify(message) + "\\n"); });
     socket.on("data", (d) => { data += d; const at = data.indexOf("\\n"); if (at >= 0) { socket.destroy(); try { resolve(JSON.parse(data.slice(0, at))); } catch (e) { reject(e); } } });
     socket.on("error", reject);
     socket.on("close", () => reject(new Error("the socket closed")));
+  });
+  const answer = await post().catch(error => {
+    if (event !== "SessionStart" || sent) throw error;
+    return post();
   });
   clearTimeout(timer);
   if (bound) {
@@ -1108,7 +1120,7 @@ export function routeDelivery(delivery: HookDelivery, ctx: RouteContext): HookRo
   const name = str(delivery.tool_name);
   const cwd = str(delivery.cwd) ?? ctx.project;
   const input = record(delivery.tool_input);
-  if (!name) return { route: "deny", reason: "Murage does not know this tool" };
+  if (!name) return { route: "deny", reason: UNKNOWN_TOOL };
   const parsed = name === "apply_patch"
     ? parseApplyPatch(typeof delivery.tool_input === "string" ? delivery.tool_input : str(input?.input) ?? str(input?.patch) ?? str(input?.command))
     : null;
@@ -1178,8 +1190,7 @@ export function routeDelivery(delivery: HookDelivery, ctx: RouteContext): HookRo
     return { route: "ask", tool: name, summary: path, cwd, toolCall: { name, input: { path } } };
   }
 
-  // Native search tools: judged by the verdict until the walk of build step 4 reads their roots.
-  if (name === "list_dir" || name === "grep_files") {
+  if (CODEX_NATIVE_ASK.includes(name)) {
     return { route: "ask", tool: name, summary: name, cwd, toolCall: { name, ...(input ? { input } : {}) }, ...(input ? {} : { toolInputMissing: "tool_input" }) };
   }
 
@@ -1189,7 +1200,7 @@ export function routeDelivery(delivery: HookDelivery, ctx: RouteContext): HookRo
     if (agents.length === 1) return { route: "deny", reason: codexWebRedirect(agents[0]!.engineName, ctx.toolsHidden) };
   }
 
-  return { route: "deny", reason: "Murage does not know this tool" };
+  return { route: "deny", reason: UNKNOWN_TOOL };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1276,3 +1287,11 @@ export const tripwireLine = (command: string): string => `Codex ran \`${command}
 
 /** A short random token for one turn. */
 export const newHookToken = (): string => randomBytes(24).toString("hex");
+
+/** The variables Codex reads its model connection's key from (the `env_key` of each provider table Murage writes: a connection, Flux, a
+ *  local server) are for Codex itself. Codex's own `shell_environment_policy.set` blanks them for what it starts, on every version; the
+ *  dotted form adds to the table and leaves the owner's other shell settings alone. */
+export function codexEngineKeyArgs(env: Readonly<Record<string, string | undefined>>): string[] {
+  return Object.keys(env).filter((name) => /^MURAGE_(PROVIDER|FLUX|LOCAL_[A-Z0-9_]+)_API_KEY$/.test(name)).sort()
+    .flatMap((name) => ["-c", `shell_environment_policy.set.${name}=""`]);
+}

@@ -14,6 +14,7 @@ it("keeps a clear-and-type pair whole when another call arrives while it waits o
   try {
     const log = join(dir, "calls.log"), adb = join(dir, "adb");
     writeFileSync(adb, `#!/bin/sh
+if [ -n "$MURAGE_RELEASE_TOKEN" ]; then echo inherited >> "${log}"; fi
 echo "$*" >> "${log}"
 case "$*" in
   devices*) printf 'List of devices attached\\nUSB_FIXTURE device model:Fixture\\n' ;;
@@ -27,12 +28,17 @@ esac
     child.stdout.on("data", (chunk) => { output += chunk; });
     const replies = () => output.trim().split("\n").filter(Boolean);
     const call = (id: number, name: string, args: object) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } })}\n`);
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "status", arguments: null } }) + "\n");
     call(1, "type_text", { text: "replacement", clear: true });
     call(2, "press", { key: "enter" });
-    for (let waited = 0; replies().length < 2 && waited < 15000; waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
+    for (let waited = 0; replies().length < 3 && waited < 15000; waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
     child.stdin.end();
     await new Promise((resolve) => child.once("close", resolve));
-    const lines = readFileSync(log, "utf8").split("\n").filter((line) => /ADB_CLEAR_TEXT|ADB_INPUT_B64|keyevent/.test(line));
+    const status = replies().map(line => JSON.parse(line)).find(reply => reply.id === 3);
+    expect(status.result).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/object/i) }] });
+    const calls = readFileSync(log, "utf8");
+    expect(calls).not.toContain("inherited");
+    const lines = calls.split("\n").filter((line) => /ADB_CLEAR_TEXT|ADB_INPUT_B64|keyevent/.test(line));
     expect(lines.map((line) => /ADB_CLEAR_TEXT/.test(line) ? "clear" : /ADB_INPUT_B64/.test(line) ? "type" : "key")).toEqual(["clear", "type", "key"]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 30000);

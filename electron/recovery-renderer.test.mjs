@@ -90,3 +90,78 @@ test("every native recovery confirmation keeps Cancel first, default and escape"
     expect(operations).toEqual(["inspect-encrypted", "plan-restore", "plan-restore", "review", false]);
   } finally { identity.mockRestore(); }
 });
+
+test("Backup mode keeps both buttons through a failed check and shows the retry result in the same window", async () => {
+  class Window extends EventEmitter {
+    webContents = Object.assign(new EventEmitter(), { mainFrame: {}, setWindowOpenHandler() {} });
+    loadFile(file) { this.webContents.mainFrame.url = pathToFileURL(file).href; }
+    isDestroyed() { return false; }
+  }
+  let handle, ready = false, check = Promise.withResolvers();
+  const save = vi.fn(() => ({ filePath: "/copy.age" }));
+  const identity = vi.spyOn(backup, "readBackupIdentity").mockReturnValue({ recipient: "fixture" });
+  const dom = new JSDOM(read("index.html"), { runScripts: "outside-only" });
+  try {
+    const { window } = openInstallationRecoveryWindow({
+      BrowserWindow: Window, ipcMain: { handle: (_, fn) => { handle = fn; } },
+      baseDir: fileURLToPath(new URL(".", import.meta.url)), context: { backupMode: true },
+      isAvailable: () => true, encryptedAvailable: () => ready,
+      verifyEncrypted: async () => {
+        ready = await check.promise;
+        if (!ready) throw Object.assign(Error(), { code: "BACKUP_UNAVAILABLE" });
+      },
+      dialog: { showSaveDialog: save, showOpenDialog: () => ({ filePaths: ["/key"] }), showMessageBox: () => ({ response: 1 }) },
+      run: (operation, { output }) => ({ ok: true, operation, path: output }),
+    });
+    const sender = window.webContents;
+    const act = action => handle({ sender, senderFrame: sender.mainFrame }, { action });
+    const page = dom.window, byId = id => page.document.getElementById(id);
+    page.murageRecovery = { action: act };
+    page.eval(read("messages.js"));
+    page.eval(read("renderer.js"));
+    await new Promise(resolve => setImmediate(resolve));
+    const make = byId("make-backup");
+    expect(visibleButtons(page.document).map(button => button.id)).toEqual(expect.arrayContaining(["make-backup", "choose"]));
+    make.click();
+    await new Promise(resolve => setImmediate(resolve));
+    expect((await act("state")).busy).toBe(true);
+    expect((await act("backup-encrypted")).error).toBe("RECOVERY_BUSY");
+    expect(visibleButtons(page.document).map(button => button.id)).toEqual(expect.arrayContaining(["make-backup", "choose"]));
+    expect(make.disabled).toBe(true);
+    check.resolve(false);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(byId("error").dataset.code).toBe("BACKUP_UNAVAILABLE");
+    expect(save).not.toHaveBeenCalled();
+    expect(identity).not.toHaveBeenCalled();
+    expect(make.disabled).toBe(false);
+    check = Promise.withResolvers();
+    make.click();
+    expect(byId("error").hidden).toBe(true);
+    check.resolve(true);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(byId("status").textContent).toContain("Backup saved and checked: /copy.age");
+    expect(save).toHaveBeenCalledTimes(1);
+  } finally { identity.mockRestore(); dom.window.close(); }
+});
+
+test("reloading during backup shows its eventual result without a second press", async () => {
+  const dom = new JSDOM(read("index.html"), { runScripts: "outside-only" });
+  try {
+    const page = dom.window;
+    let busy = true;
+    const refresh = vi.spyOn(page, "setTimeout").mockImplementation(() => 1);
+    page.murageRecovery = { action: async action => {
+      expect(action).toBe("state");
+      return { busy, available: true, encryptedAvailable: true, context: { backupMode: true },
+        result: busy ? null : { ok: true, operation: "backup-encrypted", path: "/copy.age" } };
+    } };
+    page.eval(read("messages.js"));
+    page.eval(read("renderer.js"));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(page.document.getElementById("make-backup").disabled).toBe(true);
+    busy = false;
+    refresh.mock.calls.at(-1)?.[0]();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(page.document.getElementById("status").textContent).toContain("Backup saved and checked: /copy.age");
+  } finally { dom.window.close(); }
+});

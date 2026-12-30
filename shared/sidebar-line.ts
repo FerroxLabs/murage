@@ -11,6 +11,7 @@ import type { GroupGoalRunCardData } from "./group-goal-run.ts";
 import type { ProviderErrorInfo } from "./provider-error.ts";
 import { isProviderSafetyBlock } from "./provider-safety.ts";
 import { isFluxPlanRefusal } from "./flux-refusal-copy.ts";
+import { unavailableTools } from "./unavailable-tools.ts";
 import { FOLDER_TRUST_PROCESS_NAME } from "./folder-trust.ts";
 
 type EmberColorName = keyof typeof EMBER_COLOR_HEX;
@@ -54,10 +55,18 @@ export interface SidebarLine {
 
 export const SIDEBAR_TEXT_CHARS = 160;
 
-/** The sidebar uses the preceding line for a hidden folder notice or a refused model switch (H145). */
-export function skipsSidebarLine(message: { kind?: string; tool?: { name?: string; busy?: { reason?: string } } } | undefined | null): boolean {
-  if (!message || message.kind !== "activity" || !message.tool) return false;
-  return message.tool.name === FOLDER_TRUST_PROCESS_NAME || isFluxPlanRefusal(message.tool);
+type SidebarRow = {
+  kind?: string;
+  turnId?: string;
+  tool?: { name?: string; notice?: boolean; ok?: boolean; busy?: { reason?: string } };
+};
+
+/** Only step past a completed tool when the same reply ends in a missing-tools notice. */
+export function skipsSidebarLine(message?: SidebarRow, head?: SidebarRow): boolean {
+  if (message?.kind !== "activity" || !message.tool) return false;
+  const { tool } = message;
+  return tool.name === FOLDER_TRUST_PROCESS_NAME || isFluxPlanRefusal(tool) || !!unavailableTools(tool)
+    || (tool.ok === true && !tool.notice && !!message.turnId && message.turnId === head?.turnId && !!unavailableTools(head.tool));
 }
 
 /** The fields of a stored or held message a line is made from. */

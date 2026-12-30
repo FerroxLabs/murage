@@ -46,6 +46,7 @@ it.each(ROWS.map(row => [row.label, row] as const))("%s: after restart still the
       const req = typeof input === 'string' || input instanceof URL ? null : input;
       const url = new URL(req ? req.url : String(input));
       if (url.hostname === 'api.fluxrouter.ai' || url.hostname === 'fluxrouter.ai') {
+        if (url.pathname === '/v1/memory/status') return Response.json({ status: 'on', account: 'a'.repeat(16) });
         if (url.pathname.endsWith('/models')) return Response.json({ data: [{ id: 'flux-fast', object: 'model', owned_by: 'fixture' }] });
         if (url.pathname === '/v1/chat/completions') {
           const h = new Headers(req ? req.headers : init?.headers);
@@ -133,7 +134,7 @@ it.each(ROWS.map(row => [row.label, row] as const))("%s: after restart still the
       beforeRestart: { switch: row.want.external, ownerTurn, killSwitchOnDisk: row.want.enabled, keyOnDisk: true },
       afterRestart: { switch: row.want.external, ownerTurn, killSwitchOnDisk: row.want.enabled, keyOnDisk: true },
       everyTurnReachedFlux: true,
-      chatTookFluxMemory: row.want.memory === "on",
+      chatTookFluxMemory: false,
       sentToFluxMemory: row.want.memory === "on",
     });
   } finally { await fixture.close(); }

@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Typed stop, exact close (board :25473/:25745/:25796, typed-stop-exact-close): after the owner's plain "Stop!" on an engine that steers,
-// the steer the stopped turn did not answer goes back in line (requeueUnansweredSteers) and is sent once as the next turn, but only once
-// the stopped turn's own engine process has closed. On SIGTERM the fake engine starts a holder in its own session that keeps the engine's
+// the steer the stopped turn took is offered for explicit resend. Only the owner sends it again, once after
+// the stopped turn's own engine process has closed. An independent fixture holds the engine's
 // stdout open until the test gives the close (FAKE_ACP_CLOSE_HOLD, fake-acp-cli.ts): the driver's group SIGTERM and SIGKILL never reach it,
-// so the root's close stays pending on the real kill path, and a resend that starts before that exact close is a second session/prompt.
+// so the root's close stays pending on the real kill path, and a resend, before that exact close or after it, is a second session/prompt.
 // Cases: the close is held and then given; the engine dies instead of closing; it never closes within the stop budget; a second Stop
 // while waiting; a server restart while waiting. Nothing is lost or sent twice, and the owner is never left waiting with no word on screen.
 import { spawn, type ChildProcess } from "node:child_process";
@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, onTestFailed } from "vitest";
 
-import { ENGINE_CLOSED_LATE_NOTE, PROVIDER_STOP_UNCONFIRMED_LINE } from "../shared/engine-close-copy.ts";
+import { ENGINE_STOP_UNCONFIRMED_SENTENCE, ENGINE_CLOSED_LATE_NOTE, PROVIDER_STOP_UNCONFIRMED_LINE } from "../shared/engine-close-copy.ts";
 import { TURN_STOPPED_NOTE } from "./turn-outcome.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
@@ -122,9 +122,9 @@ async function stopWithUnansweredSteer(server: Server, instance: string, steerTe
   // with a send id, as the app sends every line (it is what a held chip's Send again repeats)
   const steer = await a.send(bot, steerText, { sendId: randomUUID() });
   expect(steer.body).toMatchObject({ steered: true });
-  const stop = a.send(bot, "Stop!");
+  const stop = a.send(bot, "Stop!", { sendId: "fixture-chat-stop-01" });
   await expect.poll(() => existsSync(join(home, `${instance}-term`)), { timeout: 15_000 }).toBe(true);
-  if (INSTANCES[instance].hold) await expect.poll(() => alive(pidIn(join(home, `${instance}-holder`))), { timeout: 5_000 }).toBe(true);
+  if (INSTANCES[instance].hold) await expect.poll(() => { const pid = pidIn(join(home, `${instance}-holder`)); return pid > 0 && alive(pid); }, { timeout: 5_000 }).toBe(true);
   return { bot, pid, a, stop };
 }
 
@@ -135,10 +135,22 @@ async function expectHeld(a: ReturnType<typeof api>, bot: { id: string }, instan
     expect(prompts(instance), "the unanswered steer was sent again before the stopped engine closed").toBe(1);
     await sleep(100);
   }
+  expect(alive(pidIn(join(home, `${instance}-holder`))), "the fixture still holds the engine stream").toBe(true);
   expect(await a.busy(bot.id)).toBe(true);
 }
 
-/** Exactly one resend of the unanswered steer, never the Stop's words, and the transcript keeps one line each. */
+async function pressAgain(a: ReturnType<typeof api>, bot: { id: string; threadId: string }, instance: string) {
+  await expect.poll(() => a.busy(bot.id), { timeout: 20_000 }).toBe(false);
+  await sleep(3_000);
+  expect(prompts(instance), "the steer of a stopped turn was sent again").toBe(1);
+  expect(await a.userTexts(bot.threadId)).toEqual([`Count the invoices${HOLD}`, STEER]);
+  const cards = (await a.request("GET", "/api/bots")).body.pendingSends?.[bot.threadId] ?? [];
+  expect(cards).toMatchObject([{ state: "refused", text: STEER, stopGen: expect.any(String), notice: "notConfirmed" }]);
+  const { sendId, stopGen } = cards[0];
+  expect((await a.send(bot, STEER, { sendId, stopGen, resend: true, actionId: randomUUID() })).status).toBe(202);
+}
+
+/** Exactly one resend of the unanswered steer, never the Stop's words, and the transcript keeps both explicit sends. */
 async function expectOneResend(a: ReturnType<typeof api>, bot: { id: string; threadId: string }, instance: string) {
   await expect.poll(() => prompts(instance), { timeout: 20_000 }).toBe(2);
   // the fake engine logs session/prompt before it writes that prompt's dump (fake-acp-cli.ts recordMethod, FAKE_ACP_PROMPT_DUMP)
@@ -147,7 +159,7 @@ async function expectOneResend(a: ReturnType<typeof api>, bot: { id: string; thr
   await expect.poll(() => a.busy(bot.id), { timeout: 20_000 }).toBe(false);
   await sleep(1500);
   expect(prompts(instance), "the unanswered steer was sent more than once").toBe(2);
-  expect(await a.userTexts(bot.threadId)).toEqual([`Count the invoices${HOLD}`, STEER]);
+  expect(await a.userTexts(bot.threadId)).toEqual([`Count the invoices${HOLD}`, STEER, STEER]);
 }
 
 posixOnly("typed stop waits for the stopped engine's exact close (fake Fuigo through the server)", () => {
@@ -163,22 +175,23 @@ posixOnly("typed stop waits for the stopped engine's exact close (fake Fuigo thr
     await removeTempDir(home);
   });
 
-  it("holds the unanswered steer while the old close is pending, then sends it once after that exact close", async () => {
+  it("holds the unanswered steer while the old close is pending, then the owner sends it once after that exact close", async () => {
     const { bot, a, stop } = await stopWithUnansweredSteer(server, "closeHeld");
-    // past the driver's SIGTERM grace (3 s) and its SIGKILL: the engine is gone, its close is not
     await expectHeld(a, bot, "closeHeld", 4_000);
     writeFileSync(join(home, "closeHeld-gate"), "");
     expect((await stop).body).toMatchObject({ stopped: true });
+    await pressAgain(a, bot, "closeHeld");
     await expectOneResend(a, bot, "closeHeld");
   }, 90_000);
 
-  it("an engine that dies instead of closing: the death is the close, and the steer is sent once", async () => {
+  it("an engine that dies instead of closing: the death is the close, and the owner sends the steer once", async () => {
     const { bot, a, stop } = await stopWithUnansweredSteer(server, "closeDies");
     await expectHeld(a, bot, "closeDies", 1_500);
     // the last process holding the stopped engine's streams is killed, not released: that death is the close
     const stoppedHolder = pidIn(join(home, "closeDies-holder"));
     process.kill(stoppedHolder, "SIGKILL");
     expect((await stop).body).toMatchObject({ stopped: true });
+    await pressAgain(a, bot, "closeDies");
     // The resend runs on a new engine of the same instance, which holds its own close on its own SIGTERM (its holder writes a new pid):
     // until that close is given the resend's death is unconfirmed, and an unconfirmed close still holds the conversation busy.
     await expect.poll(() => prompts("closeDies"), { timeout: 20_000 }).toBe(2);
@@ -191,23 +204,29 @@ posixOnly("typed stop waits for the stopped engine's exact close (fake Fuigo thr
     expect((await a.messages(bot.threadId)).filter((m) => m.kind === "activity" && m.tool?.name === TURN_STOPPED_NOTE)).toHaveLength(1);
   }, 90_000);
 
-  it("an engine that never closes: the owner is told, the steer stays held, and a late close sends it once", async () => {
+  it("an engine that never closes: the owner is told, the steer stays held, and a late close allows one explicit resend", async () => {
     const { bot, a, stop } = await stopWithUnansweredSteer(server, "closeNever");
     // past the whole ACP stop budget (5 s grace + 5 s close): the Stop is unconfirmed and says so on screen
     await expect.poll(() => a.murageLines(bot.threadId), { timeout: 20_000 }).toContain(PROVIDER_STOP_UNCONFIRMED_LINE);
-    await stop;
+    const first = await stop;
+    const retry = await a.send(bot, "Stop!", { sendId: "fixture-chat-stop-01" });
+    const read = await a.request("GET", `/api/sends/${bot.threadId}/fixture-chat-stop-01`);
+    const uncertain = { status: 409, body: { code: "provider_stop_unconfirmed", error: ENGINE_STOP_UNCONFIRMED_SENTENCE } };
+    expect({ first, retry, read }).toMatchObject({ first: uncertain, retry: uncertain, read: { body: { status: "unconfirmed" } } });
     await expectHeld(a, bot, "closeNever", 1_500);
     writeFileSync(join(home, "closeNever-gate"), "");
+    await pressAgain(a, bot, "closeNever");
     await expectOneResend(a, bot, "closeNever");
     expect(await a.murageLines(bot.threadId)).toContain(ENGINE_CLOSED_LATE_NOTE);
   }, 90_000);
 
-  it("a second Stop while the close is pending is acknowledged, and the steer is neither lost nor sent twice", async () => {
+  it("a second Stop while the close is pending is acknowledged, and the steer is neither lost nor sent", async () => {
     const { bot, a, stop } = await stopWithUnansweredSteer(server, "closeSecondStop");
     const again = a.send(bot, "Stop!");
     await expectHeld(a, bot, "closeSecondStop", 1_500);
     writeFileSync(join(home, "closeSecondStop-gate"), "");
     for (const reply of await Promise.all([stop, again])) expect(reply.status, JSON.stringify(reply.body)).toBe(202);
+    await pressAgain(a, bot, "closeSecondStop");
     await expectOneResend(a, bot, "closeSecondStop");
   }, 90_000);
 });
@@ -240,14 +259,31 @@ posixOnly("typed stop: a restart while the stopped engine's close is pending", (
     return freePortBlock([0, 1]);
   };
 
-  /** Stop with the steer unanswered, restart while the stopped engine's close is still pending: the steer is a held chip. */
+  it("Murage quits while the close is pending: it waits for that close and offers the steer without sending it on restart", async () => {
+    const port = await freshHome();
+    server = await bootServer(home, port, ["closeHeld"], true);
+    const { bot, a, stop } = await stopWithUnansweredSteer(server, "closeHeld");
+    void stop.catch(() => undefined); // the server goes away under it
+    await expectHeld(a, bot, "closeHeld", 1_000);
+    const quitting = server, next = restart("closeHeld", port);
+    await expect.poll(() => quitting.log.text.includes("event=server-shutdown step=app-close-begun")).toBe(true);
+    expect(alive(pidIn(join(home, "closeHeld-holder")))).toBe(true);
+    writeFileSync(join(home, "closeHeld-gate"), "");
+    const b = await next;
+    expect(quitting.child.signalCode).toBeNull();
+    await noSend("closeHeld", 1, 10_000, "a steer of a stopped turn was sent after the restart");
+    expect(await chips(b, bot.threadId)).toMatchObject([{ state: "refused", text: STEER, stopGen: expect.any(String), notice: "notConfirmed" }]);
+    expect(await b.userTexts(bot.threadId)).toEqual([`Count the invoices${HOLD}`, STEER]);
+  }, 180_000);
+
+  /** Stop with the steer unanswered, Murage killed while the stopped engine's close is still pending: the steer is a held chip. */
   async function heldAfterRestart(instance: string, steer = STEER) {
     const port = await freshHome();
     server = await bootServer(home, port, [instance], true);
     const { bot, a, stop } = await stopWithUnansweredSteer(server, instance, steer);
     void stop.catch(() => undefined); // the server goes away under it
     await expectHeld(a, bot, instance, 1_000);
-    await waitForExit(server.child, { signal: "SIGTERM" });
+    await waitForExit(server.child, { signal: "SIGKILL" }); // a quit waits for the close, and then there is nothing left to hold
     expect(prompts(instance), "the unanswered steer was sent while the server closed").toBe(1);
     writeFileSync(join(home, `${instance}-gate`), "");
     server = await bootServer(home, port, [instance], false);
@@ -273,7 +309,7 @@ posixOnly("typed stop: a restart while the stopped engine's close is pending", (
     expect(readFileSync(join(home, "closeRestart-prompt.txt"), "utf8")).toContain(STEER);
     await expect.poll(() => b.busy(bot.id), { timeout: 20_000 }).toBe(false);
     await noSend("closeRestart", 2, 3_000, "Send again sent the line twice");
-    // the chip stays listed after Send again: a second, separate press on it (the app mints a new action id per press) sends nothing
+    expect(await chips(b, bot.threadId)).toEqual([]); // a separate press from a stale view sends nothing
     expect((await b.send(bot, STEER, { ...press, actionId: randomUUID() })).status).toBeLessThan(300);
     await noSend("closeRestart", 2, 5_000, "a second Send again on the same chip sent the line twice");
     // a second restart: nothing runs by itself, and the app's retry of the same press (its action id survives) sends nothing
@@ -311,16 +347,17 @@ posixOnly("typed stop: a restart while the stopped engine's close is pending", (
     await noSend("closeRestartStop", 2, 5_000, "the stopped re-sent line ran again");
   }, 180_000);
 
-  it("a steer answered before the restart is never offered or sent again by it", async () => {
+  it("a steer explicitly resent after confirmed Stop is never offered or sent again by restart", async () => {
     const port = await freshHome();
     server = await bootServer(home, port, ["closeRestartAnswered"], true);
     const { bot, a, stop } = await stopWithUnansweredSteer(server, "closeRestartAnswered");
     writeFileSync(join(home, "closeRestartAnswered-gate"), "");
     expect((await stop).status).toBe(202);
+    await pressAgain(a, bot, "closeRestartAnswered");
     await expectOneResend(a, bot, "closeRestartAnswered");
     const b = await restart("closeRestartAnswered", port);
-    await noSend("closeRestartAnswered", 2, 10_000, "an answered steer was sent again after the restart");
+    await noSend("closeRestartAnswered", 2, 10_000, "a steer of a stopped turn was sent after the restart");
     expect(await chips(b, bot.threadId)).toEqual([]);
-    expect(await b.userTexts(bot.threadId)).toEqual([`Count the invoices${HOLD}`, STEER]);
+    expect(await b.userTexts(bot.threadId)).toEqual([`Count the invoices${HOLD}`, STEER, STEER]);
   }, 180_000);
 });

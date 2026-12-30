@@ -311,6 +311,14 @@ export class ProducerApprovalQueue {
   private forgetHeld(item:PendingQueueApproval,answer:ApprovalAnswer):RequestDelivery|undefined {
     return answer.behavior==='allow'&&this.entries.get(item.ref)?.forgetHeld?forgetHeldDelivery():undefined;
   }
+  private failedDelivery(item: PendingQueueApproval): void {
+    const entry = this.exact(item);
+    // A routine save that did not land leaves both Confirm and Cancel available.
+    const request = item.call.approval.action.routineRequest;
+    const retry = this.kind === 'routine' && entry.answer?.behavior === 'allow'
+      && request && typeof request === 'object' && !('kind' in request);
+    this.replace(retry ? { ...entry, state: 'waiting', answerId: undefined, answer: undefined } : { ...entry, state: 'failed' });
+  }
   respondNow(item:PendingQueueApproval,answer:ApprovalAnswer,options:Readonly<RequestAnswerOptions>,settlement: Settlement = automaticSettlement()):RequestDelivery {
     const held=this.forgetHeld(item,answer);if(held)return held;
     if (item.call.tool === 'switch_skill') {
@@ -325,7 +333,7 @@ export class ProducerApprovalQueue {
     this.replace({...entry,state:'pending',answerId:options.answerId,answer:copy(answer)});
     this.respondingNow.add(item.ref);
     try{const returned:unknown=accept(item,answer);if(returned && typeof (returned as PromiseLike<unknown>).then==='function')throw new Error('approval-queue-delivery-unavailable');this.replace({...this.exact(item),state:'accepted'});this.accepts.delete(item.ref);this.acceptsNow.delete(item.ref);return {state:'accepted'};}
-    catch{this.replace({...this.exact(item),state:'failed'});return {state:'failed'};}
+    catch{this.failedDelivery(item);return {state:'failed'};}
     finally{this.respondingNow.delete(item.ref);}
   }
   answerNow(approvalId:string,answer:ApprovalAnswer):RequestDelivery {
@@ -510,7 +518,7 @@ export class ProducerApprovalQueue {
     const done = new Promise<RequestDelivery>(resolve=>{complete=resolve;}); this.flights.set(item.ref,done);
     void (async()=>{
       try { await accept(item,answer); this.replace({...this.exact(item),state:'accepted'}); this.accepts.delete(item.ref);this.acceptsNow.delete(item.ref); complete({state:'accepted'}); }
-      catch { this.replace({...this.exact(item),state:'failed'}); complete({state:'failed'}); }
+      catch { this.failedDelivery(item); complete({state:'failed'}); }
       finally { this.flights.delete(item.ref); }
     })().catch(()=>{this.flights.delete(item.ref);complete({state:'failed'});});
     return done;

@@ -4,13 +4,15 @@
 // PHONESHARED-1028 through the real server, two promises to the owner. At Ask, the phone keeps its own time after Allow on the computer: 120
 // seconds for an answer, then the time to report back, and the line in the chat when either runs out. And the last bot that was shared cannot
 // be deleted before the computer itself is marked. The rows run in order: the computer is unmarked until the last one.
+import { once } from "node:events";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { OWN_WRITE_APPLY_MS } from "./own-write-holds.ts";
+import { OWN_WRITE_COPY } from "../shared/own-write-card.ts";
 import { PHONE_COPY } from "./phones/copy.ts";
-import { registerPhoneFixture, CAL, PHONE_B, api, askDir, createBot, desktop, finish, fixture, holdTurn, idle, jobsEnv, messages, noLimits, release } from "./testing/phone-asking-device-fixture.ts";
+import { registerPhoneFixture, CAL, PHONE_B, api, askDir, createBot, desktop, finish, fixture, holdTurn, idle, jobsEnv, messages, noLimits, release, restartClean } from "./testing/phone-asking-device-fixture.ts";
 
 const posixOnly = describe.skipIf(process.platform === "win32");
 type Bot = { id: string; threadId: string };
@@ -22,6 +24,9 @@ const offerFor = async (bot: Bot) => { let offer: any; await expect.poll(async (
 const lease = async (offer: any) => (await phone("POST", `/${offer.operationId}/lease`, { offerId: offer.offerId })).body;
 const answer = (offer: any, leaseToken: string) => phone("POST", `/${offer.operationId}/result`, { leaseToken, ok: true, result: { events: [EVENT], truncated: false } });
 const lineIn = async (threadId: string, text: string) => (await messages(threadId)).filter((m) => m.tool?.name === text).length;
+/** The computer's own "check the result" lines for changes it could not finish. */
+const checkLines = async (threadId: string) => (await messages(threadId)).filter((m) => m.kind === "text" && m.text?.endsWith(`: ${OWN_WRITE_COPY.unknown}.`)).length;
+const mayHaveRunLines = async (threadId: string) => (await messages(threadId)).filter((m) => m.kind === "text" && m.text === PHONE_COPY.mayHaveRun).length;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** The held turn at Ask calls the phone, and the owner presses Allow on the computer. */
 const allowedAtAsk = async (bot: Bot, token: string | undefined) => {
@@ -60,13 +65,44 @@ posixOnly("the phone's own time at Ask, and the computer's mark (PHONESHARED-102
       expect((await first.call).body.ok).not.toBe(true);
     } finally { rmSync(join(askDir(), "late-clock"), { force: true }); }
     await expect.poll(() => lineIn(bot.threadId, PHONE_COPY.ownerNoAnswer)).toBe(1);
+    const before = await checkLines(bot.threadId);
     const second = await allowedAtAsk(bot, env?.MURAGE_CONTROL_TOKEN);
     expect((await lease(second.offer)).active).toBe(true);
     // the phone's real 45 s to report back
     expect((await second.call).body.ok).not.toBe(true);
-    await expect.poll(() => lineIn(bot.threadId, PHONE_COPY.ownerNoReport)).toBe(1);
+    expect(await mayHaveRunLines(bot.threadId)).toBe(1);
+    expect(await checkLines(bot.threadId)).toBe(before);
+    expect(await lineIn(bot.threadId, PHONE_COPY.ownerNoReport)).toBe(0);
     expect(await lineIn(bot.threadId, PHONE_COPY.ownerNoAnswer)).toBe(1);
     release(); await idle(bot.id);
+  }, 180000);
+
+  it("at Ask the phone refuses after taking it: the chat gets no line that asks to check", async () => {
+    const bot = await createBot("Ask refused", false);
+    const { env } = await holdTurn(bot, "check my calendar", desktop);
+    const { call, offer } = await allowedAtAsk(bot, env?.MURAGE_CONTROL_TOKEN);
+    const taken = await lease(offer);
+    expect((await phone("POST", `/${offer.operationId}/result`, { leaseToken: taken.leaseToken, ok: false, code: "denied" })).status).toBe(200);
+    expect((await call).body.ok).not.toBe(true);
+    release(); await idle(bot.id);
+    expect(await mayHaveRunLines(bot.threadId)).toBe(0);
+    expect(await checkLines(bot.threadId)).toBe(0);
+  }, 120000);
+
+  it("at Ask the computer dies while the phone holds the request: one line after every start", async () => {
+    const bot = await createBot("Ask crash", false);
+    const { env } = await holdTurn(bot, "check my calendar", desktop);
+    const { call, offer } = await allowedAtAsk(bot, env?.MURAGE_CONTROL_TOKEN);
+    void call.catch(() => undefined);
+    expect((await lease(offer)).active).toBe(true);
+    const exited = once(fixture.child, "exit");
+    expect(fixture.child.kill("SIGKILL")).toBe(true);
+    await exited;
+    for (let boot = 1; boot <= 2; boot++) {
+      await restartClean();
+      expect.soft(await mayHaveRunLines(bot.threadId)).toBe(1);
+      expect.soft(await checkLines(bot.threadId)).toBe(0);
+    }
   }, 180000);
 
   it("the start could not save the computer's mark: the last shared bot stays until it can be saved, and after that every request still shows the card", async () => {

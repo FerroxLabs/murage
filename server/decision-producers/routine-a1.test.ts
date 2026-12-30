@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { join } from 'node:path';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { fixture, d } from '../decision/fixture.ts';
 import type { QueueRecoverySource, SynchronousQueueDelivery, PendingQueueApproval } from '../decision/types.ts';
 import { RoutineManager, type RoutineRequestReceipt } from '../routines.ts';
@@ -375,4 +375,17 @@ it('R2 missing legacy card is read exactly once during reconciliation and remain
   expect(byId).toHaveBeenCalledTimes(1); expect(keyed).toBe(1);
   expect(f.disk()).toHaveLength(1);
   expect((f.service as any).receiptQueues.parkQ.length).toBe(1);
+});
+
+it.each(["async", "sync"])("a failed %s routine delivery stays open for the original decision", async path => {
+  const f = setup(), p = await f.propose(), record = d.lookupApproval("t", p.messageId)!;
+  renameSync(f.file, f.file + ".saved");
+  try {
+    if (path === "async") await d.answerApproval(record.ref, { behavior: "allow" });
+    else d.answerApprovalSync(record.ref, { behavior: "allow" });
+    expect(d.lookupApproval("t", p.messageId)?.state).toBe("open");
+    expect(f.f.store.messageById("t", p.messageId)?.card?.answered).toBeUndefined();
+  } finally { renameSync(f.file + ".saved", f.file); }
+  expect(f.service.resolve({ botId: "b", threadId: "t", requestId: p.requestId, behavior: "allow", ownerConfirmed: true }).state).toBe("applied");
+  expect(f.routines.listRoutines()).toHaveLength(1);
 });

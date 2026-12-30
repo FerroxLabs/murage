@@ -124,6 +124,7 @@ import { replayWebRead } from "./fake-web-read.ts";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { turnSecret } from "../turn-credential.ts";
+import { callModel, callsModel } from "./fixture-model-call.ts";
 
 const mode = process.env.FAKE_CLAUDE_MODE ?? "happy";
 const scriptedReplies = (() => {
@@ -211,6 +212,16 @@ const FIXTURE_SCREEN_IMAGE = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADU
 // "(Reply to the conversation above as NAME.)" trailer, so its current request
 // is the last transcript line before that trailer.
 function refuseLaunchFlags(): void {
+  const check = process.env.FAKE_CLAUDE_CHECK_SETTINGS;
+  if (check) {
+    const settings = JSON.parse(readFileSync(join(process.env.CLAUDE_CONFIG_DIR!, "settings.json"), "utf8"));
+    const overlay = argAfter("--settings");
+    const flags = overlay ? JSON.parse(readFileSync(overlay, "utf8")) : {};
+    for (const name of check.split(",")) {
+      const expected = settings.env[name];
+      if (!expected || (flags.env?.[name] ?? process.env[name] ?? expected) !== expected) process.exit(1);
+    }
+  }
   if (process.env.FAKE_CLAUDE_REFUSE === "unknown-option") {
     process.stderr.write("error: unknown option '--strict-mcp-config'\n");
     process.exit(1);
@@ -758,7 +769,10 @@ const playPermissionSteps = async (file: string): Promise<void> => {
     await mounted?.ready.catch(() => undefined);
   }
   const prefix = plan.mount ? `mcp__${plan.mount}__` : "";
+  let screenView: string | undefined;
   for (const message of plan.messages) {
+    // All tool inputs in one model reply are decided before any of its results.
+    for (const step of message) if (step.input?.screen_view === "$last_screen_view") step.input.screen_view = screenView;
     const blocks = message.map(step => ({ ...step, id: step.id ?? `toolu_fake_step_${process.pid}_${Date.now()}_${n++}` }));
     const meta = (b: (typeof blocks)[number]) => ("toolUseId" in b ? b.toolUseId === null ? undefined : { "claudecode/toolUseId": b.toolUseId } : { "claudecode/toolUseId": b.id });
     const frame = (list: typeof blocks) => out({ type: "assistant", message: { content: list.map(b => ({ type: "tool_use", id: b.id, name: b.tool, input: b.input })) } });
@@ -795,7 +809,11 @@ const playPermissionSteps = async (file: string): Promise<void> => {
           verdict = reply === null ? "ran without asking" : (JSON.parse(reply) as { behavior?: string }).behavior === "allow" ? "allowed" : "denied";
         } catch (error) { verdict = `failed: ${error instanceof Error ? error.message : String(error)}`; }
         if (verdict === "allowed" && mounted && b.tool.startsWith(prefix)) {
-          try { const result = await mounted.callResult(b.tool.slice(prefix.length), b.input, meta(b)); verdict = result?.isError ? "allowed, call failed" : "allowed, ran"; }
+          try {
+            const result = await mounted.callResult(b.tool.slice(prefix.length), b.input, meta(b));
+            if (b.tool === "mcp__computer__get_window_state") screenView = result?.structuredContent?.screen_view ?? /screen_view ([a-f0-9]+)/.exec(JSON.stringify(result?.content))?.[1];
+            verdict = result?.isError ? "allowed, call failed" : "allowed, ran";
+          }
           catch (error) { verdict = `allowed, call failed: ${error instanceof Error ? error.message : String(error)}`; }
         }
         verdicts.push(verdict);
@@ -837,6 +855,10 @@ const playPermissionTool = async (): Promise<void> => {
   const tool = toolFile || (process.env.FAKE_CLAUDE_PERM_TOOL ?? "Bash");
   const rawInput = process.env.FAKE_CLAUDE_PERM_INPUT_FILE ? readFileSync(process.env.FAKE_CLAUDE_PERM_INPUT_FILE, "utf8") : process.env.FAKE_CLAUDE_PERM_INPUT;
   const input = rawInput ? (JSON.parse(rawInput) as Record<string, unknown>) : { command: ["rm", "-rf", "~/Documents"].join(" ") };
+  const runFile = process.env.FAKE_CLAUDE_PERM_RUN_FILE;
+  if (runFile && existsSync(runFile) && readFileSync(runFile, "utf8").startsWith("source ")) {
+    writeFileSync(runFile + ".proof", execFileText()?.match(/(?:^|\0)MURAGE_EXEC_PROVEN=([01])\0/)?.[1] ?? "");
+  }
   const toolUseId = `toolu_fake_perm_${process.pid}_${Date.now()}`;
   out({ type: "assistant", message: { content: [{ type: "tool_use", id: toolUseId, name: tool, input: process.env.FAKE_CLAUDE_PERM_DISPLAY_INPUT ? JSON.parse(process.env.FAKE_CLAUDE_PERM_DISPLAY_INPUT) : input }] } });
   let verdict = "ran without asking";
@@ -909,7 +931,7 @@ const playPermissionTool = async (): Promise<void> => {
     }
   } catch (error) {
     verdict = `failed: ${error instanceof Error ? error.message : String(error)}`;
-    resultText = verdict;
+    resultText = verdict.replace(/^failed: the command could not start: exit 126: /, "Exit code 126\n");
   }
   // FAKE_CLAUDE_PERM_AFTER_GATE: after the answer the tool keeps running (the turn stays working) until this file exists.
   while (process.env.FAKE_CLAUDE_PERM_AFTER_GATE && !existsSync(process.env.FAKE_CLAUDE_PERM_AFTER_GATE)) await new Promise(resolve => setTimeout(resolve, 10));
@@ -1615,7 +1637,7 @@ const playTurn = (prompt: JsonValue) => {
       clearInterval(timer);
       // Gate release models a completed reply. An empty result deliberately
       // exercises the product's empty-turn error and cannot model settlement.
-      out({ type: "assistant", message: { content: [{ type: "text", text: "Fixture turn finished." }] } });
+      out({ type: "assistant", message: { content: [{ type: "text", text: ending.startsWith("reply:") ? ending.slice(6) : "Fixture turn finished." }] } });
       out({ type: "result", subtype: ending === "failed" ? "error_during_execution" : "success", is_error: ending === "failed", stop_reason: stopReason, total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } });
       turnRunning = false;
       if (exitAfterReply) process.exit(0);
@@ -2018,6 +2040,7 @@ if (earlyInitOwed) process.stdout.write(`${JSON.stringify({ type: "system", subt
 // MCP_TIMEOUT), and, as in the real CLI, nothing else on stdin is read until it has.
 const mcpStartedAt = Date.now();
 const mcpTimeoutMs = Number(process.env.MCP_TIMEOUT) > 0 ? Number(process.env.MCP_TIMEOUT) : 30_000;
+let omitBroker = process.env.FAKE_CLAUDE_MCP_STATUS === "omit-broker-once";
 const mcpReadyMs: Record<string, number> = process.env.FAKE_CLAUDE_MCP_READY_MS ? JSON.parse(process.env.FAKE_CLAUDE_MCP_READY_MS) : {};
 const mcpReconnectMs: Record<string, number> = process.env.FAKE_CLAUDE_MCP_RECONNECT_MS ? JSON.parse(process.env.FAKE_CLAUDE_MCP_RECONNECT_MS) : {};
 const mcpOverride = new Map<string, "connected" | "failed">();
@@ -2050,7 +2073,7 @@ const mcpState = (name: string): string => {
   return elapsed >= mcpTimeoutMs ? "failed" : "pending";
 };
 const mcpStates = (): Record<string, string> => Object.fromEntries(mcpServerNames().map((name) => [name, mcpState(name)]));
-let stdinHeld = false;
+let stdinHeld = false, modelAsked = false;
 
 let buf = "";
 const drainStdin = () => {
@@ -2102,7 +2125,9 @@ const drainStdin = () => {
           for (const name of readFileSync(killFile, "utf8").split(/\s+/).filter(Boolean)) mcpOverride.set(name, "failed");
           try { unlinkSync(killFile); } catch { /* already gone */ }
         }
-        out({ type: "control_response", response: { subtype: "success", request_id: control.request_id, response: { mcpServers: Object.entries(mcpStates()).map(([name, status]) => ({ name, status })) } } });
+        const states = mcpStates();
+        if (omitBroker) { delete states.muragebox; omitBroker = false; }
+        out({ type: "control_response", response: { subtype: "success", request_id: control.request_id, response: { mcpServers: Object.entries(states).map(([name, status]) => ({ name, status })) } } });
         continue;
       }
       if (control.request?.subtype === "mcp_reconnect") {
@@ -2135,20 +2160,29 @@ const drainStdin = () => {
       out(control.request?.subtype === "initialize" && process.env.FAKE_CLAUDE_INIT_ERROR === "1"
         ? { type: "control_response", response: { subtype: "error", request_id: control.request_id, error: "initialize refused" } }
         : control.request?.subtype === "initialize"
-        ? { type: "control_response", response: { subtype: "success", request_id: control.request_id, response: { commands: FAKE_COMMANDS, output_style: "default", available_output_styles: ["default"], models: [], account: {} } } }
+        ? { type: "control_response", response: { subtype: "success", request_id: control.request_id, response: { commands: FAKE_COMMANDS, output_style: "default", available_output_styles: ["default"], models: process.env.FAKE_CLAUDE_MODELS?.split(",").map(value => ({ value })) ?? [], account: {} } } }
         : { type: "control_response", response: { subtype: "error", request_id: control.request_id, error: "unsupported" } });
       continue;
     }
-    if ((turnRunning && !foldOpen) || followUpTimer) queuedPrompts.push(prompt);
-    else if (turnRunning) {
-      steered.push(promptText(prompt));
-      // a steer line names the turn it went into, so a spec can tell it from a launch
-      if (process.env.FAKE_CLAUDE_DUMP_LOG) appendFileSync(process.env.FAKE_CLAUDE_DUMP_LOG, `${JSON.stringify({ turnId: credTurnId(), steer: promptText(prompt) })}\n`);
+    // FAKE_ENGINE_MODEL_PORT_FILE (fixture-model-call.ts): the prompt is played once the test's model service has answered it
+    if (callsModel() && control?.type === "user") {
+      stdinHeld = true; modelAsked = true;
+      void callModel(prompt).catch(() => {}).then(() => { stdinHeld = false; modelAsked = false; takePrompt(prompt); drainStdin(); });
+      continue;
     }
-    else {
-      playTurn(prompt);
-      armSteerGate();
-    }
+    takePrompt(prompt);
+  }
+};
+const takePrompt = (prompt: JsonValue) => {
+  if ((turnRunning && !foldOpen) || followUpTimer) queuedPrompts.push(prompt);
+  else if (turnRunning) {
+    steered.push(promptText(prompt));
+    // a steer line names the turn it went into, so a spec can tell it from a launch
+    if (process.env.FAKE_CLAUDE_DUMP_LOG) appendFileSync(process.env.FAKE_CLAUDE_DUMP_LOG, `${JSON.stringify({ turnId: credTurnId(), steer: promptText(prompt) })}\n`);
+  }
+  else {
+    playTurn(prompt);
+    armSteerGate();
   }
 };
 process.stdin.on("data", (c) => {
@@ -2169,5 +2203,5 @@ process.stdin.on("data", (c) => {
 process.stdin.on("end", () => {
   if (wedged) return;
   stdinEnded = true;
-  finishIfDone();
+  if (!modelAsked) finishIfDone();
 });

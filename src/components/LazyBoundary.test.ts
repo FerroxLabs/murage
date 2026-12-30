@@ -4,9 +4,14 @@
 import { readFileSync } from "node:fs";
 import { createElement, isValidElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LAZY_RETRY_TEXT, LazyBoundary, PANEL_ERROR_RETRY, PANEL_ERROR_TEXT, isChunkLoadError, retryableLazy } from "./LazyBoundary";
+
+beforeEach(() => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ surface: "remote", composio: { configured: false } })));
+});
+afterEach(() => vi.unstubAllGlobals());
 
 const read = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");
 
@@ -32,7 +37,7 @@ describe("LazyBoundary", () => {
     return { instance, onRetry };
   };
 
-  it("shows the panel until a load fails, then only the retry, which reloads the app", () => {
+  it("shows the panel until a load fails, then only the retry, which reloads the app", async () => {
     const reload = vi.fn();
     const { instance, onRetry } = boundary({ reload });
     expect(renderToStaticMarkup(instance.render() as ReactElement)).toBe("<span>panel</span>");
@@ -49,14 +54,19 @@ describe("LazyBoundary", () => {
     expect(html).not.toContain("panel");
     // Chromium caches a failed import() in the module map: only a new
     // document fetches the chunk again (verification f5).
-    instance.retry();
+    await instance.retry();
     expect(reload).toHaveBeenCalledOnce();
   });
 
-  it("reloads directly, never through chunk-reload's once-a-minute guard", () => {
-    const source = read("./LazyBoundary.tsx");
-    expect(source).toContain("(this.props.reload ?? (() => window.location.reload()))();");
-    expect(source).not.toContain("chunk-reload\"");
+  it("checks the link but skips the automatic once-a-minute guard on a tap", async () => {
+    const reload = vi.fn();
+    const { instance } = boundary({ reload });
+    vi.stubGlobal("sessionStorage", { getItem: () => String(Date.now()) });
+    vi.mocked(fetch).mockRejectedValueOnce(new TypeError("disconnected"));
+    await instance.retry();
+    expect(reload).not.toHaveBeenCalled();
+    await instance.retry();
+    expect(reload).toHaveBeenCalledOnce();
   });
 
   it("offers Close when the panel can be dismissed, so a dead network is not a trap", () => {
@@ -92,7 +102,7 @@ describe("an inline load failure", () => {
     return instance;
   };
 
-  it("shows Retry and Close when it can be dismissed, and Close calls onDismiss without a reload", () => {
+  it("shows Retry and Close when it can be dismissed, and Close calls onDismiss without a reload", async () => {
     const onDismiss = vi.fn(), reload = vi.fn();
     const instance = failed({ onDismiss, reload });
     const tree = instance.render();
@@ -105,7 +115,7 @@ describe("an inline load failure", () => {
     closeButton(tree)!.props.onClick!();
     expect(onDismiss).toHaveBeenCalledOnce();
     expect(reload).not.toHaveBeenCalled();
-    instance.retry();
+    await instance.retry();
     expect(reload).toHaveBeenCalledOnce();
   });
 

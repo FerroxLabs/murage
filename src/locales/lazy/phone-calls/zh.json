@@ -14,6 +14,7 @@
   "phoneCalls.key.label": "Vapi 私钥",
   "phoneCalls.key.save": "保存密钥",
   "phoneCalls.key.remove": "移除密钥",
+  "phoneCalls.removeWarning": "移除密钥不会停止通话。电话仍可能响起并产生费用。请先在“电话”中取消这些通话。",
   "phoneCalls.key.saved": "密钥已保存",
   "phoneCalls.key.storeUnavailable": "Murage 无法在这台电脑上保存该密钥。",
   "phoneCalls.key.bad": "这看起来不像 Vapi 私钥。",

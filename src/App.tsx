@@ -41,7 +41,7 @@ import { FirstRunWelcome } from "@/components/FirstRunWelcome";
 import { pictureHeld } from "@/lib/first-run-welcome";
 import { roomThreadWorking } from "@/lib/room-thread-work";
 import { useRefreshSetupOnBotChange, useSetupView } from "@/components/FirstRunChrome";
-import { firstRunOwnsMainView, firstStartCardShows } from "@/lib/first-run";
+import { firstRunAllSet, firstRunOwnsMainView, firstStartCardShows } from "@/lib/first-run";
 import { focusTarget } from "@/lib/return-focus";
 import { useNoticeTurn } from "@/lib/notice-lane";
 import { settleSendKeyForUpgrade } from "@/lib/send-key";
@@ -65,6 +65,7 @@ import { NoLimitsFollowers } from "@/components/NoLimitsFollowers";
 import { NoLimitsTermsPrompt } from "@/components/NoLimitsTermsPrompt";
 import { HelpHost } from "@/components/help/HelpHost";
 import { CoachMarks } from "@/components/ui/CoachMarks";
+import { StartupNotice } from "@/components/StartupSettings";
 import { UndoToastHost } from "@/components/ui/UndoToast";
 import { feedbackSurface } from "@/lib/feedback-surface";
 import { OfflineBand } from "@/components/shell/OfflineBand";
@@ -575,7 +576,8 @@ function Shell() {
           dead server is indistinguishable from a dozen broken features from
           in here, and that cost the owner an hour on 2026-09-22. */}
       <BandOutlet />
-      <ServerLifecycleBanner />
+      <ServerLifecycleBanner tempUnavailable={desktop === true && state.config?.tempUnavailable} />
+      {desktop === true && <StartupNotice />}
       {/* After an update, later memory work runs while chat is open: say so, calmly, with the progress. */}
       {desktop === true && <LazyMemoryIntegrityStrip />}
       <CloudUnreachableBanner />
@@ -641,6 +643,7 @@ function Shell() {
         homeSlot={setSidebarTop}
         onManagePlan={planPage}
         needs={needs}
+        setupReady={desktop === false || firstRunAllSet(setupView)}
         health={health}
         open={drawerOpen}
         // Focus goes back to the bot-list button once the view the pick

@@ -11,6 +11,7 @@ import {
   downloadRegistry, markTurnOutside, noteSessionEdits, noteSessionWrote, outsideTurnKey, ownWrite, ownWritten, readOnlySoFar, runningOutsideInstance, sessionEdits,
   SESSION_EDITS_OVERFLOW, turnBegunAt, turnOutsideExempt, turnOutsideRead, turnReadOutsideContent, type OutsideSource,
 } from "./email/external-marks.ts";
+import { noteShellWrittenScripts } from "./no-limits-wipe-scripts.ts";
 import { engineEnvDenied, enginePathOf, installPrograms, scanFailClosed, noteEnginePath, outsideScanMarks, readOnlyShape, type DiskProbe, type OutsideScanHooks, type ReadOnlyHooks } from "./outside-scan.ts";
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -399,7 +400,6 @@ export const nodeListDir: ListDir = (p) => {
     throw error;
   }
 };
-const INSTRUCTION_SET = (): ReadonlySet<string> => new Set(INSTRUCTION_NAMES.map((name) => name.toLowerCase()));
 /** F6: at most this many folders between the cwd and a read path; a deeper path marks. */
 const NESTED_MAX_FOLDERS = 64;
 
@@ -408,7 +408,6 @@ const NESTED_MAX_FOLDERS = 64;
  *  fails, a path too deep, or a spent budget marks. A path outside the cwd checks its own folder. */
 function claudeNestedInstructionMark(input: unknown, tool: string, dl: DlScan): DlLabel | null {
   const list = dl.listDir ?? nodeListDir;
-  const names = INSTRUCTION_SET();
   const options = matchOptions(dl);
   // a drive root keeps its separator: `C:` alone is drive-relative on Windows, so relative() and join() from it would leave the
   // folders between the root and the read path unlisted (or list them in the server's own folder on that drive)
@@ -432,7 +431,7 @@ function claudeNestedInstructionMark(input: unknown, tool: string, dl: DlScan): 
         const entries = list(folder);
         if (!entries) continue;
         for (const entry of entries) {
-          if (!names.has(entry.name.toLowerCase())) continue;
+          if (!instructionEntry(folder, entry.name)) continue;
           if (dl.registry.matchPath(join(folder, entry.name), options)) return "cloned folder";
         }
         if (dl.budget.spent()) return "cloned folder";
@@ -840,6 +839,8 @@ export function noteToolStartOutside(threadId: string, item: ToolStart, turnCwd?
   let source: OutsideSource | null;
   try { source = own === null ? "outside tool" : toolStartOutside(item, dlFor(threadId, cwd), { ...options, scan: scanDisk(threadId, cwd) }); } catch { source = "downloaded file"; }
   try { noteSessionEditsOf(threadId, item, cwd, options); } catch { source ??= "downloaded file"; }
+  const text = commandFromToolInput(item.input);
+  try { if (text !== undefined) noteShellWrittenScripts(threadId, text, cwd); } catch { source ??= "downloaded file"; }
   // v1 V4 (a): registration first, with `marked` = the turn's mark after this text's own marks; then the mark
   registerAtStart(threadId, item, cwd, source !== null || turnOutsideRead(threadId) !== null, options);
   if (source) markCallOutside(threadId, source, item);
@@ -896,17 +897,34 @@ export function acpOutsideHooks(cwdOf: (threadId: string) => string | undefined,
   };
 }
 
-/** M9 (b), r4 3.2: the union of the project instruction files and folders every engine loads from the working folder and
- *  its ancestors (Claude, Codex, Gemini, Cursor, Fuigo). */
-export const INSTRUCTION_NAMES: readonly string[] = [
-  ".mcp.json", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md", "GEMINI.md", ".cursorrules", ".claude", ".cursor", ".codex", ".fuigo",
+/** Engine settings directories also used for personal setup directly under the owner's home. */
+export const ENGINE_SETTINGS_DIRS: readonly string[] = [
+  ".claude", ".cursor", ".codex", ".fuigo", ".gemini", ".qwen", ".grok", ".agents", ".agent", ".kiro", ".cline",
+  ".kimi-code", ".factory", ".omp", ".pi", ".opencode", ".commandcode", ".dsh", ".devin", ".windsurf",
 ];
+
+/** Project instructions loaded by engines. Only the instruction sources in .github count, not ordinary workflows. */
+export const INSTRUCTION_NAMES: readonly string[] = [
+  ".mcp.json", "CLAUDE.md", "Claude.md", "CLAUDE.local.md", "AGENT.md", "AGENTS.md", "Agents.md", "agents.md", "AGENTS.override.md",
+  "GEMINI.md", "QWEN.md", "HERMES.md", ".hermes.md", ".cursorrules", ".clinerules", ".windsurfrules",
+  "opencode.json", "opencode.jsonc", "CONTEXT.md", "_agent", "_agents",
+  ".github/copilot-instructions.md", ".github/instructions", ".github/skills", ".github/agents", ".github/hooks",
+  ...ENGINE_SETTINGS_DIRS,
+];
+
+const instructionNames = new Set(INSTRUCTION_NAMES.map(name => name.toLowerCase()));
+function instructionEntry(folder: string, name: string): boolean {
+  return instructionNames.has(name.toLowerCase()) || instructionNames.has((basename(folder) + "/" + name).toLowerCase());
+}
+
+/** What the folder walks ask about each path they find. */
+type FolderMarks = Pick<DownloadRegistry, "empty" | "matchPath" | "spanCount">;
 
 /** v1 V2 (M9): at turn start, before the prompt is sent. The working folder Matches the registry (DL step 2 in full: it is,
  *  lies under, or holds an entry), or an instruction file found in it or an ancestor up to the repo root (the filesystem
  *  root when there is no repo) Matches. A spent budget, a stat that fails, or a folder that cannot be listed marks. */
 export function cwdOutsideMark(
-  cwd: string | undefined, registry: DownloadRegistry = downloadRegistry(), fsHooks: FsHooks = nodeFsHooks(), driverKind?: string, listDir: ListDir = nodeListDir,
+  cwd: string | undefined, registry: FolderMarks = downloadRegistry(), fsHooks: FsHooks = nodeFsHooks(), driverKind?: string, listDir: ListDir = nodeListDir,
 ): OutsideSource | null {
   if (!cwd) return "folder not checked";
   if (registry.empty()) return null;
@@ -927,11 +945,10 @@ export const BELOW_CWD_MAX_DIRS = 200;
 /** v1 F6 (designs/NOLIMITS-V1-CUT-ASTRA-F6.md): when any span exists, list the tree below the cwd breadth first up to the
  *  engine's folder bound, with no depth cutoff, and Match every instruction file or folder found (its ctime in a span, or
  *  any entry). A listing that reaches the bound before it ends, a folder that cannot be listed, or a spent budget marks. */
-function belowCwdInstructionMark(cwd: string, registry: DownloadRegistry, fsHooks: FsHooks, listDir: ListDir): OutsideSource | null {
+function belowCwdInstructionMark(cwd: string, registry: FolderMarks, fsHooks: FsHooks, listDir: ListDir): OutsideSource | null {
   // Coarse spans apply by ctime anywhere, including below a cwd that is not the
   // span's stored path. Exact entries are already covered by the ancestor check.
   if (registry.spanCount() === 0) return null;
-  const names = INSTRUCTION_SET();
   const budget = new TextBudget(fsHooks), options = { cwd, budget };
   const queue = [cwd]; let listed = 0;
   try {
@@ -941,7 +958,7 @@ function belowCwdInstructionMark(cwd: string, registry: DownloadRegistry, fsHook
       if (!children) return 'cloned folder';
       for (const child of children) {
         const path = join(queue[at], child.name);
-        if (names.has(child.name.toLowerCase()) && registry.matchPath(path, options)) return 'cloned folder';
+        if (instructionEntry(queue[at], child.name) && registry.matchPath(path, options)) return 'cloned folder';
         if (budget.spent()) return 'cloned folder';
         if (child.dir) queue.push(path);
       }
@@ -957,7 +974,7 @@ export function noteAskItemUnseen(_threadId: string, event: { itemUnseen?: boole
   return event.itemUnseen === true;
 }
 
-function cwdAndAncestorsMark(cwd: string | undefined, registry: DownloadRegistry, fsHooks: FsHooks): OutsideSource | null {
+function cwdAndAncestorsMark(cwd: string | undefined, registry: FolderMarks, fsHooks: FsHooks): OutsideSource | null {
   if (!cwd) return "cloned folder";
   const budget = new TextBudget(fsHooks);
   const options = { cwd, budget };
@@ -971,7 +988,7 @@ function cwdAndAncestorsMark(cwd: string | undefined, registry: DownloadRegistry
 }
 
 /** Check engine instructions even when the working folder itself already matched. */
-export function ancestorInstructionMark(registry: DownloadRegistry, fsHooks: FsHooks, options: MatchOptions): OutsideSource | null {
+export function ancestorInstructionMark(registry: FolderMarks, fsHooks: FsHooks, options: MatchOptions): OutsideSource | null {
   const { cwd, budget } = options;
   try {
     for (let folder = cwd; ; ) {

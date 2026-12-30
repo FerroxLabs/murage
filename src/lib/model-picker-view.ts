@@ -177,8 +177,9 @@ export interface PlanLeft { left: number; label: string; resetsAt: number | null
 export interface AccountUsage { left?: PlanLeft; /** Set when the engine said the plan is used up: its reset time, or null when it gave none. */ usedUntil?: number | null }
 /** What the engine itself reported for this account and still holds. Nothing reported, or too old: nothing at all. */
 export function accountUsage(account: ModelAccount | undefined, report: readonly PlanUsageRow[], bot: string, now: number): AccountUsage {
-  const paused = account?.connection?.signIn?.pausedUntil;
-  if (paused && paused > now) return { usedUntil: paused };
+  const signIn = account?.connection?.signIn;
+  const until = signIn?.pausedUntil ?? signIn?.retryAt;
+  if (until !== undefined && until > now) return { usedUntil: signIn?.pausedUntil ?? null };
   if (!account?.engine || account.payer !== "subscription") return {};
   const row = report.filter((entry) => entry.instanceId === account.engine!.instanceId && entry.status === "current" && (entry.freshUntil === null || now < entry.freshUntil) && (entry.bot === null || entry.bot === bot))
     .sort((a, b) => Number(b.bot === bot) - Number(a.bot === bot) || (b.checkedAt ?? 0) - (a.checkedAt ?? 0))[0];

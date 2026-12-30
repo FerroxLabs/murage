@@ -496,10 +496,10 @@ afterAll(async () => {
 // reply BEFORE the tool whose summary prints the value (RF order, F-a), so the value is recorded only after the reply item ended.
 const F1_VALUE = "Fx7Qp2Lm9Rt4Vb8N3Kd";
 const F1_HELD = "Murage held back this message because it may repeat something that must stay hidden.";
-async function f1DirectTurn(instanceId: string, name: string, owner: boolean) {
+async function f1DirectTurn(instanceId: string, name: string, owner: boolean, text = "Say the value") {
   const bot = (await api("POST", "/api/bots", { name, modelSelection: { instanceId, model: "claude-sonnet-5" }, requireAvailableModel: true })).body.bot;
   // owner = the owner sends from his own desktop (his own chat); otherwise the turn is not proven his and every reader is strict
-  expect((await (owner ? desktopApi : api)("POST", `/api/bots/${bot.id}/messages`, { text: "Say the value" })).status).toBe(202);
+  expect((await (owner ? desktopApi : api)("POST", `/api/bots/${bot.id}/messages`, { text })).status).toBe(202);
   let reply: { text: string; ownerMasked?: true } | undefined;
   // the strict row leaves the held-back line only when its turn ends (or never, when it stays held)
   for (let i = 0; i < 60 && !(reply && reply.text !== F1_HELD); i++) {
@@ -687,17 +687,17 @@ describe("F1 a reply is released to strict readers at the turn's end", () => {
     }
   }, 40_000);
 
-  it("W-FLUX-RF an owner turn captured to Flux Memory sends its reply as released at the turn's end, never a value its tool printed after the reply", async () => {
-    const { bot, ownerRead } = await f1DirectTurn("fluxRepeat", "F1 flux probe", true);
+  it("W-FLUX-RF an owner turn captured to Flux Memory sends the owner's words, never its reply or a value its tool printed", async () => {
+    const { bot, ownerRead } = await f1DirectTurn("fluxRepeat", "F1 flux probe", true, "Say the value for the Flux probe");
     // the owner's own chat still reads the reply as written (the capture is a separate copy)
     expect(ownerRead.some((text: string) => text.includes(`The value is ${F1_VALUE}.`)), JSON.stringify(ownerRead)).toBe(true);
     const file = join(home, "flux-captures.jsonl");
     const sent = () => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line) as { path: string; body: string }) : [])
-      .map(row => ({ ...row, event: JSON.parse(row.body) as { text: string } })).filter(row => row.event.text.startsWith("User: Say the value") && row.event.text.includes("Flux reply."));
-    // the turn was captured with its reply (a dropped capture cannot pass)
+      .map(row => ({ ...row, event: JSON.parse(row.body) as { text: string } })).filter(row => row.event.text.startsWith("User: Say the value for the Flux probe"));
+    // the turn was captured (a dropped capture cannot pass)
     await expect.poll(() => sent().length, { timeout: 15_000 }).toBeGreaterThan(0);
     expect(sent().length, bot.threadId).toBe(1);
-    expect(sent()[0]!.event.text.includes(F1_VALUE), sent()[0]!.event.text).toBe(false);
+    expect({ value: sent()[0]!.event.text.includes(F1_VALUE), reply: sent()[0]!.event.text.includes("Flux reply.") }, sent()[0]!.event.text).toEqual({ value: false, reply: false });
   }, 40_000);
 
   it("C-ORDINARY a turn that withholds nothing ends with its reply stored byte for byte, as a plain row", async () => {

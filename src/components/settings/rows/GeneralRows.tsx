@@ -1,3 +1,4 @@
+import { changeHelpers, useHelpersRecord } from "@/lib/helpers-record";
 import { useFrameDraft } from "@/lib/settings-drafts";
 import { t } from "@/lib/i18n";
 import { SEND_KEYS, chooseSendKey, currentSendKey, isMacPlatform, sendKeyName, subscribeSendKey } from "@/lib/send-key";
@@ -281,3 +282,20 @@ export function SendKeyRow() {
   );
 }
 
+
+export function TipsRow() {
+  const record = useHelpersRecord();
+  const on = record.level === "on";
+  return (
+    <div className="flex flex-wrap items-center gap-3 text-[13px]">
+      <span className="font-medium">{t("ux.helpers.tips")}</span>
+      <button type="button" className="text-accent-text underline underline-offset-2 disabled:text-ink-secondary disabled:no-underline"
+        disabled={!record.closed.length} onClick={() => changeHelpers(r => ({ ...r, closed: [] }))}>
+        {t("ux.helpers.reset")}
+      </button>
+      <span className="ml-auto">{t(on ? "ux.helpers.on" : "ux.helpers.off")}</span>
+      <Switch data-setting-control="tips-heading" aria-label={t("ux.helpers.tips")} checked={on}
+        onClick={() => changeHelpers(r => ({ ...r, level: on ? "off" : "on" }))} />
+    </div>
+  );
+}

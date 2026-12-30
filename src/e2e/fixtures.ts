@@ -59,6 +59,11 @@ export async function openSidebar(page: Page): Promise<Locator> {
   return sidebar;
 }
 
+export function selectChief(sidebar: Locator | Page, id: string) {
+  // The Chief's crown can sit over the button center. Press the face.
+  return sidebar.locator(`[data-sidebar-select="${id}"]`).click({ position: { x: 20, y: 20 } });
+}
+
 /** Opens a project's own conversation from the sidebar: its row shows its chats (1.0.29), and Main is the first of them. */
 export async function openProjectMain(page: Page, name: string): Promise<void> {
   const project = (await openSidebar(page)).locator("[data-sidebar-project]").filter({ hasText: name });

@@ -36,7 +36,9 @@ import { removeTempDirSync } from "./testing/cleanup.ts";
 // (preview2 merge: scenarios that assert evhand's holders/sources/ranges note design are it.skip: writetime wins, notes rest on write-time lineage)
 const configureNoteRecorder = (_recorder?: unknown): void => {};
 import { completeRequest, finishRequestTurn, insertRoomRequest, markRequestDispatched, roomRequest, type RoomRequest } from "./room-requests.ts";
-import { queueClosedStatus } from "./shared-work.ts";
+import { queueClosedStatus, settleShared } from "./shared-work.ts";
+import { conversationPause } from "./work-admission.ts";
+import { requestEnding } from "./room-request-status.ts";
 import { Store, type Message } from "./store.ts";
 
 const SECRET = "UNCLEARED REVIEW SECRET /private/OWNER-PLAN.txt";
@@ -301,6 +303,16 @@ describe("hand-off endings (R9-03, R9-04, R9-05, F3)", () => {
     expect(JSON.stringify(receipt)).not.toMatch(/\b401\b/);
   });
 
+  it.each([[12, 0, "12 team steps"], [0, 60, "60 minutes of team work"]] as const)
+  ("a shared project receipt keeps the cap that stopped it (%i steps, %i minutes)", (wakes, minutes, reason) => {
+    const row = world().ask("project-cap");
+    const line = conversationPause({ groupId: "g", isProject: true, closed: false, runState: "running",
+      mode: "conversation", boardOn: true, parallelCards: 1 }, () => ({ wakes, workMs: minutes * 60_000 }))!;
+    expect(line).toContain(reason);
+    settleShared(row, { kind: "cancel", note: "root_cap", line });
+    expect(outboundWords(requestEnding(database(), row)!)).toBe(line);
+  });
+
   it("R9-04: 'Paused: N team steps' and the other fixed queue reasons keep their status key in the bot's receipt", () => {
     const { worker } = world();
     const paused = queueClosedStatus("root_cap", worker.id)!;
@@ -315,7 +327,7 @@ describe("hand-off endings (R9-03, R9-04, R9-05, F3)", () => {
     // pm-sends x evhand: both refusals (admission and authorization) become one "cancel" verdict, settled with the status key (settleShared)
     expect(shared).toMatch(/return decision\.retry === "never" \? \{ kind: "cancel", note: decision\.reason, line: decision\.line \}/);
     expect(shared).toMatch(/\{ kind: "cancel", note: allowed\.code, line: allowed\.line \}/);
-    expect(shared).toMatch(/case "cancel": \{ const ended = row\.toBotId \? queueClosedStatus\(verdict\.note, row\.toBotId\) : undefined;[^\n]*recordClosedSharedDelegation\(row, verdict\.line, database\(\), ended\); deps\?\.closed\(row, verdict\.line\);/);
+    expect(shared).toMatch(/case "cancel": \{ const ended = row\.toBotId \? queueClosedStatus\(verdict\.note, row\.toBotId, verdict\.line\) : undefined;[^\n]*recordClosedSharedDelegation\(row, verdict\.line, database\(\), ended\); deps\?\.closed\(row, verdict\.line\);/);
   });
 
   it("R9-05: a correction reaches the project room only as its status; a legacy correction's stored words never do", () => {

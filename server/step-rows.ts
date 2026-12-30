@@ -29,14 +29,14 @@ const receiptOf = (result: unknown): unknown => result && typeof result === "obj
 
 type Of = Pick<RuntimeEvent, "threadId" | "turnId">;
 /** `asked`: what an open ask is about, by request. `refused`: how a refused step ended. */
-interface Turn { open: Map<string, OpenStep>; asked: Map<string, Asked>; refused: Map<string, StepEnd | "unknown"> }
+interface Turn { approved: Map<string, string>; open: Map<string, OpenStep>; asked: Map<string, Asked>; refused: Map<string, StepEnd | "unknown"> }
 
 export class StepRows {
   private readonly turns = new Map<string, Map<string, Turn>>();
 
   private turn(of: Of): Turn | undefined { return this.turns.get(of.threadId)?.get(of.turnId ?? ""); }
   private begun(of: Of): Turn {
-    const turns = this.turns.get(of.threadId) ?? new Map<string, Turn>(), turn = turns.get(of.turnId ?? "") ?? { open: new Map(), asked: new Map(), refused: new Map() };
+    const turns = this.turns.get(of.threadId) ?? new Map<string, Turn>(), turn = turns.get(of.turnId ?? "") ?? { approved: new Map(), open: new Map(), asked: new Map(), refused: new Map() };
     this.turns.set(of.threadId, turns.set(of.turnId ?? "", turn));
     // the running turn, and one it replaced that is still ending
     if (turns.size > 2) turns.delete(turns.keys().next().value!);
@@ -69,7 +69,7 @@ export class StepRows {
   /** The step's row is stored with its end. */
   written(event: Completed): void {
     const turn = this.turn(event);
-    for (const kept of turn && event.itemId ? [turn.refused, turn.open] : []) kept.delete(event.itemId!);
+    for (const kept of turn && event.itemId ? [turn.refused, turn.open, turn.approved] : []) kept.delete(event.itemId!);
   }
   /** Which open steps a card without a step's id is about. The shell card holds the refused command, one part of a step's own; the others
    * name their tool. More than one step, or none that fits, is not sure. */
@@ -87,15 +87,28 @@ export class StepRows {
     const step = event.itemId ?? event.callId, turn = this.begun(event);
     turn.asked.set(event.requestId, step ? { steps: [step], match: "id" } : this.placed(turn, event));
   }
-  askResolved(event: Ev<"request.resolved">, ownerCard: boolean): void {
+  /** A parallel step can point to a card only when the engine identified that call. */
+  waiting(of: Of, rowOf: (itemId: string) => string | undefined, messageId: string): string | undefined {
+    const turn = this.turn(of);
+    if (!turn) return;
+    for (const [requestId, ask] of turn.asked) {
+      if (ask.match === "id" && rowOf(ask.steps[0]!) === messageId) return requestId;
+    }
+  }
+  askResolved(event: Ev<"request.resolved">, ownerCard: boolean, messageId?: string): void {
     const turn = this.turn(event), found = event.requestId ? turn?.asked.get(event.requestId) : undefined;
     if (!turn || !found) return;
     // the card can come before the engine says that its step started
     const asked = found.card ? this.placed(turn, found.card) : found, end = refusedEnd(event, ownerCard);
     turn.asked.delete(event.requestId!);
+    if (asked.match === "id" && messageId && event.behavior === "allow") turn.approved.set(asked.steps[0]!, messageId);
     // the last answer counts: a call asked again and allowed was not refused
     const sure = end === "blocked" ? asked.match === "id" : asked.match;
     for (const step of asked.steps) if (end) turn.refused.set(step, sure ? end : "unknown"); else if (sure) turn.refused.delete(step);
+  }
+  failedApproval(event: Completed): string | undefined {
+    if (event.provider === "claudeAgent" && event.itemId && event.refused === "unknown" && event.detail === CLAUDE_BLOCKS.startFolder)
+      return this.turn(event)?.approved.get(event.itemId);
   }
   /** The turn is over: how a still open row ended, where a refusal says so. */
   turnEnded(of: Of, rowOf: (itemId: string) => string | undefined): (messageId: string) => StepFacts {

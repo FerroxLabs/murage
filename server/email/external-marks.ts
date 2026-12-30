@@ -233,7 +233,7 @@ export function sealOutsideStore(): void {
 /** The server's turn-start order, shared with the durability tests. */
 export function beginGuardedOutsideTurn(threadId: string, instanceId: string, turnId: string | undefined, resumed: boolean): boolean {
   // A turn that runs on without the outside store (continueWithoutOutsideStore) still began: browser-floor-lift.ts holds its record.
-  const noBegin = () => { for (const observer of turnBeginObservers) observer(threadId); return false; };
+  const noBegin = () => { for (const observer of turnBeginObservers) observer(threadId, true); return false; };
   if (sealed || shuttingDown || flushBoundary || storeFailed) return noBegin();
   const begun = clock();
   const key = sessionKey(threadId, instanceId);
@@ -488,14 +488,14 @@ function writeSession(threadId: string, instanceId: string, state: SessionState)
  *  again. A new engine session (`resumed` false) clears the session state and writes its start record (3.1, M7 (a)). A
  *  resumed session that is tainted marks `earlier turn` (M5b); one with no start record marks `earlier session` (M7 (a)). */
 /** Told that a turn of this thread began, as the LAST step of beginOutsideTurn (after the session's carry mark was judged). */
-const turnBeginObservers = new Set<(threadId: string) => void>();
-export function observeTurnBegins(observer: (threadId: string) => void): () => void {
+const turnBeginObservers = new Set<(threadId: string, resumed: boolean) => void>();
+export function observeTurnBegins(observer: (threadId: string, resumed: boolean) => void): () => void {
   turnBeginObservers.add(observer);
   return () => turnBeginObservers.delete(observer);
 }
 export function beginOutsideTurn(threadId: string, instanceId: string, turnId: string | undefined, resumed: boolean, begun?: number): void {
   try { if (!refuseProducer()) beginOutsideTurnMarks(threadId, instanceId, turnId, resumed, begun); }
-  finally { for (const observer of turnBeginObservers) observer(threadId); }
+  finally { for (const observer of turnBeginObservers) observer(threadId, resumed); }
 }
 function beginOutsideTurnMarks(threadId: string, instanceId: string, turnId: string | undefined, resumed: boolean, begun?: number): void {
   begun ??= clock();

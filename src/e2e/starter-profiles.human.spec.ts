@@ -20,6 +20,7 @@ test.beforeAll(async () => {
       resolveId(id) { if (id === "/__starters.js") return "\0starter-profiles"; if (id === "/starter-fixture-store") return "\0starter-store"; },
       load(id) {
         if (id === "\0starter-store") return `import {useSyncExternalStore} from 'react';import {asAnswer} from '/src/state/answer-tag.ts';
+          export {roomAnswer} from '/src/state/store.tsx';
           import {setDraftSubject} from '/src/lib/drafts.ts';
           const profile=${JSON.stringify(profile)};
           setDraftSubject(profile.subject);

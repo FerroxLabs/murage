@@ -14,6 +14,7 @@
   "phoneCalls.key.label": "Vapi निजी कुंजी",
   "phoneCalls.key.save": "कुंजी सहेजें",
   "phoneCalls.key.remove": "कुंजी हटाएँ",
+  "phoneCalls.removeWarning": "कुंजी हटाने से कॉल नहीं रुकेंगी। फ़ोन अभी भी बज सकता है और पैसे लग सकते हैं। पहले फ़ोन कॉल में जाकर उन्हें रद्द करें।",
   "phoneCalls.key.saved": "कुंजी सहेजी गई",
   "phoneCalls.key.storeUnavailable": "Murage इस कंप्यूटर पर कुंजी नहीं रख सका।",
   "phoneCalls.key.bad": "यह Vapi निजी कुंजी जैसी नहीं लगती।",

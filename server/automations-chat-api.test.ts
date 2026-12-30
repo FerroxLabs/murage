@@ -23,6 +23,7 @@ import { bootOnOwnPorts } from "./testing/own-ports.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { raiseLevel } from "./testing/raise-level.ts";
+import { pairedProfileHeaders } from "../companion/src/routes.ts";
 import { fixtureDisplayReply, fixtureMessageEvidence } from "./testing/display-fixture.ts";
 import { readRoutinesWithRuns } from "./routine-runs-journal.ts";
 import { LEDGER_REFUSAL_LINE } from "./ledger-refusal.ts";
@@ -55,7 +56,9 @@ const TELEGRAM_OWNER = 777;
 const TELEGRAM_TOKEN = "123:abcdefghijklmnopqrstuvwxyz123456";
 /** The launch credential shared by the harness and its companion (the paired phone). */
 const COMPANION_TOKEN = "c".repeat(64);
-const pairedPhone = { "x-murage-companion": "1", "x-murage-companion-token": COMPANION_TOKEN };
+// A paired profile can see the card. Only the owner's device can approve it.
+const profile = pairedProfileHeaders("POST", "/respond", COMPANION_TOKEN);
+const pairedPhone = { ...profile, "x-murage-companion": "1", "x-murage-companion-token": COMPANION_TOKEN };
 const REFUSED = "Routines and webhooks can only be set up in the owner's own conversation with this bot, not from a routine or webhook run, a channel message, a room or a conversation for someone else.";
 
 let base: string;
@@ -326,13 +329,16 @@ describe.skipIf(process.platform === "win32")("SL-J automations from chat over H
       // The filing mark is not an input the bot can clear, nor can it supply misleading card copy.
       const spoofed = await proposeAction(bot, bot.threadId, auth, { action: "delete", routineId: created.body.routine.id, outsideRead: false, name: "Evening pictures" });
       expect(spoofed.status).toBe(400);
+      expect(await request("POST", `/api/threads/${bot.threadId}/respond`, {
+        requestId: proposed.body.requestId, behavior: "allow",
+      }, auth)).toMatchObject({ status: 409, body: { error: "request_unavailable" } });
       // MAIN RULING INT-CONFLICT-DEFAULT dae96bbd09 8bfe905cabf: strict registered replies reject a forged extra ownerConfirmed field before authority; a valid-shaped agent reply still receives the original 403.
       expect((await request("POST", `/api/threads/${bot.threadId}/respond`, {
         requestId: proposed.body.requestId, behavior: "allow", ownerConfirmed: true,
-      }, auth)).status).toBe(400);
+      }, { ...auth, ...profile })).status).toBe(400);
       expect((await request("POST", `/api/threads/${bot.threadId}/respond`, {
         requestId: proposed.body.requestId, behavior: "allow",
-      }, auth)).status).toBe(403);
+      }, { ...auth, ...profile })).status).toBe(403);
       expect((await desktopApi("GET", "/api/routines")).body.routines.some((r: any) => r.id === created.body.routine.id)).toBe(true);
       const approved = await desktopApi("POST", `/api/threads/${bot.threadId}/respond`, { requestId: proposed.body.requestId, behavior: "allow" });
       expect(approved.status, JSON.stringify(approved.body)).toBe(200);
@@ -358,7 +364,8 @@ describe.skipIf(process.platform === "win32")("SL-J automations from chat over H
     await finishTurn(bot.id, bot.threadId);
 
     // the paired phone without its credential may not confirm
-    expect((await request("POST", `/api/bots/${bot.id}/respond`, { threadId: bot.threadId, requestId: proposed.body.requestId, behavior: "allow" }, { "x-murage-companion": "1" })).status).toBe(403);
+    expect(await request("POST", `/api/bots/${bot.id}/respond`, { threadId: bot.threadId, requestId: proposed.body.requestId, behavior: "allow" }, { "x-murage-companion": "1" })).toMatchObject({ status: 409, body: { error: "request_unavailable" } });
+    expect((await request("POST", `/api/bots/${bot.id}/respond`, { threadId: bot.threadId, requestId: proposed.body.requestId, behavior: "allow" }, { ...profile, "x-murage-companion": "1" })).status).toBe(403);
     const confirmed = await desktopApi("POST", `/api/bots/${bot.id}/respond`, { threadId: bot.threadId, requestId: proposed.body.requestId, behavior: "allow" });
     expect(confirmed, JSON.stringify(confirmed.body)).toMatchObject({ status: 200, body: { outcome: "allowed-once", routineAction: "create" } });
     const made = (await listWebhooks()).find((w) => w.id === confirmed.body.resultId);
@@ -387,7 +394,8 @@ describe.skipIf(process.platform === "win32")("SL-J automations from chat over H
     const twice = await desktopApi("POST", `/api/bots/${bot.id}/respond`, { threadId: bot.threadId, requestId: proposed.body.requestId, behavior: "undo" });
     expect(twice).toMatchObject({ status: 200, body: { outcome: "undone", alreadySettled: true } });
     // an undo answers only a routine or webhook card, and only from the owner's surfaces
-    expect((await api("POST", `/api/threads/${bot.threadId}/respond`, { requestId: proposed.body.requestId, behavior: "undo" })).status).toBe(403);
+    expect(await api("POST", `/api/threads/${bot.threadId}/respond`, { requestId: proposed.body.requestId, behavior: "undo" })).toMatchObject({ status: 409, body: { error: "request_unavailable" } });
+    expect((await request("POST", `/api/threads/${bot.threadId}/respond`, { requestId: proposed.body.requestId, behavior: "undo" }, profile)).status).toBe(403);
     expect((await desktopApi("POST", `/api/threads/${bot.threadId}/respond`, { requestId: "not-a-card", behavior: "undo" })).status).toBe(400);
   }, 90_000);
 
@@ -413,8 +421,10 @@ describe.skipIf(process.platform === "win32")("SL-J automations from chat over H
     expect(await listWebhooks()).toEqual(before);
     expect(receipts().some((row) => row.requestId === proposed.body.requestId)).toBe(false);
     // an Allow that is not the proven owner is refused and changes nothing
-    expect((await request("POST", `/api/bots/${bot.id}/respond`, { threadId: bot.threadId, requestId: proposed.body.requestId, behavior: "allow" }, { "x-murage-companion": "1" })).status).toBe(403);
-    expect((await api("POST", `/api/threads/${bot.threadId}/respond`, { requestId: proposed.body.requestId, behavior: "allow" })).status).toBe(403);
+    expect(await request("POST", `/api/bots/${bot.id}/respond`, { threadId: bot.threadId, requestId: proposed.body.requestId, behavior: "allow" }, { "x-murage-companion": "1" })).toMatchObject({ status: 409, body: { error: "request_unavailable" } });
+    expect((await request("POST", `/api/bots/${bot.id}/respond`, { threadId: bot.threadId, requestId: proposed.body.requestId, behavior: "allow" }, { ...profile, "x-murage-companion": "1" })).status).toBe(403);
+    expect(await api("POST", `/api/threads/${bot.threadId}/respond`, { requestId: proposed.body.requestId, behavior: "allow" })).toMatchObject({ status: 409, body: { error: "request_unavailable" } });
+    expect((await request("POST", `/api/threads/${bot.threadId}/respond`, { requestId: proposed.body.requestId, behavior: "allow" }, profile)).status).toBe(403);
     expect(await listWebhooks()).toEqual(before);
     // the owner's Allow from the proven desktop creates it exactly once, with its receipt
     const allowed = await desktopApi("POST", `/api/threads/${bot.threadId}/respond`, { requestId: proposed.body.requestId, behavior: "allow" });

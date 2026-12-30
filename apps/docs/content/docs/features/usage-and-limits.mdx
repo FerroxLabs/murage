@@ -10,6 +10,14 @@ icon: Gauge
 
 Plan usage appears when the engine reports it, which today is Codex. Until then the card says "Plan usage not available yet". On Cloud it reads "Plan usage is not reported on Cloud yet."
 
+If a chat offers **Wait**, your message stays in the chat. Murage cannot rule out extra charges for an automatic retry. Send the message again after the limit resets. If the provider gives no reset time, the card says it is unknown.
+
+## When a backup takes over
+
+If you switch engines on the limit card, the backup gets your message. You don’t need to send it again. A chat can switch back early when the original model answers in another chat with the same bot. Murage checks that the account and sign-in still match. If it can’t confirm them, the chat stays on its backup until the reset.
+
+A message you queue while the backup is answering is for the accounts you were using when you pressed Send. It runs by itself only if Murage can confirm that the engine, account and billing are still the same. Otherwise it stays in the chat as **Not sent**. Check the settings, then choose **Send again** or **Dismiss**. Murage can’t confirm the account of an engine that signs in by itself, such as Claude, Codex, Cursor or Copilot, of Flux, or of a Grok plan. Messages queued behind those always wait for you.
+
 ## Monthly limit
 
 If you have never set a limit, Murage shows one notice when Flux reports more than $50 in a calendar month. This notice never pauses work. It uses the figure already on your computer. Setting or clearing a limit replaces this default.

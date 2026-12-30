@@ -4,7 +4,7 @@
 // is not yet written), then the acknowledgement is released and the route writes the line. Owners: the 1.0.23 7A-DF builder owns the
 // producer (drivers/claude.ts steer.unread), the consumer (index.ts onSteerUnread) and the line write (index.ts steered append).
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { rmSync, chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -108,7 +108,7 @@ posixOnly("7A-DF D2 W2-7 unread steer on the real send route", () => {
   });
 
   it("W2-7 a steer whose turn ended unread before its line was written gets the unread mark on the line the route writes", async () => {
-    const modelSelection = { instanceId: "claudeUnread", model: "claude-fake" };
+    const modelSelection = { instanceId: "claudeUnread", model: "claude-sonnet-5-5" };
     const created = (await api("POST", "/api/bots", { modelSelection })).body.bot;
     expect((await desktopApi("PATCH", `/api/bots/${created.id}`, { modelSelection })).status).toBe(200);
     expect((await desktopApi("POST", `/api/bots/${created.id}/messages`, { text: "first unread turn", threadId: created.threadId })).status).toBe(202);
@@ -129,7 +129,26 @@ posixOnly("7A-DF D2 W2-7 unread steer on the real send route", () => {
     const lines = (await getBot(created.id)).messages.filter((m: any) => m.role === "user" && m.sendId === sendId);
     expect(lines).toHaveLength(1);
     expect(lines[0].steerUnread, JSON.stringify({ line: lines[0], log: stdout.split("\n").filter((l) => l.trim()).slice(-25), err: stderr.slice(-800) })).toBe(true); // @T:W2-7-line
+    const cards = (await desktopApi("GET", "/api/bots")).body.pendingSends?.[created.threadId] ?? [];
+    expect(cards).toMatchObject([{ sendId, state: "refused", text: "and also this", notice: "notConfirmed" }]);
     // the first message, which was never steered, carries no mark
     expect((await getBot(created.id)).messages.filter((m: any) => m.steerUnread === true)).toHaveLength(1);
   }, 90_000);
+
+  it("offers a decision when the unread event arrives after the line", async () => {
+    rmSync(gate + ".final", { force: true });
+    writeFileSync(gate, "open");
+    const modelSelection = { instanceId: "claudeUnread", model: "claude-sonnet-5-5" };
+    const bot = (await api("POST", "/api/bots", { modelSelection })).body.bot;
+    expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { modelSelection })).status).toBe(200);
+    const send = (text: string) => desktopApi("POST", `/api/bots/${bot.id}/messages`, { text, threadId: bot.threadId });
+    expect((await send("first unread turn")).status).toBe(202);
+    await waitFor(async () => existsSync(gate + ".final"), "final answer streaming");
+    const sent = await send("and include the figures");
+    expect(sent.body).toMatchObject({ steered: true });
+    expect((await getBot(bot.id)).busy).toBe(true);
+    await waitFor(async () => (await getBot(bot.id)).busy === false, "turn settled");
+    const cards = (await desktopApi("GET", "/api/bots")).body.pendingSends?.[bot.threadId] ?? [];
+    expect(cards).toMatchObject([{ queueId: sent.body.message.queueId, state: "refused", notice: "notConfirmed" }]);
+  }, 90000);
 });

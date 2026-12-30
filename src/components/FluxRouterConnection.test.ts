@@ -24,9 +24,12 @@ describe("the single Flux Router connection card", () => {
     expect(html).toContain('rel="noopener noreferrer"');
     expect(html).not.toContain('Test connection</button>');
   });
+  it("does not claim a saved key has connected before it is checked", () => {
+    expect(render({ configured: true })).not.toMatch(/>Connected[ ·<]/);
+  });
   it("shows presence only with explicit connected actions", () => {
     const html = render({ configured: true });
-    expect(html).toContain("Connected · key saved");
+    expect(html).toContain("Key saved");
     for (const action of ["Replace key", "Test connection", "Disconnect"]) expect(html).toContain(`>${action}</button>`);
     expect(html).not.toContain('<input');
     expect(html).toContain("It does not send a model request or verify that a model can answer.");
@@ -122,7 +125,7 @@ describe("a refused Flux Router change says why", () => {
 
 // THE CARD MUST NOT SELL WHAT THEY ALREADY BOUGHT.
 //
-// It said "Connected · key saved", offered Replace, Test and Disconnect, and
+// It said "Key saved", offered Replace, Test and Disconnect, and
 // underneath invited the owner to SIGN UP for the thing he was already paying
 // for. He photographed it and asked why. The same door serves both people;
 // only the sentence on it, and where it leads, changes.

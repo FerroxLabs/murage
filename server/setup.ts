@@ -11,6 +11,7 @@
 // (section-context.ts, coordination-budget.ts): a versioned envelope, zod on
 // the way in AND on the way out, `writeFileAtomic` at 0o600, and a file path
 // injected by the caller so tests never touch the real data directory.
+import { isFluxCheckReason } from "../shared/flux-refusal.ts";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -305,7 +306,7 @@ export interface SetupMessageReading {
   at?: number;
   /** A failed turn's activity chip. Only the structured provider facts are
    *  read; the error text belongs to the card that already shows it. */
-  tool?: { providerError?: { httpStatus: number; provider?: string } };
+  tool?: { providerError?: { httpStatus: number; provider?: string; fluxDecision?: { reason: string } } };
 }
 
 export interface SetupTaskReading {
@@ -378,6 +379,7 @@ export function threadAnswered(messages: readonly SetupMessageReading[]): boolea
  *  spend ceiling reset or a different engine was chosen. */
 function latestRefusal(messages: readonly SetupMessageReading[]): { at: number; refusal: SetupRefusalReading } | null {
   let answeredAt = -1;
+  let newestReason: string | undefined;
   let newest: { at: number; refusal: SetupRefusalReading } | null = null;
   for (const message of messages) {
     const at = message.at ?? 0;
@@ -386,6 +388,7 @@ function latestRefusal(messages: readonly SetupMessageReading[]): { at: number; 
     }
     const providerError = message.tool?.providerError;
     if (providerError && (newest === null || at >= newest.at)) {
+      newestReason = providerError.fluxDecision?.reason;
       newest = {
         at,
         refusal: {
@@ -395,7 +398,7 @@ function latestRefusal(messages: readonly SetupMessageReading[]): { at: number; 
       };
     }
   }
-  return newest && newest.at > answeredAt ? newest : null;
+  return newest && newest.at > answeredAt && !isFluxCheckReason(newestReason) ? newest : null;
 }
 
 /** The same facts, from a conversation already in hand. */
@@ -597,7 +600,7 @@ export class SetupChecklist {
    * The pointer is checked against the live routine list on every read, so a
    * deleted brief puts the step back rather than leaving it done forever.
    */
-  recordBriefRoutine(routineId: string): SetupState {
+  recordBriefRoutine(routineId: string | undefined): SetupState {
     if (this.state.briefRoutineId === routineId) return this.state;
     return this.persist({ ...this.state, briefRoutineId: routineId });
   }
