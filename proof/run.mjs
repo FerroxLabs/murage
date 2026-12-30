@@ -159,7 +159,10 @@ async function main() {
   else need(existsSync(join(data, "rings-cache.json")), "the app did not read the signed list of the real feed");
   const old = processes().map(p => p.pid);
   need(old.includes(it.pid), "the old app has gone away");
-  t = Date.now(); await press(it, "Restart to update", byText("Restart to update"));
+  t = Date.now(); const windowUp = await until("the update window", () => it.run(byText("Restart to update")), 10).catch(() => null);
+  // While another notice is up the window waits; the lit round button then installs with one press.
+  if (!windowUp) { log("no update window within 10 s, using the lit round button as a person would"); await shot("no-window"); }
+  await press(it, "Restart to update", windowUp ? byText("Restart to update") : badge);
   page = null; await shot("restart");
 
   // No debug port and no manual launch until the new process has proved its identity.
